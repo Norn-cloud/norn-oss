@@ -1,0 +1,305 @@
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher as _, RandomState};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+
+use super::budget_core::{Ledger, Ticket};
+use super::{Held, Line, Question};
+
+const MAX_LINES: usize = 1_024;
+const MAX_PROCESS_BYTES: usize = 256 * 1_024 * 1_024;
+const TRIM_STEP: usize = 2 * 1_024 * 1_024;
+const MAX_REMEMBERED: usize = 1_024;
+const MOST_HITS: u8 = 3;
+const SMALL_SHARE: usize = 10;
+
+type Lines = HashMap<u64, Vec<Arc<Line>>>;
+
+struct Entry {
+    ticket: Ticket,
+    hash: u64,
+    shelf: Weak<Shelf>,
+}
+
+struct Queues {
+    ledger: Ledger,
+    small: VecDeque<Entry>,
+    main: VecDeque<Entry>,
+    remembered: VecDeque<(u64, u64)>,
+    trimmed: usize,
+}
+
+pub struct HeldBudget {
+    limit: usize,
+    queues: Mutex<Queues>,
+}
+
+pub(super) struct Shelf {
+    id: u64,
+    hasher: RandomState,
+    lines: Mutex<Lines>,
+    budget: Arc<HeldBudget>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Queue {
+    Small,
+    Main,
+}
+
+enum Fate {
+    Gone(Arc<Line>),
+    Unknown,
+    Waits(Queue),
+}
+
+fn in_use(line: &Arc<Line>) -> bool {
+    Arc::strong_count(line) > 1
+}
+
+pub(super) fn hit(hits: &AtomicU8) {
+    let seen = hits.load(Ordering::Relaxed);
+    if seen < MOST_HITS {
+        hits.store(seen.saturating_add(1), Ordering::Relaxed);
+    }
+}
+
+impl HeldBudget {
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            queues: Mutex::new(Queues {
+                ledger: Ledger::new(),
+                small: VecDeque::new(),
+                main: VecDeque::new(),
+                remembered: VecDeque::new(),
+                trimmed: 0,
+            }),
+        }
+    }
+
+    pub(super) fn of_process() -> Arc<Self> {
+        static SHARED: OnceLock<Arc<HeldBudget>> = OnceLock::new();
+        Arc::clone(SHARED.get_or_init(|| Arc::new(Self::new(MAX_PROCESS_BYTES))))
+    }
+
+    fn queues(&self) -> MutexGuard<'_, Queues> {
+        self.queues.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn used(&self) -> usize {
+        self.queues().ledger.used()
+    }
+
+    fn admit(&self, shelf: &Arc<Shelf>, hash: u64) -> Option<Ticket> {
+        let mut queues = self.queues();
+        let ticket = queues.ledger.admit(Held::default().size())?;
+        let entry = Entry {
+            ticket,
+            hash,
+            shelf: Arc::downgrade(shelf),
+        };
+        let known = (shelf.id, hash);
+        let place = queues.remembered.iter().position(|held| *held == known);
+        if let Some(place) = place {
+            queues.remembered.remove(place);
+            queues.main.push_back(entry);
+        } else {
+            queues.small.push_back(entry);
+        }
+        Some(ticket)
+    }
+
+    fn reweigh(&self, ticket: Ticket, bytes: usize) {
+        let _before = self.queues().ledger.reweigh(ticket, bytes);
+    }
+
+    fn forget(&self, ticket: Ticket) {
+        let _before = self.queues().ledger.forget(ticket);
+    }
+
+    pub(super) fn stay_within(&self) {
+        let queues = self.queues();
+        let used = queues.ledger.used();
+        let entries = queues.small.len().saturating_add(queues.main.len());
+        let trimmed = queues.trimmed;
+        drop(queues);
+        if used <= self.limit || used <= trimmed.saturating_add(TRIM_STEP.min(self.limit)) {
+            return;
+        }
+        let rounds = usize::from(MOST_HITS).saturating_add(2);
+        let within = self.walk(entries.saturating_mul(rounds), false) || self.walk(entries, true);
+        let mut queues = self.queues();
+        queues.trimmed = if within { 0 } else { queues.ledger.used() };
+    }
+
+    fn walk(&self, visits: usize, shortens: bool) -> bool {
+        for _ in 0..visits {
+            let Some((entry, queue)) = self.next() else {
+                break;
+            };
+            let Some(shelf) = entry.shelf.upgrade() else {
+                continue;
+            };
+            let fate = shelf.judge(&entry, queue, shortens);
+            let mut queues = self.queues();
+            match fate {
+                Fate::Unknown => {}
+                Fate::Waits(Queue::Small) => queues.small.push_back(entry),
+                Fate::Waits(Queue::Main) => queues.main.push_back(entry),
+                Fate::Gone(line) => {
+                    let _bytes = queues.ledger.forget(entry.ticket);
+                    if queue == Queue::Small {
+                        queues.remembered.push_back((shelf.id, entry.hash));
+                        if queues.remembered.len() > MAX_REMEMBERED {
+                            queues.remembered.pop_front();
+                        }
+                    }
+                    drop(queues);
+                    drop(line);
+                }
+            }
+        }
+        self.used() <= self.limit
+    }
+
+    fn next(&self) -> Option<(Entry, Queue)> {
+        let mut queues = self.queues();
+        if queues.ledger.used() <= self.limit {
+            return None;
+        }
+        let small = queues.small.len().saturating_mul(SMALL_SHARE) >= queues.main.len();
+        let first = if small {
+            queues.small.pop_front().map(|entry| (entry, Queue::Small))
+        } else {
+            None
+        };
+        first
+            .or_else(|| queues.main.pop_front().map(|entry| (entry, Queue::Main)))
+            .or_else(|| queues.small.pop_front().map(|entry| (entry, Queue::Small)))
+    }
+}
+
+impl Shelf {
+    pub(super) fn new(budget: Arc<HeldBudget>) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Arc::new(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            hasher: RandomState::new(),
+            lines: Mutex::default(),
+            budget,
+        })
+    }
+
+    fn lines(&self) -> MutexGuard<'_, Lines> {
+        self.lines.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn budget(&self) -> &HeldBudget {
+        &self.budget
+    }
+
+    pub(super) fn line(self: &Arc<Self>, question: Question, now: u64) -> Arc<Line> {
+        let Question {
+            pathname,
+            query,
+            access,
+            ..
+        } = &question;
+        let hash = self.hasher.hash_one((pathname, query, access.scope()));
+        let mut lines = self.lines();
+        let bucket = lines.get(&hash);
+        let known = bucket.and_then(|bucket| bucket.iter().find(|line| line.question == question));
+        if let Some(known) = known {
+            known.used.store(now, Ordering::Release);
+            hit(&known.hits);
+            return Arc::clone(known);
+        }
+        while lines.values().map(Vec::len).sum::<usize>() >= MAX_LINES
+            && self.drop_oldest(&mut lines)
+        {}
+        let line = Arc::new(Line::new(question, self.budget.admit(self, hash), now));
+        lines.entry(hash).or_default().push(Arc::clone(&line));
+        line
+    }
+
+    fn drop_oldest(&self, lines: &mut Lines) -> bool {
+        let oldest = lines
+            .iter()
+            .flat_map(|(hash, bucket)| bucket.iter().map(move |line| (*hash, line)))
+            .filter(|(_, line)| !in_use(line))
+            .min_by_key(|(_, line)| line.used.load(Ordering::Acquire))
+            .map(|(hash, line)| (hash, line.ticket));
+        let Some((hash, ticket)) = oldest else {
+            return false;
+        };
+        let dropped = take(lines, hash, ticket);
+        if let Some(ticket) = ticket {
+            self.budget.forget(ticket);
+        }
+        dropped.is_some()
+    }
+
+    fn judge(&self, entry: &Entry, queue: Queue, shortens: bool) -> Fate {
+        let mut lines = self.lines();
+        let bucket = lines.get(&entry.hash);
+        let found =
+            bucket.and_then(|bucket| bucket.iter().find(|line| line.ticket == Some(entry.ticket)));
+        let Some(line) = found else {
+            return Fate::Unknown;
+        };
+        if in_use(line) {
+            if shortens && let Ok(mut held) = line.held.try_lock() {
+                held.keep_latest();
+                self.budget.reweigh(entry.ticket, held.size());
+            }
+            return Fate::Waits(queue);
+        }
+        let hits = line.hits.load(Ordering::Relaxed);
+        let (waits, left) = match queue {
+            Queue::Small => (hits > 1, 0),
+            Queue::Main => (hits > 0, hits.saturating_sub(1)),
+        };
+        if waits {
+            line.hits.store(left, Ordering::Relaxed);
+            return Fate::Waits(Queue::Main);
+        }
+        take(&mut lines, entry.hash, Some(entry.ticket)).map_or(Fate::Unknown, Fate::Gone)
+    }
+
+    pub(super) fn weigh(&self, line: &Line, held: &Held) {
+        if let Some(ticket) = line.ticket {
+            self.budget.reweigh(ticket, held.size());
+        }
+    }
+
+    pub(super) fn held_bytes(&self) -> usize {
+        let lines = self.lines();
+        let all = lines.values().flatten();
+        all.map(|line| line.held().size()).sum()
+    }
+}
+
+fn take(lines: &mut Lines, hash: u64, ticket: Option<Ticket>) -> Option<Arc<Line>> {
+    let bucket = lines.get_mut(&hash)?;
+    let place = bucket.iter().position(|line| line.ticket == ticket)?;
+    let line = bucket.swap_remove(place);
+    if bucket.is_empty() {
+        lines.remove(&hash);
+    }
+    Some(line)
+}
+
+impl Drop for Shelf {
+    fn drop(&mut self) {
+        let lines = self.lines.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let mut queues = self.budget.queues();
+        for ticket in lines.values().flatten().filter_map(|line| line.ticket) {
+            let _bytes = queues.ledger.forget(ticket);
+        }
+        queues.small.retain(|entry| entry.shelf.strong_count() > 0);
+        queues.main.retain(|entry| entry.shelf.strong_count() > 0);
+    }
+}

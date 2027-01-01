@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use norn_api::local_cell::{LocalCell, WalCheckpoint};
 use norn_api::principal::TestHostIssuer;
+use norn_api::runtime::{HttpRequest, HttpResponse};
 use serde_json::{Value, json};
 
 use crate::test_support::TempWorkspace;
@@ -15,7 +16,6 @@ use super::dev_auth::DevAuth;
 use super::dev_server::{
     HostClock, ServeHooks, commit_observed, dispatch_http_request, serve_listener, wall_clock_ms,
 };
-use super::http_wire::{HttpRequest, HttpResponse};
 use super::pack::PackInput;
 use super::serve::{ServeState, dispatch_serve, dispatch_serve_outcome, finish, prepare_data_dir};
 use super::serve_auth::{

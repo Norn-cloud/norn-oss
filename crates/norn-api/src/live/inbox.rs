@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+use tokio::sync::Notify;
 
 use super::LiveSession;
 
@@ -14,7 +16,7 @@ struct Arrived {
 #[derive(Default)]
 pub struct Inbox {
     arrived: Mutex<Arrived>,
-    taken: Condvar,
+    taken: Notify,
     ring: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -44,25 +46,20 @@ impl Inbox {
         Ok(())
     }
 
-    pub fn push_when_free(&self, message: String) -> bool {
-        let mut arrived = self
-            .taken
-            .wait_while(self.arrived(), |arrived| {
-                arrived.ended.is_none() && arrived.messages.len() >= MAX_WAITING_MESSAGES
-            })
-            .unwrap_or_else(PoisonError::into_inner);
-        if arrived.ended.is_some() {
-            return false;
+    pub async fn push_when_free(&self, mut message: String) -> bool {
+        while self.ended().is_none() {
+            match self.push(message) {
+                Ok(()) => return true,
+                Err(back) => message = back,
+            }
+            self.taken.notified().await;
         }
-        arrived.messages.push_back(message);
-        drop(arrived);
-        self.ring();
-        true
+        false
     }
 
     pub fn end(&self, code: u16, reason: &'static str) {
         self.arrived().ended.get_or_insert((code, reason));
-        self.taken.notify_all();
+        self.taken.notify_one();
         self.ring();
     }
 

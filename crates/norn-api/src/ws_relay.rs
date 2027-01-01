@@ -1,0 +1,239 @@
+use std::io::{self, ErrorKind, IoSlice};
+use std::time::Duration;
+
+use tokio::net::TcpStream;
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+
+use crate::socket_io::{read_some, write_all};
+use crate::ws_frame::{
+    CLOSE, Ending, FrameReader, Gathering, Head, PING, PONG, Part, TEXT, unmask, whole_frame,
+};
+
+const WRITE_WITHIN: Duration = Duration::from_secs(60);
+const CLOSE_WITHIN: Duration = Duration::from_secs(5);
+const PROBE_EVERY: Duration = Duration::from_secs(20);
+const SILENT_FOR: Duration = Duration::from_secs(90);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ends {
+    Left(Vec<u8>),
+    Broken(Ending),
+    Gone,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Passing {
+    pub onward: Vec<u8>,
+    pub pong: Option<Vec<u8>>,
+    pub ends: Option<Ends>,
+}
+
+pub struct Lane {
+    frames: FrameReader,
+    gathering: Gathering,
+    current: Option<Head>,
+    control: Vec<u8>,
+    midway: bool,
+}
+
+impl Lane {
+    #[must_use]
+    pub const fn new(masked: bool, longest: usize) -> Self {
+        Self {
+            frames: FrameReader::new(masked),
+            gathering: Gathering::new(longest),
+            current: None,
+            control: Vec::new(),
+            midway: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_midway(&self) -> bool {
+        self.midway
+    }
+
+    #[must_use]
+    pub fn pass(&mut self, bytes: &[u8]) -> Passing {
+        let mut passing = Passing::default();
+        if bytes.is_empty() {
+            passing.ends = Some(Ends::Gone);
+        } else if let Err(ending) = self.read(bytes, &mut passing) {
+            passing.ends = Some(Ends::Broken(ending));
+        }
+        passing
+    }
+
+    fn read(&mut self, mut bytes: &[u8], passing: &mut Passing) -> Result<(), Ending> {
+        while let Some(part) = self.frames.read(&mut bytes)? {
+            match part {
+                Part::Head(head, raw) => {
+                    self.gathering.admit(&head)?;
+                    if head.opcode < CLOSE {
+                        self.midway = true;
+                        passing
+                            .onward
+                            .extend_from_slice(raw.get(..head.size).unwrap_or(&raw));
+                    }
+                    self.current = Some(head);
+                }
+                Part::Payload { bytes, at, ends } => {
+                    let Some(Head { opcode, key, .. }) = self.current else {
+                        continue;
+                    };
+                    if opcode < CLOSE {
+                        passing.onward.extend_from_slice(bytes);
+                        self.midway = !ends;
+                        continue;
+                    }
+                    let from = self.control.len();
+                    self.control.extend_from_slice(bytes);
+                    if let (Some(key), Some(new)) = (key, self.control.get_mut(from..)) {
+                        unmask(new, key, at);
+                    }
+                    if ends {
+                        let control = std::mem::take(&mut self.control);
+                        if opcode == PING {
+                            passing.pong = Some(control);
+                        } else if opcode == CLOSE {
+                            passing.ends = Some(Ends::Left(control));
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Side {
+    stream: TcpStream,
+    masks: bool,
+    pong: Option<Vec<u8>>,
+    probes: bool,
+    heard: Instant,
+}
+
+impl Side {
+    fn new(stream: TcpStream, masks: bool) -> Self {
+        Self {
+            stream,
+            masks,
+            pong: None,
+            probes: false,
+            heard: Instant::now(),
+        }
+    }
+
+    async fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        write_all(&self.stream, &mut [IoSlice::new(bytes)], WRITE_WITHIN).await
+    }
+
+    async fn say(&self, opcode: u8, payload: &[u8]) -> io::Result<()> {
+        let frame = whole_frame(opcode, payload, self.masks).ok_or(ErrorKind::InvalidInput)?;
+        self.write(&frame).await
+    }
+
+    async fn settle(&mut self) -> io::Result<()> {
+        if let Some(pong) = self.pong.take() {
+            self.say(PONG, &pong).await?;
+        }
+        if std::mem::take(&mut self.probes) {
+            self.say(PING, &[]).await?;
+        }
+        Ok(())
+    }
+}
+
+pub struct Links {
+    pub browser: TcpStream,
+    pub early: Vec<u8>,
+    pub cell: TcpStream,
+}
+
+pub struct Longest {
+    pub question: usize,
+    pub answer: usize,
+}
+
+pub async fn say_hello(cell: &TcpStream, hello: &str) -> io::Result<()> {
+    let frame = whole_frame(TEXT, hello.as_bytes(), true).ok_or(ErrorKind::InvalidInput)?;
+    write_all(cell, &mut [IoSlice::new(&frame)], WRITE_WITHIN).await
+}
+
+pub async fn relay(links: Links, longest: &Longest) {
+    let mut browser = Side::new(links.browser, false);
+    let mut cell = Side::new(links.cell, true);
+    let mut up = Lane::new(true, longest.question);
+    let mut down = Lane::new(false, longest.answer);
+    let ended = carry((&mut browser, &mut up), (&mut cell, &mut down), links.early).await;
+    let (last, told) = match ended {
+        Ok((false, Ends::Left(last))) => (last, true),
+        Ok((true, Ends::Broken((code, reason)))) => {
+            let mut last = code.to_be_bytes().to_vec();
+            last.extend_from_slice(reason.as_bytes());
+            (last, true)
+        }
+        Ok((asked, Ends::Gone)) => (Vec::new(), !asked),
+        Ok((true, Ends::Left(_)) | (false, Ends::Broken(_))) | Err(_) => (Vec::new(), true),
+    };
+    if !up.is_midway() {
+        let _closed = timeout(CLOSE_WITHIN, cell.say(CLOSE, &[])).await;
+    }
+    if told && !down.is_midway() {
+        let _closed = timeout(CLOSE_WITHIN, browser.say(CLOSE, &last)).await;
+    }
+}
+
+async fn carry(
+    (browser, up): (&mut Side, &mut Lane),
+    (cell, down): (&mut Side, &mut Lane),
+    early: Vec<u8>,
+) -> io::Result<(bool, Ends)> {
+    let mut probe = interval(PROBE_EVERY);
+    probe.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    probe.reset();
+    let mut passing = (!early.is_empty()).then(|| (true, up.pass(&early)));
+    drop(early);
+    loop {
+        if let Some((asked, next)) = passing.take() {
+            let (from, to) = if asked {
+                (&mut *browser, &mut *cell)
+            } else {
+                (&mut *cell, &mut *browser)
+            };
+            from.heard = Instant::now();
+            if next.pong.is_some() {
+                from.pong = next.pong;
+            }
+            to.write(&next.onward).await?;
+            if let Some(ends) = next.ends {
+                return Ok((asked, ends));
+            }
+        }
+        if !down.is_midway() {
+            browser.settle().await?;
+        }
+        if !up.is_midway() {
+            cell.settle().await?;
+        }
+        passing = tokio::select! {
+            _tick = probe.tick() => {
+                if browser.heard.elapsed() >= SILENT_FOR || cell.heard.elapsed() >= SILENT_FOR {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                browser.probes = true;
+                None
+            }
+            ready = browser.stream.readable() => {
+                ready?;
+                read_some(&browser.stream, |bytes| up.pass(bytes))?.map(|next| (true, next))
+            }
+            ready = cell.stream.readable() => {
+                ready?;
+                read_some(&cell.stream, |bytes| down.pass(bytes))?.map(|next| (false, next))
+            }
+        };
+    }
+}

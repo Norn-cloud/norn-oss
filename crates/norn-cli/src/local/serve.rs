@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use norn_api::local_cell::LocalCell;
+use norn_api::runtime::{HttpRequest, HttpResponse};
 use serde_json::json;
 
 use crate::authoring::CommandOutput;
@@ -15,7 +16,6 @@ use super::dev_server::{
     DevPackArgs, HostClock, RoutedResponse, ServeHooks, parse_bind, route_request_outcome,
     serve_listener, wall_clock_ms,
 };
-use super::http_wire::{HttpRequest, HttpResponse, method_not_allowed};
 use super::pack::PackInput;
 use super::serve_auth::{
     HOST_AUDIENCE, HostTokens, PrincipalResolver, ServeAuth, StaticToken, check_auth_config,
@@ -406,7 +406,7 @@ pub(super) fn dispatch_serve_outcome(
 ) -> RoutedResponse {
     let probe_path = matches!(req.path.as_str(), "/healthz" | "/readyz");
     if probe_path && req.method != "GET" {
-        return RoutedResponse::plain(method_not_allowed("GET"));
+        return RoutedResponse::plain(HttpResponse::method_not_allowed("GET"));
     }
     if req.path == "/healthz" {
         return RoutedResponse::plain(cell.dispatch(req, None));

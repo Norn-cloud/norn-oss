@@ -1,6 +1,5 @@
 use super::dev_auth::DevAuth;
 use super::dev_server::{DevPackArgs, dev_app_pack, dispatch_http_request, parse_bind};
-use super::http_wire::{HttpRequest, HttpResponse, percent_decode_path, percent_decode_query};
 use super::pack::{PackInput, load_packs, load_packs_with_budget};
 use super::scenario::encode_action_body;
 use super::scenario_assert::values_match;
@@ -9,6 +8,7 @@ use super::serve_auth::{ServeAuth, StaticToken, check_auth_config, read_token_fi
 use super::{BootFailure, boot_durable_cell, format_refusal};
 use crate::test_support::{TempWorkspace, range, repo_root, rx};
 use norn_api::local_cell::LocalCell;
+use norn_api::runtime::{HttpRequest, HttpResponse, percent_decode_path, percent_decode_query};
 use norn_ir::RuntimeValue;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};

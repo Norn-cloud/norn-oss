@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::Notify;
 
 use super::pack::Frame;
 use super::text::Purpose;
@@ -64,7 +65,7 @@ struct Waiting {
 
 pub struct Outbox {
     waiting: Mutex<Waiting>,
-    filled: Condvar,
+    filled: Notify,
 }
 
 impl Outbox {
@@ -80,7 +81,7 @@ impl Outbox {
                 closing: None,
                 closed: false,
             }),
-            filled: Condvar::new(),
+            filled: Notify::const_new(),
         }
     }
 
@@ -109,14 +110,13 @@ impl Outbox {
         Self::take(&mut self.waiting(), stands)
     }
 
-    pub fn wait(&self, longest: Duration, stands: impl Fn(&AuthLease) -> bool) -> Option<Next> {
-        let (mut waiting, _timed_out) = self
-            .filled
-            .wait_timeout_while(self.waiting(), longest, |waiting| {
-                waiting.frames.is_empty() && waiting.pong.is_none() && waiting.closing.is_none()
-            })
-            .unwrap_or_else(PoisonError::into_inner);
-        Self::take(&mut waiting, stands)
+    pub async fn wait(&self, stands: impl Fn(&AuthLease) -> bool) -> Next {
+        loop {
+            if let Some(next) = self.next(&stands) {
+                return next;
+            }
+            self.filled.notified().await;
+        }
     }
 
     fn take(waiting: &mut Waiting, stands: impl Fn(&AuthLease) -> bool) -> Option<Next> {

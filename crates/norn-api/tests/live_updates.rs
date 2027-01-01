@@ -79,7 +79,7 @@ impl World {
 }
 
 pub(crate) fn person(question: &Question) -> usize {
-    let actor = question.actor.as_ref().unwrap();
+    let actor = question.actor().unwrap();
     PEOPLE
         .iter()
         .position(|name| *name == actor.user_id)
@@ -140,7 +140,7 @@ pub(crate) fn says(sent: Option<&Outgoing>, kind: &str) -> bool {
 
 pub(crate) struct Screen {
     person: usize,
-    session: LiveSession,
+    pub(crate) session: LiveSession,
     pub(crate) held: Option<(String, u16, Value)>,
     scope: Option<String>,
     at: u64,
@@ -235,7 +235,7 @@ impl Screen {
         self.settle(cell, out);
     }
 
-    fn settle(&mut self, cell: &Cell, out: Vec<Outgoing>) {
+    pub(crate) fn settle(&mut self, cell: &Cell, out: Vec<Outgoing>) {
         self.take(cell, out);
         let world = cell.0.borrow();
         let (_, status, document) = self.held.as_ref().unwrap();
