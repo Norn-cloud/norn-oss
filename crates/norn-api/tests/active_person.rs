@@ -2363,25 +2363,22 @@ fn whole_answer(
         headers: BTreeMap::new(),
         body,
     };
-    let answer = match route {
-        Some((method, path)) => {
-            let body = if *method == "GET" {
-                String::new()
-            } else if path == "/v1/mcp" {
-                planning().to_string()
-            } else if path.starts_with("/v2/actions/") {
-                relabelling(key).to_string()
-            } else {
-                "{}".to_owned()
-            };
-            runtime.dispatch(&request(method, path, body), Some(actor))
-        }
-        None => {
-            let body = json!([["sample.Card", "c1"], ["sample.Card", "c1"]]);
-            match runtime.project_batch(&request("POST", "", body.to_string()), Some(actor)) {
-                Ok(answer) => answer,
-                Err(refusal) => return (refusal.status, refusal.code),
-            }
+    let answer = if let Some((method, path)) = route {
+        let body = if *method == "GET" {
+            String::new()
+        } else if path == "/v1/mcp" {
+            planning().to_string()
+        } else if path.starts_with("/v2/actions/") {
+            relabelling(key).to_string()
+        } else {
+            "{}".to_owned()
+        };
+        runtime.dispatch(&request(method, path, body), Some(actor))
+    } else {
+        let body = json!([["sample.Card", "c1"], ["sample.Card", "c1"]]);
+        match runtime.project_batch(&request("POST", "", body.to_string()), Some(actor)) {
+            Ok(answer) => answer,
+            Err(refusal) => return (refusal.status, refusal.code),
         }
     };
     let mut told = serde_json::from_str(&answer.body).unwrap_or_else(|_text| json!(answer.body));
@@ -2517,10 +2514,11 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
         }
         assert_ne!(before, after, "{route:?}");
         let wanted = if reads { &before } else { &after };
-        if saves && joins {
-            assert_eq!(during.0, wanted.0, "{route:?} {during:?}");
+        if saves {
+            let refused = during.1.contains("authz.no_active_access");
+            assert_eq!((during.0, refused), (wanted.0, !joins), "{during:?}");
             let present = i64::try_from(runtime.clock_ms())?;
-            assert_eq!(saved_at, Some(present), "{route:?} {comes_at}");
+            assert_eq!(saved_at, joins.then_some(present), "{comes_at}");
         } else {
             assert_eq!(&during, wanted, "{route:?} {comes_at} of {statements}");
         }
