@@ -173,7 +173,13 @@ pub(crate) fn certify_rule_for_action(
     let Some(writers) = Writers::collect(pool, entry.object_type.as_str()) else {
         return ActionPreservation::Unknown;
     };
-    Law { rule, site, fields }.induct_action(&writers, target_action_id, solver)
+    Law {
+        rule,
+        site,
+        fields,
+        siblings: Vec::new(),
+    }
+    .induct_action(&writers, target_action_id, solver)
 }
 
 fn subsets(names: &[String]) -> Option<Vec<BTreeSet<&str>>> {
