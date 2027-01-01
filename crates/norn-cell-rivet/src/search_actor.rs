@@ -529,6 +529,7 @@ impl SearchActorService {
         };
         let manifest = &loaded.manifest;
         manifest.check_analyzer()?;
+        crate::search_follow::whole(manifest)?;
         if manifest.world != norn_cell::MAIN_WORLD {
             return Err(SearchError::InvalidSegment(
                 "unsupported search world".to_owned(),
@@ -1602,7 +1603,7 @@ fn encode_trigram_hex(tri: [u8; 3]) -> String {
     format!("{b0:02x}{b1:02x}{b2:02x}")
 }
 
-fn without_records(mut manifest: SearchManifest) -> SearchManifest {
+pub(crate) fn without_records(mut manifest: SearchManifest) -> SearchManifest {
     manifest.followed = None;
     manifest.tombstones.clear();
     manifest

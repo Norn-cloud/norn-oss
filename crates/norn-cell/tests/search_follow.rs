@@ -21,6 +21,7 @@ const SCOPE: &str = "org_demo/dev";
 const KINDS: [&str; 4] = ["shelf.Note", "shelf.Memo", "shelf.Shut", "shelf.Tag"];
 const RECORDS: usize = 20;
 const MOST_ANSWERS: usize = 1_000;
+const MOST_OF_ONE: usize = 262_144 + 1_024;
 
 fn model(tags_marked: bool) -> Outcome<Model> {
     let text = |id: &str| json!({"id": id, "type": {"kind": "text"}});
@@ -193,8 +194,11 @@ impl Index {
         assert!(rows <= limits.records.max(1));
         let encoded = serde_json::to_string(&changes).map_or(usize::MAX, |text| text.len());
         let position = serde_json::to_string(&changes.now).map_or(0, |text| text.len());
-        let most = limits.bytes.saturating_add(position).saturating_add(100);
-        assert!(rows <= 1 || encoded <= most);
+        let most = if rows <= 1 { MOST_OF_ONE } else { limits.bytes };
+        assert!(encoded <= most.saturating_add(position).saturating_add(100));
+        let known = self.followed.as_ref().filter(|_| !changes.from_start);
+        let read = known.map_or(0, |known| changes.now.through.saturating_sub(known.through));
+        assert!(usize::try_from(read).is_ok_and(|read| read <= limits.receipts));
         if changes.from_start {
             self.documents.clear();
             self.removed.clear();
@@ -315,6 +319,102 @@ fn a_followed_index_holds_every_unmarked_text_and_nothing_else() {
             let mut fresh = Index::default();
             fresh.catch_up(&world.store, limits(&tc))?;
             assert_eq!(fresh.found(), index.found());
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+fn save_notes(
+    store: &mut HostStore,
+    at: u64,
+    kind: &str,
+    records: impl Iterator<Item = (String, Texts)>,
+) -> Outcome<()> {
+    let rows = records.map(|(key, fields)| {
+        let fields = fields.into_iter();
+        let values = fields.map(|(name, value)| (name, RuntimeValue::from(value.as_str())));
+        put_row(kind, key, values.collect())
+    });
+    let mut batch = writes_batch(SCOPE, at, rows.collect());
+    batch.idempotency_key = Some(format!("notes-{at}"));
+    let saved = store.commit(&batch)?;
+    assert!(matches!(saved, CommitOutcome::Committed(_)));
+    Ok(())
+}
+
+#[test]
+fn a_first_list_ends_although_later_records_keep_coming() {
+    assert_hegel(20, |tc| {
+        let run = || -> Outcome<()> {
+            let mut world = World::new()?;
+            let (first, together) = (draw(&tc, 1..60_usize), draw(&tc, 1..8_usize));
+            let limits = AnswerLimits {
+                records: together,
+                ..AnswerLimits::default()
+            };
+            let note = |place: usize| {
+                let fields = BTreeMap::from([("title".to_owned(), "abc".to_owned())]);
+                (format!("m{place:08}"), fields)
+            };
+            save_notes(&mut world.store, 2, KINDS[0], (0..first).map(note))?;
+            let (mut index, mut held) = (Index::default(), first);
+            for asked in 0.. {
+                assert!(asked <= first, "the list never ends");
+                index.ask(&world.store, limits)?;
+                let listing = index
+                    .followed
+                    .as_ref()
+                    .and_then(|now| now.listed_to.as_ref());
+                if listing.is_none() {
+                    break;
+                }
+                let more = held..held.saturating_add(together).saturating_add(1);
+                held = more.end;
+                let at = u64::try_from(held)?.saturating_add(2);
+                save_notes(&mut world.store, at, KINDS[0], more.map(note))?;
+            }
+            index.catch_up(&world.store, limits)?;
+            assert_eq!(index.found().len(), held);
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+#[test]
+fn one_record_never_outgrows_an_answer() {
+    assert_hegel(6, |tc| {
+        let run = || -> Outcome<()> {
+            let (fields, letters) = (draw(&tc, 1..400_usize), draw(&tc, 1..900_usize));
+            let names: Vec<String> = (0..fields)
+                .map(|place| format!("f{place}{}", "x".repeat(letters)))
+                .collect();
+            let properties: Vec<_> = names
+                .iter()
+                .map(|name| json!({"id": name, "type": {"kind": "text"}}))
+                .collect();
+            let wide = json!([{"name": "shelf.Wide", "properties": properties}]);
+            let types: Vec<ObjectTypeDef> = serde_json::from_value(wide)?;
+            let model = Model::from_definitions(&types, &[])?;
+            let mut store = HostStore::open_in_memory(model.clone())?;
+            store.bind("scope", SCOPE)?;
+            let input = model_install_input("wide", 1, &model, &[]);
+            store.install_definitions(model, input, Some(0), SCOPE)?;
+            let value = "\"".repeat(draw(&tc, 1..300_usize));
+            let texts = names
+                .into_iter()
+                .map(|name| (name, value.clone()))
+                .collect();
+            save_notes(
+                &mut store,
+                2,
+                "shelf.Wide",
+                std::iter::once(("w".to_owned(), texts)),
+            )?;
+            let mut index = Index::default();
+            index.catch_up(&store, AnswerLimits::default())?;
+            assert_eq!(index.found().len(), 1);
             Ok(())
         };
         run().unwrap_or_else(|error| panic!("{error}"));

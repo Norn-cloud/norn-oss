@@ -15,6 +15,14 @@ const FILTER_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Listed {
+    pub root: String,
+    pub after: String,
+    pub until: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Followed {
     pub through: u64,
     pub head: u64,
@@ -23,7 +31,7 @@ pub struct Followed {
     #[serde(default)]
     pub rows_of_next: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub listed_to: Option<(String, String)>,
+    pub listed_to: Option<Listed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,12 +119,15 @@ impl<E: SqlEngine> Gathering<'_, E> {
             let Some(value) = record.values.get(&field).and_then(|value| value.as_str()) else {
                 continue;
             };
-            let with = bytes.saturating_add(serde_json::to_string(value)?.len());
+            let filters = value.len() <= FILTER_BYTES;
+            let named = serde_json::to_string(&(&field, value))?.len();
+            let copies = usize::from(text).saturating_add(usize::from(filters));
+            let with = bytes.saturating_add(named.saturating_mul(copies));
             if value.is_empty() || with > BYTES_PER_RECORD || !unmarked(&field) {
                 continue;
             }
             bytes = with;
-            if value.len() <= FILTER_BYTES {
+            if filters {
                 filter_fields.insert(field.clone(), value.to_owned());
             }
             if text {
@@ -127,8 +138,7 @@ impl<E: SqlEngine> Gathering<'_, E> {
             return Ok(None);
         }
         let document = SearchDocument {
-            doc_id: u32::try_from(self.documents.len())
-                .map_err(|_err| CellError::OutOfRange("doc_id"))?,
+            doc_id: u32::MAX,
             object_type: record.object_type.clone(),
             object_id: record.id.clone(),
             version: record.version,
@@ -265,9 +275,9 @@ impl<E: SqlEngine> Gathering<'_, E> {
 
     fn listed(
         &mut self,
-        from: Option<&(String, String)>,
+        from: Option<&Listed>,
         commit_seq: u64,
-    ) -> Result<Option<(String, String)>, CellError> {
+    ) -> Result<Option<Listed>, CellError> {
         let model = self.reader.model();
         let mut roots = Vec::new();
         for kind in model.object_types() {
@@ -277,16 +287,23 @@ impl<E: SqlEngine> Gathering<'_, E> {
             }
         }
         roots.sort_unstable();
-        let start = from.map_or("", |(root, _)| root.as_str());
+        let start = from.map_or("", |from| from.root.as_str());
         for root in roots.into_iter().filter(|root| *root >= start) {
-            let mut after = from
-                .filter(|(from, _)| from == root)
-                .map(|(_, id)| id.clone());
+            let from = from.filter(|from| from.root == root);
+            let mut after = from.map(|from| from.after.clone());
+            let until = match from {
+                Some(from) => Some(from.until.clone()),
+                None => self.reader.last_type_id(MAIN_WORLD, root)?,
+            };
+            let Some(until) = until else {
+                continue;
+            };
             loop {
                 let rows: Vec<Row> = self
                     .reader
                     .type_ids_after(MAIN_WORLD, root, after.as_deref(), RECORDS_TOGETHER)?
                     .into_iter()
+                    .filter(|id| *id <= until)
                     .map(|object_id| Row {
                         object_type: root.to_owned(),
                         object_id,
@@ -298,7 +315,11 @@ impl<E: SqlEngine> Gathering<'_, E> {
                 after = last.map(|row| row.object_id.clone()).or(after);
                 if taken < rows.len() {
                     self.removed.clear();
-                    return Ok(Some((root.to_owned(), after.unwrap_or_default())));
+                    return Ok(Some(Listed {
+                        root: root.to_owned(),
+                        after: after.unwrap_or_default(),
+                        until,
+                    }));
                 }
                 if rows.len() < RECORDS_TOGETHER {
                     break;

@@ -86,9 +86,22 @@ fn position(manifest: &SearchManifest) -> Option<Followed> {
         held.saturating_add(usize::try_from(entry.doc_count).unwrap_or(usize::MAX))
     });
     let deletions = manifest.tombstones.len();
-    let crowded = deletions > MOST_DELETIONS && deletions > held;
+    let crowded = deletions > MOST_DELETIONS && deletions > held.saturating_sub(deletions);
     let usable = manifest.check_analyzer().is_ok() && !crowded;
     manifest.followed.clone().filter(|_| usable)
+}
+
+pub(crate) fn whole(manifest: &SearchManifest) -> Result<(), SearchError> {
+    let listing = |followed: &Followed| followed.listed_to.is_some();
+    if manifest.followed.as_ref().is_some_and(listing) {
+        return Err(SearchError::SnapshotMoved);
+    }
+    Ok(())
+}
+
+fn segment_name(kind: &str, generation: u64, parent: Option<&str>) -> String {
+    let parent = parent.and_then(|hash| hash.get(..16)).unwrap_or("first");
+    format!("{kind}-g{generation:08}-{parent}")
 }
 
 fn small_tail(segments: &[SegmentManifestEntry]) -> Option<usize> {
@@ -146,14 +159,15 @@ impl SearchActorService {
                 .and_then(|current| position(&current.manifest));
             let changes = ask(followed.clone()).await?;
             let now = changes.now.clone();
-            let goal = *goal.get_or_insert(now.head);
+            let reached = goal.filter(|_| !changes.from_start).unwrap_or(now.head);
+            goal = Some(reached);
             let moved = followed.as_ref() != Some(&now);
             if moved {
                 self.apply(current, changes).await?;
                 start_over = false;
                 self.recovered.store(true, Ordering::Release);
             }
-            if now.listed_to.is_none() && now.through >= goal {
+            if now.listed_to.is_none() && now.through >= reached {
                 return Ok(());
             }
             if !moved {
@@ -165,17 +179,14 @@ impl SearchActorService {
     }
 
     pub(crate) async fn merge_small(&self, follow: &Mutex<()>) -> Result<(), SearchError> {
-        let Some(LoadedSearchManifest { manifest: seen, .. }) = self.load_manifest().await? else {
+        let Some(seen) = self.load_manifest().await? else {
             return Ok(());
         };
-        let listing = |followed: &Followed| followed.listed_to.is_some();
-        let (Some(from), false) = (
-            small_tail(&seen.segments),
-            seen.followed.as_ref().is_none_or(listing),
-        ) else {
+        let followed = seen.manifest.followed.is_some() && whole(&seen.manifest).is_ok();
+        let Some(from) = small_tail(&seen.manifest.segments).filter(|_| followed) else {
             return Ok(());
         };
-        let mut part = seen;
+        let mut part = seen.manifest;
         let small = part.segments.split_off(from);
         part.segments.clone_from(&small);
         let documents = self.collect_live_documents(&part).await?;
@@ -183,7 +194,7 @@ impl SearchActorService {
             None
         } else {
             Some(SegmentBuilder::rebuild_prepared(
-                format!("merge-g{:08}", part.generation),
+                segment_name("merge", part.generation, Some(&seen.sha256)),
                 part.analyzer.clone(),
                 part.embedding.clone(),
                 &documents,
@@ -258,7 +269,11 @@ impl SearchActorService {
             None
         } else {
             let encoded = SegmentBuilder::build_with_config(
-                format!("follow-g{:08}", next.generation),
+                segment_name(
+                    "follow",
+                    next.generation,
+                    next.parent_manifest_sha256.as_deref(),
+                ),
                 next.analyzer.clone(),
                 next.embedding.clone(),
                 &changes.documents,

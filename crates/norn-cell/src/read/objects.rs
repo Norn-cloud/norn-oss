@@ -564,6 +564,37 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<BTreeSet<String>, CellError> {
+        let fetch = i64::try_from(limit)
+            .unwrap_or(MAX_SAFE_INTEGER)
+            .min(MAX_SAFE_INTEGER);
+        let (extra, more): (&str, Vec<SqlValue>) = match after {
+            _ if limit == 0 => return Ok(BTreeSet::new()),
+            Some(after) => (
+                " AND {id} > ?3 ORDER BY {id} LIMIT ?4",
+                vec![after.into(), fetch.into()],
+            ),
+            None => (" ORDER BY {id} LIMIT ?3", vec![fetch.into()]),
+        };
+        self.type_ids(world, object_type, extra, more)
+    }
+
+    pub(crate) fn last_type_id(
+        &self,
+        world: &str,
+        object_type: &str,
+    ) -> Result<Option<String>, CellError> {
+        let last = " ORDER BY {id} DESC LIMIT 1";
+        let ids: BTreeSet<String> = self.type_ids(world, object_type, last, Vec::new())?;
+        Ok(ids.into_iter().next())
+    }
+
+    fn type_ids(
+        &self,
+        world: &str,
+        object_type: &str,
+        extra: &str,
+        more: Vec<SqlValue>,
+    ) -> Result<BTreeSet<String>, CellError> {
         self.check_live()?;
         let root = self
             .model
@@ -571,12 +602,6 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .into_iter()
             .next()
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
-        if limit == 0 {
-            return Ok(BTreeSet::new());
-        }
-        let fetch = i64::try_from(limit)
-            .unwrap_or(MAX_SAFE_INTEGER)
-            .min(MAX_SAFE_INTEGER);
         let types_json = serde_json::to_string(
             &self
                 .model
@@ -586,17 +611,10 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                 .collect::<Vec<_>>(),
         )?;
         let id_col = quote_identifier(ID_COLUMN);
-        let (extra, args): (&str, Vec<SqlValue>) = if let Some(after) = after {
-            (
-                " AND {id} > ?3 ORDER BY {id} LIMIT ?4",
-                vec![world.into(), types_json.into(), after.into(), fetch.into()],
-            )
-        } else {
-            (
-                " ORDER BY {id} LIMIT ?3",
-                vec![world.into(), types_json.into(), fetch.into()],
-            )
-        };
+        let args: Vec<SqlValue> = [world.into(), types_json.into()]
+            .into_iter()
+            .chain(more)
+            .collect();
         let sql = format!(
             "SELECT {id_col} FROM {} WHERE {} = ?1 AND {} IN (SELECT value FROM json_each(?2)){}",
             quote_identifier(&root.table),

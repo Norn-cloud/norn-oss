@@ -2,13 +2,15 @@ use std::sync::{MutexGuard, PoisonError};
 
 use anyhow::{Context as _, ensure};
 use norn_api::scope::CellScope;
-use norn_cell::search::SearchDocument;
+use norn_cell::search::{Listed, SearchDocument, SearchMode, SearchQuery};
 
 use super::*;
 use crate::blob_store::{
     BlobError, DisaggregatedBlobStore, InMemoryBlobStore, ObjectVersion, StorageScope,
 };
-use crate::search_actor::SEARCH_DEFAULT_CACHE_BYTES;
+use crate::search_actor::{
+    SEARCH_DEFAULT_CACHE_BYTES, SearchCompactRequest, resolve_live_doc_refs, without_records,
+};
 
 const KIND: &str = "shelf.Note";
 const PAGE: usize = 2;
@@ -164,11 +166,18 @@ impl ModelCell {
             }
             _ => {
                 let from = known.and_then(|known| known.listed_to.as_ref());
-                let after = |name: &&String| from.is_none_or(|(_, last)| *name > last);
-                let page: Vec<String> = held.keys().filter(after).take(PAGE).cloned().collect();
-                let more = held.keys().filter(after).count() > PAGE;
+                let last = held.keys().next_back().cloned().unwrap_or_default();
+                let until = from.map_or(last, |from| from.until.clone());
+                let asked =
+                    |name: &&String| **name <= until && from.is_none_or(|from| **name > from.after);
+                let page: Vec<String> = held.keys().filter(asked).take(PAGE).cloned().collect();
+                let more = held.keys().filter(asked).count() > PAGE;
                 let last = page.last().filter(|_| more);
-                let listed_to = last.map(|last| (KIND.to_owned(), last.clone()));
+                let listed_to = last.map(|last| Listed {
+                    root: KIND.to_owned(),
+                    after: last.clone(),
+                    until: until.clone(),
+                });
                 (known.map_or(saved, |known| known.through), listed_to, page)
             }
         };
@@ -236,7 +245,30 @@ async fn follow(store: &Arc<Dying>, cell: &ModelCell, last: usize) -> Result<()>
     };
     let service = service(store)?;
     service.follow(ask).await?;
-    Ok(service.merge_small(&Mutex::default()).await?)
+    let before = names(service.load_manifest().await?.as_ref());
+    service.merge_small(&Mutex::default()).await?;
+    let after = service.load_manifest().await?;
+    let last = names(after.as_ref()).pop();
+    let (Some(after), Some(merged)) = (after, last.filter(|last| !before.contains(last))) else {
+        return Ok(());
+    };
+    let segments = service.load_segment_headers(&after.manifest).await?;
+    let place = segments.len().saturating_sub(1);
+    let live = resolve_live_doc_refs(&segments, &after.manifest);
+    let live = live.values().filter(|live| live.segment_idx == place);
+    let stored = segments.last().map_or(0, |last| last.doc_meta.docs.len());
+    ensure!(
+        live.count() == stored,
+        "{merged} holds more than live records"
+    );
+    Ok(())
+}
+
+fn names(loaded: Option<&LoadedSearchManifest>) -> Vec<String> {
+    let segments = loaded
+        .into_iter()
+        .flat_map(|loaded| &loaded.manifest.segments);
+    segments.map(|entry| entry.segment_id.clone()).collect()
 }
 
 async fn holds_exactly(store: &Arc<Dying>, cell: &ModelCell) -> Result<()> {
@@ -316,6 +348,11 @@ fn an_index_stopped_at_any_call_follows_its_cell_again() -> Result<()> {
     }
     let many = |from: u8, to: u8| (from..to).map(|record| Save::Put(record % 5));
     plans.push((many(0, 20).collect(), many(20, 40).collect()));
+    let distinct = (20..40).map(Save::Put);
+    let fewer = (20..30).map(Save::Delete).chain((30..40).map(Save::Put));
+    plans.push((Vec::new(), vec![Save::Put(0)]));
+    plans.push((vec![Save::Put(0)], distinct.clone().collect()));
+    plans.push((vec![Save::Put(0)], distinct.chain(fewer).collect()));
     let remade = many(20, 24).chain([Save::NewDefinitions]);
     plans.push((many(0, 20).collect(), remade.collect()));
     let restored = [Save::Restore(6)].into_iter().chain(many(1, 9));
@@ -361,6 +398,161 @@ fn a_search_waits_for_its_cell_instead_of_answering_early() -> Result<()> {
                 "answered without its cell"
             );
             anyhow::Ok(())
+        })
+    })
+}
+
+fn now<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(work)
+}
+
+fn filled(records: std::ops::Range<u8>) -> ModelCell {
+    let mut cell = ModelCell::default();
+    for record in records {
+        cell.save(Save::Put(record));
+    }
+    cell
+}
+
+#[test]
+fn a_compaction_stopped_while_the_cell_is_asked_loses_nothing() -> Result<()> {
+    crate::check_oracle([false, true], |named| {
+        now(async {
+            for last in 0_usize.. {
+                let (store, mut cell) = (Arc::new(Dying::default()), filled(10..16));
+                follow(&store, &cell, usize::MAX).await?;
+                cell.save(Save::Put(1));
+                let service = service(&store)?;
+                let loaded = service.load_manifest().await?.context("no manifest")?;
+                let next = loaded.manifest.generation.saturating_add(2);
+                let request = SearchCompactRequest {
+                    compacted_segment_id: named.then(|| format!("follow-g{next:08}")),
+                    ..SearchCompactRequest::default()
+                };
+                let compacted = std::cell::Cell::new(false);
+                let ask = |followed: Option<Followed>| {
+                    let changes = cell.changes(followed.as_ref());
+                    let (service, store, request) = (&service, &store, &request);
+                    let compacted = &compacted;
+                    async move {
+                        store.live(last);
+                        compacted.set(service.compact(request).await.is_ok());
+                        store.live(usize::MAX);
+                        Ok::<_, SearchError>(changes)
+                    }
+                };
+                let _moved = service.follow(ask).await;
+                let place = || format!("stopped after {last} calls");
+                follow(&store, &cell, usize::MAX)
+                    .await
+                    .with_context(place)?;
+                holds_exactly(&store, &cell).await.with_context(place)?;
+                if compacted.get() {
+                    return Ok(());
+                }
+            }
+            anyhow::Ok(())
+        })
+    })
+}
+
+#[test]
+fn a_merge_never_undoes_a_rebuild() -> Result<()> {
+    crate::check_oracle([Save::NewDefinitions, Save::Restore(5)], |change| {
+        now(async {
+            let (store, mut cell) = (Arc::new(Dying::default()), filled(10..30));
+            store.live(usize::MAX);
+            let service = service(&store)?;
+            let asks = |cell: ModelCell| {
+                move |followed: Option<Followed>| {
+                    std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
+                }
+            };
+            service.follow(asks(cell.clone())).await?;
+            cell.save(change);
+            for record in 15..25 {
+                cell.save(Save::Put(record));
+            }
+            let following = Mutex::default();
+            let turn = following.lock().await;
+            let rebuild = async {
+                let followed = service.follow(asks(cell.clone())).await;
+                drop(turn);
+                followed
+            };
+            let merge = service.merge_small(&following);
+            tokio::try_join!(merge, rebuild)?;
+            follow(&store, &cell, usize::MAX).await?;
+            holds_exactly(&store, &cell).await
+        })
+    })
+}
+
+#[test]
+fn a_search_reads_no_unfinished_list_and_the_manifest_names_no_record() -> Result<()> {
+    crate::check_oracle(2..9_usize, |pages| {
+        now(async {
+            let store = Arc::new(Dying::default());
+            store.live(usize::MAX);
+            let (service, cell) = (service(&store)?, filled(10..30));
+            let answers = std::cell::Cell::new(0_usize);
+            let ask = |followed: Option<Followed>| {
+                answers.set(answers.get().saturating_add(1));
+                let gone = SearchError::Storage("the cell is gone".to_owned());
+                let changes = cell.changes(followed.as_ref());
+                std::future::ready((answers.get() < pages).then_some(changes).ok_or(gone))
+            };
+            ensure!(service.follow(ask).await.is_err(), "the list is finished");
+            let query = SearchQuery {
+                mode: SearchMode::Bm25Wand,
+                text: Some("text".to_owned()),
+                vector: None,
+                substring: None,
+                filters: Vec::new(),
+                top_k: 10,
+                include_snippets: false,
+            };
+            let headers = http::HeaderMap::new();
+            let answer = service.governed_query(&query, &headers);
+            ensure!(
+                matches!(answer.await, Err(SearchError::SnapshotMoved)),
+                "a search read an unfinished list"
+            );
+            let mut stored = service.load_manifest().await?.context("no manifest")?;
+            stored.manifest.record_tombstone(KIND, "n10", u64::MAX);
+            let shown = serde_json::to_string(&without_records(stored.manifest))?;
+            ensure!(
+                !(10..30).any(|record| shown.contains(&format!("\"n{record}\""))),
+                "the manifest names a record: {shown}"
+            );
+            anyhow::Ok(())
+        })
+    })
+}
+
+#[test]
+fn a_search_catches_up_although_saves_go_on() -> Result<()> {
+    crate::check_oracle([0, 9], |held| {
+        now(async {
+            let store = Arc::new(Dying::default());
+            store.live(usize::MAX);
+            let service = service(&store)?;
+            let cell = std::cell::RefCell::new(filled(10..10 + held));
+            let next = std::cell::Cell::new(50_u8);
+            let ask = |followed: Option<Followed>| {
+                let changes = cell.borrow().changes(followed.as_ref());
+                for _ in 0..=PAGE {
+                    cell.borrow_mut().save(Save::Put(next.get()));
+                    next.set(next.get().saturating_add(1));
+                }
+                let endless = SearchError::Storage("the cell is asked for ever".to_owned());
+                std::future::ready((next.get() < 90).then_some(changes).ok_or(endless))
+            };
+            service.follow(ask).await?;
+            follow(&store, &cell.take(), usize::MAX).await
         })
     })
 }

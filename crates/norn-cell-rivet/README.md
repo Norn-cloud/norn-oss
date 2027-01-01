@@ -51,13 +51,14 @@ The search index follows its workspace. Each `POST /v2/search/query` first
 fetches what was saved since the last one. If that isn't done within two
 seconds, the query gets a 503 with `search.catching_up`. Send it again: the
 index goes on in the background. A first search, new definitions, a restored
-workspace or a new version of the word rules starts a full rebuild, and large
-workspaces answer 503 until it is done. A query can take longer while small
+workspace, a new version of the word rules or many deletions start a full
+rebuild, and large workspaces answer 503 until it is done. A query can take longer while small
 parts of the index are being merged or an admin runs `POST /v2/search/compact`.
 
 Text fields are searched, and choice fields can be used in filters. Marked
 fields, and records that only some people may know about, stay out of the index.
-One record adds at most 256 KB of text; fields beyond that are not found.
+A record without text fields is not found. One record adds at most 256 KB,
+counting its field names; fields beyond that are not found.
 Filters match values up to 256 bytes. Text that is changed, deleted or marked
 later is no longer found, but its old copy stays in `NORN_LAKE_DIR` until that
 part of the index is rewritten. Words match in any letter case and with or
