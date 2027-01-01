@@ -408,6 +408,7 @@ pub fn admit_submission(
     admitted.map_err(|refusal| match refusal {
         KernelRefusal::Refused(findings) => refused(placed(&findings, &tenant)),
         KernelRefusal::Invalid(detail) => unservable(detail),
+        KernelRefusal::TooLarge(limit) => crate::cell_definitions::set_too_large(limit),
     })
 }
 
@@ -495,7 +496,7 @@ fn receipt<E: SqlEngine>(
 #[doc = " `cell.provision_conflict` (409) when the engine already holds a cell"]
 #[doc = " provisioned from something else; `host.error` (500) for a storage failure,"]
 #[doc = " which leaves the engine as it was."]
-#[utoipa::path(post, path = "/v1/cell:provision", params(ScopeQuery), request_body = ProvisionRequest, responses((status = 200, description = "The cell was provisioned, or already holds exactly this submission.", body = ProvisionReceipt), (status = 400, description = "The request was refused as invalid, or carries an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied.", body = Refusal), (status = 405, description = "The request was refused: the route takes POST.", body = Refusal), (status = 409, description = "The request was refused: the cell holds other definitions, or the submission names another trusted base.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound.", body = Refusal), (status = 422, description = "The request was refused: the definitions are not admissible.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused: the scope's stored cell cannot be opened, or a change of definitions is still being checked (`defs.busy`, retryable).", body = Refusal)))]
+#[utoipa::path(post, path = "/v1/cell:provision", params(ScopeQuery), request_body = ProvisionRequest, responses((status = 200, description = "The cell was provisioned, or already holds exactly this submission.", body = ProvisionReceipt), (status = 400, description = "The request was refused as invalid, or carries an artifact in a reserved namespace.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied.", body = Refusal), (status = 405, description = "The request was refused: the route takes POST.", body = Refusal), (status = 409, description = "The request was refused: the cell holds other definitions, or the submission names another trusted base.", body = Refusal), (status = 413, description = "The request was refused: the body exceeds the host bound, or the installed definitions together would be too large (`defs.set_too_large`).", body = Refusal), (status = 422, description = "The request was refused: the definitions are not admissible.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused: the scope's stored cell cannot be opened, or a change of definitions is still being checked (`defs.busy`, retryable).", body = Refusal)))]
 pub fn provision_cell<E: SqlEngine>(
     engine: E,
     scope: &CellScope,
@@ -655,6 +656,39 @@ mod tests {
                 .iter()
                 .any(|d| d.code == codes::SCOPE_CONFLICT)
         );
+    }
+
+    #[hegel::test(crate::hegel_cases(12))]
+    fn a_first_setup_is_accepted_exactly_when_its_set_fits(tc: hegel::TestCase) {
+        use serde_json::json;
+        let entity = json!({"irVersion": "0.1", "artifactId": "shop.Item.entity", "kind": "entity",
+            "namespace": "shop", "name": "Item", "version": "1.0.0", "lifecycle": "draft",
+            "scope": {"orgId": "org_a", "environmentId": "prod"}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk"},
+            "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.Item",
+                "properties": [{"id": "label", "type": {"kind": "text"}}]}}});
+        let artifacts = tc.draw(gs::booleans()).then_some(entity);
+        let submit = |changes: ChangeLock| {
+            let base = TrustedBase::from_sources(&[UNITS]).unwrap();
+            let body =
+                json!({"baseSha256": base.sha256(), "artifacts": Vec::from_iter(&artifacts)});
+            admit_submission(&base, &cell(), &body.to_string(), &changes.whenever_free())
+        };
+        let whole = submit(ChangeLock::default()).unwrap().canonical_set().len();
+        let limit = whole
+            .saturating_add(1)
+            .saturating_sub(tc.draw(crate::ints(0_usize, 3)));
+        match submit(ChangeLock::at_most(limit)) {
+            Ok(admitted) => {
+                assert_eq!(admitted.canonical_set().len(), whole);
+                assert!(whole <= limit, "{whole} at {limit}");
+            }
+            Err(refused) => {
+                let code = crate::cell_definitions::codes::SET_TOO_LARGE;
+                assert_eq!((refused.status, refused.code.as_str()), (413, code));
+                assert!(whole > limit, "{whole} at {limit}");
+            }
+        }
     }
 
     #[test]
