@@ -215,21 +215,48 @@ fn classified_projection(file: &syn::File) -> bool {
         })?)
     }",
         )
-        && same_body(
-            file,
-            "project_classified",
-            r"{
-        if check.held || !self.permits_identity(check)? { return Ok(None); }
+        && projected_row(file)
+}
+
+fn projected_row(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "project_classified",
+        r"{
+        if check.held || !self.permits_identity(check)? {
+            return Ok(None);
+        }
         let rec = check.record;
-        let Some(markings) = check.markings.as_ref() else { return Ok(None); };
-        let fields = rec.values.iter().filter(|(f, _)| {
-            markings.get(*f).is_some_and(|ids| self.permits(ids.iter().map(String::as_str)))
-        }).map(|(f, v)| (f.clone(), DisclosedField(v.clone()))).collect();
-        Ok(Some(DisclosedRow {
-            object_type: rec.object_type.clone(), id: rec.id.clone(), fields,
+        let Some(markings) = check.markings.as_ref() else {
+            return Ok(None);
+        };
+        let fields: Vec<_> = rec
+            .values
+            .iter()
+            .map(|(name, value)| RowField {
+                key: name.as_str(),
+                value,
+                markings: markings
+                    .get(name)
+                    .map(|ids| ids.iter().map(String::as_str).collect()),
+            })
+            .collect();
+        let shown = project_row(&fields, |id: &&str| self.permits([*id]));
+        let matched = matches_filter(filter, |name| {
+            shown
+                .iter()
+                .find_map(|(key, value)| (*key == name).then_some(*value))
+        });
+        Ok(matched.then(|| DisclosedRow {
+            object_type: rec.object_type.clone(),
+            id: rec.id.clone(),
+            fields: shown
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), DisclosedField(value.clone())))
+                .collect(),
         }))
     }",
-        )
+    )
 }
 
 fn queried_withheld(file: &syn::File) -> bool {
@@ -657,11 +684,18 @@ mod tests {
             ("check.held ||", "false ||"),
             ("!check.held &&", "true &&"),
             ("row.version != version", "false"),
-            (".get(*f)", ".get(another)"),
+            (".get(name)\n", ".get(another)\n"),
             (
-                "is_some_and(|ids| self.permits(ids.iter().map(String::as_str)))",
-                "is_none_or(|ids| self.permits(ids.iter().map(String::as_str)))",
+                ".map(|ids| ids.iter().map(String::as_str).collect())",
+                ".map(|_| Vec::new())",
             ),
+            ("self.permits([*id])", "true"),
+            (
+                "matches_filter(filter, |name|",
+                "matches_filter(other, |name|",
+            ),
+            ("matched.then(||", "true.then(||"),
+            ("fields: shown", "fields: fields"),
         ] {
             let mutant = source.replace(old, new);
             assert_ne!(source, mutant, "{old}");
