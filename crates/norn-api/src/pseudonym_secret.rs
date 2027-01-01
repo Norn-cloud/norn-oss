@@ -85,6 +85,7 @@ fn open(_path: &Path) -> Result<std::fs::File, String> {
 mod laws {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
+    use norn_testkit::finite::check_oracle;
     use rustix::fs::FileType;
 
     use super::*;
@@ -97,7 +98,7 @@ mod laws {
 
     #[test]
     fn only_an_owners_private_regular_file_is_fit() -> Checked {
-        for kind in [
+        let kinds = [
             FileType::RegularFile,
             FileType::Directory,
             FileType::Symlink,
@@ -105,7 +106,8 @@ mod laws {
             FileType::Socket,
             FileType::CharacterDevice,
             FileType::BlockDevice,
-        ] {
+        ];
+        check_oracle(kinds, |kind| {
             for access in 0..=0o7777 {
                 for (owner, runner) in [(0, 0), (7, 7), (0, 7), (7, 0)] {
                     let fit = unfit(kind.as_raw_mode() | access, owner, runner).is_none();
@@ -117,13 +119,13 @@ mod laws {
                     })?;
                 }
             }
-        }
-        Ok(())
+            Checked::Ok(())
+        })
     }
 
     #[test]
     fn a_secret_is_one_line_of_printable_characters() -> Checked {
-        for length in [0_usize, 1, 31, 32, 33, 4_095, 4_096, 4_097] {
+        check_oracle([0_usize, 1, 31, 32, 33, 4_095, 4_096, 4_097], |length| {
             for byte in 0..=u8::MAX {
                 for at in [0, length / 2, length.saturating_sub(1)] {
                     let mut line = vec![b'k'; length];
@@ -140,8 +142,8 @@ mod laws {
                     })?;
                 }
             }
-        }
-        Ok(())
+            Checked::Ok(())
+        })
     }
 
     #[test]
@@ -150,7 +152,7 @@ mod laws {
         let path = folder.path().join("secret");
         let alias = folder.path().join("alias");
         symlink(&path, &alias)?;
-        for length in [31, 32, 4_096, 4_097] {
+        check_oracle([31, 32, 4_096, 4_097], |length| {
             for (ending, allowed) in [
                 ("", true),
                 ("\n", true),
@@ -172,7 +174,8 @@ mod laws {
                     "a link was followed".to_owned()
                 })?;
             }
-        }
+            Checked::Ok(())
+        })?;
         std::fs::write(&path, "k".repeat(32))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))?;
         must(PseudonymSecret::read(&path).is_err(), || {

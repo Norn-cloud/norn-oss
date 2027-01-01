@@ -54,7 +54,7 @@ mod laws {
             ("POST", "/v9/unknown", false),
             ("DELETE", PROJECTIONS, false),
         ];
-        for (method, path, reads) in known.chain(others) {
+        crate::check_oracle(known.chain(others), |(method, path, reads)| {
             let request = HttpRequest {
                 method: method.to_owned(),
                 path: path.to_owned(),
@@ -81,7 +81,7 @@ mod laws {
                     guarded.get()
                 );
             }
-        }
-        Ok(())
+            anyhow::Ok(())
+        })
     }
 }

@@ -63,3 +63,13 @@ pub fn registry_with_storage(services: StorageServices) -> rivetkit::Registry {
     }
     registry
 }
+
+#[cfg(test)]
+fn check_oracle<T, E>(
+    domain: impl IntoIterator<Item = T>,
+    law: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty oracle domain");
+    cases.try_for_each(law)
+}

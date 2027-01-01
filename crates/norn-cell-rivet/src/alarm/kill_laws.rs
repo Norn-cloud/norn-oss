@@ -363,11 +363,13 @@ async fn pass(world: Arc<World>, alarm: Arc<Alarm>, pause: i64, due: usize, now:
 
 async fn ring(world: Arc<World>, alarm: Arc<Alarm>, pause: i64) {
     let mut passes = JoinSet::new();
+    let mut opening = true;
     loop {
         let event = world.facts().events.values().min().copied();
         let now = world.time();
         let wait = async {
             match event {
+                _ if opening => {}
                 Some(at) => {
                     let wait = u64::try_from(at.saturating_sub(now)).unwrap_or(0);
                     sleep(Duration::from_millis(wait)).await;
@@ -392,6 +394,7 @@ async fn ring(world: Arc<World>, alarm: Arc<Alarm>, pause: i64) {
             sleep(Duration::from_secs(1)).await;
             continue;
         };
+        opening = false;
         {
             let mut facts = world.facts();
             facts.sync(world.time());
@@ -567,10 +570,44 @@ fn latest(facts: &Facts, order: &Order, killed: i64) -> i64 {
     };
     order
         .due
-        .max(killed)
         .max(order.saved.saturating_add(MINUTE))
         .max(facts.tried.saturating_add(MINUTE))
         .saturating_add(after)
+        .max(killed)
+}
+
+async fn everything_ends(world: &World, engine: i64, end: i64) -> Result<()> {
+    let wait = engine.saturating_sub(world.time());
+    sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
+    let world = Arc::new(world.restarted());
+    let mut tasks = JoinSet::new();
+    let _alarm = begin(&world, &mut tasks, 0).await?;
+    let wait = end.saturating_sub(world.time()).saturating_add(5 * SECOND);
+    sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
+    {
+        let facts = world.facts();
+        ensure!(
+            facts.orders.is_empty() && facts.done == facts.saved,
+            "{} of {} timers ran after the restart",
+            facts.done,
+            facts.saved
+        );
+    }
+    let quiet = LAST_MS.saturating_add(2 * MINUTE);
+    sleep(Duration::from_millis(u64::try_from(quiet).unwrap_or(0))).await;
+    tasks.shutdown().await;
+    let now = world.time();
+    let mut facts = world.facts();
+    let spoken = facts.spoken;
+    facts.hear(now, spoken);
+    let engine = facts.engine.wakes(now);
+    ensure!(
+        engine.is_none() && facts.events.is_empty() && facts.row.is_none(),
+        "with no timer left, the engine wakes at {engine:?}, {} events and the row {:?} stay",
+        facts.events.len(),
+        facts.row
+    );
+    Ok(())
 }
 
 async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize, bool)> {
@@ -651,46 +688,45 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
         facts.failing_turns = 0;
         (facts.steps, std::mem::take(&mut facts.dead), engine, end)
     };
-    let (Some(engine), Some(end)) = (engine, end) else {
+    let Some(engine) = engine else {
         return Ok((steps, killed));
     };
-    let wait = engine.saturating_sub(world.time());
-    sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
-    let world = Arc::new(world.restarted());
-    let mut tasks = JoinSet::new();
-    let _alarm = begin(&world, &mut tasks, 0).await?;
-    let wait = end.saturating_sub(world.time()).saturating_add(5 * SECOND);
-    sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
-    tasks.shutdown().await;
-    let facts = world.facts();
-    ensure!(
-        facts.orders.is_empty() && facts.done == facts.saved,
-        "{} of {} timers ran after the restart",
-        facts.done,
-        facts.saved
-    );
-    drop(facts);
+    let end = end.unwrap_or(engine);
+    everything_ends(&world, engine, end).await?;
     Ok((steps, killed))
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_saved_timer_survives_a_kill_at_every_step() -> Result<()> {
+async fn every_kill(plan: Plan) -> Result<[usize; 2]> {
     let (mut kills, mut refusals) = (0_usize, 0_usize);
-    for plan in plans() {
-        let (steps, _) = one_life(plan, 0, 0)
+    let (steps, _) = one_life(plan, 0, 0)
+        .await
+        .with_context(|| format!("{plan:?} without a kill"))?;
+    for kill_at in 1..=steps {
+        let (_, killed) = one_life(plan, kill_at, 0)
             .await
-            .with_context(|| format!("{plan:?} without a kill"))?;
-        for kill_at in 1..=steps {
-            let (_, killed) = one_life(plan, kill_at, 0)
-                .await
-                .with_context(|| format!("{plan:?} killed at step {kill_at}"))?;
-            kills = kills.saturating_add(usize::from(killed));
-            let (_, killed) = one_life(plan, kill_at, kill_at.saturating_sub(4))
-                .await
-                .with_context(|| format!("{plan:?} refused, then killed at step {kill_at}"))?;
-            refusals = refusals.saturating_add(usize::from(killed));
-        }
+            .with_context(|| format!("{plan:?} killed at step {kill_at}"))?;
+        kills = kills.saturating_add(usize::from(killed));
+        let (_, killed) = one_life(plan, kill_at, kill_at.saturating_sub(4))
+            .await
+            .with_context(|| format!("{plan:?} refused, then killed at step {kill_at}"))?;
+        refusals = refusals.saturating_add(usize::from(killed));
     }
+    Ok([kills, refusals])
+}
+
+#[test]
+fn a_saved_timer_survives_a_kill_at_every_step() -> Result<()> {
+    let (mut kills, mut refusals) = (0_usize, 0_usize);
+    crate::check_oracle(plans(), |plan| {
+        let [killed, refused] = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()?
+            .block_on(every_kill(plan))?;
+        kills = kills.saturating_add(killed);
+        refusals = refusals.saturating_add(refused);
+        anyhow::Ok(())
+    })?;
     ensure!(
         kills > 1_000 && refusals > 1_000,
         "{kills} and {refusals} kills"
