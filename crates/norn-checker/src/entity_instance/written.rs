@@ -108,6 +108,24 @@ pub fn holds_json(ty: &CoreType) -> bool {
     }
 }
 
+fn holds_time(ty: &CoreType) -> bool {
+    match ty {
+        CoreType::Instant | CoreType::Duration => true,
+        CoreType::Option { inner } => holds_time(inner),
+        CoreType::List { elem, .. } => holds_time(elem),
+        CoreType::Record { members } => members.values().any(holds_time),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Date
+        | CoreType::JsonExt => false,
+    }
+}
+
 const fn is_optional(ty: &CoreType) -> bool {
     matches!(ty, CoreType::Option { .. })
 }
@@ -342,9 +360,8 @@ impl EffectiveProperty {
             CoreType::Record { .. }
             | CoreType::List { .. }
             | CoreType::JsonExt
-            | CoreType::Duration
             | CoreType::Text { .. }
-                if held.is_some_and(|held| self.keeps(held)) =>
+                if !holds_time(written) && held.is_some_and(|held| self.keeps(held)) =>
             {
                 true
             }

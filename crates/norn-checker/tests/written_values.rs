@@ -830,20 +830,26 @@ fn a_required_value_behind_a_link_that_can_be_missing_is_named() {
 #[test]
 fn a_stored_list_is_sure_to_fit_a_field_with_the_same_limits() {
     let whole = json!({"kind": "json-ext"});
-    let list = json!({"kind": "list", "maxLen": 4, "elem": {"kind": "bool"}});
+    let list = |kind: &str| json!({"kind": "list", "maxLen": 4, "elem": {"kind": kind}});
     let kinds = [
-        (json!({"kind": "json-ext"}), whole),
-        (json!({"kind": "json-ext"}), list),
-        (json!({"kind": "duration"}), json!({"kind": "duration"})),
+        (json!({"kind": "json-ext"}), whole, true),
+        (json!({"kind": "json-ext"}), list("bool"), true),
+        (json!({"kind": "json-ext"}), list("instant"), false),
+        (json!({"kind": "json-ext"}), list("duration"), false),
+        (
+            json!({"kind": "duration"}),
+            json!({"kind": "duration"}),
+            false,
+        ),
     ];
     check_property([false, true], |marked| {
-        for (kind, ty) in &kinds {
+        for (kind, ty, is_sure) in &kinds {
             for [from, to] in [[false, false], [true, true], [false, true], [true, false]] {
                 let source = object(SOURCE, "from", kind, &json!({"nullable": from}), marked);
                 let target = object(TARGET, "held", kind, &json!({"nullable": to}), true);
                 let read = if from { optional(ty) } else { ty.clone() };
                 let found = told(&[source, target], &writes(&read));
-                let named = marked && (is(kind, "kind", "duration") || (from && !to));
+                let named = marked && (!is_sure || (from && !to));
                 let given = format!("{marked} {kind} {ty} {from} {to} {found:?}");
                 assert_eq!(found.len(), usize::from(named), "{given}");
             }
