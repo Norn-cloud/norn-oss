@@ -229,9 +229,6 @@ pub(super) fn read_kept<E: SqlEngine>(
     )
     .and_then(|answered| answered.json_rows())
     .map_err(|error| view_refusal(&view.view_id, error))?;
-    if let Some(read) = reading.opening {
-        read.set(read.get().saturating_add(examined));
-    }
     reading
         .answer(labels, closed, answered, version, None)
         .map(Some)

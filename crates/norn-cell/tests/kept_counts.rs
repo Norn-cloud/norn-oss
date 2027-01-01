@@ -30,7 +30,7 @@ use norn_cell::store::snapshots::SnapshotSource;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
-    MAIN_WORLD, MarkingDeclassification, Model, Portion, ProofStep, StoreOptions,
+    MAIN_WORLD, MarkingDeclassification, Model, ObjectRecord, Portion, ProofStep, StoreOptions,
 };
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
