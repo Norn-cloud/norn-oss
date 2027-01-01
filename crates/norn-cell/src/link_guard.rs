@@ -7,7 +7,8 @@ use norn_kernel::{
 };
 use norn_projections::ValueEncoding;
 use norn_projections::sqlite_ddl::{
-    OVERFLOW_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, WORLD_COLUMN, quote_identifier,
+    ID_COLUMN, OVERFLOW_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, TYPE_COLUMN, WORLD_COLUMN,
+    quote_identifier,
 };
 
 use crate::MAIN_WORLD;
@@ -229,7 +230,8 @@ pub(crate) fn has_link_target<S: SqlEngine>(
             .unwrap_or(usize::MAX)
             .saturating_add(1),
     );
-    let Some(targets) = reader.link_targets_with_versions(
+    let (decl, table) = reader.model().link(&src_ty, link)?;
+    let Some(targets) = reader.link_targets(
         MAIN_WORLD,
         &src_ty,
         link,
@@ -240,13 +242,39 @@ pub(crate) fn has_link_target<S: SqlEngine>(
     else {
         return Ok(None);
     };
-    if targets
-        .iter()
-        .any(|(k, ty, _)| !excluded.contains(&FactKey::new(reader.canonical_type(ty), k)))
-    {
-        return Ok(Some(true));
+    for target in &targets {
+        let written = reader.link_version_row(MAIN_WORLD, &table.table, &source.key, target)?;
+        let written = written.as_ref().map(|(_, written)| written.as_str());
+        let kind = reader.canonical_type(written.unwrap_or(decl.target.as_str()));
+        if !excluded.contains(&FactKey::new(kind, target.as_str())) {
+            return Ok(Some(true));
+        }
     }
     Ok((targets.len() < fetch).then_some(false))
+}
+
+fn sources_within<S: SqlEngine>(
+    reader: &HostReader<'_, S>,
+    held: &str,
+    limited: &str,
+) -> Result<String, CellError> {
+    let model = reader.model();
+    let kinds: Vec<_> = model
+        .object_types()
+        .filter(|def| model.is_a(def.name.as_str(), limited))
+        .map(|def| format!("'{}'", def.name.as_str().replace('\'', "''")))
+        .collect();
+    let records = model.table(reader.root_type(held)?)?;
+    Ok(format!(
+        " AND EXISTS (SELECT 1 FROM {} AS r WHERE r.{}=l.{} AND r.{}=l.{} AND r.{} IN ({}))",
+        quote_identifier(&records.table),
+        quote_identifier(WORLD_COLUMN),
+        quote_identifier(WORLD_COLUMN),
+        quote_identifier(ID_COLUMN),
+        quote_identifier(SOURCE_COLUMN),
+        quote_identifier(TYPE_COLUMN),
+        kinds.join(", "),
+    ))
 }
 
 pub(crate) fn has_link_source<S: SqlEngine>(
@@ -273,16 +301,23 @@ pub(crate) fn has_link_source<S: SqlEngine>(
     );
     let (fetch_sql, mut key_bytes) = (i64::try_from(fetch).unwrap_or(i64::MAX), 0_u64);
     for table in &reader.model().schema().link_tables {
-        if table.link.as_str() != link || table.source != *source_type {
+        let (held, limited) = (table.source.as_str(), source_type.as_str());
+        let whole = reader.model().is_a(held, limited);
+        if table.link.as_str() != link || !whole && !reader.model().is_a(limited, held) {
             continue;
         }
         let (decl, _) = reader.model().link(table.source.as_str(), link)?;
         if !reader.model().is_a(&concrete_target, decl.target.as_str()) {
             continue;
         }
+        let only = if whole {
+            String::new()
+        } else {
+            sources_within(reader, held, limited)?
+        };
         let rows = reader.conn.query(
             &format!(
-                "SELECT {} FROM {} INDEXED BY {} WHERE {}=?1 AND {}=?2 LIMIT ?3",
+                "SELECT l.{} FROM {} AS l INDEXED BY {} WHERE l.{}=?1 AND l.{}=?2{only} LIMIT ?3",
                 quote_identifier(SOURCE_COLUMN),
                 quote_identifier(&table.table),
                 quote_identifier(&format!("{}/target", table.table)),
