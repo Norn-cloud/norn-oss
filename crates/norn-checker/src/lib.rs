@@ -34,6 +34,7 @@ pub mod inherited_rules;
 pub mod interfaces;
 pub mod jdm_profile;
 pub mod join_graph;
+pub mod judged_fields;
 pub mod labels;
 pub mod law_honesty;
 pub mod lcwa;

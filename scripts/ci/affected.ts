@@ -29,15 +29,11 @@ import { scanWorkspaceTests } from "./test-tiers.ts"
 
 export const REPO = repoRootFromScript(import.meta.dir, 2)
 export const GROUPS = ["native-1", "native-2", "checks"] as const
-export const NATIVE_TEST_SHARDS = ["native-tests-1", "native-tests-2", "native-tests-3"] as const
-export const CHECKS_CLIPPY = new Set(["rust:clippy", "guard:clippy"])
-export const CHECKS_WASM = new Set(["wasm:target"])
-export const CHECKS_LINT = new Set([...CHECKS_CLIPPY, ...CHECKS_WASM])
-export const CHECKS_CELL = new Set(["wasm:compare-cell"])
+export const NATIVE_TEST_SHARDS = ["native-tests-1"] as const
+export const CHECKS_LINT = new Set(["rust:clippy", "guard:clippy", "wasm:target"])
 
-export const ARCHIVE_SUBSETS: Readonly<Record<"lint" | "cell", ReadonlySet<string>>> = {
+export const ARCHIVE_SUBSETS: Readonly<Record<"lint", ReadonlySet<string>>> = {
   lint: CHECKS_LINT,
-  cell: new Set([...CHECKS_CELL, "wasm:cell", "wasm:cell-conformance", "wasm:cell-oracle"]),
 }
 
 export const EXPLICIT_GROUPS = ["duckdb", "docs"] as const
@@ -118,12 +114,8 @@ export function isNativeTestShardGroup(group: string): boolean {
   return (NATIVE_TEST_SHARDS as readonly string[]).includes(group)
 }
 
-export function splitCell(targets: readonly string[]): boolean {
-  return targets.includes("wasm:compare-checker") && targets.some(t => CHECKS_CELL.has(t))
-}
-
 export function splitLint(targets: readonly string[]): boolean {
-  return targets.some(t => CHECKS_CLIPPY.has(t)) && targets.some(t => CHECKS_WASM.has(t))
+  return targets.includes("wasm:target") && targets.some(t => CHECKS_LINT.has(t) && t !== "wasm:target")
 }
 
 export function shardPackages(
@@ -274,10 +266,7 @@ export class Plan {
         isNativeTestShardGroup(group) ||
         group === "native-aux" ||
         group === "checks-lint" ||
-        group === "checks-clippy" ||
-        group === "checks-wasm" ||
-        group === "checks-runtime" ||
-        group === "checks-cell"
+        group === "checks-runtime"
       ) {
         let shard: string[]
         if (group.startsWith("native-")) {
@@ -289,20 +278,7 @@ export class Plan {
             return yield* Effect.fail(new ScriptError({ message: "PR shards require affected scope", exitCode: 1 }))
           }
           const checks = yield* getTargets("checks")
-          const cell = splitCell(checks)
-          const lintSplit = splitLint(checks)
-          shard = checks.filter(target => {
-            const bucket = CHECKS_LINT.has(target)
-              ? lintSplit
-                ? CHECKS_WASM.has(target)
-                  ? "checks-wasm"
-                  : "checks-clippy"
-                : "checks-lint"
-              : cell && CHECKS_CELL.has(target)
-                ? "checks-cell"
-                : "checks-runtime"
-            return group === bucket
-          })
+          shard = checks.filter(target => CHECKS_LINT.has(target) === (group === "checks-lint"))
         }
         if (shard.length === 0) {
           return yield* Effect.fail(new ScriptError({ message: `planned shard ${group} has no selected targets`, exitCode: 1 }))
@@ -425,16 +401,12 @@ export class Plan {
       if (splitChecks && !full && groups.includes("checks")) {
         const targets = yield* getTargets("checks")
         const allLint = targets.every(t => CHECKS_LINT.has(t))
-        const lintGroups = splitLint(targets) ? ["checks-clippy", "checks-wasm"] : ["checks-lint"]
         if (allLint) {
-          groups.splice(groups.indexOf("checks"), 1, ...lintGroups)
-        } else if (splitCell(targets)) {
-          groups.splice(groups.indexOf("checks"), 1)
-          groups.push("checks-runtime", "checks-cell")
-          if (targets.some(t => CHECKS_LINT.has(t))) {
-            groups.push(...lintGroups)
-          }
+          groups.splice(groups.indexOf("checks"), 1, "checks-lint")
         } else if (
+          (targets.includes("wasm:compare-checker") &&
+            targets.includes("wasm:compare-cell") &&
+            targets.some(t => CHECKS_LINT.has(t))) ||
           splitLint(targets) ||
           (targets.includes("wasm:target") &&
             targets.some(
@@ -445,7 +417,7 @@ export class Plan {
             ))
         ) {
           groups.splice(groups.indexOf("checks"), 1)
-          groups.push("checks-runtime", ...lintGroups)
+          groups.push("checks-runtime", "checks-lint")
         }
       }
       return groups
@@ -1142,7 +1114,7 @@ export function plannedSelection(
   })
 }
 
-export function taskArchives(cache: string, subset?: "lint" | "cell"): string[] {
+export function taskArchives(cache: string, subset?: "lint"): string[] {
   const statesDir = join(cache, "states")
   if (!existsSync(statesDir)) return []
   const archives = new Set<string>()
@@ -1831,11 +1803,11 @@ export function runAffected(
     }
 
     if (cmd === "task-archives") {
-      let subset: "lint" | "cell" | undefined
+      let subset: "lint" | undefined
       for (let i = 0; i < rest.length; i += 1) {
         if (rest[i] === "--subset") {
           const val = rest[i + 1]
-          if (val !== "lint" && val !== "cell") {
+          if (val !== "lint") {
             return yield* Effect.fail(new ScriptError({ message: `invalid --subset: ${val ?? ""}`, exitCode: 2 }))
           }
           subset = val
