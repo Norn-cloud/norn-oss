@@ -24,6 +24,8 @@ enum Part {
     Form,
     Limit,
     Length,
+    Pattern,
+    Again,
     Narrower,
     Judged,
     Unique,
@@ -34,13 +36,15 @@ enum Part {
     Status,
 }
 
-const PARTS: [Part; 14] = [
+const PARTS: [Part; 16] = [
     Part::Copied,
     Part::Linked,
     Part::Held,
     Part::Form,
     Part::Limit,
     Part::Length,
+    Part::Pattern,
+    Part::Again,
     Part::Narrower,
     Part::Judged,
     Part::Unique,
@@ -67,6 +71,8 @@ impl Part {
             | Self::Form
             | Self::Limit
             | Self::Length
+            | Self::Pattern
+            | Self::Again
             | Self::Narrower
             | Self::Judged
             | Self::Unique => "can refuse the written value",
@@ -75,9 +81,14 @@ impl Part {
 
     const fn refuses(self, end: usize, is_high: bool) -> bool {
         match self {
-            Self::Form | Self::Limit | Self::Length | Self::Read | Self::Guard | Self::Later => {
-                is_high
-            }
+            Self::Form
+            | Self::Limit
+            | Self::Length
+            | Self::Pattern
+            | Self::Again
+            | Self::Read
+            | Self::Guard
+            | Self::Later => is_high,
             Self::Missing => end == 1,
             Self::Copied
             | Self::Linked
@@ -127,9 +138,15 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
         fields.push(json!({"id": name, "type": time,
             "constraints": {"nullable": true}, "markings": markings}));
     }
+    let has_pattern = matches!(part, Part::Pattern | Part::Again);
     for (name, longest) in [("note", 4), ("brief", 2)] {
+        let limits = if has_pattern {
+            json!({"nullable": true, "maxLength": 4, "pattern": "^in"})
+        } else {
+            json!({"nullable": true, "maxLength": longest})
+        };
         fields.push(json!({"id": name, "type": {"kind": "text"},
-            "constraints": {"nullable": true, "maxLength": longest}, "markings": markings}));
+            "constraints": limits, "markings": markings}));
     }
     for at in [0, 2] {
         fields[at]["markings"] = markings.clone();
@@ -215,10 +232,11 @@ fn asking(part: Part, marked: bool, alone: bool) -> Result<Vec<Value>, Failure> 
             let lets = json!([read(&narrow, &[], "copied")]);
             ("kept", narrow, 0, lets)
         }
-        Part::Length => {
+        Part::Length | Part::Pattern | Part::Again => {
             let ty = optional(&words());
             let lets = json!([read(&ty, &[], "note")]);
-            ("brief", ty, 0, lets)
+            let property = if part == Part::Again { "note" } else { "brief" };
+            (property, ty, 0, lets)
         }
         Part::Held => {
             let ty = optional(&instant);

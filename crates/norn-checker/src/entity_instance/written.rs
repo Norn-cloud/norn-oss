@@ -5,7 +5,7 @@ use norn_ir::v2::core::{CoreProgram, Literal, Op, ReadPath};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
     ISO_4217, InterfaceName, ObjectTypeName, PropertyConstraints, PropertyType,
-    ResourceLimitProfile, RuntimeValue,
+    ResourceLimitProfile, RuntimeValue, TextFormat,
 };
 
 use super::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
@@ -266,6 +266,33 @@ impl EffectiveProperty {
             && takes_others
     }
 
+    fn states_only_a_length(&self) -> bool {
+        let EffectiveKind::Base(kind) = &self.kind else {
+            return false;
+        };
+        let is_open = match kind {
+            PropertyType::Text { format } => *format != Some(TextFormat::Uuid),
+            PropertyType::Record { .. } => {
+                self.record_members.iter().all(Self::states_only_a_length)
+            }
+            PropertyType::Boolean {}
+            | PropertyType::Integer { .. }
+            | PropertyType::Date {}
+            | PropertyType::Timestamp { .. }
+            | PropertyType::Duration { .. }
+            | PropertyType::JsonExt { .. } => true,
+            PropertyType::Enum { .. }
+            | PropertyType::Decimal { .. }
+            | PropertyType::DecimalBinding { .. }
+            | PropertyType::Ref { .. } => false,
+        };
+        is_open
+            && self.patterns.is_empty()
+            && self.constraints.iter().all(|limit| {
+                limit.min.is_none() && limit.max.is_none() && limit.min_length.is_none()
+            })
+    }
+
     fn keeps(&self, held: &[&Self]) -> bool {
         let limits = |field: &Self| {
             let each = field.constraints.iter().cloned();
@@ -277,7 +304,8 @@ impl EffectiveProperty {
             each.collect::<Vec<_>>()
         };
         let own = limits(self);
-        !held.is_empty()
+        (self.named_type.is_some() || self.states_only_a_length())
+            && !held.is_empty()
             && held.iter().all(|field| {
                 field.kind == self.kind
                     && field.named_type == self.named_type

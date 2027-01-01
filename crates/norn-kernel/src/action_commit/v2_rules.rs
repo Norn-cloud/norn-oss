@@ -95,11 +95,12 @@ fn named_writes_intersect_registry_constraints_with_core_refinements()
             {"id":"code","type":{"kind":"text"},"constraints":{"minLength":1,"pattern":"^[A-Z]+$"}},
             {"id":"amount","type":{"kind":"decimal","scale":2},
              "constraints":{"nullable":true,"min":"0.00","max":"5.00"}}
-        ]}
+        ]},
+        {"name":"demo.Child","extends":"demo.Plain","properties":[]}
     ]))?;
     let catalog = TypeCatalog::new(&items).with_property_types(&types);
     let mut policy = V2Policy::default();
-    for item in &items {
+    for item in items.iter().filter(|item| item.extends.is_none()) {
         policy.object_policy(&item.name, serde_json::from_value(json!({"properties":{
             "code":{"type":{"kind":"text","maxBytes":3}},
             "amount":{"type":{"kind":"option","inner":{"kind":"decimal","scale":2,"lo":"0.00","hi":"4.00"}}}

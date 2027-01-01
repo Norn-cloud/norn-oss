@@ -601,7 +601,7 @@ fn check_fields(
             }
             continue;
         };
-        let lookup = |id: &str| defs.types.get(&(name.clone(), id.to_owned()));
+        let lookup = |id: &str| defs.field_type(name, id);
         if (declared.is_none() && !catalog.contains(name))
             || !catalog.fields_in_range(name, (values, &kept), declared, declared.map(|_| &lookup))
         {

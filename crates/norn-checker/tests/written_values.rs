@@ -940,7 +940,7 @@ fn a_value_without_a_checked_shape_is_not_sure_to_be_readable() {
 }
 
 #[test]
-fn a_stored_text_is_sure_to_fit_a_field_with_the_same_limits() {
+fn a_stored_text_is_sure_to_fit_a_field_that_states_only_the_same_length() {
     let text = json!({"kind": "text"});
     let limits = [
         json!({"maxLength": 2}),
@@ -953,7 +953,8 @@ fn a_stored_text_is_sure_to_fit_a_field_with_the_same_limits() {
                 let source = object(SOURCE, "from", &text, from, marked);
                 let target = object(TARGET, "held", &text, to, true);
                 let found = findings(&[source, target], &writes(&text_of(8)), &[]);
-                let named = marked && at != other;
+                let is_sure = at == 0 && other == 0;
+                let named = marked && !is_sure;
                 let given = format!("{marked} {from} {to} {found:?}");
                 assert_eq!(found.len(), usize::from(named), "{given}");
             }
