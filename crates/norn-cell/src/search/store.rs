@@ -411,10 +411,18 @@ impl DisaggregatedSearchStore {
         next: &SearchManifest,
     ) -> Result<LoadedManifest, SearchError> {
         let mode = if let Some(prev) = expected {
-            prev.manifest.validate_advance(next)?;
+            let stored = self
+                .load_manifest()
+                .await?
+                .filter(|stored| stored.sha256 == prev.sha256)
+                .ok_or_else(|| SearchError::ManifestConflict {
+                    generation: next.generation,
+                    reason: "the stored manifest is not the expected predecessor".to_owned(),
+                })?;
+            stored.manifest.validate_advance(next)?;
             PutMode::Update(UpdateVersion {
-                e_tag: prev.e_tag.clone(),
-                version: prev.version.clone(),
+                e_tag: stored.e_tag,
+                version: stored.version,
             })
         } else {
             next.validate()?;

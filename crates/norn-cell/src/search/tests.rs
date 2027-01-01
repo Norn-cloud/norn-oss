@@ -1242,6 +1242,23 @@ fn compaction_keeps_tombstones_and_cas_conflict_fails_closed() {
             "stale CAS advance must fail with ManifestConflict, got {conflict:?}"
         );
 
+        let unmarked = Shelf::open().await;
+        let mut deleting = unmarked.loaded.manifest().clone();
+        deleting.record_tombstone("Doc", "d1", 1);
+        let other = new_store(&Arc::new(InMemory::new()), "deletions", None);
+        other
+            .advance_manifest(None, &deleting)
+            .await
+            .expect("store with a deletion");
+        let foreign = unmarked.loaded.manifest().next_generation(9).expect("next");
+        let crossed = other
+            .advance_manifest(Some(&unmarked.loaded), &foreign)
+            .await;
+        assert!(
+            matches!(crossed, Err(SearchError::ManifestConflict { .. })),
+            "a manifest loaded from another store is refused, got {crossed:?}"
+        );
+
         let mut without_field: serde_json::Value =
             serde_json::to_value(gen2.manifest()).expect("manifest json");
         without_field
@@ -1655,11 +1672,14 @@ impl Shelf {
             .await
             .expect("compact");
         assert_eq!(before, self.loaded.manifest().tombstones);
-        self.loaded = new_store(&self.mem, "deletions", None)
+        self.store = new_store(&self.mem, "deletions", None);
+        self.loaded = self
+            .store
             .load_manifest()
             .await
             .expect("reload")
             .expect("manifest");
+        assert_eq!(before, self.loaded.manifest().tombstones);
     }
 
     async fn answer(&self, written: &Written) -> SearchResponse {
