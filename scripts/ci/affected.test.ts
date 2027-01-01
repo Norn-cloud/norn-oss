@@ -16,14 +16,12 @@ import {
 import {
   ALWAYS,
   ARCHIVE_SUBSETS,
-  CHECKS_CELL,
-  CHECKS_CLIPPY,
   CHECKS_LINT,
-  CHECKS_WASM,
   CRATE_SCOPED,
   CRATE_TAG,
   DOCS_ONLY_EXCLUDED_PREFIXES,
   GROUPS,
+  NATIVE_TEST_SHARDS,
   type MoonProject,
   type MoonTask,
   type MoonTasksMap,
@@ -48,7 +46,6 @@ import {
   readCompilerSessions,
   runAffected,
   shardPackages,
-  splitCell,
   splitLint,
   taskArchives,
   workerPlan,
@@ -344,7 +341,7 @@ describe("SelectionCorrectness", () => {
                 assert(Result.isFailure(yield* Effect.result(fullPlan.targets("native-aux"))))
               }
             }
-            for (const shard of ["checks-lint", "checks-clippy", "checks-wasm", "checks-runtime", "checks-cell"]) {
+            for (const shard of ["checks-lint", "checks-runtime"]) {
               assert(Result.isFailure(yield* Effect.result(fullPlan.targets(shard))))
             }
 
@@ -412,18 +409,14 @@ describe("SelectionCorrectness", () => {
                   const shard = perGroup.get(g)!
                   assert.deepEqual(shard, checksSubset.filter(t => shard.includes(t)))
                 }
-                assert.equal(checkGroups.includes("checks-cell"), splitCell(checksSubset))
-                assert.equal(checkGroups.includes("checks-clippy"), splitLint(checksSubset))
-                assert.equal(checkGroups.includes("checks-wasm"), splitLint(checksSubset))
+                assert(checkGroups.length <= 2)
                 if (checksSubset.length > 0 && checksSubset.every(t => CHECKS_LINT.has(t))) {
-                  assert.deepEqual(checkGroups, splitLint(checksSubset) ? ["checks-clippy", "checks-wasm"] : ["checks-lint"])
+                  assert.deepEqual(checkGroups, ["checks-lint"])
+                } else if (splitLint(checksSubset)) {
+                  assert.deepEqual(checkGroups, ["checks-runtime", "checks-lint"])
                 }
-                if (splitCell(checksSubset)) {
-                  assert.deepEqual([...perGroup.get("checks-cell")!].sort(), checksSubset.filter(t => CHECKS_CELL.has(t)).sort())
-                }
-                if (splitLint(checksSubset)) {
-                  assert.deepEqual([...perGroup.get("checks-clippy")!].sort(), checksSubset.filter(t => CHECKS_CLIPPY.has(t)).sort())
-                  assert.deepEqual([...perGroup.get("checks-wasm")!].sort(), checksSubset.filter(t => CHECKS_WASM.has(t)).sort())
+                if (checkGroups.includes("checks-lint")) {
+                  assert.deepEqual(perGroup.get("checks-lint"), checksSubset.filter(t => CHECKS_LINT.has(t)))
                 }
               }),
             { runs: 160 },
@@ -1023,7 +1016,7 @@ describe("CacheIsolationAndTrust", () => {
       ),
     ))
 
-  test("taskArchives isolates lint and cell subsets and fails closed on corrupt state", () =>
+  test("taskArchives isolates the lint subset and fails closed on corrupt state", () =>
     Effect.runPromise(
       checkOracle(
         "taskArchives selects only valid referenced outputs per subset and returns empty on full-cache state corruption",
@@ -1047,7 +1040,7 @@ describe("CacheIsolationAndTrust", () => {
                 ...Array.from({ length: staleCount }, (_, i) => String(i).repeat(64)),
                 ...finalEntries.filter(e => ["valid", "failed-exit", "wrong-target"].includes(e.state)).map(e => e.digestSeed.repeat(16)),
               ])
-              const validFor = (subset?: "lint" | "cell") => {
+              const validFor = (subset?: "lint") => {
                 if (!subset && anyCorrupt) return []
                 return [
                   ...new Set(
@@ -1058,7 +1051,7 @@ describe("CacheIsolationAndTrust", () => {
                   ),
                 ].sort()
               }
-              return { all: validFor(), lint: validFor("lint"), cell: validFor("cell") }
+              return { all: validFor(), lint: validFor("lint") }
             }),
           subject: ({ entries, staleCount }) =>
             withTempDir("aff-arch-", root =>
@@ -1084,7 +1077,7 @@ describe("CacheIsolationAndTrust", () => {
                   )
                   if (e.state !== "missing-tar" && e.state !== "bad-hash") writeFile(cache, `outputs/${hash}.tar.gz`, "archive")
                 }
-                return { all: taskArchives(cache), lint: taskArchives(cache, "lint"), cell: taskArchives(cache, "cell") }
+                return { all: taskArchives(cache), lint: taskArchives(cache, "lint") }
               }),
             ),
         },
@@ -1127,10 +1120,7 @@ describe("CacheIsolationAndTrust", () => {
                 "native-aux",
                 "checks",
                 "checks-lint",
-                "checks-clippy",
-                "checks-wasm",
                 "checks-runtime",
-                "checks-cell",
                 "docs",
               ]),
               targets: Arbitrary.array(
@@ -1153,10 +1143,7 @@ describe("CacheIsolationAndTrust", () => {
                 assert.notEqual(auxNs, testsNs)
                 if (
                   requestedGroup === "checks-lint" ||
-                  requestedGroup === "checks-clippy" ||
-                  requestedGroup === "checks-wasm" ||
-                  requestedGroup === "checks-runtime" ||
-                  requestedGroup === "checks-cell"
+                  requestedGroup === "checks-runtime"
                 ) {
                   assert.equal(ns, mbxNamespaceForGroup("checks", targets))
                 } else if (requestedGroup === "native-tests") {
@@ -2719,11 +2706,10 @@ describe("GraphDrift", () => {
         )
 
         const studioRoot = join(REPO, "apps/studio")
-        const s1 = yield* selectStudioShard(studioRoot, "1/3")
-        const s2 = yield* selectStudioShard(studioRoot, "2/3")
-        const s3 = yield* selectStudioShard(studioRoot, "3/3")
-        const all = [...s1, ...s2, ...s3]
-        assert(s1.length > 0 && s2.length > 0 && s3.length > 0)
+        const s1 = yield* selectStudioShard(studioRoot, "1/2")
+        const s2 = yield* selectStudioShard(studioRoot, "2/2")
+        const all = [...s1, ...s2]
+        assert(s1.length > 0 && s2.length > 0)
         assert.equal(new Set(all).size, all.length)
 
         const trackedRes = yield* runCapture(["git", "ls-files", "apps/studio"], { cwd: REPO })
@@ -2752,18 +2738,17 @@ describe("GraphDrift", () => {
         for (const file of authoringCovered) {
           assert(checkAuthoring.includes(file), `check:authoring must run ${file}`)
         }
-        const e1 = yield* selectStudioShard(studioRoot, "1/3", "", authoringCovered)
-        const e2 = yield* selectStudioShard(studioRoot, "2/3", "", authoringCovered)
-        const e3 = yield* selectStudioShard(studioRoot, "3/3", "", authoringCovered)
-        const unionWithCovered = [...e1, ...e2, ...e3, ...authoringCovered].sort((a, b) =>
+        const e1 = yield* selectStudioShard(studioRoot, "1/2", "", authoringCovered)
+        const e2 = yield* selectStudioShard(studioRoot, "2/2", "", authoringCovered)
+        const unionWithCovered = [...e1, ...e2, ...authoringCovered].sort((a, b) =>
           a.localeCompare(b),
         )
         assert.deepEqual(unionWithCovered, [...all].sort((a, b) => a.localeCompare(b)))
-        assert(Result.isFailure(yield* Effect.result(selectStudioShard(studioRoot, "1/3", "", ["test/missing.test.ts"]))))
+        assert(Result.isFailure(yield* Effect.result(selectStudioShard(studioRoot, "1/2", "", ["test/missing.test.ts"]))))
       }),
     ))
 
-  test("native-tests 3-way sharding activates for heavy shard-2 scopes and shares the native-2 mbx namespace", () =>
+  test("native-tests reconciled sharding activates for heavy shard-2 scopes and shares the native-2 mbx namespace", () =>
     Effect.runPromise(
       withTempDir("aff-native-shards-", root => {
         writeFile(root, "crates/norn-api/Cargo.toml", '[package]\nname = "norn-api"\n')
@@ -2782,21 +2767,17 @@ describe("GraphDrift", () => {
             { root },
           )
           assert.deepEqual(yield* heavyPlan.groups({ splitChecks: true, shardNativeTests: true }), [
-            "native-tests-1",
-            "native-tests-2",
-            "native-tests-3",
+            ...NATIVE_TEST_SHARDS,
             "native-aux",
           ])
-          for (const shardGroup of ["native-tests-1", "native-tests-2", "native-tests-3"] as const) {
+          for (const shardGroup of NATIVE_TEST_SHARDS) {
             assert.deepEqual(yield* heavyPlan.targets(shardGroup), ["rust:tests-2"])
             assert.equal(mbxNamespaceForGroup(shardGroup, ["rust:tests-2"]), "norn-oss-native-2")
           }
 
           const apiOnlyPlan = new Plan(tasks, projects, new Set(["rust:tests-2"]), new Set(["crate-api"]), { root })
           assert.deepEqual(yield* apiOnlyPlan.groups({ splitChecks: true, shardNativeTests: true }), [
-            "native-tests-1",
-            "native-tests-2",
-            "native-tests-3",
+            ...NATIVE_TEST_SHARDS,
           ])
 
           const tinyPlan = new Plan(
