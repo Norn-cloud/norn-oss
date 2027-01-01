@@ -325,13 +325,16 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     if full_log {
         idle.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0")?;
         idle.execute_batch(A_SAVE)?;
+    } else {
+        idle.execute_batch("PRAGMA journal_mode = DELETE")?;
     }
     let _known: i64 = idle.query_row("SELECT COUNT(*) FROM _norn_meta", [], |row| row.get(0))?;
     let stop = *STEPS.get(draw(tc, 0..STEPS.len())).ok_or("a step")?;
     let told = convert_store_with(&desk.path, &mut |step| {
         if step == stop { Err(stopped()) } else { Ok(()) }
     });
-    assert!(told.is_err(), "{stop:?} {told:?}");
+    let told = told.err().ok_or("the move did not stop")?.to_string();
+    assert_eq!(told.contains("stopped here"), !full_log, "{stop:?} {told}");
     let moved = !full_log && stop == ConversionStep::Replaced;
     if full_log {
         assert!(is_older(&desk.path, storage)?, "an open reader was ignored");
