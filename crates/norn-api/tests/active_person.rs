@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use hegel::generators as gs;
 use norn_api::authz::ReadCapability;
 use norn_api::cell_restore::{ExportSights, backup_cell, restore_cell, restore_export};
-use norn_api::live::{CHANGES_PROTOCOL, LiveReads, LiveSession, Outgoing};
+use norn_api::live::{CHANGES_PROTOCOL, LiveCell as _, LiveReads, LiveSession, Outgoing};
 use norn_api::object_query::ObjectQueryParams;
 use norn_api::object_routes::{ObjectAccess, get_object_query, get_queried_object};
 use norn_api::policy::{LocalActor, PolicyObjectAccess, with_actor};
@@ -1605,6 +1605,57 @@ fn check_emergency(
     assert_eq!(entries(&stored)?, Vec::from_iter(entry));
     answers(&opened(&stored, &[])?, false);
     Ok(())
+}
+
+fn check_ends(steps: Vec<(usize, u64, &str, bool)>) -> Result<(), Failure> {
+    const WHO: [&str; 3] = ["user:kept", "service:importer", "user:kept-too"];
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    let rows = writes(demo_scope().key(), time, vec![keeper("kept")]);
+    filled(&stored, &documents()?, &rows)?;
+    let mut runtime = opened(&stored, &[])?;
+    let (mut epochs, mut newest) = ([0_u64; 3], 0);
+    for (who, at, reason, reopens) in steps {
+        let ended = runtime.end_sign_ins(WHO[who], ("operator", reason), at);
+        assert_eq!(ended.is_ok(), !reason.is_empty() && at < u64::MAX);
+        if let Ok(ended) = ended {
+            epochs[who] = epochs[who].max(at.saturating_add(30));
+            assert_eq!(ended.revocation_epoch, epochs[who]);
+            let latest = runtime.newest_end_of_sign_ins();
+            assert!(latest > Some(newest));
+            newest = latest.unwrap_or_default();
+        }
+        if reopens {
+            drop(runtime);
+            runtime = opened(&stored, &[])?;
+        }
+        assert_eq!(runtime.newest_end_of_sign_ins(), Some(newest));
+        for (who, epoch) in WHO.iter().zip(epochs) {
+            assert_eq!(runtime.revocation_epoch(who), Some(epoch), "{who}");
+        }
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn ended_sign_ins_stay_ended_after_a_restart(tc: hegel::TestCase) {
+    let steps = (0..tc.draw(crate::ints(1_usize, 6)))
+        .map(|_| {
+            let reason = tc.draw(gs::sampled_from(vec!["left", "lost phone", ""]));
+            let at = tc.draw(crate::ints(0_u64, 200));
+            let at = if at == 200 { u64::MAX } else { at };
+            (
+                tc.draw(crate::ints(0_usize, 2)),
+                at,
+                reason,
+                tc.draw(gs::booleans()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let shown = format!("{steps:?}");
+    let checked = check_ends(steps).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{shown}");
 }
 
 #[hegel::test(crate::hegel_cases(24))]

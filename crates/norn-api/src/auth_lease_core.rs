@@ -11,6 +11,7 @@ pub enum End {
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Window {
+    issued: u64,
     from: u64,
     until: u64,
 }
@@ -54,6 +55,10 @@ verus! {
         pub(crate) closed spec fn admits(self, now: u64) -> bool {
             self.from <= now < self.until
         }
+
+        pub(crate) closed spec fn issued_spec(self) -> u64 {
+            self.issued
+        }
     }
 
     impl Signed {
@@ -83,6 +88,7 @@ verus! {
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r is None <==> exp - iat > 300,
     r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),
+    r matches Some(window) ==> window.issued_spec() == iat,
 ))]
 pub(crate) const fn window(exp: u64, iat: u64, nbf: Option<u64>, end: End) -> Option<Window> {
     if exp.saturating_sub(iat) > 300 {
@@ -97,6 +103,7 @@ pub(crate) const fn window(exp: u64, iat: u64, nbf: Option<u64>, end: End) -> Op
         End::AtExpiry => exp,
     };
     Some(Window {
+        issued: iat,
         from: start.saturating_sub(30),
         until,
     })
@@ -109,6 +116,27 @@ pub(crate) const fn window(exp: u64, iat: u64, nbf: Option<u64>, end: End) -> Op
 ))]
 pub(crate) const fn ends_at(signed: &Signed) -> u64 {
     signed.window.until
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == signed.window_spec().issued_spec(),))]
+pub(crate) const fn issued_at(signed: &Signed) -> u64 {
+    signed.window.issued
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|
+        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> iat <= r,
+    previous <= r,
+    previous <= at + 30 && at + 30 <= u64::MAX ==> r <= at + 30,
+))]
+pub(crate) const fn ended_by(at: u64, previous: u64) -> u64 {
+    let ended = at.saturating_add(30);
+    if previous > ended { previous } else { ended }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (issued > epoch),))]
+pub(crate) const fn outlives(issued: u64, epoch: u64) -> bool {
+    issued > epoch
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == window.admits(now),))]

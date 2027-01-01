@@ -35,6 +35,8 @@ pub(crate) struct World {
     pub(crate) barred: BTreeSet<usize>,
     pub(crate) named: bool,
     pub(crate) model: u64,
+    pub(crate) epochs: BTreeMap<String, u64>,
+    pub(crate) ends: u64,
 }
 
 pub(crate) struct Cell(pub(crate) RefCell<World>, pub(crate) RefCell<u64>);
@@ -87,6 +89,14 @@ pub(crate) fn person(question: &Question) -> usize {
 }
 
 impl LiveCell for Cell {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        Some(self.0.borrow().epochs.get(person).copied().unwrap_or(0))
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        Some(self.0.borrow().ends)
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -490,6 +500,14 @@ struct Busy {
 }
 
 impl LiveCell for Busy {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -637,6 +655,48 @@ fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
     }
 }
 
+#[hegel::test(crate::hegel_cases(200))]
+fn every_writer_of_one_commit_is_caught_up_only_with_their_own_changes(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    for id in 0..3 {
+        cell.0.borrow_mut().rows.push(Row {
+            id,
+            edits: 1,
+            readers: [0, 1, 2].into(),
+        });
+    }
+    let reads = LiveReads::default();
+    let mut screens = [0, 1, 2].map(|who| Screen::open(who, &cell));
+    for screen in &mut screens {
+        screen.subscribe(&cell, &reads, false);
+    }
+    for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
+        let mut writes = Vec::new();
+        for _ in 0..tc.draw(crate::ints(1_u8, 5)) {
+            let who = tc.draw(crate::ints(0_usize, 2));
+            let mut world = cell.0.borrow_mut();
+            world.rows[who].edits += 1;
+            world.seq += 1;
+            writes.push((Some(PEOPLE[who]), world.seq));
+        }
+        if tc.draw(gs::booleans()) {
+            writes.reverse();
+        }
+        reads.committed_together(&cell, &writes);
+        for (who, screen) in screens.iter_mut().enumerate() {
+            if tc.draw(gs::booleans()) {
+                continue;
+            }
+            let ask = r#"{"type":"catchUp","id":"mine"}"#;
+            let out = screen.session.receive(&reads, &cell, ask);
+            assert!(says(out.last(), "caughtUp"), "{out:?}");
+            screen.take(&cell, out);
+            let shown = screen.held.as_ref().unwrap().2.to_string();
+            assert!(shown.contains(&token(&cell.0.borrow().rows[who])));
+        }
+    }
+}
+
 #[hegel::test(crate::hegel_cases(100))]
 fn a_screen_that_returns_during_a_moving_read_is_not_told_its_answer_is_current(
     tc: hegel::TestCase,
@@ -776,6 +836,14 @@ struct Refuses {
 }
 
 impl LiveCell for Refuses {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -837,6 +905,14 @@ struct Door {
 }
 
 impl LiveCell for Door {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn now_ms(&self) -> u64 {
         self.cell.now_ms()
     }

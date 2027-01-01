@@ -633,8 +633,8 @@ impl PrincipalResolver {
         (now_secs, end): (u64, LeaseEnd),
     ) -> Result<AuthLease, Refusal> {
         match self.presented(req, scope)? {
-            Presented::Dev(actor) => Ok(AuthLease::dev(actor)),
-            Presented::Shared(actor, version) => Ok(AuthLease::shared(actor, version)),
+            Presented::Dev(actor) => Ok(AuthLease::dev(actor, now_secs)),
+            Presented::Shared(actor, version) => Ok(AuthLease::shared(actor, version, now_secs)),
             Presented::Signed(jwks, token) => jwks
                 .verify_async(token, scope, (now_secs, end))
                 .await
@@ -649,8 +649,8 @@ impl PrincipalResolver {
         (now_secs, end): (u64, LeaseEnd),
     ) -> Result<AuthLease, Refusal> {
         match self.presented(req, scope)? {
-            Presented::Dev(actor) => Ok(AuthLease::dev(actor)),
-            Presented::Shared(actor, version) => Ok(AuthLease::shared(actor, version)),
+            Presented::Dev(actor) => Ok(AuthLease::dev(actor, now_secs)),
+            Presented::Shared(actor, version) => Ok(AuthLease::shared(actor, version, now_secs)),
             Presented::Signed(jwks, token) => jwks
                 .verify(token, scope, (now_secs, end))
                 .map(AuthLease::signed),

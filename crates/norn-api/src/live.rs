@@ -88,6 +88,7 @@ pub struct Question {
 pub struct Access {
     actor: Option<LocalActor>,
     rules: Option<Rules>,
+    revocation_epoch: u64,
     scope: String,
 }
 
@@ -96,15 +97,17 @@ impl Access {
         Arc::new(Self {
             actor,
             rules: None,
+            revocation_epoch: 0,
             scope: String::new(),
         })
     }
 
-    fn checked(actor: Option<LocalActor>, rules: Rules) -> Arc<Self> {
-        let scope = short_digest(&format!("{actor:?}\n{rules:?}"));
+    fn checked(actor: Option<LocalActor>, rules: Rules, revocation_epoch: u64) -> Arc<Self> {
+        let scope = short_digest(&format!("{actor:?}\n{rules:?}\n{revocation_epoch}"));
         Arc::new(Self {
             actor,
             rules: Some(rules),
+            revocation_epoch,
             scope,
         })
     }
@@ -167,6 +170,9 @@ pub trait LiveCell {
     fn ask(&self, question: &Question) -> Reply;
 
     fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal>;
+
+    fn revocation_epoch(&self, person: &str) -> Option<u64>;
+    fn newest_end_of_sign_ins(&self) -> Option<u64>;
 
     fn position(&self) -> Position {
         Position {
@@ -501,11 +507,16 @@ impl LiveReads {
     }
 
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
+        self.committed_together(cell, &[(writer, cell.head())]);
+    }
+
+    pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {
         let head = cell.head();
-        self.writers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .wrote(writer, head);
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        for (writer, seq) in writes {
+            writers.wrote(*writer, *seq);
+        }
+        drop(writers);
         let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         if recent.to == 0 {
             recent.from = head.saturating_sub(1);
@@ -622,6 +633,14 @@ impl LiveReads {
 impl<E: SqlEngine> LiveCell for CellRuntime<E> {
     fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal> {
         with_actor(actor, || self.host().admit_request())
+    }
+
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.host().revocation_epoch(person).ok()
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.host().newest_end_of_sign_ins().ok()
     }
 
     fn now_ms(&self) -> u64 {
@@ -888,9 +907,17 @@ impl LiveSession {
             self.access = Access::unchecked(actor);
             return closing;
         }
+        let ended = actor
+            .as_ref()
+            .map_or(Some(0), |actor| cell.revocation_epoch(&actor.user_id));
+        let Some(ended) = ended else {
+            self.access = Access::unchecked(actor);
+            let (code, reason) = ACCESS_UNKNOWN;
+            return vec![Outgoing::Close { code, reason }];
+        };
         self.authority = self.authority.saturating_add(1);
         let model = rules.model;
-        self.access = Access::checked(actor, rules);
+        self.access = Access::checked(actor, rules, ended);
         for subscription in self.subscriptions.values_mut() {
             let question = Question {
                 access: Arc::clone(&self.access),

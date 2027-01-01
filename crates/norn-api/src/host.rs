@@ -8,6 +8,7 @@ use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
 pub(crate) use door::{Admission, Members, SavedCallers};
 mod install_backfill;
 mod pack_seal;
+mod sign_ins;
 use crate::{
     authz::{Authorizer, DenyAll, ReadRequest, bind_result_authz, read_denied},
     kernel_set::Serving,
@@ -44,6 +45,7 @@ pub struct DevHost<E: SqlEngine> {
     view_results: Mutex<CachedViewResults>,
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
     door: door::Door,
+    sign_ins: sign_ins::SignIns,
     pub(crate) timers: crate::timer_service::TimerPolicy,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
@@ -202,6 +204,7 @@ impl<E: SqlEngine> DevHost<E> {
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
             door: door::Door::new(Arc::default()),
+            sign_ins: sign_ins::SignIns::default(),
             timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
@@ -831,6 +834,24 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<norn_cell::EmergencyAccess, Refusal> {
         let mut cell = self.cell()?;
         self.door.open_for(&mut cell, entry)
+    }
+
+    pub(crate) fn end_sign_ins(
+        &self,
+        entry: (&str, &str, &str),
+        at_secs: u64,
+    ) -> Result<norn_cell::SignInsEnded, Refusal> {
+        let mut cell = self.cell()?;
+        self.sign_ins.end(&mut cell, entry, at_secs)
+    }
+
+    pub(crate) fn revocation_epoch(&self, person: &str) -> Result<u64, Refusal> {
+        self.sign_ins
+            .revocation_epoch(&*self.locked_cell()?, person)
+    }
+
+    pub(crate) fn newest_end_of_sign_ins(&self) -> Result<u64, Refusal> {
+        self.sign_ins.newest_end(&*self.locked_cell()?)
     }
 
     pub(crate) fn admit_declaration(

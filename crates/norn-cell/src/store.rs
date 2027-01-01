@@ -239,6 +239,12 @@ store_dto! {
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
+    pub struct SignInsEnded {
+        pub person: String, pub operator: String, pub reason: String,
+        pub at_secs: u64, pub revocation_epoch: u64,
+    }
+    #[derive(Eq)]
+    #[serde(deny_unknown_fields)]
     pub struct RefusedAcceptance {
         pub action_id: String, pub object_type: String, pub key: String,
         pub version: u64, pub actor: String,
@@ -429,6 +435,23 @@ impl EmergencyAccess {
     pub fn from_ledger_event(event: &Value) -> Option<Self> {
         let mut fields = event.as_object()?.clone();
         if fields.remove("type")?.as_str() != Some(EMERGENCY_ACCESS) {
+            return None;
+        }
+        norn_ir::runtime::decode(&Value::Object(fields)).ok()
+    }
+}
+
+pub(crate) const SIGN_INS_ENDED: &str = "access.sign_ins_ended";
+
+impl SignInsEnded {
+    pub fn ledger_event(&self) -> Result<Value, CellError> {
+        tagged_event(SIGN_INS_ENDED, self)
+    }
+
+    #[must_use]
+    pub fn from_ledger_event(event: &Value) -> Option<Self> {
+        let mut fields = event.as_object()?.clone();
+        if fields.remove("type")?.as_str() != Some(SIGN_INS_ENDED) {
             return None;
         }
         norn_ir::runtime::decode(&Value::Object(fields)).ok()

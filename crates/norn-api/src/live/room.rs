@@ -10,8 +10,8 @@ use super::pack::Frame;
 use super::sign_in::{Asserted, SignIn};
 use super::text::Purpose;
 use super::{
-    Inbox, LiveCell, LiveReads, LiveSession, Outgoing, PULSE_MS, Position, QUIET_MS, SIGNED_OUT,
-    TOO_SLOW, TOO_SLOW_MS,
+    ACCESS_UNKNOWN, Inbox, LiveCell, LiveReads, LiveSession, Outgoing, PULSE_MS, Position,
+    QUIET_MS, SIGNED_OUT, TOO_SLOW, TOO_SLOW_MS,
 };
 use crate::auth_lease::AuthLease;
 use crate::http_server::PrincipalResolver;
@@ -76,6 +76,7 @@ struct Seat<O> {
     inbox: Arc<Inbox>,
     outlet: O,
     asserted: Asserted,
+    lease: Mutex<Arc<AuthLease>>,
     state: Mutex<State>,
 }
 
@@ -92,7 +93,6 @@ enum Answered {
 
 struct State {
     session: LiveSession,
-    lease: Arc<AuthLease>,
     renewed: Option<Answered>,
     awaits_renewal: bool,
     epoch: u64,
@@ -115,6 +115,7 @@ struct Table<O> {
     wakes: BTreeSet<(u64, u64)>,
     pulses: u64,
     pulse_at: Option<u64>,
+    swept: u64,
     renewals: Vec<Renewal>,
     driven: bool,
     closed: bool,
@@ -222,6 +223,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                 wakes: BTreeSet::new(),
                 pulses: 0,
                 pulse_at: None,
+                swept: 0,
                 renewals: Vec::new(),
                 driven: false,
                 closed: false,
@@ -270,7 +272,6 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         table.next = id.saturating_add(1);
         let state = State {
             session,
-            lease,
             renewed: None,
             awaits_renewal: false,
             epoch: self.reads.epoch(),
@@ -287,6 +288,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                     inbox: Arc::clone(inbox),
                     outlet,
                     asserted,
+                    lease: Mutex::new(lease),
                     state: Mutex::new(state),
                 }),
                 place: Place::Idle,
@@ -330,30 +332,55 @@ impl<O: Outlet + 'static> LiveRoom<O> {
 
     pub fn committed_since(&self, before: &Position, cell: &dyn LiveCell, writer: Option<&str>) {
         if self.reads.committed_since(before, cell, writer) {
-            self.tell(writer);
+            self.close_ended(cell);
+            self.tell(&writer.into_iter().collect());
         }
     }
 
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
-        self.reads.committed(cell, writer);
-        self.tell(writer);
+        self.committed_together(cell, &[(writer, cell.head())]);
+    }
+
+    pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {
+        self.reads.committed_together(cell, writes);
+        self.close_ended(cell);
+        self.tell(&writes.iter().filter_map(|(writer, _)| *writer).collect());
     }
 
     pub fn counted(&self) {
         self.reads.counted();
-        self.tell(None);
+        self.tell(&BTreeSet::new());
     }
 
-    fn tell(&self, writer: Option<&str>) {
+    fn close_ended(&self, cell: &dyn LiveCell) {
+        let Some(newest) = cell.newest_end_of_sign_ins() else {
+            return;
+        };
+        let table = self.table();
+        if table.swept >= newest {
+            return;
+        }
+        let seats = table.seats.iter();
+        let seats = seats.map(|(id, taken)| (*id, Arc::clone(&taken.seat)));
+        let seats = seats.collect::<Vec<_>>();
+        drop(table);
+        for (id, seat) in seats {
+            if let Err((code, reason)) = standing(cell, &seat.lease()) {
+                self.settle(id, &seat, Step::Ended(code, reason));
+            }
+        }
+        let mut table = self.table();
+        table.swept = table.swept.max(newest);
+    }
+
+    fn tell(&self, writers: &BTreeSet<&str>) {
         let mut table = self.table();
         let (own, others): (Vec<_>, Vec<_>) = table
             .seats
             .iter()
             .map(|(id, taken)| {
-                (
-                    *id,
-                    writer.is_some() && taken.seat.person.as_deref() == writer,
-                )
+                let person = taken.seat.person.as_deref();
+                (*id, person.is_some_and(|person| writers.contains(person)))
             })
             .partition(|(_, own)| *own);
         for (id, _) in others {
@@ -477,11 +504,14 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         let mut guard = seat.state();
         let state = &mut *guard;
         let signed_out = Step::Ended(SIGNED_OUT.0, SIGNED_OUT.1);
-        if !self.resolver.stands(&state.lease, now.secs()) {
+        let held = seat.lease();
+        if !self.resolver.stands(&held, now.secs()) {
             return signed_out;
         }
-        let ends_at = state
-            .lease
+        if let Err((code, reason)) = standing(cell, &held) {
+            return Step::Ended(code, reason);
+        }
+        let ends_at = held
             .ends_at_secs()
             .map_or(u64::MAX, |secs| now.until_wall(secs));
         let out = if let Some(renewed) = state.renewed.take() {
@@ -492,13 +522,17 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             {
                 return signed_out;
             }
+            if let Err((code, reason)) = standing(cell, &lease) {
+                return Step::Ended(code, reason);
+            }
             state.awaits_renewal = false;
-            state.lease = Arc::new(lease);
+            let lease = Arc::new(lease);
+            *seat.lease_slot() = Arc::clone(&lease);
             let before = state.session.authority();
-            let actor = state.lease.actor().map(|actor| (**actor).clone());
+            let actor = lease.actor().map(|actor| (**actor).clone());
             let mut out = state.session.become_actor(&self.reads, cell, actor);
             if state.session.authority() == before {
-                seat.outlet.renew(&state.lease);
+                seat.outlet.renew(&lease);
             } else {
                 Self::restart(seat, state, before);
             }
@@ -516,6 +550,11 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                 Err(step) => return step,
             }
         };
+        if !out.is_empty()
+            && let Err((code, reason)) = standing(cell, &seat.lease())
+        {
+            return Step::Ended(code, reason);
+        }
         match self.hand_over((id, seat), state, out, clock) {
             Ok(()) => Step::Again,
             Err((code, reason)) => Step::Ended(code, reason),
@@ -524,7 +563,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
 
     fn restart(seat: &Seat<O>, state: &State, before: u64) {
         if state.session.authority() != before {
-            let again = seat.outlet.restart(&state.lease).into_iter();
+            let again = seat.outlet.restart(&seat.lease()).into_iter();
             seat.inbox.again(
                 again.map(|id| serde_json::json!({ "type": "catchUp", "id": id }).to_string()),
             );
@@ -615,10 +654,10 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             };
             let frame = text.pack(state.session.speaks_changes());
             let bytes = frame.len();
-            self.deliver(seat, state, (purpose, frame), clock())?;
+            self.deliver(seat, (purpose, frame), clock())?;
             if let Some(ask) = state.session.sent(bytes) {
                 let ask = Frame::text(ask.to_owned());
-                self.deliver(seat, state, (Purpose::Notice, ask), clock())?;
+                self.deliver(seat, (Purpose::Notice, ask), clock())?;
             }
         }
         Ok(())
@@ -627,13 +666,11 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     fn deliver(
         &self,
         seat: &Seat<O>,
-        state: &State,
         (purpose, frame): (Purpose, Frame),
         now: Moment,
     ) -> Result<(), (u16, &'static str)> {
-        if self.resolver.stands(&state.lease, now.secs())
-            && seat.outlet.send(&state.lease, purpose, frame)
-        {
+        let lease = seat.lease();
+        if self.resolver.stands(&lease, now.secs()) && seat.outlet.send(&lease, purpose, frame) {
             Ok(())
         } else {
             Err(SIGNED_OUT)
@@ -641,7 +678,25 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     }
 }
 
+fn standing(cell: &dyn LiveCell, lease: &AuthLease) -> Result<(), (u16, &'static str)> {
+    for person in lease.answers_for() {
+        let epoch = cell.revocation_epoch(person).ok_or(ACCESS_UNKNOWN)?;
+        if !lease.outlives(epoch) {
+            return Err(SIGNED_OUT);
+        }
+    }
+    Ok(())
+}
+
 impl<O> Seat<O> {
+    fn lease_slot(&self) -> MutexGuard<'_, Arc<AuthLease>> {
+        self.lease.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lease(&self) -> Arc<AuthLease> {
+        Arc::clone(&self.lease_slot())
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

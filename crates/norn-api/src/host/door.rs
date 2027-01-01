@@ -337,12 +337,6 @@ impl Door {
                 "emergency access is for one person, named by their full id (user:ada)",
             ));
         }
-        let stated = |text: &str| {
-            !text.is_empty()
-                && text.trim() == text
-                && text.len() <= LONGEST_ENTRY_TEXT
-                && !text.chars().any(char::is_control)
-        };
         if ![person, operator, reason].into_iter().all(stated) {
             return Err(Refusal::invalid(
                 "emergency access needs the person, the operator and a reason, each on one line of at most 500 bytes without spaces around it",
@@ -385,6 +379,13 @@ impl Door {
     ) -> Result<String, Refusal> {
         day_in(self.now(cell), &root.timezone).map_err(Refusal::host)
     }
+}
+
+pub(super) fn stated(text: &str) -> bool {
+    !text.is_empty()
+        && text.trim() == text
+        && text.len() <= LONGEST_ENTRY_TEXT
+        && !text.chars().any(char::is_control)
 }
 
 fn no_active_access() -> Refusal {
