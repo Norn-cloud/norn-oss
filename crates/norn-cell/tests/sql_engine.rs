@@ -6,10 +6,12 @@
 )]
 #![cfg(feature = "native")]
 
-use crate::hegel_support::{TestCase, VecOf, cases, draw};
+use crate::hegel_support::{TestCase, VecOf, cases, draw, gs};
 use norn_cell::CellError;
 use norn_cell::engine::{
-    MAX_PARAMETERS, MAX_SAFE_INTEGER, MAX_STATEMENT_BYTES, NativeEngine, SqlEngine, SqlValue,
+    CallbackEngine, CallbackStorageEmulator, EngineFault, EngineFaultKind, FaultEngine,
+    FaultSwitch, MAX_PARAMETERS, MAX_SAFE_INTEGER, MAX_STATEMENT_BYTES, NativeEngine, SqlEngine,
+    SqlValue, controls_transaction,
 };
 use std::collections::BTreeSet;
 
@@ -85,4 +87,155 @@ fn sql_engine_transactions_identifiers_and_limits_hold(tc: TestCase) {
             )
             .is_err()
     );
+}
+
+const READS: [&str; 7] = [
+    "SELECT id FROM item",
+    "/* INSERT ; */ SELECT 'DELETE; it''s' AS \"update\" FROM item",
+    "WITH a AS (SELECT id FROM item) SELECT count(*) FROM a",
+    "SELECT replace('ab', 'a', 'b') -- ; DELETE",
+    "VALUES (1), (2);",
+    "-- INSERT\n  select [id] FROM item ; /* REPLACE */",
+    "WITH RECURSIVE a(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM a WHERE n < 3) SELECT n FROM a",
+];
+const WRITES: [&str; 11] = [
+    "WITH a(n) AS (VALUES (?1)) REPLACE INTO item SELECT n FROM a RETURNING id",
+    "WITH a(n) AS (VALUES ($value(--?1))) INSERT OR IGNORE INTO item SELECT n FROM a",
+    "WITH a(n) AS (VALUES (?1)) \u{feff}INSERT OR IGNORE INTO item SELECT n FROM a",
+    "INSERT OR IGNORE INTO item VALUES (?1)",
+    "WITH a(n) AS (VALUES (?1)) INSERT OR IGNORE INTO item SELECT n FROM a",
+    "/* SELECT */ DELETE FROM item WHERE id = ?1",
+    "WITH a(n) AS (VALUES (?1)) delete FROM item WHERE id IN (SELECT n FROM a)",
+    "WITH a(n) AS (VALUES (?1)) REPLACE INTO item SELECT n FROM a",
+    "WITH a(n) AS (VALUES (?1)) UPDATE OR IGNORE item SET id = id + 1 WHERE id IN (SELECT n FROM a)",
+    "CREATE TABLE IF NOT EXISTS other AS SELECT 1 AS id",
+    "DROP TABLE IF EXISTS other",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Alone,
+    Saved,
+    Refused,
+    Crashed,
+    Lost,
+}
+
+#[hegel::test(cases(400))]
+fn the_write_counter_rises_with_every_change_and_with_nothing_else(tc: TestCase) {
+    let faults = FaultSwitch::default();
+    let native = NativeEngine::open_in_memory().expect("open");
+    let storage = CallbackStorageEmulator::new(native).with_faults(faults.clone());
+    let engine = FaultEngine::new(CallbackEngine::new(storage), faults.clone());
+    engine
+        .execute_batch("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+        .expect("schema");
+    let kept = || {
+        let tables = "SELECT name FROM sqlite_schema ORDER BY name";
+        (
+            contents(&engine),
+            engine.query(tables, &[]).expect("tables"),
+        )
+    };
+    let counter = || engine.read_cache_revision().expect("counter");
+    for _ in 0..tc.draw(gs::integers().min_value(1).max_value(12_u8)) {
+        let ending = tc.draw(gs::sampled_from(vec![
+            Ending::Alone,
+            Ending::Saved,
+            Ending::Refused,
+            Ending::Crashed,
+            Ending::Lost,
+        ]));
+        let writes = tc.draw(gs::vecs(gs::booleans()).max_size(3));
+        let statements = writes
+            .iter()
+            .map(|writes| {
+                let from = if *writes {
+                    WRITES.to_vec()
+                } else {
+                    READS.to_vec()
+                };
+                let sql = tc.draw(gs::sampled_from(from));
+                let id = tc.draw(gs::integers().min_value(0).max_value(3_i64));
+                let params = sql.contains("?1").then_some(SqlValue::Integer(id));
+                (sql, params.into_iter().collect::<Vec<_>>())
+            })
+            .collect::<Vec<_>>();
+        let run = || {
+            statements
+                .iter()
+                .try_for_each(|(sql, params)| engine.query(sql, params).map(drop))
+        };
+        let (before, counted) = (kept(), counter());
+        assert!(counted.is_some());
+        if ending == Ending::Lost {
+            faults.arm(EngineFault {
+                kind: EngineFaultKind::Commit,
+                transaction: 0,
+                at_statement: 0,
+            });
+        }
+        let ended = match ending {
+            Ending::Alone => run(),
+            Ending::Saved | Ending::Lost => engine.transaction(run),
+            Ending::Refused => engine.transaction(|| {
+                run()?;
+                Err(CellError::OutOfRange("refused"))
+            }),
+            Ending::Crashed => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.transaction(|| -> Result<(), CellError> {
+                    run()?;
+                    std::panic::resume_unwind(Box::new(()))
+                })
+            }))
+            .unwrap_or(Err(CellError::OutOfRange("crashed"))),
+        };
+        assert_eq!(faults.disarm(), ending == Ending::Lost);
+        if let Err(CellError::Engine(why)) = &ended {
+            assert_eq!(ending, Ending::Lost, "{why}");
+        }
+        assert_eq!(
+            ended.is_ok(),
+            matches!(ending, Ending::Alone | Ending::Saved)
+        );
+        let (after, now) = (kept(), counter());
+        if before != after || ending == Ending::Lost && writes.contains(&true) {
+            assert_ne!(counted, now, "{ending:?} {statements:?}");
+        }
+        if !writes.contains(&true) || matches!(ending, Ending::Refused | Ending::Crashed) {
+            assert_eq!(before, after);
+            assert_eq!(counted, now, "{ending:?} {statements:?}");
+        }
+    }
+}
+
+const CONTROLS: [&str; 9] = [
+    "BEGIN IMMEDIATE",
+    "commit",
+    "\u{feff}COMMIT",
+    "END",
+    "/* SELECT */ ROLLBACK",
+    "INSERT OR ROLLBACK INTO item VALUES (1)",
+    "SAVEPOINT a",
+    "-- ;\nRELEASE a",
+    "SELECT $value(--)",
+];
+
+#[hegel::test(cases(400))]
+fn a_statement_that_could_end_a_transaction_is_found_wherever_it_stands(tc: TestCase) {
+    let harmless = READS
+        .iter()
+        .chain(&WRITES)
+        .copied()
+        .filter(|sql| !sql.contains('$'))
+        .collect::<Vec<_>>();
+    let mut statements = tc.draw(gs::vecs(gs::sampled_from(harmless)).max_size(4));
+    let control = tc.draw(gs::booleans());
+    if control {
+        let last = statements.len();
+        let at = tc.draw(gs::integers().min_value(0).max_value(last));
+        statements.insert(at, tc.draw(gs::sampled_from(CONTROLS.to_vec())));
+    }
+    let sql = statements.join("\n;");
+    assert_eq!(controls_transaction(&sql), control, "{sql}");
 }

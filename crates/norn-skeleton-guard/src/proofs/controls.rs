@@ -1073,8 +1073,8 @@ mod tests {
     use super::*;
     use crate::proofs::{self, Mode, Options, Outcome, Stages};
 
-    const EXPECTED_MODULES: usize = 31;
-    const EXPECTED_CONTROLS: usize = 297;
+    const EXPECTED_MODULES: usize = 32;
+    const EXPECTED_CONTROLS: usize = 301;
     const EXPECTED_HANDOFFS: usize = 6;
     const EXPECTED_COMPOSITIONS: usize = 5;
     const EXPECTED_UNITS: usize = EXPECTED_MODULES + EXPECTED_HANDOFFS + EXPECTED_COMPOSITIONS;

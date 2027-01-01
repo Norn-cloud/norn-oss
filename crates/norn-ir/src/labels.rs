@@ -324,14 +324,22 @@ pub struct ResolvedLabel {
 
 pub type ResolvedLabels = BTreeMap<LabelTarget, BTreeMap<String, ResolvedLabel>>;
 
+struct LayerCandidate {
+    rank: u8,
+    tag: String,
+    item: ResolvedLabel,
+}
+
+type LayerCandidates = BTreeMap<LabelTarget, BTreeMap<String, Vec<LayerCandidate>>>;
+
 #[must_use]
 pub fn resolve<'a>(layers: impl IntoIterator<Item = &'a LabelCatalogRoot>) -> ResolvedLabels {
-    let mut resolved = ResolvedLabels::new();
+    let mut candidates = LayerCandidates::new();
     for layer in layers {
+        let rank = layer.layer_rank();
         for entry in &layer.entries {
-            let locales = resolved.entry(entry.target.clone()).or_default();
+            let by_locale = candidates.entry(entry.target.clone()).or_default();
             for (tag, label) in &entry.label.0 {
-                locales.retain(|existing, _| !existing.eq_ignore_ascii_case(tag));
                 let description = entry.description.as_ref().and_then(|text| {
                     text.0
                         .iter()
@@ -343,18 +351,35 @@ pub fn resolve<'a>(layers: impl IntoIterator<Item = &'a LabelCatalogRoot>) -> Re
                     .iter()
                     .find(|(key, _)| key.eq_ignore_ascii_case(tag))
                     .map_or(LabelReview::Reviewed, |(_, review)| *review);
-                locales.insert(
-                    tag.clone(),
-                    ResolvedLabel {
-                        label: label.clone(),
-                        description,
-                        review,
-                        aliases: lookup_locale(&entry.aliases, tag)
-                            .cloned()
-                            .unwrap_or_default(),
-                        plural: lookup_locale(&entry.plural, tag).cloned(),
-                    },
-                );
+                let item = ResolvedLabel {
+                    label: label.clone(),
+                    description,
+                    review,
+                    aliases: lookup_locale(&entry.aliases, tag)
+                        .cloned()
+                        .unwrap_or_default(),
+                    plural: lookup_locale(&entry.plural, tag).cloned(),
+                };
+                by_locale
+                    .entry(tag.to_ascii_lowercase())
+                    .or_default()
+                    .push(LayerCandidate {
+                        rank,
+                        tag: tag.clone(),
+                        item,
+                    });
+            }
+        }
+    }
+    let mut resolved = ResolvedLabels::new();
+    for (target, by_locale) in candidates {
+        let locales = resolved.entry(target).or_default();
+        for entries in by_locale.into_values() {
+            let ranks: Vec<u8> = entries.iter().map(|entry| entry.rank).collect();
+            if let Some(win) = crate::labels_core::winning_layer_index(&ranks)
+                && let Some(winner) = entries.into_iter().nth(win)
+            {
+                locales.insert(winner.tag, winner.item);
             }
         }
     }
