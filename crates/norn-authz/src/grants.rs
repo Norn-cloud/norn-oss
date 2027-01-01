@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use cedar_policy::{EntityId, EntityTypeName, EntityUid, RestrictedExpression};
 
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
+use crate::permission_core::Permissions;
 use crate::request::{ActorKind, CapabilityGrant, CommitBinding, ScopeKey, is_exact_value};
 
 pub const CAPABILITY_SCHEMA: &str = "namespace NornCap {
@@ -51,27 +52,25 @@ struct ValidatedGrant {
     actor_kind: ActorKind,
     agent_session_id: Option<String>,
     scope: ScopeKey,
-    capabilities: Vec<String>,
+    capabilities: Permissions,
     binding: Option<CommitBinding>,
 }
 
 impl ValidatedGrant {
-    fn matches(&self, query: &CapabilityQuery<'_>, scope: &ScopeKey) -> bool {
+    fn matches(&self, query: &CapabilityQuery<'_>, scope: &ScopeKey, id: u64) -> bool {
         self.actor_kind == query.actor_kind
             && self.subject_id == query.subject_id
             && self.agent_session_id.as_deref() == query.agent_session_id
             && self.scope == *scope
             && self.binding.as_ref() == query.binding
-            && self
-                .capabilities
-                .iter()
-                .any(|capability| capability == query.capability)
+            && self.capabilities.allows(id)
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledGrants {
     grants: Vec<ValidatedGrant>,
+    names: HashMap<String, u64>,
     by_subject: Option<HashMap<String, Vec<usize>>>,
 }
 
@@ -87,16 +86,31 @@ impl CompiledGrants {
     pub(crate) fn compile(grants: &[CapabilityGrant]) -> Result<Self, AuthzError> {
         let mut diagnostics = Vec::new();
         let mut validated = Vec::with_capacity(grants.len());
+        let mut names = HashMap::<String, u64>::new();
+        let mut ids = Vec::new();
         for (index, grant) in grants.iter().enumerate() {
             let grant_diagnostics = validate_grant(grant);
             if grant_diagnostics.is_empty() {
                 if let Some(scope) = &grant.scope {
+                    ids.clear();
+                    for name in &grant.capabilities {
+                        let id = if let Some(id) = names.get(name) {
+                            *id
+                        } else {
+                            let next = u64::try_from(names.len()).unwrap_or_else(|_| {
+                                unreachable!("catalogue index exceeds address space")
+                            });
+                            names.insert(name.clone(), next);
+                            next
+                        };
+                        ids.push(id);
+                    }
                     validated.push(ValidatedGrant {
                         subject_id: grant.subject_id.clone(),
                         actor_kind: grant.actor_kind,
                         agent_session_id: grant.agent_session_id.clone(),
                         scope: scope.clone(),
-                        capabilities: grant.capabilities.clone(),
+                        capabilities: Permissions::from_ids(&ids),
                         binding: grant.binding.clone(),
                     });
                 }
@@ -123,14 +137,15 @@ impl CompiledGrants {
         };
         Ok(Self {
             grants: validated,
+            names,
             by_subject,
         })
     }
 
     pub(crate) fn allows(&self, query: &CapabilityQuery<'_>, scope: &ScopeKey) -> bool {
-        if self.grants.is_empty() {
+        let Some(&id) = self.names.get(query.capability) else {
             return false;
-        }
+        };
         if let Some(index) = &self.by_subject {
             let Some(positions) = index.get(query.subject_id) else {
                 return false;
@@ -138,10 +153,12 @@ impl CompiledGrants {
             positions.iter().any(|&pos| {
                 self.grants
                     .get(pos)
-                    .is_some_and(|grant| grant.matches(query, scope))
+                    .is_some_and(|grant| grant.matches(query, scope, id))
             })
         } else {
-            self.grants.iter().any(|grant| grant.matches(query, scope))
+            self.grants
+                .iter()
+                .any(|grant| grant.matches(query, scope, id))
         }
     }
 }
@@ -506,6 +523,98 @@ mod differential_tests {
             authorization_epoch: "3".to_owned(),
             evaluated_at_logical_time: "100".to_owned(),
         }
+    }
+
+    #[test]
+    fn permission_names_stay_with_their_exact_grant() {
+        let own = make_scope("org", Some("test"), Some("a"));
+        let other = make_scope("org", Some("test"), Some("b"));
+        let binding = make_binding(Some("v1"));
+        let changed = make_binding(Some("v2"));
+        let mut scopes = vec![
+            own.clone(),
+            other.clone(),
+            make_scope("other", Some("test"), Some("a")),
+            make_scope("org", None, Some("a")),
+        ];
+        scopes.push(ScopeKey {
+            workspace: Some("one".into()),
+            ..own.clone()
+        });
+        scopes.push(ScopeKey {
+            business_unit: Some("two".into()),
+            ..own.clone()
+        });
+        crate::check_property([4_usize, 5], |count| {
+            let grant = |scope: Option<&ScopeKey>, capabilities: Vec<String>| CapabilityGrant {
+                subject_id: "reader".into(),
+                actor_kind: ActorKind::User,
+                agent_session_id: None,
+                scope: scope.cloned(),
+                capabilities,
+                binding: None,
+            };
+            let mut grants = vec![
+                grant(Some(&own), (0..=64).map(|id| format!("cap.{id}")).collect()),
+                grant(Some(&other), vec!["cap.65".into(), "cap.65".into()]),
+                grant(None, vec!["cap.66".into()]),
+                CapabilityGrant {
+                    subject_id: "observer".into(),
+                    ..grant(Some(&own), vec!["cap.69".into()])
+                },
+                CapabilityGrant {
+                    agent_session_id: Some("one".into()),
+                    binding: Some(binding.clone()),
+                    ..grant(Some(&own), vec!["cap.67".into()])
+                },
+            ];
+            if count == 5 {
+                grants.push(grant(Some(&other), vec!["cap.68".into()]));
+            }
+            for reverse in [false, true] {
+                if reverse {
+                    grants.reverse();
+                }
+                let Ok(compiled) = CompiledGrants::compile(&grants) else {
+                    unreachable!("valid exact grants")
+                };
+                assert_eq!(compiled.by_subject.is_some(), count == 5);
+                for id in 0..=70 {
+                    let name = format!("cap.{id}");
+                    for scope in &scopes {
+                        for session in [None, Some("one"), Some("other")] {
+                            for bound in [None, Some(&binding), Some(&changed)] {
+                                for actor_kind in [ActorKind::User, ActorKind::Service] {
+                                    let query = CapabilityQuery {
+                                        subject_id: "reader",
+                                        actor_kind,
+                                        agent_session_id: session,
+                                        capability: &name,
+                                        binding: bound,
+                                    };
+                                    let expected = actor_kind == ActorKind::User
+                                        && if id == 67 {
+                                            scope == &own
+                                                && session == Some("one")
+                                                && bound == Some(&binding)
+                                        } else {
+                                            session.is_none()
+                                                && bound.is_none()
+                                                && ((id <= 64 && scope == &own)
+                                                    || (scope == &other
+                                                        && (id == 65 || (id == 68 && count == 5))))
+                                        };
+                                    assert_eq!(compiled.allows(&query, scope), expected);
+                                    assert_eq!(allows_grants(&grants, &query, scope), expected);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            grants.push(grant(Some(&other), vec!["*".into()]));
+            assert!(CompiledGrants::compile(&grants).is_err());
+        });
     }
 
     fn test_grant_sets(

@@ -316,8 +316,8 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         cost_bound: cost_bound.saturating_add(index_bound),
     };
     let trapping: BTreeSet<ValueId> = report.traps.iter().map(|site| site.at).collect();
-    let footprints = footprint::infer(&program, &env.aliases, &trapping);
-    let compiled = compiled::compile_program(&program, &costs, &list_costs, &elidable)?;
+    let (footprints, all) = footprint::infer(&program, &env.aliases, &trapping);
+    let compiled = compiled::compile_program(&program, all, &costs, &list_costs, &elidable)?;
     let (read_abs, has_required_reads) = compiled::compile_read_abs(&compiled.read_paths, &reads)?;
     let setting_abs = compiled::compile_setting_abs(&settings)?;
     Ok(AdmittedCore {
@@ -1150,6 +1150,140 @@ mod tests {
                 result: vid(result),
             },
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn direct_predicates_keep_unused_input_observations() {
+        use crate::{EvalExit, ValidatedInputs, Value};
+        use norn_ir::v2::core::BinOp;
+        use norn_ir::v2::ty::IntRange;
+        norn_testkit::finite::check_property([i64::MIN, 0, i64::MAX], |x| {
+            let path = |property: &str| ReadPath {
+                alias: "event".into(),
+                hops: Vec::new(),
+                property: PropertyId(property.into()),
+            };
+            let read = |id, name| Let {
+                id: vid(id),
+                ty: CoreType::Int(IntRange {
+                    lo: i64::MIN,
+                    hi: i64::MAX,
+                }),
+                op: Op::Read { path: path(name) },
+            };
+            let lets = vec![
+                read(12, "z"),
+                read(4, "ignored"),
+                read(7, "a"),
+                Let {
+                    id: vid(18),
+                    ty: CoreType::Bool,
+                    op: Op::Bin {
+                        fun: BinOp::Gt,
+                        lhs: vid(7),
+                        rhs: vid(12),
+                    },
+                },
+            ];
+            let mut admitted = admit_core(program(lets.clone(), 18), &core_env())
+                .unwrap_or_else(|_| unreachable!("typed signed comparison"));
+            let Some(plan) = &admitted.compiled().predicate else {
+                unreachable!("direct comparison expected")
+            };
+            let reads = BTreeMap::from([
+                (path("z"), Value::Int(0)),
+                (path("ignored"), Value::Int(1)),
+                (path("a"), Value::Int(x)),
+            ]);
+            let expected = reads.keys().cloned().collect::<BTreeSet<_>>();
+            let data = ValidatedInputs::new(&admitted, vec![], reads)
+                .unwrap_or_else(|_| unreachable!("three integer inputs"));
+            assert!(plan.evaluate(&data, 9).is_none());
+            let Some(report) = plan.evaluate(&data, 10) else {
+                unreachable!("complete comparison")
+            };
+            assert_eq!(report.exit, EvalExit::Value(Value::Bool(x > 0)));
+            assert_eq!(report.fuel_used, 10);
+            assert_eq!(report.executed_reads.reads, expected);
+            assert!(report.executed_reads.exists.is_empty());
+            let owned = norn_ir::v2::core::Footprint::from(report.executed_reads.clone());
+            let Ok(serialized) = serde_json::to_value(report.executed_reads.as_ref()) else {
+                unreachable!("serializable observation")
+            };
+            assert_eq!(
+                serde_json::from_value::<norn_ir::v2::core::Footprint>(serialized).ok(),
+                Some(owned.clone())
+            );
+            assert_eq!(crate::ExecutedReads::from(owned), report.executed_reads);
+            admitted.compiled.complete = None;
+            let Ok(actual) = crate::eval(&admitted, &data) else {
+                unreachable!("validated comparison")
+            };
+            assert_eq!(actual, report);
+            assert!(
+                std::ptr::eq(
+                    actual.executed_reads.as_ref(),
+                    report.executed_reads.as_ref()
+                ),
+                "direct observation missing"
+            );
+            for variant in 0..5 {
+                let mut candidate = program(lets.clone(), 18);
+                let Some(unused) = candidate.body.lets.get_mut(1) else {
+                    unreachable!("unused binding")
+                };
+                match variant {
+                    0 => {
+                        unused.ty = CoreType::Option {
+                            inner: Box::new(unused.ty.clone()),
+                        }
+                    }
+                    1 => {
+                        unused.op = Op::Bin {
+                            fun: BinOp::Add,
+                            lhs: vid(12),
+                            rhs: vid(12),
+                        }
+                    }
+                    2 => {
+                        let Ok(param) = candidate.params.push(norn_ir::v2::core::Param {
+                            name: "value".into(),
+                            ty: unused.ty.clone(),
+                        }) else {
+                            unreachable!("first parameter")
+                        };
+                        unused.op = Op::Param { param };
+                        unused.ty = CoreType::Int(IntRange { lo: 0, hi: 1 });
+                    }
+                    3 => {
+                        unused.ty = CoreType::Bool;
+                        unused.op = Op::Exists {
+                            path: path("ignored"),
+                        };
+                    }
+                    _ => {
+                        unused.op = Op::Const {
+                            value: Literal::Int(2),
+                        };
+                        unused.ty = CoreType::Int(IntRange { lo: 0, hi: 1 });
+                    }
+                }
+                let fallback = admit_core(candidate, &core_env())
+                    .unwrap_or_else(|_| unreachable!("typed fallback"));
+                assert!(
+                    fallback.compiled().predicate.is_none(),
+                    "unsupported direct predicate"
+                );
+            }
+            let other = admit_core(program(lets, 4), &core_env())
+                .unwrap_or_else(|_| unreachable!("read result"));
+            assert!(other.compiled().predicate.is_none());
+            assert_eq!(
+                crate::eval(&other, &data),
+                Err(crate::ContractError::ProgramMismatch)
+            );
+        });
     }
 
     #[test]

@@ -1048,18 +1048,16 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         key: &FactKey,
         property: &str,
     ) -> Result<Option<RuntimeValue>, Refused<H::Error>> {
-        let values = match self.pending.get(key) {
-            Some(values) => Some(values.clone()),
-            None => {
-                self.host
-                    .load(key)
-                    .map_err(super::super::host_failure)?
-                    .values
-            }
+        let value = match self.pending.get(key) {
+            Some(values) => values.get(property).cloned(),
+            None => self
+                .host
+                .load(key)
+                .map_err(super::super::host_failure)?
+                .values
+                .and_then(|mut values| values.remove(property)),
         };
-        Ok(values
-            .and_then(|mut values| values.remove(property))
-            .filter(|value| *value != RuntimeValue::Null))
+        Ok(value.filter(|value| *value != RuntimeValue::Null))
     }
 
     pub(super) fn evaluate(
@@ -1087,7 +1085,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             .map(|param| inputs.get(&param.name).cloned())
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| invalid("$input"))?;
-        let mut reads = BTreeMap::new();
+        let mut reads = Vec::with_capacity(rule.reads.len());
         for (path, ty) in &rule.reads {
             let Some(start) = aliases.get(path.alias.as_str()) else {
                 continue;
@@ -1113,11 +1111,11 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 }
                 None => Value::Bool(true),
             };
-            reads.insert(path.clone(), value);
+            reads.push((path, value));
         }
         let settings = super::effects::settings(self.policy, admitted, today)
             .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
-        let validated = ValidatedInputs::new(admitted, params, reads)
+        let validated = ValidatedInputs::from_ordered_reads(admitted, params, reads)
             .and_then(|validated| validated.with_settings(admitted, settings))
             .map_err(|_contract| rule_refusal(rule, "core.contract"))?;
         let report =
