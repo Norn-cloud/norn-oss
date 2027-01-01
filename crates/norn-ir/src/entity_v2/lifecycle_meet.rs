@@ -27,6 +27,7 @@ pub(super) fn merge_inherited_lifecycles(
             continue;
         }
         let Some(prop_states) = states(&property) else {
+            inherited.insert(property, None);
             continue;
         };
         let restricted = lifecycle.restricted(&prop_states);
@@ -187,6 +188,11 @@ pub(super) fn interface_effective_lifecycles<'a>(
         }
         let mut machines = inherited.clone();
         apply_declared_lifecycles(&owner.lifecycles, &states, &inherited, &mut machines);
+        for lifecycle in &owner.lifecycles {
+            if states(&lifecycle.property).is_none() {
+                machines.insert(lifecycle.property.clone(), None);
+            }
+        }
         let mut resolved = BTreeMap::new();
         let mut conflicts = BTreeSet::new();
         for (property, lifecycle) in machines {

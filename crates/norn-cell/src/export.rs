@@ -215,7 +215,7 @@ impl ExportRecord {
                     .initial_model
                     .as_ref()
                     .ok_or_else(|| invalid("version-zero genesis lacks its typed initial model"))?;
-                let model = Model::from_initial_snapshot(snap)?;
+                let model = Model::from_initial_snapshot(snap, &self.model_hash)?;
                 if self.model_hash != model.model_hash()
                     || self.ddl_hash != model.ddl_hash()
                     || self.ddl_sql != model.ddl_sql()

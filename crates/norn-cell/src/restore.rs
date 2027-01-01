@@ -561,6 +561,7 @@ impl HostStore<NativeEngine> {
         if manifest.ddl_hash != model.ddl_hash() {
             return Err(RestoreError::ModelMismatch);
         }
+        let model = &model.clone().recorded_as(&manifest.model_hash)?;
         if manifest.model_hash != model.model_hash() {
             return Err(RestoreError::ModelDefinitionsMismatch);
         }
@@ -976,7 +977,7 @@ fn retained_model(record: &ExportRecord) -> Option<Result<Model, CellError>> {
     let installed = record.definition_install.as_ref();
     installed.map(Model::from_retained_install).or_else(|| {
         let initial = record.initial_model.as_ref();
-        initial.map(Model::from_initial_snapshot)
+        initial.map(|snapshot| Model::from_initial_snapshot(snapshot, &record.model_hash))
     })
 }
 
