@@ -1,0 +1,578 @@
+import { createPrivateKey, randomBytes, sign } from "node:crypto"
+import { join, resolve } from "node:path"
+import {
+  type AppError,
+  type CaptureResult,
+  Effect,
+  type EnvMap,
+  Option,
+  Schema,
+  ScriptError,
+  closeSync,
+  currentEnv,
+  currentProcess,
+  decodeJson,
+  ensureDir,
+  jsonOrText,
+  openSync,
+  readFileText,
+  request,
+  runAsyncCapture,
+  runMain,
+  spawn,
+  verifySha256,
+  withTempDir,
+  writeErrLine,
+  writeFileSync,
+  writeLine,
+} from "./lib/runtime.ts"
+
+const ENGINE_SHA = "9bf4bbf2103451abc21985bc897e47c9145901b469034ecdd1332dd7ba7ab9cf"
+const FIXTURE = join(import.meta.dir, "../../crates/norn-cell-rivet/tests/fixtures/hosted_fork.json")
+const CELL = "org_demo/dev"
+const QUERY = "orgId=org_demo&environmentId=dev"
+
+const Actors = Schema.Struct({
+  actors: Schema.Array(Schema.Struct({
+    actor_id: Schema.String,
+    key: Schema.String,
+    forked_from: Schema.optional(Schema.NullOr(Schema.String)),
+  })),
+})
+const Copied = Schema.Struct({ actor: Schema.Struct({ actor_id: Schema.String }) })
+const Home = Schema.Struct({
+  standing: Schema.String,
+  certified: Schema.Boolean,
+  adopted: Schema.Boolean,
+  commits: Schema.NullOr(Schema.Finite),
+})
+const Fork = Schema.Struct({
+  world: Schema.String,
+  stage: Schema.String,
+  forkActorId: Schema.NullOr(Schema.String),
+})
+const ForkText = Schema.fromJsonString(Fork)
+const ForksText = Schema.fromJsonString(Schema.Array(Fork))
+const Asked = Schema.Struct({ fork: Fork })
+const Plan = Schema.Struct({ baseVersion: Schema.Finite })
+const Order = Schema.Struct({
+  values: Schema.Struct({ status: Schema.optional(Schema.String), note: Schema.optional(Schema.String) }),
+})
+const Refusal = Schema.Struct({ code: Schema.String })
+const Stored = Schema.Struct({ rows: Schema.Array(Schema.Struct({ action: Schema.String })) })
+
+interface Answer {
+  readonly status: number
+  readonly body: unknown
+}
+interface Child {
+  kill(signal: "SIGKILL"): boolean
+}
+interface Lab {
+  readonly dir: string
+  readonly bin: string
+  readonly engine: string
+  readonly children: Set<Child>
+}
+
+const refused = (message: string) => new ScriptError({ message })
+const shaped = <A, E>(decoded: Effect.Effect<A, E>): Effect.Effect<A, ScriptError> =>
+  Effect.mapError(decoded, cause => refused(String(cause)))
+const world = () => randomBytes(16).toString("hex")
+const keyOf = (fork: string) => `org_demo\\/dev/fork/${fork}`
+const median = (values: readonly number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0
+
+function sealed(parts: readonly string[]): Buffer {
+  return Buffer.concat(parts.flatMap(part => {
+    const bytes = Buffer.from(part)
+    const size = Buffer.alloc(8)
+    size.writeBigUInt64BE(BigInt(bytes.length))
+    return [size, bytes]
+  }))
+}
+
+function start(lab: Lab, name: string, file: string, env: EnvMap, words: readonly string[] = []): Effect.Effect<Child> {
+  return Effect.sync(() => {
+    const log = openSync(join(lab.dir, `${name}.log`), "a")
+    const child = spawn(file, [...words], { env, stdio: ["ignore", log, log] })
+    closeSync(log)
+    lab.children.add(child)
+    child.on("exit", () => lab.children.delete(child))
+    return child
+  })
+}
+
+function until<A>(
+  what: string,
+  ask: Effect.Effect<A | undefined | false, AppError>,
+  seconds = 30,
+): Effect.Effect<A, ScriptError> {
+  return Effect.gen(function* () {
+    const end = Date.now() + seconds * 1000
+    let last = "no answer"
+    while (Date.now() < end) {
+      const seen = yield* Effect.match(ask, {
+        onFailure: error => {
+          last = String(error)
+          return undefined
+        },
+        onSuccess: value => value,
+      })
+      if (seen) return seen
+      yield* Effect.sleep(200)
+    }
+    return yield* Effect.fail(refused(`FAILED waiting for ${what}: ${last}`))
+  })
+}
+
+function call(base: string, path: string, init: RequestInit = {}): Effect.Effect<Answer, ScriptError> {
+  return Effect.gen(function* () {
+    const answered = yield* request(`${base}${path}`, { ...init, signal: AbortSignal.timeout(20_000) })
+    const text = yield* Effect.tryPromise(() => answered.text())
+    return { status: answered.status, body: jsonOrText(text) }
+  }).pipe(Effect.mapError(cause => refused(`${base}${path}: ${String(cause)}`)))
+}
+
+function secrets() {
+  const seed = randomBytes(32)
+  return {
+    admin: world(),
+    token: world(),
+    seed: seed.toString("base64"),
+    signer: createPrivateKey({
+      key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
+      format: "der",
+      type: "pkcs8",
+    }),
+  }
+}
+
+function desk(lab: Lab) {
+  const port = 26_000 + Math.floor(Math.random() * 3000)
+  const api = `http://127.0.0.1:${port}`
+  const web = `http://127.0.0.1:${port + 1000}`
+  const { admin, token, seed, signer } = secrets()
+  const settings = join(lab.dir, "homes.json")
+  const watching = join(lab.dir, "watching.json")
+  const homesBin = join(lab.bin, "norn-homes")
+  let checks = 0
+
+  const prepare = Effect.gen(function* () {
+    const setting = { endpoint: api, namespace: "default", token: admin, deployment: "conformance", signingKey: seed }
+    yield* Effect.sync(() => {
+      writeFileSync(settings, JSON.stringify(setting), { mode: 0o600 })
+      writeFileSync(watching, JSON.stringify({ ...setting, askAgainMs: 3000 }), { mode: 0o600 })
+    })
+    for (const name of ["logs", "objects"]) yield* ensureDir(join(lab.dir, name))
+  })
+  const engineEnv: EnvMap = {
+    PATH: currentEnv().PATH,
+    HOME: lab.dir,
+    RIVET__AUTH__ADMIN_TOKEN: admin,
+    RIVET__GUARD__HOST: "127.0.0.1",
+    RIVET__GUARD__PORT: `${port}`,
+    RIVET__API_PEER__HOST: "127.0.0.1",
+    RIVET__API_PEER__PORT: `${port + 1}`,
+    RIVET__METRICS__HOST: "127.0.0.1",
+    RIVET__METRICS__PORT: `${port + 10}`,
+    RIVET__STORAGE__LOG_DIRECTORY: join(lab.dir, "logs"),
+    RIVET__OBJECT_STORAGE__PRIMARY__FILE_SYSTEM__PATH: join(lab.dir, "objects"),
+    RIVET__STORAGE__BALANCING__ENABLED: "false",
+    RIVET__STORAGE__AUTO_PROVISION_PARTITIONS: "1",
+    RIVET__STORAGE__LOG_SHARD__MAX_DISK_BYTES: "4294967296",
+    RIVET__STORAGE__COLD_STORE__DISK_CACHE_BYTES: "0",
+    RIVET__STORAGE__WRITE_TO_COLD_AFTER_MS: "5000",
+    RIVET__STORAGE__STOP_TIMEOUT_MS: "6000",
+    RIVET__STORAGE__STOP_TEARDOWN_MS: "2000",
+    RIVET__PEGBOARD__NODE_LOST_THRESHOLD: "7000",
+  }
+  const runnerEnv = (key: string): EnvMap => ({
+    ...currentEnv(),
+    RIVET_ENDPOINT: api,
+    RIVET_TOKEN: admin,
+    RIVET_NAMESPACE: "default",
+    NORN_HOME_DEPLOYMENT: "conformance",
+    NORN_LISTEN: web.slice(7),
+    NORN_DEV_TOKEN: token,
+    NORN_HOME_KEYS: key,
+    NORN_HOME_ENFORCED: "true",
+    _RIVET_TEST_INSPECTOR_TOKEN: token,
+  })
+
+  const ok = (what: string, held: boolean, shown?: unknown): Effect.Effect<void, ScriptError> =>
+    Effect.suspend(() => {
+      if (!held) return Effect.fail(refused(`FAILED ${what}: ${JSON.stringify(shown)}`))
+      checks += 1
+      return writeLine(`ok: ${what}`)
+    })
+  const bounded = (ran: Effect.Effect<CaptureResult, ScriptError>, seconds: number) =>
+    Effect.flatMap(Effect.timeoutOption(ran, seconds * 1000), Option.match({
+      onNone: () => Effect.fail(refused(`a program ran longer than ${seconds} s`)),
+      onSome: result => Effect.succeed(result),
+    }))
+  const homes = (...words: readonly string[]) => bounded(runAsyncCapture([homesBin, settings, ...words]), 120)
+  const told = (...words: readonly string[]) =>
+    Effect.flatMap(homes(...words), ran => ran.exitCode === 0
+      ? Effect.succeed(ran.stdout.trim())
+      : Effect.fail(refused(`FAILED norn-homes ${words.join(" ")}: ${ran.stdout}${ran.stderr}`)))
+  const toldFork = (...words: readonly string[]) =>
+    Effect.flatMap(told(...words), text => shaped(Schema.decodeUnknownEffect(ForkText)(text)))
+  const list = Effect.flatMap(told("list", CELL), text => shaped(Schema.decodeUnknownEffect(ForksText)(text)))
+
+  const rivet = (method: string, path: string, body?: unknown) =>
+    call(api, `${path}${path.includes("?") ? "&" : "?"}namespace=default`, {
+      method,
+      headers: { "x-rivet-token": admin, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : null,
+    })
+  const actors = Effect.gen(function* () {
+    const listed = yield* rivet("GET", "/actors?name=cell&limit=100")
+    return (yield* shaped(Schema.decodeUnknownEffect(Actors)(listed.body))).actors
+  })
+  const copy = (source: string, key: string) =>
+    Effect.gen(function* () {
+      const copied = yield* rivet("POST", `/actors/${source}/fork`, { key })
+      return (yield* shaped(Schema.decodeUnknownEffect(Copied)(copied.body))).actor.actor_id
+    })
+  const person = {
+    authorization: `Bearer ${token}`,
+    "content-type": "application/json",
+    "x-norn-actor": "operator-1",
+    "x-norn-roles": "clerk,member,admin",
+  }
+  const main = (path: string, body?: unknown) =>
+    call(web, `${path}?${QUERY}`, {
+      method: body ? "POST" : "GET",
+      headers: person,
+      body: body ? JSON.stringify(body) : null,
+    })
+  const act = (action: string, order: string, input: unknown = {}) =>
+    main(`/v2/actions/bench.${action}`, { ids: { order }, input, idempotencyKey: `${action}-${order}` })
+  const order = (name: string) =>
+    Effect.gen(function* () {
+      const seen = yield* main(`/v1/objects/bench.Order/${name}`)
+      if (seen.status !== 200) return yield* Effect.fail(refused(JSON.stringify(seen)))
+      return (yield* shaped(Schema.decodeUnknownEffect(Order)(seen.body))).values
+    })
+  const inside = (actor: string, path: string, init: RequestInit = {}) =>
+    call(api, `/gateway/${actor}@${admin}/request${path}`, init)
+  const probe = (actor: string) =>
+    Effect.gen(function* () {
+      const answered = yield* inside(actor, "/_norn/home")
+      if (answered.status !== 200) return yield* Effect.fail(refused(JSON.stringify(answered)))
+      return yield* shaped(Schema.decodeUnknownEffect(Home)(answered.body))
+    })
+  const wakes = (actor: string) =>
+    Effect.gen(function* () {
+      const answered = yield* inside(actor, "/inspector/database/rows?table=_rivet_schedule_events", {
+        headers: { authorization: `Bearer ${token}` },
+      })
+      if (answered.status !== 200) return yield* Effect.fail(refused(JSON.stringify(answered)))
+      const { rows } = yield* shaped(Schema.decodeUnknownEffect(Stored)(answered.body))
+      return rows.filter(row => row.action === "norn.wake").length
+    })
+  const standsAs = (actor: string, standing: string) =>
+    Effect.map(probe(actor), seen => seen.standing === standing && seen)
+  const requested = (source: string, fork: string) => {
+    const asked = {
+      deployment: "conformance",
+      namespace: "default",
+      sourceActorId: source,
+      world: fork,
+      step: "request",
+      creator: "operator-1",
+      forkActorId: null,
+      keepUntilMs: null,
+    }
+    const message = sealed([
+      "norn.fork/1", asked.deployment, asked.namespace, source, fork, asked.step, asked.creator, "", "",
+    ])
+    return inside(source, "/_norn/forks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...asked, signature: sign(null, message, signer).toString("base64") }),
+    })
+  }
+  const runnerBin = join(lab.bin, "norn-cell-rivet")
+  return {
+    web, person, settings, watching, homesBin, prepare, engineEnv, runnerEnv, ok, homes, told, toldFork, list,
+    rivet, actors, copy, main, act, order, inside, probe, wakes, standsAs, requested,
+    runner: (env: EnvMap) => start(lab, "runner", runnerBin, env),
+    refusedRunner: (env: EnvMap) => bounded(runAsyncCapture([runnerBin], { env }), 10),
+    passed: () => checks,
+  }
+}
+type Desk = ReturnType<typeof desk>
+
+const gone = (d: Desk, actor: string) => Effect.map(d.actors, all => !all.some(one => one.actor_id === actor))
+
+function refusesUnclearEnforcement(d: Desk, env: EnvMap): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const { NORN_HOME_DEPLOYMENT: _name, NORN_HOME_KEYS: _keys, ...unnamed } = env
+    for (const [what, given] of [
+      ["without keys", unnamed],
+      ["with an unclear switch", { ...env, NORN_HOME_ENFORCED: "yes" }],
+    ] as const) {
+      const ran = yield* d.refusedRunner(given)
+      const held = ran.exitCode > 0 && ran.stderr.includes("NORN_HOME_ENFORCED")
+      yield* d.ok(`a runner told to enforce ${what} does not start`, held, ran)
+    }
+  })
+}
+
+function opensMain(d: Desk): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    yield* until("the runner", Effect.map(call(d.web, "/readyz"), seen => seen.status === 200))
+    const early = yield* d.main("/v1/objects/bench.Order/o1")
+    yield* d.ok("a cell without a certificate serves nobody", early.status === 503, early)
+    const hidden = [yield* d.main("/_norn/home"), yield* d.main("/_norn/forks")]
+    yield* d.ok("an outsider cannot reach the host's paths", hidden.every(seen => seen.status === 404), hidden)
+    yield* d.ok("the sweep certifies the cell", (yield* d.told("sweep")).includes("certified: org_demo"))
+    yield* d.ok("a second sweep finds nothing to do", (yield* d.told("sweep")) === "")
+    const artifacts = decodeJson(yield* readFileText(FIXTURE))
+    const plan = yield* d.main("/v1/cell/definitions:plan", { artifacts })
+    const { baseVersion } = yield* shaped(Schema.decodeUnknownEffect(Plan)(plan.body))
+    const applied = yield* d.main("/v1/cell/definitions:apply", { artifacts, expectedVersion: baseVersion })
+    yield* d.ok("the definitions are installed", applied.status === 200, { plan, applied })
+    for (const order of ["o1", "o2"]) {
+      const opened = yield* d.act("open", order, { note: order })
+      yield* d.ok(`order ${order} is saved`, opened.status === 200, opened)
+    }
+    const waiting = yield* d.act("wait", "o1")
+    yield* d.ok("a timer is set in main", waiting.status === 200, waiting)
+    return Date.now() + 20_000
+  })
+}
+
+interface Made {
+  readonly source: string
+  readonly first: string
+  readonly actor: string
+  readonly atFork: number
+}
+
+function forksOnce(d: Desk): Effect.Effect<Made, AppError> {
+  return Effect.gen(function* () {
+    const source = (yield* d.actors).find(actor => !actor.forked_from)?.actor_id ?? ""
+    const atFork = (yield* d.probe(source)).commits ?? 0
+    const before = yield* d.wakes(source)
+    const first = world()
+    const made = yield* d.toldFork("fork", CELL, first, "operator-1")
+    const actor = made.forkActorId ?? ""
+    const held = { before, after: yield* d.wakes(source), fork: yield* d.wakes(actor) }
+    yield* d.ok("main holds its wake and both backups when it is forked", before === 3 && held.after === 3, held)
+    yield* d.ok("the fork holds no wake", held.fork === 0, held)
+    yield* d.ok("a fork becomes ready", made.stage === "ready" && actor !== "", made)
+    const again = yield* d.toldFork("fork", CELL, first, "operator-1")
+    yield* d.ok("asking again returns the same fork", again.forkActorId === actor, again)
+    const seen = yield* d.probe(actor)
+    const atHead = seen.standing === "preview" && seen.commits === atFork
+    yield* d.ok("the fork stands as a preview at main's head", atHead, seen)
+    const entered = yield* d.inside(actor, `/v1/objects/bench.Order/o1?${QUERY}`, {
+      headers: { ...d.person, "x-norn-cell": CELL },
+    })
+    yield* d.ok("nobody enters a fork yet", entered.status === 403, entered)
+    return { source, first, actor, atFork }
+  })
+}
+
+function setsStraysAside(d: Desk, { source, first }: Made): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const wild = world()
+    const copied = yield* d.copy(source, keyOf(wild))
+    const stray = yield* until("the stray copy", d.standsAs(copied, "refused"))
+    yield* d.ok("a copy main never asked for is set aside", !stray.adopted && !stray.certified, stray)
+    const twin = yield* d.copy(source, "org_other\\/dev")
+    const other = yield* until("the twin", d.probe(twin))
+    yield* d.ok("a copy under another organisation's key is refused", other.standing === "refused", other)
+    const taken = yield* d.rivet("POST", `/actors/${source}/fork`, { key: keyOf(first) })
+    const { code } = yield* shaped(Schema.decodeUnknownEffect(Refusal)(taken.body))
+    yield* d.ok("one key never holds two forks", taken.status >= 400 && code === "duplicate_key", taken)
+    const reported = yield* d.told("sweep")
+    yield* d.ok("the sweep reports the stray copy", reported.includes(wild), reported)
+    const named = reported.includes("nobody asked for: org_other")
+    yield* d.ok("the sweep reports the copy under another key", named, reported)
+  })
+}
+
+function forksMany(d: Desk) {
+  return Effect.gen(function* () {
+    const times: number[] = []
+    const many: (typeof Fork.Type)[] = []
+    for (let n = 0; n < 7; n += 1) {
+      const begun = performance.now()
+      many.push(yield* d.toldFork("fork", CELL, world(), "operator-1"))
+      times.push(performance.now() - begun)
+    }
+    yield* d.ok("seven more forks are ready", many.every(fork => fork.stage === "ready"), many)
+    return { many, times }
+  })
+}
+
+function finishesCutOffForks(d: Desk, lab: Lab, source: string): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const broken: string[] = []
+    for (const delay of [15, 40, 80, 130]) {
+      const next = world()
+      broken.push(next)
+      const asking = yield* start(lab, "asking", d.homesBin, currentEnv(), [
+        d.settings, "fork", CELL, next, "operator-1",
+      ])
+      yield* Effect.sleep(delay)
+      asking.kill("SIGKILL")
+    }
+    yield* Effect.sleep(300)
+    yield* d.told("sweep")
+    const listed = yield* d.list
+    const half = listed.filter(fork => fork.stage !== "ready")
+    yield* d.ok("forks cut off half way are finished by the sweep", half.length === 0, half)
+    const recorded = broken.filter(name => listed.some(fork => fork.world === name)).length
+    yield* writeLine(`cut-off forks that main had recorded: ${recorded} of ${broken.length}`)
+
+    const watch = yield* start(lab, "watch", d.homesBin, currentEnv(), [d.watching, "watch"])
+    yield* Effect.sleep(8000)
+    const left = world()
+    const asked = yield* d.requested(source, left)
+    const { fork } = yield* shaped(Schema.decodeUnknownEffect(Asked)(asked.body))
+    const recordedOnly = asked.status === 200 && fork.stage === "requested"
+    yield* d.ok("main records a request whose client then dies", recordedOnly, asked)
+    const finished = yield* until("the abandoned request", Effect.map(d.list, all =>
+      all.find(one => one.world === left && one.stage === "ready")))
+    yield* d.ok("the running watch finishes it", finished.forkActorId !== null, finished)
+    watch.kill("SIGKILL")
+  })
+}
+
+function timersStayHome(d: Desk, { actor, atFork }: Made, due: number): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    yield* Effect.sleep(Math.max(0, due - Date.now()))
+    const fired = yield* until("main's timer", Effect.map(d.order("o1"), seen => seen.status === "expired" && seen))
+    yield* d.ok("main's timer fires", fired.status === "expired")
+    yield* Effect.sleep(4000)
+    const quiet = yield* d.probe(actor)
+    yield* d.ok("the same timer never fires in the fork", quiet.commits === atFork, quiet)
+    const left = yield* d.wakes(actor)
+    yield* d.ok("the fork still holds no wake", left === 0, left)
+  })
+}
+
+function restarts(d: Desk, running: Child, env: EnvMap): Effect.Effect<Child> {
+  return Effect.gen(function* () {
+    running.kill("SIGKILL")
+    yield* Effect.sleep(500)
+    return yield* d.runner(env)
+  })
+}
+
+function discards(d: Desk, { source, first, actor }: Made): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const ended = yield* d.toldFork("discard", CELL, first)
+    yield* d.ok("a fork can be discarded", ended.stage === "discarded", ended)
+    yield* d.ok("its actor is gone", yield* gone(d, actor))
+    const again = yield* d.toldFork("discard", CELL, first)
+    yield* d.ok("discarding again changes nothing", again.stage === "discarded")
+    const back = yield* d.homes("fork", CELL, first, "operator-1")
+    yield* d.ok("a discarded fork cannot come back", back.exitCode !== 0)
+    const late = yield* d.rivet("POST", `/actors/${source}/fork`, { key: keyOf(first) })
+    yield* d.ok("a copy that lands after its discard is made", late.status === 200, late)
+    yield* d.told("sweep")
+    const left = (yield* d.actors).some(one => one.key === keyOf(first))
+    yield* d.ok("the sweep removes the late copy", !left)
+    const brief = world()
+    yield* d.told("fork", CELL, brief, "operator-1", `${Date.now() + 1500}`)
+    yield* Effect.sleep(1600)
+    yield* d.told("sweep")
+    const expired = (yield* d.list).find(fork => fork.world === brief)
+    yield* d.ok("a fork past its keeping time is discarded", expired?.stage === "discarded", expired)
+  })
+}
+
+function needsEnforcement(d: Desk, source: string): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    yield* until("main without enforcement", d.order("o2"), 60)
+    const loose = world()
+    const refusal = yield* d.homes("fork", CELL, loose, "operator-1")
+    const told = refusal.exitCode !== 0 && refusal.stderr.includes("NORN_HOME_ENFORCED")
+    yield* d.ok("no fork is made while certificates are optional", told, refusal)
+    const direct = yield* d.requested(source, loose)
+    yield* d.ok("main itself refuses such a request", direct.status === 403, direct)
+    yield* d.ok("nothing was recorded", !(yield* d.list).some(fork => fork.world === loose))
+  })
+}
+
+function scenario(lab: Lab): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const d = desk(lab)
+    yield* d.prepare
+    yield* start(lab, "engine", lab.engine, d.engineEnv)
+    yield* until("the engine", Effect.map(d.rivet("GET", "/actors?name=cell"), seen => seen.status === 200))
+    const env = d.runnerEnv(yield* d.told("key"))
+    yield* refusesUnclearEnforcement(d, env)
+    let running = yield* d.runner(env)
+    const due = yield* opensMain(d)
+    const made = yield* forksOnce(d)
+    yield* setsStraysAside(d, made)
+    const { many, times } = yield* forksMany(d)
+    yield* finishesCutOffForks(d, lab, made.source)
+    yield* timersStayHome(d, made, due)
+
+    running = yield* restarts(d, running, env)
+    const back = yield* until("the fork after a crash", d.standsAs(made.actor, "preview"), 60)
+    yield* d.ok("a fork survives a killed runner unchanged", back.commits === made.atFork, back)
+    const kept = yield* until("main after a crash", d.order("o2"), 60)
+    yield* d.ok("main survives a killed runner", kept.note === "o2", kept)
+    yield* discards(d, made)
+
+    running = yield* restarts(d, running, { ...env, NORN_HOME_ENFORCED: "false" })
+    yield* needsEnforcement(d, made.source)
+
+    const child = many[0]?.forkActorId ?? ""
+    const name = many[0]?.world ?? ""
+    yield* d.rivet("DELETE", `/actors/${made.source}`)
+    yield* until("main's removal", gone(d, made.source))
+    yield* restarts(d, running, env)
+    const orphan = yield* until("the fork of a removed main", d.standsAs(child, "preview"), 60)
+    const whole = (orphan.commits ?? 0) >= made.atFork
+    yield* d.ok("a fork stays whole after its source is removed", whole, orphan)
+    const stranded = yield* d.told("sweep")
+    const named = stranded.includes("source is gone") && stranded.includes(name)
+    yield* d.ok("the sweep reports a fork whose source is gone", named, stranded)
+    yield* d.told("discard", CELL, name)
+    yield* d.ok("such a fork can still be discarded", yield* gone(d, child))
+
+    const slowest = Math.max(...times).toFixed(0)
+    yield* writeLine(
+      `fork to ready, whole command: median ${median(times).toFixed(0)} ms, slowest ${slowest} ms, 7 forks, small cell`,
+    )
+    yield* writeLine(`${d.passed()} checks passed`)
+  })
+}
+
+const showLogs = (dir: string) =>
+  Effect.gen(function* () {
+    for (const name of ["runner", "engine"]) {
+      const log = yield* Effect.orElseSucceed(readFileText(join(dir, `${name}.log`)), () => "no log")
+      yield* writeErrLine(`--- ${name}\n${log.split("\n").slice(-40).join("\n")}`)
+    }
+  })
+
+function runHostedForks(): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const [engine, bin] = currentProcess().argv.slice(2)
+    if (!engine || !bin) {
+      return yield* Effect.fail(refused("usage: bun scripts/ci/hosted-forks.ts RIVET_ENGINE BIN_DIR"))
+    }
+    yield* verifySha256(engine, ENGINE_SHA)
+    yield* withTempDir("hosted-forks-", dir => {
+      const lab: Lab = { dir, bin: resolve(bin), engine: resolve(engine), children: new Set() }
+      const stop = Effect.sync(() => {
+        for (const child of lab.children) child.kill("SIGKILL")
+      }).pipe(Effect.andThen(Effect.sleep(300)))
+      return scenario(lab).pipe(Effect.tapError(() => showLogs(dir)), Effect.ensuring(stop))
+    })
+  })
+}
+
+if (import.meta.main) {
+  await Effect.runPromise(runMain(runHostedForks()))
+}

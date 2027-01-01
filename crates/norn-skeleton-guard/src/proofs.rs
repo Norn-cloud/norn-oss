@@ -11,6 +11,7 @@ use crate::ci::cache::{available_jobs, read_json, write_json};
 use crate::ci::stat_memo::StatMemo;
 
 mod contracts;
+mod control_names;
 mod controls;
 mod obligations;
 mod pins;
@@ -21,6 +22,9 @@ mod tools;
 mod units;
 
 pub(crate) use contracts::parse_contracts;
+pub(crate) use control_names::ratchet as control_ratchet;
+#[cfg(test)]
+pub(crate) use controls::MANIFEST_PATH as FORMAL_CONTROLS;
 pub use controls::{
     BridgeRecord, ControlRecord, ControlsReport, QueryRecord, RejectedMutantRecord,
 };

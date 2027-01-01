@@ -1141,8 +1141,12 @@
             "id": "amount",
             "immutableAfterCreate": true,
             "type": {
-              "kind": "ref",
-              "name": "core.money_amount"
+              "currencySource": {
+                "links": [],
+                "property": "currency"
+              },
+              "kind": "decimal",
+              "scale": 6
             }
           },
           {
@@ -1150,7 +1154,7 @@
             "immutableAfterCreate": true,
             "type": {
               "kind": "ref",
-              "name": "core.code"
+              "name": "iso4217.currency_code"
             }
           },
           {

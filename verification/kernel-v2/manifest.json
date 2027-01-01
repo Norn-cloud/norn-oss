@@ -117,8 +117,9 @@
       "formal/spock/backup.spock": "613edd0e4537acafc6c06a06b245e76355681983b64a6da81dc7ed61310dcc63",
       "verification/kernel-v2/models/quantity-ledger.spock": "df426cdce5dbb2c7ba145174c5840a93f93603c835f04f785319974ab620430a",
       "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
-      "verification/kernel-v2/replay.mjs": "c8c7d268eef94aea78ad3a4ce5edc96500e41f51efda6f4f3846c6362addea9e",
+      "verification/kernel-v2/replay.mjs": "69182d3459764848a832266c28dfa6a34219585f2e8a9580b5efca3810066127",
       "verification/kernel-v2/models/outbox.spock": "6151aee6959e7da41fb6facd083eabdf97ff9587a1635dd327a226013545a74b",
+      "verification/kernel-v2/models/search-deletions.spock": "3e20ab9ac0216b613e27ff5f18e8ab6ca681b037505ff3bc4a9108bdba258ccd",
       "verification/kernel-v2/models/visibility.spock": "8e2c4b344483f84bfdbfbb7b5a271437b0d66f10113dd539bdb996f204f73f57",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
@@ -151,7 +152,7 @@
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
       "crates/norn-kernel/src/action_commit/v2_replay_core.rs": "ee91dee5b4ed92139901c4079539657cceb07d1c024f1a13173586942df6ba73",
-      "crates/norn-kernel/src/action_commit/resolve.rs": "1a6e25fdc570a9a0cf6eaa94d7942722f52886e16d9c6dcddd34e0de73436ed7",
+      "crates/norn-kernel/src/action_commit/resolve.rs": "3fe11b6405e6b8ed201451dc3d128d09cdaae567be000377114105d8c91301b1",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
@@ -169,7 +170,7 @@
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
       "crates/norn-kernel/src/action_commit/review.rs": "5b8da4ff56d30ae864d3c713b16d4fd3f027f53343a2891e099d4b3ae2063284",
       "crates/norn-kernel/src/action_commit/v2_exec.rs": "8d9f3781f2ca2c58c8fe7ccbc59f6a472706d2b7831f9746850632c67477ab2b",
-      "crates/norn-api/src/actions/v2/native/review.rs": "0c43ad1cfdedebf98d689343478a579d8a8525cf5b0466bc15818eec5d3670d8",
+      "crates/norn-api/src/actions/v2/native/review.rs": "c1de972511ba658d6f0faaf7ba342342c126fa25ddc810d434ffd4f982a03568",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
     }
@@ -183,7 +184,7 @@
       "crates/norn-cell/src/federation/actor.rs": "98745f1e6a48cebcd003c1aa5fcf444903de70b449c7eb3f2fa851a5263a58a5",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "befe787b10f2828200b1b9134dfb5c35a8a1912d57f0c2d8c78cb83e8ff15dd5",
+      "crates/norn-cell-rivet/src/actor.rs": "98ef74e21adbfd7ecade88385a1090dff388d169585f0cd7fb4caedfda1216c6",
       "crates/norn-cell-rivet/src/config.rs": "247cf5df155602c1f140322cb03fa24dc2b539b14d5255b25065034343644d9f",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -196,7 +197,7 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "ab7f537f230947949ff8210a5c9a446c9a0498444319e65c47aa66ba900c6290",
-      "formal/spock/validate_traces.mjs": "e087c1ae830b7140e185724e7fafff9a413a087cf871cdf5008102ed35027828"
+      "formal/spock/validate_traces.mjs": "bbdd5bd78077c16577aff1377452a55ae063298697c6596e313903b05c8d6a99"
     }
   },
   "timerRetryCorrespondence": {
@@ -206,8 +207,8 @@
       "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "7a88e1c672bdb016cfdbb650209285ceac8d3fb90c4de082edd8c8377edd423c",
-      "crates/norn-cell-rivet/src/alarm.rs": "1917e3ab2d8daee888e462c102d794a3ebc40e8eaeffb35ffe699b0deb9377e1",
-      "crates/norn-api/src/actions/timers.rs": "24333b29090c01ae20209b10ef3922fb57fcf3d585f0e9678b672198a25fcf65",
+      "crates/norn-cell-rivet/src/alarm.rs": "56503ab24137e9cab92e4eda4943fce5695b5a9f2a2fd32b6699bf1d62857b94",
+      "crates/norn-api/src/actions/timers.rs": "919f6514b001b71494d40fe29a50e6b865a789055aeed82fa91d13cb17e89416",
       "crates/norn-cell/src/host/helpers.rs": "5745f43a35daaeb02f16b5f49d3ac346e5f3fe828aea0704d6eec0fd7c305782",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0",
       "formal/spock/timer_guard.spock": "4311ca7e06e16cebfe06d0aad6106aef0b0396816f85ccd6fca1a979178cb75f"
@@ -289,7 +290,7 @@
   "agentActorCorrespondence": {
     "scope": "Finite protocol model for one delivery, two lease generations and two payloads. Crash resets volatile actor state while the receipt ledger and bounded mailbox persist. This assumes atomic commit and authorization and makes no storage refinement claim.",
     "sha256": {
-      "crates/norn-cell-rivet/src/agent_actor.rs": "52b5db09a99197ed5ca0c693584b2339ef697d122684ce21afb8f189b67f1e66",
+      "crates/norn-cell-rivet/src/agent_actor.rs": "5fd0b99791793b769c3f59e6476a0ca7006ff73127379a2fb9e1193d64b34add",
       "formal/spock/agent_actor.spock": "c957c58f130bc96cd518af2ca89538b117162b4a8b5c44834a27d8d580d55af7"
     }
   }

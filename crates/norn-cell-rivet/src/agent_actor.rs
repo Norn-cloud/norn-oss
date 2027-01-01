@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::actor::{WakeNow, now_ms};
-use crate::alarm::{Alarm, Arming};
+use crate::alarm::{Alarm, Arming, wait_for_certificate};
 use crate::blob_store::{json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key};
+use crate::home::{Home, MainExecution, Standing};
 use crate::router::{RouteTarget, scope_part};
 
 #[doc = "`pub const AGENT_ACTOR: &str`"]
@@ -1954,6 +1955,8 @@ pub struct AgentActor {
     scope: CellScope,
     key: rivetkit::ActorKey,
     alarm: Arc<Alarm>,
+    home: Home,
+    watching: tokio::sync::OnceCell<()>,
     lock: Mutex<()>,
 }
 
@@ -2013,6 +2016,24 @@ impl AgentActor {
         self.load(db, 0).await.map(|_status| ())
     }
 
+    async fn watch_jobs(&self, ctx: &Ctx<Self>, main: &MainExecution) -> Result<()> {
+        self.watching
+            .get_or_try_init(|| self.alarm.start(ctx, main, || async { Ok(None) }))
+            .await
+            .copied()
+    }
+
+    async fn serve_home(&self, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
+        let answer = match crate::actor::home_certificate(req).await {
+            Ok(certificate) => self.home.answer(ctx, certificate).await?,
+            Err(refused) => return Ok(*refused),
+        };
+        if let Standing::Main(main) = self.home.now().await.as_ref() {
+            self.watch_jobs(ctx, main).await?;
+        }
+        crate::actor::host_answer(answer.as_ref())
+    }
+
     async fn serve(
         &self,
         ctx: &Ctx<Self>,
@@ -2020,6 +2041,10 @@ impl AgentActor {
         caller: LocalActor,
     ) -> Result<Response, AgentError> {
         let command = Command::parse(req)?;
+        let standing = self.home.now().await;
+        let Standing::Main(main) = standing.as_ref() else {
+            return Err(AgentError::Unavailable);
+        };
         let _held = self.lock.lock().await;
         let bridge = CellAuthority::resolve(&self.scope, caller, req.headers(), &command).await?;
         if matches!(command, Command::Status) {
@@ -2046,10 +2071,10 @@ impl AgentActor {
             .saving(save, refused, |(response, at)| async move {
                 let armed = if at.is_some() {
                     self.alarm
-                        .resync_after_write(ctx, alarm_time(now_ms()))
+                        .resync_after_write(ctx, main, alarm_time(now_ms()))
                         .await
                 } else {
-                    self.alarm.delete(ctx).await
+                    self.alarm.delete(ctx, main).await
                 };
                 match armed {
                     Ok(()) => (Ok(response), Arming::Settled),
@@ -2095,6 +2120,8 @@ impl Actor for AgentActor {
             scope,
             key: ctx.key().clone(),
             alarm: Arc::default(),
+            home: Home::default(),
+            watching: tokio::sync::OnceCell::new(),
             lock: Mutex::new(()),
         };
         actor.open(ctx.sql()).await?;
@@ -2102,11 +2129,18 @@ impl Actor for AgentActor {
     }
 
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
-        self.alarm.start(&ctx, || async { Ok(None) }).await
+        match self.home.settle(&ctx).await?.as_ref() {
+            Standing::Main(main) => self.watch_jobs(&ctx, main).await,
+            Standing::Uncertified(retry) => wait_for_certificate(&ctx, retry).await,
+            Standing::Preview | Standing::Refused => Ok(()),
+        }
     }
 
     async fn on_sleep(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
-        self.alarm.before_sleep(&ctx).await.told()
+        match self.home.now().await.as_ref() {
+            Standing::Main(main) => self.alarm.before_sleep(&ctx, main).await.told(),
+            Standing::Uncertified(_) | Standing::Preview | Standing::Refused => Ok(()),
+        }
     }
 
     async fn on_fetch_response(
@@ -2114,6 +2148,9 @@ impl Actor for AgentActor {
         ctx: Ctx<Self>,
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
+        if req.uri().path() == crate::home::HOME_PATH {
+            return self.serve_home(&ctx, &mut req).await.map(Into::into);
+        }
         let target = RouteTarget::Agent(self.scope.clone());
         let caller = match crate::access::admit(
             &target,
@@ -2135,12 +2172,18 @@ impl Actor for AgentActor {
 
 impl Handler<WakeNow> for AgentActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
+        let standing = self.home.now().await;
+        let main = match standing.as_ref() {
+            Standing::Main(main) => main,
+            Standing::Uncertified(retry) => return wait_for_certificate(&ctx, retry).await,
+            Standing::Preview | Standing::Refused => return Ok(()),
+        };
         let wake = self.alarm.enter();
         let _held = self.lock.lock().await;
         let now = now_ms();
         let actor = self.as_ref();
         self.alarm
-            .fire(&ctx, wake, alarm_time(now), |_| async {
+            .fire(&ctx, main, wake, alarm_time(now), |_| async {
                 ctx.sql()
                     .transaction(
                         |tx| async move {
@@ -2188,6 +2231,8 @@ mod tests {
             ))],
             scope,
             alarm: Arc::default(),
+            home: Home::default(),
+            watching: tokio::sync::OnceCell::new(),
             lock: Mutex::new(()),
         }
     }
@@ -3163,6 +3208,8 @@ mod tests {
             ))],
             scope,
             alarm: Arc::default(),
+            home: Home::default(),
+            watching: tokio::sync::OnceCell::new(),
             lock: Mutex::new(()),
         }
     }

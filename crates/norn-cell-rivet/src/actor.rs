@@ -18,9 +18,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::runtime::Handle;
 
-use crate::alarm::{Alarm, Arming, Covered, WAKE_ACTION, next_known};
+use crate::alarm::{
+    Alarm, Arming, Covered, WAKE_ACTION, forget_copied_alarm, next_known, wait_for_certificate,
+};
 use crate::config::parse_scope_pair;
 use crate::cover::{Ready, ready};
+use crate::fork_registry::{FORKS_PATH, ForkRegistry};
+use crate::home::{Home, MainExecution, Standing};
 use crate::live::{Live, follow};
 use crate::thread::{CellThread, global_ingress_budget};
 
@@ -97,6 +101,9 @@ impl Action for WakeNow {
 pub struct CellActor {
     pub(crate) cell: CellThread,
     alarm: Arc<Alarm>,
+    home: Home,
+    forks: ForkRegistry,
+    watching: tokio::sync::OnceCell<()>,
     failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
     live: Option<Arc<Live>>,
@@ -118,32 +125,58 @@ impl Actor for CellActor {
         Ok(Self {
             cell,
             alarm: Arc::default(),
+            home: Home::default(),
+            forks: ForkRegistry::default(),
+            watching: tokio::sync::OnceCell::new(),
             failed_wakes: AtomicU32::new(0),
             resolver,
             live: live_updates().then(Arc::default),
         })
     }
 
+    async fn on_fork(
+        self: Arc<Self>,
+        ctx: Ctx<Self>,
+        fork: rivetkit_core::ActorForkStart,
+    ) -> Result<()> {
+        forget_copied_alarm(&ctx).await?;
+        crate::home::forget_source(&ctx).await?;
+        let world = match crate::home::asked_world(&ctx, &fork.link).await? {
+            Ok(world) => world,
+            Err(reason) => return crate::home::quarantine(&ctx, reason).await,
+        };
+        let adopted = self
+            .cell
+            .call(move |slot| norn_cell::adopt_hosted_fork(&slot.open_engine(), &world))
+            .await?;
+        match adopted {
+            Ok(_pin) => crate::home::keep_source(&ctx, &fork.link.actor_id).await,
+            Err(norn_cell::CellError::Engine(error)) => {
+                Err(anyhow::anyhow!("adopt the fork: {error}"))
+            }
+            Err(refused) => {
+                let reason = format!("the copied cell cannot become this fork: {refused}");
+                crate::home::quarantine(&ctx, &reason).await
+            }
+        }
+    }
+
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
-        self.failed_wakes
-            .store(self.alarm.failed_wakes(&ctx).await?, Ordering::Release);
-        let actor = Arc::downgrade(&self);
-        self.alarm
-            .start(&ctx, move || {
-                let actor = actor.upgrade();
-                async move {
-                    match actor {
-                        Some(actor) => actor.next_timer().await,
-                        None => Ok(None),
-                    }
-                }
-            })
-            .await
+        match self.home.settle(&ctx).await?.as_ref() {
+            Standing::Main(main) => self.watch_timers(&ctx, main).await,
+            Standing::Uncertified(retry) => wait_for_certificate(&ctx, retry).await,
+            Standing::Preview | Standing::Refused => Ok(()),
+        }
     }
 
     async fn on_sleep(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
         let _closing = self.cell.announce();
-        let handed = self.alarm.before_sleep(&ctx).await;
+        let handed = match self.home.now().await.as_ref() {
+            Standing::Main(main) => self.alarm.before_sleep(&ctx, main).await,
+            Standing::Uncertified(_) | Standing::Preview | Standing::Refused => {
+                crate::alarm::HandedOver::nothing()
+            }
+        };
         self.cell.evict_and_shrink(&handed).await;
         handed.told()
     }
@@ -153,7 +186,7 @@ impl Actor for CellActor {
         ctx: Ctx<Self>,
         req: Request,
     ) -> Result<ActorHttpResponse> {
-        Ok(self.serve_http(&ctx, req).await)
+        Ok(self.serve(&ctx, req).await)
     }
 
     async fn on_websocket(
@@ -162,7 +195,10 @@ impl Actor for CellActor {
         ws: WebSocket,
         _req: Request,
     ) -> Result<()> {
-        if let Some(live) = self.live.clone() {
+        if !matches!(self.home.now().await.as_ref(), Standing::Main(_)) {
+            ws.close(Some(1008), Some("live updates are off".to_owned()))
+                .await;
+        } else if let Some(live) = self.live.clone() {
             follow(self, live, ws, scope_from_actor_key(ctx.key()));
         } else {
             let reason = "live updates are off".to_owned();
@@ -174,14 +210,24 @@ impl Actor for CellActor {
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
+        let standing = self.home.now().await;
+        let main = match standing.as_ref() {
+            Standing::Main(main) => main,
+            Standing::Uncertified(retry) => return wait_for_certificate(&ctx, retry).await,
+            Standing::Preview | Standing::Refused => return Ok(()),
+        };
         let wake = self.alarm.enter();
-        let now = self.alarm.or_call_back(&ctx, self.wake_time(&ctx)).await?;
+        let now = self
+            .alarm
+            .or_call_back(&ctx, main, self.wake_time(&ctx))
+            .await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
         let fired = self
             .alarm
             .fire(
                 &ctx,
+                main,
                 wake,
                 i64::try_from(now).unwrap_or(i64::MAX),
                 move |delivery| async move {
@@ -214,6 +260,54 @@ impl Handler<WakeNow> for CellActor {
 }
 
 impl CellActor {
+    async fn watch_timers(self: &Arc<Self>, ctx: &Ctx<Self>, main: &MainExecution) -> Result<()> {
+        self.watching
+            .get_or_try_init(|| async {
+                self.failed_wakes
+                    .store(self.alarm.failed_wakes(ctx).await?, Ordering::Release);
+                let actor = Arc::downgrade(self);
+                self.alarm
+                    .start(ctx, main, move || {
+                        let actor = actor.upgrade();
+                        async move {
+                            match actor {
+                                Some(actor) => actor.next_timer().await,
+                                None => Ok(None),
+                            }
+                        }
+                    })
+                    .await
+            })
+            .await
+            .copied()
+    }
+
+    async fn serve_home(self: &Arc<Self>, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
+        let answer = match home_certificate(req).await {
+            Ok(certificate) => self.home.answer(ctx, certificate).await?,
+            Err(refused) => return Ok(*refused),
+        };
+        if let Standing::Main(main) = self.home.now().await.as_ref() {
+            self.watch_timers(ctx, main).await?;
+        }
+        host_answer(answer.as_ref())
+    }
+
+    async fn serve_forks(
+        &self,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        req: &mut Request,
+    ) -> Result<Response> {
+        if req.method() == http::Method::GET {
+            return host_answer(Some(&self.forks.list(ctx, main).await?));
+        }
+        if let Some(refused) = collect_body(req, HOST_BODY_BYTES).await {
+            return Ok(refused);
+        }
+        host_answer(self.forks.take(ctx, main, req.body()).await?.as_ref())
+    }
+
     async fn resolve_alarm_scope(&self, ctx: &Ctx<Self>) -> Result<Option<CellScope>> {
         let stored = self.alarm.scope(ctx).await?;
         Ok(alarm_scope(ctx.key(), stored.as_deref()))
@@ -278,13 +372,19 @@ impl CellActor {
         Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
     }
 
-    async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) -> bool {
-        let kept = self.alarm.keep_scope(ctx, &stored_scope(scope)).await;
+    async fn arm_next_timer(
+        &self,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        scope: &CellScope,
+        next_at: u64,
+    ) -> bool {
+        let kept = self.alarm.keep_scope(ctx, main, &stored_scope(scope)).await;
         if let Err(err) = &kept {
             tracing::warn!(error = %err, "failed persisting alarm scope");
         }
         let at = i64::try_from(next_at).unwrap_or(i64::MAX);
-        let armed = self.alarm.set_earliest(ctx, at).await;
+        let armed = self.alarm.set_earliest(ctx, main, at).await;
         if let Err(err) = &armed {
             tracing::warn!(error = %err, at, "failed arming durable timer alarm");
         }
@@ -303,13 +403,52 @@ impl CellActor {
     fn guard(
         &self,
         ctx: &Ctx<Self>,
+        main: &MainExecution,
         scope: &CellScope,
     ) -> impl FnOnce(&Handle) -> Result<Covered> + Send + 'static {
-        let (alarm, ctx, scope) = (Arc::clone(&self.alarm), ctx.clone(), scope.clone());
-        move |handle| handle.block_on(alarm.guard(&ctx, &stored_scope(&scope)))
+        let guarded = self.alarm.guard(ctx, main, stored_scope(scope));
+        move |handle| handle.block_on(guarded)
     }
 
-    async fn serve_http(&self, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
+    async fn serve(self: &Arc<Self>, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
+        if req.uri().path() == crate::home::HOME_PATH {
+            return match self.serve_home(ctx, &mut req).await {
+                Ok(response) => response.into(),
+                Err(error) => {
+                    unavailable_rivet(&format!("the cell cannot answer for its home: {error:#}"))
+                        .into()
+                }
+            };
+        }
+        let standing = self.home.now().await;
+        let main = match standing.as_ref() {
+            Standing::Main(main) => main,
+            Standing::Uncertified(_) => {
+                return unavailable_rivet("the cell waits for its certificate").into();
+            }
+            Standing::Preview | Standing::Refused => {
+                return into_rivet_response(HttpResponse::refusal(&norn_api::authz::read_denied()))
+                    .into();
+            }
+        };
+        if req.uri().path() == FORKS_PATH {
+            return match self.serve_forks(ctx, main, &mut req).await {
+                Ok(response) => response.into(),
+                Err(error) => {
+                    unavailable_rivet(&format!("the cell cannot answer for its forks: {error:#}"))
+                        .into()
+                }
+            };
+        }
+        self.serve_http(ctx, main, req).await
+    }
+
+    async fn serve_http(
+        self: &Arc<Self>,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        mut req: Request,
+    ) -> ActorHttpResponse {
         let method = req.method().as_str().to_owned();
         let raw_path = req.uri().path().to_owned();
         let query = req.uri().query().unwrap_or_default().to_owned();
@@ -377,7 +516,7 @@ impl CellActor {
         let installing =
             norn_api::route_table::installing(&http_req.method, &http_req.path).is_some();
         let announced = installing.then(|| self.cell.announce());
-        let guard = self.guard(ctx, &scope);
+        let guard = self.guard(ctx, main, &scope);
         let save = self.cell.call_as(
             announced,
             place.until_served(move |slot: &mut crate::thread::Slot| {
@@ -396,7 +535,7 @@ impl CellActor {
             let Some(at) = next_due else {
                 return (response, Arming::NotAsked);
             };
-            if self.arm_next_timer(ctx, &scope_for_alarm, at).await {
+            if self.arm_next_timer(ctx, main, &scope_for_alarm, at).await {
                 (response, Arming::Settled)
             } else {
                 (response, Arming::Failed)
@@ -561,6 +700,10 @@ fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>
     headers
 }
 
+fn unavailable_rivet(message: &str) -> Response {
+    into_rivet_response(unavailable_response(message))
+}
+
 fn overloaded_response(message: &str) -> Response {
     into_rivet_response(HttpResponse::json(
         503,
@@ -648,6 +791,25 @@ pub(crate) fn parse_cell_header(
     };
     scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
     Ok(scope)
+}
+
+const HOST_BODY_BYTES: usize = 16 * 1024;
+
+pub(crate) async fn home_certificate(req: &mut Request) -> Result<Option<&[u8]>, Box<Response>> {
+    if req.method() != http::Method::POST {
+        return Ok(None);
+    }
+    match collect_body(req, HOST_BODY_BYTES).await {
+        Some(refused) => Err(Box::new(refused)),
+        None => Ok(Some(req.body())),
+    }
+}
+
+pub(crate) fn host_answer(answer: Option<&impl Serialize>) -> Result<Response> {
+    Ok(into_rivet_response(match answer {
+        Some(answer) => HttpResponse::json(200, crate::home::written(answer)?),
+        None => HttpResponse::refusal(&norn_api::authz::read_denied()),
+    }))
 }
 
 async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {
