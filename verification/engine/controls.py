@@ -241,6 +241,10 @@ SUITES = {
                      "crates/norn-core/tests/observations.rs"),
     "packed": (("-p", "norn-tests-core", "--test", "suites"), "norn_mc::", "crates/norn-mc/tests/suites.rs"),
     "search": (("-p", "norn-cell", "--lib"), "search::tests::", "crates/norn-cell/src/search/tests.rs"),
+    "conversion": (("-p", "norn-cell", "--lib"), "suites::kept_counts::older_layout::", "crates/norn-cell/tests/older_layout.rs"),
+    "damaged_history": (("-p", "norn-cell", "--lib"), "suites::kept_counts::damaged_history::", "crates/norn-cell/tests/damaged_history.rs"),
+    "recovery": (("-p", "norn-cell", "--lib"), "suites::recovery::", "crates/norn-cell/tests/recovery.rs"),
+    "interrupted_saves": (("-p", "norn-cell", "--lib"), "suites::interrupted_saves::", "crates/norn-cell/tests/interrupted_saves.rs"),
     "repeats": (("-p", "norn-kernel", "--test", "suites"), "repeat_answers::", "crates/norn-kernel/tests/repeat_answers.rs"),
     "call_plan": (("-p", "norn-kernel", "--lib"), "action_commit::v2_commit::tests::", "crates/norn-kernel/src/action_commit/v2_commit.rs"),
 }
@@ -253,6 +257,10 @@ EVOLUTION_CLI_SUITES = {
 }
 SCORING = "crates/norn-cell/src/search/scoring.rs"
 SEGMENTS = "crates/norn-cell/src/search/store.rs"
+COMMIT_LOG = "crates/norn-cell/src/commit_log.rs"
+CONVERSION = "crates/norn-cell/src/saved_versions/older_layout.rs"
+VERSION_HISTORY = "crates/norn-cell/src/history.rs"
+LEDGER = "crates/norn-cell/src/read/ledger.rs"
 CELL_ENGINE_RELEASE = "crates/norn-cell/src/engine_release.rs"
 KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 RESOLVE = "crates/norn-kernel/src/action_commit/resolve.rs"
@@ -478,6 +486,37 @@ ENGINE_RUNTIME = {
         "tampered disk file must fail verification",
         ((SEGMENTS, "        if actual != expected_sha256 {\n            if let Err(_err)",
           "        if actual != expected_sha256 && bytes.is_empty() {\n            if let Err(_err)"),)),
+    "convert-a-store-with-a-lost-version": (
+        "conversion", "a_store_with_a_damaged_older_history_is_not_converted", "  left: false\n right: true",
+        ((CONVERSION, "    if listed.is_empty() {\n", "    if listed.is_empty() || !listed.is_empty() {\n"),)),
+    "convert-a-version-with-another-hash": (
+        "conversion", "a_store_with_a_damaged_older_history_is_not_converted", "  left: false\n right: true",
+        ((CONVERSION, " || hash_json(&snapshot)? != hash\n", "\n"),)),
+    "share-the-copies-of-a-conversion": (
+        "conversion", "a_store_moved_to_the_new_layout_answers_as_before_wherever_the_move_stopped", "644 instead of 600",
+        ((CONVERSION, "&mut options, 0o600", "&mut options, 0o644"),)),
+    "answer-from-a-changed-version": (
+        "damaged_history", "a_changed_saved_text_gives_an_error", "a changed text gave another answer",
+        ((VERSION_HISTORY, "            || snapshot.hash() != hash\n", ""),)),
+    "answer-without-a-lost-newer-version": (
+        "damaged_history", "a_moved_or_missing_version_gives_an_error", '"_norn_saved_row"',
+        ((VERSION_HISTORY, "            match none_between {", "            match none_between.map(|_| true) {"),)),
+    "read-a-commit-under-another-number": (
+        "recovery", "a_commits_row_holds_only_for_its_own_number_and_sight", " reads as ",
+        ((COMMIT_LOG, "digest.update(commit_seq.to_le_bytes());", "digest.update((commit_seq & 0).to_le_bytes());"),)),
+    "open-a-store-with-another-ledger-head": (
+        "recovery", "either_commit_rejects_a_forged_event_at_both_validation_layers",
+        "receipt head does not match the ledger",
+        ((COMMIT_LOG, "if prev != self.head.ledger {", "if prev != self.head.ledger && false {"),)),
+    "skip-a-missing-ledger-event": (
+        "recovery", "a_page_of_the_ledger_notices_a_missing_event", "without event ",
+        ((LEDGER, 'if row.seq != next(before.seq, "seq")? {', 'if row.seq != next(before.seq, "seq")? && false {'),)),
+    "save-one-commit-in-two-transactions": (
+        "interrupted_saves", "a_save_stopped_at_any_row_leaves_nothing_and_can_be_repeated",
+        "assertion `left == right` failed",
+        ((COMMIT_LOG, "    let stored = encode_entry(engine, &kept, dictionary)?;\n",
+          "    let stored = encode_entry(engine, &kept, dictionary)?;\n"
+          "    engine.execute_batch(\"COMMIT; BEGIN IMMEDIATE\")?;\n"),)),
     "repeat-answers-with-the-new-record": _repeat_mutant(
         "price Same",
         (RESOLVE, "V2ReplayDecision::Replayed(record) => V2ReplayDecision::Replayed(record.clone()),",

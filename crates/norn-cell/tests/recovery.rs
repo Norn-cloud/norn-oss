@@ -917,7 +917,10 @@ fn a_commits_row_holds_only_for_its_own_number_and_sight(tc: TestCase) {
     run(&format!(
         "BEGIN; UPDATE _norn_commit_log SET (head, hashes, body) = (SELECT head, hashes, body FROM _norn_commit_log WHERE commit_seq = {other}) WHERE commit_seq = {here}"
     ));
-    assert!(head().is_err() && sight().is_err(), "{here} {other}");
+    assert!(
+        head().is_err() && sight().is_err(),
+        "commit {here} reads as {other}"
+    );
     run("ROLLBACK");
 
     let entry = || crate::commit_log::entry_at(&engine, here);
@@ -965,12 +968,21 @@ fn a_page_of_the_ledger_notices_a_missing_event(tc: TestCase) {
     for ((after, limit), before) in places.into_iter().zip(before) {
         let now = page((after, limit));
         if (after + 1..=after + limit).contains(&missing) {
-            assert!(now.is_err(), "{after} {limit}: {missing} of {events}");
+            assert!(
+                now.is_err(),
+                "{after} {limit}: without event {missing} of {events}"
+            );
         } else if let Ok(now) = now {
-            assert_eq!(now, before, "{after} {limit}: {missing} of {events}");
+            assert_eq!(
+                now, before,
+                "{after} {limit}: without event {missing} of {events}"
+            );
         }
     }
-    assert!(reader().ledger(1).is_err(), "{missing} of {events}");
+    assert!(
+        reader().ledger(1).is_err(),
+        "without event {missing} of {events}"
+    );
 }
 
 #[hegel::test(cases(8))]

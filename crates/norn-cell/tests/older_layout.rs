@@ -489,6 +489,12 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
         )),
         Some(r#"UPDATE "_norn_version" SET "version" = "version" + ?2 WHERE "id" = ?1"#.to_owned()),
         Some(r#"DELETE FROM "_norn_version" WHERE "id" = ?1"#.to_owned()),
+        Some(format!(
+            r#"DELETE FROM "_norn_version" WHERE "id" = ?1; DELETE FROM "_norn_fact_values" {place}"#
+        )),
+        Some(format!(
+            r#"UPDATE "_norn_version" SET "version" = "version" - 1 WHERE "id" = ?1; DELETE FROM "_norn_fact_values" {place}"#
+        )),
     ];
     for (kind, damage) in damages.iter().enumerate() {
         for version in [1_i64, 2] {
@@ -503,8 +509,10 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
             if let Some(damage) = damage {
                 let (text, hash) = another_text(&engine, row)?;
                 let given = [row.as_slice(), &[text, hash.into()]].concat();
-                engine.execute(&format!("{damage} {all}"), &given)?;
-                assert_eq!(engine.conn.changes(), 1, "{damage}");
+                for step in damage.split(';') {
+                    engine.execute(&format!("{step} {all}"), &given)?;
+                    assert_eq!(engine.conn.changes(), 1, "{step}");
+                }
             }
             drop(engine);
             let told = convert_store(&copy);

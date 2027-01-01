@@ -407,7 +407,8 @@ fn a_changed_saved_text_is_refused(tc: &TestCase) -> Outcome<()> {
     assert!(
         now.iter()
             .zip(&before)
-            .all(|(now, before)| now.is_err() || now == before)
+            .all(|(now, before)| now.is_err() || now == before),
+        "a changed text gave another answer"
     );
     let refused = now.iter().zip(&before);
     assert!(refused.filter(|(now, before)| now != before).count() > 0);
