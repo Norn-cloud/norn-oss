@@ -24,11 +24,41 @@ pub(crate) struct Declaration {
     standalone: bool,
 }
 
+fn may_declare_laws(artifact: &ArtifactEnvelope) -> bool {
+    if artifact.kind() == ArtifactKind::Law {
+        return true;
+    }
+    let map = artifact.payload.as_object_map();
+    let has_invariants = map
+        .get("objectType")
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|object| object.get("invariants"))
+        .and_then(norn_ir::JsonValue::as_array)
+        .is_some_and(|items| !items.is_empty());
+    if has_invariants {
+        return true;
+    }
+    map.get("extensions")
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|ext| ext.get(crate::v2_ext::EXTENSION_KEY))
+        .and_then(norn_ir::JsonValue::as_object)
+        .is_some_and(|v2| {
+            ["laws", "ledgers"].into_iter().any(|key| {
+                v2.get(key)
+                    .and_then(norn_ir::JsonValue::as_array)
+                    .is_some_and(|items| !items.is_empty())
+            })
+        })
+}
+
 pub(crate) fn declarations(
     artifacts: &[ArtifactEnvelope],
 ) -> BTreeMap<(String, String), Option<Declaration>> {
     let mut out = BTreeMap::new();
     for artifact in artifacts {
+        if !may_declare_laws(artifact) {
+            continue;
+        }
         let payload = payload_json(artifact);
         let mut insert = |id: &str, declaration| {
             out.entry((artifact.artifact_id.clone(), id.to_owned()))

@@ -259,39 +259,64 @@ impl Checks<'_> {
     }
 }
 
+fn has_non_empty_declarations(
+    payload: &std::collections::BTreeMap<String, norn_ir::JsonValue>,
+    holder: &str,
+) -> bool {
+    let Some(obj) = payload.get(holder).and_then(norn_ir::JsonValue::as_object) else {
+        return false;
+    };
+    ["invariants", "lifecycles"].into_iter().any(|field| {
+        obj.get(field)
+            .and_then(norn_ir::JsonValue::as_array)
+            .is_some_and(|items| !items.is_empty())
+    })
+}
+
 pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
+    let ArtifactPayload::Entity(p) = &artifact.payload else {
+        return Vec::new();
+    };
+    if p.0
+        .get("entityVersion")
+        .and_then(norn_ir::JsonValue::as_str)
+        != Some(norn_ir::ENTITY_IR_V2_VERSION)
+    {
+        return Vec::new();
+    }
+    if !has_non_empty_declarations(&p.0, "objectType")
+        && !has_non_empty_declarations(&p.0, "interface")
+    {
+        return Vec::new();
+    }
     let mut c = Checks {
         id: &artifact.artifact_id,
         integers: BTreeSet::new(),
         booleans: BTreeSet::new(),
         out: Vec::new(),
     };
-    if let ArtifactPayload::Entity(p) = &artifact.payload
-        && p.0
-            .get("entityVersion")
-            .and_then(norn_ir::JsonValue::as_str)
-            == Some(norn_ir::ENTITY_IR_V2_VERSION)
-    {
-        match p.to_json_value().decode::<EntityRoot>() {
-            Ok(EntityRoot::V2(r)) => {
-                let obj = &r.object_type;
-                for prop in obj.properties.iter().filter(|p| !p.constraints.nullable) {
-                    let name = format!("self.{}", prop.id.as_str());
-                    if matches!(prop.property_type, PropertyType::Integer { .. }) {
-                        c.integers.insert(name);
-                    } else if matches!(prop.property_type, PropertyType::Boolean { .. }) {
-                        c.booleans.insert(name);
-                    }
+    match crate::ir_json::decode_entity_root_ir(&p.0) {
+        Ok(EntityRoot::V2(r)) => {
+            let obj = &r.object_type;
+            for prop in obj.properties.iter().filter(|p| !p.constraints.nullable) {
+                let name = format!("self.{}", prop.id.as_str());
+                if matches!(prop.property_type, PropertyType::Integer { .. }) {
+                    c.integers.insert(name);
+                } else if matches!(prop.property_type, PropertyType::Boolean { .. }) {
+                    c.booleans.insert(name);
                 }
-                c.declarations("/payload/objectType", &obj.invariants, &obj.lifecycles);
             }
-            Ok(EntityRoot::V2Interface(r)) => c.declarations(
-                "/payload/interface",
-                &r.interface.invariants,
-                &r.interface.lifecycles,
-            ),
-            _ => {}
+            c.declarations("/payload/objectType", &obj.invariants, &obj.lifecycles);
         }
+        Ok(EntityRoot::V2Interface(r)) => c.declarations(
+            "/payload/interface",
+            &r.interface.invariants,
+            &r.interface.lifecycles,
+        ),
+        Ok(
+            EntityRoot::V2Extension(_) | EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_),
+        )
+        | Err(_) => {}
     }
     c.out
 }

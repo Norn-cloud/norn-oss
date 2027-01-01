@@ -63,10 +63,7 @@ fn error_diag(
 fn index_pool(pool: &[&ArtifactEnvelope]) -> ArtifactIndex {
     let mut index = ArtifactIndex::default();
     for artifact in pool {
-        let payload = artifact.payload.to_json_value();
-        let Some(obj) = payload.as_object() else {
-            continue;
-        };
+        let obj = artifact.payload.as_object_map();
         match &artifact.payload {
             ArtifactPayload::Entity(_) => {
                 if let Some(name) = obj
@@ -215,10 +212,10 @@ fn collect_waivers(pool: &[&ArtifactEnvelope], diagnostics: &mut Vec<Diagnostic>
             &artifact.payload,
             ArtifactPayload::Entity(_) | ArtifactPayload::Action(_) | ArtifactPayload::Policy(_)
         );
-        let payload = artifact.payload.to_json_value();
-        let Some(slot) = payload
-            .as_object()
-            .and_then(|obj| obj.get("extensions"))
+        let Some(slot) = artifact
+            .payload
+            .as_object_map()
+            .get("extensions")
             .and_then(JsonValue::as_object)
             .and_then(|ext| ext.get(RED_TEAM_EXTENSION))
         else {

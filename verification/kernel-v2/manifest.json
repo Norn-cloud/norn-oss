@@ -183,7 +183,7 @@
       "crates/norn-cell/src/federation/actor.rs": "98745f1e6a48cebcd003c1aa5fcf444903de70b449c7eb3f2fa851a5263a58a5",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "e69a384af2d5f8ae1eb787739cf1d730bb2f090e6366e61235efa2d77ea66e97",
+      "crates/norn-cell-rivet/src/actor.rs": "befe787b10f2828200b1b9134dfb5c35a8a1912d57f0c2d8c78cb83e8ff15dd5",
       "crates/norn-cell-rivet/src/config.rs": "247cf5df155602c1f140322cb03fa24dc2b539b14d5255b25065034343644d9f",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -206,13 +206,13 @@
       "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "7a88e1c672bdb016cfdbb650209285ceac8d3fb90c4de082edd8c8377edd423c",
-      "crates/norn-cell-rivet/src/alarm.rs": "1af81be644de848db97401298b5d1a32f8edbce46fc21f0ea52dc1f50721e6dc",
+      "crates/norn-cell-rivet/src/alarm.rs": "70242cb0ac74e0dc269cfd7781e2ef08c3926f70142cbaf28495828017301bf6",
       "crates/norn-api/src/actions/timers.rs": "24333b29090c01ae20209b10ef3922fb57fcf3d585f0e9678b672198a25fcf65",
       "crates/norn-cell/src/host/helpers.rs": "5745f43a35daaeb02f16b5f49d3ac346e5f3fe828aea0704d6eec0fd7c305782",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0",
       "formal/spock/timer_guard.spock": "4311ca7e06e16cebfe06d0aad6106aef0b0396816f85ccd6fca1a979178cb75f"
     },
-    "limits": "One-second ticks, zero or one second of lag, at most one interrupted turn with a one-second pause or one transient expiry failure. The target can miss one full window before each attempt. Two dispatches take at most two seconds, with up to five seconds of retry delay and two more dispatches after a fault. Weak fairness assumes enabled turns eventually run. The production default budget is 64. Held timers, SQL execution, clock rollback and durable wake delivery are outside this finite check. The alarm source pin tracks drift only. timer_guard.spock checks the order in which a hosted save, its stored wake and the engine's alarm are written, with a kill at any step. It assumes that the engine has received an alarm once a later storage request on the same connection is answered, and that a storage step takes less time than the gap between a wake and its backup."
+    "limits": "One-second ticks, zero or one second of lag, at most one interrupted turn with a one-second pause or one transient expiry failure. The target can miss one full window before each attempt. Two dispatches take at most two seconds, with up to five seconds of retry delay and two more dispatches after a fault. Weak fairness assumes enabled turns eventually run. The production default budget is 64. Held timers, SQL execution, clock rollback and durable wake delivery are outside this finite check. The alarm source pin tracks drift only. timer_guard.spock checks the order in which a hosted save, its stored wake and the engine's alarm are written, with a kill at any step. It assumes that the engine has received an alarm once a later storage request on the same connection is answered, that a storage step takes less time than the gap between a wake and its backup, and that a running pass renews its backup in the 10 seconds before it is due. A failed lookup of the next wake and failed renewals are only in the alarm's kill test."
   },
   "exactArithmeticCorrespondence": {
     "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",

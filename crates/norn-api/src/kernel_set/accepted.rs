@@ -98,6 +98,7 @@ pub(crate) struct Accepted<'a> {
     submission: &'a Submission,
     before: OnceCell<Vec<ArtifactEnvelope>>,
     after: OnceCell<Vec<ArtifactEnvelope>>,
+    base_model: Option<Model>,
 }
 
 fn opened<'a>(
@@ -120,12 +121,16 @@ impl<'a> Accepted<'a> {
     ) -> Result<Self, KernelRefusal> {
         let before =
             retained_artifacts(&installed.canonical_set).map_err(KernelRefusal::Invalid)?;
-        let admitted = admit_over_artifacts(
+        let (admitted, canonical_after) = admit_over_artifacts(
             turn,
             &before,
             installed.admission_receipt.as_deref(),
             submission.artifacts(),
         )?;
+        let (after, base_model) = match canonical_after {
+            Some(artifacts) => (OnceCell::from(artifacts), Some(admitted.model)),
+            None => (OnceCell::new(), None),
+        };
         Ok(Self {
             _turn: turn,
             kept: Arc::new(AcceptedSet {
@@ -141,7 +146,8 @@ impl<'a> Accepted<'a> {
             installed: Arc::clone(installed),
             submission,
             before: OnceCell::from(before),
-            after: OnceCell::new(),
+            after,
+            base_model,
         })
     }
 
@@ -188,7 +194,16 @@ impl<'a> Accepted<'a> {
             return Ok(model.clone());
         }
         let after = self.after().map_err(Refusal::host)?;
-        let model = crate::host::reopen_artifacts(after, serving)?;
+        let model = if let Some(base) = &self.base_model {
+            if serving.serves_actions() {
+                super::prepare_action_model_keeping(base, after, serving)
+                    .map_err(|refusal| Refusal::host(refusal.message))?
+            } else {
+                base.clone()
+            }
+        } else {
+            crate::host::reopen_artifacts(after, serving)?
+        };
         let _kept = self.kept.served.set((serving, model.clone()));
         Ok(model)
     }
@@ -241,6 +256,7 @@ impl AcceptedSets {
                 submission,
                 before: OnceCell::new(),
                 after: OnceCell::new(),
+                base_model: None,
             });
         }
         let accepted = Accepted::check(turn, installed, live, submission)?;

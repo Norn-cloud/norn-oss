@@ -499,6 +499,32 @@ struct Plan {
     refusals: bool,
 }
 
+fn around_a_wake(plain: Plan, late: i64, due_in: i64) -> Vec<Plan> {
+    let mut plans = Vec::new();
+    for failing_turns in 0..=2 {
+        let every = if late == 0 && failing_turns == 0 && due_in == 3 * SECOND {
+            1
+        } else {
+            4
+        };
+        for around in (-10..=60).step_by(every) {
+            if due_in > MINUTE || failing_turns > 0 && (late > 0 || due_in == 0) {
+                continue;
+            }
+            plans.push(Plan {
+                earlier: Some(5 * SECOND),
+                failing_turns,
+                refusals: false,
+                begins: (5 * SECOND).saturating_add(around),
+                requests: [Some((0, due_in)), None],
+                late,
+                ..plain
+            });
+        }
+    }
+    plans
+}
+
 fn plans() -> Vec<Plan> {
     let plain = Plan {
         earlier: None,
@@ -535,27 +561,7 @@ fn plans() -> Vec<Plan> {
                     }
                 }
             }
-            for failing_turns in 0..=2 {
-                let every = if late == 0 && failing_turns == 0 && due_in == 3 * SECOND {
-                    1
-                } else {
-                    4
-                };
-                for around in (-10..=60).step_by(every) {
-                    if due_in > MINUTE || failing_turns > 0 && (late > 0 || due_in == 0) {
-                        continue;
-                    }
-                    plans.push(Plan {
-                        earlier: Some(5 * SECOND),
-                        failing_turns,
-                        refusals: false,
-                        begins: (5 * SECOND).saturating_add(around),
-                        requests: [first, None],
-                        late,
-                        ..plain
-                    });
-                }
-            }
+            plans.extend(around_a_wake(plain, late, due_in));
             for after in (30_010..=30_050).step_by(4) {
                 if due_in > MINUTE {
                     continue;
@@ -783,19 +789,16 @@ fn every_plan(worker: usize, workers: usize) -> Result<[usize; 3]> {
 
 #[test]
 fn a_saved_timer_survives_a_kill_at_every_step() -> Result<()> {
-    let workers = std::thread::available_parallelism()?.get().min(4);
     let kills = std::thread::scope(|scope| {
-        let running: Vec<_> = (0..workers)
-            .map(|worker| scope.spawn(move || every_plan(worker, workers)))
-            .collect();
-        running
-            .into_iter()
-            .map(|worker| {
-                worker
-                    .join()
-                    .map_err(|_panic| anyhow!("a worker stopped"))?
-            })
-            .collect::<Result<Vec<_>>>()
+        let workers = [0, 1, 2, 3].map(|worker| scope.spawn(move || every_plan(worker, 4)));
+        let mut kills = Vec::new();
+        for worker in workers {
+            let done = worker
+                .join()
+                .map_err(|_panic| anyhow!("a worker stopped"))?;
+            kills.push(done?);
+        }
+        anyhow::Ok(kills)
     })?;
     crate::check_oracle(0..3, |sweep: usize| {
         let sum: usize = kills.iter().filter_map(|kills| kills.get(sweep)).sum();
