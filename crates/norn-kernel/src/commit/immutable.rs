@@ -179,12 +179,7 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
         check_record((model, view), (&stored_as, &write.key), after, relinked)?;
     }
     for (stored_as, key) in relinked {
-        let kept = view
-            .concrete(stored_as.as_fact_key())
-            .map_err(CommitError::Host)?;
-        if kept.is_some() {
-            check_record((model, view), (&stored_as, key), After::Same, true)?;
-        }
+        check_record((model, view), (&stored_as, key), After::Same, true)?;
     }
     Ok(())
 }
@@ -202,10 +197,9 @@ fn check_record<V: CommitView + ?Sized>(
     relinked: bool,
 ) -> Result<(), CommitError<V::Error>> {
     let stored_as = stored_as.as_fact_key();
-    let object_type = view
-        .concrete(stored_as)
-        .map_err(CommitError::Host)?
-        .unwrap_or_else(|| named.object_type.clone());
+    let stored_type = view.concrete(stored_as).map_err(CommitError::Host)?;
+    let is_stored = stored_type.is_some();
+    let object_type = stored_type.unwrap_or_else(|| named.object_type.clone());
     let key = FactKey::new(object_type.0, named.key.clone());
     let unreadable = |reason: String| CommitError::EffectiveValues {
         key: named.clone(),
@@ -219,10 +213,11 @@ fn check_record<V: CommitView + ?Sized>(
     if !restricted {
         return Ok(());
     }
-    let before = view
-        .object_values(stored_as)
-        .map_err(CommitError::Host)?
-        .ok_or_else(|| unreadable("the stored values cannot be read".to_owned()))?;
+    let before = match view.object_values(stored_as).map_err(CommitError::Host)? {
+        Some(before) => before,
+        None if !is_stored => return Ok(()),
+        None => return Err(unreadable("the stored values cannot be read".to_owned())),
+    };
     let after = match after {
         After::Same => Some(&before),
         After::Saved(values) => Some(values),
