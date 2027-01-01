@@ -2359,17 +2359,19 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             EVENT: "${{ github.event_name }}",
             REF_NAME: "${{ github.ref }}",
             DRAFT: "${{ github.event.pull_request.draft || false }}",
+            TARGET: "${{ github.base_ref }}",
             TEST_GROUPS: "${{ needs.plan.outputs.groups }}",
             PROMOTED_RUN_ID: "${{ needs.plan.outputs.promoted_run_id }}",
             STUDIO_CHANGED: "${{ needs.plan.outputs.studio }}",
             ...Object.fromEntries(results.map(name => [name, `\${{ needs.${name.toLowerCase()}.result }}`])),
           })
-          const verdict = (draft: boolean, result: string) =>
+          const verdict = (draft: boolean, result: string, target = "main") =>
             Bun.spawnSync(["/bin/bash", "-c", String(gate?.["run"])], {
               env: {
                 EVENT: "pull_request",
                 REF_NAME: "refs/pull/1/merge",
                 DRAFT: String(draft),
+                TARGET: target,
                 TEST_GROUPS: "[]",
                 PROMOTED_RUN_ID: "",
                 STUDIO_CHANGED: "false",
@@ -2377,6 +2379,8 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
               },
             }).exitCode
           assert.equal(verdict(false, "success"), 0)
+          assert.equal(verdict(false, "success", "another-branch"), 0)
+          assert.equal(verdict(false, "success", "Main"), 1)
           assert.equal(verdict(false, "skipped"), 1)
           assert.equal(verdict(true, "success"), 1)
           assert.equal(verdict(true, "skipped"), 1)

@@ -1721,6 +1721,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
           DRAFT: ${{ github.event.pull_request.draft || false }}
+          TARGET: ${{ github.base_ref }}
           TEST_GROUPS: ${{ needs.plan.outputs.groups }}
           PROMOTED_RUN_ID: ${{ needs.plan.outputs.promoted_run_id }}
           PLAN: ${{ needs.plan.result }}
@@ -1735,6 +1736,7 @@ jobs:
         run: |
           set -euo pipefail
           [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::mark this draft pull request ready for review to run the test matrix"; exit 1; }
+          [ "$TARGET" = main ] || [ "${TARGET,,}" != main ] || { echo "::error::$TARGET is not main"; exit 1; }
           [ "$PLAN" = success ] || { echo "::error::plan ended $PLAN"; exit 1; }
           [ "$NAMES" = success ] || { [ "$EVENT" != workflow_dispatch ] && [ "$NAMES" = skipped ]; } || { echo "::error::names ended $NAMES"; exit 1; }
           if [ "$EVENT" = push ] && [ "$REF_NAME" = refs/heads/main ] && [ -n "$PROMOTED_RUN_ID" ]; then
