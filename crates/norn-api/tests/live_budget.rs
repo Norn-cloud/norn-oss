@@ -153,6 +153,49 @@ fn readers_may_leave_in_any_order(tc: hegel::TestCase) {
     assert!(used.bytes_used <= used.byte_limit, "{used:?}");
 }
 
+#[hegel::test(crate::hegel_cases(60))]
+fn readers_in_many_threads_leave_nothing_over_the_limit(tc: hegel::TestCase) {
+    let limit = tc.draw(crate::ints(1_000_usize, 12_000));
+    let budget = Arc::new(HeldBudget::new(limit));
+    let plans: Vec<Vec<(usize, usize)>> = (0..4)
+        .map(|_| {
+            (0..tc.draw(crate::ints(1_usize, 40)))
+                .map(|_| {
+                    (
+                        tc.draw(crate::ints(0_usize, 7)),
+                        tc.draw(crate::ints(0_usize, 255)),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let mut shops: Vec<_> = (0..4).map(|id| shop(&budget, id)).collect();
+    std::thread::scope(|scope| {
+        for (shop, plan) in shops.iter_mut().zip(&plans) {
+            scope.spawn(move || {
+                for (action, pick) in plan {
+                    match action {
+                        0..=3 => {
+                            let screen = shop.open(pick % PEOPLE.len(), (pick % 4 + 1) * 4);
+                            shop.screens.push(screen);
+                        }
+                        4 => shop.save(*pick),
+                        _ if shop.screens.is_empty() => {}
+                        _ => {
+                            let leaves = pick % shop.screens.len();
+                            shop.screens.swap_remove(leaves);
+                        }
+                    }
+                }
+                shop.screens.clear();
+            });
+        }
+    });
+    let held = shops.iter().map(|shop| shop.reads.held_bytes());
+    assert_eq!(budget.bytes_used(), held.sum::<usize>());
+    assert!(budget.bytes_used() <= limit, "{:?}", budget.in_use());
+}
+
 #[hegel::test(crate::hegel_cases(3))]
 fn lines_that_come_and_go_leave_nothing_behind(tc: hegel::TestCase) {
     let budget = Arc::new(HeldBudget::new(64 * 1_024 * 1_024));

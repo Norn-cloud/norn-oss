@@ -228,11 +228,14 @@ impl HeldBudget {
             let mut walk = Walk {
                 budget: self,
                 aside: Vec::new(),
+                cut_short: true,
             };
             let rounds = usize::from(MOST_HITS).saturating_add(2);
-            if !walk.lets_go(entries.saturating_mul(rounds), false) {
+            let visits = entries.saturating_add(1).saturating_mul(rounds);
+            walk.cut_short = !walk.lets_go(visits, false);
+            if self.bytes_used() > self.limit {
                 walk.put_back(&mut self.queues());
-                let _within = walk.lets_go(entries, true);
+                let _seen_all = walk.lets_go(entries, true);
             }
         }
     }
@@ -257,13 +260,14 @@ impl HeldBudget {
 struct Walk<'a> {
     budget: &'a HeldBudget,
     aside: Vec<(Entry, Queue)>,
+    cut_short: bool,
 }
 
 impl Walk<'_> {
     fn lets_go(&mut self, visits: usize, shortens: bool) -> bool {
         for _ in 0..visits {
             let Some((entry, queue)) = self.budget.next() else {
-                break;
+                return true;
             };
             let Some(shelf) = entry.shelf.upgrade() else {
                 continue;
@@ -292,7 +296,7 @@ impl Walk<'_> {
                 }
             }
         }
-        self.budget.bytes_used() <= self.budget.limit
+        false
     }
 
     fn put_back(&mut self, queues: &mut Queues) {
@@ -311,7 +315,8 @@ impl Drop for Walk<'_> {
         let mut queues = budget.queues();
         self.put_back(&mut queues);
         let used = Ledger::used(&queues.ledger);
-        queues.trimmed = if used <= budget.limit { 0 } else { used };
+        let settled = used > budget.limit && !self.cut_short;
+        queues.trimmed = if settled { used } else { 0 };
         queues.walking = false;
     }
 }
