@@ -382,11 +382,11 @@ mod pdp {
             PdpDecision::Allow
         );
         assert_ne!(memo.identity(), wrong_kinds, "reused kinds");
-        let mut moved = allow.clone();
-        for p in [&first, &second] {
+        let mut moved = allow;
+        for (p, changed_schema) in [(&first, false), (&second, true)] {
             let previous = memo.identity();
             assert_eq!(decide(p, &moved, caps, Some(&mut memo)), p.decide(&moved));
-            if std::ptr::eq(p, &second) {
+            if changed_schema {
                 assert_ne!(memo.identity(), previous, "reused schema");
             }
             let original = memo.identity();

@@ -429,20 +429,21 @@ impl<E: SqlEngine> CellRuntime<E> {
             definitions,
             clock_ms,
         )?;
-        let mut runtime = Self::from_base_store(store, compiled_pack, scope, clock_ms, seal)?;
+        let mut runtime =
+            Self::from_base_store(store, compiled_pack.as_ref(), scope, clock_ms, seal)?;
         runtime.changes = changes;
         Ok(runtime)
     }
 
     fn from_base_store(
         mut store: HostStore<E>,
-        compiled_pack: Option<Arc<CompiledPack>>,
+        compiled_pack: Option<&Arc<CompiledPack>>,
         scope: CellScope,
         clock_ms: u64,
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
         let policy = PolicyEngine::new();
-        let installed = if let Some(pack) = &compiled_pack {
+        let installed = if let Some(pack) = compiled_pack {
             let installed = policy.use_compiled(&store, pack)?;
             store.reuse_compilation(pack.model());
             Some(installed)
