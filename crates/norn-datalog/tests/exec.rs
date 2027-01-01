@@ -410,3 +410,64 @@ fn graph_reachability_refuses_exactly_past_the_walk_charge() {
     .settings(Settings::new().test_cases(256))
     .run();
 }
+
+#[test]
+fn geometric_runs_handle_deep_chain_and_secondary_lookups() {
+    let program = Program {
+        version: Version::V1,
+        predicates: [
+            ("edge", 2, RelationKind::Input),
+            ("seed", 1, RelationKind::Input),
+            ("reach", 1, RelationKind::Derived),
+            ("pair", 2, RelationKind::Derived),
+        ]
+        .map(|(n, arity, kind)| Predicate {
+            name: n.to_owned(),
+            arity,
+            kind,
+        })
+        .to_vec(),
+        rules: vec![
+            rule(
+                "r0",
+                over("reach", &["x"]),
+                vec![Literal::Positive(over("seed", &["x"]))],
+            ),
+            rule(
+                "r1",
+                over("reach", &["y"]),
+                vec![
+                    Literal::Positive(over("reach", &["x"])),
+                    Literal::Positive(over("edge", &["x", "y"])),
+                ],
+            ),
+            rule(
+                "p0",
+                over("pair", &["x", "y"]),
+                vec![
+                    Literal::Positive(over("reach", &["x"])),
+                    Literal::Positive(over("edge", &["x", "y"])),
+                ],
+            ),
+            rule(
+                "p1",
+                over("pair", &["x", "z"]),
+                vec![
+                    Literal::Positive(over("pair", &["x", "y"])),
+                    Literal::Positive(over("edge", &["y", "z"])),
+                ],
+            ),
+        ],
+    };
+    let n = 64_usize;
+    let edges: Vec<Tuple> = (0..n)
+        .map(|i| vec![Value::Text(name(i)), Value::Text(name(i + 1))])
+        .collect();
+    let facts = Facts::from([
+        ("seed".to_owned(), vec![vec![Value::Text(name(0))]]),
+        ("edge".to_owned(), edges),
+    ]);
+    let result = evaluate(&program, &facts, Budget::default(), ExecBudget::default()).unwrap();
+    assert_eq!(result.tuples("reach").len(), n + 1);
+    assert_eq!(result.tuples("pair").len(), n * (n + 1) / 2);
+}

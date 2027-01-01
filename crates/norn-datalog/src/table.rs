@@ -186,80 +186,153 @@ fn cmp_row_key(row: &[u32], columns: &[usize], key: &[u32]) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
+const MAX_RUNS: usize = 32;
+
+pub(crate) struct MatchSlices<'a> {
+    slices: [&'a [u32]; MAX_RUNS],
+    len: usize,
+}
+
+impl<'a> MatchSlices<'a> {
+    fn empty() -> Self {
+        Self {
+            slices: [&[]; MAX_RUNS],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, slice: &'a [u32]) {
+        if slice.is_empty() {
+            return;
+        }
+        if let Some(slot) = self.slices.get_mut(self.len) {
+            *slot = slice;
+            self.len = self.len.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.slices
+            .get(..self.len)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|slice| slice.iter().copied())
+    }
+}
+
+fn cmp_rows(rows: &PackedRows, columns: &[usize], a: u32, b: u32) -> Ordering {
+    let (ra, rb) = (rows.row(as_usize(a)), rows.row(as_usize(b)));
+    columns
+        .iter()
+        .map(|&col| ra.get(col).cmp(&rb.get(col)))
+        .find(|ord| !ord.is_eq())
+        .unwrap_or_else(|| ra.cmp(rb))
+}
+
+fn merge_sorted_runs(
+    rows: &PackedRows,
+    columns: &[usize],
+    left: &[u32],
+    right: &[u32],
+) -> Vec<u32> {
+    let mut merged = Vec::with_capacity(left.len().saturating_add(right.len()));
+    let mut li = 0_usize;
+    let mut ri = 0_usize;
+    while let (Some(&a), Some(&b)) = (left.get(li), right.get(ri)) {
+        if cmp_rows(rows, columns, a, b).is_le() {
+            merged.push(a);
+            li = li.saturating_add(1);
+        } else {
+            merged.push(b);
+            ri = ri.saturating_add(1);
+        }
+    }
+    if let Some(rest) = left.get(li..) {
+        merged.extend_from_slice(rest);
+    }
+    if let Some(rest) = right.get(ri..) {
+        merged.extend_from_slice(rest);
+    }
+    merged
+}
+
+fn slice_run<'a>(order: &'a [u32], rows: &PackedRows, columns: &[usize], key: &[u32]) -> &'a [u32] {
+    if key.is_empty() {
+        return order;
+    }
+    let cmp = |id| cmp_row_key(rows.row(as_usize(id)), columns, key);
+    let start = order.partition_point(|&id| cmp(id).is_lt());
+    let tail = order.get(start..).unwrap_or_default();
+    let end = tail.partition_point(|&id| cmp(id).is_eq());
+    tail.get(..end).unwrap_or_default()
+}
+
 #[derive(Default)]
 pub(crate) struct ColumnIndex {
     columns: Vec<usize>,
-    order: Vec<u32>,
+    runs: Vec<Vec<u32>>,
     recent: Vec<u32>,
 }
 
 impl ColumnIndex {
     fn extend(&mut self, rows: &PackedRows, start: usize) -> Result<(), Diagnostic> {
-        let cmp = |a: u32, b: u32| {
-            let (ra, rb) = (rows.row(as_usize(a)), rows.row(as_usize(b)));
-            self.columns
-                .iter()
-                .map(|&col| ra.get(col).cmp(&rb.get(col)))
-                .find(|ord| !ord.is_eq())
-                .unwrap_or_else(|| ra.cmp(rb))
-        };
         self.recent.clear();
         for idx in start..rows.count {
             self.recent.push(to_u32(idx)?);
         }
-        self.recent.sort_unstable_by(|&a, &b| cmp(a, b));
-        if self.order.is_empty() {
-            std::mem::swap(&mut self.order, &mut self.recent);
+        if self.recent.is_empty() {
             return Ok(());
         }
-        if self
-            .order
-            .last()
-            .zip(self.recent.first())
-            .is_some_and(|(&a, &b)| cmp(a, b).is_lt())
-        {
-            self.order.extend_from_slice(&self.recent);
-            return Ok(());
-        }
-        let mut left = self.order.len();
-        let mut right = self.recent.len();
-        self.order.resize(rows.count, 0);
-        for dest in (0..rows.count).rev() {
-            let Some(&b) = right.checked_sub(1).and_then(|i| self.recent.get(i)) else {
+        self.recent
+            .sort_unstable_by(|&a, &b| cmp_rows(rows, &self.columns, a, b));
+        self.runs.push(self.recent.clone());
+        while self.runs.len() >= 2 {
+            let len = self.runs.len();
+            let prev_len = self.runs.get(len.saturating_sub(2)).map_or(0, Vec::len);
+            let last_len = self.runs.get(len.saturating_sub(1)).map_or(0, Vec::len);
+            if len <= MAX_RUNS && prev_len > last_len.saturating_mul(2) {
+                break;
+            }
+            let Some(right) = self.runs.pop() else {
                 break;
             };
-            let next = match left.checked_sub(1).and_then(|i| self.order.get(i)) {
-                Some(&a) if cmp(a, b).is_gt() => {
-                    left = left.saturating_sub(1);
-                    a
-                }
-                _ => {
-                    right = right.saturating_sub(1);
-                    b
-                }
+            let Some(left) = self.runs.pop() else {
+                self.runs.push(right);
+                break;
             };
-            *self
-                .order
-                .get_mut(dest)
-                .ok_or_else(|| refusal(Code::ExecutorInvariant, None, None))? = next;
+            let merged = merge_sorted_runs(rows, &self.columns, &left, &right);
+            self.runs.push(merged);
         }
         Ok(())
     }
 
-    pub(crate) fn lookup(&self, rows: &PackedRows, key: &[u32], delta: bool) -> &[u32] {
-        let order = if delta && !self.recent.is_empty() {
-            &self.recent
-        } else {
-            &self.order
-        };
-        if key.is_empty() {
-            return order;
+    pub(crate) fn lookup<'a>(
+        &'a self,
+        rows: &PackedRows,
+        key: &[u32],
+        delta: bool,
+    ) -> MatchSlices<'a> {
+        let mut out = MatchSlices::empty();
+        if delta && !self.recent.is_empty() {
+            out.push(slice_run(&self.recent, rows, &self.columns, key));
+            return out;
         }
-        let cmp = |id| cmp_row_key(rows.row(as_usize(id)), &self.columns, key);
-        let start = order.partition_point(|&id| cmp(id).is_lt());
-        let tail = order.get(start..).unwrap_or_default();
-        let end = tail.partition_point(|&id| cmp(id).is_eq());
-        tail.get(..end).unwrap_or_default()
+        for run in &self.runs {
+            out.push(slice_run(run, rows, &self.columns, key));
+        }
+        out
+    }
+
+    pub(crate) fn sorted_ids(&self, rows: &PackedRows) -> Vec<u32> {
+        let mut merged: Vec<u32> = Vec::new();
+        for run in &self.runs {
+            if merged.is_empty() {
+                merged.clone_from(run);
+            } else {
+                merged = merge_sorted_runs(rows, &self.columns, &merged, run);
+            }
+        }
+        merged
     }
 }
 
