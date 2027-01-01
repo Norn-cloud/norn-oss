@@ -301,7 +301,11 @@ const SPOCK_ADMISSION_FILES: [(&str, &str); 2] = [
     ),
 ];
 
-const VERUS_CONTROLS_ADMISSION_FILES: [(&str, &str); 2] = [
+const VERUS_CONTROLS_ADMISSION_FILES: [(&str, &str); 3] = [
+    (
+        "crates/norn-skeleton-guard/src/proofs/contracts.rs",
+        include_str!("contracts.rs"),
+    ),
     (
         "crates/norn-skeleton-guard/src/proofs/controls.rs",
         include_str!("controls.rs"),

@@ -69,7 +69,7 @@ fn entity_reports<A: Borrow<ArtifactEnvelope>>(
             }
             continue;
         }
-        let Ok(root) = payload.to_json_value().decode::<EntityRoot>() else {
+        let Ok(root) = crate::ir_json::decode_entity_root_ir(&payload.0) else {
             return invalid_entities(&format!(
                 "could not decode entity ancestry for {}",
                 artifact.artifact_id

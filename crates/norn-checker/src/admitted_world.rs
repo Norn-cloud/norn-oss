@@ -16,6 +16,7 @@ use norn_ir::{
 };
 use serde_json::{Value, json};
 
+use crate::Diagnostic;
 use crate::admitted_world_core::{
     effective_marking_closure, plan_order_keys, validate_grouped_reads, validate_zero_hops,
 };
@@ -30,7 +31,6 @@ use crate::receipt::{
     CheckReceipt, CheckedArtifactSet, ReceiptError, ReceiptSources, ReceiptVersion,
     check_artifact_set_for_install, hash_serde_json,
 };
-use crate::{Diagnostic, marking_catalog_from_artifacts};
 
 const EXTENSION_SLOT: &str = "norn.v2/1.0.0";
 
@@ -790,7 +790,9 @@ struct DecodedEntityParts {
     property_types: Vec<PropertyTypeDef>,
 }
 
-fn decode_entity_parts(all: &[ArtifactEnvelope]) -> Result<DecodedEntityParts, AdmittedWorldError> {
+fn decode_entity_parts(
+    all: &[&ArtifactEnvelope],
+) -> Result<DecodedEntityParts, AdmittedWorldError> {
     let mut parts = DecodedEntityParts {
         interfaces: Vec::new(),
         object_types: Vec::new(),
@@ -801,10 +803,7 @@ fn decode_entity_parts(all: &[ArtifactEnvelope]) -> Result<DecodedEntityParts, A
         if artifact.kind() != ArtifactKind::Entity {
             continue;
         }
-        let root = artifact
-            .payload
-            .to_json_value()
-            .decode::<EntityRoot>()
+        let root = crate::ir_json::decode_entity_root_ir(artifact.payload.as_object_map())
             .map_err(|error| {
                 AdmittedWorldError::EffectiveModel(format!(
                     "{}: failed to decode entity artifact: {error}",
@@ -1009,10 +1008,10 @@ fn effective_property_markings(
 fn build_effective_markings(
     effective_objects: &BTreeMap<String, EffectiveObjectType>,
     parts: &DecodedEntityParts,
-    all: &[ArtifactEnvelope],
+    all: &[&ArtifactEnvelope],
     mode: EffectiveMarkingMode,
 ) -> Result<BTreeMap<String, EffectiveObjectMarkings>, AdmittedWorldError> {
-    let carried = MarkingContracts::of_artifacts(all)
+    let carried = MarkingContracts::of_artifacts(all.iter().copied())
         .map_err(AdmittedWorldError::EffectiveModel)?
         .carried_by_each();
     let mut extensions: BTreeMap<&str, Vec<&ObjectTypeExtension>> = BTreeMap::new();
@@ -1109,7 +1108,7 @@ fn build_effective_markings(
 }
 
 fn collect_capabilities_and_roles(
-    all: &[ArtifactEnvelope],
+    all: &[&ArtifactEnvelope],
 ) -> Result<(Vec<String>, Vec<String>), AdmittedWorldError> {
     let mut capabilities = BTreeSet::new();
     let mut roles = BTreeSet::new();
@@ -1117,10 +1116,7 @@ fn collect_capabilities_and_roles(
         if artifact.kind() != ArtifactKind::Policy {
             continue;
         }
-        let policy = artifact
-            .payload
-            .to_json_value()
-            .decode::<PolicyRoot>()
+        let policy = crate::ir_json::decode_policy_root_ir(artifact.payload.as_object_map())
             .map_err(|error| {
                 AdmittedWorldError::EffectiveModel(format!(
                     "{}: failed to decode policy artifact: {error}",
@@ -1362,19 +1358,23 @@ struct CollectedActionsAndViews {
 }
 
 fn collect_actions_and_views(
-    all: &[ArtifactEnvelope],
+    all: &[&ArtifactEnvelope],
 ) -> Result<CollectedActionsAndViews, AdmittedWorldError> {
     let mut actions_map = BTreeMap::<String, AdmittedAction>::new();
     let mut views_map = BTreeMap::<String, AdmittedViewPlan>::new();
     let mut withheld_map = BTreeMap::<String, WithheldView>::new();
 
     for artifact in all {
-        let payload = serde_json::to_value(artifact.payload.to_json_value()).map_err(|error| {
-            AdmittedWorldError::EffectiveModel(format!(
-                "{}: failed to serialize payload: {error}",
-                artifact.artifact_id
-            ))
-        })?;
+        let map = artifact.payload.as_object_map();
+        if map
+            .get("extensions")
+            .and_then(norn_ir::JsonValue::as_object)
+            .and_then(|e| e.get(EXTENSION_SLOT))
+            .is_none()
+        {
+            continue;
+        }
+        let payload = crate::ir_json::object_to_serde(map);
         let Some(ext) = payload
             .get("extensions")
             .and_then(|e| e.get(EXTENSION_SLOT))
@@ -1470,7 +1470,7 @@ fn build_ownership_contract(
 }
 
 fn collect_observation_ingress(
-    all: &[ArtifactEnvelope],
+    all: &[&ArtifactEnvelope],
     effective_objects: &BTreeMap<String, EffectiveObjectType>,
 ) -> BTreeMap<String, ObservationIngress> {
     let artifact_to_object: BTreeMap<&str, &str> = all
@@ -1572,14 +1572,14 @@ fn materialize_world(
     mode: EffectiveMarkingMode,
 ) -> Result<AdmittedWorld, AdmittedWorldError> {
     let key = build_key(&receipt, context, mode)?;
-    let mut all = Vec::with_capacity(
+    let mut all: Vec<&ArtifactEnvelope> = Vec::with_capacity(
         artifacts
             .base()
             .len()
             .saturating_add(artifacts.artifacts().len()),
     );
-    all.extend(artifacts.base().iter().cloned());
-    all.extend(artifacts.artifacts().iter().cloned());
+    all.extend(artifacts.base().iter());
+    all.extend(artifacts.artifacts().iter());
 
     let parts = decode_entity_parts(&all)?;
     let model = EntityModel {
@@ -1607,7 +1607,9 @@ fn materialize_world(
         effective_links.insert(name, links);
     }
 
-    let markings: Vec<MarkingIr> = marking_catalog_from_artifacts(&all).into_values().collect();
+    let markings: Vec<MarkingIr> = crate::markings::marking_catalog(all.iter().copied())
+        .into_values()
+        .collect();
     let effective_type_markings = build_effective_markings(&effective_objects, &parts, &all, mode)?;
     let (capabilities, roles) = collect_capabilities_and_roles(&all)?;
     let CollectedActionsAndViews {

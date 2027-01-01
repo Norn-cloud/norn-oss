@@ -179,10 +179,17 @@ fn decode_base_artifacts(
     let mut seen_ids = BTreeSet::new();
     for raw in raw_artifacts {
         kernel_set::reject_lossy_ir_numbers(raw.get()).map_err(Refusal::invalid)?;
-        let rv = norn_ir::RuntimeValue::from_json_text(raw.get())
-            .map_err(|error| Refusal::invalid(format!("base artifact JSON invalid: {error}")))?;
-        let envelope: ArtifactEnvelope = norn_ir::runtime::decode(&rv)
-            .map_err(|error| Refusal::invalid(format!("base artifact decode failed: {error}")))?;
+        let envelope =
+            if let Ok(envelope) = kernel_set::json_decode::decode_artifact_text(raw.get()) {
+                envelope
+            } else {
+                let rv = norn_ir::RuntimeValue::from_json_text(raw.get()).map_err(|error| {
+                    Refusal::invalid(format!("base artifact JSON invalid: {error}"))
+                })?;
+                norn_ir::runtime::decode(&rv).map_err(|error| {
+                    Refusal::invalid(format!("base artifact decode failed: {error}"))
+                })?
+            };
         if !seen_ids.insert(envelope.artifact_id.clone()) {
             return Err(Refusal::invalid(format!(
                 "duplicate base artifactId `{}`",

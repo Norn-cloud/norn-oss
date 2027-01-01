@@ -640,7 +640,7 @@ fn a_result_that_cannot_be_opened_is_answered_alike() -> Result<(), Failure> {
     Ok(())
 }
 
-fn without_outcome() -> Result<Vec<Value>, Failure> {
+pub(crate) fn without_outcome() -> Result<Vec<Value>, Failure> {
     let mut documents = marked()?;
     let document = part(&mut documents, "treasury.disburse.action")?;
     let action = format!("{RULES}/action");

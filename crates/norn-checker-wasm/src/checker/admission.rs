@@ -104,6 +104,16 @@ pub fn check_artifact_set_json(
         output.push_str(",\"ruleFuelRisks\":");
         output.push_str(&crate::abi_json(serde_json::Value::Array(risks)));
     }
+    let action_report = norn_checker::v2_ext::action_report(sources.artifacts(), base);
+    if action_report
+        .pointer("/summary/actionCount")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        > 0
+    {
+        output.push_str(",\"actionReport\":");
+        output.push_str(&crate::abi_json(action_report));
+    }
     output.push('}');
     Ok(output)
 }
