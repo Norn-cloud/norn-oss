@@ -2295,8 +2295,8 @@
       "law": "admission-soundness",
       "module": "crates/norn-api/src/auth_lease_core.rs",
       "function": "outlives",
-      "before": "issued > epoch",
-      "after": "issued >= epoch"
+      "before": "-> bool {\n    issued > epoch",
+      "after": "-> bool {\n    issued >= epoch"
     },
     {
       "name": "remember-expiry-as-issue",

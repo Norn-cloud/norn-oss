@@ -846,7 +846,8 @@ impl<E: SqlEngine> DevHost<E> {
     }
 
     pub(crate) fn revocation_epoch(&self, person: &str) -> Result<u64, Refusal> {
-        self.sign_ins.revocation_epoch(&*self.locked_cell()?, person)
+        self.sign_ins
+            .revocation_epoch(&*self.locked_cell()?, person)
     }
 
     pub(crate) fn newest_end_of_sign_ins(&self) -> Result<u64, Refusal> {
