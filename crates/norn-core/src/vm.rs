@@ -1749,6 +1749,27 @@ pub(crate) fn run_flat(
         return report;
     }
 
+    if flat.num_val == 0
+        && flat.num_dec == 0
+        && flat.num_bool <= INLINE_BOOLS
+        && flat.num_i64 <= INLINE_I64S
+    {
+        let mut bools = [false; INLINE_BOOLS];
+        let mut ints = [0_i64; INLINE_I64S];
+        return run_flat_regs(
+            compiled,
+            flat,
+            inputs,
+            elide_mode,
+            budget,
+            fast_fuel,
+            bools.get_mut(..flat.num_bool).unwrap_or(&mut []),
+            ints.get_mut(..flat.num_i64).unwrap_or(&mut []),
+            &mut [],
+            &mut [],
+        );
+    }
+
     if flat.num_bool <= INLINE_BOOLS
         && flat.num_i64 <= INLINE_I64S
         && flat.num_dec <= INLINE_DECS
@@ -1836,7 +1857,7 @@ fn run_flat_regs(
             .map_or_else(|| ValueId::from_raw(0), |m| m.id);
         Ok(EvalReport {
             exit: EvalExit::Trap(TrapSite { at, kind }),
-            executed_reads: executed.into_footprint(&compiled.read_paths),
+            executed_reads: executed.into_footprint(compiled),
             fuel_used: trap_fuel(pc, block_start, cur_fuel),
         })
     };
@@ -1850,12 +1871,12 @@ fn run_flat_regs(
         match stop {
             Stop::Trap(site) => Ok(EvalReport {
                 exit: EvalExit::Trap(site),
-                executed_reads: executed.into_footprint(&compiled.read_paths),
+                executed_reads: executed.into_footprint(compiled),
                 fuel_used: trap_fuel(pc, block_start, cur_fuel),
             }),
             Stop::Fuel(used) => Ok(EvalReport {
                 exit: EvalExit::OutOfFuel,
-                executed_reads: executed.into_footprint(&compiled.read_paths),
+                executed_reads: executed.into_footprint(compiled),
                 fuel_used: used,
             }),
             Stop::Internal(why) => Err(ContractError::Internal(why)),
@@ -1942,7 +1963,7 @@ fn run_flat_regs(
             {
                 return Ok(EvalReport {
                     exit: EvalExit::OutOfFuel,
-                    executed_reads: executed.into_footprint(&compiled.read_paths),
+                    executed_reads: executed.into_footprint(compiled),
                     fuel_used: exhausted.used,
                 });
             }
@@ -1966,7 +1987,7 @@ fn run_flat_regs(
                     .ok_or(ContractError::Internal("unbound value"))?;
                 return Ok(EvalReport {
                     exit: EvalExit::Value(val),
-                    executed_reads: executed.into_footprint(&compiled.read_paths),
+                    executed_reads: executed.into_footprint(compiled),
                     fuel_used: fuel.spent(),
                 });
             }
@@ -3025,7 +3046,7 @@ fn run_flat_regs(
                 {
                     return Ok(EvalReport {
                         exit: EvalExit::OutOfFuel,
-                        executed_reads: executed.into_footprint(&compiled.read_paths),
+                        executed_reads: executed.into_footprint(compiled),
                         fuel_used,
                     });
                 }
@@ -3039,7 +3060,7 @@ fn run_flat_regs(
                             at,
                             kind: TrapKind::OutOfRange,
                         }),
-                        executed_reads: executed.into_footprint(&compiled.read_paths),
+                        executed_reads: executed.into_footprint(compiled),
                         fuel_used: fuel.spent(),
                     });
                 };
@@ -3098,7 +3119,7 @@ fn run_flat_regs(
                 {
                     return Ok(EvalReport {
                         exit: EvalExit::OutOfFuel,
-                        executed_reads: executed.into_footprint(&compiled.read_paths),
+                        executed_reads: executed.into_footprint(compiled),
                         fuel_used,
                     });
                 }
@@ -3108,7 +3129,7 @@ fn run_flat_regs(
                             at,
                             kind: TrapKind::OutOfRange,
                         }),
-                        executed_reads: executed.into_footprint(&compiled.read_paths),
+                        executed_reads: executed.into_footprint(compiled),
                         fuel_used: fuel.spent(),
                     });
                 };

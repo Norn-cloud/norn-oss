@@ -267,8 +267,8 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/spock"
           mkdir "$dir"
-          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.20.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
-          echo "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151  $dir/spock.tgz" | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.21.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "735e19ce51277a69734e5b82c624c7e7667764cb0902d307bb719e52c4b69516  $dir/spock.tgz" | sha256sum -c -
           tar -xzf "$dir/spock.tgz" -C "$dir" spock
       - name: Capture and replay SQLite transfer, handoff, fork, worker, subscription and definition histories
         run: |
