@@ -352,7 +352,10 @@ pub(in crate::v2_ext) fn measures_in(
         PropertyType::Decimal {
             currency_source: Some(source),
             ..
-        } => measured_currency(catalog, view, source, unit),
+        } => {
+            let full = source.prefixed(measure.hops);
+            measured_currency(catalog, view, &full, unit)
+        }
         PropertyType::Decimal {
             per_unit: Some(_), ..
         }
@@ -698,5 +701,98 @@ fn linked_fixed_currency_and_path_equality_cover_currency_source() {
             }
             _ => assert!(!labels.covers_currency(Some("total"), &two_hop_path)),
         }
+    });
+
+    let folder_env: norn_ir::ArtifactEnvelope = serde_json::from_value(json!({
+        "irVersion": "0.1",
+        "artifactId": "demo.Folder.entity",
+        "kind": "entity",
+        "namespace": "demo",
+        "name": "Folder",
+        "version": "1.0.0",
+        "lifecycle": "draft",
+        "scope": {},
+        "dependencies": [],
+        "provenance": {"source": "authoring_sdk"},
+        "payload": {
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "demo.Folder",
+                "properties": [
+                    {"id": "currency", "type": {"kind": "enum", "values": [{"value": "USD"}, {"value": "EUR"}]}},
+                    {"id": "amount", "type": {"kind": "decimal", "scale": 2, "currencySource": {"links": [], "property": "currency"}}}
+                ]
+            }
+        }
+    }))
+    .unwrap();
+    let row_env: norn_ir::ArtifactEnvelope = serde_json::from_value(json!({
+        "irVersion": "0.1",
+        "artifactId": "demo.Row.entity",
+        "kind": "entity",
+        "namespace": "demo",
+        "name": "Row",
+        "version": "1.0.0",
+        "lifecycle": "draft",
+        "scope": {},
+        "dependencies": [],
+        "provenance": {"source": "authoring_sdk"},
+        "payload": {
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "demo.Row",
+                "properties": [
+                    {"id": "currency", "type": {"kind": "enum", "values": [{"value": "USD"}, {"value": "EUR"}]}}
+                ],
+                "links": [
+                    {"id": "folder", "target": "demo.Folder", "cardinality": {"to": "one", "from": "many", "required": true}}
+                ]
+            }
+        }
+    }))
+    .unwrap();
+    let artifacts = [folder_env, row_env];
+    let scoped =
+        crate::entity_scopes::ScopedView::of(&artifacts[1], &artifacts, &[], &BTreeSet::new());
+    let catalog = scoped.catalog();
+    let root_filter: RulePayloadV3 = serde_json::from_value(json!({
+        "ruleId": "demo.root_usd.where",
+        "ruleVersion": "3",
+        "params": {},
+        "output": {"kind": "bool"},
+        "slice": [{"name": "row", "objectType": "demo.Row", "key": "triggerObject"}],
+        "program": {
+            "params": [],
+            "body": {
+                "lets": [
+                    {"id": 0, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "row", "property": "currency"}}},
+                    {"id": 1, "ty": {"kind": "currency"}, "op": {"kind": "const", "value": {"kind": "text", "value": "USD"}}},
+                    {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1}}
+                ],
+                "result": 2
+            }
+        }
+    }))
+    .unwrap();
+    let linked_amount = ViewPath {
+        hops: vec![LinkId("folder".to_owned())],
+        property: PropertyId("amount".to_owned()),
+    };
+    norn_testkit::finite::check_property([false, true], |uses_linked_filter| {
+        let view: ViewIrV2 = serde_json::from_value(json!({
+            "viewId": "demo.linked_measure",
+            "from": "demo.Row",
+            "filter": if uses_linked_filter { json!(fixed_filter) } else { json!(root_filter) },
+            "select": [
+                {"name": "amt", "ty": {"kind": "decimal", "scale": 2, "lo": "0.00", "hi": "100.00"}, "value": {"kind": "field", "path": {"hops": ["folder"], "property": "amount"}}}
+            ],
+            "defaultLimit": 50,
+            "maxLimit": 100
+        }))
+        .unwrap();
+        assert_eq!(
+            measures_in(catalog, &view, &linked_amount, "USD"),
+            uses_linked_filter
+        );
     });
 }

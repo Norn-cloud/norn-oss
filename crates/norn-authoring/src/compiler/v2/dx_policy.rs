@@ -284,12 +284,16 @@ fn ledger(
     let property = decl
         .properties
         .get(quantity)
-        .filter(|prop| matches!(prop.ty, CoreType::Int(_) | CoreType::Decimal(_)))
+        .filter(|prop| {
+            prop.snapshot.is_none()
+                && !prop.create_only
+                && matches!(prop.ty, CoreType::Int(_) | CoreType::Decimal(_))
+        })
         .ok_or_else(|| {
             CompileError::new(
                 "NORN-V2-LEDGER",
                 format!(
-                    "{quantity:?} is not an int or decimal property of {}",
+                    "{quantity:?} is not a mutable int or decimal property of {}",
                     object_type.0
                 ),
                 quantity_node,

@@ -171,11 +171,15 @@ fn owned_rows(
             format!("{collection:?} must be a new link to a child type that owns no rows itself"),
         ));
     }
-    if child.properties.values().any(|p| p.snapshot.is_some()) {
+    if child
+        .properties
+        .values()
+        .any(|p| p.snapshot.is_some() || p.create_only)
+    {
         return Err(rows_error(
             prop,
             format!(
-                "{} declares a T.snapshot property; owned rows cannot bypass snapshot synthesis",
+                "{} declares a create-only or T.snapshot property; owned rows cannot bypass immutability or snapshot synthesis",
                 child_type.0
             ),
         ));

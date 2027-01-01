@@ -290,8 +290,11 @@ fn exact(
     let Ok(target_scale) = u8::try_from(scale) else {
         return false;
     };
-    u64::from(spec.scale) <= scale
-        && norn_ir::Rounding::effective(rounding) == norn_ir::Rounding::effective(spec.rounding)
+    let effective_rounding = norn_ir::Rounding::effective(rounding);
+    let scale_ok = u64::from(spec.scale) == scale
+        || (u64::from(spec.scale) < scale && effective_rounding == norn_ir::Rounding::Refuse);
+    scale_ok
+        && effective_rounding == norn_ir::Rounding::effective(spec.rounding)
         && norn_core::Abs::of(&CoreType::Decimal(Box::new(spec.clone()))).is_ok()
         && [&spec.lo, &spec.hi].into_iter().all(|bound| {
             norn_ir::Decimal::parse(bound.as_str())

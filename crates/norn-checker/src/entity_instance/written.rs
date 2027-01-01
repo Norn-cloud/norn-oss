@@ -9,7 +9,7 @@ use norn_ir::{
 };
 
 use super::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
-use crate::ifc::v2::admission::within;
+use crate::ifc::v2::admission::{within, within_read};
 use crate::judged_fields::JudgedFields;
 
 const NOW: &str = "__norn_now";
@@ -205,7 +205,7 @@ impl EffectiveProperty {
         let range = held.and_then(|held| Abs::of(&held).ok());
         range
             .zip(Abs::of(present(read)).ok())
-            .is_some_and(|(range, read)| within(&range, &read))
+            .is_some_and(|(range, read)| within_read(&range, &read))
     }
 
     fn enforced(&self) -> Option<CoreType> {

@@ -395,9 +395,11 @@ fn fits_core_decimal_at_scale(text: &str, target_scale: u8) -> bool {
 }
 
 fn decimal_narrows(own: &norn_ir::v2::ty::DecimalTy, wider: &norn_ir::v2::ty::DecimalTy) -> bool {
-    own.scale <= wider.scale
-        && norn_ir::Rounding::effective(own.rounding)
-            == norn_ir::Rounding::effective(wider.rounding)
+    let own_rounding = norn_ir::Rounding::effective(own.rounding);
+    let scale_ok = own.scale == wider.scale
+        || (own.scale < wider.scale && own_rounding == norn_ir::Rounding::Refuse);
+    scale_ok
+        && own_rounding == norn_ir::Rounding::effective(wider.rounding)
         && fits_core_decimal_at_scale(own.lo.as_str(), wider.scale)
         && fits_core_decimal_at_scale(own.hi.as_str(), wider.scale)
         && norn_ir::Decimal::parse(own.lo.as_str())
