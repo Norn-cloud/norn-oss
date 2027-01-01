@@ -437,7 +437,7 @@ fn first_page(reads: &Reads<'_, NativeEngine>, role: &str, pending: bool) -> Val
 }
 
 fn totals_beside_the_saves(cell: &LocalCell) -> (usize, Vec<Value>) {
-    let mut pending = 0;
+    let mut pending = 0_usize;
     let mut totals = Vec::new();
     for role in ROLES {
         let alone = cell.host().reads_with_writes();
@@ -456,8 +456,9 @@ fn totals_beside_the_saves(cell: &LocalCell) -> (usize, Vec<Value>) {
 }
 
 fn finish_counting(cell: &LocalCell) {
-    let rested = (0..256)
-        .any(|_| cell.prove_next_records(Duration::ZERO).unwrap() == norn_cell::ProofStep::Rested);
+    let rested = (0..256).any(|_| {
+        cell.prove_next_records(Duration::ZERO, 0).unwrap() == norn_cell::ProofStep::Rested
+    });
     assert!(rested, "the count did not finish");
 }
 
@@ -491,7 +492,7 @@ fn a_total_beside_the_saves_is_the_total_of_the_saves(tc: hegel::TestCase) {
             }
             1 => finish_counting(&cell),
             2 => {
-                let _step = cell.prove_next_records(Duration::ZERO).unwrap();
+                let _step = cell.prove_next_records(Duration::ZERO, 0).unwrap();
             }
             3 | 4 if notes > 0 => {
                 let note = format!("n{}", value.checked_rem(notes).unwrap_or_default());
