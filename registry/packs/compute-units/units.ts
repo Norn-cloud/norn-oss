@@ -508,7 +508,7 @@ export const CapacityCommitment = Norn.type({
     due_at: Norn.ref("iso8601.timestamp"),
     quantity: Norn.ref("core.quantity", { additivity: { kind: "additive" }, unitSource: ["unit", "currency"] }),
     unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-    currency: Schema.NullOr(Norn.ref("core.code")),
+    currency: Schema.NullOr(Norn.ref("iso4217.currency_code")),
     plan_kind: Schema.Literals(["reserved_gpu_hours", "monthly_token_plan", "storage_tier"]),
   }),
   identity: [{ name: "primary", properties: ["id"] }],

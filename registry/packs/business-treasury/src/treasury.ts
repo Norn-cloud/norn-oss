@@ -136,7 +136,7 @@ const PayoutFields = Schema.Struct({
   due_at: Norn.ref("iso8601.timestamp"),
   quantity: Norn.ref("core.quantity"),
   unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-  currency: Norn.ref("core.code"),
+  currency: Schema.NullOr(Currency),
   destination_hash: Schema.String,
   requested_by: Schema.String,
   approved_by: Schema.NullOr(Schema.String),

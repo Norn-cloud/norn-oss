@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
+import { ISO_4217 } from "../../core/src/currencies.ts"
 
 const REA_NONNEGATIVE_QUANTITY_PROGRAM = {
   "params": [],
@@ -32,6 +33,24 @@ const REA_SINGLE_MEASURE_PROGRAM = {
       {"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":256}},"op":{"kind":"read","path":{"alias":"self","property":"unit"}}},
       {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
       {"id":2,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":560}},"op":{"kind":"read","path":{"alias":"self","property":"currency"}}},
+      {"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":2}},
+      {"id":4,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":1}},
+      {"id":5,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":3}},
+      {"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":1,"rhs":5}},
+      {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":4,"rhs":3}},
+      {"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":6,"rhs":7}}
+    ],
+    "result": 8
+  }
+} as const
+
+const REA_COMMITMENT_SINGLE_MEASURE_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":256}},"op":{"kind":"read","path":{"alias":"self","property":"unit"}}},
+      {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
+      {"id":2,"ty":{"kind":"option","inner":{"kind":"currency"}},"op":{"kind":"read","path":{"alias":"self","property":"currency"}}},
       {"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":2}},
       {"id":4,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":1}},
       {"id":5,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":3}},
@@ -100,7 +119,7 @@ const CORE_COMMITMENT_SINGLE_MEASURE_RULE = {
   params: {},
   output: { kind: "bool" },
   slice: [{ name: "self", objectType: "core.Commitment", key: "triggerObject" }],
-  program: REA_SINGLE_MEASURE_PROGRAM,
+  program: REA_COMMITMENT_SINGLE_MEASURE_PROGRAM,
 } as const
 
 const CORE_HOLD_POSITIVE_QUANTITY_RULE = {
@@ -246,7 +265,7 @@ export const Commitment = Norn.interfaceType({
     due_at: Norn.ref("iso8601.timestamp"),
     quantity: Norn.ref("core.quantity"),
     unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-    currency: Schema.NullOr(Norn.ref("core.code")),
+    currency: Schema.NullOr(Schema.Literals(ISO_4217)),
   }),
   links: [
     { id: "provider", description: "The agent that promised to give.", target: Agent, cardinality: { to: "one", from: "many", required: true } },
@@ -423,8 +442,8 @@ export const Claim = Norn.interfaceType({
     { artifactId: "std.value_types.entity", version: "0.2.0", kind: "entity" },
   ],
   properties: Schema.Struct({
-    amount: Norn.ref("core.money_amount"),
-    currency: Norn.ref("core.code"),
+    amount: Norn.decimal(6, { currency: "currency" }),
+    currency: Schema.Literals(ISO_4217),
     due_date: Norn.ref("iso8601.date"),
   }),
   links: [
