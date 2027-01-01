@@ -18,15 +18,17 @@ use tokio::time::Instant;
 use crate::actor::{CELL_ACTOR, cell_key, now_ms};
 use crate::agent_actor::AGENT_ACTOR;
 use crate::config::parse_scope_pair;
-use crate::fork_core::{Stage, Step, Tidy, tidy};
+use crate::fork_core::{Asked, Stage, Step, Tidy, Touch, may_rest, tidy};
 use crate::fork_registry::{FORKS_PATH, ForkAnswer, ForkList, ForkOrder, ForkRecord};
-use crate::home::{FORK_SEGMENT, HOME_PATH, HomeCertificate, HomeProbe, is_world};
+use crate::home::{FORK_SEGMENT, HOME_PATH, HomeCertificate, HomeProbe, is_world, written};
 
 const PATIENCE: Duration = Duration::from_secs(90);
 const PAUSE: Duration = Duration::from_millis(250);
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(40);
 const ONE_CELL: Duration = Duration::from_secs(10);
 const PAGE: usize = 100;
+const SETTINGS_BYTES: usize = 64 * 1024;
+const ASK_AGAIN_MS: u64 = 600_000;
 
 #[doc = "`pub struct HomeSigner`"]
 pub struct HomeSigner {
@@ -88,6 +90,56 @@ impl HomeSigner {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[doc = "`pub struct HostSettings`"]
+pub struct HostSettings {
+    endpoint: String,
+    namespace: Option<String>,
+    token: Option<String>,
+    deployment: String,
+    signing_key: String,
+    ask_again_ms: Option<u64>,
+}
+
+impl fmt::Debug for HostSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostSettings")
+            .field("namespace", &self.namespace)
+            .field("deployment", &self.deployment)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HostSettings {
+    #[doc = "`pub fn read(path: &str) -> Result<Self>`\n\n# Errors\n\n`Result<Self>`"]
+    pub fn read(path: &str) -> Result<Self> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
+        if !crate::seat_core::fits(text.len(), SETTINGS_BYTES) {
+            bail!("{path} is too long for a settings file");
+        }
+        serde_json::from_str(&text).with_context(|| format!("{path} is not a settings file"))
+    }
+
+    #[doc = "`pub fn signer(&self) -> Result<HomeSigner>`\n\n# Errors\n\n`Result<HomeSigner>`"]
+    pub fn signer(&self) -> Result<HomeSigner> {
+        HomeSigner::new(self.deployment.clone(), &self.signing_key)
+    }
+
+    #[must_use]
+    #[doc = "`pub fn known(&self) -> Known`"]
+    pub fn known(&self) -> Known {
+        self.ask_again_ms
+            .map_or_else(Known::default, Known::asking_every)
+    }
+
+    #[doc = "`pub fn host(self) -> Result<RivetForkHost>`\n\n# Errors\n\n`Result<RivetForkHost>`"]
+    pub fn host(self) -> Result<RivetForkHost> {
+        let signer = self.signer()?;
+        RivetForkHost::connect(&self.endpoint, self.namespace, self.token, signer)
+    }
+}
+
 #[derive(Debug, Clone)]
 #[doc = "`pub struct ForkRequest`"]
 pub struct ForkRequest {
@@ -112,17 +164,36 @@ pub trait ForkHost {
     async fn discard(&self, scope: &CellScope, world: &str) -> Result<ForkRecord>;
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 #[doc = "`pub struct Known`"]
 pub struct Known {
     certified: BTreeSet<String>,
     settled: BTreeMap<String, Settled>,
+    every_ms: u64,
+}
+
+impl Default for Known {
+    fn default() -> Self {
+        Self::asking_every(ASK_AGAIN_MS)
+    }
+}
+
+impl Known {
+    #[must_use]
+    #[doc = "`pub const fn asking_every(every_ms: u64) -> Self`"]
+    pub const fn asking_every(every_ms: u64) -> Self {
+        Self {
+            certified: BTreeSet::new(),
+            settled: BTreeMap::new(),
+            every_ms,
+        }
+    }
 }
 
 #[derive(Debug)]
 struct Settled {
     present: BTreeSet<String>,
-    until_ms: Option<u64>,
+    asked: Asked,
 }
 
 #[derive(Debug, Default)]
@@ -226,22 +297,43 @@ impl RivetForkHost {
         })
     }
 
-    fn call(&self, method: Method, path: &str, query: &[(&str, &str)]) -> reqwest::RequestBuilder {
-        let call = self
-            .engine
-            .request(method, format!("{}{path}", self.endpoint))
-            .query(&[("namespace", self.namespace.as_str())])
-            .query(query);
-        match &self.token {
-            Some(token) => call.header("x-rivet-token", token),
-            None => call,
+    async fn touch(
+        &self,
+        touch: Touch,
+        actor: Option<&Found>,
+        query: &[(&str, &str)],
+        copy_key: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        let copied = actor.is_some_and(|actor| actor.forked_from.is_some());
+        if !crate::fork_core::may_touch(touch, copied) {
+            bail!("the host never copies a fork or destroys a home");
         }
+        let id = actor.map(|actor| actor.actor_id.as_str());
+        let (method, path) = match (touch, id) {
+            (Touch::List, _) => (Method::GET, "/actors".to_owned()),
+            (Touch::Copy, Some(id)) => (Method::POST, format!("/actors/{id}/fork")),
+            (Touch::Destroy, Some(id)) => (Method::DELETE, format!("/actors/{id}")),
+            (Touch::Copy | Touch::Destroy, None) => bail!("no actor was named"),
+        };
+        let mut address = reqwest::Url::parse(&format!("{}{path}", self.endpoint))?;
+        address
+            .query_pairs_mut()
+            .append_pair("namespace", &self.namespace);
+        address.query_pairs_mut().extend_pairs(query);
+        let mut call = self.engine.request(method, address);
+        if let Some(key) = copy_key {
+            call = call.json(&json!({ "key": key }));
+        }
+        if let Some(token) = &self.token {
+            call = call.header("x-rivet-token", token);
+        }
+        Ok(call.send().await?)
     }
 
     async fn page(&self, query: &[(&str, &str)]) -> Result<Listed> {
         let until = patience()?;
         loop {
-            match self.call(Method::GET, "/actors", query).send().await {
+            match self.touch(Touch::List, None, query, None).await {
                 Ok(answered) if answered.status().is_success() => {
                     return Ok(answered.json().await?);
                 }
@@ -254,7 +346,7 @@ impl RivetForkHost {
                         busy.status()
                     )
                 }
-                Err(error) if Instant::now() >= until => return Err(error.into()),
+                Err(error) if Instant::now() >= until => return Err(error),
                 Ok(_) | Err(_) => tokio::time::sleep(PAUSE).await,
             }
         }
@@ -342,7 +434,7 @@ impl RivetForkHost {
             .ask(
                 (CELL_ACTOR, &main.actor_id),
                 FORKS_PATH,
-                Some(serde_json::to_string(&order)?),
+                Some(written(&order)?),
             )
             .await?;
         Ok(answer.fork)
@@ -355,13 +447,7 @@ impl RivetForkHost {
                 return Ok(found);
             }
             let asked = self
-                .call(
-                    Method::POST,
-                    &format!("/actors/{}/fork", main.actor_id),
-                    &[],
-                )
-                .json(&json!({ "key": slash::serialize(parts) }))
-                .send()
+                .touch(Touch::Copy, Some(main), &[], Some(&slash::serialize(parts)))
                 .await;
             if let Ok(answered) = asked
                 && !answered.status().is_success()
@@ -416,11 +502,7 @@ impl RivetForkHost {
             .signer
             .certificate(&self.namespace, actor_id, scope, world);
         let after: HomeProbe = self
-            .ask(
-                (name, actor_id),
-                HOME_PATH,
-                Some(serde_json::to_string(&paper)?),
-            )
+            .ask((name, actor_id), HOME_PATH, Some(written(&paper)?))
             .await?;
         let due = if world.is_some() { "preview" } else { "main" };
         ensure!(
@@ -434,11 +516,7 @@ impl RivetForkHost {
     async fn destroy(&self, parts: &[&str]) -> Result<()> {
         let until = patience()?;
         while let Some(found) = self.find(parts).await? {
-            ensure!(found.forked_from.is_some(), "only a fork can be destroyed");
-            let answered = self
-                .call(Method::DELETE, &format!("/actors/{}", found.actor_id), &[])
-                .send()
-                .await?;
+            let answered = self.touch(Touch::Destroy, Some(&found), &[], None).await?;
             let status = answered.status();
             ensure!(
                 status.is_success() || status == StatusCode::NOT_FOUND || status.is_server_error(),
@@ -486,13 +564,18 @@ impl RivetForkHost {
                 continue;
             };
             let present = forks_of(&scope, &cells);
-            if known.settled.get(&main.actor_id).is_some_and(|last| {
-                last.present == present && last.until_ms.is_none_or(|until| until > now_ms())
-            }) {
+            if known
+                .settled
+                .get(&main.actor_id)
+                .is_some_and(|last| may_rest(last.asked, last.present == present, now_ms()))
+            {
                 continue;
             }
             known.settled.remove(&main.actor_id);
-            match self.tidy_forks(&scope, present, &mut swept).await {
+            match self
+                .tidy_forks(&scope, present, known.every_ms, &mut swept)
+                .await
+            {
                 Ok(Some(settled)) => {
                     known.settled.insert(main.actor_id.clone(), settled);
                 }
@@ -516,8 +599,10 @@ impl RivetForkHost {
         &self,
         scope: &CellScope,
         present: BTreeSet<String>,
+        every_ms: u64,
         swept: &mut Swept,
     ) -> Result<Option<Settled>> {
+        let at_ms = now_ms();
         let held = self.status(scope).await?;
         let home = cell_key(scope);
         for world in &present {
@@ -551,7 +636,14 @@ impl RivetForkHost {
                 Err(error) => swept.failed.push(format!("{name}: {error:#}")),
             }
         }
-        Ok(settled.then_some(Settled { present, until_ms }))
+        Ok(settled.then_some(Settled {
+            present,
+            asked: Asked {
+                at_ms,
+                every_ms,
+                until_ms,
+            },
+        }))
     }
 }
 
@@ -562,6 +654,10 @@ impl ForkHost for RivetForkHost {
         let home = cell_key(&request.scope);
         let parts = [home.as_str(), FORK_SEGMENT, request.world.as_str()];
         let main = self.main_of(&request.scope).await?;
+        ensure!(
+            self.probe(CELL_ACTOR, &main.actor_id).await?.enforced,
+            "set NORN_HOME_ENFORCED=true on every runner before making forks"
+        );
         let asked = self.order(&main, Step::Request, request, None).await?;
         if asked.stage == Stage::Ready {
             return Ok(asked);

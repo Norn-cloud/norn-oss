@@ -183,7 +183,7 @@
       "crates/norn-cell/src/federation/actor.rs": "98745f1e6a48cebcd003c1aa5fcf444903de70b449c7eb3f2fa851a5263a58a5",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "09aa7a83196beb550adf0c723f42dad77a919e1cac41e57ee3c66a533429f420",
+      "crates/norn-cell-rivet/src/actor.rs": "80261a36d6b3c3bcf6ab007928a84360979f69ee9fadfab5ad158724b17c9ab0",
       "crates/norn-cell-rivet/src/config.rs": "247cf5df155602c1f140322cb03fa24dc2b539b14d5255b25065034343644d9f",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -196,7 +196,7 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "00d5a733a1742d3d967f2e837019551c766700b346ac9740db062d9e40e1e970",
-      "formal/spock/validate_traces.mjs": "c33d6703354282374c26b28bf58616f6502b5970b5633c4cbea16a83d56c183f"
+      "formal/spock/validate_traces.mjs": "890a9f85ecf4f99aff30d6ab8be439fd4370288461997f3bcac479251c13d98b"
     }
   },
   "timerRetryCorrespondence": {
@@ -207,7 +207,7 @@
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
       "crates/norn-cell-rivet/src/alarm.rs": "c3b1f315f6a109da92534e6661aff9b5c0622fbecd3ca6f5d4c9554bc99a80ee",
-      "crates/norn-api/src/actions/timers.rs": "b3ea82e3733f7b868be70486b5ea00bf9e253aea9981e070131a05b5d896b254",
+      "crates/norn-api/src/actions/timers.rs": "919f6514b001b71494d40fe29a50e6b865a789055aeed82fa91d13cb17e89416",
       "crates/norn-cell/src/host/helpers.rs": "5745f43a35daaeb02f16b5f49d3ac346e5f3fe828aea0704d6eec0fd7c305782",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"
     },
@@ -288,7 +288,7 @@
   "agentActorCorrespondence": {
     "scope": "Finite protocol model for one delivery, two lease generations and two payloads. Crash resets volatile actor state while the receipt ledger and bounded mailbox persist. This assumes atomic commit and authorization and makes no storage refinement claim.",
     "sha256": {
-      "crates/norn-cell-rivet/src/agent_actor.rs": "e6a6e8bfed8f78c9742b763cfb6c8d3311dbabef3cadecc7d58a91a9c5761188",
+      "crates/norn-cell-rivet/src/agent_actor.rs": "5fd0b99791793b769c3f59e6476a0ca7006ff73127379a2fb9e1193d64b34add",
       "formal/spock/agent_actor.spock": "c957c58f130bc96cd518af2ca89538b117162b4a8b5c44834a27d8d580d55af7"
     }
   }

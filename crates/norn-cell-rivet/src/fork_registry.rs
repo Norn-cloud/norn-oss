@@ -4,14 +4,17 @@ use rivetkit::{Actor, BindParam, ColumnValue, Ctx};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::fork_core::{Stage, Step, advance};
-use crate::home::{HomeTrust, MainExecution, is_world, sealed, text, trust};
+use crate::fork_core::{Stage, Step, advance, code, stage_of};
+use crate::home::{
+    HomeTrust, MainExecution, enforced, integer, is_world, rows, sealed, text, trust,
+};
 
 const DOMAIN: &[u8] = b"norn.fork/1";
 pub(crate) const FORKS_PATH: &str = "/_norn/forks";
 const COLUMNS: &str =
     "world, stage, source_actor_id, fork_actor_id, creator, asked_ms, keep_until_ms";
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_fork (world TEXT PRIMARY KEY NOT NULL, stage TEXT NOT NULL, source_actor_id TEXT NOT NULL, fork_actor_id TEXT, creator TEXT NOT NULL, asked_ms INTEGER NOT NULL, keep_until_ms INTEGER)";
+const MOST_FORKS: usize = 10_000;
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_fork (world TEXT PRIMARY KEY NOT NULL, stage INTEGER NOT NULL, source_actor_id TEXT NOT NULL, fork_actor_id TEXT, creator TEXT NOT NULL, asked_ms INTEGER NOT NULL, keep_until_ms INTEGER)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -130,18 +133,14 @@ impl ForkRegistry {
         _main: &MainExecution,
     ) -> Result<ForkList> {
         ctx.sql().exec(SCHEMA).await?;
-        let found = ctx
-            .sql()
-            .query(
-                format!("SELECT {COLUMNS} FROM _norn_host_fork ORDER BY asked_ms, world"),
-                None,
-            )
-            .await?;
-        let forks = found
-            .rows
-            .iter()
-            .map(|row| record(row))
-            .collect::<Result<_>>()?;
+        let found = rows(
+            ctx,
+            &format!("SELECT {COLUMNS} FROM _norn_host_fork ORDER BY asked_ms, world"),
+            None,
+            MOST_FORKS,
+        )
+        .await?;
+        let forks = found.iter().map(|row| record(row)).collect::<Result<_>>()?;
         Ok(ForkList {
             format: "norn/forks@1".to_owned(),
             forks,
@@ -158,12 +157,22 @@ impl ForkRegistry {
             serde_json::from_slice::<ForkOrder>(raw)
                 .ok()
                 .filter(|order| order.admitted(trust, ctx.namespace(), ctx.actor_id()))
+                .filter(|order| enforced() || matches!(order.step, Step::Discard | Step::Discarded))
         }) else {
             return Ok(None);
         };
         let _alone = self.0.lock().await;
         ctx.sql().exec(SCHEMA).await?;
         let held = held(ctx, &order.world).await?;
+        if held.is_none() {
+            rows(
+                ctx,
+                "SELECT world FROM _norn_host_fork",
+                None,
+                MOST_FORKS - 1,
+            )
+            .await?;
+        }
         let Some(next) = next(held, &order, crate::actor::now_ms()) else {
             return Ok(None);
         };
@@ -214,18 +223,17 @@ fn next(held: Option<ForkRecord>, order: &ForkOrder, now_ms: u64) -> Option<Fork
 }
 
 async fn held<A: Actor>(ctx: &Ctx<A>, world: &str) -> Result<Option<ForkRecord>> {
-    let found = ctx
-        .sql()
-        .query(
-            format!("SELECT {COLUMNS} FROM _norn_host_fork WHERE world = ?1"),
-            Some(vec![BindParam::Text(world.to_owned())]),
-        )
-        .await?;
-    found.rows.first().map(|row| record(row)).transpose()
+    let found = rows(
+        ctx,
+        &format!("SELECT {COLUMNS} FROM _norn_host_fork WHERE world = ?1"),
+        Some(vec![BindParam::Text(world.to_owned())]),
+        1,
+    )
+    .await?;
+    found.first().map(|row| record(row)).transpose()
 }
 
 async fn write<A: Actor>(ctx: &Ctx<A>, fork: &ForkRecord) -> Result<()> {
-    let stage = serde_json::to_string(&fork.stage)?;
     let optional = |value: Option<&String>| {
         value.map_or(BindParam::Null, |value| BindParam::Text(value.clone()))
     };
@@ -234,12 +242,13 @@ async fn write<A: Actor>(ctx: &Ctx<A>, fork: &ForkRecord) -> Result<()> {
         .map(i64::try_from)
         .transpose()?
         .map_or(BindParam::Null, BindParam::Integer);
+    let stage = code(fork.stage);
     ctx.sql()
         .run(
             format!("INSERT INTO _norn_host_fork ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (world) DO UPDATE SET stage = excluded.stage, fork_actor_id = excluded.fork_actor_id"),
             Some(vec![
                 BindParam::Text(fork.world.clone()),
-                BindParam::Text(stage),
+                BindParam::Integer(stage),
                 BindParam::Text(fork.source_actor_id.clone()),
                 optional(fork.fork_actor_id.as_ref()),
                 BindParam::Text(fork.creator.clone()),
@@ -253,16 +262,11 @@ async fn write<A: Actor>(ctx: &Ctx<A>, fork: &ForkRecord) -> Result<()> {
 
 fn record(row: &[ColumnValue]) -> Result<ForkRecord> {
     let needed = |at: usize| text(row.get(at)).context("a fork record misses a column");
-    let time = |at: usize| match row.get(at) {
-        Some(ColumnValue::Integer(at)) => u64::try_from(*at).ok(),
-        Some(
-            ColumnValue::Null | ColumnValue::Float(_) | ColumnValue::Text(_) | ColumnValue::Blob(_),
-        )
-        | None => None,
-    };
+    let time = |at: usize| integer(row.get(at)).and_then(|at| u64::try_from(at).ok());
+    let stage = integer(row.get(1)).context("a fork record misses its stage")?;
     Ok(ForkRecord {
         world: needed(0)?,
-        stage: serde_json::from_str(&needed(1)?)?,
+        stage: stage_of(stage).context("a fork record has no known stage")?,
         source_actor_id: needed(2)?,
         fork_actor_id: text(row.get(3)),
         creator: needed(4)?,

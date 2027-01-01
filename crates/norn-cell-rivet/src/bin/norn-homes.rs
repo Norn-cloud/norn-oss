@@ -7,9 +7,10 @@ use anyhow::{Context as _, Result, bail};
 use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::config::parse_scope_pair;
 use norn_cell_rivet::fork_host::{
-    ForkHost as _, ForkRequest, HomeSigner, Known, RivetForkHost, Swept,
+    ForkHost as _, ForkRequest, HostSettings, Known, RivetForkHost, Swept,
 };
-use serde::{Deserialize, Serialize};
+use norn_cell_rivet::home::written;
+use serde::Serialize;
 
 const USAGE: &str = "norn-homes SETTINGS key | sweep | watch | list ORG/ENV | fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS] | discard ORG/ENV WORLD";
 const EVERY: Duration = Duration::from_secs(5);
@@ -20,7 +21,7 @@ fn say(line: &str) -> Result<()> {
 }
 
 fn show(value: &impl Serialize) -> Result<()> {
-    say(&serde_json::to_string(value)?)
+    say(&written(value)?)
 }
 
 fn report(swept: &Swept) -> Result<()> {
@@ -38,34 +39,7 @@ fn report(swept: &Swept) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Settings {
-    endpoint: String,
-    namespace: Option<String>,
-    token: Option<String>,
-    deployment: String,
-    signing_key: String,
-}
-
-impl Settings {
-    fn read(path: &str) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
-        serde_json::from_str(&text).with_context(|| format!("{path} is not a settings file"))
-    }
-
-    fn signer(&self) -> Result<HomeSigner> {
-        HomeSigner::new(self.deployment.clone(), &self.signing_key)
-    }
-
-    fn host(self) -> Result<RivetForkHost> {
-        let signer = self.signer()?;
-        RivetForkHost::connect(&self.endpoint, self.namespace, self.token, signer)
-    }
-}
-
-async fn watch(host: &RivetForkHost) -> Result<()> {
-    let mut known = Known::default();
+async fn watch(host: &RivetForkHost, mut known: Known) -> Result<()> {
     loop {
         match host.sweep(&mut known).await {
             Ok(swept) => report(&swept)?,
@@ -82,7 +56,7 @@ async fn main() -> Result<()> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let scope = |raw: &str| parse_scope_pair(raw).map_err(anyhow::Error::msg);
     let (path, words) = words.split_first().context(USAGE)?;
-    let settings = Settings::read(path)?;
+    let settings = HostSettings::read(path)?;
     match words {
         ["key"] => say(&settings.signer()?.public_key()),
         ["sweep"] => {
@@ -94,7 +68,10 @@ async fn main() -> Result<()> {
                 bail!("{} cells or forks failed", swept.failed.len())
             }
         }
-        ["watch"] => watch(&settings.host()?).await,
+        ["watch"] => {
+            let known = settings.known();
+            watch(&settings.host()?, known).await
+        }
         ["list", cell] => show(&settings.host()?.status(&scope(cell)?).await?),
         ["fork", cell, world, creator, keep @ ..] if keep.len() <= 1 => {
             let keep_until_ms = keep

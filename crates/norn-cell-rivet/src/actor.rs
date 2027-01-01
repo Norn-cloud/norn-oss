@@ -94,6 +94,7 @@ pub struct CellActor {
     alarm: Arc<Alarm>,
     home: Home,
     forks: ForkRegistry,
+    watching: tokio::sync::OnceCell<()>,
     failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
     live: Option<Arc<Live>>,
@@ -121,6 +122,7 @@ impl Actor for CellActor {
             alarm: Arc::default(),
             home: Home::default(),
             forks: ForkRegistry::default(),
+            watching: tokio::sync::OnceCell::new(),
             failed_wakes: AtomicU32::new(0),
             resolver,
             live: live_updates().then(Arc::default),
@@ -148,8 +150,8 @@ impl Actor for CellActor {
                 Err(anyhow::anyhow!("adopt the fork: {error}"))
             }
             Err(refused) => {
-                tracing::warn!(error = %refused, "a fork was set aside");
-                crate::home::quarantine(&ctx, "the copied cell cannot become this fork").await
+                let reason = format!("the copied cell cannot become this fork: {refused}");
+                crate::home::quarantine(&ctx, &reason).await
             }
         }
     }
@@ -179,7 +181,7 @@ impl Actor for CellActor {
         ctx: Ctx<Self>,
         req: Request,
     ) -> Result<ActorHttpResponse> {
-        Ok(self.serve_http(&ctx, req).await)
+        Ok(self.serve(&ctx, req).await)
     }
 
     async fn on_websocket(
@@ -251,32 +253,33 @@ impl Handler<WakeNow> for CellActor {
 
 impl CellActor {
     async fn watch_timers(self: &Arc<Self>, ctx: &Ctx<Self>, main: &MainExecution) -> Result<()> {
-        self.failed_wakes
-            .store(self.alarm.failed_wakes(ctx).await?, Ordering::Release);
-        let actor = Arc::downgrade(self);
-        self.alarm
-            .start(ctx, main, move || {
-                let actor = actor.upgrade();
-                async move {
-                    match actor {
-                        Some(actor) => actor.next_timer().await,
-                        None => Ok(None),
-                    }
-                }
+        self.watching
+            .get_or_try_init(|| async {
+                self.failed_wakes
+                    .store(self.alarm.failed_wakes(ctx).await?, Ordering::Release);
+                let actor = Arc::downgrade(self);
+                self.alarm
+                    .start(ctx, main, move || {
+                        let actor = actor.upgrade();
+                        async move {
+                            match actor {
+                                Some(actor) => actor.next_timer().await,
+                                None => Ok(None),
+                            }
+                        }
+                    })
+                    .await
             })
             .await
+            .copied()
     }
 
     async fn serve_home(self: &Arc<Self>, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
-        let before = self.home.now().await;
         let answer = match home_certificate(req).await {
             Ok(certificate) => self.home.answer(ctx, certificate).await?,
             Err(refused) => return Ok(*refused),
         };
-        if let (false, Standing::Main(main)) = (
-            matches!(before.as_ref(), Standing::Main(_)),
-            self.home.now().await.as_ref(),
-        ) {
+        if let Standing::Main(main) = self.home.now().await.as_ref() {
             self.watch_timers(ctx, main).await?;
         }
         host_answer(answer.as_ref())
@@ -390,13 +393,13 @@ impl CellActor {
         worked
     }
 
-    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
+    async fn serve(self: &Arc<Self>, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
         if req.uri().path() == crate::home::HOME_PATH {
             return match self.serve_home(ctx, &mut req).await {
                 Ok(response) => response.into(),
                 Err(error) => {
-                    tracing::warn!(error = %format!("{error:#}"), "failed answering for the cell's home");
-                    unavailable_rivet("the cell cannot answer for its home").into()
+                    unavailable_rivet(&format!("the cell cannot answer for its home: {error:#}"))
+                        .into()
                 }
             };
         }
@@ -415,15 +418,15 @@ impl CellActor {
             return match self.serve_forks(ctx, main, &mut req).await {
                 Ok(response) => response.into(),
                 Err(error) => {
-                    tracing::warn!(error = %format!("{error:#}"), "failed answering for the cell's forks");
-                    unavailable_rivet("the cell cannot answer for its forks").into()
+                    unavailable_rivet(&format!("the cell cannot answer for its forks: {error:#}"))
+                        .into()
                 }
             };
         }
-        self.serve_people(ctx, main, req).await
+        self.serve_http(ctx, main, req).await
     }
 
-    async fn serve_people(
+    async fn serve_http(
         self: &Arc<Self>,
         ctx: &Ctx<Self>,
         main: &MainExecution,
@@ -750,7 +753,7 @@ pub(crate) async fn home_certificate(req: &mut Request) -> Result<Option<&[u8]>,
 
 pub(crate) fn host_answer(answer: Option<&impl Serialize>) -> Result<Response> {
     Ok(into_rivet_response(match answer {
-        Some(answer) => HttpResponse::json(200, serde_json::to_string(answer)?),
+        Some(answer) => HttpResponse::json(200, crate::home::written(answer)?),
         None => HttpResponse::refusal(&norn_api::authz::read_denied()),
     }))
 }

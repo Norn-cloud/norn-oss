@@ -57,6 +57,22 @@ pub enum Tidy {
     Lost,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Touch {
+    List,
+    Copy,
+    Destroy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Asked {
+    pub(crate) at_ms: u64,
+    pub(crate) every_ms: u64,
+    pub(crate) until_ms: Option<u64>,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) closed spec fn advance_spec(held: Option<Stage>, step: Step) -> Option<Stage> {
@@ -91,6 +107,64 @@ verus! {
             match advance_spec(before, steps.last()) { Some(next) => Some(next), None => before }
         }
     }
+
+    pub(crate) closed spec fn may_rest_spec(asked: Asked, same: bool, now_ms: u64) -> bool {
+        &&& same
+        &&& asked.at_ms <= now_ms < asked.at_ms + asked.every_ms
+        &&& (asked.until_ms matches Some(until) ==> now_ms < until)
+    }
+
+    proof fn every_cell_is_asked_again(asked: Asked, same: bool, now_ms: u64)
+        requires now_ms >= asked.at_ms + asked.every_ms,
+        ensures !may_rest_spec(asked, same, now_ms),
+    {}
+
+    proof fn a_changed_or_expired_cell_is_asked_now(asked: Asked, same: bool, now_ms: u64)
+        requires !same || (asked.until_ms matches Some(until) && until <= now_ms),
+        ensures !may_rest_spec(asked, same, now_ms),
+    {}
+
+    proof fn a_cell_just_asked_may_rest(asked: Asked)
+        requires asked.every_ms > 0, asked.until_ms is None,
+        ensures may_rest_spec(asked, true, asked.at_ms),
+    {}
+
+    pub(crate) closed spec fn may_touch_spec(touch: Touch, copied: bool) -> bool {
+        match touch {
+            Touch::List => true,
+            Touch::Copy => !copied,
+            Touch::Destroy => copied,
+        }
+    }
+
+    proof fn a_home_is_never_destroyed()
+        ensures !may_touch_spec(Touch::Destroy, false), may_touch_spec(Touch::Destroy, true),
+    {}
+
+    proof fn a_copy_is_never_copied()
+        ensures !may_touch_spec(Touch::Copy, true), may_touch_spec(Touch::Copy, false),
+    {}
+
+    pub(crate) closed spec fn code_spec(stage: Stage) -> i64 {
+        match stage {
+            Stage::Requested => 1,
+            Stage::Ready => 2,
+            Stage::Discarding => 3,
+            Stage::Discarded => 4,
+        }
+    }
+
+    pub(crate) closed spec fn stage_of_spec(code: i64) -> Option<Stage> {
+        if code == 1 { Some(Stage::Requested) }
+        else if code == 2 { Some(Stage::Ready) }
+        else if code == 3 { Some(Stage::Discarding) }
+        else if code == 4 { Some(Stage::Discarded) }
+        else { None }
+    }
+
+    proof fn a_kept_stage_reads_back(stage: Stage)
+        ensures stage_of_spec(code_spec(stage)) == Some(stage),
+    {}
 
     pub(crate) closed spec fn gone(held: Option<Stage>) -> bool {
         held == Some(Stage::Discarding) || held == Some(Stage::Discarded)
@@ -188,5 +262,48 @@ pub(crate) const fn tidy(stage: Stage, present: bool, expired: bool) -> Tidy {
         (Stage::Ready, true, false) | (Stage::Discarded, false, _) => Tidy::Keep,
         (Stage::Ready, false, false) => Tidy::Lost,
         (Stage::Discarded, true, _) => Tidy::Destroy,
+    }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == may_rest_spec(asked, same, now_ms)))]
+pub(crate) const fn may_rest(asked: Asked, same: bool, now_ms: u64) -> bool {
+    let unexpired = match asked.until_ms {
+        Some(until) => now_ms < until,
+        None => true,
+    };
+    same && unexpired && now_ms >= asked.at_ms && now_ms - asked.at_ms < asked.every_ms
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == may_touch_spec(touch, copied)))]
+pub(crate) const fn may_touch(touch: Touch, copied: bool) -> bool {
+    match touch {
+        Touch::List => true,
+        Touch::Copy => !copied,
+        Touch::Destroy => copied,
+    }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == code_spec(stage)))]
+pub(crate) const fn code(stage: Stage) -> i64 {
+    match stage {
+        Stage::Requested => 1,
+        Stage::Ready => 2,
+        Stage::Discarding => 3,
+        Stage::Discarded => 4,
+    }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == stage_of_spec(code)))]
+pub(crate) const fn stage_of(code: i64) -> Option<Stage> {
+    match code {
+        1 => Some(Stage::Requested),
+        2 => Some(Stage::Ready),
+        3 => Some(Stage::Discarding),
+        4 => Some(Stage::Discarded),
+        _ => None,
     }
 }

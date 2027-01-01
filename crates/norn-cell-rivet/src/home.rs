@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use norn_api::scope::CellScope;
+use norn_cell::{CellError, ForkPin};
 use rivetkit::{Actor, ActorKeySegment, BindParam, ColumnValue, Ctx};
 use serde::{Deserialize, Serialize};
 
@@ -16,10 +17,16 @@ pub const HOME_PATH: &str = "/_norn/home";
 pub const FORK_SEGMENT: &str = "fork";
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_home (id INTEGER PRIMARY KEY CHECK (id = 1), certificate TEXT, source TEXT, quarantine TEXT)";
 
+const MOST_BYTES: usize = 8 * 1024 * 1024;
+
 static TRUST: OnceLock<HomeTrust> = OnceLock::new();
 
 pub(crate) fn trust() -> Option<&'static HomeTrust> {
     TRUST.get()
+}
+
+pub(crate) fn enforced() -> bool {
+    trust().is_some_and(|trust| trust.enforced)
 }
 
 #[derive(Debug, Clone)]
@@ -34,7 +41,15 @@ impl HomeTrust {
     #[doc = "`pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Option<Self>>`\n\n# Errors\n\n`Result<Option<Self>>`"]
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Option<Self>> {
         let value = |name: &str| lookup(name).filter(|text| !text.trim().is_empty());
+        let enforced = match value("NORN_HOME_ENFORCED").as_deref().map(str::trim) {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => bail!("NORN_HOME_ENFORCED is true or false"),
+        };
         let (deployment, keys) = match (value("NORN_HOME_DEPLOYMENT"), value("NORN_HOME_KEYS")) {
+            (None, None) if enforced => {
+                bail!("NORN_HOME_ENFORCED needs NORN_HOME_DEPLOYMENT and NORN_HOME_KEYS")
+            }
             (None, None) => return Ok(None),
             (Some(deployment), Some(keys)) => (deployment, keys),
             (Some(_), None) | (None, Some(_)) => {
@@ -58,7 +73,7 @@ impl HomeTrust {
         Ok(Some(Self {
             deployment,
             keys,
-            enforced: value("NORN_HOME_ENFORCED").as_deref() == Some("true"),
+            enforced,
         }))
     }
 
@@ -212,7 +227,7 @@ struct Stored {
     certificate: Option<String>,
     source: Option<String>,
     quarantined: bool,
-    pinned: Option<String>,
+    pinned: Option<Result<ForkPin, CellError>>,
 }
 
 pub(crate) fn text(value: Option<&ColumnValue>) -> Option<String> {
@@ -228,62 +243,98 @@ pub(crate) fn text(value: Option<&ColumnValue>) -> Option<String> {
     }
 }
 
-async fn has_table<A: Actor>(ctx: &Ctx<A>, name: &str) -> Result<bool> {
-    let found = ctx
-        .sql()
-        .query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            Some(vec![BindParam::Text(name.to_owned())]),
+pub(crate) fn integer(value: Option<&ColumnValue>) -> Option<i64> {
+    match value {
+        Some(ColumnValue::Integer(value)) => Some(*value),
+        Some(
+            ColumnValue::Null | ColumnValue::Float(_) | ColumnValue::Text(_) | ColumnValue::Blob(_),
         )
-        .await?;
-    Ok(!found.rows.is_empty())
+        | None => None,
+    }
+}
+
+pub(crate) async fn rows<A: Actor>(
+    ctx: &Ctx<A>,
+    sql: &str,
+    values: Option<Vec<BindParam>>,
+    most: usize,
+) -> Result<Vec<Vec<ColumnValue>>> {
+    let found = ctx.sql().query(sql, values).await?;
+    if !crate::seat_core::fits(found.rows.len(), most) {
+        bail!("a host read found more than {most} rows");
+    }
+    Ok(found.rows)
+}
+
+#[doc = "`pub fn written(value: &impl Serialize) -> Result<String>`\n\n# Errors\n\n`Result<String>`"]
+pub fn written(value: &impl Serialize) -> Result<String> {
+    let text = serde_json::to_string(value)?;
+    if !crate::seat_core::fits(text.len(), MOST_BYTES) {
+        bail!("a host message is too long");
+    }
+    Ok(text)
+}
+
+async fn has_table<A: Actor>(ctx: &Ctx<A>, name: &str) -> Result<bool> {
+    let found = rows(
+        ctx,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        Some(vec![BindParam::Text(name.to_owned())]),
+        1,
+    )
+    .await?;
+    Ok(!found.is_empty())
 }
 
 async fn commits<A: Actor>(ctx: &Ctx<A>) -> Result<Option<u64>> {
     if !has_table(ctx, "_norn_ledger").await? {
         return Ok(None);
     }
-    let found = ctx
-        .sql()
-        .query(
-            "SELECT COALESCE(MAX(\"commit_seq\"), 0) FROM \"_norn_ledger\"",
-            None,
-        )
-        .await?;
-    Ok(match found.rows.first().and_then(|row| row.first()) {
-        Some(ColumnValue::Integer(count)) => u64::try_from(*count).ok(),
-        Some(
-            ColumnValue::Null | ColumnValue::Float(_) | ColumnValue::Text(_) | ColumnValue::Blob(_),
-        )
-        | None => None,
-    })
+    let found = rows(
+        ctx,
+        "SELECT COALESCE(MAX(\"commit_seq\"), 0) FROM \"_norn_ledger\"",
+        None,
+        1,
+    )
+    .await?;
+    Ok(found
+        .first()
+        .and_then(|row| integer(row.first()))
+        .and_then(|count| u64::try_from(count).ok()))
 }
 
 async fn stored<A: Actor>(ctx: &Ctx<A>) -> Result<Stored> {
     let mut stored = Stored::default();
     if has_table(ctx, "_norn_host_home").await? {
-        let found = ctx
-            .sql()
-            .query(
-                "SELECT certificate, source, quarantine FROM _norn_host_home WHERE id = 1",
-                None,
-            )
-            .await?;
-        if let Some(row) = found.rows.first() {
+        let found = rows(
+            ctx,
+            "SELECT certificate, source, quarantine FROM _norn_host_home",
+            None,
+            1,
+        )
+        .await?;
+        if let Some(row) = found.first() {
             stored.certificate = text(row.first());
             stored.source = text(row.get(1));
             stored.quarantined = text(row.get(2)).is_some();
         }
     }
     if has_table(ctx, "_norn_meta").await? {
-        let found = ctx
-            .sql()
-            .query(
-                "SELECT \"value\" FROM \"_norn_meta\" WHERE \"key\" = 'fork:world'",
-                None,
-            )
-            .await?;
-        stored.pinned = text(found.rows.first().and_then(|row| row.first()));
+        let keys = ForkPin::KEYS.map(|key| BindParam::Text(key.to_owned()));
+        let found = rows(
+            ctx,
+            "SELECT \"key\", \"value\" FROM \"_norn_meta\" WHERE \"key\" IN (?1, ?2, ?3, ?4)",
+            Some(keys.to_vec()),
+            ForkPin::KEYS.len(),
+        )
+        .await?;
+        stored.pinned = ForkPin::from_meta(
+            found
+                .iter()
+                .filter_map(|row| Some((text(row.first())?, text(row.get(1)).unwrap_or_default())))
+                .collect(),
+        )
+        .transpose();
     }
     Ok(stored)
 }
@@ -311,6 +362,14 @@ fn is_home_key(key: &[ActorKeySegment], scope: Option<&CellScope>) -> bool {
 }
 
 impl Stored {
+    fn pin(&self, place: &Place) -> Pin {
+        match (&self.pinned, &place.world) {
+            (None, _) => Pin::Absent,
+            (Some(Ok(pin)), Some(world)) if pin.adopted_from_main_as(world) => Pin::Named,
+            (Some(_), _) => Pin::Other,
+        }
+    }
+
     fn paper(&self, place: &Place) -> Paper {
         self.certificate.as_deref().map_or(Paper::Missing, |raw| {
             serde_json::from_str::<HomeCertificate>(raw)
@@ -349,6 +408,8 @@ pub struct HomeProbe {
     pub adopted: bool,
     #[doc = "`pub quarantined: bool`"]
     pub quarantined: bool,
+    #[doc = "`pub enforced: bool`"]
+    pub enforced: bool,
     #[doc = "`pub commits: Option<u64>`"]
     pub commits: Option<u64>,
 }
@@ -383,8 +444,9 @@ impl Home {
             namespace: place.namespace.clone(),
             standing: self.now().await.name().to_owned(),
             certified: matches!(stored.paper(&place), Paper::Own(_)),
-            adopted: stored.source.is_some() && stored.pinned == place.world,
+            adopted: stored.source.is_some() && matches!(stored.pin(&place), Pin::Named),
             quarantined: stored.quarantined,
+            enforced: enforced(),
             commits: commits(ctx).await?,
         }))
     }
@@ -410,19 +472,13 @@ async fn standing<A: Actor>(ctx: &Ctx<A>) -> Result<Standing> {
             }
         }),
         paper: stored.paper(&place),
-        pin: match (&stored.pinned, &place.world) {
-            (None, _) => Pin::Absent,
-            (Some(pinned), Some(world)) if pinned == world => Pin::Named,
-            (Some(_), _) => Pin::Other,
-        },
+        pin: stored.pin(&place),
         lineage: lineage(ctx, &place, &stored),
         quarantined: stored.quarantined,
+        enforced: enforced(),
     };
     Ok(match seat(facts) {
         Seat::Main => Standing::Main(MainExecution(())),
-        Seat::Uncertified if !TRUST.get().is_some_and(|trust| trust.enforced) => {
-            Standing::Main(MainExecution(()))
-        }
         Seat::Uncertified => Standing::Uncertified(CertRetry(())),
         Seat::Preview => Standing::Preview,
         Seat::Refused => Standing::Refused,
@@ -439,7 +495,7 @@ async fn accept<A: Actor>(ctx: &Ctx<A>, raw: &[u8]) -> Result<bool> {
     if !matches!(certificate.paper(trust, &place(ctx)), Paper::Own(_)) {
         return Ok(false);
     }
-    keep(ctx, "certificate", &serde_json::to_string(&certificate)?).await?;
+    keep(ctx, "certificate", std::str::from_utf8(raw)?).await?;
     Ok(true)
 }
 
@@ -478,6 +534,9 @@ pub(crate) async fn asked_world<A: Actor>(
     source: &rivetkit_core::ForkLink,
 ) -> Result<Result<String, &'static str>> {
     let place = place(ctx);
+    if !enforced() {
+        return Ok(Err("certificates are not enforced here"));
+    }
     let Some(world) = place.world else {
         return Ok(Err("this key is not a fork's"));
     };

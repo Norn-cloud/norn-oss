@@ -158,10 +158,10 @@ machine, never beside the runner.
 | --- | --- |
 | `NORN_HOME_DEPLOYMENT` | A name for this engine. Choose a new one after you restore or clone the whole engine. |
 | `NORN_HOME_KEYS` | The base64 public key from `norn-homes SETTINGS key`, and during a key change the previous one after a comma. |
-| `NORN_HOME_ENFORCED=true` | Refuse to act without a certificate. Without it a cell that has none acts as before. |
+| `NORN_HOME_ENFORCED` | `true`: refuse to act without a certificate. The runner does not start without a name and a key. `false` or unset: a cell that has none acts as before, and no forks can be made. |
 
 `SETTINGS` is a JSON file with `endpoint`, `deployment`, `signingKey` (32 random
-bytes in base64) and optionally `namespace` and `token`.
+bytes in base64) and optionally `namespace`, `token` and `askAgainMs`.
 
 Introduce certificates in this order:
 
@@ -170,8 +170,8 @@ Introduce certificates in this order:
    cell and agent, and each new one within seconds.
 3. When `norn-homes SETTINGS sweep` prints nothing, set `NORN_HOME_ENFORCED=true`.
 
-With enforcement on, a new cell answers 503 until `watch` has certified it. Make
-forks only after every runner enforces certificates.
+With enforcement on, a new cell answers 503 until `watch` has certified it. A
+runner that does not enforce certificates refuses to fork.
 
 | Command | Result |
 | --- | --- |
@@ -180,7 +180,8 @@ forks only after every runner enforces certificates.
 | `norn-homes SETTINGS discard ORG/ENV WORLD` | Deletes a fork for good. Its `WORLD` cannot be used again. |
 
 `watch` also finishes forks that were cut off half way and deletes those past
-their keeping time. It reports copies nobody asked for and leaves them in place.
+their keeping time. It asks an unchanged cell again every ten minutes
+(`askAgainMs`), so a request whose client died early is finished within that time. It reports copies nobody asked for and leaves them in place.
 Nobody can read or write a hosted fork yet.
 
 ## RivetKit upgrades

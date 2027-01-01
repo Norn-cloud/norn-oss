@@ -6,7 +6,7 @@ use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::read::LedgerHead;
 use crate::store::{HostStore, MAIN_WORLD};
-use crate::system::{LEDGER, META};
+use crate::system::META;
 
 const WORLD_KEY: &str = "fork:world";
 const PARENT_KEY: &str = "fork:parent";
@@ -89,40 +89,56 @@ pub(crate) fn read_pin_unvalidated_state<E: SqlEngine>(
         &format!("SELECT \"key\",\"value\" FROM \"{META}\" WHERE \"key\" IN (?1,?2,?3,?4)"),
         params![WORLD_KEY, PARENT_KEY, BASE_KEY, HORIZON_KEY],
     )?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let mut map: BTreeMap<String, String> = rows
+    let map: BTreeMap<String, String> = rows
         .into_iter()
         .map(|v| {
             let r = SqlRow(v);
             Ok((r.get(0)?, r.get(1)?))
         })
         .collect::<Result<_, CellError>>()?;
-    let (Some(world), Some(parent), Some(base), Some(horizon)) = (
-        map.remove(WORLD_KEY),
-        map.remove(PARENT_KEY),
-        map.remove(BASE_KEY),
-        map.remove(HORIZON_KEY),
-    ) else {
-        return Err(CellError::Encoding("incomplete fork pin".to_owned()));
-    };
-    let base: LedgerHead =
-        serde_json::from_str(&base).map_err(|e| CellError::Encoding(format!("fork base: {e}")))?;
-    let main_horizon: u64 = horizon
-        .parse()
-        .map_err(|e| CellError::Encoding(format!("fork main horizon: {e}")))?;
-    if main_horizon > base.commits {
-        return Err(CellError::Encoding(
-            "fork pin: the main horizon is past the base".to_owned(),
-        ));
+    ForkPin::from_meta(map)
+}
+
+impl ForkPin {
+    pub const KEYS: [&'static str; 4] = [WORLD_KEY, PARENT_KEY, BASE_KEY, HORIZON_KEY];
+
+    #[must_use]
+    pub fn adopted_from_main_as(&self, world: &str) -> bool {
+        self.world == world
+            && names_a_fork(&self.world, &self.parent)
+            && self.parent == MAIN_WORLD
+            && self.main_horizon == self.base.commits
     }
-    Ok(Some(ForkPin {
-        world,
-        parent,
-        base,
-        main_horizon,
-    }))
+
+    pub fn from_meta(mut map: BTreeMap<String, String>) -> Result<Option<Self>, CellError> {
+        if map.is_empty() {
+            return Ok(None);
+        }
+        let (Some(world), Some(parent), Some(base), Some(horizon)) = (
+            map.remove(WORLD_KEY),
+            map.remove(PARENT_KEY),
+            map.remove(BASE_KEY),
+            map.remove(HORIZON_KEY),
+        ) else {
+            return Err(CellError::Encoding("incomplete fork pin".to_owned()));
+        };
+        let base: LedgerHead = serde_json::from_str(&base)
+            .map_err(|e| CellError::Encoding(format!("fork base: {e}")))?;
+        let main_horizon: u64 = horizon
+            .parse()
+            .map_err(|e| CellError::Encoding(format!("fork main horizon: {e}")))?;
+        if main_horizon > base.commits {
+            return Err(CellError::Encoding(
+                "fork pin: the main horizon is past the base".to_owned(),
+            ));
+        }
+        Ok(Some(Self {
+            world,
+            parent,
+            base,
+            main_horizon,
+        }))
+    }
 }
 
 pub(crate) fn load_pin<E: SqlEngine>(conn: &E) -> Result<Option<ForkPin>, CellError> {
@@ -362,12 +378,13 @@ pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellErr
 pub fn adopt_hosted_fork<E: SqlEngine>(engine: &E, world: &str) -> Result<ForkPin, CellError> {
     let model = crate::Model::from_definitions(&[], &[])?;
     let (commits, hash) = copied_head(engine, &model)?;
-    let last = engine.query_optional(
-        &format!("SELECT COALESCE(MAX(\"seq\"),0) FROM \"{LEDGER}\""),
-        params![],
-        |row| row.get::<i64>(0),
-    )?;
-    let seq = u64::try_from(last.unwrap_or(0)).map_err(|_error| CellError::OutOfRange("seq"))?;
+    let (seq, tail) = crate::HostReader::new(engine, &model).ledger_tail()?;
+    if tail != hash {
+        return Err(CellError::LedgerCorrupt {
+            seq,
+            reason: "the fork copy's ledger does not end at its newest receipt".to_owned(),
+        });
+    }
     let pin = ForkPin {
         world: world.to_owned(),
         parent: MAIN_WORLD.to_owned(),

@@ -42,6 +42,7 @@ pub(crate) struct Facts {
     pub(crate) pin: Pin,
     pub(crate) lineage: Lineage,
     pub(crate) quarantined: bool,
+    pub(crate) enforced: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +68,8 @@ verus! {
         if facts.quarantined { Seat::Refused } else {
             match (facts.key, facts.paper, facts.pin, facts.lineage) {
                 (Some(Kind::Main), Paper::Own(Kind::Main), Pin::Absent, Lineage::Origin) => Seat::Main,
-                (Some(Kind::Main), Paper::Missing, Pin::Absent, Lineage::Origin) => Seat::Uncertified,
+                (Some(Kind::Main), Paper::Missing, Pin::Absent, Lineage::Origin) =>
+                    if facts.enforced { Seat::Uncertified } else { Seat::Main },
                 (Some(Kind::Fork), Paper::Own(Kind::Fork), Pin::Named, Lineage::Source) => Seat::Preview,
                 _ => Seat::Refused,
             }
@@ -82,15 +84,22 @@ verus! {
         }
     }
 
+    pub(crate) closed spec fn fits_spec(count: nat, most: nat) -> bool { count <= most }
+
+    proof fn nothing_past_the_limit_fits(count: nat, most: nat)
+        requires count > most,
+        ensures !fits_spec(count, most), fits_spec(most, most),
+    {}
+
     proof fn a_copy_never_acts(from: Facts, to: Facts)
-        requires copied(from, to),
+        requires copied(from, to), to.enforced || !(to.lineage is Origin),
         ensures !acts(to), !(seat_spec(to) is Preview),
     {}
 
     proof fn a_forked_store_has_no_effects(wakes: Seq<Facts>)
         requires forall|i: int| 0 <= i < wakes.len() ==>
             (#[trigger] wakes[i]).pin !is Absent || wakes[i].lineage !is Origin
-                || !(wakes[i].paper is Own),
+                || (wakes[i].enforced && !(wakes[i].paper is Own)),
         ensures effects(wakes) == 0,
         decreases wakes.len()
     {
@@ -98,11 +107,33 @@ verus! {
             let rest = wakes.drop_last();
             assert forall|i: int| 0 <= i < rest.len() implies
                 (#[trigger] rest[i]).pin !is Absent || rest[i].lineage !is Origin
-                    || !(rest[i].paper is Own) by { assert(rest[i] == wakes[i]); }
+                    || (rest[i].enforced && !(rest[i].paper is Own)) by { assert(rest[i] == wakes[i]); }
             a_forked_store_has_no_effects(rest);
             assert(wakes.last() == wakes[wakes.len() - 1]);
         }
     }
+
+    proof fn only_a_certificate_acts_when_enforced(facts: Facts)
+        requires facts.enforced, acts(facts),
+        ensures facts.paper == Paper::Own(Kind::Main),
+    {}
+
+    proof fn a_quarantined_store_never_acts(facts: Facts)
+        requires facts.quarantined,
+        ensures seat_spec(facts) is Refused,
+    {}
+
+    proof fn a_fork_key_never_acts(facts: Facts)
+        requires facts.key == Some(Kind::Fork),
+        ensures !acts(facts),
+    {}
+
+    proof fn an_uncertified_home_waits_only_when_enforced(facts: Facts)
+        requires
+            facts.key == Some(Kind::Main), facts.paper is Missing,
+            facts.pin is Absent, facts.lineage is Origin, !facts.quarantined,
+        ensures seat_spec(facts) == (if facts.enforced { Seat::Uncertified } else { Seat::Main }),
+    {}
 
     proof fn a_home_store_acts(facts: Facts)
         requires
@@ -123,8 +154,20 @@ pub(crate) const fn seat(facts: Facts) -> Seat {
     }
     match (facts.key, facts.paper, facts.pin, facts.lineage) {
         (Some(Kind::Main), Paper::Own(Kind::Main), Pin::Absent, Lineage::Origin) => Seat::Main,
-        (Some(Kind::Main), Paper::Missing, Pin::Absent, Lineage::Origin) => Seat::Uncertified,
+        (Some(Kind::Main), Paper::Missing, Pin::Absent, Lineage::Origin) => {
+            if facts.enforced {
+                Seat::Uncertified
+            } else {
+                Seat::Main
+            }
+        }
         (Some(Kind::Fork), Paper::Own(Kind::Fork), Pin::Named, Lineage::Source) => Seat::Preview,
         _ => Seat::Refused,
     }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == fits_spec(count as nat, most as nat)))]
+pub(crate) const fn fits(count: usize, most: usize) -> bool {
+    count <= most
 }

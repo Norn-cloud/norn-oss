@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use crate::actor::{WakeNow, now_ms};
 use crate::alarm::{Alarm, Arming, wait_for_certificate};
 use crate::blob_store::{json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key};
-use crate::home::{Home, Standing};
+use crate::home::{Home, MainExecution, Standing};
 use crate::router::{RouteTarget, scope_part};
 
 #[doc = "`pub const AGENT_ACTOR: &str`"]
@@ -1956,6 +1956,7 @@ pub struct AgentActor {
     key: rivetkit::ActorKey,
     alarm: Arc<Alarm>,
     home: Home,
+    watching: tokio::sync::OnceCell<()>,
     lock: Mutex<()>,
 }
 
@@ -2015,17 +2016,20 @@ impl AgentActor {
         self.load(db, 0).await.map(|_status| ())
     }
 
+    async fn watch_jobs(&self, ctx: &Ctx<Self>, main: &MainExecution) -> Result<()> {
+        self.watching
+            .get_or_try_init(|| self.alarm.start(ctx, main, || async { Ok(None) }))
+            .await
+            .copied()
+    }
+
     async fn serve_home(&self, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
-        let before = self.home.now().await;
         let answer = match crate::actor::home_certificate(req).await {
             Ok(certificate) => self.home.answer(ctx, certificate).await?,
             Err(refused) => return Ok(*refused),
         };
-        if let (false, Standing::Main(main)) = (
-            matches!(before.as_ref(), Standing::Main(_)),
-            self.home.now().await.as_ref(),
-        ) {
-            self.alarm.start(ctx, main, || async { Ok(None) }).await?;
+        if let Standing::Main(main) = self.home.now().await.as_ref() {
+            self.watch_jobs(ctx, main).await?;
         }
         crate::actor::host_answer(answer.as_ref())
     }
@@ -2117,6 +2121,7 @@ impl Actor for AgentActor {
             key: ctx.key().clone(),
             alarm: Arc::default(),
             home: Home::default(),
+            watching: tokio::sync::OnceCell::new(),
             lock: Mutex::new(()),
         };
         actor.open(ctx.sql()).await?;
@@ -2125,7 +2130,7 @@ impl Actor for AgentActor {
 
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
         match self.home.settle(&ctx).await?.as_ref() {
-            Standing::Main(main) => self.alarm.start(&ctx, main, || async { Ok(None) }).await,
+            Standing::Main(main) => self.watch_jobs(&ctx, main).await,
             Standing::Uncertified(retry) => wait_for_certificate(&ctx, retry).await,
             Standing::Preview | Standing::Refused => Ok(()),
         }
@@ -2227,6 +2232,7 @@ mod tests {
             scope,
             alarm: Arc::default(),
             home: Home::default(),
+            watching: tokio::sync::OnceCell::new(),
             lock: Mutex::new(()),
         }
     }
@@ -3203,6 +3209,7 @@ mod tests {
             scope,
             alarm: Arc::default(),
             home: Home::default(),
+            watching: tokio::sync::OnceCell::new(),
             lock: Mutex::new(()),
         }
     }

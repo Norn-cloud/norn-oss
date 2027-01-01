@@ -746,13 +746,12 @@ fn dispatch<E: SqlEngine>(
     let fired = if permitted.is_err() {
         Err(Unfired::NotPermitted)
     } else {
-        let kernel_call =
-            build_timer_call(
-                host,
-                (target, action, &contract),
-                (delivery, due),
-                (now, cell.owner().world()),
-            )?;
+        let kernel_call = build_timer_call(
+            host,
+            (target, action, &contract),
+            (delivery, due),
+            (now, cell.owner().world()),
+        )?;
         commit_timer_delivery(
             host,
             cell,

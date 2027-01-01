@@ -1004,7 +1004,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/engine"
-          curl -fsSL --retry 3 https://registry.npmjs.org/@rivetkit/engine-cli-linux-x64-musl/-/engine-cli-linux-x64-musl-3.1.6.tgz | tar -xz -C "$RUNNER_TEMP/engine"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/engine.tgz" https://registry.npmjs.org/@rivetkit/engine-cli-linux-x64-musl/-/engine-cli-linux-x64-musl-3.1.6.tgz
+          echo "0f5cc6a966b5d84ca3db712f15ce4a6469e10b21af19fea9465721a433bff04d  $RUNNER_TEMP/engine.tgz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP/engine"
           node scripts/ci/hosted-forks.mjs "$RUNNER_TEMP/engine/package/rivet-engine" crates/norn-cell-rivet/target/debug
 
   nightly:

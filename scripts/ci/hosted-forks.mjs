@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process"
-import { createHash, randomBytes } from "node:crypto"
+import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto"
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -20,13 +20,22 @@ const query = "orgId=org_demo&environmentId=dev"
 const admin = randomBytes(16).toString("hex")
 const token = randomBytes(16).toString("hex")
 const settings = join(dir, "homes.json")
-writeFileSync(settings, JSON.stringify({
+const watching = join(dir, "watching.json")
+const seed = randomBytes(32)
+const signer = createPrivateKey({
+  key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
+  format: "der",
+  type: "pkcs8",
+})
+const setting = {
   endpoint: api,
   namespace: "default",
   token: admin,
   deployment: "conformance",
-  signingKey: randomBytes(32).toString("base64"),
-}), { mode: 0o600 })
+  signingKey: seed.toString("base64"),
+}
+writeFileSync(settings, JSON.stringify(setting), { mode: 0o600 })
+writeFileSync(watching, JSON.stringify({ ...setting, askAgainMs: 3000 }), { mode: 0o600 })
 for (const name of ["logs", "objects"]) mkdirSync(join(dir, name))
 
 const engineEnv = {
@@ -59,9 +68,9 @@ const homesBin = resolve(bin, "norn-homes")
 const children = new Set()
 let checks = 0
 
-const start = (name, file, env) => {
+const start = (name, file, env, words = []) => {
   const log = openSync(join(dir, `${name}.log`), "a")
-  const child = spawn(file, [], { env, stdio: ["ignore", log, log] })
+  const child = spawn(file, words, { env, stdio: ["ignore", log, log] })
   closeSync(log)
   children.add(child)
   child.on("exit", () => children.delete(child))
@@ -132,6 +141,22 @@ const probe = async (actor) => {
   if (answered.status !== 200) throw new Error(JSON.stringify(answered))
   return answered.body
 }
+const sealed = (parts) =>
+  Buffer.concat(parts.flatMap((part) => {
+    const bytes = Buffer.from(part)
+    const size = Buffer.alloc(8)
+    size.writeBigUInt64BE(BigInt(bytes.length))
+    return [size, bytes]
+  }))
+const requested = (source, fork) => {
+  const order = { deployment: "conformance", namespace: "default", sourceActorId: source, world: fork, step: "request", creator: "ana", forkActorId: null, keepUntilMs: null }
+  const message = sealed(["norn.fork/1", order.deployment, order.namespace, source, fork, order.step, order.creator, "", ""])
+  return inside(source, "/_norn/forks", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...order, signature: sign(null, message, signer).toString("base64") }),
+  })
+}
 const world = () => randomBytes(16).toString("hex")
 const keyOf = (fork) => `org_demo\\/dev/fork/${fork}`
 const median = (values) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]
@@ -147,7 +172,12 @@ const scenario = async () => {
     NORN_HOME_KEYS: key,
     NORN_HOME_ENFORCED: "true",
   }
-  const runner = () => start("runner", resolve(bin, "norn-cell-rivet"), runnerEnv)
+  const runner = (env = runnerEnv) => start("runner", resolve(bin, "norn-cell-rivet"), env)
+  const { NORN_HOME_DEPLOYMENT: _name, NORN_HOME_KEYS: _keys, ...unnamed } = runnerEnv
+  for (const [what, env] of [["without keys", unnamed], ["with an unclear switch", { ...runnerEnv, NORN_HOME_ENFORCED: "yes" }]]) {
+    const ran = spawnSync(resolve(bin, "norn-cell-rivet"), [], { env, encoding: "utf8", timeout: 10_000 })
+    ok(`a runner told to enforce ${what} does not start`, ran.status > 0 && ran.stderr.includes("NORN_HOME_ENFORCED"), ran)
+  }
   let running = runner()
   await until("the runner", async () => (await call(web, "/readyz")).status === 200)
 
@@ -220,6 +250,16 @@ const scenario = async () => {
   ok("forks cut off half way are finished by the sweep", half.length === 0, half)
   console.log(`cut-off forks that main had recorded: ${broken.filter((name) => listed.some((fork) => fork.world === name)).length} of ${broken.length}`)
 
+  const watch = start("watch", homesBin, runnerEnv, [watching, "watch"])
+  await sleep(8000)
+  const left = world()
+  const asked = await requested(source.actor_id, left)
+  ok("main records a request whose client then dies", asked.status === 200 && asked.body.fork.stage === "requested", asked)
+  const finished = await until("the abandoned request", async () =>
+    JSON.parse(told("list", cell)).find((fork) => fork.world === left && fork.stage === "ready"))
+  ok("the running watch finishes it", finished.forkActorId !== null, finished)
+  watch.kill("SIGKILL")
+
   await sleep(Math.max(0, due - Date.now()))
   const fired = await until("main's timer", async () => {
     const order = await main("/v1/objects/bench.Order/o1")
@@ -258,6 +298,17 @@ const scenario = async () => {
   await sleep(1600)
   told("sweep")
   ok("a fork past its keeping time is discarded", JSON.parse(told("list", cell)).find((fork) => fork.world === brief).stage === "discarded")
+
+  running.kill("SIGKILL")
+  await sleep(500)
+  running = runner({ ...runnerEnv, NORN_HOME_ENFORCED: "false" })
+  await until("main without enforcement", async () => (await main("/v1/objects/bench.Order/o2")).status === 200, 60)
+  const loose = world()
+  const refusal = homes("fork", cell, loose, "ana")
+  ok("no fork is made while certificates are optional", refusal.status !== 0 && refusal.stderr.includes("NORN_HOME_ENFORCED"), refusal)
+  const direct = await requested(source.actor_id, loose)
+  ok("main itself refuses such a request", direct.status === 403, direct)
+  ok("nothing was recorded", !JSON.parse(told("list", cell)).some((fork) => fork.world === loose))
 
   const child = many[0].forkActorId
   await rivet("DELETE", `/actors/${source.actor_id}`)

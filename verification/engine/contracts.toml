@@ -164,11 +164,19 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 [layers.durable]
 requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
-sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/store/checked.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/link_lineage.rs", "crates/norn-cell/src/record_proof.rs", "crates/norn-cell/src/kept_count.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/added_fields.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs", "crates/norn-cell/src/companion.rs", "crates/norn-cell/src/sight_restore.rs", "crates/norn-cell/src/read/late_markings.rs", "crates/norn-cell/src/read/holders.rs", "crates/norn-cell/src/store/marking_changes.rs", "crates/norn-cell/src/store/held_texts.rs", "crates/norn-cell/src/store/held_records.rs", "crates/norn-cell/src/engine_release.rs"]
-units = ["crates/norn-cell/src/companion_core.rs", "crates/norn-cell/src/count_groups.rs", "crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/record_vouch.rs", "crates/norn-cell/src/review_subjects.rs", "crates/norn-cell/src/store/decision.rs", "spock:traces"]
+sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/store/checked.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/link_lineage.rs", "crates/norn-cell/src/record_proof.rs", "crates/norn-cell/src/kept_count.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/added_fields.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs", "crates/norn-cell/src/companion.rs", "crates/norn-cell/src/sight_restore.rs", "crates/norn-cell/src/read/late_markings.rs", "crates/norn-cell/src/read/holders.rs", "crates/norn-cell/src/store/marking_changes.rs", "crates/norn-cell/src/store/held_texts.rs", "crates/norn-cell/src/store/held_records.rs", "crates/norn-cell/src/engine_release.rs", "crates/norn-cell-rivet/src/fork_host.rs", "crates/norn-cell-rivet/src/fork_registry.rs", "crates/norn-cell-rivet/src/home.rs"]
+units = ["crates/norn-cell-rivet/src/fork_core.rs", "crates/norn-cell-rivet/src/seat_core.rs", "crates/norn-cell/src/companion_core.rs", "crates/norn-cell/src/count_groups.rs", "crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/record_vouch.rs", "crates/norn-cell/src/review_subjects.rs", "crates/norn-cell/src/store/decision.rs", "spock:traces"]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
 
 [layers.durable.callers]
+"crates/norn-cell-rivet/src/fork_core.rs#advance" = ["crates/norn-cell-rivet/src/fork_registry.rs::next"]
+"crates/norn-cell-rivet/src/fork_core.rs#may_rest" = ["crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::sweep"]
+"crates/norn-cell-rivet/src/fork_core.rs#code" = ["crates/norn-cell-rivet/src/fork_registry.rs::write"]
+"crates/norn-cell-rivet/src/fork_core.rs#may_touch" = ["crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::touch"]
+"crates/norn-cell-rivet/src/fork_core.rs#stage_of" = ["crates/norn-cell-rivet/src/fork_registry.rs::record"]
+"crates/norn-cell-rivet/src/fork_core.rs#tidy" = ["crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::tidy_forks"]
+"crates/norn-cell-rivet/src/seat_core.rs#fits" = ["crates/norn-cell-rivet/src/fork_host.rs::HostSettings::read", "crates/norn-cell-rivet/src/home.rs::rows", "crates/norn-cell-rivet/src/home.rs::written"]
+"crates/norn-cell-rivet/src/seat_core.rs#seat" = ["crates/norn-cell-rivet/src/home.rs::standing"]
 "crates/norn-cell/src/companion_core.rs#padding" = ["crates/norn-cell/src/companion.rs::seal"]
 "crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::StoredSights::through", "crates/norn-cell/src/sight_restore.rs::read_sights"]
 "crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
@@ -326,6 +334,30 @@ layer = "delivery"
 unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "complete-mediation"
 guard = "crate::live_delivery::names_one_cell"
+
+[mediation."crates/norn-cell-rivet/src/fork_host.rs::HostSettings::read -> std::fs::read_to_string"]
+layer = "durable"
+unit = "crates/norn-cell-rivet/src/seat_core.rs"
+law = "fork-isolation"
+guard = "crate::seat_core::fits"
+
+[mediation."crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::touch -> send"]
+layer = "durable"
+unit = "crates/norn-cell-rivet/src/fork_core.rs"
+law = "fork-isolation"
+guard = "crate::fork_core::may_touch"
+
+[mediation."crates/norn-cell-rivet/src/home.rs::rows -> query"]
+layer = "durable"
+unit = "crates/norn-cell-rivet/src/seat_core.rs"
+law = "fork-isolation"
+guard = "crate::seat_core::fits"
+
+[mediation."crates/norn-cell-rivet/src/home.rs::written -> serde_json::to_string"]
+layer = "durable"
+unit = "crates/norn-cell-rivet/src/seat_core.rs"
+law = "fork-isolation"
+guard = "crate::seat_core::fits"
 
 [mediation."crates/norn-cell-rivet/src/agent_actor.rs::AgentActor::load -> query"]
 layer = "delivery"
@@ -1052,6 +1084,15 @@ forbid = "Reusing stale authority, acknowledging unflushed work, or losing pendi
 profiles = ["hosted"]
 layers = ["external", "delivery", "derived", "durable"]
 entries = ["actor CellActor.create", "actor CellActor.on_start", "actor CellActor.on_sleep", "actor CellActor.on_fetch_response", "actor CellActor.on_websocket", "actor CellActor.handle", "actor AnalyticsActor.create", "actor AnalyticsActor.on_fetch_response", "actor SearchActor.create", "actor SearchActor.on_fetch_response"]
+
+[features.hosted-fork]
+role = "Operator who holds the home signing key and the engine token"
+when = "The cell is certified, the runner enforces certificates and the source recorded this fork before the copy was made"
+success = "The copy records its source and base, drops the copied alarm and stands as a preview"
+forbid = "A copy acting as its source, a fork nobody requested, a copied timer or delivery firing, or a discarded fork returning"
+profiles = ["hosted"]
+layers = ["durable", "external"]
+entries = ["actor CellActor.on_fork"]
 
 [features.screen]
 role = "Authorized Studio operator"

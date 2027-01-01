@@ -354,7 +354,14 @@ fn execute<E: SqlEngine>(
     };
     let call = ActionCall {
         seen,
-        ..build_call(host, artifact, action, msg, (subject, cell.owner().world()), now)
+        ..build_call(
+            host,
+            artifact,
+            action,
+            msg,
+            (subject, cell.owner().world()),
+            now,
+        )
     };
     if matches!(mode, Execution::Commit) {
         cell.advance_to(call.turn.now);
