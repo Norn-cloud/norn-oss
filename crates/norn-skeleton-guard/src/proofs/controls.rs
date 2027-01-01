@@ -383,7 +383,7 @@ fn declared(tokens: TokenStream, function: &str) -> bool {
     false
 }
 
-fn mutate_body(
+pub(super) fn mutate_body(
     source: &str,
     function: &str,
     before: &str,

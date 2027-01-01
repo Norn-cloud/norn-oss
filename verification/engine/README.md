@@ -101,6 +101,17 @@ The guard compares [formal-controls.json](formal-controls.json) with the base by
 - A handoff or local composition keeps its `path`, `link`, `failure_kind`, queries and query modes. Each fault keeps its query and its target function, even if that function is renamed. Faults follow the same rule for edits, where a new edit can't repeat another fault of its query.
 - A control leaves only with its retired module, and a handoff or composition only with its retired path. Removing a control from a module that stays, including by a revert, needs a reviewed change to the guard.
 
+## Changing a runtime fault
+
+The guard compares [runtime-faults.json](runtime-faults.json) with the base by name. Additions need nothing else.
+
+- A fault keeps its name, suite, test and failure text. These may change only when the suite's source file is gone.
+- Each of its edits stays until it no longer applies to the source. A new edit has to apply, and the changed source can't repeat another fault of the group.
+- A suite keeps its tests and source while the source file exists. Its Cargo arguments may change.
+- A probe keeps its error code, its files and its compiling twin. Its text may follow the code, so review a changed probe by hand.
+- A documented example keeps its file, its error code and the line that identifies it.
+- A fault leaves only when every file it edits is retired, and a probe or example only when its file is.
+
 ## Retiring a surface
 
 A route, command, SDK operation, hosted actor callback or proof module leaves together with its code. Name it in [contracts.toml](contracts.toml):

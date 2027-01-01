@@ -987,16 +987,14 @@ jobs:
               "$MATCH_RUNTIME_CONTROLS_SHA" "$BATCH_RUNTIME_CONTROLS_SHA" \
               "$EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA" "$EVOLUTION_CLI_RUNTIME_CONTROLS_SHA" \
               "$CONTROLS_REPORT_SHA" "$LEAN_OUTCOME" "$RUNTIME_OUTCOMES" > "$RUNNER_TEMP/assessment.json"
-          jq -e --slurpfile written verification/engine/formal-controls.json '
+          jq -e --slurpfile written verification/engine/formal-controls.json \
+            --slurpfile faults verification/engine/runtime-faults.json '
                  def written: map_values({queries: (.queries | keys), faults: [.queries[].faults // {} | keys[]] | sort});
                  def reported: map_values({queries: (.queries | keys), faults: (.rejected_mutants | keys)});
                  (.partial_handoff_checks | reported) == ($written[0].bridges | written) and
                  (.local_compositions | reported) == ($written[0].local_compositions | written) and
-                 (.runtime_mutations.rejected_mutants | length) == 102 and
-                 (.match_runtime.rejected_mutants | length) == 6 and
-                 (.batch_runtime.rejected_mutants | length) == 11 and
-                 (.evolution_engine_runtime.rejected_mutants | length) == 8 and
-                 (.evolution_cli_runtime.rejected_mutants | length) == 6' "$RUNNER_TEMP/assessment.json"
+                 ({runtime: .runtime_mutations, match_runtime, batch_runtime, evolution_engine_runtime, evolution_cli_runtime}
+                  | map_values(.rejected_mutants | keys)) == ($faults[0].groups | map_values([.faults, .probes, .examples | values | keys[]] | sort))' "$RUNNER_TEMP/assessment.json"
           jq -r '
             .progress as $p |
             "### End-to-end evidence",
@@ -1517,11 +1515,11 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/control-reports"
-          jq -e '(.runtime.rejected_mutants | length) == 102' runtime-controls.json
-          jq -e '(.match_runtime.rejected_mutants | length) == 6' match-runtime-controls.json
-          jq -e '(.batch_runtime.rejected_mutants | length) == 11' batch-runtime-controls.json
-          jq -e '(.evolution_engine_runtime.rejected_mutants | length) == 8' evolution-engine-runtime-controls.json
-          jq -e '(.evolution_cli_runtime.rejected_mutants | length) == 6' evolution-cli-runtime-controls.json
+          for section in runtime match_runtime batch_runtime evolution_engine_runtime evolution_cli_runtime; do
+            jq -e --arg section "$section" --slurpfile faults "$GITHUB_WORKSPACE/verification/engine/runtime-faults.json" '
+              (.[$section].rejected_mutants | keys) == ($faults[0].groups[$section] | [.faults, .probes, .examples | values | keys[]] | sort)
+            ' "${section//_/-}-controls.json"
+          done
       - id: digests
         run: |
           set -euo pipefail

@@ -2300,7 +2300,15 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           const countStep = controlSteps.find(step => step.name === "Require every planted fault")
           assert.ok(countStep)
           assert.equal(countStep.if, undefined)
-          assert.equal(String(countStep.run).match(/jq -e/g)?.length, 5)
+          const comparison = String(countStep.run)
+          assert.deepEqual(
+            /^for section in (.+); do$/m.exec(comparison)?.[1]?.split(" ").sort(),
+            CONTROL_SUITE_NAMES.map(suite => CONTROL_SUITES[suite].section as string).sort(),
+          )
+          assert(comparison.startsWith("set -euo pipefail\n"))
+          assert.equal(comparison.match(/jq -e/g)?.length, 1)
+          assert(comparison.includes("(.[$section].rejected_mutants | keys) == ($faults[0].groups[$section] | [.faults, .probes, .examples | values | keys[]] | sort)\n"))
+          assert.equal(comparison.includes("||"), false)
 
           const testNeeds = ci.jobs.test?.needs
           const needsList = Array.isArray(testNeeds) ? testNeeds : typeof testNeeds === "string" ? [testNeeds] : []
