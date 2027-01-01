@@ -257,9 +257,12 @@ pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellErr
             let stamp = text(s)?;
             let converted = serde_json::from_str::<EngineStamp>(&stamp)
                 .is_ok_and(|stamp| stamp.storage >= LAYOUT_VERSION);
-            if meta(CONVERTING)?.is_some() || (converted && has_table(engine, OLD_HISTORY)?) {
+            let marked = meta(CONVERTING)?;
+            if marked.is_some() || (converted && has_table(engine, OLD_HISTORY)?) {
+                let before = marked.map(text).transpose()?;
+                let before = before.and_then(|stamp| serde_json::from_str(&stamp).ok());
                 return Err(CellError::EngineUpgradeUnsupported {
-                    cell: STORAGE_VERSION,
+                    cell: before.map_or(STORAGE_VERSION, |stamp: EngineStamp| stamp.storage),
                     engine: LAYOUT_VERSION,
                     reason: "its conversion was stopped; run `norn cell convert` on the file again"
                         .to_owned(),

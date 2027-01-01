@@ -16,8 +16,8 @@ use crate::commit_log::stored_rows;
 use crate::compression::{PackDictionary, decode_payload, encode_wrapped};
 use crate::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue, SqlValueRef, params_ref};
 use crate::engine_release::{
-    CONVERTING, EXPORTS, EngineStamp, EngineVersion, FIRST_LAYOUT_VERSION, LAYOUT_VERSION,
-    OLD_HISTORY, STAMP_KEY, StoredVersion, admit,
+    Admission, CONVERTING, EXPORTS, EngineStamp, EngineVersion, FIRST_LAYOUT_VERSION,
+    LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, StoredVersion, THIS_ENGINE, admit,
 };
 use crate::error::CellError;
 use crate::export::ExportRecord;
@@ -36,8 +36,8 @@ const OLD_SIGHT: &str = "_norn_action_sight";
 const CONTEXT: &str = "_norn_export_context";
 const OPENED: &str = "another process has it open";
 const WITH_THE_LOG: EngineVersion = EngineVersion {
-    storage: FIRST_LAYOUT_VERSION,
-    reads_through: LAYOUT_VERSION.saturating_sub(1),
+    storage: LAYOUT_VERSION,
+    reads_through: THIS_ENGINE.reads_through,
     upgrades_from: FIRST_LAYOUT_VERSION,
 };
 const KEYED: [Rebuilt; 2] = [
@@ -120,6 +120,9 @@ pub fn convert_store_with(
     let moving = Moving {
         held: serde_json::from_str::<EngineStamp>(&stamp)?.storage,
     };
+    for ending in [".converting-21", ".before-21.partial"] {
+        moving.removed_with_sidecars(&beside(path, ending))?;
+    }
     after(ConversionStep::Locked)?;
     let backup = moving.back_up(&from, path, &stamp)?;
     after(ConversionStep::BackedUp)?;
@@ -196,14 +199,11 @@ fn older_stamp(from: &NativeEngine) -> Result<String, CellError> {
         None => meta_get(from, STAMP_KEY)?,
     };
     let stamp = found.ok_or_else(|| stopped("it has no engine stamp"))?;
-    if has_log
-        && serde_json::from_str::<EngineStamp>(&stamp)
-            .is_ok_and(|held| held.storage == LAYOUT_VERSION)
-    {
+    let window = if has_log { WITH_THE_LOG } else { EXPORTS };
+    let admitted = admit(&StoredVersion::Stamped(stamp.clone()), window)?;
+    if has_log && admitted == Admission::Current {
         return Err(other());
     }
-    let window = if has_log { WITH_THE_LOG } else { EXPORTS };
-    admit(&StoredVersion::Stamped(stamp.clone()), window)?;
     Ok(stamp)
 }
 
@@ -274,6 +274,13 @@ impl Moving {
         }
     }
 
+    fn removed_with_sidecars(&self, path: &Path) -> Result<(), CellError> {
+        for ending in ["", "-journal", "-wal", "-shm"] {
+            self.removed(&beside(path, ending))?;
+        }
+        Ok(())
+    }
+
     fn without_sidecars(&self, path: &Path) -> Result<(), CellError> {
         if crate::marking_evidence::raised_version(self.held, LAYOUT_VERSION) != LAYOUT_VERSION {
             return Err(backwards());
@@ -328,9 +335,7 @@ impl Moving {
     }
 
     fn copied(&self, from: &NativeEngine, to: &Path) -> Result<NativeEngine, CellError> {
-        for ending in ["", "-journal", "-wal", "-shm"] {
-            self.removed(&beside(to, ending))?;
-        }
+        self.removed_with_sidecars(to)?;
         only_for_the_owner(to)?;
         from.backup_to_file(to)?;
         let copy = NativeEngine::configured(Connection::open(to)?)?;

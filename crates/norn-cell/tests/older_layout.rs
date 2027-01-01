@@ -119,6 +119,18 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
     Ok(told)
 }
 
+fn tables(desk: &mut Desk) -> Outcome<Vec<Vec<SqlValue>>> {
+    let sql = r#"SELECT m."type", m."name", m."sql", t."wr" FROM sqlite_master AS m LEFT JOIN pragma_table_list AS t ON t."name" = m."name" ORDER BY 1, 2"#;
+    let found = desk.store()?.conn.query(sql, &[])?;
+    for table in ["_norn_marking_snapshot", "_norn_merkle_node"] {
+        let keyed = found.iter().any(|row| {
+            row.get(1) == Some(&table.into()) && row.get(3) == Some(&SqlValue::Integer(1))
+        });
+        assert!(keyed, "{table} keeps its key twice");
+    }
+    Ok(found)
+}
+
 fn same(told: &[String], expected: &[String], stop: ConversionStep) -> Outcome<()> {
     for (place, (told, expected)) in told.iter().zip(expected).enumerate() {
         let differs = |(told, expected): (char, char)| told != expected;
@@ -419,6 +431,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let sights = crate::sight_restore::recorded_sights(&store.conn)?;
     assert_ne!(sights, Vec::new());
     let expected = answers(&mut desk)?;
+    let expected_tables = tables(&mut desk)?;
     drop(desk.store.take());
     let history = proven(&desk.path)?;
     let storage = if draw(tc, 0..2_u8) == 0 {
@@ -473,11 +486,17 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
                 FIRST_LAYOUT_VERSION,
             )?;
         }
-        assert!(refusal(&desk)?.contains("stopped"));
+        let told = refusal(&desk)?;
+        assert!(told.contains("stopped") && told.contains(&storage.to_string()));
     } else {
         assert!(is_older(&desk.path, storage)?, "{stop:?}");
     }
     drop(idle);
+    let left = [".converting-21", ".before-21.partial"]
+        .map(|ending| format!("{}{ending}", desk.path.display()));
+    for copy in &left {
+        std::fs::write(copy, "left by the release before")?;
+    }
     let log = std::fs::metadata(format!("{}-wal", desk.path.display()));
     assert_eq!(log.is_ok_and(|log| log.len() > 0), full_log);
     if !moved {
@@ -485,12 +504,16 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
         only_the_store_may_be_shared(&desk.path, ConversionStep::Replaced, rights)?;
         assert_eq!(usize::try_from(done.versions)?, charges.versions.len());
         assert!(is_older(&done.backup, storage)?, "{stop:?}");
+        for copy in &left {
+            assert!(!std::fs::exists(copy)?, "{copy} was left");
+        }
         assert_eq!(convert_store(&done.backup)?.versions, done.versions);
         assert_eq!(proven(&done.backup)?, history);
     }
     assert!(convert_store(&desk.path).is_err());
     assert_eq!(proven(&desk.path)?, history);
     desk.reopen()?;
+    assert_eq!(tables(&mut desk)?, expected_tables);
     same(&answers(&mut desk)?, &expected, stop)?;
     assert_eq!(
         crate::sight_restore::recorded_sights(&desk.store()?.conn)?,
