@@ -526,13 +526,25 @@ function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens
 
   while (i < src.length) {
     const ch = src[i]!
+    if (ch === "\u2028" || ch === "\u2029") {
+      return { ok: false, error: "Unicode line separators (U+2028/U+2029) are not permitted in confined TypeScript source" }
+    }
+    if (ch === "\r" && src[i + 1] !== "\n") {
+      return { ok: false, error: "bare carriage return is not permitted in confined TypeScript source" }
+    }
     if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
       i += 1
       continue
     }
     if (ch === "/" && src[i + 1] === "/") {
-      const nl = src.indexOf("\n", i + 2)
-      i = nl < 0 ? src.length : nl + 1
+      let end = i + 2
+      while (end < src.length && src[end] !== "\n" && src[end] !== "\r" && src[end] !== "\u2028" && src[end] !== "\u2029") {
+        end += 1
+      }
+      if (/^\/\/\/\s*<reference\b/i.test(src.slice(i, end))) {
+        return { ok: false, error: "triple-slash reference directives are not allowed in confined TypeScript source" }
+      }
+      i = end
       continue
     }
     if (ch === "/" && src[i + 1] === "*") {
@@ -540,6 +552,9 @@ function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens
       if (end < 0) return { ok: false, error: "unterminated block comment in TypeScript source" }
       i = end + 2
       continue
+    }
+    if (ch === "/") {
+      return { ok: false, error: "bare '/' or regex literal is not permitted in confined TypeScript source" }
     }
     if (ch === "'" || ch === '"') {
       const lit = decodeJsStringLiteral(src, i)
@@ -595,21 +610,9 @@ function validateConfinedTsSource(source: string): string | null {
   if (Buffer.byteLength(source, "utf8") > MAX_CONFINED_TS_BYTES) {
     return `TypeScript source exceeds ${MAX_CONFINED_TS_BYTES} bytes`
   }
-  if (/\/\/\/\s*<reference\b/i.test(source)) {
-    return "triple-slash reference directives are not allowed in confined TypeScript source"
+  if (/[\u2028\u2029]/.test(source) || /\r(?!\n)/.test(source)) {
+    return "bare CR or Unicode line separators are not permitted in confined TypeScript source"
   }
-  try {
-    const transpiler = new Bun.Transpiler({ loader: "ts" })
-    const scanned = transpiler.scanImports(source)
-    for (const imp of scanned) {
-      if (!ALLOWED_CONFINED_TS_IMPORTS.has(imp.path)) {
-        return `disallowed import '${imp.path}'; only '@norn/authoring/v2' is permitted`
-      }
-    }
-  } catch {
-    return "invalid TypeScript syntax"
-  }
-
   const lexed = scanConfinedTsTokens(source)
   if (!lexed.ok) return lexed.error
   const toks = lexed.tokens
@@ -633,16 +636,27 @@ function validateConfinedTsSource(source: string): string | null {
       return "require() is not permitted in confined TypeScript source"
     }
   }
+  try {
+    const transpiler = new Bun.Transpiler({ loader: "ts" })
+    const scanned = transpiler.scanImports(source)
+    for (const imp of scanned) {
+      if (!ALLOWED_CONFINED_TS_IMPORTS.has(imp.path)) {
+        return `disallowed import '${imp.path}'; only '@norn/authoring/v2' is permitted`
+      }
+    }
+  } catch {
+    return "invalid TypeScript syntax"
+  }
   return null
 }
 
-function sanitizeCompilerMessage(msg: string, tempDir: string): string {
-  return msg
-    .replaceAll(tempDir, "<ts-source>")
-    .replace(/(?:^|[\s"'(:])(?:\/[A-Za-z0-9._-]+){2,}/g, (match) => {
-      const prefix = match[0] === "/" ? "" : match[0]!
-      return `${prefix}<redacted-path>`
-    })
+function summarizeTsReverseError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  const codeMatch = /\b(NORN-V2-[A-Z0-9_-]+)\b/.exec(raw)
+  if (codeMatch !== null) {
+    return `TypeScript compilation refused (${codeMatch[1]!})`
+  }
+  return "TypeScript compilation failed"
 }
 
 const VALID_COLLECTIONS: ReadonlySet<string> = new Set([
@@ -3325,13 +3339,12 @@ export class VisualBuilderSession {
             ...synced,
           }
         } catch (err) {
-          const sanitize = (msg: string): string => sanitizeCompilerMessage(msg, dir)
           const diags: VisualDiagnostic[] =
             err instanceof NornLangError
               ? err.diagnostics.map((d) => ({
                   code: d.code,
                   severity: d.severity,
-                  message: sanitize(d.message),
+                  message: d.message.replaceAll(dir, "<ts-source>"),
                   nodeId: null,
                   fieldPath: null,
                   artifactId: d.artifactId ?? null,
@@ -3342,7 +3355,7 @@ export class VisualBuilderSession {
                   {
                     code: "NORN-BRIDGE-TS-REVERSE-ERROR",
                     severity: "error",
-                    message: sanitize(err instanceof Error ? err.message : String(err)),
+                    message: summarizeTsReverseError(err),
                     nodeId: null,
                     fieldPath: null,
                     artifactId: null,
@@ -3679,7 +3692,7 @@ export class VisualBuilderSession {
               {
                 code: "NORN-BRIDGE-VERIFY-ERROR",
                 severity: "error",
-                message: err instanceof Error ? err.message : String(err),
+                message: "verification failed",
                 nodeId: null,
                 fieldPath: null,
                 artifactId: null,
