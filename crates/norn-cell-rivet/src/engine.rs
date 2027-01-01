@@ -64,7 +64,6 @@ impl RivetEngine {
         self.unbroken()?;
         self.runtime.block_on(future).map_err(|error| {
             if !keeps_transaction(&error) {
-                tracing::warn!(error = %error, "an error ended the transaction");
                 self.broken.set(true);
             }
             sqlite_error(&error)
