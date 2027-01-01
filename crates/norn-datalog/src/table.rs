@@ -338,9 +338,7 @@ impl ColumnIndex {
             if merged.is_empty() {
                 merged = run;
             } else {
-                moved = moved
-                    .saturating_add(merged.len())
-                    .saturating_add(run.len());
+                moved = moved.saturating_add(merged.len()).saturating_add(run.len());
                 merged = merge_sorted_runs(rows, &self.columns, &merged, &run);
             }
         }
