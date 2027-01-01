@@ -1090,16 +1090,25 @@ impl<E: SqlEngine> CellRuntime<E> {
                 let actor_id = actor.map(|a| a.user_id.as_str());
                 let access = PolicyObjectAccess;
                 let now_ms = self.clock_ms();
-                if let Some((status, json_body)) = with_actor(actor, || {
-                    crate::actions::v2::serve_http_json(
+                let told = with_actor(actor, || {
+                    let told = crate::actions::v2::serve_http_json(
                         &self.host,
                         actor_id,
                         &access,
                         (method, path, &req.body),
                         now_ms,
-                    )
-                }) {
-                    return HttpResponse::json(status.as_u16(), json_body);
+                    );
+                    if reads {
+                        self.host.cell().map(drop)?;
+                    }
+                    Ok::<_, Refusal>(told)
+                });
+                match told {
+                    Ok(Some((status, json_body))) => {
+                        return HttpResponse::json(status.as_u16(), json_body);
+                    }
+                    Ok(None) => {}
+                    Err(refusal) => return HttpResponse::refusal(&refusal),
                 }
             }
         }

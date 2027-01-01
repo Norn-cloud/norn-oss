@@ -8,7 +8,7 @@
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2309,29 +2309,29 @@ struct NextDay {
     comes_at: Cell<Option<u64>>,
     saved_at: Cell<Option<i64>>,
     present: Cell<u64>,
-    runtime: OnceCell<Weak<CellRuntime<Passing>>>,
+    comes: OnceCell<Box<dyn Fn() -> u64>>,
 }
 
-struct Passing {
-    inner: CallbackEngine,
+struct Passing<I> {
+    inner: I,
     next_day: Rc<NextDay>,
 }
 
-impl Passing {
+impl<I> Passing<I> {
     fn asked(&self) {
         let day = &self.next_day;
         let asked = day.asked.get();
         day.asked.set(asked.saturating_add(1));
         if day.comes_at.get() == Some(asked)
-            && let Some(runtime) = day.runtime.get().and_then(Weak::upgrade)
+            && let Some(comes) = day.comes.get()
         {
             day.comes_at.set(None);
-            day.present.set(runtime.advance_clock(DAY_MS));
+            day.present.set(comes());
         }
     }
 }
 
-impl SqlEngine for Passing {
+impl<I: SqlEngine> SqlEngine for Passing<I> {
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.asked();
         if sql.starts_with("UPDATE \"_norn_clock\"")
@@ -2351,8 +2351,8 @@ impl SqlEngine for Passing {
     forward_engine_metadata!();
 }
 
-fn whole_answer(
-    runtime: &CellRuntime<Passing>,
+fn whole_answer<I: SqlEngine>(
+    runtime: &CellRuntime<Passing<I>>,
     actor: &LocalActor,
     route: Option<&(&str, String)>,
     key: &str,
@@ -2455,7 +2455,12 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
     let runtime = CellRuntime::open_engine(engine, demo_scope(), now, &packs, None)
         .map_err(|refusal| refusal.explanation)?;
     let runtime = Rc::new(runtime);
-    assert!(next_day.runtime.set(Rc::downgrade(&runtime)).is_ok());
+    let moved = Rc::downgrade(&runtime);
+    let comes = move || {
+        let runtime = moved.upgrade();
+        runtime.map_or(0, |runtime| runtime.advance_clock(DAY_MS))
+    };
+    assert!(next_day.comes.set(Box::new(comes)).is_ok());
     let routes = routes()
         .into_iter()
         .map(|(method, path)| Some((method, path.replace("sample.from_scan", "sample.relabel"))))
@@ -2530,6 +2535,101 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
 #[hegel::test(crate::hegel_cases(60))]
 fn a_read_is_answered_for_the_time_it_began_and_a_change_for_the_present(tc: hegel::TestCase) {
     let told = a_day_passes_during_requests(&tc);
+    assert_eq!(told.map_err(|error| error.to_string()), Ok(()));
+}
+
+fn relabelled_elsewhere(stored: &Path, present: u64) -> Result<(), Failure> {
+    let label = format!("saved-{present}");
+    let rows = vec![put_row(
+        "sample.Card",
+        "c1",
+        [("label", label.as_str().into())],
+    )];
+    let batch = writes(demo_scope().key(), present, rows);
+    drop(commit_owned(kept(stored)?, &batch)?);
+    Ok(())
+}
+
+fn another_saves_during_reads(tc: &hegel::TestCase) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let now = DEFAULT_LOCAL_CLOCK_MS;
+    let days = 0_u64..4;
+    let (documents, rows) = leaving_and_joining(days.clone())?;
+    let batch = writes(demo_scope().key(), now.saturating_add(10), rows);
+    filled(&stored, &documents, &batch)?;
+    let next_day = Rc::new(NextDay::default());
+    let engine = Passing {
+        inner: NativeEngine::open_unsynced(&stored, StoreOptions::default())?,
+        next_day: Rc::clone(&next_day),
+    };
+    let packs = LocalCellPacks::default();
+    let runtime = CellRuntime::open_engine(engine, demo_scope(), now, &packs, None)
+        .map_err(|refusal| refusal.explanation)?;
+    let runtime = Rc::new(runtime);
+    let failed = Rc::new(Cell::new(None));
+    let (moved, told) = (Rc::downgrade(&runtime), Rc::clone(&failed));
+    let comes = move || {
+        let runtime = moved.upgrade();
+        let present = runtime.map_or(0, |runtime| runtime.advance_clock(DAY_MS));
+        if let Err(error) = relabelled_elsewhere(&stored, present) {
+            told.set(Some(error.to_string()));
+        }
+        present
+    };
+    assert!(next_day.comes.set(Box::new(comes)).is_ok());
+    let snapshot = Some(("POST", format!("{SAVING}/snapshot")));
+    let routes = [
+        None,
+        Some(("GET", "/v1/objects/sample.Card".to_owned())),
+        Some(("GET", "/v1/objects/sample.Card/c1".to_owned())),
+        Some(("POST", format!("{SAVING}/preflight"))),
+        snapshot.clone(),
+    ];
+    let mut label = "one".to_owned();
+    for day in days {
+        let at = tc.draw(crate::ints(0, routes.len().saturating_mul(2)));
+        let route = routes.get(at).unwrap_or(&snapshot);
+        let previewed = route
+            .as_ref()
+            .is_some_and(|(_method, path)| path.ends_with("/preflight"));
+        let actor = person(&format!("m{day}")).attested();
+        let ask = || {
+            next_day.asked.set(0);
+            let answer = whole_answer(&runtime, &actor, route.as_ref(), "mine");
+            (answer, next_day.asked.get())
+        };
+        let (_first, _statements) = ask();
+        let (before, statements) = ask();
+        assert_eq!(before.0, 200, "{route:?} {before:?}");
+        assert!(
+            previewed || before.1.contains(&label),
+            "{route:?} {before:?}"
+        );
+        let comes_at = tc.draw(crate::ints(0, statements.saturating_sub(1)));
+        next_day.comes_at.set(Some(comes_at));
+        let (during, _statements) = ask();
+        assert_eq!(failed.take(), None, "{route:?} {comes_at} of {statements}");
+        assert_eq!(next_day.comes_at.take(), None, "{route:?} {comes_at}");
+        label = format!("saved-{}", next_day.present.get());
+        let refused = ["authz.no_active_access", "object.snapshot_moved"]
+            .iter()
+            .any(|code| during.1.contains(code));
+        assert!(
+            during == before || (refused || route.is_none()) && !during.1.contains(&label),
+            "{route:?} {comes_at} of {statements}: {during:?}"
+        );
+        let (after, _statements) = ask();
+        let refused = after.1.contains("authz.no_active_access");
+        assert!(!after.1.contains(&label), "{route:?} {after:?}");
+        assert!(refused || route.is_none(), "{route:?} {after:?}");
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(60))]
+fn a_read_never_shows_what_another_connection_saved_after_access_ended(tc: hegel::TestCase) {
+    let told = another_saves_during_reads(&tc);
     assert_eq!(told.map_err(|error| error.to_string()), Ok(()));
 }
 

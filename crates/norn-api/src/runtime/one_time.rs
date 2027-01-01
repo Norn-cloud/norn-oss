@@ -119,6 +119,9 @@ fn opened(stored: &Path) -> Result<Workspace, Failure> {
     put(&mut cell, at, (MEMBER, "joiner"), &joiner)?;
     put(&mut cell, at, (CARD, "c1"), &[("label", "label-0")])?;
     drop(cell);
+    let _entry = runtime
+        .open_in_emergency("user:helper", "operator", "locked out")
+        .map_err(|error| error.explanation)?;
     Ok(runtime)
 }
 
@@ -174,18 +177,24 @@ fn read_while_others_save(steps: &[Step], path: &str) -> Result<(), Failure> {
             Step::Read => {
                 let leaver = label_seen(&runtime, "leaver", path)?;
                 let joiner = label_seen(&runtime, "joiner", path)?;
+                let helper = label_seen(&runtime, "helper", path)?;
                 let wanted = if moved {
-                    (None, Some(label))
+                    (None, None, Some(label))
                 } else {
-                    (Some(label), None)
+                    (Some(label), Some(label), None)
                 };
-                assert_eq!((leaver, joiner), wanted, "{steps:?} {path}");
+                assert_eq!((leaver, helper, joiner), wanted, "{steps:?} {path}");
             }
         }
     }
     drop(one_time);
     let leaver = label_seen(&runtime, "leaver", path)?;
-    assert_eq!(leaver.is_none(), passed, "{steps:?} {path}");
+    let helper = label_seen(&runtime, "helper", path)?;
+    assert_eq!(
+        (leaver.is_none(), helper.is_none()),
+        (passed, passed),
+        "{steps:?} {path}"
+    );
     Ok(())
 }
 

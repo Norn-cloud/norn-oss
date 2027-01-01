@@ -85,12 +85,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
 
     pub fn saved_at(&self) -> Result<u64, CellError> {
         self.check_live()?;
-        let saved = self.conn.query_optional(
+        self.conn.query_row(
             r#"SELECT "logical_time" FROM "_norn_clock" WHERE "id"=1"#,
             params![],
             |row| to_u64(row.get(0)?, "cell clock"),
-        )?;
-        Ok(saved.unwrap_or(0))
+        )
     }
 
     pub fn database_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
