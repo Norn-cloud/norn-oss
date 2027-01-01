@@ -19,10 +19,50 @@ type LosslessJson =
 const MAX_JSON_DEPTH = 256
 
 function normalizeJsonNumberLexeme(raw: string): string {
-  if (/^-0(?:\.0+)?(?:[eE][+-]?\d+)?$/.test(raw)) {
+  const m = /^(-)?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw)
+  if (m === null) {
+    throw new Error(`invalid JSON number lexeme: '${raw}'`)
+  }
+  const neg = m[1] === "-"
+  const intPart = m[2]!
+  const fracPart = m[3] ?? ""
+  const expPart = m[4] !== undefined ? Number.parseInt(m[4], 10) : 0
+  if (!Number.isSafeInteger(expPart)) {
+    throw new Error(`JSON number exponent out of bounds: '${raw}'`)
+  }
+
+  let digits = `${intPart}${fracPart}`
+  let exp = expPart - fracPart.length
+
+  let lead = 0
+  while (lead < digits.length && digits[lead] === "0") lead += 1
+  digits = digits.slice(lead)
+  if (digits.length === 0) {
     return "0"
   }
-  return raw
+
+  let trail = digits.length
+  while (trail > 0 && digits[trail - 1] === "0") {
+    trail -= 1
+    exp += 1
+  }
+  digits = digits.slice(0, trail)
+
+  const sign = neg ? "-" : ""
+  if (exp >= 0 && digits.length + exp <= 1000) {
+    return `${sign}${digits}${"0".repeat(exp)}`
+  }
+  if (exp < 0 && -exp < digits.length) {
+    const split = digits.length + exp
+    return `${sign}${digits.slice(0, split)}.${digits.slice(split)}`
+  }
+  if (exp < 0 && -exp >= digits.length && -exp <= 1000) {
+    const zeros = -exp - digits.length
+    return `${sign}0.${"0".repeat(zeros)}${digits}`
+  }
+  const sciExp = exp + digits.length - 1
+  const mantissa = digits.length > 1 ? `${digits[0]!}.${digits.slice(1)}` : digits
+  return `${sign}${mantissa}e${sciExp}`
 }
 
 function parseLosslessJson(text: string): LosslessJson {
@@ -114,6 +154,9 @@ function parseLosslessJson(text: string): LosslessJson {
         if (text[i] !== ":") throw new Error(`expected ':' after JSON key at offset ${i}`)
         i += 1
         const val = parseValue(depth + 1)
+        if (map.has(key)) {
+          throw new Error(`duplicate JSON object key '${key}'`)
+        }
         map.set(key, val)
         skipWs()
         if (text[i] === ",") {

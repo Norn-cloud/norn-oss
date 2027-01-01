@@ -23,9 +23,6 @@ export interface ConvertOptions extends RunOptions {
 export interface AdapterIrOutput {
   readonly artifacts: readonly Record<string, unknown>[]
   readonly rawJson: string
-  readonly semanticHash: string
-  readonly definitionHashes: ReadonlyMap<string, string>
-  readonly scope: { readonly org?: string; readonly env?: string }
 }
 
 export interface DslAdapter {
@@ -60,6 +57,70 @@ function mapsEqual(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string
   return true
 }
 
+function validateEnvelopeArray(rawJson: string): readonly Record<string, unknown>[] {
+  let parsed: unknown
+  try {
+    semanticSetHashFromJson(rawJson)
+    parsed = JSON.parse(rawJson) as unknown
+  } catch (err) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-CONVERT-INVALID-IR",
+        severity: "error",
+        message: err instanceof Error ? err.message : String(err),
+        span: ZERO_SPAN,
+      },
+    ])
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-CONVERT-INVALID-IR",
+        severity: "error",
+        message: "IR JSON must be a non-empty array of artifact envelopes",
+        span: ZERO_SPAN,
+      },
+    ])
+  }
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i]
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-CONVERT-INVALID-IR",
+          severity: "error",
+          message: `IR envelope[${i}] must be a JSON object`,
+          span: ZERO_SPAN,
+        },
+      ])
+    }
+    const env = item as Record<string, unknown>
+    if (
+      typeof env["artifactId"] !== "string" ||
+      typeof env["irVersion"] !== "string" ||
+      typeof env["kind"] !== "string" ||
+      typeof env["namespace"] !== "string" ||
+      typeof env["version"] !== "string" ||
+      env["payload"] === null ||
+      typeof env["payload"] !== "object" ||
+      Array.isArray(env["payload"]) ||
+      env["scope"] === null ||
+      typeof env["scope"] !== "object" ||
+      Array.isArray(env["scope"])
+    ) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-CONVERT-INVALID-IR",
+          severity: "error",
+          message: `IR envelope[${i}] is missing required envelope fields (artifactId, irVersion, kind, namespace, version, payload, scope)`,
+          span: ZERO_SPAN,
+        },
+      ])
+    }
+  }
+  return parsed as Record<string, unknown>[]
+}
+
 export const nornAdapter: DslAdapter = {
   id: "norn",
   extensions: [".norn"],
@@ -69,9 +130,6 @@ export const nornAdapter: DslAdapter = {
     return {
       artifacts: compiled.artifacts,
       rawJson: compiled.rawArtifactsJson,
-      semanticHash: compiled.semanticHash,
-      definitionHashes: compiled.definitionHashes,
-      scope: extractEnvelopeScope(compiled.artifacts),
     }
   },
   async fromIr(artifacts, _rawJson, options) {
@@ -105,9 +163,6 @@ export const tsAdapter: DslAdapter = {
       return {
         artifacts: compiled.artifacts,
         rawJson: compiled.rawArtifactsJson,
-        semanticHash: compiled.semanticHash,
-        definitionHashes: compiled.definitionHashes,
-        scope: extractEnvelopeScope(compiled.artifacts),
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -125,26 +180,10 @@ export const irAdapter: DslAdapter = {
   id: "ir",
   extensions: [".json"],
   async toIr(source) {
-    const semanticHash = semanticSetHashFromJson(source)
-    const defHashes = definitionHashesFromJson(source)
-    const parsed = JSON.parse(source) as unknown
-    if (!Array.isArray(parsed)) {
-      throw new NornLangError([
-        {
-          code: "NORN-LANG-CONVERT-INVALID-IR",
-          severity: "error",
-          message: "IR JSON must be an array of artifact envelopes",
-          span: ZERO_SPAN,
-        },
-      ])
-    }
-    const artifacts = parsed as Record<string, unknown>[]
+    const artifacts = validateEnvelopeArray(source)
     return {
       artifacts,
       rawJson: source,
-      semanticHash,
-      definitionHashes: defHashes,
-      scope: extractEnvelopeScope(artifacts),
     }
   },
   async fromIr(_artifacts, rawJson) {
@@ -209,35 +248,52 @@ export class ConvertHub {
 
     const baseOpts: ConvertOptions = req.options ?? {}
     const inputIr = await fromAdapter.toIr(req.source, baseOpts)
+    const inputArtifacts = validateEnvelopeArray(inputIr.rawJson)
+    const inputHash = semanticSetHashFromJson(inputIr.rawJson)
+    const inputDefHashes = definitionHashesFromJson(inputIr.rawJson)
+    const inputScope = extractEnvelopeScope(inputArtifacts)
+
+    if (
+      (baseOpts.org !== undefined && inputScope.org !== undefined && baseOpts.org !== inputScope.org) ||
+      (baseOpts.env !== undefined && inputScope.env !== undefined && baseOpts.env !== inputScope.env)
+    ) {
+      throw new NornLangError([
+        {
+          code: "NORN-LANG-CONVERT-SCOPE-CONFLICT",
+          severity: "error",
+          message: `requested scope (${baseOpts.org ?? "*"}/${baseOpts.env ?? "*"}) conflicts with source IR scope (${inputScope.org ?? "*"}/${inputScope.env ?? "*"})`,
+          span: ZERO_SPAN,
+        },
+      ])
+    }
+
     const effectiveScope: { readonly org?: string; readonly env?: string } = {
-      ...(baseOpts.org !== undefined
-        ? { org: baseOpts.org }
-        : inputIr.scope.org !== undefined
-          ? { org: inputIr.scope.org }
-          : {}),
-      ...(baseOpts.env !== undefined
-        ? { env: baseOpts.env }
-        : inputIr.scope.env !== undefined
-          ? { env: inputIr.scope.env }
-          : {}),
+      ...(inputScope.org !== undefined ? { org: inputScope.org } : baseOpts.org !== undefined ? { org: baseOpts.org } : {}),
+      ...(inputScope.env !== undefined ? { env: inputScope.env } : baseOpts.env !== undefined ? { env: baseOpts.env } : {}),
     }
     const scopedOpts: ConvertOptions = {
       ...baseOpts,
       ...effectiveScope,
     }
 
-    const output = await toAdapter.fromIr(inputIr.artifacts, inputIr.rawJson, scopedOpts)
+    const output = await toAdapter.fromIr(inputArtifacts, inputIr.rawJson, scopedOpts)
     const verifiedIr = await toAdapter.toIr(output, scopedOpts)
+    const verifiedArtifacts = validateEnvelopeArray(verifiedIr.rawJson)
+    const verifiedHash = semanticSetHashFromJson(verifiedIr.rawJson)
+    const verifiedDefHashes = definitionHashesFromJson(verifiedIr.rawJson)
+    const verifiedScope = extractEnvelopeScope(verifiedArtifacts)
 
     if (
-      verifiedIr.semanticHash !== inputIr.semanticHash ||
-      !mapsEqual(verifiedIr.definitionHashes, inputIr.definitionHashes)
+      verifiedHash !== inputHash ||
+      !mapsEqual(verifiedDefHashes, inputDefHashes) ||
+      verifiedScope.org !== inputScope.org ||
+      verifiedScope.env !== inputScope.env
     ) {
       throw new NornLangError([
         {
           code: "NORN-LANG-CONVERT-MISMATCH",
           severity: "error",
-          message: `verified conversion ${fromId} -> ${toId} semantic hash mismatch: expected ${inputIr.semanticHash}, got ${verifiedIr.semanticHash}`,
+          message: `verified conversion ${fromId} -> ${toId} semantic hash mismatch: expected ${inputHash}, got ${verifiedHash}`,
           span: ZERO_SPAN,
         },
       ])
@@ -247,10 +303,10 @@ export class ConvertHub {
       from: fromId,
       to: toId,
       output,
-      semanticHash: inputIr.semanticHash,
-      definitionHashes: inputIr.definitionHashes,
+      semanticHash: inputHash,
+      definitionHashes: inputDefHashes,
       verified: true,
-      scope: effectiveScope,
+      scope: verifiedScope,
     }
   }
 }

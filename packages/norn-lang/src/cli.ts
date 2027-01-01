@@ -42,9 +42,44 @@ function readBoundedTextFile(path: string, maxBytes: number): string {
   }
 }
 
-function readFlagValue(args: readonly string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag)
-  return idx >= 0 ? args[idx + 1] : undefined
+interface ParsedFlags {
+  readonly values: ReadonlyMap<string, string>
+  readonly bools: ReadonlySet<string>
+  readonly positionals: readonly string[]
+}
+
+function parseFlags(
+  args: readonly string[],
+  valueFlags: ReadonlySet<string>,
+  boolFlags: ReadonlySet<string>,
+): { readonly ok: true; readonly parsed: ParsedFlags } | { readonly ok: false; readonly error: string } {
+  const values = new Map<string, string>()
+  const bools = new Set<string>()
+  const positionals: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (valueFlags.has(arg)) {
+      const next = args[i + 1]
+      if (next === undefined || next.length === 0 || next.startsWith("--")) {
+        return { ok: false, error: `flag '${arg}' requires a value` }
+      }
+      if (values.has(arg)) {
+        return { ok: false, error: `duplicate flag '${arg}'` }
+      }
+      values.set(arg, next)
+      i += 1
+      continue
+    }
+    if (boolFlags.has(arg)) {
+      bools.add(arg)
+      continue
+    }
+    if (arg.startsWith("-")) {
+      return { ok: false, error: `unknown flag '${arg}'` }
+    }
+    positionals.push(arg)
+  }
+  return { ok: true, parsed: { values, bools, positionals } }
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -93,18 +128,27 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "convert") {
+      const flagRes = parseFlags(rest, new Set(["--from", "--to", "--out", "--org", "--env"]), new Set())
+      if (!flagRes.ok) {
+        process.stderr.write(`${flagRes.error}\n`)
+        return 2
+      }
+      if (flagRes.parsed.positionals.length > 0) {
+        process.stderr.write(`unexpected positional argument: ${flagRes.parsed.positionals[0]!}\n`)
+        return 2
+      }
       const hub = createDefaultConvertHub()
-      const fromDsl = readFlagValue(rest, "--from") ?? hub.inferFromExtension(target)
-      const toDsl = readFlagValue(rest, "--to")
+      const fromDsl = flagRes.parsed.values.get("--from") ?? hub.inferFromExtension(target)
+      const toDsl = flagRes.parsed.values.get("--to")
       if (fromDsl === undefined || toDsl === undefined) {
         process.stderr.write("usage: norn-lang convert <file> [--from norn|ts|ir] --to <norn|ts|ir> [--out FILE] [--org ORG] [--env ENV]\n")
         return 2
       }
       const limit = fromDsl.toLowerCase() === "ir" ? MAX_IR_JSON_BYTES : MAX_SOURCE_BYTES
       const source = readBoundedTextFile(target, limit)
-      const org = readFlagValue(rest, "--org")
-      const env = readFlagValue(rest, "--env")
-      const outFile = readFlagValue(rest, "--out")
+      const org = flagRes.parsed.values.get("--org")
+      const env = flagRes.parsed.values.get("--env")
+      const outFile = flagRes.parsed.values.get("--out")
       const converted = await hub.convert({
         from: fromDsl,
         to: toDsl,
@@ -139,15 +183,22 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "compile") {
-      const outIdx = rest.indexOf("--out")
-      const clientIdx = rest.indexOf("--client-out")
-      const outFile = outIdx >= 0 ? rest[outIdx + 1] : undefined
-      const clientFile = clientIdx >= 0 ? rest[clientIdx + 1] : undefined
+      const flagRes = parseFlags(rest, new Set(["--out", "--client-out"]), new Set())
+      if (!flagRes.ok) {
+        process.stderr.write(`${flagRes.error}\n`)
+        return 2
+      }
+      if (flagRes.parsed.positionals.length > 0) {
+        process.stderr.write(`unexpected positional argument: ${flagRes.parsed.positionals[0]!}\n`)
+        return 2
+      }
+      const outFile = flagRes.parsed.values.get("--out")
+      const clientFile = flagRes.parsed.values.get("--client-out")
       const compiled = await compileNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), {
         file: target,
         withClient: clientFile !== undefined,
       })
-      const json = `${JSON.stringify(compiled.artifacts, null, 2)}\n`
+      const json = compiled.rawArtifactsJson.endsWith("\n") ? compiled.rawArtifactsJson : `${compiled.rawArtifactsJson}\n`
       if (outFile !== undefined) {
         writeFileSync(outFile, json, "utf8")
       } else {

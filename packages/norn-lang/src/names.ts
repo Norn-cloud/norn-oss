@@ -97,7 +97,7 @@ export function assertSafeIntegerLiteral(raw: string, context: string, span: Spa
       },
     ])
   }
-  return raw
+  return BigInt(raw).toString(10)
 }
 
 export function assertSafeFiniteNumber(value: number, context: string, span: Span): number {

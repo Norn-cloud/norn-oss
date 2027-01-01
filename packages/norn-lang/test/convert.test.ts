@@ -31,15 +31,33 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             const aDiffPath = `[{"provenance":{"v":1,"sourcePath":"/other.ts"},"n":9007199254740993,"artifactId":"d.a"}]`
             const negZero = `[{"artifactId":"d.a","n":-0.0}]`
             const posZero = `[{"artifactId":"d.a","n":0}]`
+            const floatZero = `[{"artifactId":"d.a","n":0.0}]`
+            const intThousand = `[{"artifactId":"d.a","n":1000}]`
+            const decThousand = `[{"artifactId":"d.a","n":1000.0}]`
+            const expThousand = `[{"artifactId":"d.a","n":1e3}]`
             const protoWith = `[{"artifactId":"d.a","__proto__":{"evil":1}}]`
             const protoWithout = `[{"artifactId":"d.a"}]`
             const dupIds = `[{"artifactId":"d.a"},{"artifactId":"d.a"}]`
+            const dupKeys = `[{"artifactId":"d.a","kind":"deny","kind":"allow"}]`
+            const dupUnicodeKeys = `[{"artifactId":"d.a","a":1,"\\u0061":2}]`
 
             let dupRejected = false
             try {
               semanticSetHashFromJson(dupIds)
             } catch {
               dupRejected = true
+            }
+            let dupKeysRejected = false
+            try {
+              semanticSetHashFromJson(dupKeys)
+            } catch {
+              dupKeysRejected = true
+            }
+            let dupUnicodeKeysRejected = false
+            try {
+              semanticSetHashFromJson(dupUnicodeKeys)
+            } catch {
+              dupUnicodeKeysRejected = true
             }
 
             return {
@@ -50,10 +68,16 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
               defB: definitionHashesFromJson(b).get("d.a"),
               hashNegZero: semanticSetHashFromJson(negZero),
               hashPosZero: semanticSetHashFromJson(posZero),
+              hashFloatZero: semanticSetHashFromJson(floatZero),
+              hashIntThousand: semanticSetHashFromJson(intThousand),
+              hashDecThousand: semanticSetHashFromJson(decThousand),
+              hashExpThousand: semanticSetHashFromJson(expThousand),
               hashProtoWith: semanticSetHashFromJson(protoWith),
               hashProtoWithout: semanticSetHashFromJson(protoWithout),
-              canonA: canonicalJsonText(`{"b":9007199254740993,"a":1}`),
+              canonA: canonicalJsonText(`{"b":9007199254740993,"a":1.0,"c":1E2}`),
               dupRejected,
+              dupKeysRejected,
+              dupUnicodeKeysRejected,
             }
           }),
         (_tag, out) =>
@@ -62,9 +86,14 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             expect(out.defA).not.toBe(out.defB)
             expect(out.hashA).toBe(out.hashADiffPath)
             expect(out.hashNegZero).toBe(out.hashPosZero)
+            expect(out.hashFloatZero).toBe(out.hashPosZero)
+            expect(out.hashDecThousand).toBe(out.hashIntThousand)
+            expect(out.hashExpThousand).toBe(out.hashIntThousand)
             expect(out.hashProtoWith).not.toBe(out.hashProtoWithout)
-            expect(out.canonA).toBe(`{"a":1,"b":9007199254740993}`)
+            expect(out.canonA).toBe(`{"a":1,"b":9007199254740993,"c":100}`)
             expect(out.dupRejected).toBe(true)
+            expect(out.dupKeysRejected).toBe(true)
+            expect(out.dupUnicodeKeysRejected).toBe(true)
           }),
       ),
     ))
@@ -126,6 +155,82 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             } catch (err) {
               if (err instanceof NornLangError) literalCode = err.diagnostics[0]?.code ?? ""
             }
+
+            const badAggAst = {
+              ...baseAst,
+              declarations: [
+                ...baseAst.declarations,
+                {
+                  kind: "view" as const,
+                  name: "bad_v",
+                  from: firstObj.name,
+                  groupBy: [],
+                  show: [
+                    {
+                      alias: "n",
+                      expr: {
+                        kind: "agg" as const,
+                        fn: "count(), x: PWN(), y: Agg.sum" as "sum",
+                        field: "qty",
+                        span: baseAst.span,
+                      },
+                      span: baseAst.span,
+                    },
+                  ],
+                  sortBy: [],
+                  span: baseAst.span,
+                },
+              ],
+            }
+            let aggCode = ""
+            try {
+              emitTs(badAggAst)
+            } catch (err) {
+              if (err instanceof NornLangError) aggCode = err.diagnostics[0]?.code ?? ""
+            }
+
+            const badScaleAst = {
+              ...baseAst,
+              declarations: baseAst.declarations.map((d) =>
+                d === firstObj
+                  ? {
+                      ...d,
+                      properties: [
+                        {
+                          ...d.properties[0]!,
+                          ty: { kind: "decimal" as const, scale: 1.5, lo: "0.0", hi: "10.0", span: d.span },
+                        },
+                        ...d.properties.slice(1),
+                      ],
+                    }
+                  : d,
+              ),
+            }
+            let scaleCode = ""
+            try {
+              emitTs(badScaleAst)
+            } catch (err) {
+              if (err instanceof NornLangError) scaleCode = err.diagnostics[0]?.code ?? ""
+            }
+
+            const leadingZeroAst = {
+              ...baseAst,
+              declarations: baseAst.declarations.map((d) =>
+                d === firstObj
+                  ? {
+                      ...d,
+                      properties: [
+                        {
+                          ...d.properties[0]!,
+                          ty: { kind: "int" as const, lo: "010", hi: "020", span: d.span },
+                        },
+                        ...d.properties.slice(1),
+                      ],
+                    }
+                  : d,
+              ),
+            }
+            const leadingZeroCode = emitTs(leadingZeroAst).code
 
             const reservedNorn = `domain kw_demo version 1.0.0
   scoped_by org, environment
@@ -192,6 +297,9 @@ permissions desk
             return {
               identCode,
               literalCode,
+              aggCode,
+              scaleCode,
+              leadingZeroCode,
               emittedCode,
               compiledHash: compiled.semanticHash,
               convertedTsHash: convertedTs.semanticHash,
@@ -203,6 +311,9 @@ permissions desk
           Effect.sync(() => {
             expect(out.identCode).toBe("NORN-LANG-UNSAFE-IDENT")
             expect(out.literalCode).toBe("NORN-LANG-UNSAFE-LITERAL")
+            expect(out.aggCode).toBe("NORN-LANG-UNSAFE-LITERAL")
+            expect(out.scaleCode).toBe("NORN-LANG-UNSAFE-LITERAL")
+            expect(out.leadingZeroCode).toContain("T.int({ lo: 10, hi: 20 })")
             expect(out.emittedCode).toContain("export const norn_action_delete = Norn.action")
             expect(out.emittedCode).toContain("export const norn_view_return = Norn.view")
             expect(out.emittedCode).toContain("export const norn_permissions_default = Norn.access")
@@ -252,6 +363,35 @@ permissions desk
               expect(nornToIr.semanticHash).toBe(tsToNorn.semanticHash)
               expect(irToTs.semanticHash).toBe(tsToNorn.semanticHash)
               expect(tsBackToNorn.semanticHash).toBe(tsToNorn.semanticHash)
+
+              let scopeConflictCode = ""
+              try {
+                await convertSource({
+                  from: "ir",
+                  to: "ir",
+                  source: nornToIr.output,
+                  options: { org: "other_org" },
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) scopeConflictCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(scopeConflictCode).toBe("NORN-LANG-CONVERT-SCOPE-CONFLICT")
+
+              let emptyIrCode = ""
+              try {
+                await convertSource({ from: "ir", to: "ir", source: "[]" })
+              } catch (err) {
+                if (err instanceof NornLangError) emptyIrCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(emptyIrCode).toBe("NORN-LANG-CONVERT-INVALID-IR")
+
+              let junkIrCode = ""
+              try {
+                await convertSource({ from: "ir", to: "ir", source: `[{"artifactId":"x","junk":1}]` })
+              } catch (err) {
+                if (err instanceof NornLangError) junkIrCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(junkIrCode).toBe("NORN-LANG-CONVERT-INVALID-IR")
               return
             }
 
@@ -338,7 +478,16 @@ permissions desk
         "norn-lang convert CLI preserves exact semantic hash across norn, ts, and ir formats",
         ["cli_convert_e2e"] as const,
         {
-          oracle: () => Effect.sync(() => ({ exitTs: 0, exitIr: 0, exitNorn: 0, hashEqual: true })),
+          oracle: () =>
+            Effect.sync(() => ({
+              exitTs: 0,
+              exitIr: 0,
+              exitNorn: 0,
+              hashEqual: true,
+              missingOutVal: 2,
+              swallowedFlag: 2,
+              unknownFlag: 2,
+            })),
           subject: () =>
             Effect.tryPromise(async () => {
               const dir = mkdtempSync(join(tmpdir(), "norn-cli-convert-"))
@@ -356,6 +505,10 @@ permissions desk
                 const p2 = runCli(["convert", tsOut, "--to", "ir", "--org", "acme", "--env", "prod", "--out", irOut])
                 const p3 = runCli(["convert", irOut, "--to", "norn", "--out", nornOut])
 
+                const badMissing = runCli(["convert", nornIn, "--to", "ts", "--out"])
+                const badSwallow = runCli(["convert", nornIn, "--to", "ts", "--out", "--org", "acme"])
+                const badUnknown = runCli(["convert", nornIn, "--to", "ts", "--ogr", "acme"])
+
                 const expected = await compileNorn(TILL_NORN, { file: "till.norn", org: "acme", env: "prod" })
                 const actual = await compileNorn(readFileSync(nornOut, "utf8"), { file: "till.out.norn", org: "acme", env: "prod" })
 
@@ -364,6 +517,9 @@ permissions desk
                   exitIr: p2.exitCode,
                   exitNorn: p3.exitCode,
                   hashEqual: expected.semanticHash === actual.semanticHash,
+                  missingOutVal: badMissing.exitCode,
+                  swallowedFlag: badSwallow.exitCode,
+                  unknownFlag: badUnknown.exitCode,
                 }
               } finally {
                 rmSync(dir, { recursive: true, force: true })

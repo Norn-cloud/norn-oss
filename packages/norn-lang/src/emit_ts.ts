@@ -58,8 +58,17 @@ function emitType(ty: TypeNode, scope: TsNameScope): string {
       return `T.int({ lo: ${lo}, hi: ${SAFE_INT_MAX} })`
     }
     case "decimal": {
-      const scale = assertSafeFiniteNumber(ty.scale, "decimal.scale", ty.span)
-      const parts = [`scale: ${scale}`, `lo: ${JSON.stringify(ty.lo)}`, `hi: ${JSON.stringify(ty.hi)}`]
+      if (!Number.isSafeInteger(ty.scale) || ty.scale < 0 || ty.scale > MAX_DECIMAL_SCALE) {
+        throw new NornLangError([
+          {
+            code: "NORN-LANG-UNSAFE-LITERAL",
+            severity: "error",
+            message: `decimal scale out of bounds: ${String(ty.scale)}`,
+            span: ty.span,
+          },
+        ])
+      }
+      const parts = [`scale: ${ty.scale}`, `lo: ${JSON.stringify(ty.lo)}`, `hi: ${JSON.stringify(ty.hi)}`]
       if (ty.unit !== undefined) {
         if (ty.unit.kind === "qualified") {
           parts.push(`unit: { system: ${JSON.stringify(ty.unit.system)}, code: ${JSON.stringify(ty.unit.code)} }`)
@@ -190,7 +199,8 @@ function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
         return `E.not(${emitActionExpr(expr.arg, ctx)})`
       }
       if (expr.arg.kind === "int") {
-        return `E.int(-${assertSafeIntegerLiteral(expr.arg.value, "negated int", expr.arg.span)})`
+        const canonical = assertSafeIntegerLiteral(expr.arg.value, "negated int", expr.arg.span)
+        return `E.int(${(-BigInt(canonical)).toString(10)})`
       }
       if (expr.arg.kind === "decimal") {
         return `E.dec(${JSON.stringify(`-${expr.arg.value}`)})`
@@ -311,7 +321,8 @@ function emitWriteValue(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
     return assertSafeIntegerLiteral(expr.value, "write int", expr.span)
   }
   if (expr.kind === "unary" && expr.op === "neg" && expr.arg.kind === "int") {
-    return `-${assertSafeIntegerLiteral(expr.arg.value, "write negated int", expr.arg.span)}`
+    const canonical = assertSafeIntegerLiteral(expr.arg.value, "write negated int", expr.arg.span)
+    return (-BigInt(canonical)).toString(10)
   }
   if (expr.kind === "bool") {
     return expr.value ? "true" : "false"
@@ -319,9 +330,21 @@ function emitWriteValue(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
   return emitActionExpr(expr, ctx, expectedEnum)
 }
 
+const VALID_VIEW_AGG_FNS: ReadonlySet<string> = new Set(["count", "sum", "min", "max"])
+
 function emitViewSelectExpr(expr: ViewSelectExpr): string {
   if (expr.kind === "field") {
     return `(r) => r.${assertSafeIdent(expr.name, "view select field", expr.span)}`
+  }
+  if (!VALID_VIEW_AGG_FNS.has(expr.fn)) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-UNSAFE-LITERAL",
+        severity: "error",
+        message: `unsupported view aggregate function '${String(expr.fn)}'`,
+        span: expr.span,
+      },
+    ])
   }
   if (expr.fn === "count") {
     return "Agg.count()"
