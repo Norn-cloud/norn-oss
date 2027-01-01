@@ -81,11 +81,12 @@ export type LifecycleEndings<State extends string = string> = {
   readonly [S in State]?: LifecycleOutcome
 }
 
-/** Required fields: `states`, `initial`. Optional fields: `endings`. */
+/** Required fields: `states`, `initial`. Optional fields: `endings`, `immutableStates`. */
 export interface Lifecycle<State extends string> {
   readonly states: readonly [State, ...State[]]
   readonly initial: NoInfer<State>
   readonly endings?: LifecycleEndings<NoInfer<State>>
+  readonly immutableStates?: ReadonlyArray<NoInfer<State>>
 }
 
 type CatalogValue<V> = V extends Decimal ? DecimalString : V extends CalendarDate ? IsoDate : V extends Currency<infer C> ? C : V
@@ -145,8 +146,21 @@ type Registered<Name extends ObjectTypeName, Def> =
     : never
 type Bound<D> = D extends ObjectTypeName ? Registered<D, ObjectBindings[D]> : D
 
+type OptionalView<D> = OptionalReadFields<Bound<D>>
+type OptionalFieldView<S> =
+  S extends LinkSpec<infer Target> ? OptionalView<Target> : Native<Unwrapped<S> | null>
+type OptionalReadFields<D> =
+  D extends ObjectDef<string, infer Props, infer Links, infer State>
+    ? { readonly [K in keyof Props]: OptionalFieldView<Props[K]> } & { readonly [K in keyof Links]: OptionalFieldView<Links[K]> } & ([State] extends [never]
+          ? unknown
+          : { readonly status: Native<State | null> })
+    : Readonly<Record<string, Expr<never>>>
 type FieldView<S> =
-  S extends LinkSpec<infer Target> ? ObjectView<Target> : Native<Unwrapped<S>>
+  S extends LinkSpec<infer Target, "optional">
+    ? OptionalView<Target>
+    : S extends LinkSpec<infer Target>
+      ? ObjectView<Target>
+      : Native<Unwrapped<S>>
 
 export type ObjectView<D> = ReadFields<Bound<D>>
 type ReadFields<D> =
@@ -582,6 +596,8 @@ export const Define = {
       readonly extends?: Base
       readonly implements?: readonly [InterfaceName, ...InterfaceName[]]
       readonly consumption?: Consumption
+      readonly immutable?: true
+      readonly createOnly?: ReadonlyArray<keyof Merged<BaseProps<Base>, Props> & string>
       readonly properties: Props
       readonly links?: Links
       readonly lifecycle?: Lifecycle<State>

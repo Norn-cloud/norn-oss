@@ -34,6 +34,8 @@ pub struct BaseObjectSchema {
     pub implements: Vec<InterfaceName>,
     #[serde(default)]
     pub consumption: ConsumptionMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub immutable: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyDecl>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -59,6 +61,7 @@ impl BaseObjectSchema {
             concept_id: self.concept_id.clone(),
             implements: self.implements.clone(),
             consumption: self.consumption,
+            immutable: self.immutable,
             properties: self.properties.clone(),
             links: self.links.clone(),
             lifecycle: self.lifecycle.clone(),
@@ -164,6 +167,9 @@ fn parse_base_object(
         }
         let mut schema = parse_v2_extension_object(v2, invariants, catalog)?;
         schema.concept_id = concept_id;
+        if obj.get("immutable").and_then(Value::as_bool) == Some(true) {
+            schema.immutable = true;
+        }
         for property in obj
             .get("properties")
             .and_then(Value::as_array)
@@ -184,6 +190,13 @@ fn parse_base_object(
                 }
                 field.contract = resolved.contract;
                 extend_markings(&mut field.markings, resolved.markings);
+                if property
+                    .get("immutableAfterCreate")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    field.create_only = true;
+                }
             }
         }
         return Some(schema);
@@ -201,6 +214,10 @@ fn parse_base_object(
         .get("consumption")
         .and_then(|v| serde_json::from_value::<ConsumptionMode>(v.clone()).ok())
         .unwrap_or_default();
+    let immutable = obj
+        .get("immutable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let markings = string_list(obj.get("markings"))
         .into_iter()
         .map(MarkingId)
@@ -215,6 +232,7 @@ fn parse_base_object(
         extends,
         implements,
         consumption,
+        immutable,
         properties,
         links,
         markings,
@@ -244,6 +262,10 @@ fn parse_v2_extension_object(
         .get("consumption")
         .and_then(|v| serde_json::from_value::<ConsumptionMode>(v.clone()).ok())
         .unwrap_or_default();
+    let immutable = v2
+        .get("immutable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let markings = string_list(v2.get("markings"))
         .into_iter()
         .map(MarkingId)
@@ -281,10 +303,18 @@ fn parse_v2_extension_object(
             return None;
         }
         let endings = super::lifecycle::parse_json_endings(lc.get("endings"), Some(&allowed))?;
+        let immutable = string_list(lc.get("immutable"));
+        if immutable
+            .iter()
+            .any(|state| !BTreeSet::contains(&allowed, state.as_str()))
+        {
+            return None;
+        }
         Some(LifecycleDecl {
             states,
             initial,
             endings,
+            immutable,
         })
     });
     let unique = v2
@@ -309,6 +339,7 @@ fn parse_v2_extension_object(
         extends,
         implements,
         consumption,
+        immutable,
         properties,
         links,
         markings,
@@ -357,6 +388,16 @@ fn parse_v2_properties(
                 ty,
                 markings,
                 prose: prop.get("prose").and_then(Value::as_bool).unwrap_or(false),
+                create_only: prop
+                    .get("createOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                through: prop
+                    .get("through")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                snapshot: prop
+                    .get("snapshot")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
             },
         );
     }
@@ -392,6 +433,12 @@ fn parse_entity_properties(
                 ty,
                 markings,
                 prose: false,
+                create_only: prop
+                    .get("immutableAfterCreate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                through: None,
+                snapshot: None,
             },
         );
     }
@@ -665,10 +712,15 @@ fn parse_entity_lifecycle(raw: Option<&Value>) -> Option<LifecycleDecl> {
     for entry in &endings {
         states.insert(entry.state.clone());
     }
+    let immutable = string_list(lc.get("immutable"));
+    for state in &immutable {
+        states.insert(state.clone());
+    }
     Some(LifecycleDecl {
         states: states.into_iter().collect(),
         initial,
         endings,
+        immutable,
     })
 }
 
@@ -771,6 +823,9 @@ fn resolve_one(
                 contract.additivity = prop.contract.additivity;
             }
             extend_markings(&mut inherited.markings, prop.markings);
+            if prop.create_only {
+                inherited.create_only = true;
+            }
         } else {
             schema.properties.insert(id, prop);
         }
@@ -799,6 +854,9 @@ fn resolve_one(
     }
     if consumption_rank(parent.consumption) > consumption_rank(schema.consumption) {
         schema.consumption = parent.consumption;
+    }
+    if parent.immutable {
+        schema.immutable = true;
     }
     if !parent.unique.is_empty() {
         let mut seen_unique: BTreeSet<Vec<PropertyId>> = BTreeSet::new();

@@ -46,8 +46,12 @@ pub(super) fn inherit(
     let redeclared_status = decl.properties.contains_key(super::lifecycle::STATUS)
         || decl.links.contains_key(super::lifecycle::STATUS);
     for (id, inherited) in parent.properties {
-        match decl.properties.get(&id) {
-            Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {}
+        match decl.properties.get_mut(&id) {
+            Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {
+                if inherited.create_only {
+                    own.create_only = true;
+                }
+            }
             Some(_) => {
                 return Err(extends_error(
                     at,
@@ -122,6 +126,9 @@ pub(super) fn inherit(
             at,
             "a subtype may tighten the supertype's consumption, never loosen it",
         ));
+    }
+    if parent.immutable {
+        decl.immutable = true;
     }
     inherit_meta(decl, parent.implements, parent.markings, parent.unique);
     decl.extends = Some(parent.name);
@@ -200,6 +207,61 @@ pub(super) fn rebind(
     Ok(inherited_rule_ids)
 }
 
+pub(super) fn create_only(
+    scope: &Scope,
+    decl: &mut ObjectDecl,
+    node: Option<P<Node>>,
+) -> Result<(), CompileError> {
+    let Some(node) = node else {
+        return Ok(());
+    };
+    let items = scope.list(node)?;
+    if items.is_empty() {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "createOnly must list at least one property, or omit createOnly",
+            node,
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for item in items {
+        let id = scope.string(item)?;
+        if decl.lifecycle.is_some() && id == super::lifecycle::STATUS {
+            return Err(CompileError::new(
+                "NORN-V2-LIFECYCLE",
+                "status is governed by the lifecycle; use lifecycle.immutableStates instead of createOnly",
+                item,
+            ));
+        }
+        let Some(prop) = decl.properties.get_mut(id) else {
+            return Err(CompileError::new(
+                "NORN-V2-NAME",
+                format!("{id:?} is not a property of {}", decl.name.0),
+                item,
+            ));
+        };
+        if prop.through.is_some() {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                format!("{id:?} is a T.through read-through property and cannot be createOnly"),
+                item,
+            ));
+        }
+        if !seen.insert(id) {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                format!("duplicate createOnly property {id:?}"),
+                item,
+            ));
+        }
+        if !prop.create_only {
+            prop.create_only = true;
+            decl.inherited.properties.remove(id);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn unique(
     scope: &Scope,
     decl: &mut ObjectDecl,
@@ -218,7 +280,7 @@ pub(super) fn unique(
             let scalar = decl
                 .properties
                 .get(id)
-                .is_some_and(|prop| is_key_type(&prop.ty));
+                .is_some_and(|prop| prop.through.is_none() && is_key_type(&prop.ty));
             if !scalar || !members.insert(id) {
                 return Err(CompileError::new(
                     "NORN-V2-UNIQUE",
@@ -267,7 +329,12 @@ pub(super) fn no_overlap(
         let node = record.require(key)?;
         let name = scope.string(node)?;
         super::dx_prose::refuse(Some(decl), name, "a noOverlap bound", node)?;
-        match decl.properties.get(name).map(|prop| &prop.ty) {
+        match decl
+            .properties
+            .get(name)
+            .filter(|prop| prop.through.is_none())
+            .map(|prop| &prop.ty)
+        {
             Some(ty @ (CoreType::Date | CoreType::Instant)) => {
                 Ok((PropertyId(name.to_owned()), ty.clone()))
             }
@@ -300,7 +367,7 @@ pub(super) fn no_overlap(
                 || decl
                     .properties
                     .get(name)
-                    .is_some_and(|prop| is_key_type(&prop.ty));
+                    .is_some_and(|prop| prop.through.is_none() && is_key_type(&prop.ty));
             if !known || !partitions.insert(name) {
                 return Err(CompileError::new(
                     "NORN-V2-OVERLAP",
@@ -331,13 +398,37 @@ pub(super) fn no_overlap(
     })
 }
 
+fn decimal_narrows(own: &norn_ir::v2::ty::DecimalTy, wider: &norn_ir::v2::ty::DecimalTy) -> bool {
+    own.scale <= wider.scale
+        && norn_ir::Rounding::effective(own.rounding)
+            == norn_ir::Rounding::effective(wider.rounding)
+        && norn_ir::Decimal::parse(own.lo.as_str())
+            .ok()
+            .zip(norn_ir::Decimal::parse(wider.lo.as_str()).ok())
+            .is_some_and(|(o, w)| o >= w)
+        && norn_ir::Decimal::parse(own.hi.as_str())
+            .ok()
+            .zip(norn_ir::Decimal::parse(wider.hi.as_str()).ok())
+            .is_some_and(|(o, w)| o <= w)
+}
+
 fn narrows(own: &CoreType, inherited: &CoreType) -> bool {
     match (own, inherited) {
         (CoreType::Enum { values }, CoreType::Enum { values: wider }) => values.is_subset(wider),
         (CoreType::Int(own), CoreType::Int(wider)) => wider.lo <= own.lo && own.hi <= wider.hi,
+        (CoreType::Decimal(own), CoreType::Decimal(wider)) => decimal_narrows(own, wider),
+        (CoreType::Quantity(own), CoreType::Quantity(wider)) => {
+            own.unit == wider.unit && decimal_narrows(&own.amount, &wider.amount)
+        }
         (CoreType::Text { max_bytes }, CoreType::Text { max_bytes: wider }) => max_bytes <= wider,
+        (CoreType::Option { inner: own }, CoreType::Option { inner: wider }) => narrows(own, wider),
+        (own, CoreType::Option { inner: wider }) => narrows(own, wider),
         (own, wider) => own == wider,
     }
+}
+
+pub(super) fn property_compatible(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
+    narrows(&own.ty, &inherited.ty) && keeps(own, inherited)
 }
 
 fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
@@ -350,6 +441,8 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         && (inherited.contract.additivity.is_undeclared()
             || own.contract.additivity == inherited.contract.additivity)
         && inherited.prose == own.prose
+        && inherited.through == own.through
+        && inherited.snapshot == own.snapshot
 }
 
 fn is_key_type(ty: &CoreType) -> bool {

@@ -776,34 +776,61 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     fn walk(&self, start: &FactKey, path: &ReadPath) -> Result<Walked, Refused<H::Error>> {
         let mut at = start.clone();
         let (mut links, mut visits) = (Vec::new(), Vec::new());
-        let pending: BTreeMap<(&FactKey, &String), &FactKey> = self
+        let pending_add: BTreeMap<(&FactKey, &String), &FactKey> = self
             .links
             .iter()
-            .filter(|write| matches!(write.mutation, crate::cell_host::LinkMutation::Add { .. }))
-            .map(|write| ((&write.key.source, &write.key.link), &write.key.target))
+            .filter_map(|write| match write.mutation {
+                crate::cell_host::LinkMutation::Add { .. } => {
+                    Some(((&write.key.source, &write.key.link), &write.key.target))
+                }
+                crate::cell_host::LinkMutation::Remove => None,
+            })
+            .collect();
+        let pending_remove: BTreeSet<(&FactKey, &String)> = self
+            .links
+            .iter()
+            .filter_map(|write| match write.mutation {
+                crate::cell_host::LinkMutation::Remove => {
+                    Some((&write.key.source, &write.key.link))
+                }
+                crate::cell_host::LinkMutation::Add { .. } => None,
+            })
             .collect();
         for hop in &path.hops {
             visits.push(at.clone());
-            if let Some(&next) = pending.get(&(&at, &hop.0)) {
+            if let Some(&next) = pending_add.get(&(&at, &hop.0)) {
                 at = next.clone();
                 continue;
             }
             let holder = link_holder(self.host, self.policy, &at, &hop.0)?;
             let mut empty = None;
             if let Some(holder) = holder {
-                match read_target(self.host, &holder, &hop.0, self.log)? {
-                    Linked::To(next) => {
-                        links.push(LinkKey::new(holder, hop.0.clone(), next.clone()));
-                        at = next;
-                        continue;
+                if let Some(&next) = pending_add.get(&(&holder, &hop.0)) {
+                    at = next.clone();
+                    continue;
+                }
+                if pending_remove.contains(&(&at, &hop.0))
+                    || pending_remove.contains(&(&holder, &hop.0))
+                {
+                    let named = (holder.object_type, hop.0.clone());
+                    if self.policy.optional_links.contains(&named) {
+                        empty = Some(named.0);
                     }
-                    Linked::Empty => {
-                        let named = (holder.object_type, hop.0.clone());
-                        if self.policy.optional_links.contains(&named) {
-                            empty = Some(named.0);
+                } else {
+                    match read_target(self.host, &holder, &hop.0, self.log)? {
+                        Linked::To(next) => {
+                            links.push(LinkKey::new(holder, hop.0.clone(), next.clone()));
+                            at = next;
+                            continue;
                         }
+                        Linked::Empty => {
+                            let named = (holder.object_type, hop.0.clone());
+                            if self.policy.optional_links.contains(&named) {
+                                empty = Some(named.0);
+                            }
+                        }
+                        Linked::Unknown => {}
                     }
-                    Linked::Unknown => {}
                 }
             }
             return Ok(Walked {

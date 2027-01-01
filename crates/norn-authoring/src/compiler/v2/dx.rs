@@ -25,7 +25,7 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 20] = [
+const OBJECT_MEMBERS: [&str; 22] = [
     "conceptId",
     "title",
     "description",
@@ -40,6 +40,8 @@ const OBJECT_MEMBERS: [&str; 20] = [
     "unique",
     "implements",
     "consumption",
+    "immutable",
+    "createOnly",
     "properties",
     "lifecycle",
     "links",
@@ -422,6 +424,19 @@ fn object(
         None => ConsumptionMode::Unrestricted,
         Some(node) => consumption(scope, node)?,
     };
+    let immutable = match record.get("immutable") {
+        None => false,
+        Some(node) => {
+            if !scope.boolean(node)? {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "immutable must be true; omit immutable for a mutable object",
+                    node,
+                ));
+            }
+            true
+        }
+    };
     let markings = match record.get("markings") {
         Some(node) => marking_ids(scope, node)?,
         None => Vec::new(),
@@ -453,6 +468,7 @@ fn object(
         },
         implements,
         consumption,
+        immutable,
         properties: BTreeMap::new(),
         links: BTreeMap::new(),
         lifecycle: None,
@@ -469,7 +485,7 @@ fn object(
         distinct_from,
         inherited: InheritedMembers::default(),
     };
-    members(scope, registry, &mut decl, &record)?;
+    let pending_link_fields = members(scope, registry, &mut decl, &record)?;
     let rows = parent
         .as_ref()
         .map(|parent| (parent.naming_series.clone(), parent.owned_rows.clone()));
@@ -481,6 +497,8 @@ fn object(
         }
     });
     super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
+    resolve_link_fields(registry, &mut decl, pending_link_fields)?;
+    super::dx_object::create_only(scope, &mut decl, record.get("createOnly"))?;
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
     if let Some(node) = record.get("catalog") {
@@ -492,6 +510,7 @@ fn object(
         spec,
         decl.properties
             .iter()
+            .filter(|(_, prop)| prop.through.is_none())
             .map(|(name, prop)| (name.as_str(), &prop.ty)),
     )?;
     super::dx_prose::check(&decl, &record, spec)?;
@@ -566,14 +585,23 @@ pub(super) fn lower_deferred_invariants(
     })
 }
 
+struct PendingLinkField {
+    member: String,
+    is_snapshot: bool,
+    path: super::model::LinkFieldPath,
+    markings: Vec<MarkingId>,
+    node: P<Node>,
+}
+
 fn members(
     scope: &Scope,
     registry: &Registry,
     decl: &mut ObjectDecl,
     record: &Record,
-) -> Result<(), CompileError> {
+) -> Result<Vec<PendingLinkField>, CompileError> {
+    let mut pending = Vec::new();
     for (member, value, prop) in scope.entries(record.require("properties")?)? {
-        property(scope, registry, decl, member, value, prop)?;
+        property(scope, registry, decl, member, value, prop, &mut pending)?;
     }
     if let Some(links) = record.get("links") {
         for (member, value, prop) in scope.entries(links)? {
@@ -584,7 +612,7 @@ fn members(
                     value,
                 ));
             }
-            property(scope, registry, decl, member, value, prop)?;
+            property(scope, registry, decl, member, value, prop, &mut pending)?;
         }
     }
     if let Some(node) = record.get("lifecycle") {
@@ -592,7 +620,10 @@ fn members(
         let ty = CoreType::Enum {
             values: lifecycle.states.iter().cloned().collect(),
         };
-        if decl.properties.contains_key(STATUS) || decl.links.contains_key(STATUS) {
+        if decl.properties.contains_key(STATUS)
+            || decl.links.contains_key(STATUS)
+            || pending.iter().any(|field| field.member == STATUS)
+        {
             return Err(CompileError::new(
                 "NORN-V2-NAME",
                 "a lifecycle owns the status property; rename the declared one",
@@ -604,11 +635,14 @@ fn members(
             ty,
             markings: Vec::new(),
             prose: false,
+            create_only: false,
+            through: None,
+            snapshot: None,
         };
         decl.properties.insert(STATUS.to_owned(), status);
         decl.lifecycle = Some(lifecycle);
     }
-    Ok(())
+    Ok(pending)
 }
 
 type Invariants = (Vec<RulePayloadV3>, Vec<(String, CoreProgram)>);
@@ -658,10 +692,12 @@ fn property(
     member: &str,
     value: P<Node>,
     prop: P<Node>,
+    pending: &mut Vec<PendingLinkField>,
 ) -> Result<(), CompileError> {
     if !is_member_id(member)
         || decl.properties.contains_key(member)
         || decl.links.contains_key(member)
+        || pending.iter().any(|field| field.member == member)
     {
         return Err(name_error(prop, member));
     }
@@ -682,6 +718,23 @@ fn property(
         markings.push(marking_id(scope, *id)?);
         ty_node = *inner;
     }
+    if let Some((is_snapshot, path)) = link_field_spec(scope, ty_node)? {
+        if !is_snapshot && !markings.is_empty() {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "T.through inherits markings from the linked property; do not wrap it in T.protected",
+                prop,
+            ));
+        }
+        pending.push(PendingLinkField {
+            member: member.to_owned(),
+            is_snapshot,
+            path,
+            markings,
+            node: prop,
+        });
+        return Ok(());
+    }
     let (contract, ty, prose) = super::types::property_type(scope, ty_node)?;
     decl.properties.insert(
         member.to_owned(),
@@ -690,8 +743,190 @@ fn property(
             ty,
             markings,
             prose,
+            create_only: false,
+            through: None,
+            snapshot: None,
         },
     );
+    Ok(())
+}
+
+fn link_field_spec(
+    scope: &Scope,
+    value: P<Node>,
+) -> Result<Option<(bool, super::model::LinkFieldPath)>, CompileError> {
+    let Some((Namespace::Type, kind @ ("through" | "snapshot"), call)) =
+        scope.builder_call(scope.deref(value))
+    else {
+        return Ok(None);
+    };
+    let [hops_node, prop_node] = call.as_call_expression().arguments().nodes() else {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            format!("T.{kind}(hops, property) takes a link path and a property name"),
+            call,
+        ));
+    };
+    let hops_raw = scope.deref(*hops_node);
+    let mut hops = Vec::new();
+    if hops_raw.kind() == Kind::ArrayLiteralExpression {
+        let items = scope.list(hops_raw)?;
+        if items.is_empty() || items.len() > 8 {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                format!("T.{kind} link path must contain 1 to 8 hops"),
+                hops_raw,
+            ));
+        }
+        for item in items {
+            let hop = scope.string(item)?;
+            if !is_member_id(hop) {
+                return Err(name_error(item, hop));
+            }
+            hops.push(norn_ir::LinkId(hop.to_owned()));
+        }
+    } else {
+        let hop = scope.string(hops_raw)?;
+        if !is_member_id(hop) {
+            return Err(name_error(hops_raw, hop));
+        }
+        hops.push(norn_ir::LinkId(hop.to_owned()));
+    }
+    let prop_name = scope.string(*prop_node)?;
+    if !is_member_id(prop_name) {
+        return Err(name_error(*prop_node, prop_name));
+    }
+    Ok(Some((
+        kind == "snapshot",
+        super::model::LinkFieldPath {
+            hops,
+            property: norn_ir::PropertyId(prop_name.to_owned()),
+        },
+    )))
+}
+
+fn resolve_link_fields(
+    registry: &Registry,
+    decl: &mut ObjectDecl,
+    pending: Vec<PendingLinkField>,
+) -> Result<(), CompileError> {
+    for field in pending {
+        let mut hops = field.path.hops;
+        let mut prop_id = field.path.property;
+        let mut optional = false;
+        let mut depth = 0_usize;
+        let leaf = loop {
+            depth = depth.saturating_add(1);
+            if depth > 8 {
+                return Err(CompileError::new(
+                    "NORN-V2-UNBOUNDED",
+                    "T.through/T.snapshot chains exceed maximum depth",
+                    field.node,
+                ));
+            }
+            let mut current: Option<&ObjectDecl> = Some(decl);
+            for hop in &hops {
+                let Some(owner) = current else {
+                    return Err(CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("cannot resolve link hop {:?} on unknown object type", hop.0),
+                        field.node,
+                    ));
+                };
+                let Some(link) = owner.link(hop.as_str()) else {
+                    return Err(CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("{} has no link {:?}", owner.name.0, hop.0),
+                        field.node,
+                    ));
+                };
+                if link.cardinality.to == norn_ir::Multiplicity::Many {
+                    return Err(CompileError::new(
+                        "NORN-V2-NAME",
+                        format!(
+                            "{}.{} is a many link; T.through/T.snapshot requires one or optional links",
+                            owner.name.0, hop.0
+                        ),
+                        field.node,
+                    ));
+                }
+                if !link.cardinality.required {
+                    optional = true;
+                }
+                current = if link.target == decl.name {
+                    Some(decl)
+                } else {
+                    registry.object(&link.target.0)
+                };
+            }
+            let Some(target) = current else {
+                return Err(CompileError::new(
+                    "NORN-V2-NAME",
+                    "T.through/T.snapshot target object type is not declared in this module or base",
+                    field.node,
+                ));
+            };
+            let Some(target_prop) = target.properties.get(prop_id.as_str()) else {
+                return Err(CompileError::new(
+                    "NORN-V2-NAME",
+                    format!("{} has no property {:?}", target.name.0, prop_id.0),
+                    field.node,
+                ));
+            };
+            if target_prop.prose {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "T.through and T.snapshot cannot target a T.prose property",
+                    field.node,
+                ));
+            }
+            if let Some(next) = &target_prop.through {
+                hops.extend(next.hops.iter().cloned());
+                prop_id = next.property.clone();
+                continue;
+            }
+            break target_prop.clone();
+        };
+        let mut ty = leaf.ty;
+        if optional && !matches!(ty, CoreType::Option { .. } | CoreType::JsonExt) {
+            ty = CoreType::Option {
+                inner: Box::new(ty),
+            };
+        }
+        let mut markings = leaf.markings;
+        for marking in field.markings {
+            if !markings.contains(&marking) {
+                markings.push(marking);
+            }
+        }
+        let resolved_path = super::model::LinkFieldPath {
+            hops,
+            property: prop_id,
+        };
+        let prop_decl = PropertyDecl {
+            contract: leaf.contract,
+            ty,
+            markings,
+            prose: false,
+            create_only: field.is_snapshot,
+            through: (!field.is_snapshot).then_some(resolved_path.clone()),
+            snapshot: field.is_snapshot.then_some(resolved_path),
+        };
+        if let Some(inherited) = decl.properties.get(&field.member)
+            && !super::dx_object::property_compatible(&prop_decl, inherited)
+        {
+            return Err(CompileError::new(
+                "NORN-V2-EXTENDS",
+                format!(
+                    "{:?} redeclares an inherited property without preserving its type, bounds and markings",
+                    field.member
+                ),
+                field.node,
+            ));
+        }
+        decl.inherited.properties.remove(&field.member);
+        decl.properties.insert(field.member, prop_decl);
+    }
     Ok(())
 }
 

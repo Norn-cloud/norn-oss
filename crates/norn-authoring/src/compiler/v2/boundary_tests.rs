@@ -1496,3 +1496,438 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
     }
     assert!(missed.is_empty(), "{missed:#?}");
 }
+
+#[test]
+fn optional_link_read_types_as_option_and_refuses_many_link_hops() {
+    norn_testkit::finite::check_property([0_u8, 1, 2], |case| match case {
+        0 => {
+            let src = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "opt", version: "1.0.0", scope: ["org", "environment"], access: "opt.ops" })
+export const Parent = Norn.object(app, {
+  name: "Parent",
+  implements: ["core.Entity"],
+  properties: { code: T.text({ maxBytes: 16 }) },
+})
+export const Child = Norn.object(app, {
+  name: "Child",
+  implements: ["core.Entity"],
+  properties: {
+    req: T.link(Parent, "one"),
+    opt: T.link(Parent, "optional"),
+    label: T.text({ maxBytes: 16 }),
+    has_opt: T.bool(),
+  },
+})
+export const sync = Norn.action(app, {
+  id: "sync",
+  pins: { child: Child },
+  decide: (ctx) => ({
+    write: {
+      child: {
+        label: E.orElse(ctx.child.opt.code, ctx.child.req.code),
+        has_opt: E.isSome(ctx.child.opt.code),
+      },
+    },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [sync] } })"#;
+            let out = expect_ok(&[("/opt.ts", src)], &Options::default());
+            let opt_reads: Vec<&CoreType> = out
+                .core_programs
+                .values()
+                .flat_map(|program| &program.body.lets)
+                .filter_map(|entry| match &entry.op {
+                    Op::Read { path } if path.hops.first().map(|h| h.0.as_str()) == Some("opt") => {
+                        Some(&entry.ty)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!opt_reads.is_empty());
+            assert!(
+                opt_reads
+                    .iter()
+                    .all(|ty| matches!(ty, CoreType::Option { .. }))
+            );
+        }
+        1 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "opt", version: "1.0.0", scope: ["org", "environment"], access: "opt.ops" })
+export const Parent = Norn.object(app, {
+  name: "Parent",
+  implements: ["core.Entity"],
+  properties: { code: T.text({ maxBytes: 16 }) },
+})
+export const Child = Norn.object(app, {
+  name: "Child",
+  implements: ["core.Entity"],
+  properties: {
+    opt: T.link(Parent, "optional"),
+    label: T.text({ maxBytes: 16 }),
+  },
+})
+export const bad = Norn.action(app, {
+  id: "bad",
+  pins: { child: Child },
+  decide: (ctx) => ({ write: { child: { label: ctx.child.opt.code } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [bad] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/opt_bad.ts", src)], &Options::default())
+            else {
+                panic!("expected writing optional-link read directly to required field to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-TYPE"));
+        }
+        _ => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "opt", version: "1.0.0", scope: ["org", "environment"], access: "opt.ops" })
+export const Item = Norn.object(app, {
+  name: "Item",
+  implements: ["core.Entity"],
+  properties: { code: T.text({ maxBytes: 16 }) },
+})
+export const Bag = Norn.object(app, {
+  name: "Bag",
+  implements: ["core.Entity"],
+  properties: {
+    items: T.link(Item, "many"),
+    label: T.text({ maxBytes: 16 }),
+  },
+})
+export const bad = Norn.action(app, {
+  id: "bad",
+  pins: { bag: Bag },
+  decide: (ctx) => ({ write: { bag: { label: ctx.bag.items.code } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [bad] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/many_hop.ts", src)], &Options::default())
+            else {
+                panic!("expected reading through a many link to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-NAME"));
+        }
+    });
+}
+
+#[test]
+fn decimal_scale_and_bounds_narrow_monotonically_on_extends() {
+    norn_testkit::finite::check_property([0_u8, 1, 2], |case| match case {
+        0 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "dec", version: "1.0.0", scope: ["org", "environment"], access: "dec.ops" })
+export const Base = Norn.object(app, {
+  name: "Base",
+  implements: ["core.Entity"],
+  properties: { qty: T.decimal({ scale: 6, lo: "0.000000", hi: "1000.000000" }) },
+})
+export const Narrow = Norn.object(app, {
+  name: "Narrow",
+  extends: Base,
+  properties: { qty: T.decimal({ scale: 2, lo: "1.00", hi: "500.00" }) },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let _ = expect_ok(&[("/dec_ok.ts", src)], &Options::default());
+        }
+        1 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "dec", version: "1.0.0", scope: ["org", "environment"], access: "dec.ops" })
+export const Base = Norn.object(app, {
+  name: "Base",
+  implements: ["core.Entity"],
+  properties: { qty: T.decimal({ scale: 2, lo: "0.00", hi: "1000.00" }) },
+})
+export const WideScale = Norn.object(app, {
+  name: "WideScale",
+  extends: Base,
+  properties: { qty: T.decimal({ scale: 4, lo: "0.0000", hi: "1000.0000" }) },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/dec_scale.ts", src)], &Options::default())
+            else {
+                panic!("expected wider decimal scale on subtype to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-EXTENDS"));
+        }
+        _ => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "dec", version: "1.0.0", scope: ["org", "environment"], access: "dec.ops" })
+export const Base = Norn.object(app, {
+  name: "Base",
+  implements: ["core.Entity"],
+  properties: { qty: T.decimal({ scale: 4, lo: "1.0000", hi: "100.0000" }) },
+})
+export const WideBound = Norn.object(app, {
+  name: "WideBound",
+  extends: Base,
+  properties: { qty: T.decimal({ scale: 2, lo: "0.00", hi: "100.00" }) },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/dec_bound.ts", src)], &Options::default())
+            else {
+                panic!("expected wider decimal lower bound on subtype to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-EXTENDS"));
+        }
+    });
+}
+
+#[test]
+fn immutable_create_only_and_lifecycle_immutable_states_emit_and_reject_writes() {
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3], |case| match case {
+        0 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "imm", version: "1.0.0", scope: ["org", "environment"], access: "imm.ops" })
+export const Entry = Norn.object(app, {
+  name: "Entry",
+  implements: ["core.Entity"],
+  immutable: true,
+  properties: { code: T.text({ maxBytes: 16 }) },
+})
+export const Sheet = Norn.object(app, {
+  name: "Sheet",
+  implements: ["core.Entity"],
+  createOnly: ["code"],
+  lifecycle: { states: ["draft", "posted"], initial: "draft", immutableStates: ["posted"] },
+  properties: { code: T.text({ maxBytes: 16 }), memo: T.text({ maxBytes: 64 }) },
+})
+export const post = Norn.action(app, {
+  id: "post",
+  pins: { sheet: Sheet },
+  decide: (_ctx) => ({ write: { sheet: { status: "posted", memo: "ok" } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [post] } })"#;
+            let out = expect_ok(&[("/imm.ts", src)], &Options::default());
+            let docs = envelopes(&out, &EnvelopeOptions::default()).unwrap();
+            let entry = find_artifact(&docs, "imm.Entry.entity");
+            assert_eq!(entry["payload"]["objectType"]["immutable"], true);
+            let sheet = find_artifact(&docs, "imm.Sheet.entity");
+            let vprops = sheet["payload"]["objectType"]["properties"]
+                .as_array()
+                .unwrap();
+            assert_eq!(
+                vprops.iter().find(|p| p["id"] == "code").unwrap()["immutableAfterCreate"],
+                true
+            );
+            assert_eq!(
+                sheet["payload"]["objectType"]["lifecycles"][0]["immutable"],
+                json!(["posted"])
+            );
+        }
+        1 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "imm", version: "1.0.0", scope: ["org", "environment"], access: "imm.ops" })
+export const Entry = Norn.object(app, {
+  name: "Entry",
+  implements: ["core.Entity"],
+  immutable: true,
+  properties: { code: T.text({ maxBytes: 16 }) },
+})
+export const mutate = Norn.action(app, {
+  id: "mutate",
+  pins: { entry: Entry },
+  decide: (_ctx) => ({ write: { entry: { code: "x" } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [mutate] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/imm_bad.ts", src)], &Options::default())
+            else {
+                panic!("expected mutating an immutable object to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"));
+        }
+        2 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "imm", version: "1.0.0", scope: ["org", "environment"], access: "imm.ops" })
+export const Doc = Norn.object(app, {
+  name: "Doc",
+  implements: ["core.Entity"],
+  createOnly: ["code"],
+  properties: { code: T.text({ maxBytes: 16 }) },
+})
+export const edit = Norn.action(app, {
+  id: "edit",
+  pins: { doc: Doc },
+  decide: (_ctx) => ({ write: { doc: { code: "new" } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [edit] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/co_bad.ts", src)], &Options::default())
+            else {
+                panic!("expected updating a createOnly property to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"));
+        }
+        _ => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "imm", version: "1.0.0", scope: ["org", "environment"], access: "imm.ops" })
+export const Bad = Norn.object(app, {
+  name: "Bad",
+  implements: ["core.Entity"],
+  lifecycle: { states: ["draft", "posted"], initial: "draft", immutableStates: ["ghost"] },
+  properties: { code: T.text({ maxBytes: 16 }) },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/lc_bad.ts", src)], &Options::default())
+            else {
+                panic!("expected unknown immutableState to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-LIFECYCLE"));
+        }
+    });
+}
+
+#[test]
+fn through_and_snapshot_resolve_desugar_synthesize_and_refuse_invalid_writes() {
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3], |case| match case {
+        0 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "snap", version: "1.0.0", scope: ["org", "environment"], access: "snap.ops" })
+export const Holder = Norn.object(app, {
+  name: "Holder",
+  implements: ["core.Entity"],
+  properties: { name: T.text({ maxBytes: 32 }) },
+})
+export const Folder = Norn.object(app, {
+  name: "Folder",
+  implements: ["core.Entity"],
+  properties: {
+    holder: T.link(Holder, "one"),
+    currency: T.currency(),
+  },
+})
+export const Row = Norn.object(app, {
+  name: "Row",
+  implements: ["core.Entity"],
+  properties: {
+    folder: T.link(Folder, "one"),
+    amount: T.int({ lo: 1, hi: 1000 }),
+    currency: T.snapshot("folder", "currency"),
+    holder_name: T.through(["folder", "holder"], "name"),
+  },
+  invariants: {
+    same_ccy: (l) => l.currency === l.folder.currency,
+  },
+})
+export const add_row = Norn.action(app, {
+  id: "add_row",
+  pins: { folder: Folder },
+  produces: { row: Row },
+  input: { amount: T.int({ lo: 1, hi: 1000 }) },
+  decide: (ctx) => ({
+    write: { row: { folder: ctx.folder, amount: ctx.input.amount } },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [add_row] } })"#;
+            let out = expect_ok(&[("/snap.ts", src)], &Options::default());
+            let docs = envelopes(&out, &EnvelopeOptions::default()).unwrap();
+            let row = find_artifact(&docs, "snap.Row.entity");
+            let props = row["payload"]["objectType"]["properties"]
+                .as_array()
+                .unwrap();
+            assert!(props.iter().all(|p| p["id"] != "holder_name"));
+            let ccy = props.iter().find(|p| p["id"] == "currency").unwrap();
+            assert_eq!(ccy["immutableAfterCreate"], true);
+            assert!(
+                out.core_programs
+                    .contains_key("snap.add_row.write.row.currency")
+            );
+        }
+        1 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "snap", version: "1.0.0", scope: ["org", "environment"], access: "snap.ops" })
+export const Folder = Norn.object(app, {
+  name: "Folder",
+  implements: ["core.Entity"],
+  properties: { currency: T.currency() },
+})
+export const Row = Norn.object(app, {
+  name: "Row",
+  implements: ["core.Entity"],
+  properties: {
+    folder: T.link(Folder, "one"),
+    currency: T.snapshot("folder", "currency"),
+  },
+})
+export const add_row = Norn.action(app, {
+  id: "add_row",
+  pins: { folder: Folder },
+  produces: { row: Row },
+  decide: (ctx) => ({
+    write: { row: { folder: ctx.folder, currency: ctx.folder.currency } },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [add_row] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/snap_manual.ts", src)], &Options::default())
+            else {
+                panic!("expected manual write to T.snapshot property to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"));
+        }
+        2 => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "snap", version: "1.0.0", scope: ["org", "environment"], access: "snap.ops" })
+export const Folder = Norn.object(app, {
+  name: "Folder",
+  implements: ["core.Entity"],
+  properties: { currency: T.currency() },
+})
+export const Row = Norn.object(app, {
+  name: "Row",
+  implements: ["core.Entity"],
+  properties: {
+    folder: T.link(Folder, "one"),
+    live_ccy: T.through("folder", "currency"),
+  },
+})
+export const bad = Norn.action(app, {
+  id: "bad",
+  pins: { row: Row, folder: Folder },
+  decide: (ctx) => ({ write: { row: { live_ccy: ctx.folder.currency } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [bad] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/through_write.ts", src)], &Options::default())
+            else {
+                panic!("expected write to T.through property to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"));
+        }
+        _ => {
+            let src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "snap", version: "1.0.0", scope: ["org", "environment"], access: "snap.ops" })
+export const Folder = Norn.object(app, {
+  name: "Folder",
+  implements: ["core.Entity"],
+  properties: { currency: T.currency() },
+})
+export const Row = Norn.object(app, {
+  name: "Row",
+  implements: ["core.Entity"],
+  properties: {
+    folder: T.link(Folder, "one"),
+    currency: T.snapshot("folder", "currency"),
+  },
+})
+export const missing_link = Norn.action(app, {
+  id: "missing_link",
+  produces: { row: Row },
+  decide: (_ctx) => ({ write: {} }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [missing_link] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/snap_missing.ts", src)], &Options::default())
+            else {
+                panic!(
+                    "expected producing object with required T.snapshot without binding link to fail"
+                );
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-WRITE"));
+        }
+    });
+}

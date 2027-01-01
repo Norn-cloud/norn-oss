@@ -126,6 +126,9 @@ fn naming_series(
                     },
                     markings: Vec::new(),
                     prose: false,
+                    create_only: false,
+                    through: None,
+                    snapshot: None,
                 },
             );
         }

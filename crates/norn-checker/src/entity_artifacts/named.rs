@@ -287,7 +287,7 @@ fn exact(
     scale: u64,
     rounding: Option<norn_ir::Rounding>,
 ) -> bool {
-    scale == u64::from(spec.scale)
+    u64::from(spec.scale) <= scale
         && norn_ir::Rounding::effective(rounding) == norn_ir::Rounding::effective(spec.rounding)
         && norn_core::Abs::of(&CoreType::Decimal(Box::new(spec.clone()))).is_ok()
         && [&spec.lo, &spec.hi].into_iter().all(|bound| {

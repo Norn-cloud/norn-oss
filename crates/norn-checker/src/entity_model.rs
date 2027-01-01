@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ExtensionNamespace, InterfaceDef, InterfaceName, InterfaceProperty, MarkingId, ObjectTypeDef,
-    ObjectTypeExtension, ObjectTypeName, Property, PropertyId, PropertyType, PropertyTypeDef,
-    PropertyTypeName,
+    ExtensionNamespace, InterfaceDef, InterfaceLink, InterfaceName, InterfaceProperty,
+    LinkCardinality, MarkingId, Multiplicity, ObjectTypeDef, ObjectTypeExtension, ObjectTypeName,
+    Property, PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef, PropertyTypeName,
 };
 
 use crate::Diagnostic;
@@ -326,11 +326,12 @@ impl<'a, 'r> State<'a, 'r> {
         Ok(())
     }
 
-    fn check_interface_properties(
+    fn check_interface_contracts(
         &mut self,
         idx: usize,
         object: &EffectiveObjectType,
         properties: &Properties<'a>,
+        links: &[EffectiveLink],
     ) {
         let index = idx.to_string();
         let root = pointer(self.roots.object_types, &index);
@@ -383,7 +384,137 @@ impl<'a, 'r> State<'a, 'r> {
                     span,
                 ));
             }
+            for req_link in &entry.def.links {
+                if !self.satisfies_interface_link(object, links, req_link) {
+                    self.out.push(error(
+                        codes::MISSING_INTERFACE_LINK,
+                        format!(
+                            "interface '{}' requires link '{}' on '{}'",
+                            name.as_str(),
+                            req_link.id.as_str(),
+                            object.name.as_str(),
+                        ),
+                        span_at(&root, &["implements"]),
+                    ));
+                }
+            }
         }
+        let mut reported_disjoint = BTreeSet::new();
+        for &iface_name in &visited {
+            let Some(entry) = self.interfaces.get(iface_name) else {
+                continue;
+            };
+            for other in &entry.def.disjoint_with {
+                if visited.contains(other) {
+                    let pair = if iface_name <= other {
+                        (iface_name, other)
+                    } else {
+                        (other, iface_name)
+                    };
+                    if reported_disjoint.insert(pair) {
+                        self.out.push(error(
+                            crate::interfaces::codes::DISJOINT_VIOLATION,
+                            format!(
+                                "object type '{}' implements disjoint interfaces '{}' and '{}'",
+                                object.name.as_str(),
+                                pair.0.as_str(),
+                                pair.1.as_str(),
+                            ),
+                            span_at(&root, &["implements"]),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn satisfies_interface_link(
+        &self,
+        object: &EffectiveObjectType,
+        links: &[EffectiveLink],
+        req: &InterfaceLink,
+    ) -> bool {
+        if let Some(actual) = links.iter().find(|link| link.id == req.id)
+            && self.link_target_narrows(&actual.target, &req.target)
+            && cardinality_narrows(actual.cardinality, req.cardinality)
+        {
+            return true;
+        }
+        for (&source_name, entry) in &self.types {
+            let ext_links = self
+                .extensions
+                .get(source_name)
+                .into_iter()
+                .flatten()
+                .flat_map(|ext| ext.links.iter());
+            for link in entry.def.links.iter().chain(ext_links) {
+                if link.inverse.as_ref() != Some(&req.id) {
+                    continue;
+                }
+                let reversed = LinkCardinality {
+                    to: link.cardinality.from,
+                    from: link.cardinality.to,
+                    required: false,
+                };
+                if self.link_target_narrows(&object.name, &link.target)
+                    && self.link_target_narrows(source_name, &req.target)
+                    && cardinality_narrows(reversed, req.cardinality)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn link_target_narrows(&self, actual: &ObjectTypeName, expected: &ObjectTypeName) -> bool {
+        if actual == expected {
+            return true;
+        }
+        if let Some(entry) = self.types.get(actual) {
+            let ancestors = self.ancestors(actual);
+            if ancestors.contains(&expected) {
+                return true;
+            }
+            let expected_iface = InterfaceName(expected.0.clone());
+            let mut pending: Vec<&InterfaceName> = entry.def.implements.iter().collect();
+            for ancestor in ancestors {
+                if let Some(parent) = self.types.get(ancestor) {
+                    pending.extend(parent.def.implements.iter());
+                }
+            }
+            let mut visited = BTreeSet::new();
+            while let Some(iface) = pending.pop() {
+                if !visited.insert(iface) {
+                    continue;
+                }
+                if iface == &expected_iface {
+                    return true;
+                }
+                if let Some(iface_entry) = self.interfaces.get(iface) {
+                    pending.extend(iface_entry.def.extends.iter());
+                }
+            }
+            return false;
+        }
+        let actual_iface = InterfaceName(actual.0.clone());
+        let expected_iface = InterfaceName(expected.0.clone());
+        if let Some(entry) = self.interfaces.get(&actual_iface) {
+            let mut pending: Vec<&InterfaceName> = entry.def.extends.iter().collect();
+            let mut visited = BTreeSet::from([&entry.def.name]);
+            while let Some(iface) = pending.pop() {
+                if !visited.insert(iface) {
+                    continue;
+                }
+                if iface == &expected_iface {
+                    return true;
+                }
+                if let Some(iface_entry) = self.interfaces.get(iface) {
+                    pending.extend(iface_entry.def.extends.iter());
+                }
+            }
+        }
+        false
     }
 
     fn requirement_error(
@@ -452,13 +583,33 @@ impl<'a, 'r> State<'a, 'r> {
         }
         let nullable = property.constraints.nullable || actual.chain.iter().any(|c| c.nullable);
         let optional = required.constraints.nullable || contract.chain.iter().any(|c| c.nullable);
-        (nullable && !optional).then_some((
-            codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY,
-            " to be non-null",
-        ))
+        if nullable && !optional {
+            return Some((
+                codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY,
+                " to be non-null",
+            ));
+        }
+        let actual_enum = match actual.resolution {
+            TypeResolution::Base(PropertyType::Enum { values }) => Some(values.as_slice()),
+            TypeResolution::Base(_) | TypeResolution::Registry | TypeResolution::Unresolved => None,
+        };
+        if !interface_constraints_narrow(
+            &property.constraints,
+            &actual.chain,
+            actual_enum,
+            &required.constraints,
+            &contract.chain,
+        ) {
+            return Some((
+                codes::INTERFACE_PROPERTY_TYPE_MISMATCH,
+                " to satisfy the interface's value bounds",
+            ));
+        }
+        None
     }
 
     fn check_registered(&mut self) {
+        self.check_registered_interfaces();
         for (idx, def) in self.model.object_types.iter().enumerate() {
             let idx_str = idx.to_string();
             let root = pointer(self.roots.object_types, &idx_str);
@@ -502,6 +653,72 @@ impl<'a, 'r> State<'a, 'r> {
         }
     }
 
+    fn check_registered_interfaces(&mut self) {
+        for (idx, def) in self.model.interfaces.iter().enumerate() {
+            let idx_str = idx.to_string();
+            let root = pointer(self.roots.interfaces, &idx_str);
+            for (i, other) in def.disjoint_with.iter().enumerate() {
+                if !self.interfaces.contains_key(other) {
+                    self.out.push(error(
+                        crate::interfaces::codes::DISJOINT_VIOLATION,
+                        format!(
+                            "interface '{}' disjointWith '{}' names no interface",
+                            def.name.as_str(),
+                            other.as_str(),
+                        ),
+                        span_at(&root, &["disjointWith", &i.to_string()]),
+                    ));
+                } else if other == &def.name {
+                    self.out.push(error(
+                        crate::interfaces::codes::DISJOINT_VIOLATION,
+                        format!(
+                            "interface '{}' cannot be disjoint with itself",
+                            def.name.as_str()
+                        ),
+                        span_at(&root, &["disjointWith", &i.to_string()]),
+                    ));
+                }
+            }
+            let mut visited = BTreeSet::new();
+            let mut pending = vec![&def.name];
+            while let Some(name) = pending.pop() {
+                if !visited.insert(name) {
+                    continue;
+                }
+                if let Some(entry) = self.interfaces.get(name) {
+                    pending.extend(entry.def.extends.iter());
+                }
+            }
+            let mut reported = BTreeSet::new();
+            for &iface_name in &visited {
+                let Some(entry) = self.interfaces.get(iface_name) else {
+                    continue;
+                };
+                for other in &entry.def.disjoint_with {
+                    if other != iface_name && visited.contains(other) {
+                        let pair = if iface_name <= other {
+                            (iface_name, other)
+                        } else {
+                            (other, iface_name)
+                        };
+                        if reported.insert(pair) {
+                            self.out.push(error(
+                                crate::interfaces::codes::DISJOINT_VIOLATION,
+                                format!(
+                                    "interface '{}' inherits disjoint interfaces '{}' and '{}'",
+                                    def.name.as_str(),
+                                    pair.0.as_str(),
+                                    pair.1.as_str(),
+                                ),
+                                span_at(&root, &["extends"]),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn ancestors(&self, start: &'a ObjectTypeName) -> Vec<&'a ObjectTypeName> {
         let mut out = Vec::new();
         let mut seen = BTreeSet::from([start]);
@@ -539,10 +756,11 @@ impl<'a, 'r> State<'a, 'r> {
                 .is_some_and(|e| e.local == Some(idx))
             {
                 let (object, properties) = self.effective(def, contracts);
+                let links = self.effective_links(def);
                 if check_interfaces && !object.interfaces.is_empty() {
-                    self.check_interface_properties(idx, &object, &properties);
+                    self.check_interface_contracts(idx, &object, &properties, &links);
                 }
-                out.insert(idx, (object, self.effective_links(def)));
+                out.insert(idx, (object, links));
             }
         }
         out
@@ -769,6 +987,126 @@ impl<'a, 'r> State<'a, 'r> {
     }
 }
 
+const fn cardinality_narrows(actual: LinkCardinality, req: LinkCardinality) -> bool {
+    (matches!(actual.to, Multiplicity::One) || matches!(req.to, Multiplicity::Many))
+        && (matches!(actual.from, Multiplicity::One) || matches!(req.from, Multiplicity::Many))
+        && (!req.required || actual.required)
+}
+
+struct EffectiveBounds<'a> {
+    min: Option<norn_ir::Decimal>,
+    max: Option<norn_ir::Decimal>,
+    min_len: Option<u64>,
+    max_len: Option<u64>,
+    patterns: Vec<&'a str>,
+}
+
+fn effective_bounds<'a>(
+    own: &'a PropertyConstraints,
+    chain: &[&'a PropertyConstraints],
+) -> EffectiveBounds<'a> {
+    let mut min: Option<norn_ir::Decimal> = None;
+    let mut max: Option<norn_ir::Decimal> = None;
+    let mut min_len: Option<u64> = None;
+    let mut max_len: Option<u64> = None;
+    let mut patterns: Vec<&'a str> = Vec::new();
+    for c in std::iter::once(own).chain(chain.iter().copied()) {
+        if let Some(v) = c
+            .min
+            .as_ref()
+            .and_then(|d| norn_ir::Decimal::parse(d.as_str()).ok())
+        {
+            min = Some(match min {
+                Some(cur) if cur >= v => cur,
+                _ => v,
+            });
+        }
+        if let Some(v) = c
+            .max
+            .as_ref()
+            .and_then(|d| norn_ir::Decimal::parse(d.as_str()).ok())
+        {
+            max = Some(match max {
+                Some(cur) if cur <= v => cur,
+                _ => v,
+            });
+        }
+        if let Some(v) = c.min_length.as_ref().map(|w| w.0) {
+            min_len = Some(min_len.map_or(v, |cur| cur.max(v)));
+        }
+        if let Some(v) = c.max_length.as_ref().map(|w| w.0) {
+            max_len = Some(max_len.map_or(v, |cur| cur.min(v)));
+        }
+        if let Some(pat) = c.pattern.as_deref() {
+            patterns.push(pat);
+        }
+    }
+    EffectiveBounds {
+        min,
+        max,
+        min_len,
+        max_len,
+        patterns,
+    }
+}
+
+fn interface_constraints_narrow(
+    actual: &PropertyConstraints,
+    actual_chain: &[&PropertyConstraints],
+    actual_enum: Option<&[norn_ir::EnumValue]>,
+    expected: &PropertyConstraints,
+    expected_chain: &[&PropertyConstraints],
+) -> bool {
+    let actual_bounds = effective_bounds(actual, actual_chain);
+    let expected_bounds = effective_bounds(expected, expected_chain);
+    if let Some(emin) = expected_bounds.min
+        && actual_bounds.min.is_none_or(|a| a < emin)
+    {
+        return false;
+    }
+    if let Some(emax) = expected_bounds.max
+        && actual_bounds.max.is_none_or(|a| a > emax)
+    {
+        return false;
+    }
+    if let Some(emin_len) = expected_bounds.min_len {
+        let ok = if let Some(values) = actual_enum {
+            values
+                .iter()
+                .all(|v| u64::try_from(v.value.chars().count()).is_ok_and(|n| n >= emin_len))
+        } else {
+            actual_bounds.min_len.is_some_and(|a| a >= emin_len)
+        };
+        if !ok {
+            return false;
+        }
+    }
+    if let Some(emax_len) = expected_bounds.max_len {
+        let ok = if let Some(values) = actual_enum {
+            values
+                .iter()
+                .all(|v| u64::try_from(v.value.chars().count()).is_ok_and(|n| n <= emax_len))
+        } else {
+            actual_bounds.max_len.is_some_and(|a| a <= emax_len)
+        };
+        if !ok {
+            return false;
+        }
+    }
+    for epat in expected_bounds.patterns {
+        let ok = if let Some(values) = actual_enum {
+            regex_lite::Regex::new(epat)
+                .is_ok_and(|re| values.iter().all(|v| re.is_match(v.value.as_str())))
+        } else {
+            actual_bounds.patterns.contains(&epat)
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> bool {
     if !expected.additivity().is_undeclared() && actual.additivity() != expected.additivity() {
         return false;
@@ -794,7 +1132,7 @@ pub(crate) fn interface_type_narrows(actual: &PropertyType, expected: &PropertyT
                 ..
             },
         ) => {
-            scale == required_scale
+            scale <= required_scale
                 && norn_ir::Rounding::effective(*rounding)
                     == norn_ir::Rounding::effective(*required_rounding)
                 && unit == required_unit
@@ -886,7 +1224,8 @@ fn required_interface_properties_follow_both_inheritance_chains() -> Result<(), 
         ("kind", &additive, &balance, false, mismatch),
         ("kind", &amount, &rounded, false, mismatch),
         ("kind", &rounded, &amount, false, mismatch),
-        ("kind", &amount, &smaller_scale, false, mismatch),
+        ("kind", &amount, &smaller_scale, false, None),
+        ("kind", &smaller_scale, &amount, false, mismatch),
         ("kind", &count, &total, false, None),
         (
             "kind",
@@ -976,4 +1315,181 @@ fn interface_decimals_bind_per_group() -> Result<(), serde_json::Error> {
 
 fn pointer<'a>(root: &'a [&'a str], index: &'a str) -> Vec<&'a str> {
     root.iter().copied().chain(std::iter::once(index)).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn interface_disjoint_links_and_bounds_are_enforced() {
+    use serde_json::json;
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5], |case| match case {
+        0 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+                {"name":"demo.Promise"},
+                {"name":"demo.Right","disjointWith":["demo.Promise"]}
+            ]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+                {"name":"demo.Both","implements":["demo.Promise","demo.Right"]}
+            ]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.code.as_str() == crate::interfaces::codes::DISJOINT_VIOLATION)
+            );
+        }
+        1 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+                {"name":"demo.A","disjointWith":["demo.Ghost"]}
+            ]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(findings.iter().any(|d| {
+                d.code.as_str() == crate::interfaces::codes::DISJOINT_VIOLATION
+                    && d.message.contains("names no interface")
+            }));
+        }
+        2 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+                {"name":"demo.Party"},
+                {"name":"demo.Event","links":[
+                    {"id":"actor","target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}
+                ]}
+            ]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+                {"name":"demo.Person","implements":["demo.Party"]},
+                {"name":"demo.BadEvent","implements":["demo.Event"]}
+            ]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.code.as_str() == codes::MISSING_INTERFACE_LINK)
+            );
+        }
+        3 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+                {"name":"demo.Line"},
+                {"name":"demo.Doc","links":[
+                    {"id":"lines","target":"demo.Line","cardinality":{"to":"many","from":"one"}}
+                ]}
+            ]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+                {"name":"demo.Sheet","implements":["demo.Doc"]},
+                {"name":"demo.SheetRow","implements":["demo.Line"],"links":[
+                    {"id":"doc","target":"demo.Sheet","inverse":"lines","cardinality":{"to":"one","from":"many","required":true}}
+                ]}
+            ]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(findings.is_empty(), "{findings:?}");
+        }
+        4 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+                "name":"demo.Bounded",
+                "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"0","max":"100"}}]
+            }]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+                "name":"demo.Tight","implements":["demo.Bounded"],
+                "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"10","max":"90"}}]
+            }]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(findings.is_empty(), "{findings:?}");
+        }
+        _ => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+                "name":"demo.Bounded",
+                "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"0","max":"100"}}]
+            }]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+                "name":"demo.Loose","implements":["demo.Bounded"],
+                "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"-5","max":"100"}}]
+            }]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.code.as_str() == codes::INTERFACE_PROPERTY_TYPE_MISMATCH)
+            );
+        }
+    });
 }

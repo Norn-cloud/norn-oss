@@ -130,7 +130,16 @@ pub(super) fn action(
         settings: &registry.locals.settings,
         money: Some(&money),
     };
-    let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
+    let mut lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
+    synthesize_snapshots(
+        registry,
+        &action_id,
+        &bindings,
+        &readable,
+        &bound,
+        &mut lowered,
+        spec,
+    )?;
     let read = read_aliases(&lowered);
     let written = lowered
         .writes
@@ -662,6 +671,18 @@ fn targets(
             ));
         }
         let decl = registry.local_or_base_object(&resource.object_type.0);
+        if !entries.is_empty()
+            && resource.mode != BindingMode::Produce
+            && decl.is_some_and(|decl| decl.immutable)
+        {
+            return Err(write_error(
+                prop,
+                format!(
+                    "{} is immutable and cannot be modified after creation",
+                    resource.object_type.0
+                ),
+            ));
+        }
         for (property, expr, at) in entries {
             let mut target = Target {
                 binding: name.to_owned(),
@@ -672,6 +693,31 @@ fn targets(
                 link: None,
             };
             if let Some(declared) = decl.and_then(|decl| decl.properties.get(property)) {
+                if declared.through.is_some() {
+                    return Err(write_error(
+                        at,
+                        format!(
+                            "{property:?} is a T.through read-through property and cannot be written directly"
+                        ),
+                    ));
+                }
+                if declared.snapshot.is_some() {
+                    return Err(write_error(
+                        at,
+                        format!(
+                            "{property:?} is a T.snapshot property captured automatically on creation; do not write it manually"
+                        ),
+                    ));
+                }
+                if declared.create_only && resource.mode != BindingMode::Produce {
+                    return Err(write_error(
+                        at,
+                        format!(
+                            "{property:?} is createOnly and cannot be written on an existing {}",
+                            resource.object_type.0
+                        ),
+                    ));
+                }
                 target.ty = declared.ty.clone();
                 out.push(target);
                 continue;
@@ -719,6 +765,92 @@ fn targets(
         }
     }
     Ok((out, bound))
+}
+
+fn synthesize_snapshots(
+    registry: &Registry,
+    action_id: &str,
+    bindings: &[ResourceBinding],
+    readable: &BTreeMap<String, ObjectTypeName>,
+    bound: &[LinkWriteDecl],
+    lowered: &mut Lowered,
+    spec: P<Node>,
+) -> Result<(), CompileError> {
+    use norn_ir::v2::core::{Block, Let, Literal, Op, ReadPath};
+    use norn_ir::v2::idx::{Idx as _, IdxVec, ValueId};
+
+    for resource in bindings {
+        if resource.mode != BindingMode::Produce {
+            continue;
+        }
+        let Some(decl) = registry.local_or_base_object(&resource.object_type.0) else {
+            continue;
+        };
+        for (prop_name, prop) in &decl.properties {
+            let Some(snap) = &prop.snapshot else {
+                continue;
+            };
+            let Some((first_hop, rest_hops)) = snap.hops.split_first() else {
+                continue;
+            };
+            let linked = bound
+                .iter()
+                .find(|lw| lw.alias == resource.name && lw.link == first_hop.0);
+            let op = if let Some(target_alias) = linked
+                .and_then(|lw| lw.target_binding.as_deref())
+                .filter(|alias| readable.contains_key(*alias))
+            {
+                Op::Read {
+                    path: ReadPath {
+                        alias: target_alias.to_owned(),
+                        hops: rest_hops.to_vec(),
+                        property: snap.property.clone(),
+                    },
+                }
+            } else if linked.is_none() && matches!(prop.ty, CoreType::Option { .. }) {
+                Op::Const {
+                    value: Literal::None,
+                }
+            } else {
+                return Err(write_error(
+                    spec,
+                    format!(
+                        "snapshot property {}.{prop_name} requires binding link {:?} to a pinned or consumed object when producing {}",
+                        resource.object_type.0, first_hop.0, resource.name
+                    ),
+                ));
+            };
+            let id = ValueId::from_raw(0);
+            let core = CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![Let {
+                        id,
+                        ty: prop.ty.clone(),
+                        op,
+                    }],
+                    result: id,
+                },
+            };
+            lowered.writes.push((
+                Target {
+                    binding: resource.name.clone(),
+                    object_type: resource.object_type.clone(),
+                    property: prop_name.clone(),
+                    ty: prop.ty.clone(),
+                    value: spec,
+                    link: None,
+                },
+                Pending {
+                    rule_id: format!("{action_id}.write.{}.{prop_name}", resource.name),
+                    output: prop.ty.clone(),
+                    core,
+                },
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn write_error(node: P<Node>, message: impl Into<String>) -> CompileError {

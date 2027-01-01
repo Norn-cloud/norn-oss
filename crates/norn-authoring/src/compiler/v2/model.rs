@@ -37,6 +37,13 @@ pub struct PropertyContract {
     pub additivity: norn_ir::PropertyAdditivity,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkFieldPath {
+    pub hops: Vec<norn_ir::LinkId>,
+    pub property: PropertyId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PropertyDecl {
@@ -48,6 +55,12 @@ pub struct PropertyDecl {
     pub markings: Vec<MarkingId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prose: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<LinkFieldPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<LinkFieldPath>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -64,6 +77,8 @@ pub struct LifecycleDecl {
     pub initial: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub endings: Vec<LifecycleEnding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub immutable: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -102,6 +117,8 @@ pub struct ObjectDecl {
     pub implements: Vec<InterfaceName>,
     #[serde(skip_serializing_if = "ConsumptionMode::is_unrestricted")]
     pub consumption: ConsumptionMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub immutable: bool,
     pub properties: BTreeMap<String, PropertyDecl>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, LinkDecl>,
