@@ -52,6 +52,9 @@ mod saved_values;
 #[cfg(feature = "native")]
 #[path = "../tests/setting_dates.rs"]
 mod setting_dates;
+#[cfg(feature = "native")]
+#[path = "../tests/search_follow.rs"]
+mod search_follow;
 #[path = "../tests/sql_engine.rs"]
 mod sql_engine;
 #[path = "../tests/transparency.rs"]

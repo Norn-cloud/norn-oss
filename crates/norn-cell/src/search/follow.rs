@@ -9,8 +9,6 @@ use crate::engine::SqlEngine;
 use crate::{CellError, HostReader, HostStore, MAIN_WORLD, ObjectRecord};
 
 const RECORDS_TOGETHER: usize = 32;
-const RECORDS_PER_ANSWER: usize = 1_024;
-const BYTES_PER_ANSWER: usize = 524_288;
 const BYTES_PER_RECORD: usize = 262_144;
 const RECEIPTS_TOGETHER: usize = 32;
 const FILTER_BYTES: usize = 256;
@@ -45,6 +43,21 @@ pub struct SearchChanges {
     pub removed: Vec<Removed>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnswerLimits {
+    pub records: usize,
+    pub bytes: usize,
+}
+
+impl Default for AnswerLimits {
+    fn default() -> Self {
+        Self {
+            records: 1_024,
+            bytes: 524_288,
+        }
+    }
+}
+
 struct Row {
     object_type: String,
     object_id: String,
@@ -58,6 +71,7 @@ struct Gathering<'a, E: SqlEngine> {
     kinds: BTreeMap<String, BTreeMap<String, bool>>,
     documents: Vec<SearchDocument>,
     removed: Vec<Removed>,
+    limits: AnswerLimits,
     seen: usize,
     bytes: usize,
 }
@@ -126,8 +140,8 @@ impl<E: SqlEngine> Gathering<'_, E> {
 
     const fn has_room(&self, bytes: usize) -> bool {
         self.seen == 0
-            || (self.seen < RECORDS_PER_ANSWER
-                && self.bytes.saturating_add(bytes) <= BYTES_PER_ANSWER)
+            || (self.seen < self.limits.records
+                && self.bytes.saturating_add(bytes) <= self.limits.bytes)
     }
 
     fn take(&mut self, rows: &[Row], commit_seq: u64) -> Result<usize, CellError> {
@@ -284,6 +298,7 @@ impl<E: SqlEngine> HostStore<E> {
         &self,
         authority: &CallerAuthority,
         followed: Option<&Followed>,
+        limits: AnswerLimits,
     ) -> Result<SearchChanges, CellError> {
         self.read().in_snapshot(|| {
             let reader = self.read();
@@ -306,6 +321,7 @@ impl<E: SqlEngine> HostStore<E> {
                 kinds: BTreeMap::new(),
                 documents: Vec::new(),
                 removed: Vec::new(),
+                limits,
                 seen: 0,
                 bytes: 0,
             };

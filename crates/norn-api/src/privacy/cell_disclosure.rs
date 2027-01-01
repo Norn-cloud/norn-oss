@@ -126,6 +126,10 @@ pub(crate) fn search_changes<E: SqlEngine>(
         ClassificationLabel::default(),
     );
     store
-        .search_changes(&authority, followed)
+        .search_changes(
+            &authority,
+            followed,
+            norn_cell::search::AnswerLimits::default(),
+        )
         .map_err(disclosure_refusal)
 }

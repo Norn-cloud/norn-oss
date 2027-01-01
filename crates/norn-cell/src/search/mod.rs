@@ -16,7 +16,7 @@ pub mod types;
 mod visibility_core;
 
 pub use analyzer::{extract_trigrams, fold, tokenize};
-pub use follow::{Followed, Removed, SearchChanges};
+pub use follow::{AnswerLimits, Followed, Removed, SearchChanges};
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 pub use revision_core::{LiveDocRef, selects_live_revision};
 pub use scoring::{
