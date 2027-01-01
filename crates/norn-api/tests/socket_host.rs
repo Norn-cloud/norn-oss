@@ -8,7 +8,7 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -382,12 +382,13 @@ fn large_requests_never_wait_for_each_other(tc: hegel::TestCase) {
             let mut status = [0; 12];
             sent.is_ok() && stream.read_exact(&mut status).is_ok() && &status == b"HTTP/1.1 200"
         };
-        let finished = std::thread::scope(|scope| {
-            let uploads: Vec<_> = (0..many).map(|_| scope.spawn(upload)).collect();
-            let finished = uploads.into_iter().map(|upload| upload.join().unwrap());
-            finished.filter(|finished| *finished).count()
+        let finished = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..many {
+                scope.spawn(|| finished.fetch_add(usize::from(upload()), Ordering::AcqRel));
+            }
         });
-        assert!(finished > 0);
+        assert!(finished.into_inner() > 0);
         assert!(begun.elapsed() < Duration::from_secs(10));
     });
 }
