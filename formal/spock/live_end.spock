@@ -8,12 +8,12 @@ type Seat = | Out | Waiting | Checked | Holding
 struct State {
     seat: Seat, issued: Int, copied: Int, held: Int, queued: Int,
     now: Int, data: Int, epoch: Int, swept: Int, unswept: Bool,
-    ended_at: Int, data_at_end: Int, restarted: Bool, sent_to_new: Bool, sent_since_restart: Bool,
+    ended_at: Int, data_at_end: Int, restarted: Bool, restored: Bool, sent_to_new: Bool, sent_since_restart: Bool,
 }
 impl State {
     action init() -> State {
         State { seat: Out, issued: 0, copied: 0 - 1, held: 0, queued: 0, now: 1, data: 1, epoch: 0,
-            swept: 0, unswept: false, ended_at: 0, data_at_end: 0, restarted: false, sent_to_new: false,
+            swept: 0, unswept: false, ended_at: 0, data_at_end: 0, restarted: false, restored: false, sent_to_new: false,
             sent_since_restart: false }
     }
     fn counts(self) -> Bool {
@@ -52,7 +52,7 @@ impl State {
         require self.queued > 0;
         let to_new = self.ended_at > 0 && self.issued > self.ended_at;
         Self { ..self, queued: 0, sent_to_new: self.sent_to_new || to_new,
-            sent_since_restart: self.sent_since_restart || (to_new && self.restarted) }
+            sent_since_restart: self.sent_since_restart || (to_new && self.restored) }
     }
     action end(self) -> State {
         require self.ended_at == 0;
@@ -66,7 +66,7 @@ impl State {
     action restart(self) -> State {
         require !self.restarted;
         let next = self.empty();
-        Self { ..next, restarted: true, swept: 0, unswept: false,
+        Self { ..next, restarted: true, restored: self.ended_at > 0, swept: 0, unswept: false,
             epoch: if END_KEPT_IN_MEMORY { 0 } else { self.epoch } }
     }
     action next(self) -> State {

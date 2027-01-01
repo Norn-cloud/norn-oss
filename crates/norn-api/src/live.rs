@@ -71,6 +71,7 @@ const HELD_STEP: usize = 2 * 1_024 * 1_024;
 const SHARED_OVERHEAD: usize = 2 * size_of::<usize>();
 const MAX_RECENT_COMMITS: usize = 64;
 const MAX_WRITERS: usize = 4_096;
+const UNKNOWN: u64 = u64::MAX;
 const UNCONFIRMED_BYTES: usize = 16 * 1_024;
 const CONFIRM: &str = r#"{"type":"confirm"}"#;
 
@@ -120,15 +121,15 @@ pub struct Written {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Position {
-    head: u64,
+    head: Option<u64>,
     rules: Rules,
 }
 
 pub trait LiveCell {
     fn now_ms(&self) -> u64;
-    fn head(&self) -> u64;
+    fn head(&self) -> Option<u64>;
     fn rules(&self) -> Rules;
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)>;
+    fn written_after(&self, seq: u64) -> Option<Vec<(u64, Written)>>;
     fn ask(&self, question: &Question) -> Reply;
 
     fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal>;
@@ -297,7 +298,7 @@ impl Answer {
 #[derive(Clone, Copy)]
 struct Read {
     epoch: u64,
-    seq: u64,
+    seq: Option<u64>,
     at: u64,
 }
 
@@ -441,6 +442,30 @@ struct Recent {
     rows: VecDeque<(u64, Written)>,
 }
 
+impl Recent {
+    fn list(&mut self, cell: &dyn LiveCell, head: u64) {
+        if self.to == 0 {
+            self.from = head.saturating_sub(1);
+            self.to = self.from;
+        }
+        if head <= self.to {
+            return;
+        }
+        if let Some(written) = cell.written_after(self.to) {
+            self.rows.extend(written);
+        } else {
+            self.rows.clear();
+            self.from = head;
+        }
+        self.to = head;
+        while self.rows.len() > MAX_RECENT_COMMITS {
+            if let Some((seq, _)) = self.rows.pop_front() {
+                self.from = seq;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Writers {
     others: u64,
@@ -484,7 +509,8 @@ impl LiveReads {
         cell: &dyn LiveCell,
         writer: Option<&str>,
     ) -> bool {
-        let moved = cell.position() != *before;
+        let now = cell.position();
+        let moved = now.head.is_none() || now != *before;
         if moved {
             self.committed(cell, writer);
         }
@@ -492,7 +518,7 @@ impl LiveReads {
     }
 
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
-        self.committed_together(cell, &[(writer, cell.head())]);
+        self.committed_together(cell, &[(writer, cell.head().unwrap_or(UNKNOWN))]);
     }
 
     pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {
@@ -502,20 +528,12 @@ impl LiveReads {
             writers.wrote(*writer, *seq);
         }
         drop(writers);
-        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
-        if recent.to == 0 {
-            recent.from = head.saturating_sub(1);
-            recent.to = recent.from;
+        if let Some(head) = head {
+            self.recent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .list(cell, head);
         }
-        let written = cell.written_after(recent.to);
-        recent.rows.extend(written);
-        recent.to = recent.to.max(head);
-        while recent.rows.len() > MAX_RECENT_COMMITS {
-            if let Some((seq, _)) = recent.rows.pop_front() {
-                recent.from = seq;
-            }
-        }
-        drop(recent);
         self.counted();
     }
 
@@ -538,10 +556,16 @@ impl LiveReads {
             .to
     }
 
-    fn last_write_of(&self, person: Option<&LocalActor>) -> u64 {
+    fn last_write_of(&self, person: Option<&LocalActor>, cell: &dyn LiveCell) -> u64 {
         let writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
         let person = person.map(|actor| actor.user_id.clone());
-        writers.last.get(&person).copied().unwrap_or(writers.others)
+        let known = writers.last.get(&person).copied().unwrap_or(writers.others);
+        drop(writers);
+        if known == UNKNOWN {
+            cell.head().unwrap_or(UNKNOWN)
+        } else {
+            known
+        }
     }
 
     #[must_use]
@@ -577,6 +601,7 @@ impl LiveReads {
         let now = cell.now_ms();
         if let Some(read) = held.read
             && read.epoch == self.epoch()
+            && read.seq.is_some()
             && read.seq == cell.head()
             && now.saturating_sub(read.at) < SHARED_FOR_MS
             && let Some(latest) = held.answers.back()
@@ -645,8 +670,8 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
         self.clock_ms()
     }
 
-    fn head(&self) -> u64 {
-        self.head_commit_seq().unwrap_or(0)
+    fn head(&self) -> Option<u64> {
+        self.head_commit_seq()
     }
 
     fn rules(&self) -> Rules {
@@ -657,10 +682,8 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
         }
     }
 
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
-        let Ok(cell) = self.host().cell() else {
-            return Vec::new();
-        };
+    fn written_after(&self, seq: u64) -> Option<Vec<(u64, Written)>> {
+        let cell = self.host().cell().ok()?;
         let reader = cell.owner().read();
         let model = reader.model();
         let names = model
@@ -668,10 +691,12 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
             .map(|kind| kind.name.as_str())
             .chain(model.interfaces().map(|kind| kind.name.as_str()))
             .collect::<Vec<_>>();
-        let receipts = reader
-            .receipts_after(seq, MAX_RECENT_COMMITS)
-            .unwrap_or_default();
-        receipts
+        let most = MAX_RECENT_COMMITS.saturating_add(1);
+        let receipts = reader.receipts_after(seq, most).ok()?;
+        if receipts.len() == most {
+            return None;
+        }
+        let rows = receipts
             .into_iter()
             .flat_map(|receipt| {
                 let at = receipt.body.commit_seq;
@@ -690,8 +715,8 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
                         key: row.key,
                     },
                 )
-            })
-            .collect()
+            });
+        Some(rows.collect())
     }
 
     fn ask(&self, question: &Question) -> Reply {
@@ -991,7 +1016,7 @@ impl LiveSession {
     }
 
     fn catch_up(&mut self, reads: &LiveReads, cell: &dyn LiveCell, id: &str) -> Vec<Outgoing> {
-        let own = reads.last_write_of(self.actor.as_ref());
+        let own = reads.last_write_of(self.actor.as_ref(), cell);
         let unseen = |held: &Subscription| held.covers < Some(own) || held.sent.is_none();
         let mut out = self.refresh_where(reads, cell, unseen);
         if closes(&out) {
@@ -1091,7 +1116,7 @@ impl LiveSession {
             });
             return Vec::new();
         };
-        subscription.covers = Some(read.seq);
+        subscription.covers = read.seq;
         subscription.read_at = read.at;
         let told = subscription.behind.take().is_some_and(|behind| behind.told);
         if answer.status == 401 {
@@ -1122,7 +1147,8 @@ impl LiveSession {
         let recent = reads.written_after(self.glanced);
         self.glanced = recent
             .as_ref()
-            .map_or_else(|| cell.head(), |(head, _)| *head);
+            .map_or_else(|| cell.head(), |(head, _)| Some(*head))
+            .unwrap_or(self.glanced);
         let rebound = self.follow_rules(reads, cell);
         let moved = rebound.is_some();
         let wanted = |held: &Subscription| {
@@ -1152,7 +1178,13 @@ impl LiveSession {
         self.pulsing = Some(cell.now_ms());
         self.glanced = self.glanced.max(reads.latest());
         let mut out = self.follow_rules(reads, cell).unwrap_or_default();
-        self.due = self.subscriptions.keys().cloned().collect();
+        let waiting = std::mem::take(&mut self.due);
+        let held = |id: &String| self.subscriptions.contains_key(id);
+        let waiting = waiting.into_iter().filter(held).collect::<VecDeque<_>>();
+        let others = self.subscriptions.keys();
+        let others = others.filter(|id| !waiting.contains(id)).cloned();
+        let others = others.collect::<Vec<_>>();
+        self.due = waiting.into_iter().chain(others).collect();
         self.finish_round(cell, &mut out);
         out
     }

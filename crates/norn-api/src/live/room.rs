@@ -11,7 +11,7 @@ use super::sign_in::{Asserted, SignIn};
 use super::text::Purpose;
 use super::{
     ACCESS_UNKNOWN, Inbox, LiveCell, LiveReads, LiveSession, Outgoing, PULSE_MS, Position,
-    QUIET_MS, SIGNED_OUT, TOO_SLOW, TOO_SLOW_MS,
+    QUIET_MS, SIGNED_OUT, TOO_SLOW, TOO_SLOW_MS, UNKNOWN,
 };
 use crate::auth_lease::AuthLease;
 use crate::http_server::PrincipalResolver;
@@ -115,7 +115,9 @@ struct Taken<O> {
 struct Table<O> {
     next: u64,
     seats: BTreeMap<u64, Taken<O>>,
+    first: VecDeque<u64>,
     ready: VecDeque<u64>,
+    first_had_a_turn: bool,
     wakes: BTreeSet<(u64, u64)>,
     pulses: u64,
     pulse_at: Option<u64>,
@@ -149,7 +151,7 @@ impl<O> Table<O> {
             Place::Idle => {
                 taken.place = Place::Ready;
                 if first {
-                    self.ready.push_front(id);
+                    self.first.push_back(id);
                 } else {
                     self.ready.push_back(id);
                 }
@@ -157,6 +159,20 @@ impl<O> Table<O> {
             Place::Served => taken.place = Place::ServedAgain,
             Place::Ready | Place::ServedAgain => {}
         }
+    }
+
+    fn next_ready(&mut self) -> Option<u64> {
+        let others_wait = !self.ready.is_empty();
+        self.first_had_a_turn = !self.first.is_empty() && !(self.first_had_a_turn && others_wait);
+        if self.first_had_a_turn {
+            self.first.pop_front()
+        } else {
+            self.ready.pop_front()
+        }
+    }
+
+    fn all_served(&self) -> bool {
+        self.first.is_empty() && self.ready.is_empty()
     }
 
     fn sleep(&mut self, id: u64, at: Option<u64>) {
@@ -196,7 +212,7 @@ impl<O> Table<O> {
         if self.seats.is_empty() {
             return Pause::Empty;
         }
-        if !self.ready.is_empty() {
+        if !self.all_served() {
             return Pause::More;
         }
         let first = self.wakes.first().map(|(at, _)| *at);
@@ -224,7 +240,9 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             table: Mutex::new(Table {
                 next: 0,
                 seats: BTreeMap::new(),
+                first: VecDeque::new(),
                 ready: VecDeque::new(),
+                first_had_a_turn: false,
                 wakes: BTreeSet::new(),
                 pulses: 0,
                 pulse_at: None,
@@ -345,7 +363,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     }
 
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
-        self.committed_together(cell, &[(writer, cell.head())]);
+        self.committed_together(cell, &[(writer, cell.head().unwrap_or(UNKNOWN))]);
     }
 
     pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {
@@ -409,6 +427,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     pub fn close_all(&self, code: u16, reason: &'static str) {
         let mut table = self.table();
         let seats = std::mem::take(&mut table.seats);
+        table.first.clear();
         table.ready.clear();
         table.wakes.clear();
         table.renewals.clear();
@@ -448,9 +467,9 @@ impl<O: Outlet + 'static> LiveRoom<O> {
 
     pub fn rest(&self, longest: Duration) {
         let table = self.table();
-        let _rested = self.rung.wait_timeout_while(table, longest, |table| {
-            table.ready.is_empty() && !table.closed
-        });
+        let _rested = self
+            .rung
+            .wait_timeout_while(table, longest, |table| table.all_served() && !table.closed);
     }
 
     #[must_use]
@@ -467,7 +486,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                 break;
             }
             let mut table = self.table();
-            let Some(id) = table.ready.pop_front() else {
+            let Some(id) = table.next_ready() else {
                 break;
             };
             let Some(taken) = table.seats.get_mut(&id) else {
@@ -527,7 +546,9 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             }
             step = self.serve(seat, cell, (clock, pulses));
         }
-        seat.1.outlet.filled();
+        if !matches!(step, Step::Ended(..)) {
+            seat.1.outlet.filled();
+        }
         step
     }
 
