@@ -179,10 +179,10 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
         check_record((model, view), (&stored_as, &write.key), after, relinked)?;
     }
     for (stored_as, key) in relinked {
-        let version = view
-            .version(stored_as.as_fact_key())
+        let kept = view
+            .concrete(stored_as.as_fact_key())
             .map_err(CommitError::Host)?;
-        if version != FactVersion::ABSENT {
+        if kept.is_some() {
             check_record((model, view), (&stored_as, key), After::Same, true)?;
         }
     }

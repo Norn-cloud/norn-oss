@@ -783,7 +783,7 @@ where
         .collect();
     let mut deciding = Vec::new();
     for row in &may_relink {
-        deciding.extend(change::read_by_links(catalog, row)?);
+        deciding.extend(change::read_by_links(&*host, catalog, row)?);
     }
     produced.snapshot(catalog, deciding.iter(), &mut snapshot)?;
     compared.extend(deciding);
@@ -1102,7 +1102,9 @@ where
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
         for row in &may_relink {
-            if link_writes.iter().any(|link| link.key.source == row.key) {
+            if owned.owns_rows(&row.name)
+                || link_writes.iter().any(|link| link.key.source == row.key)
+            {
                 change::check_relinked(catalog, row)?;
             }
         }

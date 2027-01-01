@@ -10,7 +10,7 @@ use crate::decision_commit::{DecisionRefusal, TypeCatalog};
 use crate::refusal::{CREATE_ONLY_FIELD, IMMUTABLE_OBJECT, RefusalCategory};
 
 use super::super::types::ActionRefusal;
-use super::bind::state;
+use super::bind::{MAX_LINK_KEY_BYTES, state};
 use super::rules::Snapshot;
 use super::{Bound, Refused, typed, unwired};
 
@@ -129,12 +129,27 @@ pub(super) fn check_named<X>(
         })
 }
 
-pub(super) fn read_by_links<X>(
+pub(super) fn read_by_links<H: CellHost + ?Sized>(
+    host: &H,
     catalog: &TypeCatalog<'_>,
     row: &Bound,
-) -> Result<Vec<ReadPath>, Refused<X>> {
-    let freezing = rules_of(catalog, &row.key.object_type)?.freezing();
-    Ok(freezing
+) -> Result<Vec<ReadPath>, Refused<H::Error>> {
+    let rules = rules_of(catalog, &row.key.object_type)?;
+    let kept = host
+        .load_reference(&row.key, MAX_LINK_KEY_BYTES)
+        .map_err(super::super::host_failure)?
+        .and_then(|kept| kept.concrete_type);
+    if let Some(kept) = kept.filter(|kept| *kept != row.key.object_type) {
+        let kept = rules_of(catalog, &kept)?;
+        if kept.append_only() != rules.append_only() || !kept.freezing().eq(rules.freezing()) {
+            return Err(unwired(&format!(
+                "{} is bound by a type that doesn't state all its change rules",
+                row.name
+            )));
+        }
+    }
+    Ok(rules
+        .freezing()
         .map(|lifecycle| ReadPath {
             alias: row.name.clone(),
             hops: Vec::new(),
