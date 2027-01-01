@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt as _;
+
 use rusqlite::config::DbConfig;
 
 use super::*;
@@ -309,6 +311,30 @@ fn refusal(desk: &Desk) -> Outcome<String> {
     }
 }
 
+fn only_the_store_may_be_shared(path: &Path, step: ConversionStep, rights: u32) -> Outcome<()> {
+    let whole = path.file_name().and_then(|name| name.to_str());
+    let whole = whole.ok_or("a name")?;
+    let ready = matches!(step, ConversionStep::Compared | ConversionStep::Marked);
+    for file in std::fs::read_dir(path.parent().ok_or("a folder")?)? {
+        let file = file?;
+        let name = file.file_name();
+        let name = name.to_str().ok_or("a name")?;
+        let Some(ending) = name.strip_prefix(whole) else {
+            continue;
+        };
+        if ["-wal", "-shm", "-journal"].contains(&ending) {
+            continue;
+        }
+        let shared = ending.is_empty() || (ready && ending == ".converting-21");
+        let held = file.metadata()?.permissions().mode() & 0o777;
+        let expected = if shared { rights } else { 0o600 };
+        if held != expected {
+            return Err(format!("{step:?} {name}: {held:o} instead of {expected:o}").into());
+        }
+    }
+    Ok(())
+}
+
 fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
@@ -364,7 +390,13 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     }
     let _known: i64 = idle.query_row("SELECT COUNT(*) FROM _norn_meta", [], |row| row.get(0))?;
     let stop = *STEPS.get(draw(tc, 0..STEPS.len())).ok_or("a step")?;
+    let rights = *[0o600, 0o640, 0o644]
+        .get(draw(tc, 0..3_usize))
+        .ok_or("rights")?;
+    std::fs::set_permissions(&desk.path, std::fs::Permissions::from_mode(rights))?;
     let told = convert_store_with(&desk.path, &mut |step| {
+        only_the_store_may_be_shared(&desk.path, step, rights)
+            .map_err(|error| CellError::Engine(error.to_string()))?;
         if step == stop { Err(stopped()) } else { Ok(()) }
     });
     let told = told.err().ok_or("the move did not stop")?.to_string();
@@ -387,6 +419,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     assert_eq!(log.is_ok_and(|log| log.len() > 0), full_log);
     if !moved {
         let done = convert_store(&desk.path)?;
+        only_the_store_may_be_shared(&desk.path, ConversionStep::Replaced, rights)?;
         assert_eq!(usize::try_from(done.versions)?, charges.versions.len());
         assert!(is_older(&done.backup, storage)?, "{stop:?}");
         assert_eq!(convert_store(&done.backup)?.versions, done.versions);
@@ -407,6 +440,90 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     assert_eq!(held.collect::<Vec<_>>(), charges.receipts);
     desk.write(tc)?;
     Ok(())
+}
+
+fn another_text(engine: &NativeEngine, row: &[SqlValue]) -> Outcome<(SqlValue, String)> {
+    let read = r#"SELECT "snapshot" FROM "_norn_fact_values" WHERE "id" = ?1 AND "version" = ?2"#;
+    let saved = engine.query(read, row)?;
+    let saved = saved.first().and_then(|row| row.first()).ok_or("a text")?;
+    let mut snapshot: Json = serde_json::from_str(&decode_payload(engine, saved)?)?;
+    snapshot["scope"] = json!("another scope");
+    let snapshot: crate::history::FactSnapshot = serde_json::from_value(snapshot)?;
+    let (text, hash) = canonical_json_and_hash(&snapshot)?;
+    let text = encode_payload(&text, None, engine.payload_limit())?;
+    Ok((text, hash))
+}
+
+fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
+    desk.install()?;
+    for (many, body) in [(65, "seed"), (3, "sent"), (2, "last")] {
+        let rows = (0..many).map(|record| desk.record(record, body)).collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    let _charges = as_before(&mut desk, STORAGE_VERSION, draw(tc, 1..4_u64))?;
+    let place = r#"WHERE "id" = ?1 AND "version" = ?2"#;
+    let all = "AND ?2 IS NOT NULL AND ?3 IS NOT NULL AND ?4 IS NOT NULL";
+    let damages = [
+        None,
+        Some(format!(r#"DELETE FROM "_norn_fact_values" {place}"#)),
+        Some(format!(
+            r#"UPDATE "_norn_fact_values" SET "commit_seq" = "commit_seq" + 1 {place}"#
+        )),
+        Some(format!(
+            r#"UPDATE "_norn_fact_values" SET "commit_seq" = "commit_seq" - 1 {place}"#
+        )),
+        Some(format!(
+            r#"UPDATE "_norn_fact_values" SET "version" = 9 {place}"#
+        )),
+        Some(format!(
+            r#"UPDATE "_norn_fact_values" SET "hash" = ?4 {place}"#
+        )),
+        Some(format!(
+            r#"UPDATE "_norn_fact_values" SET "snapshot" = ?3 {place}"#
+        )),
+        Some(format!(
+            r#"UPDATE "_norn_fact_values" SET "snapshot" = ?3, "hash" = ?4 {place}"#
+        )),
+        Some(r#"UPDATE "_norn_version" SET "version" = "version" + ?2 WHERE "id" = ?1"#.to_owned()),
+        Some(r#"DELETE FROM "_norn_version" WHERE "id" = ?1"#.to_owned()),
+    ];
+    for (kind, damage) in damages.iter().enumerate() {
+        for version in [1_i64, 2] {
+            let copy = folder.path().join(format!("{kind}-{version}.sqlite"));
+            std::fs::copy(&desk.path, &copy)?;
+            let engine = NativeEngine::configured(rusqlite::Connection::open(&copy)?)?;
+            let found = engine.query(
+                r#"SELECT "id", "version" FROM "_norn_fact_values" WHERE "version" = ?1 ORDER BY rowid DESC LIMIT 1"#,
+                &[version.into()],
+            )?;
+            let row = found.first().ok_or("a version")?;
+            if let Some(damage) = damage {
+                let (text, hash) = another_text(&engine, row)?;
+                let given = [row.as_slice(), &[text, hash.into()]].concat();
+                engine.execute(&format!("{damage} {all}"), &given)?;
+                assert_eq!(engine.conn.changes(), 1, "{damage}");
+            }
+            drop(engine);
+            let told = convert_store(&copy);
+            assert_eq!(
+                told.is_err(),
+                damage.is_some(),
+                "{damage:?} {version}: {told:?}"
+            );
+            assert_eq!(is_older(&copy, STORAGE_VERSION)?, damage.is_some());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_store_with_a_damaged_older_history_is_not_converted() {
+    assert_hegel(4, |tc| {
+        a_damaged_older_store_is_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 fn a_long_commit_keeps_its_versions_whole(tc: &TestCase) -> Outcome<()> {

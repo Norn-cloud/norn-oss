@@ -12,7 +12,7 @@ use super::{Rest, Row, TABLE};
 use crate::action_sight::Sight;
 use crate::codec::{canonical_json, hash_json};
 use crate::commit_log::stored_rows;
-use crate::compression::{PackDictionary, decode_payload, encode_payload_with_conn};
+use crate::compression::{PackDictionary, decode_payload, encode_wrapped};
 use crate::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue, params_ref};
 use crate::engine_release::{
     EXPORTS, EngineStamp, LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, StoredVersion, admit,
@@ -99,13 +99,7 @@ pub fn convert_store_with(
     let versions = moving.build(&from, &next)?;
     after(ConversionStep::Built)?;
     moving.compare(&from, &next)?;
-    std::fs::set_permissions(
-        &next,
-        std::fs::metadata(path)
-            .map_err(|error| failed(&error))?
-            .permissions(),
-    )
-    .map_err(|error| failed(&error))?;
+    rights_of(path, &next).map_err(|error| failed(&error))?;
     moving.synced(&next)?;
     after(ConversionStep::Compared)?;
     moving.mark(&from, &stamp)?;
@@ -127,6 +121,30 @@ fn stopped(reason: &str) -> CellError {
 
 fn backwards() -> CellError {
     stopped("its stamp names a newer layout")
+}
+
+fn only_for_the_owner(path: &Path) -> Result<(), CellError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)
+        .map(|_file| ())
+        .map_err(|error| failed(&error))
+}
+
+fn rights_of(path: &Path, next: &Path) -> std::io::Result<()> {
+    let wanted = std::fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let made = std::fs::metadata(next)?;
+        if (made.uid(), made.gid()) != (wanted.uid(), wanted.gid()) {
+            std::os::unix::fs::chown(next, Some(wanted.uid()), Some(wanted.gid()))?;
+        }
+    }
+    std::fs::set_permissions(next, wanted.permissions())
 }
 
 fn beside(path: &Path, ending: &str) -> PathBuf {
@@ -269,6 +287,7 @@ impl Moving {
         for ending in ["", "-journal", "-wal", "-shm"] {
             self.removed(&beside(to, ending))?;
         }
+        only_for_the_owner(to)?;
         from.backup_to_file(to)?;
         let copy = NativeEngine::configured(Connection::open(to)?)?;
         self.run(
@@ -368,11 +387,21 @@ impl Moving {
             while let Some((_, place)) = places.next_if(|(at, _)| *at == commit) {
                 versions.push(older(from, place)?);
             }
+            as_listed(&old.record.receipt.body, &versions)?;
             move_commit(to, &old, &versions, dictionary.as_ref())?;
             moved = moved.saturating_add(u64::try_from(versions.len()).unwrap_or(u64::MAX));
         }
         if places.next().is_some() {
             return Err(stopped("a version has no commit"));
+        }
+        let gaps: i64 = self.one(
+            &to.conn,
+            &format!(
+                r#"SELECT COUNT(*) FROM "{VERSIONS}" AS v WHERE (v."version", v."version") IS NOT (SELECT COUNT(*), MAX(r."version") FROM "{TABLE}" AS r WHERE r."subject" = v."subject")"#
+            ),
+        )?;
+        if gaps != 0 {
+            return Err(stopped("a record does not have all its versions"));
         }
         Ok(moved)
     }
@@ -543,13 +572,15 @@ fn older(engine: &NativeEngine, place: i64) -> Result<Older, CellError> {
                 return Err(unproven_snapshot());
             }
         }
-        if to_u64(row.get(4)?, "fact version")? != snapshot.version {
+        let hash: String = row.get(7)?;
+        if to_u64(row.get(4)?, "fact version")? != snapshot.version || hash_json(&snapshot)? != hash
+        {
             return Err(unproven_snapshot());
         }
         Ok(Older {
             world: snapshot.world.clone(),
             commit_seq: row.get(5)?,
-            hash: row.get(7)?,
+            hash,
             charge: row.get(8)?,
             snapshot,
         })
@@ -684,6 +715,36 @@ fn older_commit(
     })
 }
 
+fn as_listed(body: &ReceiptBody, versions: &[Older]) -> Result<(), CellError> {
+    let mut listed: BTreeMap<_, _> = body
+        .written
+        .iter()
+        .filter_map(|row| {
+            let place = (row.object_type.as_str(), row.key.as_str(), row.version);
+            Some((place, row.snapshot_sha256.as_deref()?))
+        })
+        .collect();
+    for version in versions {
+        let saved = &version.snapshot;
+        let place = (
+            saved.object_type.as_str(),
+            saved.key.as_str(),
+            saved.version,
+        );
+        if saved.world != body.world || listed.remove(&place) != Some(version.hash.as_str()) {
+            return Err(lost(
+                body.commit_seq,
+                "has a version its receipt does not list",
+            ));
+        }
+    }
+    if listed.is_empty() {
+        Ok(())
+    } else {
+        Err(lost(body.commit_seq, "lost a version its receipt lists"))
+    }
+}
+
 fn move_commit(
     to: &NativeEngine,
     old: &OlderCommit,
@@ -749,7 +810,7 @@ fn insert(
         .transpose()
         .map_err(|_err| CellError::OutOfRange("write place"))?;
     let rest = match rest {
-        Some(rest) => encode_payload_with_conn(to, &canonical_json(rest)?, dictionary)?,
+        Some(rest) => encode_wrapped(to, &canonical_json(rest)?, dictionary)?,
         None => SqlValue::Null,
     };
     to.execute_ref(
