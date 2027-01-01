@@ -137,6 +137,35 @@ impl<'a> Pool<'a> {
                 && at(&item.payload, "/objectType/name").as_str() == Some(object)
         })
     }
+
+    pub(super) fn sibling_laws(
+        &self,
+        artifact: &str,
+        object: &str,
+        exclude_id: &str,
+    ) -> Vec<RulePayloadV3> {
+        let mut out = Vec::new();
+        for item in &self.0 {
+            if !item.local || item.id != artifact {
+                continue;
+            }
+            for (_, source) in crate::v2_ext::laws(&item.payload) {
+                let Ok(rule) = decode(&source) else {
+                    continue;
+                };
+                if rule.rule_id == exclude_id || !rule.params.is_empty() {
+                    continue;
+                }
+                if let [entry] = rule.slice.as_slice()
+                    && entry.object_type.as_str() == object
+                    && rule.on_unknown.effective() == norn_ir::v2::closure::UnknownPolicy::Refuse
+                {
+                    out.push(rule);
+                }
+            }
+        }
+        out
+    }
 }
 
 type Types = BTreeMap<String, Vec<Lifecycle>>;

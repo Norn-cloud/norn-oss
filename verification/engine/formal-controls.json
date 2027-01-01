@@ -711,24 +711,24 @@
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
       "function": "decide_v2_replay",
-      "before": "if !claim_delta_bound(call.claim_binding, computed, delta)",
-      "after": "if false"
+      "before": "if !bound {",
+      "after": "if false {"
     },
     {
       "name": "replay-mismatch",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
       "function": "decide_v2_replay",
-      "before": "if same_call_identity(&identity, call, payloads)",
-      "after": "if true"
+      "before": "if same {",
+      "after": "if true {"
     },
     {
       "name": "replay-mismatch-as-fresh",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
       "function": "decide_v2_replay",
-      "before": "V2ReplayDecision::ReplayMismatch",
-      "after": "V2ReplayDecision::Fresh"
+      "before": "} else {\n                V2ReplayDecision::ReplayMismatch",
+      "after": "} else {\n                V2ReplayDecision::Fresh"
     },
     {
       "name": "reject-new-bound-call",
@@ -737,6 +737,206 @@
       "function": "decide_v2_replay",
       "before": "StoredCall::Empty => V2ReplayDecision::Fresh",
       "after": "StoredCall::Empty => V2ReplayDecision::ReplayMismatch"
+    },
+    {
+      "name": "replay-unreadable-as-fresh",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "StoredCall::Unreadable => V2ReplayDecision::ReplayMismatch",
+      "after": "StoredCall::Unreadable => V2ReplayDecision::Fresh"
+    },
+    {
+      "name": "replay-generated-as-unbound",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "CallRequest::Generated(_) => true",
+      "after": "CallRequest::Generated(_) => false"
+    },
+    {
+      "name": "replay-named-reads-effect-kind",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "CallRequest::Named(call) => same_named_call(&identity, call, payloads)",
+      "after": "CallRequest::Named(call) => same_optional_text(effect_kind, Some(\"v2\")) && same_named_call(&identity, call, payloads)"
+    },
+    {
+      "name": "replay-named-as-generated",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "CallRequest::Named(call) => same_named_call(&identity, call, payloads)",
+      "after": "CallRequest::Named(call) => same_generated_call(&identity, effect_kind, &GeneratedCall { action_id: call.identity.action_id, object_type: call.identity.object_type, fixed_object: Some((call.identity.object_type, call.identity.object_key)), actor: call.identity.actor, trace: call.identity.trace }, payloads)"
+    },
+    {
+      "name": "replay-generated-reads-rule",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "same_generated_call(&identity, effect_kind, call, payloads)",
+      "after": "same_optional_text(identity.rule_binding, None) && same_generated_call(&identity, effect_kind, call, payloads)"
+    },
+    {
+      "name": "replay-generated-reads-claim",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "same_generated_call(&identity, effect_kind, call, payloads)",
+      "after": "same_claim_digest(identity.claim_binding, ClaimDigest::Unclaimed) && same_generated_call(&identity, effect_kind, call, payloads)"
+    },
+    {
+      "name": "replay-named-incoming-against-itself",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "same_named_call(&identity, call, payloads)",
+      "after": "same_named_call(&call.identity, call, payloads)"
+    },
+    {
+      "name": "replay-earlier-claim-never",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_named_call",
+      "before": "same_call_identity(recorded, &before, payloads)",
+      "after": "false"
+    },
+    {
+      "name": "replay-earlier-claim-always",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_named_call",
+      "before": "same_call_identity(recorded, &before, payloads)",
+      "after": "true"
+    },
+    {
+      "name": "replay-earlier-claim-unasked",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_named_call",
+      "before": "return false;",
+      "after": "return true;"
+    },
+    {
+      "name": "replay-earlier-claim-skips-current",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_named_call",
+      "before": "if same_call_identity(recorded, &call.identity, payloads)",
+      "after": "if false"
+    },
+    {
+      "name": "replay-earlier-claim-drops-rule",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_named_call",
+      "before": "rule_binding: call.identity.rule_binding",
+      "after": "rule_binding: recorded.rule_binding"
+    },
+    {
+      "name": "replay-earlier-claim-drops-actor",
+      "law": "information-flow",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_named_call",
+      "before": "actor: call.identity.actor",
+      "after": "actor: recorded.actor"
+    },
+    {
+      "name": "replay-generated-other-kind",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "same_optional_text(effect_kind, Some(\"v2\"))",
+      "after": "true"
+    },
+    {
+      "name": "replay-generated-other-action",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "recorded.action_id == call.action_id",
+      "after": "true"
+    },
+    {
+      "name": "replay-generated-other-type",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "recorded.object_type == call.object_type",
+      "after": "true"
+    },
+    {
+      "name": "replay-generated-other-actor",
+      "law": "information-flow",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "recorded.actor == call.actor",
+      "after": "true"
+    },
+    {
+      "name": "replay-generated-other-trace",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "same_trace(recorded.trace, call.trace)",
+      "after": "true"
+    },
+    {
+      "name": "replay-generated-other-input",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "payloads.0 == payloads.1",
+      "after": "true"
+    },
+    {
+      "name": "replay-generated-other-fixed-type",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "recorded.object_type == object_type",
+      "after": "true"
+    },
+    {
+      "name": "replay-generated-other-fixed-key",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "recorded.object_key == object_key",
+      "after": "true"
+    },
+    {
+      "name": "replay-generated-needs-fixed-object",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_generated_call",
+      "before": "None => true",
+      "after": "None => false"
+    },
+    {
+      "name": "replay-deleted-slot-as-empty",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "classify_replay_slot",
+      "before": "(0, true) | (_, false) => ReplaySlot::Unreadable",
+      "after": "(0, true) | (_, false) => ReplaySlot::Empty"
+    },
+    {
+      "name": "replay-deleted-slot-as-present",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "classify_replay_slot",
+      "before": "(0, true) | (_, false) => ReplaySlot::Unreadable",
+      "after": "(0, true) | (_, false) => ReplaySlot::Present"
+    },
+    {
+      "name": "replay-new-slot-as-unreadable",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "classify_replay_slot",
+      "before": "(0, false) => ReplaySlot::Empty",
+      "after": "(0, false) => ReplaySlot::Unreadable"
     },
     {
       "name": "consume-twice",
@@ -2486,7 +2686,7 @@
         "crates/norn-kernel/src/counter_identity.rs",
         "verification/engine/version_handoff.rs"
       ],
-      "scope": "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. When two strictly ordered type catalogs pass check_parent_compatibility, every surviving type keeps its ancestry, root definition, and resolved storage counter across the migration. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
+      "scope": "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. When two strictly ordered type catalogs pass check_parent_compatibility, every surviving type keeps its ancestry, root definition, and resolved storage counter across the migration. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse. In the model of one call slot, with any number of open attempts, publications decided by the version comparison and deletions, a slot is published at most once and its first record is never replaced.",
       "queries": {
         "resolve_version_key": {
           "mode": "exec",
@@ -2608,6 +2808,37 @@
         "consistent_aliases_have_one_version": {
           "mode": "proof",
           "faults": {}
+        },
+        "a_step_keeps_the_slot_sound": {
+          "mode": "proof",
+          "faults": {
+            "slot-opens-again-after-deletion": {
+              "target": "resolves_fresh",
+              "before": "slot.version == 0 && slot.live.is_none()",
+              "after": "slot.live.is_none()"
+            },
+            "slot-publishes-without-comparing": {
+              "target": "next",
+              "before": "                && observation((), slot.open[attempt], Ok::<u64, ()>(slot.version), Ok(None))\n",
+              "after": ""
+            },
+            "slot-replaces-its-first-record": {
+              "target": "next",
+              "before": "&& observation((), slot.open[attempt], Ok::<u64, ()>(slot.version), Ok(None))\n            {\n                Slot {\n                    version: (slot.version + 1) as u64,\n                    live: Some(record),\n                    open: slot.open.remove(attempt),\n                    published: slot.published.push(record),",
+              "after": "{\n                Slot {\n                    version: (slot.version + 1) as u64,\n                    live: Some(record),\n                    open: slot.open.remove(attempt),\n                    published: Seq::empty().push(record),"
+            },
+            "slot-deletion-restarts-the-version": {
+              "target": "next",
+              "before": "Slot { version: (slot.version + 1) as u64, live: None, ..slot }",
+              "after": "Slot { version: 0, live: None, ..slot }"
+            }
+          }
+        },
+        "a_slot_publishes_at_most_once": {
+          "mode": "proof"
+        },
+        "the_first_publication_is_never_replaced": {
+          "mode": "proof"
         }
       },
       "assumptions": [

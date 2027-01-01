@@ -142,7 +142,7 @@
       "inv_init": "Durable::default is initial. Two rows and four receipts are structural. A zero input marks an empty receipt.",
       "inv_step": "The Spock model checks each submit verdict on every step. Request, before and outcome are edge-local. Two owners, four keys, expected 0..4 inclusive, inputs 1 and 2, seams 0..6 inclusive give 560 actions per state.",
       "casSafe": "commit/mod.rs check_commit uses compare_version for fact reads, both fact mutations and link writes. Only equality continues. A mismatch retains the key and both versions. Host failure retains the original error. The model uses a single write. Lookup ordering, error precedence, canonical key selection and consistency of the host snapshot remain outside the theorem. The benchmark exercises a sample lookup order separately.",
-      "receiptsOnce": "action_commit/mod.rs recorded_call and replay use classify_replay_slot and decide_replay. disposition with replay_result and fresh_iff_vacant binds a matching replay to the exact record and refuses both mismatch and unreadable records. The model encodes owner as object and (expected,input) as input. Production identity comparison, decoding, and caller early return are trusted outside the disposition proof.",
+      "receiptsOnce": "action_commit/resolve.rs recorded_call and decide use classify_replay_slot and decide_v2_replay. decide_replay_spec with only_a_never_used_slot_is_fresh and a_named_call_gets_exactly_the_record_it_repeats binds a matching replay to the exact record and refuses both mismatch and unreadable records. The model encodes owner as object and (expected,input) as input. Field extraction, input text, digest computation, decoding, and what a caller does with the answer are trusted outside the proof.",
       "refusalTransparent": "Verdict and frame check compares replay, conflict, stale and five rollback seams to the complete pre-state. A rollback that writes must produce a counterexample.",
       "atomicity": "Version sum, event count, effect count and commits agree. Seam 6 persists despite lost acknowledgment. Dropping its effect must produce a counterexample. Counters, persistence, rollback and lost acknowledgments are model transitions. No storage refinement or crash durability claim."
     },
@@ -150,8 +150,8 @@
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
-      "crates/norn-kernel/src/replay_decision.rs": "a7d1e99f9dd17f59612b46e5d72782dc7c189a84ff54525137147adaf8ca8b40",
-      "crates/norn-kernel/src/action_commit/mod.rs": "0cb99dd35b0618b516b44ac37f902fed3c5228d2f7f3f2959cfe5ade58d28690",
+      "crates/norn-kernel/src/action_commit/v2_replay_core.rs": "ee91dee5b4ed92139901c4079539657cceb07d1c024f1a13173586942df6ba73",
+      "crates/norn-kernel/src/action_commit/resolve.rs": "1a6e25fdc570a9a0cf6eaa94d7942722f52886e16d9c6dcddd34e0de73436ed7",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
@@ -168,7 +168,7 @@
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
       "crates/norn-kernel/src/action_commit/review.rs": "5b8da4ff56d30ae864d3c713b16d4fd3f027f53343a2891e099d4b3ae2063284",
-      "crates/norn-kernel/src/action_commit/v2_exec.rs": "7b5737a1e99ff26e8d1a7c7d2243c53a0f559fe8e024cb3ad9829f1b90a95b49",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "8d9f3781f2ca2c58c8fe7ccbc59f6a472706d2b7831f9746850632c67477ab2b",
       "crates/norn-api/src/actions/v2/native/review.rs": "0c43ad1cfdedebf98d689343478a579d8a8525cf5b0466bc15818eec5d3670d8",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
@@ -207,7 +207,7 @@
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
       "crates/norn-cell-rivet/src/alarm.rs": "bcd2d2153e05376a015c2fe89a8b77335a514b73893c4c280a6f1ded90d9227a",
-      "crates/norn-api/src/actions/timers.rs": "b8c7ca22f79a12fec9e61cee18a5384d823e7278b9b65b2275512450dc2f6f49",
+      "crates/norn-api/src/actions/timers.rs": "24333b29090c01ae20209b10ef3922fb57fcf3d585f0e9678b672198a25fcf65",
       "crates/norn-cell/src/host/helpers.rs": "5745f43a35daaeb02f16b5f49d3ac346e5f3fe828aea0704d6eec0fd7c305782",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"
     },
@@ -216,7 +216,7 @@
   "exactArithmeticCorrespondence": {
     "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",
     "sha256": {
-      "crates/norn-checker/src/entity_instance.rs": "7e2e9ea1f9eabaf222bf31b9365412cd1a83ef9f848463315cab78bc1f579820",
+      "crates/norn-checker/src/entity_instance.rs": "e1198065ebcccd1301285bac86d724bdf5ef3fda5af43a39b19962140ff49999",
       "crates/norn-core/src/num.rs": "7cb3247371d5f65325e4f2ecfe52bac00ea0a3412e01f08e40a9d8ab0135f133",
       "crates/norn-ir/src/rounding.rs": "7fef9960fabd402c9a81770cf6b366196d6f78f6e8e7567b2697cc6de010864e",
       "crates/norn-ir/src/runtime.rs": "fe988f91d187582cc23691a312b34d58e8859cc9dc1465ac3882e8dc35329b1b",

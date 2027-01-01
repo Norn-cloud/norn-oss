@@ -721,6 +721,7 @@ mod tests {
             Stub {
                 v2: true,
                 marked: "mid",
+                recorded: None,
             },
         );
         let hops = HostSnapshot {
