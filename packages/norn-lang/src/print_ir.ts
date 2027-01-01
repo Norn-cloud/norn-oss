@@ -272,16 +272,16 @@ const SUPPORTED_TYPE_UNIT_KEYS: ReadonlySet<string> = new Set(["system", "code"]
 const SUPPORTED_TYPE_CURRENCY_KEYS: ReadonlySet<string> = new Set(["property", "links"])
 const SUPPORTED_TYPE_ADDITIVITY_KEYS: ReadonlySet<string> = new Set(["kind"])
 const VALID_ADDITIVITY_KINDS: ReadonlySet<string> = new Set(["additive", "semi_additive", "non_additive"])
-const SUPPORTED_TYPE_KIND_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
-  bool: new Set(["kind"]),
-  date: new Set(["kind"]),
-  instant: new Set(["kind"]),
-  int: new Set(["kind", "lo", "hi"]),
-  decimal: new Set(["kind", "scale", "lo", "hi", "unit", "currencySource", "additivity"]),
-  text: new Set(["kind", "maxBytes"]),
-  enum: new Set(["kind", "values"]),
-  option: new Set(["kind", "inner"]),
-}
+const SUPPORTED_TYPE_KIND_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["bool", new Set(["kind"])],
+  ["date", new Set(["kind"])],
+  ["instant", new Set(["kind"])],
+  ["int", new Set(["kind", "lo", "hi"])],
+  ["decimal", new Set(["kind", "scale", "lo", "hi", "unit", "currencySource", "additivity"])],
+  ["text", new Set(["kind", "maxBytes"])],
+  ["enum", new Set(["kind", "values"])],
+  ["option", new Set(["kind", "inner"])],
+])
 
 type JsonObj = Record<string, unknown>
 
@@ -356,7 +356,7 @@ function irTypeToNode(raw: unknown, meta?: PropTypeContractMeta): TypeNode {
     throw new Error("invalid IR type node")
   }
   const kind = asStr(obj["kind"])
-  const allowedTypeKeys = kind !== undefined ? SUPPORTED_TYPE_KIND_KEYS[kind] : undefined
+  const allowedTypeKeys = kind !== undefined ? SUPPORTED_TYPE_KIND_KEYS.get(kind) : undefined
   if (allowedTypeKeys !== undefined) {
     assertSupportedKeys(obj, allowedTypeKeys, `type ${kind}`)
   }

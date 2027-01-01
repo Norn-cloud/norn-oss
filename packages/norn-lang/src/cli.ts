@@ -6,6 +6,35 @@ import { printIrToNorn } from "./print_ir.ts"
 import { checkNorn, compileNorn, compileTsFile, testNorn } from "./runner.ts"
 import { NornLangError } from "./span.ts"
 
+function extractEnvelopeScope(
+  envelopes: readonly Record<string, unknown>[],
+): { readonly org?: string; readonly env?: string } {
+  let org: string | undefined
+  let env: string | undefined
+  for (const item of envelopes) {
+    const scope = item["scope"]
+    if (scope === null || typeof scope !== "object" || Array.isArray(scope)) {
+      continue
+    }
+    const rec = scope as Record<string, unknown>
+    const orgId = typeof rec["orgId"] === "string" ? rec["orgId"] : undefined
+    const envId = typeof rec["environmentId"] === "string" ? rec["environmentId"] : undefined
+    if (orgId !== undefined) {
+      if (org !== undefined && org !== orgId) {
+        throw new Error(`mixed scope.orgId values in artifact set: '${org}' vs '${orgId}'`)
+      }
+      org = orgId
+    }
+    if (envId !== undefined) {
+      if (env !== undefined && env !== envId) {
+        throw new Error(`mixed scope.environmentId values in artifact set: '${env}' vs '${envId}'`)
+      }
+      env = envId
+    }
+  }
+  return { ...(org !== undefined ? { org } : {}), ...(env !== undefined ? { env } : {}) }
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   const [cmd, target, ...rest] = argv
   if (cmd === undefined || target === undefined || cmd === "--help" || cmd === "-h") {
@@ -39,7 +68,8 @@ async function main(argv: readonly string[]): Promise<number> {
       const printed = formatNorn(printIrToNorn(raw), `${target}.norn`)
       if (!rest.includes("--no-verify")) {
         const expectedHash = semanticSetHash(raw)
-        const recompiled = await compileNorn(printed, { file: `${target}.norn` })
+        const scope = extractEnvelopeScope(raw)
+        const recompiled = await compileNorn(printed, { file: `${target}.norn`, ...scope })
         if (recompiled.semanticHash !== expectedHash) {
           process.stderr.write(`hash mismatch after print round-trip: expected ${expectedHash}, got ${recompiled.semanticHash}\n`)
           return 1

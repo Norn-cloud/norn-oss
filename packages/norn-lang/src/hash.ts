@@ -66,9 +66,11 @@ export function semanticArtifactHash(envelope: Record<string, unknown>): string 
   return sha256Hex(canonicalJson(stripSourcePath(envelope)))
 }
 
-export function definitionHashes(envelopes: readonly Record<string, unknown>[]): ReadonlyMap<string, string> {
+function validateAndSortEnvelopes(
+  envelopes: readonly Record<string, unknown>[],
+): readonly (readonly [string, Record<string, unknown>])[] {
   const seen = new Set<string>()
-  const entries = envelopes
+  return envelopes
     .map((env) => {
       const id = typeof env["artifactId"] === "string" ? env["artifactId"] : ""
       if (id.length === 0) {
@@ -78,19 +80,17 @@ export function definitionHashes(envelopes: readonly Record<string, unknown>[]):
         throw new Error(`duplicate artifactId in artifact set: '${id}'`)
       }
       seen.add(id)
-      return [id, semanticArtifactHash(env)] as const
+      return [id, env] as const
     })
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+}
+
+export function definitionHashes(envelopes: readonly Record<string, unknown>[]): ReadonlyMap<string, string> {
+  const entries = validateAndSortEnvelopes(envelopes).map(([id, env]) => [id, semanticArtifactHash(env)] as const)
   return new Map(entries)
 }
 
 export function semanticSetHash(envelopes: readonly Record<string, unknown>[]): string {
-  const stripped = [...envelopes]
-    .sort((a, b) => {
-      const ka = String(a["artifactId"] ?? "")
-      const kb = String(b["artifactId"] ?? "")
-      return ka < kb ? -1 : ka > kb ? 1 : 0
-    })
-    .map((env) => stripSourcePath(env))
+  const stripped = validateAndSortEnvelopes(envelopes).map(([, env]) => stripSourcePath(env))
   return sha256Hex(canonicalJson(stripped))
 }

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { Effect, checkContract, checkOracle, checkProperty } from "../../../tools/norn-ts/test/property.ts"
 import { formatNorn } from "../src/fmt.ts"
 import { printIrToNorn } from "../src/print_ir.ts"
 import { checkNorn, compileNorn, compileTsFile } from "../src/runner.ts"
@@ -19,34 +21,99 @@ const PARITY_FIXTURES: readonly { readonly name: string; readonly norn: string; 
 ]
 
 describe("norn-lang end-to-end semantic IR hash, SDK parity, and Unison-style IR round-trip", () => {
-  for (const fixture of PARITY_FIXTURES) {
-    test(`${fixture.name}.norn matches ${fixture.name}.ts semantic IR hash and client SDK bit-for-bit`, async () => {
-      const fileName = `${fixture.name}.norn`
-      const formatted = formatNorn(fixture.norn, fileName)
-      expect(formatNorn(formatted, fileName)).toBe(formatted)
+  test(".norn fixtures match .ts semantic IR hashes and client SDK bit-for-bit", () =>
+    Effect.runPromise(
+      checkOracle(
+        ".norn compiles to identical definitionHashes, semanticHash, and client SDK as equivalent .ts",
+        PARITY_FIXTURES,
+        {
+          oracle: (fixture) =>
+            Effect.tryPromise(async () => {
+              const fromTs = await compileTsFile(resolve(ROOT, fixture.tsRelPath), { withClient: true })
+              return {
+                definitionHashes: Object.fromEntries(fromTs.definitionHashes),
+                semanticHash: fromTs.semanticHash,
+                clientCode: fromTs.clientCode,
+              }
+            }),
+          subject: (fixture) =>
+            Effect.tryPromise(async () => {
+              const fileName = `${fixture.name}.norn`
+              const formatted = formatNorn(fixture.norn, fileName)
+              expect(formatNorn(formatted, fileName)).toBe(formatted)
+              const fromNorn = await compileNorn(formatted, { file: fileName, withClient: true })
+              return {
+                definitionHashes: Object.fromEntries(fromNorn.definitionHashes),
+                semanticHash: fromNorn.semanticHash,
+                clientCode: fromNorn.clientCode,
+              }
+            }),
+        },
+      ),
+    ))
 
-      const [fromNorn, fromTs] = await Promise.all([
-        compileNorn(formatted, { file: fileName, withClient: true }),
-        compileTsFile(resolve(ROOT, fixture.tsRelPath), { withClient: true }),
-      ])
+  test("Unison-style round-trip: .ts -> IR -> printIrToNorn -> compileNorn preserves exact semantic hash", () =>
+    Effect.runPromise(
+      checkOracle(
+        "printing compiled TS IR to .norn and recompiling preserves exact semantic hashes",
+        PARITY_FIXTURES,
+        {
+          oracle: (fixture) =>
+            Effect.tryPromise(async () => {
+              const fromTs = await compileTsFile(resolve(ROOT, fixture.tsRelPath))
+              return {
+                definitionHashes: Object.fromEntries(fromTs.definitionHashes),
+                semanticHash: fromTs.semanticHash,
+              }
+            }),
+          subject: (fixture) =>
+            Effect.tryPromise(async () => {
+              const fromTs = await compileTsFile(resolve(ROOT, fixture.tsRelPath))
+              const printed = printIrToNorn(fromTs.artifacts)
+              expect(formatNorn(printed, `${fixture.name}.ir.norn`)).toBe(printed)
+              const recompiled = await compileNorn(printed, { file: `${fixture.name}.ir.norn` })
+              return {
+                definitionHashes: Object.fromEntries(recompiled.definitionHashes),
+                semanticHash: recompiled.semanticHash,
+              }
+            }),
+        },
+      ),
+    ))
 
-      expect(fromNorn.definitionHashes).toEqual(fromTs.definitionHashes)
-      expect(fromNorn.semanticHash).toBe(fromTs.semanticHash)
-      expect(fromNorn.clientCode).toBe(fromTs.clientCode)
-    })
+  test("CLI print preserves non-default org/env scope during round-trip verification", () =>
+    Effect.runPromise(
+      checkContract(
+        "cli print extracts scope.orgId and scope.environmentId from IR envelopes",
+        [{ org: "acme", env: "prod", tsRelPath: "crates/norn-cli/tests/fixtures/v2/vault.ts" }],
+        (item) =>
+          Effect.tryPromise(async () => {
+            const compiled = await compileTsFile(resolve(ROOT, item.tsRelPath), { org: item.org, env: item.env })
+            const dir = mkdtempSync(join(tmpdir(), "norn-cli-scope-"))
+            try {
+              const irPath = join(dir, "ir.json")
+              writeFileSync(irPath, JSON.stringify(compiled.artifacts), "utf8")
+              const cliPath = resolve(import.meta.dir, "../src/cli.ts")
+              const proc = Bun.spawnSync(["bun", cliPath, "print", irPath], { stdout: "pipe", stderr: "pipe" })
+              return {
+                exitCode: proc.exitCode,
+                stdout: Buffer.from(proc.stdout).toString("utf8"),
+                stderr: Buffer.from(proc.stderr).toString("utf8"),
+              }
+            } finally {
+              rmSync(dir, { recursive: true, force: true })
+            }
+          }),
+        (_item, out) =>
+          Effect.sync(() => {
+            expect(out.stderr).toBe("")
+            expect(out.exitCode).toBe(0)
+            expect(out.stdout).toContain("domain vault version 1.0.0")
+          }),
+      ),
+    ))
 
-    test(`Unison-style round-trip: ${fixture.name}.ts -> IR -> printIrToNorn -> compileNorn preserves exact semantic hash`, async () => {
-      const fromTs = await compileTsFile(resolve(ROOT, fixture.tsRelPath))
-      const printed = printIrToNorn(fromTs.artifacts)
-      expect(formatNorn(printed, `${fixture.name}.ir.norn`)).toBe(printed)
-
-      const recompiled = await compileNorn(printed, { file: `${fixture.name}.ir.norn` })
-      expect(recompiled.definitionHashes).toEqual(fromTs.definitionHashes)
-      expect(recompiled.semanticHash).toBe(fromTs.semanticHash)
-    })
-  }
-
-  test("till.norn and safe-bound Integer pack pass real norn check --foundation", async () => {
+  test("till.norn and safe-bound Integer pack pass real norn check --foundation", () => {
     const safePack = `domain safe_budget version 1.0.0
   scoped_by org, environment
   access safe_budget.desk
@@ -69,18 +136,24 @@ action spend
 permissions desk
   role clerk
 `
-    const [tillCheck, safeCheck] = await Promise.all([
-      checkNorn(TILL_NORN, { file: "till.norn" }),
-      checkNorn(safePack, { file: "safe_budget.norn" }),
-    ])
-
-    expect(tillCheck.admitted).toBe(true)
-    expect(tillCheck.diagnostics).toEqual([])
-    expect(safeCheck.admitted).toBe(true)
-    expect(safeCheck.diagnostics).toEqual([])
+    return Effect.runPromise(
+      checkContract(
+        "valid .norn packs are admitted by norn check --foundation with zero diagnostics",
+        [
+          { file: "till.norn", source: TILL_NORN },
+          { file: "safe_budget.norn", source: safePack },
+        ],
+        (pack) => Effect.tryPromise(() => checkNorn(pack.source, { file: pack.file })),
+        (_pack, checked) =>
+          Effect.sync(() => {
+            expect(checked.admitted).toBe(true)
+            expect(checked.diagnostics).toEqual([])
+          }),
+      ),
+    )
   })
 
-  test("real norn-checker IFC refusal maps back to exact .norn span with zero TS leakage", async () => {
+  test("real norn-checker IFC refusal maps back to exact .norn span with zero TS leakage", () => {
     const leaky = `domain leak version 1.0.0
   scoped_by org, environment
   access leak.desk
@@ -97,17 +170,26 @@ action leak_it
 permissions desk
   role clerk
 `
-    const checked = await checkNorn(leaky, { file: "leak.norn" })
-    expect(checked.admitted).toBe(false)
-    expect(checked.diagnostics.length).toBeGreaterThan(0)
-    const ifc = checked.diagnostics.find((d) => d.code === "v2.ifc.flow")
-    expect(ifc).toBeDefined()
-    expect(ifc!.span.file).toBe("leak.norn")
-    expect(ifc!.span.line).toBe(12)
-    expect(ifc!.code).not.toBe("NORN-LANG-INTERNAL-UNMAPPED")
+    return Effect.runPromise(
+      checkContract(
+        "checker IFC refusals map back to the exact .norn line with zero TS leakage",
+        [{ file: "leak.norn", source: leaky, expectedCode: "v2.ifc.flow", expectedLine: 12 }],
+        (c) => Effect.tryPromise(() => checkNorn(c.source, { file: c.file })),
+        (c, checked) =>
+          Effect.sync(() => {
+            expect(checked.admitted).toBe(false)
+            expect(checked.diagnostics.length).toBeGreaterThan(0)
+            const ifc = checked.diagnostics.find((d) => d.code === c.expectedCode)
+            expect(ifc).toBeDefined()
+            expect(ifc!.span.file).toBe(c.file)
+            expect(ifc!.span.line).toBe(c.expectedLine)
+            expect(ifc!.code).not.toBe("NORN-LANG-INTERNAL-UNMAPPED")
+          }),
+      ),
+    )
   })
 
-  test("R2 regressions: checkNorn surfaces compile errors, enforces bidirectional lifecycles, and preserves negative ints", async () => {
+  test("R2 regressions: checkNorn surfaces compile errors, enforces bidirectional lifecycles, and preserves negative ints", () => {
     const missingProp = `domain bad version 1.0.0
   scoped_by org, environment
   access bad.desk
@@ -123,13 +205,6 @@ action touch
 permissions desk
   role clerk
 `
-    const badCheck = await checkNorn(missingProp, { file: "bad.norn" })
-    expect(badCheck.admitted).toBe(false)
-    expect(badCheck.diagnostics.length).toBeGreaterThan(0)
-    expect(badCheck.diagnostics[0]!.code).toBe("NORN-V2-NAME")
-    expect(badCheck.diagnostics[0]!.span.file).toBe("bad.norn")
-    expect(badCheck.diagnostics[0]!.span.line).toBe(11)
-
     const wrongFrom = `domain lc version 1.0.0
   scoped_by org, environment
   access lc.desk
@@ -151,17 +226,6 @@ action go
 permissions desk
   role clerk
 `
-    const wrongFromCheck = await checkNorn(wrongFrom, { file: "wrong_from.norn" })
-    expect(wrongFromCheck.admitted).toBe(false)
-    expect(wrongFromCheck.diagnostics.some((d) => d.code === "NORN-LANG-LIFECYCLE-MISMATCH")).toBe(true)
-    let compileThrew = false
-    try {
-      await compileNorn(wrongFrom, { file: "wrong_from.norn" })
-    } catch (err) {
-      compileThrew = err instanceof NornLangError && err.diagnostics.some((d) => d.code === "NORN-LANG-LIFECYCLE-MISMATCH")
-    }
-    expect(compileThrew).toBe(true)
-
     const negSrc = `domain neg version 1.0.0
   scoped_by org, environment
   access neg.desk
@@ -177,13 +241,44 @@ action freeze
 permissions desk
   role clerk
 `
-    const compiledNeg = await compileNorn(negSrc, { file: "neg.norn" })
-    const printedNeg = printIrToNorn(compiledNeg.artifacts)
-    const recompiledNeg = await compileNorn(printedNeg, { file: "neg.ir.norn" })
-    expect(recompiledNeg.semanticHash).toBe(compiledNeg.semanticHash)
+    return Effect.runPromise(
+      checkProperty(
+        "compile errors, bidirectional lifecycles, and negative literals obey compiler contracts",
+        ["missing_prop", "wrong_from", "neg_literal"] as const,
+        (kind) =>
+          Effect.tryPromise(async () => {
+            if (kind === "missing_prop") {
+              const badCheck = await checkNorn(missingProp, { file: "bad.norn" })
+              expect(badCheck.admitted).toBe(false)
+              expect(badCheck.diagnostics.length).toBeGreaterThan(0)
+              expect(badCheck.diagnostics[0]!.code).toBe("NORN-V2-NAME")
+              expect(badCheck.diagnostics[0]!.span.file).toBe("bad.norn")
+              expect(badCheck.diagnostics[0]!.span.line).toBe(11)
+            } else if (kind === "wrong_from") {
+              const wrongFromCheck = await checkNorn(wrongFrom, { file: "wrong_from.norn" })
+              expect(wrongFromCheck.admitted).toBe(false)
+              expect(wrongFromCheck.diagnostics.some((d) => d.code === "NORN-LANG-LIFECYCLE-MISMATCH")).toBe(true)
+              let compileThrew = false
+              try {
+                await compileNorn(wrongFrom, { file: "wrong_from.norn" })
+              } catch (err) {
+                compileThrew =
+                  err instanceof NornLangError &&
+                  err.diagnostics.some((d) => d.code === "NORN-LANG-LIFECYCLE-MISMATCH")
+              }
+              expect(compileThrew).toBe(true)
+            } else {
+              const compiledNeg = await compileNorn(negSrc, { file: "neg.norn" })
+              const printedNeg = printIrToNorn(compiledNeg.artifacts)
+              const recompiledNeg = await compileNorn(printedNeg, { file: "neg.ir.norn" })
+              expect(recompiledNeg.semanticHash).toBe(compiledNeg.semanticHash)
+            }
+          }),
+      ),
+    )
   })
 
-  test("R7/R8 regressions: compiled additivity, semi_additive, currencySource, Money, scale-0 additive, and optional variants round-trip to identical hash", async () => {
+  test("R7/R8 regressions: compiled additivity, semi_additive, currencySource, Money, scale-0 additive, and optional variants round-trip to identical hash", () => {
     const decimalMetaSrc = `domain dec_meta version 1.0.0
   scoped_by org, environment
   access dec_meta.desk
@@ -203,90 +298,111 @@ object Ledger [core.Process]
 permissions desk
   role clerk
 `
-    let compiled
-    try {
-      compiled = await compileNorn(decimalMetaSrc, { file: "dec_meta.norn" })
-    } catch (err) {
-      const isLegacyCli =
-        err instanceof NornLangError &&
-        err.diagnostics.some((d) => d.code === "NORN-V2-LITERAL" && d.message.includes("unknown member"))
-      if (isLegacyCli) {
-        console.warn("skipping decimal metadata round-trip: installed norn binary predates additivity/currencySource")
-        return
-      }
-      throw err
-    }
-    const printed = printIrToNorn(compiled.artifacts)
-    expect(printed).toContain("add_amt as 0.00 to 5.00, additive")
-    expect(printed).toContain("semi_amt as 0.00 to 5.00, semi_additive")
-    expect(printed).toContain("curr_amt as 0.00 to 5.00 in currency")
-    expect(printed).toContain("money_amt as 0.00 to 999999999999.99 in currency, additive")
-    expect(printed).toContain("scale0_add as 0 to 5, additive")
-    expect(printed).toContain("opt_money as 0.00 to 999999999999.99?, additive")
-    expect(printed).toContain("opt_money_curr as 0.00 to 999999999999.99 in currency?, additive")
-    expect(printed).toContain("opt_semi as 0.00 to 5.00?, semi_additive")
-    expect(printed).toContain("opt_scale0_add as 0 to 5?, additive")
-    expect(formatNorn(printed, "dec_meta.ir.norn")).toBe(printed)
-    const recompiled = await compileNorn(printed, { file: "dec_meta.ir.norn" })
-    expect(recompiled.definitionHashes).toEqual(compiled.definitionHashes)
-    expect(recompiled.semanticHash).toBe(compiled.semanticHash)
+    return Effect.runPromise(
+      checkContract(
+        "compiled decimal metadata properties preserve additivity, currencySource, and optionals across IR round-trip",
+        [{ file: "dec_meta.norn", source: decimalMetaSrc }],
+        (item) =>
+          Effect.tryPromise(async () => {
+            try {
+              return { skipped: false as const, compiled: await compileNorn(item.source, { file: item.file }) }
+            } catch (err) {
+              const isLegacyCli =
+                err instanceof NornLangError &&
+                err.diagnostics.some((d) => d.code === "NORN-V2-LITERAL" && d.message.includes("unknown member"))
+              if (isLegacyCli) {
+                console.warn("skipping decimal metadata round-trip: installed norn binary predates additivity/currencySource")
+                return { skipped: true as const }
+              }
+              throw err
+            }
+          }),
+        (_item, out) =>
+          Effect.tryPromise(async () => {
+            if (out.skipped) return
+            const printed = printIrToNorn(out.compiled.artifacts)
+            expect(printed).toContain("add_amt as 0.00 to 5.00, additive")
+            expect(printed).toContain("semi_amt as 0.00 to 5.00, semi_additive")
+            expect(printed).toContain("curr_amt as 0.00 to 5.00 in currency")
+            expect(printed).toContain("money_amt as 0.00 to 999999999999.99 in currency, additive")
+            expect(printed).toContain("scale0_add as 0 to 5, additive")
+            expect(printed).toContain("opt_money as 0.00 to 999999999999.99?, additive")
+            expect(printed).toContain("opt_money_curr as 0.00 to 999999999999.99 in currency?, additive")
+            expect(printed).toContain("opt_semi as 0.00 to 5.00?, semi_additive")
+            expect(printed).toContain("opt_scale0_add as 0 to 5?, additive")
+            expect(formatNorn(printed, "dec_meta.ir.norn")).toBe(printed)
+            const recompiled = await compileNorn(printed, { file: "dec_meta.ir.norn" })
+            expect(recompiled.definitionHashes).toEqual(out.compiled.definitionHashes)
+            expect(recompiled.semanticHash).toBe(out.compiled.semanticHash)
+          }),
+      ),
+    )
   })
 
-  test("exhaustive corpus audit: every compilable v2 TS fixture across the repo either round-trips to an identical semantic hash or explicitly refuses", async () => {
-    const roots = [
-      resolve(ROOT, "crates/norn-cli/tests/fixtures"),
-      resolve(ROOT, "crates/norn-authoring/tests/fixtures"),
-      resolve(ROOT, "crates/norn-api/tests/fixtures"),
-      resolve(ROOT, "fixtures/authoring_v2"),
-    ]
-    const files: string[] = []
-    const walk = (dir: string): void => {
-      if (!existsSync(dir)) return
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const full = join(dir, entry.name)
-        if (entry.isDirectory()) {
-          walk(full)
-        } else if (entry.name.endsWith(".ts")) {
-          const text = readFileSync(full, "utf8")
-          if (text.includes("@norn/authoring/v2")) {
-            files.push(full)
-          }
-        }
-      }
-    }
-    for (const r of roots) walk(r)
-    files.sort()
-    expect(files.length).toBeGreaterThanOrEqual(40)
+  test("exhaustive corpus audit: every compilable v2 TS fixture across the repo either round-trips to an identical semantic hash or explicitly refuses", () =>
+    Effect.runPromise(
+      checkProperty(
+        "every compilable v2 TS fixture across the repo either round-trips with identical semantic hash or explicitly refuses",
+        [
+          [
+            resolve(ROOT, "crates/norn-cli/tests/fixtures"),
+            resolve(ROOT, "crates/norn-authoring/tests/fixtures"),
+            resolve(ROOT, "crates/norn-api/tests/fixtures"),
+            resolve(ROOT, "fixtures/authoring_v2"),
+          ],
+        ] as const,
+        (roots) =>
+          Effect.tryPromise(async () => {
+            const files: string[] = []
+            const walk = (dir: string): void => {
+              if (!existsSync(dir)) return
+              for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const full = join(dir, entry.name)
+                if (entry.isDirectory()) {
+                  walk(full)
+                } else if (entry.name.endsWith(".ts")) {
+                  const text = readFileSync(full, "utf8")
+                  if (text.includes("@norn/authoring/v2")) {
+                    files.push(full)
+                  }
+                }
+              }
+            }
+            for (const r of roots) walk(r)
+            files.sort()
+            expect(files.length).toBeGreaterThanOrEqual(40)
 
-    let compiledCount = 0
-    let roundTrippedCount = 0
-    let refusedCount = 0
+            let compiledCount = 0
+            let roundTrippedCount = 0
+            let refusedCount = 0
 
-    for (const fullPath of files) {
-      let compiled
-      try {
-        compiled = await compileTsFile(fullPath)
-      } catch {
-        continue
-      }
-      compiledCount++
+            for (const fullPath of files) {
+              let compiled
+              try {
+                compiled = await compileTsFile(fullPath)
+              } catch {
+                continue
+              }
+              compiledCount++
 
-      let printed: string
-      try {
-        printed = printIrToNorn(compiled.artifacts)
-      } catch {
-        refusedCount++
-        continue
-      }
+              let printed: string
+              try {
+                printed = printIrToNorn(compiled.artifacts)
+              } catch {
+                refusedCount++
+                continue
+              }
 
-      const recompiled = await compileNorn(printed, { file: `${fullPath}.ir.norn` })
-      expect(recompiled.definitionHashes).toEqual(compiled.definitionHashes)
-      expect(recompiled.semanticHash).toBe(compiled.semanticHash)
-      roundTrippedCount++
-    }
+              const recompiled = await compileNorn(printed, { file: `${fullPath}.ir.norn` })
+              expect(recompiled.definitionHashes).toEqual(compiled.definitionHashes)
+              expect(recompiled.semanticHash).toBe(compiled.semanticHash)
+              roundTrippedCount++
+            }
 
-    expect(compiledCount).toBeGreaterThanOrEqual(30)
-    expect(roundTrippedCount).toBeGreaterThanOrEqual(15)
-    expect(roundTrippedCount + refusedCount).toBe(compiledCount)
-  })
+            expect(compiledCount).toBeGreaterThanOrEqual(30)
+            expect(roundTrippedCount).toBeGreaterThanOrEqual(15)
+            expect(roundTrippedCount + refusedCount).toBe(compiledCount)
+          }),
+      ),
+    ))
 })

@@ -119,14 +119,14 @@ interface ExprContext {
   readonly diagnostics: Diagnostic[]
 }
 
-const CALL_REWRITES: Readonly<Record<string, string>> = {
-  len: "E.len",
-  trim: "E.trim",
-  abs: "E.abs",
-  min: "E.min",
-  max: "E.max",
-  round: "E.round",
-}
+const CALL_REWRITES: ReadonlyMap<string, string> = new Map([
+  ["len", "E.len"],
+  ["trim", "E.trim"],
+  ["abs", "E.abs"],
+  ["min", "E.min"],
+  ["max", "E.max"],
+  ["round", "E.round"],
+])
 
 function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: ReadonlySet<string>): string {
   switch (expr.kind) {
@@ -276,7 +276,7 @@ function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
     case "declassify":
       return `Norn.declassify(${emitActionExpr(expr.value, ctx)}, ${JSON.stringify(expr.marking)}, ${JSON.stringify(expr.reason)})`
     case "call": {
-      const targetFn = CALL_REWRITES[expr.name]
+      const targetFn = CALL_REWRITES.get(expr.name)
       if (targetFn === undefined) {
         ctx.diagnostics.push({
           code: "NORN-LANG-UNKNOWN-CALL",

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { Effect, checkContract, checkProperty } from "../../../tools/norn-ts/test/property.ts"
 import { emitTs } from "../src/emit_ts.ts"
 import { formatNorn } from "../src/fmt.ts"
-import { definitionHashes, semanticArtifactHash } from "../src/hash.ts"
+import { definitionHashes, semanticArtifactHash, semanticSetHash } from "../src/hash.ts"
 import { lex } from "../src/lexer.ts"
 import { parseNorn } from "../src/parser.ts"
 import { printIrToNorn } from "../src/print_ir.ts"
@@ -30,18 +31,26 @@ function expectEmitErrorCode(source: string, expectedCode: string): void {
 }
 
 describe("norn-lang lexer, parser, G1-G7 rules, and fail-closed Tier-2 gating", () => {
-  test("rejects tabs with exact code and span", () => {
-    expectParseErrorCode("domain a version 1.0.0\n\taccess desk\n", "NORN-LANG-TAB")
-  })
+  test("rejects tabs, invalid semver, and missing domain access with exact codes", () =>
+    Effect.runPromise(
+      checkProperty(
+        "malformed domain headers fail closed with exact diagnostic codes",
+        [
+          { source: "domain a version 1.0.0\n\taccess desk\n", code: "NORN-LANG-TAB" },
+          { source: "domain a version 1.0\n  access desk\n", code: "NORN-LANG-VERSION" },
+          { source: "domain a version 1.0.0\n  scoped_by org\n", code: "NORN-LANG-DOMAIN-ACCESS" },
+        ] as const,
+        ({ source, code }) => Effect.sync(() => expectParseErrorCode(source, code)),
+      ),
+    ))
 
-  test("rejects two-part semver and missing domain access", () => {
-    expectParseErrorCode("domain a version 1.0\n  access desk\n", "NORN-LANG-VERSION")
-    expectParseErrorCode("domain a version 1.0.0\n  scoped_by org\n", "NORN-LANG-DOMAIN-ACCESS")
-  })
-
-  test("enforces G1 (as Date at tz, not in), G4 (is vs ==), and G7 (one refusal rail)", () => {
-    expectParseErrorCode(
-      `domain a version 1.0.0
+  test("enforces G1 (as Date at tz, not in), G4 (is vs ==), and G7 (one refusal rail)", () =>
+    Effect.runPromise(
+      checkProperty(
+        "G1, G4, and G7 grammar restrictions fail closed with exact codes",
+        [
+          {
+            source: `domain a version 1.0.0
   access desk
 object O
   day as Text up to 16 bytes
@@ -50,11 +59,10 @@ action run
   set
     | o.day = o.day as Date in tz.Cairo
 `,
-      "NORN-LANG-CAST-TIMEZONE",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-CAST-TIMEZONE",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object O
   day as Instant
@@ -63,11 +71,10 @@ action run
   set
     | o.day = o.day as Date at tz.Cairo
 `,
-      "NORN-LANG-TIER2-TIMEZONE-CAST",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-TIMEZONE-CAST",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 refusals
   | bad as permission
@@ -80,11 +87,10 @@ action run
   set
     | o.owner = o.owner
 `,
-      "NORN-LANG-IS-IDENTITY",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-IS-IDENTITY",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object O
   x as 0 to 10
@@ -95,11 +101,10 @@ action run
   set
     | o.x = 1
 `,
-      "NORN-LANG-REFUSAL-CODE-REQUIRED",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-REFUSAL-CODE-REQUIRED",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object O
   x as 0 to 10
@@ -108,43 +113,47 @@ action run
   refuse
     | bad when o.x == 0
 `,
-      "NORN-LANG-ONE-REFUSAL-RAIL",
-    )
-  })
+            code: "NORN-LANG-ONE-REFUSAL-RAIL",
+          },
+        ] as const,
+        ({ source, code }) => Effect.sync(() => expectParseErrorCode(source, code)),
+      ),
+    ))
 
-  test("fails closed on every Tier-2 construct including non_blank, intervals_overlap, and state endings", () => {
-    expectParseErrorCode(
-      `domain a version 1.0.0
+  test("fails closed on every Tier-2 construct including non_blank, intervals_overlap, and state endings", () =>
+    Effect.runPromise(
+      checkProperty(
+        "Tier-2 constructs are rejected at parse time with explicit Tier-2 error codes",
+        [
+          {
+            source: `domain a version 1.0.0
   access desk
 workflow refund_order
   steps
     | 1 | perform stripe.refund
 `,
-      "NORN-LANG-TIER2-WORKFLOW",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-WORKFLOW",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 law one_writer for a as CacheLine, b as CacheLine
   require b.status is empty
 `,
-      "NORN-LANG-TIER2-MULTI-INSTANCE-LAW",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-MULTI-INSTANCE-LAW",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object Tank
   water as 0 to 100
   law conserved
     never changes self.water
 `,
-      "NORN-LANG-TIER2-TWO-STATE-LAW",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-TWO-STATE-LAW",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object CacheLine
   address as 0 to 100
@@ -152,40 +161,36 @@ action write
   pins line as CacheLine
   others = each c in CacheLine
 `,
-      "NORN-LANG-TIER2-QUANTIFIED-WRITE",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-QUANTIFIED-WRITE",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object Order
   x as 0 to 10
 view sales for from_day as Date
   from Order
 `,
-      "NORN-LANG-TIER2-VIEW-PARAMS",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-VIEW-PARAMS",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object Order formerly OldOrder
   x as 0 to 10
 `,
-      "NORN-LANG-TIER2-RENAME",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-RENAME",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object O
   name as Text up to 32 bytes, non_blank
 `,
-      "NORN-LANG-TIER2-NONBLANK",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-NONBLANK",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 refusals
   | overlap as conflict
@@ -202,23 +207,29 @@ action book
   set
     | existing.s = existing.s
 `,
-      "NORN-LANG-TIER2-INTERVALS-OVERLAP",
-    )
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-TIER2-INTERVALS-OVERLAP",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object Order
   states starts at open
     | open (completed)
 `,
-      "NORN-LANG-TIER2-STATE-ENDINGS",
-    )
-  })
+            code: "NORN-LANG-TIER2-STATE-ENDINGS",
+          },
+        ] as const,
+        ({ source, code }) => Effect.sync(() => expectParseErrorCode(source, code)),
+      ),
+    ))
 
-  test("P0 regression: unresolved identifiers and enum shadowing fail closed instead of becoming strings", () => {
-    expectEmitErrorCode(
-      `domain a version 1.0.0
+  test("P0 regression: unresolved identifiers, enum shadowing, and prototype call names fail closed", () =>
+    Effect.runPromise(
+      checkProperty(
+        "unresolved identifiers, shadowed enum variants, and Object.prototype call names fail closed during TS emission",
+        [
+          {
+            source: `domain a version 1.0.0
   access desk
 object O
   owner as Text up to 32 bytes
@@ -227,11 +238,10 @@ action run
   set
     | o.owner = ownr_name
 `,
-      "NORN-LANG-UNKNOWN-IDENT",
-    )
-
-    expectEmitErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-UNKNOWN-IDENT",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 refusals
   | bad as permission
@@ -244,11 +254,10 @@ action run
   set
     | o.owner = o.owner
 `,
-      "NORN-LANG-UNKNOWN-IDENT",
-    )
-
-    expectEmitErrorCode(
-      `domain a version 1.0.0
+            code: "NORN-LANG-UNKNOWN-IDENT",
+          },
+          {
+            source: `domain a version 1.0.0
   access desk
 object O
   tier as gold | silver
@@ -259,23 +268,49 @@ action set_tier
   set
     | o.tier = gold
 `,
-      "NORN-LANG-SHADOW",
-    )
-  })
+            code: "NORN-LANG-SHADOW",
+          },
+          {
+            source: `domain a version 1.0.0
+  access desk
+object O
+  n as 0 to 10
+action run
+  pins o as O
+  set
+    | o.n = constructor(o.n)
+`,
+            code: "NORN-LANG-UNKNOWN-CALL",
+          },
+          {
+            source: `domain a version 1.0.0
+  access desk
+object O
+  n as 0 to 10
+action run
+  pins o as O
+  set
+    | o.n = toString(o.n)
+`,
+            code: "NORN-LANG-UNKNOWN-CALL",
+          },
+        ] as const,
+        ({ source, code }) => Effect.sync(() => expectEmitErrorCode(source, code)),
+      ),
+    ))
 
-  test("P1 regression: declared lifecycle transitions must match action status writes", () => {
-    expectEmitErrorCode(
-      `domain a version 1.0.0
+  test("P1 regression: declared lifecycle transitions must match action status writes", () =>
+    Effect.runPromise(
+      checkProperty(
+        "invalid lifecycle declarations are rejected during TS emission",
+        [
+          `domain a version 1.0.0
   access desk
 object Order
   states starts at open
     | open -> closed by nobody
 `,
-      "NORN-LANG-LIFECYCLE-MISMATCH",
-    )
-
-    expectEmitErrorCode(
-      `domain a version 1.0.0
+          `domain a version 1.0.0
   access desk
 object Order
   x as 0 to 10
@@ -286,19 +321,35 @@ action noop
   set
     | order.x = 1
 `,
-      "NORN-LANG-LIFECYCLE-MISMATCH",
-    )
-  })
+        ] as const,
+        (source) => Effect.sync(() => expectEmitErrorCode(source, "NORN-LANG-LIFECYCLE-MISMATCH")),
+      ),
+    ))
 
-  test("P0/P1 regression: semantic hash preserves __proto__ own keys and rejects duplicate artifactIds", () => {
-    const clean = JSON.parse('{"artifactId":"a.B.entity","payload":{"x":1}}') as Record<string, unknown>
-    const polluted = JSON.parse('{"artifactId":"a.B.entity","__proto__":{"evil":1},"payload":{"x":1}}') as Record<string, unknown>
-    expect(semanticArtifactHash(polluted)).not.toBe(semanticArtifactHash(clean))
-    expect(() => definitionHashes([clean, clean])).toThrow(/duplicate artifactId/)
-  })
+  test("P0/P1 regression: semantic hash preserves __proto__ own keys and rejects duplicate artifactIds in both hash helpers", () =>
+    Effect.runPromise(
+      checkProperty(
+        "semanticArtifactHash distinguishes __proto__ own keys and both set hashers reject duplicate artifactIds",
+        [
+          {
+            clean: JSON.parse('{"artifactId":"a.B.entity","payload":{"x":1}}') as Record<string, unknown>,
+            polluted: JSON.parse('{"artifactId":"a.B.entity","__proto__":{"evil":1},"payload":{"x":1}}') as Record<string, unknown>,
+          },
+        ] as const,
+        ({ clean, polluted }) =>
+          Effect.sync(() => {
+            expect(semanticArtifactHash(polluted)).not.toBe(semanticArtifactHash(clean))
+            expect(() => definitionHashes([clean, clean])).toThrow(/duplicate artifactId/)
+            expect(() => semanticSetHash([clean, clean])).toThrow(/duplicate artifactId/)
+          }),
+      ),
+    ))
 
-  test("P1 regression: fmt preserves precedence, unicode escapes, slash timezones, and refuses to strip comments", () => {
-    const src = `domain tz_demo version 1.0.0
+  test("P1 regression: fmt preserves precedence, unicode escapes, slash timezones, units, and refuses to strip comments", () => {
+    const cases: readonly { readonly file: string; readonly source: string; readonly expectedSubstrings: readonly string[] }[] = [
+      {
+        file: "expr.norn",
+        source: `domain tz_demo version 1.0.0
   scoped_by org
   access tz_demo.desk
   timezone "Africa/Cairo"
@@ -317,13 +368,12 @@ action check_expr
     | (item.a == item.b) == true else bad
   set
     | item.tag = "\\u0001"
-`
-    const formatted = formatNorn(src, "expr.norn")
-    expect(formatted).toContain('(item.a == item.b) == true')
-    expect(formatted).toContain('timezone "Africa/Cairo"')
-    expect(formatNorn(formatted, "expr.norn")).toBe(formatted)
-
-    const withIsPresent = `domain p version 1.0.0
+`,
+        expectedSubstrings: ['(item.a == item.b) == true', 'timezone "Africa/Cairo"'],
+      },
+      {
+        file: "present.norn",
+        source: `domain p version 1.0.0
   access p.desk
 
 object Box
@@ -334,12 +384,12 @@ view v
   from Box
   |> only (a or b) is present
   |> show a
-`
-    const fmtPresent = formatNorn(withIsPresent, "present.norn")
-    expect(fmtPresent).toContain("(a or b) is present")
-    expect(formatNorn(fmtPresent, "present.norn")).toBe(fmtPresent)
-
-    const withAssocParens = `domain assoc version 1.0.0
+`,
+        expectedSubstrings: ["(a or b) is present"],
+      },
+      {
+        file: "assoc.norn",
+        source: `domain assoc version 1.0.0
   access assoc.desk
 
 object Calc
@@ -356,19 +406,51 @@ action run
     | calc.a = calc.a + (calc.b + calc.c)
     | calc.b = calc.a + (calc.b - calc.c)
     | calc.x = calc.x and (calc.y and calc.z)
-`
-    const fmtAssoc = formatNorn(withAssocParens, "assoc.norn")
-    expect(fmtAssoc).toContain("calc.a + (calc.b + calc.c)")
-    expect(fmtAssoc).toContain("calc.a + (calc.b - calc.c)")
-    expect(fmtAssoc).toContain("calc.x and (calc.y and calc.z)")
-    expect(formatNorn(fmtAssoc, "assoc.norn")).toBe(fmtAssoc)
+`,
+        expectedSubstrings: ["calc.a + (calc.b + calc.c)", "calc.a + (calc.b - calc.c)", "calc.x and (calc.y and calc.z)"],
+      },
+      {
+        file: "unit_in.norn",
+        source: `domain u version 1.0.0
+  access u.desk
 
-    expect(() => formatNorn("# user comment\ndomain a version 1.0.0\n  access desk\n", "c.norn")).toThrow(
-      NornLangError,
+object Measure
+  len as 0 to 5 unit in
+  dur as 0 to 5 ucum.min
+  kw_and as 0 to 5 unit and
+  kw_or as 0 to 5 unit or
+  kw_unit as 0 to 5 unit unit
+`,
+        expectedSubstrings: [
+          "len as 0 to 5 unit in",
+          "dur as 0 to 5 ucum.min",
+          "kw_and as 0 to 5 unit and",
+          "kw_or as 0 to 5 unit or",
+          "kw_unit as 0 to 5 unit unit",
+        ],
+      },
+    ]
+
+    return Effect.runPromise(
+      checkContract(
+        "formatNorn is idempotent, preserves grouping/units/escapes, and refuses comments",
+        cases,
+        (c) => Effect.sync(() => formatNorn(c.source, c.file)),
+        (c, formatted) =>
+          Effect.sync(() => {
+            for (const sub of c.expectedSubstrings) {
+              expect(formatted).toContain(sub)
+            }
+            expect(formatNorn(formatted, c.file)).toBe(formatted)
+            expect(() => formatNorn("# user comment\ndomain a version 1.0.0\n  access desk\n", "c.norn")).toThrow(
+              NornLangError,
+            )
+          }),
+      ),
     )
   })
 
-  test("P0/P1 regression: printIrToNorn preserves confidentiality, view eq, decimal scale, and rejects invalid/unsupported IR", () => {
+  test("P0/P1 regression: printIrToNorn preserves valid IR and refuses unsupported/invalid IR", () => {
     const basePolicy = {
       artifactId: "d.desk.policy",
       kind: "policy",
@@ -438,171 +520,6 @@ action run
       },
     }
 
-    const printed = printIrToNorn([basePolicy, entityWithViewEqAndDecimal, confidentialAction])
-    expect(printed).toContain('timezone "Africa/Cairo"')
-    expect(printed).toContain("price as 0 to 1000.00")
-    expect(printed).toContain("|> only a == b")
-    expect(printed).not.toContain("|> only a is b")
-    expect(printed).toContain("action touch confidential d.secret")
-    expect(formatNorn(printed, "printed.norn")).toBe(printed)
-
-    const badEnumEntity = {
-      artifactId: "d.Bad.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.Bad",
-              properties: { mode: { type: { kind: "enum", values: ["a | b"] } } },
-            },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([basePolicy, badEnumEntity])).toThrow(/not a valid \.norn identifier/)
-
-    const sodPolicy = {
-      artifactId: "d.desk.policy",
-      kind: "policy",
-      payload: {
-        separationOfDuties: [{ id: "sod1" }],
-        extensions: {
-          "norn.v2/1.0.0": {
-            declared: true,
-            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
-            access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([sodPolicy])).toThrow(/separationOfDuties/)
-
-    const labelsArtifact = { artifactId: "d.ui.labels", kind: "labels", payload: {} }
-    expect(() => printIrToNorn([basePolicy, labelsArtifact])).toThrow(/unsupported kind 'labels'/)
-
-    const siblingExtArtifact = {
-      artifactId: "d.Item.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": { object: { name: "d.Item", properties: {} } },
-          "future/1.0.0": { extra: true },
-        },
-      },
-    }
-    expect(() => printIrToNorn([basePolicy, siblingExtArtifact])).toThrow(/unsupported extension namespace/)
-
-    const hopViewArtifact = {
-      artifactId: "d.Item.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: { name: "d.Item", properties: { a: { type: { kind: "bool" } } } },
-            views: [
-              {
-                viewId: "d.joined",
-                from: "d.Item",
-                select: [{ name: "price", value: { kind: "field", path: { hops: ["item"], property: "price" } } }],
-              },
-            ],
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([basePolicy, hopViewArtifact])).toThrow(/hops/)
-
-    const hopActionArtifact = {
-      artifactId: "d.hop.action",
-      kind: "action",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            action: {
-              contract: { actionId: "d.hop", bindings: [{ mode: "pin", name: "t", objectType: "d.Item" }] },
-              writes: [
-                {
-                  binding: "t",
-                  property: "flag",
-                  rule: {
-                    program: {
-                      params: [],
-                      body: {
-                        lets: [{ id: 0, op: { kind: "read", path: { alias: "t", hops: ["item"], property: "flag" } } }],
-                        result: 0,
-                      },
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([basePolicy, hopActionArtifact])).toThrow(/hops/)
-
-    const overlapRolesPolicy = {
-      artifactId: "d.desk.policy",
-      kind: "policy",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            declared: true,
-            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
-            access: { policyId: "d.desk", roles: ["clerk"], grants: { clerk: ["d.a"] }, version: "1.0.0" },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([overlapRolesPolicy])).toThrow(/combines both wildcard/)
-
-    const emptyGrantPolicy = {
-      artifactId: "d.desk.policy",
-      kind: "policy",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            declared: true,
-            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
-            access: { policyId: "d.desk", roles: ["clerk"], grants: { outsider: [] }, version: "1.0.0" },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([emptyGrantPolicy])).toThrow(/empty grants list/)
-
-    const emptyRevealPolicy = {
-      artifactId: "d.desk.policy",
-      kind: "policy",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            declared: true,
-            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
-            access: { policyId: "d.desk", roles: ["clerk"], reveal: { outsider: [] }, version: "1.0.0" },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([emptyRevealPolicy])).toThrow(/empty reveal list/)
-
-    const emptyDeclassifyPolicy = {
-      artifactId: "d.desk.policy",
-      kind: "policy",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            declared: true,
-            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
-            access: { policyId: "d.desk", roles: ["clerk"], declassify: { outsider: [] }, version: "1.0.0" },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([emptyDeclassifyPolicy])).toThrow(/empty declassify list/)
-
     const actionNamedAllPolicy = {
       artifactId: "d.desk.policy",
       kind: "policy",
@@ -616,149 +533,6 @@ action run
         },
       },
     }
-    const printedAllGrant = printIrToNorn([actionNamedAllPolicy])
-    expect(printedAllGrant).toContain("| can run d.all")
-    expect(printedAllGrant).not.toContain("| can run all\n")
-    const emittedAllGrant = emitTs(parseNorn(printedAllGrant, "all_grant.norn"))
-    expect(emittedAllGrant.code).toContain('grants: { "viewer": ["d.all"] }')
-    expect(emittedAllGrant.code).not.toContain('roles: ["clerk", "viewer"]')
-
-    const payloadPrecondAction = {
-      artifactId: "d.act.action",
-      kind: "action",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            action: {
-              contract: { actionId: "d.act", bindings: [] },
-              preconditions: [
-                {
-                  refusal: "d.bad",
-                  payload: { n: 1 },
-                  rule: { program: { params: [], body: { lets: [{ id: 0, op: { kind: "const", value: { kind: "bool", value: true } } }], result: 0 } } },
-                },
-              ],
-              writes: [],
-            },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([basePolicy, payloadPrecondAction])).toThrow(/unsupported field 'payload'/)
-
-    const namedCommandAction = {
-      artifactId: "d.act.action",
-      kind: "action",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            action: {
-              contract: { actionId: "d.act", bindings: [] },
-              commands: [{ name: "pay", connector: "erp", operation: "create", doctype: "Payment", fields: {} }],
-              writes: [],
-            },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([basePolicy, namedCommandAction])).toThrow(/unsupported field 'name'/)
-
-    const negLiteralAction = {
-      artifactId: "d.act.action",
-      kind: "action",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            action: {
-              contract: { actionId: "d.act", bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }] },
-              writes: [
-                {
-                  binding: "item",
-                  property: "a",
-                  rule: {
-                    program: {
-                      params: [],
-                      body: {
-                        lets: [
-                          { id: 0, op: { kind: "const", value: { kind: "int", value: 5 } } },
-                          { id: 1, op: { kind: "un", fun: "neg", arg: 0 } },
-                        ],
-                        result: 1,
-                      },
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([basePolicy, negLiteralAction])).toThrow(/unary neg on numeric literal/)
-
-    const doubleNotAction = {
-      artifactId: "d.act.action",
-      kind: "action",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            action: {
-              contract: { actionId: "d.act", bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }] },
-              preconditions: [
-                {
-                  refusal: "d.bad",
-                  rule: {
-                    program: {
-                      params: [],
-                      body: {
-                        lets: [
-                          { id: 0, op: { kind: "read", path: { alias: "item", property: "a" } } },
-                          { id: 1, op: { kind: "un", fun: "not", arg: 0 } },
-                          { id: 2, op: { kind: "un", fun: "not", arg: 1 } },
-                        ],
-                        result: 2,
-                      },
-                    },
-                  },
-                },
-              ],
-              writes: [],
-            },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([basePolicy, doubleNotAction])).toThrow(/double-negated/)
-
-    const bareAllGrantPolicy = {
-      artifactId: "d.desk.policy",
-      kind: "policy",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            declared: true,
-            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
-            access: { policyId: "d.desk", roles: ["clerk"], grants: { viewer: ["all"] }, version: "1.0.0" },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([bareAllGrantPolicy])).toThrow(/unqualified action grant/)
-
-    const unknownDomainFieldPolicy = {
-      artifactId: "d.desk.policy",
-      kind: "policy",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            declared: true,
-            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk", extra: true },
-            access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
-          },
-        },
-      },
-    }
-    expect(() => printIrToNorn([unknownDomainFieldPolicy])).toThrow(/unsupported field 'extra'/)
 
     const unusedInputAction = {
       artifactId: "d.act.action",
@@ -775,175 +549,550 @@ action run
         },
       },
     }
-    const printedUnusedInput = printIrToNorn([basePolicy, unusedInputAction])
-    expect(printedUnusedInput).toContain("| x as 0 to 5")
 
-    const unusedRefusalAction = {
-      artifactId: "d.act.action",
-      kind: "action",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            action: {
-              contract: { actionId: "d.act", bindings: [] },
-              refusals: ["d.bad"],
-              preconditions: [],
-              writes: [],
+    const rejectionCases: readonly { readonly envelopes: readonly Record<string, unknown>[]; readonly pattern: RegExp }[] = [
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Bad.entity",
+            kind: "entity",
+            payload: { extensions: { "norn.v2/1.0.0": { object: { name: "d.Bad", properties: { mode: { type: { kind: "enum", values: ["a | b"] } } } } } } },
+          },
+        ],
+        pattern: /not a valid \.norn identifier/,
+      },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              separationOfDuties: [{ id: "sod1" }],
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+                },
+              },
             },
           },
-        },
+        ],
+        pattern: /separationOfDuties/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, unusedRefusalAction])).toThrow(/declared refusal 'd.bad' is not referenced/)
-
-    const endingsEntity = {
-      artifactId: "d.Order.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.Order",
-              properties: {},
-              lifecycle: { states: ["open", "done"], initial: "open", endings: { done: "cancelled" } },
+      {
+        envelopes: [basePolicy, { artifactId: "d.ui.labels", kind: "labels", payload: {} }],
+        pattern: /unsupported kind 'labels'/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Item.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": { object: { name: "d.Item", properties: {} } },
+                "future/1.0.0": { extra: true },
+              },
             },
           },
-        },
+        ],
+        pattern: /unsupported extension namespace/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, endingsEntity])).toThrow(/unsupported field 'endings'/)
-
-    const customOwnedRowEntity = {
-      artifactId: "d.Inv.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.Inv",
-              properties: {},
-              ownedRows: { lines: { childType: "d.Line", maxRows: 3, rowId: "k", order: "seq" } },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Item.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: { name: "d.Item", properties: { a: { type: { kind: "bool" } } } },
+                  views: [
+                    {
+                      viewId: "d.joined",
+                      from: "d.Item",
+                      select: [{ name: "price", value: { kind: "field", path: { hops: ["item"], property: "price" } } }],
+                    },
+                  ],
+                },
+              },
             },
           },
-        },
+        ],
+        pattern: /hops/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, customOwnedRowEntity])).toThrow(/custom rowId/)
-
-    const unpaddedDecimalEntity = {
-      artifactId: "d.Dec.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.Dec",
-              properties: { amt: { type: { kind: "decimal", scale: 2, lo: "0", hi: "5" } } },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.hop.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    contract: { actionId: "d.hop", bindings: [{ mode: "pin", name: "t", objectType: "d.Item" }] },
+                    writes: [
+                      {
+                        binding: "t",
+                        property: "flag",
+                        rule: {
+                          program: {
+                            params: [],
+                            body: {
+                              lets: [{ id: 0, op: { kind: "read", path: { alias: "t", hops: ["item"], property: "flag" } } }],
+                              result: 0,
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
             },
           },
-        },
+        ],
+        pattern: /hops/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, unpaddedDecimalEntity])).toThrow(/bound spelling/)
-
-    const overPaddedDecimalEntity = {
-      artifactId: "d.DecOver.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.DecOver",
-              properties: { amt: { type: { kind: "decimal", scale: 2, lo: "0", hi: "5.000" } } },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], grants: { clerk: ["d.a"] }, version: "1.0.0" },
+                },
+              },
             },
           },
-        },
+        ],
+        pattern: /combines both wildcard/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, overPaddedDecimalEntity])).toThrow(/bound spelling/)
-
-    const scaleZeroDecimalEntity = {
-      artifactId: "d.DecZero.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.DecZero",
-              properties: { amt: { type: { kind: "decimal", scale: 0, lo: "0", hi: "5" } } },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], grants: { outsider: [] }, version: "1.0.0" },
+                },
+              },
             },
           },
-        },
+        ],
+        pattern: /empty grants list/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, scaleZeroDecimalEntity])).toThrow(/scale-0 decimal/)
-
-    const roundingDecimalEntity = {
-      artifactId: "d.DecRound.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.DecRound",
-              properties: { amt: { type: { kind: "decimal", scale: 2, lo: "0.00", hi: "5.00", rounding: "half_even" } } },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], reveal: { outsider: [] }, version: "1.0.0" },
+                },
+              },
             },
           },
-        },
+        ],
+        pattern: /empty reveal list/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, roundingDecimalEntity])).toThrow(/unsupported field 'rounding'/)
-
-    const customOrderEntity = {
-      artifactId: "d.InvOrder.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.InvOrder",
-              properties: {},
-              ownedRows: { lines: { childType: "d.Line", maxRows: 3, rowId: "row_id", order: "seq" } },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], declassify: { outsider: [] }, version: "1.0.0" },
+                },
+              },
             },
           },
-        },
+        ],
+        pattern: /empty declassify list/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, customOrderEntity])).toThrow(/custom order/)
-
-    const badAdditivityEntity = {
-      artifactId: "d.BadAdd.entity",
-      kind: "entity",
-      payload: {
-        extensions: {
-          "norn.v2/1.0.0": {
-            object: {
-              name: "d.BadAdd",
-              properties: { amt: { type: { kind: "decimal", scale: 0, lo: "0", hi: "5", additivity: { kind: "other" } } } },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.act.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    contract: { actionId: "d.act", bindings: [] },
+                    preconditions: [
+                      {
+                        refusal: "d.bad",
+                        payload: { n: 1 },
+                        rule: { program: { params: [], body: { lets: [{ id: 0, op: { kind: "const", value: { kind: "bool", value: true } } }], result: 0 } } },
+                      },
+                    ],
+                    writes: [],
+                  },
+                },
+              },
             },
           },
-        },
+        ],
+        pattern: /unsupported field 'payload'/,
       },
-    }
-    expect(() => printIrToNorn([basePolicy, badAdditivityEntity])).toThrow(/unsupported additivity kind/)
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.act.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    contract: { actionId: "d.act", bindings: [] },
+                    commands: [{ name: "pay", connector: "erp", operation: "create", doctype: "Payment", fields: {} }],
+                    writes: [],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unsupported field 'name'/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.act.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    contract: { actionId: "d.act", bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }] },
+                    writes: [
+                      {
+                        binding: "item",
+                        property: "a",
+                        rule: {
+                          program: {
+                            params: [],
+                            body: {
+                              lets: [
+                                { id: 0, op: { kind: "const", value: { kind: "int", value: 5 } } },
+                                { id: 1, op: { kind: "un", fun: "neg", arg: 0 } },
+                              ],
+                              result: 1,
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unary neg on numeric literal/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.act.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    contract: { actionId: "d.act", bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }] },
+                    preconditions: [
+                      {
+                        refusal: "d.bad",
+                        rule: {
+                          program: {
+                            params: [],
+                            body: {
+                              lets: [
+                                { id: 0, op: { kind: "read", path: { alias: "item", property: "a" } } },
+                                { id: 1, op: { kind: "un", fun: "not", arg: 0 } },
+                                { id: 2, op: { kind: "un", fun: "not", arg: 1 } },
+                              ],
+                              result: 2,
+                            },
+                          },
+                        },
+                      },
+                    ],
+                    writes: [],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /double-negated/,
+      },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], grants: { viewer: ["all"] }, version: "1.0.0" },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unqualified action grant/,
+      },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk", extra: true },
+                  access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unsupported field 'extra'/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.act.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    contract: { actionId: "d.act", bindings: [] },
+                    refusals: ["d.bad"],
+                    preconditions: [],
+                    writes: [],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /declared refusal 'd.bad' is not referenced/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Order.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Order",
+                    properties: {},
+                    lifecycle: { states: ["open", "done"], initial: "open", endings: { done: "cancelled" } },
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unsupported field 'endings'/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Inv.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Inv",
+                    properties: {},
+                    ownedRows: { lines: { childType: "d.Line", maxRows: 3, rowId: "k", order: "seq" } },
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /custom rowId/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.InvOrder.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.InvOrder",
+                    properties: {},
+                    ownedRows: { lines: { childType: "d.Line", maxRows: 3, rowId: "row_id", order: "seq" } },
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /custom order/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Dec.entity",
+            kind: "entity",
+            payload: { extensions: { "norn.v2/1.0.0": { object: { name: "d.Dec", properties: { amt: { type: { kind: "decimal", scale: 2, lo: "0", hi: "5" } } } } } } },
+          },
+        ],
+        pattern: /bound spelling/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.DecOver.entity",
+            kind: "entity",
+            payload: { extensions: { "norn.v2/1.0.0": { object: { name: "d.DecOver", properties: { amt: { type: { kind: "decimal", scale: 2, lo: "0", hi: "5.000" } } } } } } },
+          },
+        ],
+        pattern: /bound spelling/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.DecZero.entity",
+            kind: "entity",
+            payload: { extensions: { "norn.v2/1.0.0": { object: { name: "d.DecZero", properties: { amt: { type: { kind: "decimal", scale: 0, lo: "0", hi: "5" } } } } } } },
+          },
+        ],
+        pattern: /scale-0 decimal/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.DecRound.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: { name: "d.DecRound", properties: { amt: { type: { kind: "decimal", scale: 2, lo: "0.00", hi: "5.00", rounding: "half_even" } } } },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unsupported field 'rounding'/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.BadAdd.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: { name: "d.BadAdd", properties: { amt: { type: { kind: "decimal", scale: 0, lo: "0", hi: "5", additivity: { kind: "other" } } } } },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unsupported additivity kind/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.ProtoKind.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: { name: "d.ProtoKind", properties: { amt: { type: { kind: "toString" } } } },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unsupported IR type kind/,
+      },
+    ]
 
-    const unitNamedIn = `domain u version 1.0.0
-  access u.desk
-
-object Measure
-  len as 0 to 5 unit in
-  dur as 0 to 5 ucum.min
-  kw_and as 0 to 5 unit and
-  kw_or as 0 to 5 unit or
-  kw_unit as 0 to 5 unit unit
-`
-    const fmtUnitIn = formatNorn(unitNamedIn, "unit_in.norn")
-    expect(fmtUnitIn).toContain("len as 0 to 5 unit in")
-    expect(fmtUnitIn).toContain("dur as 0 to 5 ucum.min")
-    expect(fmtUnitIn).toContain("kw_and as 0 to 5 unit and")
-    expect(fmtUnitIn).toContain("kw_or as 0 to 5 unit or")
-    expect(fmtUnitIn).toContain("kw_unit as 0 to 5 unit unit")
-    expect(formatNorn(fmtUnitIn, "unit_in.norn")).toBe(fmtUnitIn)
+    return Effect.runPromise(
+      checkProperty(
+        "printIrToNorn preserves valid IR faithfully and refuses every unsupported or invalid IR shape",
+        [
+          () => {
+            const printed = printIrToNorn([basePolicy, entityWithViewEqAndDecimal, confidentialAction])
+            expect(printed).toContain('timezone "Africa/Cairo"')
+            expect(printed).toContain("price as 0 to 1000.00")
+            expect(printed).toContain("|> only a == b")
+            expect(printed).not.toContain("|> only a is b")
+            expect(printed).toContain("action touch confidential d.secret")
+            expect(formatNorn(printed, "printed.norn")).toBe(printed)
+          },
+          () => {
+            const printedAllGrant = printIrToNorn([actionNamedAllPolicy])
+            expect(printedAllGrant).toContain("| can run d.all")
+            expect(printedAllGrant).not.toContain("| can run all\n")
+            const emittedAllGrant = emitTs(parseNorn(printedAllGrant, "all_grant.norn"))
+            expect(emittedAllGrant.code).toContain('grants: { "viewer": ["d.all"] }')
+            expect(emittedAllGrant.code).not.toContain('roles: ["clerk", "viewer"]')
+          },
+          () => {
+            const printedUnusedInput = printIrToNorn([basePolicy, unusedInputAction])
+            expect(printedUnusedInput).toContain("| x as 0 to 5")
+          },
+          ...rejectionCases.map((rc) => () => {
+            expect(() => printIrToNorn(rc.envelopes)).toThrow(rc.pattern)
+          }),
+        ] as const,
+        (runCase) => Effect.sync(() => runCase()),
+      ),
+    )
   })
 
   test("supports confidential marking list, labels target shapes, safe numeric bounds, and bounded scale/depth", () => {
@@ -992,26 +1141,6 @@ permissions desk
     | can run all
     | can reveal ops.private
 `
-    const formatted = formatNorn(src, "ops.norn")
-    expect(formatNorn(formatted, "ops.norn")).toBe(formatted)
-
-    const emitted = emitTs(parseNorn(formatted, "ops.norn"))
-    expect(emitted.code).toContain('confidentialOutcome: ["ops.private"],')
-    expect(emitted.code).toContain('{ kind: "objectType", objectType: "ops.Trip" }')
-    expect(emitted.code).toContain('{ kind: "property", objectType: "ops.Trip", property: "stops" }')
-    expect(emitted.code).toContain('{ kind: "enumValue", objectType: "ops.Trip", property: "currency", value: "EGP" }')
-    expect(emitted.code).toContain('{ kind: "action", actionId: "ops.book" }')
-    expect(emitted.code).toContain('{ kind: "law", lawId: "ops.some_stops" }')
-
-    expectParseErrorCode(
-      `domain a version 1.0.0
-  access desk
-object O
-  x as Decimal(999)
-`,
-      "NORN-LANG-DECIMAL-SCALE",
-    )
-
     const deepNot = `domain a version 1.0.0
   access desk
 object O
@@ -1021,8 +1150,6 @@ action run
   set
     | o.f = ${"not ".repeat(80)}o.f
 `
-    expectParseErrorCode(deepNot, "NORN-LANG-LIMIT-DEPTH")
-
     const longOr = `domain a version 1.0.0
   access desk
 object O
@@ -1032,7 +1159,29 @@ action run
   set
     | o.f = o.f${" or o.f".repeat(80)}
 `
-    expectParseErrorCode(longOr, "NORN-LANG-LIMIT-DEPTH")
+    return Effect.runPromise(
+      checkContract(
+        "full v1 syntax emits exact TS targets while extreme scale and expression depth fail closed",
+        [{ file: "ops.norn", source: src }],
+        (c) => Effect.sync(() => {
+          const formatted = formatNorn(c.source, c.file)
+          return { formatted, emitted: emitTs(parseNorn(formatted, c.file)) }
+        }),
+        (c, { formatted, emitted }) =>
+          Effect.sync(() => {
+            expect(formatNorn(formatted, c.file)).toBe(formatted)
+            expect(emitted.code).toContain('confidentialOutcome: ["ops.private"],')
+            expect(emitted.code).toContain('{ kind: "objectType", objectType: "ops.Trip" }')
+            expect(emitted.code).toContain('{ kind: "property", objectType: "ops.Trip", property: "stops" }')
+            expect(emitted.code).toContain('{ kind: "enumValue", objectType: "ops.Trip", property: "currency", value: "EGP" }')
+            expect(emitted.code).toContain('{ kind: "action", actionId: "ops.book" }')
+            expect(emitted.code).toContain('{ kind: "law", lawId: "ops.some_stops" }')
+            expectParseErrorCode("domain a version 1.0.0\n  access desk\nobject O\n  x as Decimal(999)\n", "NORN-LANG-DECIMAL-SCALE")
+            expectParseErrorCode(deepNot, "NORN-LANG-LIMIT-DEPTH")
+            expectParseErrorCode(longOr, "NORN-LANG-LIMIT-DEPTH")
+          }),
+      ),
+    )
   })
 
   test("allows declaration words like page, type, view, write as contextual member/action names", () => {
@@ -1049,21 +1198,37 @@ action write
   set
     | report.page = 1
 `
-    const ast = parseNorn(src, "contextual.norn")
-    expect(ast.declarations.length).toBe(2)
-    const once = formatNorn(src, "contextual.norn")
-    const twice = formatNorn(once, "contextual.norn")
-    expect(twice).toBe(once)
+    return Effect.runPromise(
+      checkContract(
+        "contextual declaration keywords parse as identifiers and format idempotently",
+        [{ file: "contextual.norn", source: src }],
+        (c) => Effect.sync(() => ({ ast: parseNorn(c.source, c.file), formatted: formatNorn(c.source, c.file) })),
+        (c, { ast, formatted }) =>
+          Effect.sync(() => {
+            expect(ast.declarations.length).toBe(2)
+            expect(formatNorn(formatted, c.file)).toBe(formatted)
+          }),
+      ),
+    )
   })
 
   test("lexer enforces source size limit and indentation depth limit", () => {
-    const oversized = "a".repeat(1_048_577)
-    expect(() => lex(oversized, "big.norn")).toThrow(NornLangError)
-
     let deep = "domain a version 1.0.0\n"
     for (let i = 1; i <= 34; i++) {
       deep += `${"  ".repeat(i)}x\n`
     }
-    expect(() => lex(deep, "deep.norn")).toThrow(NornLangError)
+    return Effect.runPromise(
+      checkProperty(
+        "lexer fails closed on oversized inputs and excessive nesting",
+        [
+          { file: "big.norn", source: "a".repeat(1_048_577) },
+          { file: "deep.norn", source: deep },
+        ] as const,
+        ({ file, source }) =>
+          Effect.sync(() => {
+            expect(() => lex(source, file)).toThrow(NornLangError)
+          }),
+      ),
+    )
   })
 })

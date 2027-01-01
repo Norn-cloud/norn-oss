@@ -364,10 +364,15 @@ function stripSpans(value: unknown): unknown {
     return value.map(stripSpans)
   }
   if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {}
+    const out = Object.create(null) as Record<string, unknown>
     for (const key of Object.keys(value as Record<string, unknown>).sort()) {
       if (key === "span") continue
-      out[key] = stripSpans((value as Record<string, unknown>)[key])
+      Object.defineProperty(out, key, {
+        value: stripSpans((value as Record<string, unknown>)[key]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
     }
     return out
   }
