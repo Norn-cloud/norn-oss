@@ -1398,7 +1398,7 @@ fn wasm_refusal_message_propagates_plain_copy_protects_visibility_and_fails_clos
 
 type MarkedField = (RuntimeValue, Option<BTreeSet<String>>);
 
-fn marked_fields(wide: &[String]) -> Vec<Option<MarkedField>> {
+fn marked_fields(wide: &[String], present: RuntimeValue) -> Vec<Option<MarkedField>> {
     let sets = [
         Some(Vec::new()),
         Some(wide.iter().take(1).cloned().collect()),
@@ -1408,7 +1408,7 @@ fn marked_fields(wide: &[String]) -> Vec<Option<MarkedField>> {
         None,
     ]
     .map(|ids| ids.map(|ids| ids.into_iter().collect::<BTreeSet<_>>()));
-    let values = [RuntimeValue::Null, RuntimeValue::String("1.00".into())];
+    let values = [RuntimeValue::Null, present];
     let marked = values
         .iter()
         .flat_map(|value| sets.iter().map(|ids| Some((value.clone(), ids.clone()))));
@@ -1416,15 +1416,16 @@ fn marked_fields(wide: &[String]) -> Vec<Option<MarkedField>> {
 }
 
 fn marked_rows(wide: &[String]) -> Vec<wasm::Row> {
-    let fields = marked_fields(wide);
+    let balances = marked_fields(wide, RuntimeValue::from(1_i64));
+    let notes = marked_fields(wide, RuntimeValue::from("1.00"));
     let row_marks = [
         Some(BTreeSet::new()),
         Some(wide.iter().take(1).cloned().collect()),
         None,
     ];
     let mut rows = Vec::new();
-    for balance in &fields {
-        for note in &fields {
+    for balance in &balances {
+        for note in &notes {
             for row_mark in &row_marks {
                 let mut values = BTreeMap::new();
                 let mut markings: BTreeMap<String, BTreeSet<String>> = row_mark
@@ -1509,9 +1510,11 @@ fn a_local_query_answers_from_the_fields_its_caller_may_see() -> Res {
             unpredictable: false,
         };
         let local = LocalCell::load(&bundle, &serde_json::to_string(&snapshot)?)?;
-        for filter in &filters {
+        for (filter, select) in filters.iter().flat_map(|filter| {
+            [None, Some(BTreeSet::from(["note".to_owned()]))].map(|select| (filter, select))
+        }) {
             let query: wasm::Query = serde_json::from_value(json!({
-                "objectType": "treasury.CashDrawer", "where": filter
+                "objectType": "treasury.CashDrawer", "where": filter, "select": select
             }))?;
             let answer = local.query_with_token(&query, Some(&token), 10);
             let got: BTreeMap<_, _> = answer
@@ -1530,15 +1533,19 @@ fn a_local_query_answers_from_the_fields_its_caller_may_see() -> Res {
                 };
                 let mut shown = row.values.clone().ok_or("values")?;
                 shown.retain(|name, _| may_see(name));
+                if let Some(balance @ RuntimeValue::Number(_)) = shown.get_mut("expected_balance") {
+                    *balance = RuntimeValue::from("1.00");
+                }
                 if may_see("")
                     && filter
                         .iter()
                         .all(|term| shown.iter().any(|seen| seen == term))
                 {
+                    shown.retain(|name, _| select.as_ref().is_none_or(|kept| kept.contains(name)));
                     want.insert(row.key.clone(), shown);
                 }
             }
-            assert_eq!(got, want, "{cleared:?} {filter:?}");
+            assert_eq!(got, want, "{cleared:?} {filter:?} {select:?}");
         }
         Ok(())
     })
