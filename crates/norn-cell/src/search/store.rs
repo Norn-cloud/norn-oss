@@ -735,7 +735,7 @@ impl DisaggregatedSearchStore {
             return Err(err);
         }
         self.record_block_fetched();
-        serde_json::from_slice(&raw).map_err(|err| SearchError::Codec(err.to_string()))
+        crate::codec::from_json_bytes(&raw).map_err(|err| SearchError::Codec(err.to_string()))
     }
 
     async fn load_segment_headers(

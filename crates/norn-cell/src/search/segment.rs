@@ -158,8 +158,8 @@ impl SegmentToc {
         let toc_bytes = header_bytes
             .get(prefix_len..toc_end)
             .ok_or_else(|| SearchError::InvalidSegment("truncated segment TOC".to_owned()))?;
-        let toc: Self =
-            serde_json::from_slice(toc_bytes).map_err(|err| SearchError::Codec(err.to_string()))?;
+        let toc: Self = crate::codec::from_json_bytes(toc_bytes)
+            .map_err(|err| SearchError::Codec(err.to_string()))?;
         if toc.format != SEGMENT_FORMAT {
             return Err(SearchError::InvalidSegment(format!(
                 "unsupported segment format `{}`",
@@ -320,7 +320,7 @@ impl EncodedSegment {
         block_idx: usize,
     ) -> Result<T, SearchError> {
         let raw = self.read_verified_block(block_idx)?;
-        serde_json::from_slice(raw).map_err(|err| SearchError::Codec(err.to_string()))
+        crate::codec::from_json_bytes(raw).map_err(|err| SearchError::Codec(err.to_string()))
     }
 }
 

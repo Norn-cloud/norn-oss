@@ -156,6 +156,13 @@ tar -xzf norn-cell-rivet-linux-x86_64.tar.gz norn-cell-rivet
 The same archive holds `norn-homes`, the operator program for certificates and
 forks. Extract it on the operator machine only.
 
+The runner ships without function names. To see them in crash reports and
+profiles, download `norn-cell-rivet.symbols.gz` from the same release, check it
+with `sha256sum --check norn-cell-rivet.symbols.gz.sha256`, unpack it next to the
+binary as `norn-cell-rivet.symbols` and then start the runner. A crash report
+printed without the file can't be completed later, but a debugger can still use
+the file with a core dump from the same build.
+
 For a source build, run `cargo build --locked --release --bins`
 inside `crates/norn-cell-rivet`. That workspace selects Rivet's SQLite library
 and loads the VFS flags from its own `.cargo/config.toml`.

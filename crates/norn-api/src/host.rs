@@ -43,6 +43,8 @@ pub struct DevHost<E: SqlEngine> {
     views: Mutex<Option<CachedViews>>,
     view_results: Mutex<CachedViewResults>,
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    pub(crate) scanned_records: u32,
     door: door::Door,
     pub(crate) timers: crate::timer_service::TimerPolicy,
     #[cfg(not(target_arch = "wasm32"))]
@@ -211,6 +213,10 @@ impl<E: SqlEngine> DevHost<E> {
             views: Mutex::new(None),
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
+            #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+            scanned_records: norn_ir::ResourceLimitProfile::norn_limits_v1()
+                .question_limits()
+                .max_scanned_records,
             door: door::Door::new(Arc::default()),
             timers: crate::timer_service::TimerPolicy::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -617,6 +623,7 @@ impl<E: SqlEngine> DevHost<E> {
         waited: std::time::Duration,
         now_ms: u64,
     ) -> Result<norn_cell::ProofStep, Refusal> {
+        self.plan_tallies()?;
         let (cell, waited_here) = self.cell_after_requests()?;
         let begun = std::time::Instant::now();
         norn_cell::take_turn(

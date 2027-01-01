@@ -73,6 +73,26 @@ pub(crate) fn kept_total<E: SqlEngine>(
         .map_err(disclosure_refusal)
 }
 
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+pub(crate) fn permitted_tally<E: SqlEngine>(
+    host: &DevHost<E>,
+    store: &HostStore<E>,
+    actor: &str,
+    (catalog, granted): (&MarkingCatalog, Option<&BTreeSet<String>>),
+    plan: &norn_cell::TallyPlan,
+    reads: impl FnMut(&str, &str) -> (bool, bool),
+) -> Result<Option<norn_cell::disclosure::PermittedTally>, Refusal> {
+    let scope_key = host.scope().key();
+    if actor.trim().is_empty() || scope_key.trim().is_empty() {
+        return Err(crate::authz::read_denied());
+    }
+    let (clearance, reveals) = actor_clearance(host, actor, catalog, granted);
+    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    store
+        .permitted_tally(&authority, &reveals, plan, reads)
+        .map_err(disclosure_refusal)
+}
+
 type Evidence = super::row_visibility::RowEvidence<ReadMarkings>;
 
 pub(crate) fn disclosed_batch<E: SqlEngine>(

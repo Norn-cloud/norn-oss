@@ -1,0 +1,32 @@
+tasks:
+  install:
+    command: "bun install --frozen-lockfile --ignore-scripts --backend copyfile"
+    inputs:
+      - "package.json"
+      - "bun.lock"
+    options:
+      cache: false
+  test:
+    command: "bun scripts/ci/lang-tests.ts"
+    inputs:
+      - "group://typescript"
+      - "/tools/norn-ts/test/property.ts"
+      - "/crates/norn-cli/tests/fixtures/**/*"
+      - "/crates/norn-authoring/tests/fixtures/**/*"
+      - "/crates/norn-api/tests/fixtures/**/*"
+      - "/fixtures/authoring_v2/**/*"
+      - "/scripts/ci/lang-tests.ts"
+      - "/scripts/ci/test-tiers.ts"
+      - "$NORN_TEST_TIER"
+      - "$NORN_TEST_PROFILE"
+      - "$NORN_BIN"
+      - "/scripts/ci/test-report.ts"
+      - "/scripts/ci/affected.ts"
+    outputs:
+      - "/target/tests/lang-test.xml"
+    deps:
+      - "~:install"
+      - "authoring:install"
+      - "rust:native"
+    options:
+      runFromWorkspaceRoot: true
