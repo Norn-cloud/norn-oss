@@ -1697,6 +1697,12 @@ fn check_requests_after_an_end(steps: &[Ending]) -> Result<(), Failure> {
         let before = runtime.head_commit_seq();
         assert_eq!(posted(&runtime, &clerk, END, &body)?.0, 403);
         assert_eq!(runtime.head_commit_seq(), before);
+        for named in ["kept", "user:", "service:", " user:kept", "User:kept"] {
+            let body = json!({"person": named, "reason": "left"});
+            let (status, told) = posted(&runtime, &person("kept"), END, &body)?;
+            assert_eq!(status, 400, "{named}: {told}");
+            assert_eq!(runtime.head_commit_seq(), before);
+        }
         let (status, told) = asking(step.operator, now).ask(|actor| {
             let actor = actor.ok_or("no operator")?;
             posted(&runtime, actor, END, &body)

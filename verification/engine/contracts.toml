@@ -1228,8 +1228,8 @@ entries = ["POST /v1/cell:provision CellAuthz Commits", "POST /v1/cell/definitio
 [features.ended-sign-ins]
 role = "Tenant administrator or owner"
 when = "The body names one person and a reason, and the caller's own sign-in still counts"
-success = "Record who ended that person's sign-ins, when and why, close their live connections, and refuse every later request and save under a sign-in issued by then"
-forbid = "Ending the sign-ins of someone who was not named, shortening an earlier end, or reporting success before the end is recorded"
+success = "Record who ended that person's sign-ins, when and why, close their live connections and those of services acting for them, and refuse every later request and save under a sign-in of theirs issued by then"
+forbid = "Ending the sign-ins of someone who was neither named nor acts for the one named, accepting a name that is not a full id, shortening an earlier end, or reporting success before the end is recorded"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable"]
 entries = ["POST /v1/cell/sign-ins:end CellAuthz Commits"]

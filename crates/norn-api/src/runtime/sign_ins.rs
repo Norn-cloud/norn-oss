@@ -68,6 +68,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         let asked: EndSignIns = serde_json::from_str(body).map_err(|_error| {
             Refusal::invalid("ending sign-ins needs a JSON object with person and reason")
         })?;
+        let mut ids = ["user:", "service:"]
+            .iter()
+            .filter_map(|kind| asked.person.strip_prefix(kind));
+        if ids.next().is_none_or(str::is_empty) {
+            return Err(Refusal::invalid(
+                "name the person or service by their full id (user:ada)",
+            ));
+        }
         let at_secs = Duration::from_millis(self.clock_ms()).as_secs();
         let ended = self.end_sign_ins(&asked.person, (operator, &asked.reason), at_secs)?;
         Ok(EndedSignIns {

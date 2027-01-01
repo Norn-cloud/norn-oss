@@ -149,6 +149,10 @@ pub(crate) async fn admit(
     let actor = authorize(target, req.method(), req.uri(), req.headers())
         .await
         .ok_or_else(deny)?;
+    let bound = norn_api::route_table::max_body_bytes(req.method().as_str(), req.uri().path());
+    if let Some(response) = collect_body(req, limit.min(bound)).await {
+        return Err(Box::new(response));
+    }
     match admission(scope_of(target), req.headers()).await {
         Admission::Open => {}
         Admission::Ended(message) => {
@@ -173,10 +177,6 @@ pub(crate) async fn admit(
                 "The company's data can't be reached right now. Try again.",
             )));
         }
-    }
-    let bound = norn_api::route_table::max_body_bytes(req.method().as_str(), req.uri().path());
-    if let Some(response) = collect_body(req, limit.min(bound)).await {
-        return Err(Box::new(response));
     }
     Ok(actor)
 }
