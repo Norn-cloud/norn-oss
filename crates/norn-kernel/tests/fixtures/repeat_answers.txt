@@ -1,0 +1,320 @@
+price Empty -> saved shop.Item/i1 by clerk at 2.0.0: price v2 | wrote shop.Item/i1 + call | kept {"actionArtifactId":"shop.action","actionId":"price","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:b2999e3b25a3a8dd7f30b02f729826465b312a5c5e78236a4f150e66769512de","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"item":"i1"},"input":{"value":"a"}},"object":{"key":"i1","objectType":"shop.Item"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"price","turn":"turn-2.0.0"}
+price Same -> repeat shop.Item/i1 by clerk at 1.0.0: price | wrote nothing
+price OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+price OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+price OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+price Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+price Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+price Empty TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+price Same TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+price Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+price Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+price Same TargetChanged -> repeat shop.Item/i1 by clerk at 1.0.0: price | wrote nothing
+price Empty TargetChanged -> saved shop.Item/i1 by clerk at 2.0.0: price v3 | wrote shop.Item/i1 + call
+price Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+price Same TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+price Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+price Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+price Same ReadThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+price Empty Race { rival: Same, at: 1 } -> repeat shop.Item/i1 by clerk at 1.0.0: price | wrote nothing, raced
+price Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+price Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+price Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): shop.Item/i1 changed before commit (expected v1, current v2) | wrote nothing, raced
+price Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+price Empty StoreRefuses -> refused decision.invalid_output (invalid): invalid decision output: treasury.Ledger/l1 is immutable | wrote nothing
+price Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+price Same replay-only -> repeat shop.Item/i1 by clerk at 1.0.0: price | wrote nothing
+take Empty -> saved shop.Item/i1 by clerk at 2.0.0: take v2 | wrote shop.Item/i1 + claim + call | kept {"actionArtifactId":"shop.action","actionId":"take","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:74d6c78390c8d49fad409d4ec25e831fea0f6760ff3cbe890d2ee374346b4b39","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"item":"i1"},"input":{"value":"a"}},"object":{"key":"i1","objectType":"shop.Item"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"take","turn":"turn-2.0.0"}
+take Same -> repeat shop.Item/i1 by clerk at 1.0.0: take | wrote nothing
+take OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+take OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+take OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+take Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+take Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+take Empty TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+take Same TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+take Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+take Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+take Same TargetChanged -> repeat shop.Item/i1 by clerk at 1.0.0: take | wrote nothing
+take Empty TargetChanged -> saved shop.Item/i1 by clerk at 2.0.0: take v3 | wrote shop.Item/i1 + claim + call
+take Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+take Same TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+take Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+take Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+take Same ReadThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+take Empty Race { rival: Same, at: 1 } -> repeat shop.Item/i1 by clerk at 1.0.0: take | wrote nothing, raced
+take Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+take Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+take Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): shop.Item/i1 changed before commit (expected v1, current v2) | wrote nothing, raced
+take Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+take Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+take Same replay-only -> repeat shop.Item/i1 by clerk at 1.0.0: take | wrote nothing
+open Empty -> saved shop.Item/new by clerk at 2.0.0: open v1 | wrote shop.Item/new + call | kept {"actionArtifactId":"shop.action","actionId":"open","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:a36c232af99cd75f2d29c680626c019d9a72f21fdfddd32ff3e013172faeaced","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"item":"new"},"input":{"value":"a"}},"object":{"key":"new","objectType":"shop.Item"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"open","turn":"turn-2.0.0"}
+open Same -> repeat shop.Item/new by clerk at 1.0.0: open | wrote nothing
+open OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+open OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+open OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+open Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+open Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+open Empty TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+open Same TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+open Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+open Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+open Same TargetChanged -> repeat shop.Item/new by clerk at 1.0.0: open | wrote nothing
+open Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+open Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+open Same ReadThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+open Empty Race { rival: Same, at: 1 } -> repeat shop.Item/new by clerk at 1.0.0: open | wrote nothing, raced
+open Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+open Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+open Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): shop.Item/new changed before commit (expected v0, current v1) | wrote nothing, raced
+open Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+open Empty IdTaken -> refused action.id_unavailable (conflict): This ID is not available. Use a different ID. | wrote nothing
+open Empty IdTakenAndForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+open Empty IdTaken SavedBeforeRetry -> repeat shop.Item/new by clerk at 1.0.0: open | wrote nothing
+open Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+open Same replay-only -> repeat shop.Item/new by clerk at 1.0.0: open | wrote nothing
+note Empty -> saved shop.Note/N-001 by clerk at 2.0.0: note v1 | wrote shop.Note/N-001 + counter + call + event naming_series_allocated | kept {"actionArtifactId":"shop.action","actionId":"note","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:f6a5e969c8570e0b955c722f4389616f1c9ee19f978519546b09d8bc8c2a9678","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{},"input":{"value":"a"}},"object":{"key":"N-001","objectType":"shop.Note"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"note","turn":"turn-2.0.0"}
+note Same -> repeat shop.Note/N-001 by clerk at 1.0.0: note | wrote nothing
+note OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note Empty TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+note Same TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+note Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+note Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+note Same TargetChanged -> repeat shop.Note/N-001 by clerk at 1.0.0: note | wrote nothing
+note Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+note Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+note Same ReadThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+note Empty Race { rival: Same, at: 1 } -> repeat shop.Note/N-001 by clerk at 1.0.0: note | wrote nothing, raced
+note Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+note Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+note Empty Race { rival: AnotherCall, at: 1 } -> saved shop.Note/N-002 by clerk at 2.0.0: note v1 | wrote shop.Note/N-002 + counter + call + event naming_series_allocated, 2 attempts, raced
+note Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+note Empty NumbersUsedUp -> refused decision.invalid_output (invalid): invalid decision output: the naming-series counter is exhausted | wrote nothing
+note Same NumbersUsedUp -> repeat shop.Note/N-001 by clerk at 1.0.0: note | wrote nothing
+note Empty Race { rival: Same, at: 2 } -> repeat shop.Note/N-002 by clerk at 1.0.0: note | wrote nothing, 2 attempts, raced
+note Empty Race { rival: Same, at: 128 } -> repeat shop.Note/N-128 by clerk at 1.0.0: note | wrote nothing, 128 attempts, raced
+note Empty Race { rival: AnotherCall, at: 127 } -> saved shop.Note/N-128 by clerk at 2.0.0: note v1 | wrote shop.Note/N-128 + counter + call + event naming_series_allocated, 128 attempts, raced
+note Empty Race { rival: AnotherCall, at: 200 } -> refused decision.invalid_output (invalid): invalid decision output: naming-series allocation exceeded its 128 compare-and-swap retries | wrote nothing, 128 attempts, raced
+note Empty RaceThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing, raced
+note Same RecordedForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+note Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+note Same replay-only -> repeat shop.Note/N-001 by clerk at 1.0.0: note | wrote nothing
+note_on Empty -> saved shop.Item/i1 by clerk at 2.0.0: note_on v2 | wrote shop.Item/i1 + shop.Note/N-001 + shop.Box/b1 + counter + call + event naming_series_allocated | kept {"actionArtifactId":"shop.action","actionId":"note_on","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:6c0b93ed2f2ca7fdbe211c88976c3341d41d3cc3525fb0dcfecec5c6f1cf734e","derivedValues":[],"effectKind":"v2","effectiveInput":{"ids":{"box":"b1","item":"i1","note":"N-001"},"input":{"value":"a"}},"from":"","input":{"ids":{"box":"b1","item":"i1"},"input":{"value":"a"}},"object":{"key":"i1","objectType":"shop.Item"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"note_on","turn":"turn-2.0.0"}
+note_on Same -> repeat shop.Item/i1 by clerk at 1.0.0: note_on | wrote nothing
+note_on OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note_on OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note_on OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note_on Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note_on Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+note_on OtherForm -> repeat shop.Item/i1 by clerk at 1.0.0: note_on | wrote nothing
+note_on Empty TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+note_on Same TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+note_on Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+note_on Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+note_on Same TargetChanged -> repeat shop.Item/i1 by clerk at 1.0.0: note_on | wrote nothing
+note_on Empty TargetChanged -> saved shop.Item/i1 by clerk at 2.0.0: note_on v3 | wrote shop.Item/i1 + shop.Note/N-001 + shop.Box/b1 + counter + call + event naming_series_allocated
+note_on Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+note_on Same TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+note_on Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+note_on Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+note_on Same ReadThenForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+note_on Empty Race { rival: Same, at: 1 } -> repeat shop.Item/i1 by clerk at 1.0.0: note_on | wrote nothing, raced
+note_on Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+note_on Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+note_on Empty Race { rival: AnotherCall, at: 1 } -> saved shop.Item/i1 by clerk at 2.0.0: note_on v2 | wrote shop.Item/i1 + shop.Note/N-002 + shop.Box/b1 + counter + call + event naming_series_allocated, 2 attempts, raced
+note_on Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+note_on Empty NumbersUsedUp -> refused decision.invalid_output (invalid): invalid decision output: the naming-series counter is exhausted | wrote nothing
+note_on Same NumbersUsedUp -> repeat shop.Item/i1 by clerk at 1.0.0: note_on | wrote nothing
+note_on Empty Race { rival: Same, at: 2 } -> repeat shop.Item/i1 by clerk at 1.0.0: note_on | wrote nothing, 2 attempts, raced
+note_on Empty Race { rival: Same, at: 128 } -> repeat shop.Item/i1 by clerk at 1.0.0: note_on | wrote nothing, 128 attempts, raced
+note_on Empty Race { rival: AnotherCall, at: 127 } -> saved shop.Item/i1 by clerk at 2.0.0: note_on v2 | wrote shop.Item/i1 + shop.Note/N-128 + shop.Box/b1 + counter + call + event naming_series_allocated, 128 attempts, raced
+note_on Empty Race { rival: AnotherCall, at: 200 } -> refused decision.invalid_output (invalid): invalid decision output: naming-series allocation exceeded its 128 compare-and-swap retries | wrote nothing, 128 attempts, raced
+note_on Empty RaceThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing, raced
+note_on Empty Race { rival: TargetChange, at: 1 } -> refused decision.stale_state (conflict): shop.Item/i1 changed before commit (expected v1, current v2) | wrote nothing, raced
+note_on Same GivenForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+note_on Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+note_on Same replay-only -> repeat shop.Item/i1 by clerk at 1.0.0: note_on | wrote nothing
+pack Empty -> saved shop.Item/i1 by clerk at 2.0.0: pack v2 | wrote shop.Item/i1 + shop.Box/b1 + call | kept {"actionArtifactId":"shop.action","actionId":"pack","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:3fa9a49b473f7010e66165092b1b77a76b2e1ee3ba7a7a2f065aacb9b6cf918d","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"box":"b1","item":"i1"},"input":{"value":"a"}},"object":{"key":"i1","objectType":"shop.Item"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"pack","turn":"turn-2.0.0"}
+pack Same -> repeat shop.Item/i1 by clerk at 1.0.0: pack | wrote nothing
+pack OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pack OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pack OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pack Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pack Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pack OtherForm -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pack Empty TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+pack Same TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+pack Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pack Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pack Same TargetChanged -> repeat shop.Item/i1 by clerk at 1.0.0: pack | wrote nothing
+pack Empty TargetChanged -> saved shop.Item/i1 by clerk at 2.0.0: pack v3 | wrote shop.Item/i1 + shop.Box/b1 + call
+pack Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pack Same TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pack Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pack Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pack Same ReadThenForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pack Empty Race { rival: Same, at: 1 } -> repeat shop.Item/i1 by clerk at 1.0.0: pack | wrote nothing, raced
+pack Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pack Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pack Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): shop.Item/i1 changed before commit (expected v1, current v2) | wrote nothing, raced
+pack Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+pack Same GivenForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pack Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+pack Same replay-only -> repeat shop.Item/i1 by clerk at 1.0.0: pack | wrote nothing
+settle Empty -> saved shop.Item/i1 by clerk at 2.0.0: settle v2 | wrote shop.Item/i1 + call | kept {"actionArtifactId":"shop.action","actionId":"settle","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:b2999e3b25a3a8dd7f30b02f729826465b312a5c5e78236a4f150e66769512de","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"item":"i1"},"input":{"value":"a"}},"object":{"key":"i1","objectType":"shop.Item"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"settle","turn":"turn-2.0.0"}
+settle Same -> repeat shop.Item/i1 by clerk at 1.0.0: settle | wrote nothing
+settle OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+settle OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+settle OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+settle Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+settle Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+settle Empty TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+settle Same TargetForbidden -> refused action.recorded_access_ended (permission): This request was already recorded, but you no longer have access to its result. | wrote nothing
+settle Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+settle Same TargetHidden -> refused action.recorded_access_ended (permission): This request was already recorded, but you no longer have access to its result. | wrote nothing
+settle Same TargetChanged -> refused action.recorded_access_ended (permission): This request was already recorded, but you no longer have access to its result. | wrote nothing
+settle Empty TargetChanged -> refused shop.closed (precondition): shop.closed refused the action | wrote nothing
+settle Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+settle Same TargetGone -> refused action.recorded_access_ended (permission): This request was already recorded, but you no longer have access to its result. | wrote nothing
+settle Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+settle Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+settle Same ReadThenForbidden -> refused action.recorded_access_ended (permission): This request was already recorded, but you no longer have access to its result. | wrote nothing
+settle Empty Race { rival: Same, at: 1 } -> repeat shop.Item/i1 by clerk at 1.0.0: settle | wrote nothing, raced
+settle Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+settle Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+settle Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): shop.Item/i1 changed before commit (expected v1, current v2) | wrote nothing, raced
+settle Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+settle OtherActor TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+settle OtherInput TargetForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+settle Same TargetForbidden Read(1) -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+settle Empty RaceThenForbidden -> refused action.recorded_access_ended (permission): This request was already recorded, but you no longer have access to its result. | wrote nothing, raced
+settle Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+settle Same replay-only -> repeat shop.Item/i1 by clerk at 1.0.0: settle | wrote nothing
+pay Empty -> saved treasury.Ledger/l1 by clerk at 2.0.0: treasury.disburse v1 | wrote treasury.Vault/v1 + call | kept {"actionArtifactId":"shop.action","actionId":"treasury.disburse","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:c56309f103b8b181570779c9fc3020d262f488c8b309899f0aa93f6bf243d77f","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"ledger":"l1","vault":"v1"},"input":{"amount":5}},"object":{"key":"l1","objectType":"treasury.Ledger"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"treasury.disburse","turn":"turn-2.0.0"}
+pay Same -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing
+pay OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay Empty TargetForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay Same TargetForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay Same TargetChanged -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing
+pay Empty TargetChanged -> saved treasury.Ledger/l1 by clerk at 2.0.0: refused:treasury.insufficient_funds v1 | wrote treasury.Vault/v1 + call
+pay Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pay Same TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pay Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pay Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pay Same ReadThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+pay Empty Race { rival: Same, at: 1 } -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing, raced
+pay Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pay Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pay Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): treasury.Vault/v1 changed before commit (expected v1, current v2) | wrote nothing, raced
+pay Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+pay Empty RaceThenProjectionRead -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing, raced
+pay Empty StoreRefuses -> saved treasury.Ledger/l1 by clerk at 2.0.0: refused:commit.refused v1 | wrote treasury.Vault/v1 + call, 2 attempts
+pay Empty StoreRefusesThenRace -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing, 2 attempts, raced
+pay Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+pay Same replay-only -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing
+pay cleared Empty -> saved treasury.Ledger/l1 by clerk at 2.0.0: treasury.disburse v1 | wrote treasury.Vault/v1 + call | kept {"actionArtifactId":"shop.action","actionId":"treasury.disburse","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:c56309f103b8b181570779c9fc3020d262f488c8b309899f0aa93f6bf243d77f","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"ledger":"l1","vault":"v1"},"input":{"amount":5}},"object":{"key":"l1","objectType":"treasury.Ledger"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"treasury.disburse","turn":"turn-2.0.0"}
+pay cleared Same -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing
+pay cleared OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay cleared OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay cleared OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay cleared Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay cleared Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay cleared Empty TargetForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay cleared Same TargetForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay cleared Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay cleared Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay cleared Same TargetChanged -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing
+pay cleared Empty TargetChanged -> refused treasury.insufficient_funds (precondition): treasury.insufficient_funds refused the action | wrote treasury.Vault/v1 + call, told 1
+pay cleared Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pay cleared Same TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pay cleared Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pay cleared Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pay cleared Same ReadThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+pay cleared Empty Race { rival: Same, at: 1 } -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing, raced
+pay cleared Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pay cleared Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pay cleared Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): treasury.Vault/v1 changed before commit (expected v1, current v2) | wrote nothing, raced
+pay cleared Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+pay cleared Empty RaceThenProjectionRead -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing, raced
+pay cleared Empty StoreRefuses -> refused decision.invalid_output (invalid): invalid decision output: treasury.Ledger/l1 is immutable | wrote treasury.Vault/v1 + call, 2 attempts, told 1
+pay cleared Empty StoreRefusesThenRace -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing, 2 attempts, raced
+pay cleared Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+pay cleared Same replay-only -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing
+pay_too_much Empty -> saved treasury.Ledger/l1 by clerk at 2.0.0: refused:treasury.insufficient_funds v1 | wrote treasury.Vault/v1 + call | kept {"actionArtifactId":"shop.action","actionId":"treasury.disburse","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:c56309f103b8b181570779c9fc3020d262f488c8b309899f0aa93f6bf243d77f","derivedValues":[],"effectKind":"v2_confidential_refused","from":"","input":{"ids":{"ledger":"l1","vault":"v1"},"input":{"amount":500}},"object":{"key":"l1","objectType":"treasury.Ledger"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"refused:treasury.insufficient_funds","turn":"turn-2.0.0"}
+pay_too_much Same -> repeat treasury.Ledger/l1 by clerk at 1.0.0: refused:treasury.insufficient_funds | wrote nothing
+pay_too_much OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much Empty TargetForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much Same TargetForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much Same TargetChanged -> repeat treasury.Ledger/l1 by clerk at 1.0.0: refused:treasury.insufficient_funds | wrote nothing
+pay_too_much Empty TargetChanged -> saved treasury.Ledger/l1 by clerk at 2.0.0: refused:treasury.insufficient_funds v1 | wrote treasury.Vault/v1 + call
+pay_too_much Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much Same TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pay_too_much Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pay_too_much Same ReadThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+pay_too_much Empty Race { rival: Same, at: 1 } -> repeat treasury.Ledger/l1 by clerk at 1.0.0: refused:treasury.insufficient_funds | wrote nothing, raced
+pay_too_much Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pay_too_much Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pay_too_much Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): treasury.Vault/v1 changed before commit (expected v1, current v2) | wrote nothing, raced
+pay_too_much Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+pay_too_much Empty RaceThenProjectionRead -> repeat treasury.Ledger/l1 by clerk at 1.0.0: refused:treasury.insufficient_funds | wrote nothing, raced
+pay_too_much Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much Same replay-only -> repeat treasury.Ledger/l1 by clerk at 1.0.0: refused:treasury.insufficient_funds | wrote nothing
+pay_too_much cleared Empty -> refused treasury.insufficient_funds (precondition): treasury.insufficient_funds refused the action | wrote treasury.Vault/v1 + call, told 1 | kept {"actionArtifactId":"shop.action","actionId":"treasury.disburse","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:c56309f103b8b181570779c9fc3020d262f488c8b309899f0aa93f6bf243d77f","derivedValues":[],"effectKind":"v2_confidential_refused","from":"","input":{"ids":{"ledger":"l1","vault":"v1"},"input":{"amount":500}},"object":{"key":"l1","objectType":"treasury.Ledger"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"refused:treasury.insufficient_funds","turn":"turn-2.0.0"}
+pay_too_much cleared Same -> refused treasury.insufficient_funds (precondition): the recorded confidential call was refused | wrote nothing, told 1
+pay_too_much cleared OtherInput -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much cleared OtherActor -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much cleared OtherTrace -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much cleared Deleted -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much cleared Damaged -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+pay_too_much cleared Empty TargetForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much cleared Same TargetForbidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much cleared Empty TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much cleared Same TargetHidden -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much cleared Same TargetChanged -> refused treasury.insufficient_funds (precondition): the recorded confidential call was refused | wrote nothing, told 1
+pay_too_much cleared Empty TargetChanged -> refused treasury.insufficient_funds (precondition): treasury.insufficient_funds refused the action | wrote treasury.Vault/v1 + call, told 1
+pay_too_much cleared Empty TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much cleared Same TargetGone -> refused action.target_not_found (visibility): not found | wrote nothing
+pay_too_much cleared Empty Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pay_too_much cleared Same Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
+pay_too_much cleared Same ReadThenForbidden -> refused action.permission_denied (permission): the action is not permitted (not today) | wrote nothing
+pay_too_much cleared Empty Race { rival: Same, at: 1 } -> refused treasury.insufficient_funds (precondition): the recorded confidential call was refused | wrote nothing, raced, told 1
+pay_too_much cleared Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pay_too_much cleared Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
+pay_too_much cleared Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): treasury.Vault/v1 changed before commit (expected v1, current v2) | wrote nothing, raced
+pay_too_much cleared Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
+pay_too_much cleared Empty RaceThenProjectionRead -> repeat treasury.Ledger/l1 by clerk at 1.0.0: refused:treasury.insufficient_funds | wrote nothing, raced
+pay_too_much cleared Empty replay-only -> refused treasury.insufficient_funds (precondition): treasury.insufficient_funds refused the action | wrote nothing
+pay_too_much cleared Same replay-only -> refused treasury.insufficient_funds (precondition): the recorded confidential call was refused | wrote nothing, told 1
+trim Empty -> saved shop.Part/p1 by clerk at 2.0.0: trim v2 | wrote shop.Part/p1 + call | kept {"actionArtifactId":"shop.action","actionId":"trim","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:0e5985a6a751e1daa4295b66c08fc3b9ef9fdeb48331c27ad3d63e652c354b09","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"part":"p1"},"input":{"value":"a"}},"object":{"key":"p1","objectType":"shop.Part"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"trim","turn":"turn-2.0.0"}
+trim Same -> repeat shop.Part/p1 by clerk at 1.0.0: trim | wrote nothing
+trim EarlierClaims -> repeat shop.Part/p1 by clerk at 1.0.0: trim | wrote nothing
+trim ForgedRow -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+trim ForgedMode -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing
+finish Empty -> saved shop.Job/j1 by clerk at 2.0.0: finish v2 | wrote shop.Job/j1 + call | kept {"actionArtifactId":"shop.action","actionId":"finish","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:a5558b0007e9cf2f48f57530be256a72ccad5e2e6ef344a29f2c2580bcf4e101","derivedValues":[],"effectKind":"v2","from":"open","input":{"ids":{"job":"j1","mandate":"m1"},"input":{"value":"a"}},"object":{"key":"j1","objectType":"shop.Job"},"preconditionOutcomes":[],"principalInputs":{"company_id":"c1","decisionBasis":"companyMandate","mandate_action":"finish","mandate_env":"dev","mandate_id":"m1","mandate_org":"org_demo","mandate_type":"shop.Mandate","mandate_version":"1","policy":"shop.policy","subjectVersion":"1"},"rowOperations":[],"to":"a","transition":"finish","turn":"turn-2.0.0"}
+finish Same -> repeat shop.Job/j1 by clerk at 1.0.0: finish | wrote nothing
+finish Empty MandateRenewed -> saved shop.Job/j1 by clerk at 2.0.0: finish v2 | wrote shop.Job/j1 + call
+finish Same MandateRenewed -> repeat shop.Job/j1 by clerk at 1.0.0: finish | wrote nothing
+finish Empty MandateEnded -> refused action.target_not_found (visibility): not found | wrote nothing
+finish Same MandateEnded -> refused action.target_not_found (visibility): not found | wrote nothing
+finish Empty FieldMarked -> refused ifc.v2.flow (permission): a decision cannot read a marked field | wrote nothing
+finish Same FieldMarked -> repeat shop.Job/j1 by clerk at 1.0.0: finish | wrote nothing
+finish OtherInput FieldMarked -> refused ifc.v2.flow (permission): a decision cannot read a marked field | wrote nothing
+finish Same FieldMarked Read(1) -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing
