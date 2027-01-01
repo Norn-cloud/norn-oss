@@ -57,32 +57,17 @@ impl std::fmt::Display for ChallengeError {
 
 impl std::error::Error for ChallengeError {}
 
-#[derive(Debug, Clone)]
-pub struct DefinitionSource {
-    pub(crate) artifacts: Vec<ArtifactEnvelope>,
-    pub(crate) base: Vec<ArtifactEnvelope>,
-}
-
-impl DefinitionSource {
-    pub fn parse(artifacts: &str, base: &str) -> Result<Self, ChallengeError> {
-        if artifacts.len().saturating_add(base.len()) > 8_388_608 {
-            return Err(ChallengeError::Limit);
-        }
-        let decode = |text: &str| -> Result<Vec<ArtifactEnvelope>, ChallengeError> {
-            let value: Value =
-                serde_json::from_str(text).map_err(|_err| ChallengeError::LossyInput)?;
-            let arr = value.as_array().ok_or(ChallengeError::LossyInput)?;
-            arr.iter()
-                .map(|item| {
-                    crate::decode_artifact_json(item).map_err(|_err| ChallengeError::NotAdmitted)
-                })
-                .collect()
-        };
-        Ok(Self {
-            artifacts: decode(artifacts)?,
-            base: decode(base)?,
-        })
+pub fn check_source(artifacts: &str, base: &str) -> Result<(), ChallengeError> {
+    if artifacts.len().saturating_add(base.len()) > 8_388_608 {
+        return Err(ChallengeError::Limit);
     }
+    for text in [artifacts, base] {
+        let value: Value = serde_json::from_str(text).map_err(|_err| ChallengeError::LossyInput)?;
+        for item in value.as_array().ok_or(ChallengeError::LossyInput)? {
+            crate::decode_artifact_json(item).map_err(|_err| ChallengeError::NotAdmitted)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]

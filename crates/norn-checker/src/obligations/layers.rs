@@ -6,10 +6,9 @@ use sha2::Digest as _;
 
 use crate::TenantLayer;
 
-use super::{Challenge, ChallengeError, DefinitionSource, GENERATOR_PROFILE};
+use super::{Challenge, ChallengeError, GENERATOR_PROFILE};
 
 pub fn build_summary_challenge_for_context(
-    _source: &DefinitionSource,
     _registry: &BTreeSet<PropertyTypeName>,
     _tenant: Option<TenantLayer<'_>>,
     _semantics: &Value,
