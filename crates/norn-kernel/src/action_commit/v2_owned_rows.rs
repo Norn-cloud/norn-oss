@@ -72,12 +72,14 @@ struct Decl {
 }
 
 pub(super) fn parents(raw: &JsonValue) -> BTreeSet<&str> {
-    let declared = raw
-        .pointer("/action/ownedRows")
-        .and_then(JsonValue::as_array);
+    fn part<'v>(held: &'v JsonValue, name: &str) -> Option<&'v JsonValue> {
+        held.as_object()?.get(name)
+    }
+    let declared = part(raw, "action").and_then(|action| part(action, "ownedRows"));
+    let declared = declared.and_then(JsonValue::as_array);
     let declared = declared.into_iter().flatten();
     declared
-        .filter_map(|rows| rows.get("binding")?.as_str())
+        .filter_map(|rows| part(rows, "binding")?.as_str())
         .collect()
 }
 
