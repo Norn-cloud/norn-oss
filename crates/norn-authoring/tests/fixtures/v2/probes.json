@@ -302,11 +302,11 @@
   {
     "file": "dx/numeric.ts",
     "probes": {
-      "/definitions/4/payload/writes/0/rule/program/body/lets/2/op/value/value": "0.0150",
-      "/definitions/4/payload/writes/0/rule/program/body/lets/2/ty/scale": 4,
-      "/definitions/4/payload/writes/0/rule/program/body/lets/5/op/value/value": 1,
-      "/definitions/4/payload/writes/0/rule/program/body/lets/6/op/kind": "div",
-      "/definitions/4/payload/writes/0/rule/program/body/lets/6/op/scale": 2,
+      "/definitions/4/payload/writes/0/rule/program/body/lets/1/op/value/value": "0.0150",
+      "/definitions/4/payload/writes/0/rule/program/body/lets/1/ty/scale": 4,
+      "/definitions/4/payload/writes/0/rule/program/body/lets/4/op/value/value": 1,
+      "/definitions/4/payload/writes/0/rule/program/body/lets/5/op/kind": "div",
+      "/definitions/4/payload/writes/0/rule/program/body/lets/5/op/scale": 2,
       "/envelopes/0/payload/extensions/norn.v2~11.0.0/object/invariants": null,
       "/envelopes/0/payload/objectType/invariants/0/rule/onUnknown": "refuse",
       "/base/bank.Account/invariants/0/ruleId": "nonnegative",

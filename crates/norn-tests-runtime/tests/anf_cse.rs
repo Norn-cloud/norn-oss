@@ -251,10 +251,10 @@ fn verify_branch_refined_record(marked: bool) -> ResultOf<()> {
     } else {
         "T.int({ lo: -10, hi: 10 })"
     };
-    let out_ty = if marked {
-        r#"T.protected("calc.private", T.record({ prior: T.int({ lo: -9, hi: 11 }), clipped: T.int({ lo: 0, hi: 11 }) }))"#
+    let ok_ty = if marked {
+        r#"T.protected("calc.private", T.bool())"#
     } else {
-        "T.record({ prior: T.int({ lo: -9, hi: 11 }), clipped: T.int({ lo: 0, hi: 11 }) })"
+        "T.bool()"
     };
     let src = format!(
         r#"import {{ E, Norn, T }} from "@norn/authoring/v2"
@@ -264,20 +264,16 @@ export const Meter = Norn.object(calc, {{
   implements: ["core.Document"],
   properties: {{
     x: {x_ty},
-    pair: {out_ty},
+    ok: {ok_ty},
   }},
 }})
-const PairTy = T.record({{ prior: T.int({{ lo: -9, hi: 11 }}), clipped: T.int({{ lo: 0, hi: 11 }}) }})
 export const record = Norn.action(calc, {{
   id: "record",
   pins: {{ m: Meter }},
   decide: (ctx) => ({{
     write: {{
       m: {{
-        pair: E.record(PairTy, {{
-          prior: ctx.m.x + 1,
-          clipped: ctx.m.x >= 0 ? ctx.m.x + 1 : 0,
-        }}),
+        ok: (ctx.m.x + 1 > -10) === (ctx.m.x >= 0 ? E.div(100, ctx.m.x + 1, {{ scale: 2, rounding: "half_even" }}) > E.dec("0.00") : false),
       }},
     }},
   }}),
