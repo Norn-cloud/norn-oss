@@ -384,7 +384,9 @@ fn an_index_stopped_at_any_call_follows_its_cell_after_a_restore() -> Result<()>
 fn an_index_stopped_while_its_files_are_merged_follows_its_cell_again() -> Result<()> {
     let many = |from: u8, to: u8| (from..to).map(|record| Save::Put(record % 5));
     let distinct = (20..29).map(Save::Put);
-    let fewer = (20..25).map(Save::Delete).chain((25..29).map(Save::Put));
+    let fewer = [Save::Delete(20)]
+        .into_iter()
+        .chain((30..39).map(Save::Put));
     let remade = many(20, 24).chain([Save::NewDefinitions]);
     let restored = [Save::Restore(6)].into_iter().chain(many(1, 9));
     let lost = [
@@ -396,7 +398,7 @@ fn an_index_stopped_while_its_files_are_merged_follows_its_cell_again() -> Resul
     let plans = vec![
         (many(0, 9).collect(), many(9, 19).collect()),
         (vec![Save::Put(0)], distinct.clone().collect()),
-        (vec![Save::Put(0)], distinct.chain(fewer).collect()),
+        (distinct.collect(), fewer.collect()),
         (many(0, 20).collect(), remade.collect()),
         (many(0, 20).collect(), restored.collect()),
         (many(0, 4).collect(), lost.to_vec()),
