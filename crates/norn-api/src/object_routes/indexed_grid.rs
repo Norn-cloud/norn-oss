@@ -189,7 +189,7 @@ fn disclose<E: SqlEngine>(
     access: &dyn ObjectAccess,
     actor: &str,
     candidates: Vec<super::RowWithSources>,
-    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    start: &mut Option<super::Version>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
     let visible = grid_visibility_cached(visibility_cache, candidates);
@@ -208,7 +208,7 @@ fn resume<E: SqlEngine>(
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
     (query, plan, id): (&ObjectQuery, &Plan, Option<&str>),
-    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    start: &mut Option<super::Version>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Position, Refusal> {
     let Some(id) = id else {
@@ -298,12 +298,12 @@ pub(super) fn page<E: SqlEngine>(
         )?;
     }
     locked(host, access, start, |_| Ok(()))?;
-    let (commit, revision) = start.unwrap_or_default();
+    let version = start.unwrap_or_default();
     Ok(Some(finish_page(
         host,
         context,
         (query, digest, cursor),
-        (commit, revision),
+        version,
         page,
         quarantine.count,
     )))
@@ -361,7 +361,7 @@ fn finish_page<E: SqlEngine>(
     host: &DevHost<E>,
     (actor, object_type): (&str, &str),
     (query, digest, cursor): (&ObjectQuery, &str, Option<&Cursor>),
-    (commit, revision): (u64, Option<(u64, u64)>),
+    version: super::Version,
     mut page: Vec<DisclosedListed>,
     quarantine: u64,
 ) -> DisclosedObjectQueryPage {
@@ -378,8 +378,8 @@ fn finish_page<E: SqlEngine>(
             q: digest.to_owned(),
             s: Cursor::scope_digest(&host.scope().key()),
             a: Cursor::actor_digest(actor),
-            c: commit,
-            r: revision,
+            c: version.commit,
+            r: version.revision,
             p: format!("{POSITION_PREFIX}{}", row.id()),
         }
         .encode()
