@@ -97,7 +97,7 @@ impl<'a> SearchSnapshot<'a> {
         Ok(Self { manifest, segments })
     }
 
-    fn metas(&self) -> Vec<DocMetaBlock> {
+    pub(super) fn metas(&self) -> Vec<DocMetaBlock> {
         self.segments
             .iter()
             .map(|segment| DocMetaBlock {

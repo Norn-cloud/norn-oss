@@ -15,7 +15,6 @@ use super::wire::{Reader, put_number, put_size};
 pub(crate) const PACKED_MAGIC: &[u8; 4] = b"NSG3";
 pub(crate) const PAGE_BYTES: usize = 65_536;
 
-const PREFIX_LEN: usize = 8;
 const DIGEST_LEN: usize = 32;
 const SECTIONS: usize = 14;
 
@@ -153,9 +152,11 @@ pub(super) fn encode_header(
 }
 
 impl PackedHeader {
+    pub(crate) const PREFIX_LEN: usize = 8;
+
     pub(crate) fn open(bytes: &[u8]) -> Result<Self, SearchError> {
         let (prefix, header) = bytes
-            .split_at_checked(PREFIX_LEN)
+            .split_at_checked(Self::PREFIX_LEN)
             .ok_or_else(|| invalid("cut short"))?;
         let len = u32::try_from(header.len()).map_err(|_err| invalid("header too large"))?;
         if prefix != [PACKED_MAGIC.as_slice(), &len.to_be_bytes()].concat() {
@@ -222,7 +223,7 @@ impl PackedHeader {
             .and_then(<[u8]>::first_chunk)
             .map(|len| u32::from_be_bytes(*len))
             .and_then(|len| usize::try_from(len).ok())
-            .and_then(|len| len.checked_add(PREFIX_LEN))
+            .and_then(|len| len.checked_add(Self::PREFIX_LEN))
             .ok_or_else(|| invalid("cut short"))
     }
 
@@ -447,6 +448,10 @@ impl PackedSegment {
             header,
             front,
         })
+    }
+
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.bytes
     }
 
     pub(crate) const fn header(&self) -> &PackedHeader {
