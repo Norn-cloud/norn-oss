@@ -1133,40 +1133,41 @@ fn rows() -> Vec<Row> {
     rows
 }
 
+fn asked(row: &Row) -> String {
+    let &(name, cleared, slot, since, fault, only_replay) = row;
+    let who = if cleared { " cleared" } else { "" };
+    let since = if since == Since::Nothing {
+        String::new()
+    } else {
+        format!(" {since:?}")
+    };
+    let fault = if fault == Fault::None {
+        String::new()
+    } else {
+        format!(" {fault:?}")
+    };
+    let again = if only_replay { " replay-only" } else { "" };
+    format!("{name}{who} {slot:?}{since}{fault}{again}")
+}
+
 #[test]
 fn repeated_calls_keep_their_answers() -> Res<()> {
     let shop = Shop::new()?;
-    let mut table = String::new();
-    let mut unasked = Vec::new();
-    for row in rows() {
-        let (name, cleared, slot, since, fault, only_replay) = row;
-        let who = if cleared { " cleared" } else { "" };
-        let mut asked = format!("{name}{who} {slot:?}");
-        if since != Since::Nothing {
-            write!(asked, " {since:?}")?;
+    let mut kept = ANSWERS.lines();
+    let mut changed = Vec::new();
+    norn_testkit::finite::check_property(rows(), |row| {
+        let given = match answer(&shop, &row) {
+            Ok(answer) => answer,
+            Err(error) => format!("no answer: {error}"),
+        };
+        let now = format!("{} -> {given}", asked(&row));
+        let kept = kept.next().unwrap_or("nothing");
+        if now != kept {
+            changed.push(format!("changed: {now} (was {kept})"));
         }
-        if fault != Fault::None {
-            write!(asked, " {fault:?}")?;
-        }
-        if only_replay {
-            asked.push_str(" replay-only");
-        }
-        match answer(&shop, &row) {
-            Ok(answer) => writeln!(table, "{asked} -> {answer}")?,
-            Err(error) => {
-                unasked.push(format!("changed: {asked} -> no answer: {error}"));
-                writeln!(table, "{asked} -> no answer")?;
-            }
-        }
-    }
-    let missing = std::iter::repeat("nothing");
-    let changed = table
-        .lines()
-        .zip(ANSWERS.lines().chain(missing))
-        .filter(|(now, kept)| now != kept)
-        .map(|(now, kept)| format!("changed: {now} (was {kept})"));
-    let changed: Vec<_> = unasked.into_iter().chain(changed).collect();
-    if changed.is_empty() && table == ANSWERS {
+    });
+    changed.extend(kept.map(|kept| format!("changed: nothing (was {kept})")));
+    if changed.is_empty() {
         Ok(())
     } else {
         Err(format!("repeated calls got other answers\n{}", changed.join("\n")).into())
