@@ -1,6 +1,6 @@
 # Performance measurements
 
-The Performance workflow runs on changes to this harness, nightly and on manual dispatch. The CLI release workflow also samples each built archive in parallel with publishing. Download the `performance-<commit>` artifacts within 90 days. Compare reports from the same runner class and sample size with
+The Performance workflow runs nightly and on manual dispatch. It runs on a pull request only while it has the `run-perf` label, so add the label when you change this harness. The CLI release workflow also samples each built archive in parallel with publishing. Download the `performance-<commit>` artifacts within 90 days. Compare reports from the same runner class and sample size with
 
 ```sh
 bun benchmarks/performance/report.mjs summary before/performance.json after/performance.json

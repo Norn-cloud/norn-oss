@@ -31,8 +31,10 @@ pub struct Slot {
     #[doc = "`pub runtime: Option<Box<CellRuntime<RivetEngine>>>`"]
     pub runtime: Option<Box<CellRuntime<RivetEngine>>>,
     db: SqliteDb,
-    handle: Handle,
+    pub(crate) handle: Handle,
     live: Weak<Live>,
+    pub(crate) unasked: bool,
+    pub(crate) refusing: bool,
 }
 
 const _: () = assert!(std::mem::size_of::<Slot>() < 4096);
@@ -196,6 +198,8 @@ impl CellThread {
             db,
             handle,
             live: Weak::new(),
+            unasked: false,
+            refusing: false,
         };
         let begun = Instant::now();
         let clock = Arc::new(move || begun.elapsed());

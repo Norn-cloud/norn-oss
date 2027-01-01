@@ -172,7 +172,7 @@ if (mode === "collect") {
   const ci = reports.at(-1).ci
   if (ci?.length) {
     const times = ci
-      .filter((r) => ["success", "failure"].includes(r.conclusion))
+      .filter((r) => r.conclusion === "success")
       .map((r) => r.wallSeconds)
       .sort((a, b) => a - b)
     const q = (p) => times[Math.ceil(p * times.length) - 1]
@@ -180,7 +180,7 @@ if (mode === "collect") {
       console.log(
         "\nRecent PR CI wall time including queue,",
         times.length,
-        "success/failure runs. Median",
+        "passing runs. Median",
         q(0.5),
         "s, p95",
         q(0.95),
