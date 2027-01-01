@@ -2308,6 +2308,7 @@ struct NextDay {
     asked: Cell<u64>,
     comes_at: Cell<Option<u64>>,
     saved_at: Cell<Option<i64>>,
+    present: Cell<u64>,
     runtime: OnceCell<Weak<CellRuntime<Passing>>>,
 }
 
@@ -2325,7 +2326,7 @@ impl Passing {
             && let Some(runtime) = day.runtime.get().and_then(Weak::upgrade)
         {
             day.comes_at.set(None);
-            let _now = runtime.advance_clock(DAY_MS);
+            day.present.set(runtime.advance_clock(DAY_MS));
         }
     }
 }
@@ -2517,7 +2518,7 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
         if saves {
             let refused = during.1.contains("authz.no_active_access");
             assert_eq!((during.0, refused), (wanted.0, !joins), "{during:?}");
-            let present = i64::try_from(runtime.clock_ms())?;
+            let present = i64::try_from(next_day.present.get())?;
             assert_eq!(saved_at, joins.then_some(present), "{comes_at}");
         } else {
             assert_eq!(&during, wanted, "{route:?} {comes_at} of {statements}");
