@@ -625,7 +625,7 @@ fn no_message_is_answered_after_the_last_day() -> Result<(), Failure> {
             let mut session = followed(&runtime, &reader)?;
             if let Some(first) = first {
                 let told = session.receive(&reads, &runtime, &first.to_string());
-                let shown = |sent: &Outgoing| matches!(sent, Outgoing::Message(text) if text.contains("label"));
+                let shown = |sent: &Outgoing| matches!(sent, Outgoing::Message(text) if text.to_string().contains("label"));
                 assert!(told.iter().any(shown), "{told:?}");
             }
             sessions.push((message, session));
@@ -2050,7 +2050,7 @@ fn check_steps(helpers: Records, steps: &[Step]) -> Result<usize, Failure> {
             assert_eq!(ended, !open, "{who}: {out:?}");
             let shown = |text: &str| {
                 out.iter().any(
-                    |sent| matches!(sent, Outgoing::Message(message) if message.contains(text)),
+                    |sent| matches!(sent, Outgoing::Message(message) if message.to_string().contains(text)),
                 )
             };
             if open {

@@ -632,7 +632,10 @@ pub(crate) fn received(heard: Vec<Outgoing>) -> Value {
     heard
         .into_iter()
         .map(|message| match message {
-            Outgoing::Message(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            Outgoing::Message(text) => {
+                let text = text.to_string();
+                serde_json::from_str(&text).unwrap_or(Value::String(text))
+            }
             other @ (Outgoing::Renew { .. } | Outgoing::Close { .. }) => {
                 json!(format!("{other:?}"))
             }

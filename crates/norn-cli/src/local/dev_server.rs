@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use clap::Args;
-use norn_api::live::LiveSession;
+use norn_api::http_server::PrincipalResolver;
 use norn_api::local_cell::{LocalActor, LocalCell, ProofStep};
 use norn_api::route_table::RouteEffect;
 use norn_api::timer_service::TimerHooks;
@@ -21,8 +21,8 @@ use super::http_wire::{
 use super::pack::PackInput;
 use super::serve::{contained, log};
 use super::serve_live::{
-    LiveCaller, LiveHub, LiveRuntime, SUBSCRIBE_PATH, complete_handshake, is_websocket_upgrade,
-    prepare_upgrade, serve_live_socket, upgrade_required_response,
+    LiveHub, SUBSCRIBE_PATH, is_websocket_upgrade, open_live_socket, serve_live_socket,
+    upgrade_required_response,
 };
 use super::serve_wal::WalCheckpointer;
 
@@ -35,6 +35,10 @@ const COUNT_POLL: Duration = Duration::from_millis(250);
 const MAINT_POLL_CAP: Duration = Duration::from_secs(1);
 const DEV_WORKERS: usize = 8;
 const MAX_PENDING_CONNECTIONS: usize = 128;
+
+fn live_workers_wanted() -> usize {
+    std::thread::available_parallelism().map_or(2, |cores| cores.get().clamp(2, 8))
+}
 
 #[doc = " Optional app pack source/artifacts for `norn dev`."]
 #[derive(Debug, Args)]
@@ -116,7 +120,7 @@ impl RoutedResponse {
 
 pub(super) struct ServeHooks<'a> {
     pub(super) dispatch: &'a (dyn Fn(&HttpRequest) -> RoutedResponse + Sync),
-    pub(super) live_auth: &'a (dyn Fn(&HttpRequest) -> Result<LiveCaller, HttpResponse> + Sync),
+    pub(super) resolver: &'a Arc<PrincipalResolver>,
     pub(super) wal: Option<&'a WalCheckpointer>,
 }
 
@@ -132,7 +136,6 @@ struct ConnectionCtx<'env, 'scope> {
     live_hub: Arc<LiveHub>,
     maint_sender: mpsc::SyncSender<MaintenanceEvent>,
     scope: &'scope std::thread::Scope<'scope, 'env>,
-    stop: &'env AtomicBool,
 }
 
 fn announce_commit(
@@ -222,7 +225,7 @@ pub(super) fn serve_listener(
 ) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel::<(TcpStream, Instant)>(MAX_PENDING_CONNECTIONS);
     let (maint_sender, maint_receiver) = mpsc::sync_channel::<MaintenanceEvent>(4);
-    let live_hub = Arc::new(LiveHub::default());
+    let live_hub = Arc::new(LiveHub::new(hooks.resolver));
     let rx = Mutex::new(rx);
     std::thread::scope(|scope| {
         let maint_spawn = std::thread::Builder::new()
@@ -264,6 +267,20 @@ pub(super) fn serve_listener(
                 return Err(format!("failed to start the timer thread: {err}"));
             }
         }
+        let mut live_workers = 0_usize;
+        for idx in 0..live_workers_wanted() {
+            let hub = Arc::clone(&live_hub);
+            let live_clock = matches!(clock, HostClock::Live);
+            live_workers = live_workers.saturating_add(usize::from(
+                std::thread::Builder::new()
+                    .name(format!("norn-live-{idx}"))
+                    .spawn_scoped(scope, move || hub.serve_room(cell, live_clock))
+                    .is_ok(),
+            ));
+        }
+        if live_workers == 0 {
+            live_hub.end();
+        }
         let mut spawned = 0_usize;
         for idx in 0..DEV_WORKERS {
             let rx = &rx;
@@ -274,7 +291,6 @@ pub(super) fn serve_listener(
                 live_hub: Arc::clone(&live_hub),
                 maint_sender: maint_sender.clone(),
                 scope,
-                stop,
             };
             if std::thread::Builder::new()
                 .name(format!("norn-dev-http-{idx}"))
@@ -301,7 +317,6 @@ pub(super) fn serve_listener(
             live_hub: Arc::clone(&live_hub),
             maint_sender: maint_sender.clone(),
             scope,
-            stop,
         };
         for stream in listener.incoming().flatten() {
             if stop.load(Ordering::Acquire) {
@@ -316,6 +331,7 @@ pub(super) fn serve_listener(
                 let _queued = tx.try_send((stream, deadline));
             }
         }
+        live_hub.end();
         drop(running);
         drop(tx);
         drop(inline_ctx);
@@ -371,54 +387,20 @@ fn handle_live_upgrade(
     request: &HttpRequest,
     ctx: &ConnectionCtx<'_, '_>,
 ) -> std::io::Result<()> {
-    let caller = match (ctx.hooks.live_auth)(request) {
-        Ok(caller) => caller,
+    let opened = open_live_socket(&mut stream, (ctx.cell, &ctx.live_hub), request);
+    let socket = match opened {
+        Ok(socket) => socket,
         Err(resp) => return write_http_response(&stream, &resp),
     };
-    let (accept, protocol) = match prepare_upgrade(ctx.cell, request) {
-        Ok(pair) => pair,
-        Err(resp) => return write_http_response(&stream, &resp),
-    };
-    let session = match LiveSession::admitted(protocol, caller.actor.clone(), ctx.cell) {
-        Ok(session) => session,
-        Err(refusal) => return write_http_response(&stream, &HttpResponse::refusal(&refusal)),
-    };
-    let answer = (accept.as_str(), protocol);
-    let permit = match complete_handshake(&mut stream, &ctx.live_hub, answer, &session) {
-        Ok(permit) => permit,
-        Err(resp) => return write_http_response(&stream, &resp),
-    };
-    let cell = ctx.cell;
-    let hub = Arc::clone(&ctx.live_hub);
-    let stop = ctx.stop;
-    let live_clock = matches!(ctx.clock, HostClock::Live);
-    let live_auth = ctx.hooks.live_auth;
-    let query = request.query.clone();
+    let socket = Arc::new(socket);
+    let (hub, served) = (Arc::clone(&ctx.live_hub), Arc::clone(&socket));
     let spawned = std::thread::Builder::new()
         .name("norn-live-ws".to_owned())
         .spawn_scoped(ctx.scope, move || {
-            let authenticate = |token: &str| {
-                let bearer = format!("Bearer {token}");
-                live_auth(&HttpRequest {
-                    method: "GET".to_owned(),
-                    path: SUBSCRIBE_PATH.to_owned(),
-                    query: query.clone(),
-                    headers: [("authorization".to_owned(), vec![bearer])].into(),
-                    body: String::new(),
-                })
-                .ok()
-            };
-            let runtime = LiveRuntime {
-                cell,
-                hub: &hub,
-                stop,
-                live_clock,
-                authenticate: &authenticate,
-            };
-            let opened = (caller, protocol, session);
-            serve_live_socket(&runtime, stream, initial_bytes, opened, permit);
+            serve_live_socket(&hub, stream, initial_bytes, &served);
         });
     if let Err(err) = spawned {
+        socket.leave();
         log(&format!(
             "norn serve: no worker for a live connection, it is closed: {err}"
         ));
@@ -568,30 +550,20 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         let _written = writeln!(stderr, "warning: {refusal}");
     }
     drop(stderr);
-    let resolver = auth.into_resolver();
+    let resolver = Arc::new(auth.into_resolver());
     let dispatch = |req: &HttpRequest| {
         if req.path == "/healthz" || req.path == "/readyz" {
             return RoutedResponse::plain(cell.dispatch(req, None));
         }
         let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
-        match resolver.resolve_caller(req, cell.scope(), now_secs) {
-            Ok(caller) => route_request_outcome(&cell, req, caller.actor.as_ref()),
+        match resolver.resolve(req, cell.scope(), now_secs) {
+            Ok(actor) => route_request_outcome(&cell, req, actor.as_ref()),
             Err(refusal) => RoutedResponse::plain(HttpResponse::refusal(&refusal)),
         }
     };
-    let live_auth = |req: &HttpRequest| {
-        let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
-        let caller = resolver
-            .resolve_caller(req, cell.scope(), now_secs)
-            .map_err(|refusal| HttpResponse::refusal(&refusal))?;
-        Ok(LiveCaller {
-            actor: caller.actor,
-            jwt_authorization: None,
-        })
-    };
     let hooks = ServeHooks {
         dispatch: &dispatch,
-        live_auth: &live_auth,
+        resolver: &resolver,
         wal: None,
     };
     match serve_listener(&listener, &cell, &clock, &hooks, &AtomicBool::new(false)) {
@@ -611,8 +583,8 @@ pub(super) fn dispatch_http_request(
     }
     let resolver = auth.to_resolver();
     let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
-    match resolver.resolve_caller(req, cell.scope(), now_secs) {
-        Ok(caller) => route_request_outcome(cell, req, caller.actor.as_ref()).response,
+    match resolver.resolve(req, cell.scope(), now_secs) {
+        Ok(actor) => route_request_outcome(cell, req, actor.as_ref()).response,
         Err(refusal) => HttpResponse::refusal(&refusal),
     }
 }

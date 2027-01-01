@@ -1,5 +1,8 @@
 mod access_schema;
 pub mod actions;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod auth_lease;
+mod auth_lease_core;
 pub mod authz;
 pub mod cell_definitions;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]

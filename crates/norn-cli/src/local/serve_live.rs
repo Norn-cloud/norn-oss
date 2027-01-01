@@ -1,203 +1,98 @@
-use std::collections::{BTreeMap, VecDeque};
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, IoSlice, Read as _, Write as _};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::{
-    Engine as _,
-    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
-};
-use flate2::{Compress, Compression, FlushCompress, Status};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use norn_api::auth_lease::{AuthLease, LeaseEnd};
+use norn_api::http_server::PrincipalResolver;
 pub(super) use norn_api::live::SUBSCRIBE_PATH;
 use norn_api::live::{
-    CHANGES_PROTOCOL, COMPRESS_FROM, LiveReads, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS,
-    Outgoing, PULSE_MS, QUIET_MS, SNAPSHOTS_PROTOCOL, TOO_SLOW, TOO_SLOW_MS,
+    CHANGES_PROTOCOL, Frame, Inbox, LiveRoom, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS,
+    Moment, Next, Opened, Outbox, Pause, SNAPSHOTS_PROTOCOL, Seats, SignIn, Slice,
 };
-use norn_api::local_cell::{LocalActor, LocalCell};
-use serde::Deserialize;
+use norn_api::local_cell::LocalCell;
 
 use super::dev_server::wall_clock_ms;
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
 use super::serve::contained;
 
 const MAX_LIVE_SOCKETS: usize = 64;
-const STOP_CHECK: Duration = Duration::from_millis(100);
-const SETTLE: Duration = Duration::from_millis(50);
-const BETWEEN_TURNS: Duration = Duration::from_millis(1);
-const MAX_WAITING_FRAMES: usize = 16;
-const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
 const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-const PULSE: Duration = Duration::from_millis(PULSE_MS);
-const QUIET: Duration = Duration::from_millis(QUIET_MS);
-const SIGNED_OUT: (u16, &str) = (4401, "token expired");
+const LONG_REST: Duration = Duration::from_secs(3_600);
+const SLICE: Slice = Slice { seats: 4, ms: 2 };
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
-fn jwt_expires_at_ms(authorization: &str) -> Option<u64> {
-    #[derive(Deserialize)]
-    struct Claims {
-        exp: u64,
-    }
-
-    let token = authorization
-        .strip_prefix("Bearer ")
-        .or_else(|| authorization.strip_prefix("bearer "))?;
-    let payload = token.split('.').nth(1)?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let claims: Claims = serde_json::from_slice(&bytes).ok()?;
-    Some(claims.exp.saturating_mul(1000))
+fn wall_clock_secs() -> u64 {
+    wall_clock_ms().map_or(u64::MAX, |ms| Duration::from_millis(ms).as_secs())
 }
 
-fn jwt_expired(authorization: &str, now_ms: u64) -> bool {
-    jwt_expires_at_ms(authorization).is_some_and(|at| at <= now_ms)
-}
-
-pub(super) struct LiveRuntime<'a> {
-    pub(super) cell: &'a LocalCell,
-    pub(super) hub: &'a LiveHub,
-    pub(super) stop: &'a AtomicBool,
-    pub(super) live_clock: bool,
-    pub(super) authenticate: &'a dyn Fn(&str) -> Option<LiveCaller>,
-}
-
-pub(super) struct LiveCaller {
-    pub(super) actor: Option<LocalActor>,
-    pub(super) jwt_authorization: Option<String>,
-}
-
-#[derive(Default)]
-struct Pending {
-    committed: bool,
-    closed: bool,
-    frames: VecDeque<FrameRead>,
-}
-
-#[derive(Default)]
-struct Mailbox {
-    pending: Mutex<Pending>,
-    arrived: Condvar,
-    taken: Condvar,
-}
-
-impl Mailbox {
-    fn lock(&self) -> MutexGuard<'_, Pending> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn wake(&self) {
-        self.lock().committed = true;
-        self.arrived.notify_one();
-    }
-
-    fn close(&self) {
-        self.lock().closed = true;
-        self.taken.notify_one();
-    }
-
-    fn deliver(&self, frame: FrameRead) -> bool {
-        let mut pending = self
-            .taken
-            .wait_while(self.lock(), |pending| {
-                !pending.closed && pending.frames.len() >= MAX_WAITING_FRAMES
-            })
-            .unwrap_or_else(PoisonError::into_inner);
-        if pending.closed {
-            return false;
-        }
-        pending.frames.push_back(frame);
-        drop(pending);
-        self.arrived.notify_one();
-        true
-    }
-
-    fn take(&self, longest: Duration) -> Option<FrameRead> {
-        let (mut pending, _waited) = self
-            .arrived
-            .wait_timeout_while(self.lock(), longest, |pending| {
-                !pending.committed && pending.frames.is_empty()
-            })
-            .unwrap_or_else(PoisonError::into_inner);
-        pending.committed = false;
-        let frame = pending.frames.pop_front();
-        drop(pending);
-        self.taken.notify_one();
-        frame
-    }
-}
-
-#[derive(Default)]
-struct Sockets {
-    opened: u64,
-    open: BTreeMap<u64, (Option<String>, Arc<Mailbox>)>,
-}
-
-#[derive(Default)]
 pub(super) struct LiveHub {
-    reads: LiveReads,
-    sockets: Mutex<Sockets>,
+    room: Arc<LiveRoom<Arc<Outbox>>>,
+    resolver: Arc<PrincipalResolver>,
+    began: Instant,
 }
 
 impl LiveHub {
-    pub(super) fn notify_commit(&self, cell: &LocalCell, writer: Option<&str>) {
-        self.reads.committed(cell, writer);
-        let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
-        let (own, others): (Vec<_>, Vec<_>) = sockets
-            .open
-            .values()
-            .partition(|(person, _)| person.as_deref() == writer);
-        for (_, mailbox) in own.into_iter().chain(others) {
-            mailbox.wake();
+    pub(super) fn new(resolver: &Arc<PrincipalResolver>) -> Self {
+        let limits = Seats {
+            all: MAX_LIVE_SOCKETS,
+            each: MAX_PERSON_CONNECTIONS,
+        };
+        Self {
+            room: Arc::new(LiveRoom::new(Arc::clone(resolver), limits, Box::new(|| {}))),
+            resolver: Arc::clone(resolver),
+            began: Instant::now(),
         }
+    }
+
+    pub(super) fn notify_commit(&self, cell: &LocalCell, writer: Option<&str>) {
+        self.room.committed(cell, writer);
     }
 
     pub(super) fn notify_counted(&self) {
-        self.reads.counted();
-        let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
-        for (_, mailbox) in sockets.open.values() {
-            mailbox.wake();
+        self.room.counted();
+    }
+
+    pub(super) fn end(&self) {
+        self.room.end(1001, "server shutting down");
+    }
+
+    fn moment(&self) -> Moment {
+        Moment {
+            ms: u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX),
+            wall_ms: wall_clock_ms().unwrap_or(u64::MAX),
         }
     }
 
-    fn try_acquire(self: &Arc<Self>, person: Option<String>) -> Option<SocketPermit> {
-        let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
-        let own = sockets
-            .open
-            .values()
-            .filter(|(held, _)| person.is_some() && *held == person)
-            .count();
-        if sockets.open.len() >= MAX_LIVE_SOCKETS || own >= MAX_PERSON_CONNECTIONS {
-            return None;
-        }
-        let mailbox = Arc::new(Mailbox::default());
-        let id = sockets.opened;
-        sockets.opened = id.saturating_add(1);
-        sockets.open.insert(id, (person, Arc::clone(&mailbox)));
-        drop(sockets);
-        Some(SocketPermit {
-            hub: Arc::clone(self),
-            id,
-            mailbox,
-        })
+    fn stands(&self, lease: &AuthLease) -> bool {
+        self.resolver.stands(lease, wall_clock_secs())
     }
-}
 
-pub(super) struct SocketPermit {
-    hub: Arc<LiveHub>,
-    id: u64,
-    mailbox: Arc<Mailbox>,
-}
-
-impl Drop for SocketPermit {
-    fn drop(&mut self) {
-        self.mailbox.close();
-        self.hub
-            .sockets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .open
-            .remove(&self.id);
+    pub(super) fn serve_room(&self, cell: &LocalCell, live_clock: bool) {
+        while !self.room.is_closed() {
+            self.resolver.keep_keys();
+            for renewal in self.room.renewals() {
+                let at = (wall_clock_secs(), LeaseEnd::AtExpiry);
+                let lease = self
+                    .resolver
+                    .lease(renewal.sign_in.request(), cell.scope(), at);
+                self.room.renewed(renewal.seat, lease.ok());
+            }
+            if live_clock && let Some(now_ms) = wall_clock_ms() {
+                let _advanced = cell.advance_clock_to(now_ms);
+            }
+            match self.room.turn(cell, &|| self.moment(), SLICE) {
+                Pause::More => {}
+                Pause::Empty => self.room.rest(LONG_REST),
+                Pause::Until(at) => {
+                    let left = at.saturating_sub(self.moment().ms);
+                    self.room.rest(Duration::from_millis(left).min(LONG_REST));
+                }
+            }
+        }
     }
 }
 
@@ -311,13 +206,45 @@ fn check_optional_scope(cell: &LocalCell, req: &HttpRequest) -> Result<(), HttpR
     Ok(())
 }
 
-pub(super) fn complete_handshake(
+pub(super) struct LiveSocket {
+    seat: u64,
+    inbox: Arc<Inbox>,
+    outbox: Arc<Outbox>,
+}
+
+impl LiveSocket {
+    pub(super) fn leave(&self) {
+        self.inbox.end(1000, "done");
+    }
+}
+
+pub(super) fn open_live_socket(
     stream: &mut TcpStream,
-    hub: &Arc<LiveHub>,
-    (accept, protocol): (&str, Option<&str>),
-    session: &LiveSession,
-) -> Result<SocketPermit, HttpResponse> {
-    let Some(permit) = hub.try_acquire(session.person().map(str::to_owned)) else {
+    (cell, hub): (&LocalCell, &LiveHub),
+    request: &HttpRequest,
+) -> Result<LiveSocket, HttpResponse> {
+    let sign_in = SignIn::new(request.headers.clone());
+    let at = (wall_clock_secs(), LeaseEnd::AtExpiry);
+    let refuse = |refusal: norn_api::refusal::Refusal| HttpResponse::refusal(&refusal);
+    let lease = hub
+        .resolver
+        .lease(sign_in.request(), cell.scope(), at)
+        .map_err(refuse)?;
+    let (accept, protocol) = prepare_upgrade(cell, request)?;
+    let reader = lease.actor().map(|actor| (**actor).clone());
+    let session = LiveSession::admitted(protocol, reader, cell).map_err(refuse)?;
+    let lease = Arc::new(lease);
+    let (inbox, outbox) = (
+        Arc::new(Inbox::default()),
+        Arc::new(Outbox::new(Arc::clone(&lease))),
+    );
+    let opened = Opened {
+        session,
+        lease,
+        asserted: sign_in.asserted(),
+    };
+    let now = hub.moment();
+    let Some(seat) = hub.room.sit(opened, &inbox, Arc::clone(&outbox), now) else {
         return Err(synthetic_refusal(
             503,
             "live.too_many_readers",
@@ -333,6 +260,7 @@ pub(super) fn complete_handshake(
         "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n{proto_line}\r\n"
     );
     if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
+        inbox.end(1000, "done");
         return Err(synthetic_refusal(
             500,
             "host.io",
@@ -341,7 +269,11 @@ pub(super) fn complete_handshake(
             "client disconnected during upgrade",
         ));
     }
-    Ok(permit)
+    Ok(LiveSocket {
+        seat,
+        inbox,
+        outbox,
+    })
 }
 
 struct Hangup(TcpStream);
@@ -353,15 +285,15 @@ impl Drop for Hangup {
 }
 
 pub(super) fn serve_live_socket(
-    runtime: &LiveRuntime<'_>,
-    stream: TcpStream,
+    hub: &LiveHub,
+    mut stream: TcpStream,
     initial_bytes: Vec<u8>,
-    (caller, protocol, session): (LiveCaller, Option<&'static str>, LiveSession),
-    permit: SocketPermit,
+    socket: &LiveSocket,
 ) {
     let _write_timeout = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let _nodelay = stream.set_nodelay(true);
     let (Ok(incoming), Ok(ending)) = (stream.try_clone(), stream.try_clone()) else {
+        socket.inbox.end(1011, "internal error");
         return;
     };
     let mut conn = BufferedStream {
@@ -369,354 +301,99 @@ pub(super) fn serve_live_socket(
         prefix: initial_bytes,
         offset: 0,
     };
-    let mailbox = Arc::clone(&permit.mailbox);
-    let stop = runtime.stop;
-    let mut stream = stream;
-    std::thread::scope(move |scope| {
+    std::thread::scope(|scope| {
         let _hangup = Hangup(ending);
         let reader = std::thread::Builder::new()
             .name("norn-live-read".to_owned())
-            .spawn_scoped(scope, move || {
-                let read = contained("reading a live connection", || {
-                    read_frames(&mut conn, stop, &mailbox);
-                });
-                if read.is_none() {
-                    let _delivered = mailbox.deliver(FrameRead::Broken);
-                }
+            .spawn_scoped(scope, || {
+                let (code, reason) = contained("reading a live connection", || {
+                    read_messages(&mut conn, socket)
+                })
+                .unwrap_or((1011, "internal error"));
+                socket.inbox.end(code, reason);
             });
         if reader.is_err() {
-            close_broken(&mut stream);
-        } else {
-            let mut socket = Socket {
-                runtime,
-                session,
-                caller,
-                changes: protocol == Some(CHANGES_PROTOCOL),
-            };
-            let answered = contained("answering a live connection", || {
-                write_answers(&mut socket, &mut stream, &permit.mailbox);
-            });
-            if answered.is_none() {
-                close_broken(&mut stream);
-            }
+            socket.inbox.end(1011, "internal error");
         }
-        drop(permit);
+        let _written = contained("answering a live connection", || {
+            write_frames(hub, &mut stream, socket)
+        });
+        socket.inbox.end(1000, "done");
     });
 }
 
-fn close_broken(stream: &mut TcpStream) {
-    let _closed = write_ws_close(stream, 1011, "internal error");
-}
-
-fn read_frames(conn: &mut BufferedStream, stop: &AtomicBool, mailbox: &Mailbox) {
-    while !stop.load(Ordering::Acquire) {
-        let frame = read_ws_frame(conn, MAX_MESSAGE, stop).unwrap_or(FrameRead::Eof);
-        if matches!(frame, FrameRead::Idle) {
-            continue;
-        }
-        let ended = !matches!(frame, FrameRead::Frame { .. });
-        if !mailbox.deliver(frame) || ended {
-            break;
-        }
-    }
-}
-
-struct Socket<'a> {
-    runtime: &'a LiveRuntime<'a>,
-    session: LiveSession,
-    caller: LiveCaller,
-    changes: bool,
-}
-
-impl Socket<'_> {
-    fn advance_clock(&self) {
-        if self.runtime.live_clock
-            && let Some(now_ms) = wall_clock_ms()
-        {
-            let _advanced = self.runtime.cell.advance_clock_to(now_ms);
-        }
-    }
-
-    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>> {
-        let runtime = self.runtime;
-        let held = self.caller.actor.as_ref().map(|actor| &actor.user_id);
-        let caller = (runtime.authenticate)(token)
-            .filter(|caller| caller.actor.as_ref().map(|actor| &actor.user_id) == held)?;
-        let actor = caller.actor.clone();
-        self.caller = caller;
-        let reads = &runtime.hub.reads;
-        Some(self.session.renew(reads, runtime.cell, actor))
-    }
-
-    fn write_text(&mut self, stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
-        let packed = (self.changes && text.len() >= COMPRESS_FROM)
-            .then(|| deflated(text.as_bytes()))
-            .flatten();
-        let (opcode, payload) = packed
-            .as_deref()
-            .map_or((0x1, text.as_bytes()), |packed| (0x2, packed));
-        write_ws_frame(stream, opcode, payload)?;
-        self.session
-            .sent(payload.len())
-            .map_or(Ok(()), |ask| write_ws_frame(stream, 0x1, ask.as_bytes()))
-    }
-}
-
-pub(super) trait Connection {
-    fn signed_in(&self) -> bool;
-    fn write(&mut self, text: &str) -> bool;
-    fn close(&mut self, code: u16, reason: &str);
-    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>>;
-}
-
-struct Open<'c, 'r> {
-    socket: &'c mut Socket<'r>,
-    stream: &'c mut TcpStream,
-}
-
-impl Connection for Open<'_, '_> {
-    fn signed_in(&self) -> bool {
-        !caller_expired(&self.socket.caller)
-    }
-
-    fn write(&mut self, text: &str) -> bool {
-        self.socket.write_text(self.stream, text).is_ok()
-    }
-
-    fn close(&mut self, code: u16, reason: &str) {
-        let _closed = write_ws_close(self.stream, code, reason);
-    }
-
-    fn renew(&mut self, token: &str) -> Option<Vec<Outgoing>> {
-        self.socket.renew(token)
-    }
-}
-
-fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mailbox) {
-    let runtime = socket.runtime;
-    let mut seen_epoch = runtime.hub.reads.epoch();
-    let mut pulsed = Instant::now();
-    let mut fragmented: Option<Vec<u8>> = None;
-    let mut settle: Option<Instant> = None;
-    let mut looked = Instant::now();
-    let mut kept_up = Instant::now();
-
+fn write_frames(hub: &LiveHub, stream: &mut TcpStream, socket: &LiveSocket) -> std::io::Result<()> {
     loop {
-        if runtime.stop.load(Ordering::Acquire) {
-            let _closed = write_ws_close(stream, 1001, "server shutting down");
-            break;
-        }
-        if caller_expired(&socket.caller) {
-            let _closed = write_ws_close(stream, SIGNED_OUT.0, SIGNED_OUT.1);
-            break;
-        }
-        let current_epoch = runtime.hub.reads.epoch();
-        let now = Instant::now();
-        if socket.session.keeps_up() {
-            kept_up = now;
-        } else if now.duration_since(kept_up) >= Duration::from_millis(TOO_SLOW_MS) {
-            let _closed = write_ws_close(stream, TOO_SLOW.0, TOO_SLOW.1);
-            break;
-        }
-        let pulse = now.duration_since(pulsed) >= PULSE;
-        let committed = current_epoch != seen_epoch;
-        let settled = settle.is_some_and(|at| at <= now);
-        let quiet = socket.session.behind() && now.duration_since(looked) >= QUIET;
-        if (committed || pulse || settled || quiet) && socket.session.keeps_up() {
-            socket.advance_clock();
-            let reads = &runtime.hub.reads;
-            let out = if pulse {
-                pulsed = now;
-                socket.session.pulse(reads, runtime.cell)
-            } else if committed {
-                socket.session.begin_likely(reads, runtime.cell)
-            } else if quiet {
-                socket.session.refresh_behind(reads, runtime.cell)
-            } else {
-                socket.session.refresh_oldest(reads, runtime.cell)
-            };
-            if !send_live_messages(&mut Open { socket, stream }, out) {
-                break;
+        match socket.outbox.wait(LONG_REST, |lease| hub.stands(lease)) {
+            None => {}
+            Some(Next::Pong(payload)) => {
+                write_ws_frame(stream, 0xA, [IoSlice::new(&payload), IoSlice::new(&[])])?;
             }
-            while let Some(out) = socket.session.next_likely(reads, runtime.cell) {
-                if !send_live_messages(&mut Open { socket, stream }, out) {
-                    return;
+            Some(Next::Frame(frame)) => {
+                let opcode = match &frame {
+                    Frame::Text { .. } => 0x1,
+                    Frame::Packed { .. } => 0x2,
+                };
+                write_ws_frame(stream, opcode, frame.slices())?;
+                if socket.outbox.has_room_again() {
+                    hub.room.wake(socket.seat);
                 }
             }
-            let wait = if settled { BETWEEN_TURNS } else { SETTLE };
-            settle = settle
-                .filter(|_| committed && !pulse)
-                .or_else(|| Instant::now().checked_add(wait))
-                .filter(|_| socket.session.overdue(reads));
-            seen_epoch = current_epoch;
-            if committed || pulse || quiet {
-                looked = Instant::now();
-            }
+            Some(Next::Close(code, reason)) => return write_ws_close(stream, code, reason),
         }
-        let retry = looked
-            .checked_add(QUIET)
-            .filter(|_| socket.session.behind());
-        let longest = settle
-            .into_iter()
-            .chain(retry)
-            .min()
-            .filter(|_| socket.session.keeps_up())
-            .map_or(STOP_CHECK, |at| {
-                at.saturating_duration_since(Instant::now())
-            });
-        let Some(frame) = mailbox.take(longest.min(STOP_CHECK)) else {
-            continue;
-        };
-        match frame {
-            FrameRead::Idle => {}
-            FrameRead::Shutdown => {
-                let _closed = write_ws_close(stream, 1001, "server shutting down");
-                break;
-            }
-            FrameRead::Eof => break,
-            FrameRead::Broken => {
-                close_broken(stream);
-                break;
-            }
-            FrameRead::TimedOut => {
-                let _closed = write_ws_close(stream, 4408, "message not finished in time");
-                break;
-            }
-            FrameRead::TooLarge => {
-                let _closed = write_ws_close(stream, 1009, "message too large");
-                break;
-            }
-            FrameRead::ProtocolError => {
-                let _closed = write_ws_close(stream, 1002, "protocol error");
-                break;
-            }
-            FrameRead::Frame {
+    }
+}
+
+fn read_messages(conn: &mut BufferedStream, socket: &LiveSocket) -> (u16, &'static str) {
+    let mut fragmented: Option<Vec<u8>> = None;
+    loop {
+        let (fin, opcode, payload) = match read_ws_frame(conn, MAX_MESSAGE) {
+            Ok(FrameRead::Frame {
                 fin,
                 opcode,
                 payload,
-            } => {
-                if !handle_frame(socket, &mut fragmented, stream, (fin, opcode, payload)) {
-                    break;
+            }) => (fin, opcode, payload),
+            Ok(FrameRead::Eof) | Err(_) => return (1000, "done"),
+            Ok(FrameRead::TimedOut) => return (4408, "message not finished in time"),
+            Ok(FrameRead::TooLarge) => return (1009, "message too large"),
+            Ok(FrameRead::ProtocolError) => return (1002, "protocol error"),
+        };
+        let complete = match opcode {
+            0x8 => return (1000, ""),
+            0x9 => {
+                socket.outbox.pong(payload);
+                continue;
+            }
+            0xA => continue,
+            0x2 => return (1003, "text frames only"),
+            0x1 if fragmented.is_some() => return (1002, "unexpected text frame"),
+            0x1 if fin => payload,
+            0x1 => {
+                fragmented = Some(payload);
+                continue;
+            }
+            0x0 => {
+                let Some(held) = fragmented.as_mut() else {
+                    return (1002, "unexpected continuation frame");
+                };
+                if held.len().saturating_add(payload.len()) > MAX_MESSAGE {
+                    return (1009, "message too large");
                 }
-            }
-        }
-    }
-}
-
-fn caller_expired(caller: &LiveCaller) -> bool {
-    caller.jwt_authorization.as_deref().is_some_and(|auth| {
-        let now_ms = wall_clock_ms().unwrap_or(u64::MAX);
-        jwt_expired(auth, now_ms)
-    })
-}
-
-fn handle_frame(
-    socket: &mut Socket<'_>,
-    fragmented: &mut Option<Vec<u8>>,
-    stream: &mut TcpStream,
-    (fin, opcode, payload): (bool, u8, Vec<u8>),
-) -> bool {
-    match opcode {
-        0x8 => {
-            let _closed = write_ws_close(stream, 1000, "");
-            false
-        }
-        0x9 => write_ws_frame(stream, 0xA, &payload).is_ok(),
-        0xA => true,
-        0x2 => {
-            let _closed = write_ws_close(stream, 1003, "text frames only");
-            false
-        }
-        0x1 => {
-            if fragmented.is_some() {
-                let _closed = write_ws_close(stream, 1002, "unexpected text frame");
-                return false;
-            }
-            if fin {
-                handle_text_message(socket, stream, &payload)
-            } else {
-                *fragmented = Some(payload);
-                true
-            }
-        }
-        0x0 => {
-            let Some(buf) = fragmented.as_mut() else {
-                let _closed = write_ws_close(stream, 1002, "unexpected continuation frame");
-                return false;
-            };
-            if buf.len().saturating_add(payload.len()) > MAX_MESSAGE {
-                let _closed = write_ws_close(stream, 1009, "message too large");
-                return false;
-            }
-            buf.extend_from_slice(&payload);
-            if fin {
-                let complete = fragmented.take().unwrap_or_default();
-                handle_text_message(socket, stream, &complete)
-            } else {
-                true
-            }
-        }
-        _ => {
-            let _closed = write_ws_close(stream, 1002, "unsupported opcode");
-            false
-        }
-    }
-}
-
-fn handle_text_message(socket: &mut Socket<'_>, stream: &mut TcpStream, payload: &[u8]) -> bool {
-    if payload.len() > MAX_MESSAGE {
-        let _closed = write_ws_close(stream, 1009, "message too large");
-        return false;
-    }
-    let Ok(message) = std::str::from_utf8(payload) else {
-        let _closed = write_ws_close(stream, 1007, "not JSON");
-        return false;
-    };
-    if caller_expired(&socket.caller) {
-        let _closed = write_ws_close(stream, SIGNED_OUT.0, SIGNED_OUT.1);
-        return false;
-    }
-    socket.advance_clock();
-    let runtime = socket.runtime;
-    let out = socket
-        .session
-        .receive(&runtime.hub.reads, runtime.cell, message);
-    send_live_messages(&mut Open { socket, stream }, out)
-}
-
-pub(super) fn send_live_messages(connection: &mut impl Connection, out: Vec<Outgoing>) -> bool {
-    for outgoing in out {
-        let (code, reason) = match outgoing {
-            Outgoing::Message(text) if connection.signed_in() => {
-                if connection.write(&text) {
+                held.extend_from_slice(&payload);
+                if !fin {
                     continue;
                 }
-                return false;
+                fragmented.take().unwrap_or_default()
             }
-            Outgoing::Message(_) => SIGNED_OUT,
-            Outgoing::Close { code, reason } => (code, reason),
-            Outgoing::Renew { token, .. } => match connection.renew(&token) {
-                Some(out) => {
-                    if send_live_messages(connection, out) {
-                        continue;
-                    }
-                    return false;
-                }
-                None => SIGNED_OUT,
-            },
+            _ => return (1002, "unsupported opcode"),
         };
-        connection.close(code, reason);
-        return false;
+        let Ok(message) = String::from_utf8(complete) else {
+            return (1007, "not JSON");
+        };
+        if !socket.inbox.push_when_free(message) {
+            return (1000, "done");
+        }
     }
-    true
-}
-
-fn deflated(text: &[u8]) -> Option<Vec<u8>> {
-    let mut packed = Vec::with_capacity(text.len());
-    let status = Compress::new(Compression::default(), false)
-        .compress_vec(text, &mut packed, FlushCompress::Finish)
-        .ok()?;
-    (status == Status::StreamEnd).then_some(packed)
 }
 
 struct BufferedStream {
@@ -728,7 +405,6 @@ struct BufferedStream {
 enum ExactRead {
     Complete,
     Eof,
-    Shutdown,
     TimedOut,
 }
 
@@ -738,7 +414,7 @@ impl BufferedStream {
             self.offset = self.offset.saturating_add(1);
             return Ok(Some(byte));
         }
-        self.stream.set_read_timeout(Some(STOP_CHECK))?;
+        self.stream.set_read_timeout(None)?;
         let mut buf = [0_u8; 1];
         loop {
             match self.stream.read(&mut buf) {
@@ -757,7 +433,6 @@ impl BufferedStream {
         &mut self,
         dest: &mut [u8],
         deadline: Instant,
-        stop: &AtomicBool,
     ) -> std::io::Result<ExactRead> {
         let mut filled = 0_usize;
         if let Some(remaining) = self.prefix.get(self.offset..)
@@ -771,17 +446,13 @@ impl BufferedStream {
             }
         }
         while filled < dest.len() {
-            if stop.load(Ordering::Acquire) {
-                return Ok(ExactRead::Shutdown);
-            }
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 return Ok(ExactRead::TimedOut);
             };
             if remaining.is_zero() {
                 return Ok(ExactRead::TimedOut);
             }
-            let slice = remaining.min(SHUTDOWN_POLL_SLICE);
-            self.stream.set_read_timeout(Some(slice))?;
+            self.stream.set_read_timeout(Some(remaining))?;
             let Some(rest) = dest.get_mut(filled..) else {
                 break;
             };
@@ -791,14 +462,7 @@ impl BufferedStream {
                     filled = filled.saturating_add(read_bytes);
                 }
                 Err(err) if err.kind() == ErrorKind::Interrupted => {}
-                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    if stop.load(Ordering::Acquire) {
-                        return Ok(ExactRead::Shutdown);
-                    }
-                    if Instant::now() >= deadline {
-                        return Ok(ExactRead::TimedOut);
-                    }
-                }
+                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
                 Err(err) => return Err(err),
             }
         }
@@ -807,13 +471,10 @@ impl BufferedStream {
 }
 
 enum FrameRead {
-    Idle,
     Eof,
-    Shutdown,
     TimedOut,
     TooLarge,
     ProtocolError,
-    Broken,
     Frame {
         fin: bool,
         opcode: u8,
@@ -825,34 +486,25 @@ fn read_exact_or_stop(
     conn: &mut BufferedStream,
     dest: &mut [u8],
     deadline: Instant,
-    stop: &AtomicBool,
 ) -> std::io::Result<Option<FrameRead>> {
-    match conn.read_exact_until(dest, deadline, stop)? {
+    match conn.read_exact_until(dest, deadline)? {
         ExactRead::Complete => Ok(None),
         ExactRead::Eof => Ok(Some(FrameRead::Eof)),
-        ExactRead::Shutdown => Ok(Some(FrameRead::Shutdown)),
         ExactRead::TimedOut => Ok(Some(FrameRead::TimedOut)),
     }
 }
 
-fn read_ws_frame(
-    conn: &mut BufferedStream,
-    max_len: usize,
-    stop: &AtomicBool,
-) -> std::io::Result<FrameRead> {
+fn read_ws_frame(conn: &mut BufferedStream, max_len: usize) -> std::io::Result<FrameRead> {
     let b0 = match conn.read_first_byte() {
         Ok(Some(byte)) => byte,
         Ok(None) => return Ok(FrameRead::Eof),
-        Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            return Ok(FrameRead::Idle);
-        }
         Err(err) => return Err(err),
     };
     let Some(deadline) = Instant::now().checked_add(FRAME_IO_TIMEOUT) else {
         return Ok(FrameRead::TimedOut);
     };
     let mut b1_buf = [0_u8; 1];
-    if let Some(early) = read_exact_or_stop(conn, &mut b1_buf, deadline, stop)? {
+    if let Some(early) = read_exact_or_stop(conn, &mut b1_buf, deadline)? {
         return Ok(early);
     }
     let [b1] = b1_buf;
@@ -870,14 +522,14 @@ fn read_ws_frame(
         0..=125 => usize::from(len7),
         126 => {
             let mut ext = [0_u8; 2];
-            if let Some(early) = read_exact_or_stop(conn, &mut ext, deadline, stop)? {
+            if let Some(early) = read_exact_or_stop(conn, &mut ext, deadline)? {
                 return Ok(early);
             }
             usize::from(u16::from_be_bytes(ext))
         }
         _ => {
             let mut ext = [0_u8; 8];
-            if let Some(early) = read_exact_or_stop(conn, &mut ext, deadline, stop)? {
+            if let Some(early) = read_exact_or_stop(conn, &mut ext, deadline)? {
                 return Ok(early);
             }
             let raw = u64::from_be_bytes(ext);
@@ -894,11 +546,11 @@ fn read_ws_frame(
         return Ok(FrameRead::TooLarge);
     }
     let mut mask = [0_u8; 4];
-    if let Some(early) = read_exact_or_stop(conn, &mut mask, deadline, stop)? {
+    if let Some(early) = read_exact_or_stop(conn, &mut mask, deadline)? {
         return Ok(early);
     }
     let mut payload = vec![0_u8; payload_len];
-    if let Some(early) = read_exact_or_stop(conn, &mut payload, deadline, stop)? {
+    if let Some(early) = read_exact_or_stop(conn, &mut payload, deadline)? {
         return Ok(early);
     }
     for (idx, byte) in payload.iter_mut().enumerate() {
@@ -913,24 +565,38 @@ fn read_ws_frame(
     })
 }
 
-fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
-    let mut frame = Vec::with_capacity(payload.len().saturating_add(10));
-    frame.push(0x80 | (opcode & 0x0f));
-    if let Ok(len) = u8::try_from(payload.len())
+fn write_ws_frame(
+    stream: &mut TcpStream,
+    opcode: u8,
+    [first, second]: [IoSlice<'_>; 2],
+) -> std::io::Result<()> {
+    let length = first.len().saturating_add(second.len());
+    let mut head = Vec::with_capacity(10);
+    head.push(0x80 | (opcode & 0x0f));
+    if let Ok(len) = u8::try_from(length)
         && len <= 125
     {
-        frame.push(len);
-    } else if let Ok(len) = u16::try_from(payload.len()) {
-        frame.push(126);
-        frame.extend_from_slice(&len.to_be_bytes());
+        head.push(len);
+    } else if let Ok(len) = u16::try_from(length) {
+        head.push(126);
+        head.extend_from_slice(&len.to_be_bytes());
     } else {
-        let len = u64::try_from(payload.len()).unwrap_or(u64::MAX);
-        frame.push(127);
-        frame.extend_from_slice(&len.to_be_bytes());
+        let len = u64::try_from(length).unwrap_or(u64::MAX);
+        head.push(127);
+        head.extend_from_slice(&len.to_be_bytes());
     }
-    frame.extend_from_slice(payload);
-    stream.write_all(&frame)?;
-    stream.flush()
+    let mut parts = [IoSlice::new(&head), first, second];
+    let mut left = parts.as_mut_slice();
+    IoSlice::advance_slices(&mut left, 0);
+    while !left.is_empty() {
+        match stream.write_vectored(left) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(written) => IoSlice::advance_slices(&mut left, written),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn write_ws_close(stream: &mut TcpStream, code: u16, reason: &str) -> std::io::Result<()> {
@@ -941,7 +607,7 @@ fn write_ws_close(stream: &mut TcpStream, code: u16, reason: &str) -> std::io::R
     if let Some(slice) = reason_bytes.get(..take) {
         payload.extend_from_slice(slice);
     }
-    write_ws_frame(stream, 0x8, &payload)
+    write_ws_frame(stream, 0x8, [IoSlice::new(&payload), IoSlice::new(&[])])
 }
 
 pub(super) fn ws_accept_key(key: &str) -> String {

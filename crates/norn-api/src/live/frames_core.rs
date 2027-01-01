@@ -1,0 +1,65 @@
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub(crate) struct StoredBlock {
+        pub(crate) last: bool,
+        pub(crate) text: Seq<u8>,
+        pub(crate) rest: Seq<u8>,
+    }
+
+    pub(crate) closed spec fn read_stored_block(bytes: Seq<u8>) -> Option<StoredBlock> {
+        let length = bytes[1] + 256 * bytes[2];
+        let complement = bytes[3] + 256 * bytes[4];
+        if bytes.len() < 5 || (bytes[0] / 2) % 4 != 0 || length + complement != 65_535
+            || bytes.len() < 5 + length
+        {
+            None
+        } else {
+            Some(StoredBlock {
+                last: bytes[0] % 2 == 1,
+                text: bytes.subrange(5, 5 + length),
+                rest: bytes.subrange(5 + length, bytes.len() as int),
+            })
+        }
+    }
+
+    proof fn a_head_reads_back(head: Seq<u8>, text: Seq<u8>, rest: Seq<u8>)
+        requires
+            head.len() == 5,
+            head[0] == 0,
+            head[1] + 256 * head[2] == text.len(),
+            head[1] + 256 * head[2] + head[3] + 256 * head[4] == 65_535,
+        ensures
+            read_stored_block(head + text + rest) == Some(StoredBlock { last: false, text, rest }),
+    {
+        let bytes = head + text + rest;
+        assert(bytes.subrange(5, 5 + text.len() as int) =~= text);
+        assert(bytes.subrange(5 + text.len() as int, bytes.len() as int) =~= rest);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is None <==> len > 65_535,
+    r matches Some(head) ==> forall|text: Seq<u8>, rest: Seq<u8>| text.len() == len
+        ==> #[trigger] read_stored_block(head@ + text + rest)
+            == Some(StoredBlock { last: false, text, rest }),
+))]
+pub(crate) fn stored_head(len: u32) -> Option<[u8; 5]> {
+    let complement = 65_535_u32.checked_sub(len)?;
+    let low = u8::try_from(len % 256).ok()?;
+    let high = u8::try_from(len / 256).ok()?;
+    let not_low = u8::try_from(complement % 256).ok()?;
+    let not_high = u8::try_from(complement / 256).ok()?;
+    let head = Some([0, low, high, not_low, not_high]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|text: Seq<u8>, rest: Seq<u8>| text.len() == len implies
+            #[trigger] read_stored_block(head.unwrap()@ + text + rest)
+                == Some(StoredBlock { last: false, text, rest }) by {
+            a_head_reads_back(head.unwrap()@, text, rest);
+        }
+    }
+    head
+}

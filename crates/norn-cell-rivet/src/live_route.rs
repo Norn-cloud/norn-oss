@@ -10,7 +10,7 @@ use norn_api::live::{CHANGES_PROTOCOL, MAX_MESSAGE, SUBSCRIBE_PATH};
 use norn_api::scope::CellScope;
 use rivetkit::client::RawWebSocket;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
-use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
@@ -83,6 +83,11 @@ pub(crate) async fn relay(
     let hello = serde_json::to_string(&Hello { headers }).ok()?;
     let opened = async {
         let mut cell = cell.await?;
+        if let MaybeTlsStream::Plain(link) = cell.get_ref() {
+            link.set_nodelay(true).ok()?;
+        } else if let MaybeTlsStream::Rustls(link) = cell.get_ref() {
+            link.get_ref().0.set_nodelay(true).ok()?;
+        }
         cell.send(Message::text(hello)).await.ok()?;
         Some(cell)
     };

@@ -1,0 +1,190 @@
+use std::collections::VecDeque;
+use std::hash::{BuildHasher as _, RandomState};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+
+use super::changes::{between, quoted};
+
+const MAX_KNOWN_TAILS: usize = 256;
+const MAX_KNOWN_CHANGES: usize = 64;
+const MAX_CHANGE_BYTES: usize = 2 * 1_024 * 1_024;
+
+#[derive(Debug)]
+pub struct Shared {
+    text: String,
+    clear: bool,
+    pub(super) packed: OnceLock<Option<Arc<[u8]>>>,
+}
+
+impl PartialEq for Shared {
+    fn eq(&self, other: &Self) -> bool {
+        self.clear == other.clear && self.text == other.text
+    }
+}
+
+impl Eq for Shared {}
+
+impl Shared {
+    fn new(text: String, clear: bool) -> Self {
+        Self {
+            text,
+            clear,
+            packed: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn size(&self) -> usize {
+        let packed = self.packed.get().and_then(Option::as_ref);
+        self.text
+            .capacity()
+            .saturating_add(packed.map_or(0, |packed| packed.len()))
+            .saturating_add(size_of::<Self>())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purpose {
+    Data,
+    Notice,
+    CaughtUp(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text {
+    pub(super) head: String,
+    pub(super) tail: Option<Arc<Shared>>,
+    purpose: Purpose,
+}
+
+impl Text {
+    pub(super) const fn notice(text: String) -> Self {
+        Self {
+            head: text,
+            tail: None,
+            purpose: Purpose::Notice,
+        }
+    }
+
+    pub(super) fn caught_up(id: &str) -> Self {
+        let quoted = quoted(id);
+        Self {
+            head: format!(r#"{{"type":"caughtUp","id":{quoted}}}"#),
+            tail: None,
+            purpose: Purpose::CaughtUp(id.to_owned()),
+        }
+    }
+
+    pub(super) const fn data(head: String, tail: Option<Arc<Shared>>) -> Self {
+        Self {
+            head,
+            tail,
+            purpose: Purpose::Data,
+        }
+    }
+
+    #[must_use]
+    pub const fn purpose(&self) -> &Purpose {
+        &self.purpose
+    }
+
+    #[must_use]
+    pub fn may_be_compressed(&self) -> bool {
+        self.tail.as_ref().is_some_and(|tail| tail.clear)
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.head)?;
+        out.write_str(self.tail.as_ref().map_or("", |tail| tail.text()))
+    }
+}
+
+struct Change {
+    before: Weak<Shared>,
+    after: Weak<Shared>,
+    ops: Option<Arc<Shared>>,
+}
+
+impl Change {
+    fn bytes(&self) -> usize {
+        self.ops.as_ref().map_or(0, |ops| ops.size())
+    }
+}
+
+#[derive(Default)]
+struct Known {
+    tails: VecDeque<(u64, Weak<Shared>)>,
+    changes: VecDeque<Change>,
+}
+
+#[derive(Default)]
+pub(super) struct Memory {
+    hasher: RandomState,
+    known: Mutex<Known>,
+}
+
+impl Memory {
+    pub(super) fn share(&self, text: String, clear: bool) -> Arc<Shared> {
+        let hash = self.hasher.hash_one(&text);
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = known
+            .tails
+            .iter()
+            .filter(|(at, _)| *at == hash)
+            .filter_map(|(_, tail)| tail.upgrade())
+            .find(|tail| tail.clear == clear && tail.text == text);
+        if let Some(found) = found {
+            return found;
+        }
+        if known.tails.len() >= MAX_KNOWN_TAILS {
+            known.tails.retain(|(_, tail)| tail.strong_count() > 0);
+            if known.tails.len() >= MAX_KNOWN_TAILS {
+                known.tails.pop_front();
+            }
+        }
+        let shared = Arc::new(Shared::new(text, clear));
+        known.tails.push_back((hash, Arc::downgrade(&shared)));
+        shared
+    }
+
+    pub(super) fn change(
+        &self,
+        (from, before): (&Arc<Shared>, &str),
+        (to, after): (&Arc<Shared>, &str),
+    ) -> Option<Arc<Shared>> {
+        let same = |change: &Change| {
+            std::ptr::eq(change.before.as_ptr(), Arc::as_ptr(from))
+                && std::ptr::eq(change.after.as_ptr(), Arc::as_ptr(to))
+        };
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(change) = known.changes.iter().find(|change| same(change)) {
+            return change.ops.as_ref().map(Arc::clone);
+        }
+        drop(known);
+        let ops = between(before, after).map(|ops| {
+            let clear = from.clear && to.clear;
+            Arc::new(Shared::new(format!(r#""ops":{ops}}}"#), clear))
+        });
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        known.changes.retain(|change| {
+            change.before.strong_count() > 0 && change.after.strong_count() > 0 && !same(change)
+        });
+        known.changes.push_back(Change {
+            before: Arc::downgrade(from),
+            after: Arc::downgrade(to),
+            ops: ops.as_ref().map(Arc::clone),
+        });
+        while known.changes.len() > MAX_KNOWN_CHANGES
+            || (known.changes.len() > 1
+                && known.changes.iter().map(Change::bytes).sum::<usize>() > MAX_CHANGE_BYTES)
+        {
+            known.changes.pop_front();
+        }
+        drop(known);
+        ops
+    }
+}

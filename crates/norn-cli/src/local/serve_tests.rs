@@ -17,10 +17,7 @@ use super::dev_server::{
 };
 use super::http_wire::{HttpRequest, HttpResponse};
 use super::pack::PackInput;
-use super::serve::{
-    ServeState, authenticate_serve_live, dispatch_serve, dispatch_serve_outcome, finish,
-    prepare_data_dir,
-};
+use super::serve::{ServeState, dispatch_serve, dispatch_serve_outcome, finish, prepare_data_dir};
 use super::serve_auth::{
     HOST_AUDIENCE, HostTokens, ServeAuth, StaticToken, read_scoped_token_file,
 };
@@ -1438,10 +1435,9 @@ fn serve_live_websocket_parity_streams_snapshots_and_drains_cleanly() {
         let listener_ref = &listener;
         let _server = scope.spawn(move || {
             let dispatch = |req: &HttpRequest| dispatch_serve_outcome(cell_ref, &state_srv, req);
-            let live_auth = |req: &HttpRequest| authenticate_serve_live(cell_ref, &state_srv, req);
             let hooks = ServeHooks {
                 dispatch: &dispatch,
-                live_auth: &live_auth,
+                resolver: &state_srv.resolver,
                 wal: Some(wal_ref),
             };
             serve_listener(
@@ -1512,10 +1508,9 @@ fn serve_live_websocket_closes_with_4401_when_jwt_expires() {
         let listener_ref = &listener;
         let _server = scope.spawn(move || {
             let dispatch = |req: &HttpRequest| dispatch_serve_outcome(cell_ref, &state_srv, req);
-            let live_auth = |req: &HttpRequest| authenticate_serve_live(cell_ref, &state_srv, req);
             let hooks = ServeHooks {
                 dispatch: &dispatch,
-                live_auth: &live_auth,
+                resolver: &state_srv.resolver,
                 wal: Some(wal_ref),
             };
             serve_listener(
@@ -1569,10 +1564,9 @@ fn serve_live_websocket_does_not_apply_jwt_expiry_to_dotted_static_token() {
         let listener_ref = &listener;
         let _server = scope_threads.spawn(move || {
             let dispatch = |req: &HttpRequest| dispatch_serve_outcome(cell_ref, &state_srv, req);
-            let live_auth = |req: &HttpRequest| authenticate_serve_live(cell_ref, &state_srv, req);
             let hooks = ServeHooks {
                 dispatch: &dispatch,
-                live_auth: &live_auth,
+                resolver: &state_srv.resolver,
                 wal: Some(wal_ref),
             };
             serve_listener(
@@ -1655,10 +1649,9 @@ fn serve_live_websocket_interrupts_incomplete_frame_on_shutdown() {
         let listener_ref = &listener;
         let _server = scope.spawn(move || {
             let dispatch = |req: &HttpRequest| dispatch_serve_outcome(cell_ref, &state_srv, req);
-            let live_auth = |req: &HttpRequest| authenticate_serve_live(cell_ref, &state_srv, req);
             let hooks = ServeHooks {
                 dispatch: &dispatch,
-                live_auth: &live_auth,
+                resolver: &state_srv.resolver,
                 wal: Some(wal_ref),
             };
             serve_listener(

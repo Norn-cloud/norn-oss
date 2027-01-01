@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use axum::serve::ListenerExt as _;
 use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::actor::{install_live_updates, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
@@ -119,6 +120,11 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("listen on {listen}"))?;
     tracing::info!(listen = %listen, ?services, live_updates, warning, unused_key, unused_git, "norn-cell-rivet serving");
+    let listener = listener.tap_io(|link| {
+        if let Err(error) = link.set_nodelay(true) {
+            tracing::debug!(%error, "a connection keeps its write delay");
+        }
+    });
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }

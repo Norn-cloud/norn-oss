@@ -1,0 +1,528 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    reason = "the model check stops at the first difference"
+)]
+
+use std::cell::{Cell as Held, RefCell};
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
+use std::sync::Arc;
+
+use flate2::read::DeflateDecoder;
+use hegel::generators as gs;
+use norn_api::LocalActor;
+use norn_api::auth_lease::{AuthLease, LeaseEnd};
+use norn_api::http_server::{PrincipalResolver, StaticToken};
+use norn_api::live::{
+    CHANGES_PROTOCOL, Frame, Inbox, LiveCell, LiveRoom, LiveSession, Moment, Next, OUTBOX_BYTES,
+    Opened, Outbox, Outlet as _, Pause, Purpose, Question, Reply, Rules, Seats, SignIn, Slice,
+    Written,
+};
+use norn_api::refusal::Refusal;
+use norn_api::scope::CellScope;
+use serde_json::json;
+
+use crate::live_updates::{Cell, PEOPLE, Row, Screen, World, person};
+
+const SEATS: Seats = Seats { all: 5, each: 3 };
+const SLICE: Slice = Slice { seats: 2, ms: 2 };
+const SIGNED_OUT: u16 = 4401;
+const BROKEN: u16 = 1011;
+const TOO_SLOW: u16 = 4408;
+
+struct Fragile {
+    cell: Cell,
+    breaks: Held<Option<usize>>,
+}
+
+fn is_marked(row: &Row) -> bool {
+    row.id % 2 == 1
+}
+
+impl LiveCell for Fragile {
+    fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal> {
+        self.cell.admits(actor)
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.cell.now_ms()
+    }
+
+    fn head(&self) -> u64 {
+        self.cell.head()
+    }
+
+    fn rules(&self) -> Rules {
+        self.cell.rules()
+    }
+
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        self.cell.written_after(seq)
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        let who = person(question);
+        assert_ne!(self.breaks.get(), Some(who), "a broken answer");
+        let world = self.cell.0.borrow();
+        let clear = !world.barred.contains(&who)
+            && world
+                .rows
+                .iter()
+                .all(|row| !row.readers.contains(&who) || !is_marked(row));
+        drop(world);
+        Reply {
+            clear,
+            ..self.cell.ask(question)
+        }
+    }
+}
+
+struct Door {
+    resolver: Arc<PrincipalResolver>,
+    file: tempfile::TempDir,
+    version: u32,
+}
+
+fn secret(version: u32) -> String {
+    format!("shared-secret-{version:08}")
+}
+
+fn save(directory: &Path, version: u32) {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(directory.join("token"))
+        .unwrap();
+    file.write_all(secret(version).as_bytes()).unwrap();
+}
+
+impl Door {
+    fn new() -> Self {
+        let file = tempfile::tempdir().unwrap();
+        save(file.path(), 0);
+        let token = StaticToken::load(&file.path().join("token")).unwrap();
+        let resolver = Arc::new(PrincipalResolver::serve(Some(token), None).unwrap());
+        Self {
+            resolver,
+            file,
+            version: 0,
+        }
+    }
+
+    fn change(&mut self) {
+        self.version += 1;
+        save(self.file.path(), self.version);
+        let token = self.resolver.static_token.as_ref().unwrap();
+        token.reload().unwrap();
+    }
+
+    fn lease(&self, sign_in: &SignIn) -> Option<AuthLease> {
+        let scope = CellScope {
+            org_id: "org".to_owned(),
+            environment_id: "env".to_owned(),
+        };
+        self.resolver
+            .lease(sign_in.request(), &scope, (0, LeaseEnd::AtExpiry))
+            .ok()
+    }
+
+    fn sign_in(&self, who: usize) -> SignIn {
+        let header = |name: &str, value: String| (name.to_owned(), vec![value]);
+        SignIn::new(
+            [
+                header("authorization", format!("Bearer {}", secret(self.version))),
+                header("x-norn-actor", PEOPLE[who].to_owned()),
+                header("x-norn-roles", "reader".to_owned()),
+            ]
+            .into(),
+        )
+    }
+}
+
+struct Reader {
+    who: usize,
+    screen: Screen,
+    seat: u64,
+    inbox: Arc<Inbox>,
+    outbox: Arc<Outbox>,
+    version: u32,
+    stalled: bool,
+    was_slow: bool,
+    left: bool,
+    closed: Option<u16>,
+}
+
+struct Hall {
+    fragile: Fragile,
+    door: Door,
+    room: Arc<LiveRoom<Arc<Outbox>>>,
+    now: Held<u64>,
+    readers: Vec<Reader>,
+}
+
+fn opened(frame: Frame) -> (String, bool) {
+    frame.joined().map_or_else(
+        |packed| {
+            let mut text = String::new();
+            DeflateDecoder::new(packed.as_slice())
+                .read_to_string(&mut text)
+                .unwrap();
+            (text, true)
+        },
+        |text| (text, false),
+    )
+}
+
+impl Hall {
+    fn moment(&self) -> Moment {
+        Moment {
+            ms: self.now.get(),
+            wall_ms: self.now.get(),
+        }
+    }
+
+    fn sit(&mut self, who: usize) {
+        let sign_in = self.door.sign_in(who);
+        let lease = Arc::new(self.door.lease(&sign_in).unwrap());
+        let session = LiveSession::opening(
+            Some(CHANGES_PROTOCOL),
+            lease.actor().map(|actor| (**actor).clone()),
+        );
+        let outbox = Arc::new(Outbox::new(Arc::clone(&lease)));
+        let inbox = Arc::new(Inbox::default());
+        let opened = Opened {
+            session,
+            lease,
+            asserted: sign_in.asserted(),
+        };
+        let open = |reader: &&Reader| reader.closed.is_none() && !reader.left;
+        let own = self.readers.iter().filter(open);
+        let own = own.filter(|reader| reader.who == who).count();
+        let fits = self.readers.iter().filter(open).count() < SEATS.all && own < SEATS.each;
+        let seat = self
+            .room
+            .sit(opened, &inbox, Arc::clone(&outbox), self.moment());
+        assert_eq!(seat.is_some(), fits);
+        let Some(seat) = seat else {
+            return;
+        };
+        let ask =
+            json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
+        inbox.push(ask.to_string()).unwrap();
+        self.readers.push(Reader {
+            who,
+            screen: Screen::open(who, &self.fragile.cell),
+            seat,
+            inbox,
+            outbox,
+            version: self.door.version,
+            stalled: false,
+            was_slow: false,
+            left: false,
+            closed: None,
+        });
+    }
+
+    fn renew(&self) {
+        for renewal in self.room.renewals() {
+            self.room
+                .renewed(renewal.seat, self.door.lease(&renewal.sign_in));
+        }
+    }
+
+    fn hear(&mut self, everything: bool) {
+        let world = self.fragile.cell.0.borrow();
+        for reader in &mut self.readers {
+            if reader.stalled || reader.closed.is_some() {
+                continue;
+            }
+            let resolver = &self.door.resolver;
+            while let Some(next) = reader.outbox.next(|lease| resolver.stands(lease, 0)) {
+                match next {
+                    Next::Frame(frame) => {
+                        assert_eq!(reader.version, self.door.version, "sent after signing out");
+                        let (text, packed) = opened(frame);
+                        if reader.outbox.has_room_again() {
+                            self.room.wake(reader.seat);
+                        }
+                        if text == r#"{"type":"confirm"}"# {
+                            let confirmed = json!({ "type": "confirmed" });
+                            reader.inbox.push(confirmed.to_string()).unwrap();
+                            continue;
+                        }
+                        for row in &world.rows {
+                            let held = format!("held-{}-", row.id);
+                            assert!(!packed || !is_marked(row) || !text.contains(&held));
+                        }
+                        if everything {
+                            for hidden in world.hidden_tokens(reader.who) {
+                                assert!(!text.contains(&hidden), "{text} shows {hidden}");
+                            }
+                        }
+                        reader.screen.hear(&text);
+                    }
+                    Next::Close(code, _) => {
+                        reader.closed = Some(code);
+                        break;
+                    }
+                    Next::Pong(_) => panic!("nobody asked"),
+                }
+            }
+        }
+    }
+
+    fn turn(&self) -> Pause {
+        self.room.turn(&self.fragile, &|| self.moment(), SLICE)
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..2_000 {
+            let pause = self.turn();
+            self.renew();
+            self.hear(true);
+            match pause {
+                Pause::More => {}
+                Pause::Empty => return,
+                Pause::Until(at) if at > self.now.get() + 200 => {
+                    if self.turn() == pause {
+                        return;
+                    }
+                }
+                Pause::Until(at) => self.now.set(at.max(self.now.get() + 1)),
+            }
+        }
+        panic!("the room never rests");
+    }
+
+    fn listen_again(&mut self) {
+        for reader in &mut self.readers {
+            reader.stalled = false;
+        }
+        self.hear(false);
+        self.settle();
+    }
+
+    fn committed(&self, writer: usize) {
+        self.fragile.cell.0.borrow_mut().seq += 1;
+        self.room
+            .committed(&self.fragile.cell, Some(PEOPLE[writer]));
+    }
+}
+
+fn change(tc: &hegel::TestCase, world: &mut World, next: &mut u8) {
+    let pick = tc.draw(crate::ints(0_usize, 255));
+    let readers: BTreeSet<_> = (0..PEOPLE.len())
+        .filter(|who| pick >> who & 1 == 0)
+        .collect();
+    let at = pick % world.rows.len().max(1);
+    match (tc.draw(crate::ints(0_u8, 5)), world.rows.is_empty()) {
+        (0, _) | (_, true) => {
+            for _ in 0..=pick % 24 {
+                world.rows.push(Row {
+                    id: *next,
+                    edits: 1,
+                    readers: readers.clone(),
+                });
+                *next = next.saturating_add(1 + u8::from(pick > 127));
+            }
+        }
+        (1, _) => world.rows[at].edits += 1,
+        (2, _) => world.rows[at].readers = readers,
+        (3, _) => {
+            world.rows.remove(at);
+        }
+        (4, _) => {
+            if !world.barred.remove(&(pick % PEOPLE.len())) {
+                world.barred.insert(pick % PEOPLE.len());
+            }
+        }
+        _ => world.model += 1,
+    }
+}
+
+#[hegel::test(crate::hegel_cases(250))]
+fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: hegel::TestCase) {
+    let door = Door::new();
+    let room = LiveRoom::new(Arc::clone(&door.resolver), SEATS, Box::new(|| {}));
+    let world = World {
+        named: tc.draw(gs::booleans()),
+        ..World::default()
+    };
+    let mut hall = Hall {
+        fragile: Fragile {
+            cell: Cell(RefCell::new(world), RefCell::default()),
+            breaks: Held::new(None),
+        },
+        door,
+        room: Arc::new(room),
+        now: Held::new(0),
+        readers: Vec::new(),
+    };
+    let (mut next, mut broken) = (0_u8, BTreeSet::new());
+    for _ in 0..tc.draw(crate::ints(1_usize, 24)) {
+        let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+        let chosen = tc.draw(crate::ints(0_usize, 5));
+        match tc.draw(crate::ints(0_u8, 15)) {
+            0..=2 => {
+                hall.listen_again();
+                hall.sit(who);
+            }
+            3..=8 => {
+                change(&tc, &mut hall.fragile.cell.0.borrow_mut(), &mut next);
+                hall.committed(who);
+            }
+            9 | 10 => {
+                if let Some(reader) = hall.readers.get_mut(chosen) {
+                    reader.stalled = true;
+                    reader.was_slow = true;
+                }
+            }
+            11 => hall.listen_again(),
+            12 => hall
+                .now
+                .set(hall.now.get() + tc.draw(crate::ints(1_u64, 15_000))),
+            13 => {
+                let token = if tc.draw(gs::booleans()) {
+                    secret(hall.door.version)
+                } else {
+                    "a-token-nobody-has".to_owned()
+                };
+                if let Some(reader) = hall.readers.get_mut(chosen) {
+                    let good = token == secret(hall.door.version);
+                    let renew = json!({ "type": "renew", "id": "r", "token": token });
+                    let _waiting = reader.inbox.push(renew.to_string());
+                    if !good {
+                        reader.version = u32::MAX;
+                        reader.left = true;
+                    }
+                }
+            }
+            14 => {
+                hall.fragile.breaks.set(Some(who));
+                broken.insert(who);
+                change(&tc, &mut hall.fragile.cell.0.borrow_mut(), &mut next);
+                hall.committed(who);
+                hall.settle();
+                hall.fragile.breaks.set(None);
+            }
+            _ => {
+                if chosen == 0 {
+                    hall.door.change();
+                } else if let Some(reader) = hall.readers.get_mut(chosen - 1) {
+                    reader.inbox.end(1000, "done");
+                    reader.left = true;
+                }
+            }
+        }
+        hall.settle();
+    }
+    hall.listen_again();
+    hall.now.set(hall.now.get() + 10_001);
+    hall.settle();
+    let world = hall.fragile.cell.0.borrow();
+    for reader in &hall.readers {
+        let signed_out = reader.version != hall.door.version;
+        match reader.closed {
+            None => {
+                assert!(
+                    !signed_out && !reader.left,
+                    "a reader without a sign-in stays"
+                );
+                let (_, status, document) = reader.screen.held.as_ref().unwrap();
+                assert_eq!((*status, document.clone()), world.body(reader.who));
+            }
+            Some(SIGNED_OUT) => assert!(signed_out),
+            Some(BROKEN) => assert!(broken.contains(&reader.who)),
+            Some(TOO_SLOW) => assert!(reader.was_slow),
+            Some(_) => assert!(reader.left),
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(300))]
+fn an_outbox_sends_in_order_and_only_what_the_current_sign_in_may_see(tc: hegel::TestCase) {
+    let door = Door::new();
+    let lease = |who| Arc::new(door.lease(&door.sign_in(who)).unwrap());
+    let mut current = lease(0);
+    let mut earlier = lease(0);
+    let outbox = Outbox::new(Arc::clone(&current));
+    let mut waiting: VecDeque<(Purpose, String)> = VecDeque::new();
+    let (mut closing, mut closed, mut allowed, mut stalled) = (None, false, true, false);
+    for step in 0..tc.draw(crate::ints(1_usize, 40)) {
+        let bytes = |waiting: &VecDeque<(Purpose, String)>| {
+            waiting.iter().map(|(_, text)| text.len()).sum::<usize>()
+        };
+        match tc.draw(crate::ints(0_u8, 12)) {
+            0..=4 => {
+                let length = tc.draw(crate::ints(1_usize, 9_000));
+                let text = format!("{step:0length$}");
+                let purpose = match tc.draw(crate::ints(0_u8, 3)) {
+                    0 => Purpose::Notice,
+                    1 => Purpose::CaughtUp(step.to_string()),
+                    _ => Purpose::Data,
+                };
+                let now = tc.draw(crate::ints(0_u8, 5)) > 0;
+                let by = if now { &current } else { &earlier };
+                let taken = outbox.send(by, purpose.clone(), Frame::text(text.clone()));
+                assert_eq!(taken, now && !closed);
+                if taken {
+                    waiting.push_back((purpose, text));
+                }
+            }
+            5 => {
+                earlier = std::mem::replace(&mut current, lease(0));
+                outbox.renew(&current);
+            }
+            6 => {
+                earlier = std::mem::replace(&mut current, lease(1));
+                let again = outbox.restart(&current);
+                let expected = waiting.iter().filter_map(|(purpose, _)| match purpose {
+                    Purpose::CaughtUp(id) => Some(id.clone()),
+                    Purpose::Data | Purpose::Notice => None,
+                });
+                assert_eq!(again, expected.collect::<Vec<_>>());
+                waiting.retain(|(purpose, _)| *purpose == Purpose::Notice);
+            }
+            7 if step > 20 => {
+                outbox.close(1000, "done");
+                if !closed {
+                    closing = Some((1000, "done"));
+                }
+                closed = true;
+                waiting.clear();
+            }
+            8 if step > 10 => allowed = !allowed,
+            9 => {
+                assert_eq!(outbox.has_room(), bytes(&waiting) < OUTBOX_BYTES);
+                stalled = bytes(&waiting) >= OUTBOX_BYTES;
+            }
+            _ => {
+                let next = outbox.next(|lease| {
+                    assert!(std::ptr::eq(lease, Arc::as_ptr(&current)));
+                    allowed
+                });
+                let expected = if let Some((code, reason)) = closing.take() {
+                    Some(Next::Close(code, reason))
+                } else if !waiting.is_empty() && !allowed {
+                    closed = true;
+                    waiting.clear();
+                    Some(Next::Close(SIGNED_OUT, "token expired"))
+                } else {
+                    let text = waiting.pop_front().map(|(_, text)| text);
+                    text.map(|text| Next::Frame(Frame::text(text)))
+                };
+                assert_eq!(next, expected);
+                let again = stalled && bytes(&waiting) < OUTBOX_BYTES;
+                assert_eq!(outbox.has_room_again(), again);
+                stalled &= !again;
+            }
+        }
+    }
+}

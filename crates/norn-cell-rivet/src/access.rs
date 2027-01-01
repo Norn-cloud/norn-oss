@@ -5,6 +5,7 @@ use crate::services::{ActorKind, StorageServices};
 use anyhow::{Result, anyhow};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
+use norn_api::auth_lease::LeaseEnd;
 use norn_api::http_server::PrincipalResolver;
 use norn_api::objects::NornQueriedRecord;
 use norn_api::refusal::codes::NO_ACTIVE_ACCESS;
@@ -110,12 +111,16 @@ pub async fn authorize(
             .or_default()
             .push(value.to_str().ok()?.to_owned());
     }
-    let caller = resolver
-        .resolve_caller_async(&request, scope, Duration::from_millis(now_ms()).as_secs())
-        .await
-        .ok()?;
-    let actor = caller.actor?;
-    if !caller.via_jwt || !actor.is_valid() {
+    let at = (
+        Duration::from_millis(now_ms()).as_secs(),
+        LeaseEnd::WithLeeway,
+    );
+    let lease = resolver.lease_async(&request, scope, at).await.ok()?;
+    if !lease.is_signed() {
+        return None;
+    }
+    let actor = lease.into_actor().map(Arc::unwrap_or_clone)?;
+    if !actor.is_valid() {
         return None;
     }
     norn_api::policy::with_actor(Some(&actor), || {

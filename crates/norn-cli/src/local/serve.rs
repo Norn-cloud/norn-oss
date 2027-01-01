@@ -20,7 +20,6 @@ use super::pack::PackInput;
 use super::serve_auth::{
     HOST_AUDIENCE, HostTokens, PrincipalResolver, ServeAuth, StaticToken, check_auth_config,
 };
-use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
@@ -157,7 +156,7 @@ struct ServeAuthArgs {
 }
 
 pub(super) struct ServeState {
-    resolver: PrincipalResolver,
+    pub(super) resolver: Arc<PrincipalResolver>,
     ready: AtomicBool,
     stop: AtomicBool,
     #[cfg_attr(
@@ -179,7 +178,7 @@ impl ServeState {
             IpAddr::V4(_) | IpAddr::V6(_) => bound,
         };
         Self {
-            resolver,
+            resolver: Arc::new(resolver),
             ready: AtomicBool::new(true),
             stop: AtomicBool::new(false),
             wake,
@@ -377,10 +376,9 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
     ));
     let wal = WalCheckpointer::new(WalCheckpointPolicy::default_serve());
     let dispatch = |req: &HttpRequest| dispatch_serve_outcome(&cell, &state, req);
-    let live_auth = |req: &HttpRequest| authenticate_serve_live(&cell, &state, req);
     let hooks = ServeHooks {
         dispatch: &dispatch,
-        live_auth: &live_auth,
+        resolver: &state.resolver,
         wal: Some(&wal),
     };
     let served = serve_listener(&listener, &cell, &HostClock::Live, &hooks, &state.stop);
@@ -399,25 +397,6 @@ pub(super) fn finish(cell: &LocalCell) -> Result<CommandOutput, String> {
     cell.checkpoint_wal()
         .map_err(|refusal| super::format_refusal(&refusal))?;
     Ok(CommandOutput::ok(String::new()))
-}
-
-pub(super) fn authenticate_serve_live(
-    cell: &LocalCell,
-    state: &ServeState,
-    req: &HttpRequest,
-) -> Result<LiveCaller, HttpResponse> {
-    let resolved = state
-        .resolver
-        .resolve_caller(req, cell.scope(), wall_clock_secs())
-        .map_err(|refusal| HttpResponse::refusal(&refusal))?;
-    let jwt_authorization = resolved
-        .via_jwt
-        .then(|| req.header("authorization").map(str::to_owned))
-        .flatten();
-    Ok(LiveCaller {
-        actor: resolved.actor,
-        jwt_authorization,
-    })
 }
 
 pub(super) fn dispatch_serve_outcome(
@@ -441,11 +420,8 @@ pub(super) fn dispatch_serve_outcome(
         }
         return RoutedResponse::plain(cell.dispatch(req, None));
     }
-    match state
-        .resolver
-        .resolve_caller(req, cell.scope(), wall_clock_secs())
-    {
-        Ok(caller) => route_request_outcome(cell, req, caller.actor.as_ref()),
+    match state.resolver.resolve(req, cell.scope(), wall_clock_secs()) {
+        Ok(actor) => route_request_outcome(cell, req, actor.as_ref()),
         Err(refusal) => RoutedResponse::plain(HttpResponse::refusal(&refusal)),
     }
 }

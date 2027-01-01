@@ -114,8 +114,8 @@ impl Actor for CellActor {
             cell,
             alarm: Arc::default(),
             failed_wakes: AtomicU32::new(0),
+            live: live_updates().then(|| Arc::new(Live::new(Arc::clone(&resolver)))),
             resolver,
-            live: live_updates().then(Arc::default),
         })
     }
 
