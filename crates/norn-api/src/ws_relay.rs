@@ -4,10 +4,11 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
-use crate::socket_io::read_some;
+use crate::socket_io::{Streak, read_some};
 use crate::wire::Wire;
 use crate::ws_frame::{
-    CLOSE, Ending, FrameReader, Gathering, Head, PING, PONG, Part, TEXT, unmask,
+    CLOSE, CONTINUED, Ending, FrameReader, Gathering, Head, Letters, PING, PONG, Part, TEXT,
+    check_close, unmask,
 };
 
 const WRITE_WITHIN: Duration = Duration::from_secs(60);
@@ -34,6 +35,8 @@ pub struct Lane {
     frames: FrameReader,
     gathering: Gathering,
     current: Option<Head>,
+    fresh: Option<[u8; 4]>,
+    letters: Option<Letters>,
     control: Vec<u8>,
     midway: bool,
 }
@@ -45,6 +48,8 @@ impl Lane {
             frames: FrameReader::new(masked),
             gathering: Gathering::new(longest),
             current: None,
+            fresh: None,
+            letters: None,
             control: Vec::new(),
             midway: false,
         }
@@ -68,19 +73,25 @@ impl Lane {
                 Part::Head(head, raw) => {
                     self.gathering.admit(&head)?;
                     if head.opcode < CLOSE {
-                        self.midway = true;
-                        passing
-                            .onward
-                            .extend_from_slice(raw.get(..head.size).unwrap_or(&raw));
+                        self.begin(&head, &raw, passing)?;
                     }
                     self.current = Some(head);
                 }
                 Part::Payload { bytes, at, ends } => {
-                    let Some(Head { opcode, key, .. }) = self.current else {
+                    let Some(Head {
+                        opcode, key, fin, ..
+                    }) = self.current
+                    else {
                         continue;
                     };
                     if opcode < CLOSE {
-                        passing.onward.extend_from_slice(bytes);
+                        let mut bytes = bytes.to_vec();
+                        unmask(&mut bytes, key.unwrap_or_default(), at);
+                        if let Some(letters) = &mut self.letters {
+                            letters.take(&bytes, ends && fin)?;
+                        }
+                        unmask(&mut bytes, self.fresh.unwrap_or_default(), at);
+                        passing.onward.extend_from_slice(&bytes);
                         self.midway = !ends;
                         continue;
                     }
@@ -94,12 +105,32 @@ impl Lane {
                         if opcode == PING {
                             passing.pong = Some(control);
                         } else if opcode == CLOSE {
+                            check_close(&control)?;
                             passing.ends = Some(Ends::Left(control));
                             return Ok(());
                         }
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn begin(&mut self, head: &Head, raw: &[u8], passing: &mut Passing) -> Result<(), Ending> {
+        if head.opcode != CONTINUED {
+            self.letters = (head.opcode == TEXT).then(Letters::default);
+        }
+        let bare = head
+            .size
+            .saturating_sub(head.key.map_or(0, |key| key.len()));
+        passing
+            .onward
+            .extend_from_slice(raw.get(..bare).unwrap_or(raw));
+        self.midway = true;
+        if head.key.is_some() {
+            let key = crate::http_server::random_frame_key();
+            self.fresh = Some(key.ok_or((1011, "no randomness"))?);
+            passing.onward.extend(self.fresh.iter().flatten());
         }
         Ok(())
     }
@@ -204,6 +235,7 @@ async fn carry(
     probe.reset();
     let mut passing = (!early.is_empty()).then(|| (true, up.pass(&early)));
     drop(early);
+    let mut streak = Streak::default();
     loop {
         if let Some((asked, next)) = passing.take() {
             let (from, to) = if asked {
@@ -211,6 +243,7 @@ async fn carry(
             } else {
                 (&mut *cell, &mut *browser)
             };
+            streak.another().await;
             from.heard = Instant::now();
             if next.pong.is_some() {
                 from.pong = next.pong;

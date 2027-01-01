@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use norn_api::live::{HeldBudget, LiveReads};
+use norn_api::live::{HeldBudget, LiveReads, Outgoing};
 use serde_json::json;
 
 use crate::live_updates::{Cell, PEOPLE, Row, Screen, World};
@@ -28,7 +28,7 @@ fn shop(budget: &Arc<HeldBudget>, id: u8) -> Shop {
         readers: everyone.clone(),
     };
     let world = World {
-        rows: (0..4 + id % 5).map(row).collect(),
+        rows: (0..4 + id % 12).map(row).collect(),
         ..World::default()
     };
     Shop {
@@ -38,12 +38,21 @@ fn shop(budget: &Arc<HeldBudget>, id: u8) -> Shop {
     }
 }
 
+fn pack(out: &[Outgoing]) {
+    for outgoing in out {
+        if let Outgoing::Message(text) = outgoing {
+            let _frame = text.clone().pack(true);
+        }
+    }
+}
+
 impl Shop {
     fn open(&mut self, who: usize, page: usize) -> Screen {
         let mut screen = Screen::open(who, &self.cell);
         let path = format!("/v1/objects/demo.Row?limit={page}");
         let ask = json!({ "type": "subscribe", "id": "s", "path": path }).to_string();
         let out = screen.session.receive(&self.reads, &self.cell, &ask);
+        pack(&out);
         screen.settle(&self.cell, out);
         screen
     }
@@ -85,6 +94,7 @@ fn cells_share_one_budget_without_sharing_an_answer(tc: hegel::TestCase) {
                     shop.reads.committed(&shop.cell, None);
                     for screen in &mut shop.screens {
                         let out = screen.session.pulse(&shop.reads, &shop.cell);
+                        pack(&out);
                         screen.settle(&shop.cell, out);
                     }
                 }
@@ -96,6 +106,7 @@ fn cells_share_one_budget_without_sharing_an_answer(tc: hegel::TestCase) {
     for shop in &mut shops {
         shop.screens.clear();
     }
+    assert!(budget.bytes_used() <= limit, "{}", budget.bytes_used());
     let mut last = shop(&budget, next);
     for page in 0..300 {
         let _left = last.open(0, page);
@@ -107,4 +118,15 @@ fn cells_share_one_budget_without_sharing_an_answer(tc: hegel::TestCase) {
     );
     drop((shops, last));
     assert_eq!(budget.bytes_used(), 0);
+}
+
+#[hegel::test(crate::hegel_cases(3))]
+fn lines_that_come_and_go_leave_nothing_behind(tc: hegel::TestCase) {
+    let budget = Arc::new(HeldBudget::new(64 * 1_024 * 1_024));
+    let mut shop = shop(&budget, 0);
+    for page in 0..tc.draw(crate::ints(3_000_usize, 5_000)) {
+        let _left = shop.open(0, page);
+    }
+    assert_eq!(budget.bytes_used(), shop.reads.held_bytes());
+    assert!(budget.in_use().entries < 2_200, "{:?}", budget.in_use());
 }

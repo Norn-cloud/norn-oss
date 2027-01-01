@@ -41,6 +41,10 @@ verus! {
         2 + length_size(bytes[1] as int % 128) + if bytes[1] >= 128 { 4int } else { 0 }
     }
 
+    pub closed spec fn most_needed(bytes: Seq<u8>) -> int {
+        if bytes.len() < 2 { 2 } else { size_of_head(bytes) }
+    }
+
     pub closed spec fn stated_length(bytes: Seq<u8>) -> int {
         let short = bytes[1] as int % 128;
         if short < 126 { short } else { big_endian(bytes.subrange(2, 2 + length_size(short))) }
@@ -167,7 +171,7 @@ fn number(bytes: &[u8], from: usize, digits: usize) -> u64 {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r is Refused <==> refused(bytes@, masked),
-    r matches HeadRead::Need(size) ==> bytes.len() < size <= 14,
+    r matches HeadRead::Need(size) ==> bytes.len() < size <= most_needed(bytes@),
     r matches HeadRead::Head(head) ==> states(bytes@, head),
 ))]
 pub(crate) fn read_head(bytes: &[u8], masked: bool) -> HeadRead {
@@ -341,6 +345,22 @@ pub fn write_head(fin: bool, opcode: u8, length: u64) -> Option<Written> {
         }
     }
     Some(written)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    fn a_written_head_reads_back(fin: bool, opcode: u8, length: u64) -> (r: Option<Head>)
+        ensures
+            r is Some <==> sendable(fin, opcode, length),
+            r matches Some(head) ==> head.fin == fin && head.opcode == opcode
+                && head.length == length && head.key is None,
+    {
+        let written = write_head(fin, opcode, length)?;
+        match read_head(written.bytes(), false) {
+            HeadRead::Head(head) => Some(head),
+            HeadRead::Need(_) | HeadRead::Refused => None,
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]

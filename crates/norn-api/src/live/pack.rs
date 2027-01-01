@@ -99,7 +99,8 @@ impl Text {
         let packed = match (packing, &self.tail) {
             (Packing::Plain, _) | (_, None) => None,
             (Packing::Whole, Some(tail)) => {
-                deflated(&[self.head.as_bytes(), tail.text().as_bytes()])
+                let most = self.head.len().saturating_add(tail.text().len());
+                deflated(&[self.head.as_bytes(), tail.text().as_bytes()], most)
                     .map(|head| Frame::Packed { head, tail: None })
             }
             (Packing::Split, Some(tail)) => split(&self.head, tail),
@@ -112,7 +113,7 @@ fn split(head: &str, tail: &Arc<Shared>) -> Option<Frame> {
     let stored = stored_head(u32::try_from(head.len()).ok()?)?;
     let packed = tail
         .packed
-        .get_or_init(|| deflated(&[tail.text().as_bytes()]).map(Arc::from));
+        .get_or_init(|| deflated(&[tail.text().as_bytes()], tail.most_packed()).map(Arc::from));
     let packed = packed.as_ref()?;
     let mut front = Vec::with_capacity(stored.len().saturating_add(head.len()));
     front.extend_from_slice(&stored);
@@ -142,12 +143,11 @@ fn compressors() -> &'static Compressors {
     })
 }
 
-fn deflated(parts: &[&[u8]]) -> Option<Vec<u8>> {
+fn deflated(parts: &[&[u8]], most: usize) -> Option<Vec<u8>> {
     let compressors = compressors();
     let idle = compressors.idle().pop();
     let mut compress = idle.unwrap_or_else(|| Compress::new(Compression::default(), false));
-    let length = parts.iter().map(|part| part.len()).sum::<usize>();
-    let mut packed = Vec::with_capacity(length.saturating_add(16));
+    let mut packed = Vec::with_capacity(most);
     let done = fill(&mut compress, parts, &mut packed);
     compress.reset();
     let mut idle = compressors.idle();

@@ -4,19 +4,19 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::response::Response;
-use futures_util::{Sink, SinkExt as _, StreamExt as _};
+use futures_util::{FutureExt as _, Sink, SinkExt as _, StreamExt as _};
 use http::{HeaderMap, HeaderValue, StatusCode};
 use hyper_util::rt::TokioIo;
-use hyper_util::server::conn::auto::upgrade::downcast;
+use hyper_util::server::conn::auto::upgrade::{Parts, downcast};
 use norn_api::live::{CHANGES_PROTOCOL, MAX_MESSAGE, SUBSCRIBE_PATH};
 use norn_api::scope::CellScope;
 use norn_api::ws_relay::{self, Greeted, Links, Longest, say_hello};
 use rivetkit::client::RawWebSocket;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::actor::CELL_HEADER;
@@ -34,7 +34,7 @@ type Browser = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 
 enum Link {
     Plain(Greeted),
-    Framed(Box<RawWebSocket>),
+    Framed(Box<RawWebSocket>, Option<Message>),
 }
 
 pub(crate) struct Opening {
@@ -92,17 +92,27 @@ pub(crate) async fn relay(
     let hello = serde_json::to_string(&Hello { headers }).ok()?;
     let opened = async {
         let mut cell = cell.await?;
-        if let MaybeTlsStream::Plain(link) = cell.get_ref() {
+        let early = match cell.next().now_or_never() {
+            Some(early) => Some(early?.ok()?),
+            None => None,
+        };
+        if early.is_none()
+            && let MaybeTlsStream::Plain(link) = cell.get_ref()
+        {
             link.set_nodelay(true).ok()?;
             let link = TcpStream::from_std(link.as_fd().try_clone_to_owned().ok()?.into()).ok()?;
             drop(cell);
             return say_hello(link, &hello).await.ok().map(Link::Plain);
         }
-        if let MaybeTlsStream::Rustls(link) = cell.get_ref() {
-            link.get_ref().0.set_nodelay(true).ok()?;
+        match cell.get_ref() {
+            MaybeTlsStream::Plain(link) => link.set_nodelay(true).ok()?,
+            MaybeTlsStream::Rustls(link) => link.get_ref().0.set_nodelay(true).ok()?,
+            _ => {}
         }
-        cell.send(Message::text(hello)).await.ok()?;
-        Some(Link::Framed(Box::new(cell)))
+        if !matches!(early, Some(Message::Close(_))) {
+            cell.send(Message::text(hello)).await.ok()?;
+        }
+        Some(Link::Framed(Box::new(cell), early))
     };
     let cell = timeout(OPEN_WITHIN, opened).await.ok()??;
     let upgrade = hyper::upgrade::on(&mut request);
@@ -110,13 +120,15 @@ pub(crate) async fn relay(
         let Ok(upgraded) = upgrade.await else {
             return;
         };
-        let (upgraded, cell) = match cell {
-            Link::Framed(cell) => (upgraded, *cell),
+        let (upgraded, cell, early) = match cell {
+            Link::Framed(cell, early) => (upgraded, *cell, early),
             Link::Plain(cell) => match downcast::<TokioIo<TcpStream>>(upgraded) {
-                Ok(parts) => {
+                Ok(Parts { io, read_buf, .. }) => {
+                    let early = read_buf.to_vec();
+                    drop(read_buf);
                     let links = Links {
-                        browser: parts.io.into_inner(),
-                        early: parts.read_buf.to_vec(),
+                        browser: io.into_inner(),
+                        early,
                         cell,
                     };
                     let longest = Longest {
@@ -129,7 +141,7 @@ pub(crate) async fn relay(
                 Err(upgraded) => {
                     let link = MaybeTlsStream::Plain(cell.into_stream());
                     let cell = WebSocketStream::from_raw_socket(link, Role::Client, None).await;
-                    (upgraded, cell)
+                    (upgraded, cell, None)
                 }
             },
         };
@@ -139,7 +151,7 @@ pub(crate) async fn relay(
         let browser =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(limits))
                 .await;
-        carry(browser, cell).await;
+        carry(browser, cell, early).await;
     });
     let mut response = Response::new(Body::empty());
     *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
@@ -173,7 +185,17 @@ where
         .is_ok_and(|written| written.is_ok())
 }
 
-async fn carry(mut browser: Browser, mut cell: RawWebSocket) {
+async fn next_of(
+    cell: &mut RawWebSocket,
+    early: &mut Option<Message>,
+) -> Option<Result<Message, Error>> {
+    match early.take() {
+        Some(message) => Some(Ok(message)),
+        None => cell.next().await,
+    }
+}
+
+async fn carry(mut browser: Browser, mut cell: RawWebSocket, mut early: Option<Message>) {
     let mut last = None;
     let mut probe = interval(PROBE_EVERY);
     probe.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -188,7 +210,7 @@ async fn carry(mut browser: Browser, mut cell: RawWebSocket) {
                 continue;
             }
             asked = browser.next() => (asked, true),
-            answered = cell.next() => (answered, false),
+            answered = next_of(&mut cell, &mut early) => (answered, false),
         };
         if asked {
             heard_browser = Instant::now();

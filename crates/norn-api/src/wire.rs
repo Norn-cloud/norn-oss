@@ -82,7 +82,7 @@ impl Pen<'_> {
             .take()
             .and_then(|phase| crate::wire_order_core::step(phase, Act::TurnedAway))
             .ok_or_else(out_of_turn)?;
-        let (head, body) = response_head(response, false);
+        let (head, body) = response_head(response, (false, false));
         let mut parts = [IoSlice::new(head.as_bytes()), IoSlice::new(body.as_bytes())];
         write_all(self.stream, &mut parts, Duration::ZERO).await?;
         *self.order = Some(next);
@@ -92,7 +92,7 @@ impl Pen<'_> {
     pub(crate) async fn answer(
         &mut self,
         response: &HttpResponse,
-        keeps_open: bool,
+        (keeps_open, asks_head): (bool, bool),
         pause: Duration,
     ) -> io::Result<()> {
         let act = Act::Answered {
@@ -104,7 +104,7 @@ impl Pen<'_> {
             .take()
             .and_then(|phase| crate::wire_order_core::step(phase, act))
             .ok_or_else(out_of_turn)?;
-        let (head, body) = response_head(response, keeps_open);
+        let (head, body) = response_head(response, (keeps_open, asks_head));
         let mut parts = [IoSlice::new(head.as_bytes()), IoSlice::new(body.as_bytes())];
         write_all(self.stream, &mut parts, pause).await?;
         *self.order = Some(next);

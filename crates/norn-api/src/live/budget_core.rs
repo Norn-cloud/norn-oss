@@ -137,6 +137,18 @@ impl Ledger {
         self.used
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+        r == self.weighs(ticket),
+    ))]
+    pub(crate) fn weighed(&self, ticket: Ticket) -> Option<usize> {
+        let slot = self.slots.get(ticket.place)?;
+        if slot.taken && slot.turn == ticket.turn {
+            Some(slot.bytes)
+        } else {
+            None
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r => requires
         old(self).adds_up(),
     ensures

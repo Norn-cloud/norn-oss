@@ -7,13 +7,14 @@ pub const CLOSE: u8 = 0x8;
 pub const PING: u8 = 0x9;
 pub const PONG: u8 = 0xA;
 
-const CONTINUED: u8 = 0x0;
+pub(crate) const CONTINUED: u8 = 0x0;
 const MASKED: u8 = 0x80;
 const LONGEST_HEAD: usize = 14;
 
 pub type Ending = (u16, &'static str);
 
 const BROKEN_FRAME: Ending = (1002, "protocol error");
+const NOT_TEXT: Ending = (1007, "not UTF-8 text");
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Part<'a> {
@@ -116,6 +117,50 @@ pub fn whole_frame(opcode: u8, payload: &[u8], masks: bool) -> Option<Vec<u8>> {
         frame.extend_from_slice(payload);
     }
     Some(frame)
+}
+
+pub fn check_close(payload: &[u8]) -> Result<(), Ending> {
+    let Some((code, reason)) = payload.split_first_chunk() else {
+        return if payload.is_empty() {
+            Ok(())
+        } else {
+            Err(BROKEN_FRAME)
+        };
+    };
+    if !matches!(u16::from_be_bytes(*code), 1000..=1003 | 1007..=1014 | 3000..=4999) {
+        return Err(BROKEN_FRAME);
+    }
+    std::str::from_utf8(reason).map_or(Err(NOT_TEXT), |_reason| Ok(()))
+}
+
+#[derive(Debug, Default)]
+pub struct Letters {
+    cut: Vec<u8>,
+}
+
+impl Letters {
+    pub fn take(&mut self, mut bytes: &[u8], ends: bool) -> Result<(), Ending> {
+        while let Some((next, later)) = bytes.split_first().filter(|_| !self.cut.is_empty()) {
+            self.cut.push(*next);
+            bytes = later;
+            match std::str::from_utf8(&self.cut) {
+                Ok(_letter) => self.cut.clear(),
+                Err(error) if error.error_len().is_some() => return Err(NOT_TEXT),
+                Err(_more) => {}
+            }
+        }
+        if let Err(error) = std::str::from_utf8(bytes) {
+            if error.error_len().is_some() {
+                return Err(NOT_TEXT);
+            }
+            let cut = bytes.get(error.valid_up_to()..).unwrap_or(bytes);
+            self.cut.extend_from_slice(cut);
+        }
+        if ends && !self.cut.is_empty() {
+            return Err(NOT_TEXT);
+        }
+        Ok(())
+    }
 }
 
 pub struct Gathering {
@@ -226,7 +271,10 @@ impl Messages {
         self.current = None;
         self.finished = self.finished.wrapping_add(1);
         Ok(match head.opcode {
-            CLOSE => Some(Said::Left),
+            CLOSE => {
+                check_close(&self.control)?;
+                Some(Said::Left)
+            }
             PING => Some(Said::Ping(std::mem::take(&mut self.control))),
             PONG => {
                 self.control = Vec::new();

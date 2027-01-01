@@ -26,6 +26,42 @@ fn frame(fin: bool, opcode: u8, payload: &[u8], key: Option<[u8; 4]>) -> Vec<u8>
     wire
 }
 
+type Whole = (bool, u8, Vec<u8>, Option<[u8; 4]>);
+
+fn whole_frames(mut wire: &[u8], masked: bool) -> (Vec<Whole>, bool) {
+    let mut frames = FrameReader::new(masked);
+    let (mut whole, mut open) = (Vec::new(), None::<Whole>);
+    while let Some(part) = frames.read(&mut wire).unwrap() {
+        match part {
+            Part::Head(head, _) => open = Some((head.fin, head.opcode, Vec::new(), head.key)),
+            Part::Payload { bytes, ends, .. } => {
+                let (fin, opcode, mut payload, key) = open.take().unwrap();
+                payload.extend_from_slice(bytes);
+                if ends {
+                    unmask(&mut payload, key.unwrap_or_default(), 0);
+                    whole.push((fin, opcode, payload, key));
+                } else {
+                    open = Some((fin, opcode, payload, key));
+                }
+            }
+        }
+    }
+    (whole, frames.is_between_frames())
+}
+
+const LAST: [(&[u8], Option<u16>); 10] = [
+    (b"", None),
+    (b"\x0f\xa1expired", None),
+    (b"\x03\xe8", None),
+    (b"\x03", Some(1002)),
+    (b"\x03\xe7", Some(1002)),
+    (b"\x03\xed", Some(1002)),
+    (b"\x03\xee", Some(1002)),
+    (b"\x03\xf7", Some(1002)),
+    (b"\x13\x88", Some(1002)),
+    (b"\x03\xe8\xc3", Some(1007)),
+];
+
 #[hegel::test(crate::hegel_cases(400))]
 fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::TestCase) {
     let masked = tc.draw(gs::booleans());
@@ -34,28 +70,42 @@ fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::Test
     let mut pong = None;
     let mut ends = None;
     'sent: for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
-        let pieces = tc.draw(crate::ints(1_usize, 4));
+        let length = tc.draw(crate::ints(0_usize, LONGEST + 60));
+        let text = tc.draw(gs::booleans());
+        let mut message = if text {
+            "é".repeat(length / 2).into_bytes()
+        } else {
+            vec![tc.draw(gs::integers::<u8>()); length]
+        };
+        let cut_off = text && tc.draw(crate::ints(0_u8, 7)) == 0;
+        if cut_off {
+            message.push(0xC3);
+        }
+        let size = (message.len() / tc.draw(crate::ints(1_usize, 4))).max(1);
+        let pieces: Vec<&[u8]> = if message.is_empty() {
+            vec![&[]]
+        } else {
+            message.chunks(size).collect()
+        };
         let mut total = 0;
-        for piece in 0..pieces {
-            let length = tc.draw(crate::ints(0_usize, 140));
-            let payload = vec![tc.draw(gs::integers::<u8>()); length];
-            let kind = if length.is_multiple_of(2) {
-                TEXT
-            } else {
-                BINARY
-            };
+        for (piece, payload) in pieces.iter().enumerate() {
+            let kind = if text { TEXT } else { BINARY };
             let opcode = if piece == 0 { kind } else { 0 };
-            let data = frame(piece + 1 == pieces, opcode, &payload, key);
-            wire.extend_from_slice(&data);
-            total += length;
+            let fin = piece + 1 == pieces.len();
+            wire.extend_from_slice(&frame(fin, opcode, payload, key));
+            total += payload.len();
             if total > LONGEST {
-                ends = Some(Ends::Broken((1009, "message too large")));
+                ends = Some(1009);
                 break 'sent;
             }
-            onward.extend(data);
+            if fin && cut_off {
+                ends = Some(1007);
+                break 'sent;
+            }
+            onward.push((fin, opcode, payload.to_vec()));
             match tc.draw(crate::ints(0_u8, 5)) {
                 0 => {
-                    let control = payload.get(..60).unwrap_or(&payload);
+                    let control = payload.get(..60).unwrap_or(payload);
                     wire.extend(frame(true, PING, control, key));
                     pong = Some(control.to_vec());
                 }
@@ -64,9 +114,12 @@ fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::Test
             }
         }
     }
+    let mut left = None;
     if ends.is_none() && tc.draw(gs::booleans()) {
-        wire.extend(frame(true, CLOSE, b"\x0f\xa1expired", key));
-        ends = Some(Ends::Left(b"\x0f\xa1expired".to_vec()));
+        let (last, refused) = LAST[tc.draw(crate::ints(0_usize, LAST.len() - 1))];
+        wire.extend(frame(true, CLOSE, last, key));
+        ends = refused;
+        left = refused.is_none().then(|| last.to_vec());
     }
     let mut lane = Lane::new(masked, LONGEST);
     let (mut passed, mut answered, mut ended) = (Vec::new(), None, None);
@@ -80,12 +133,20 @@ fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::Test
         passed.extend(passing.onward);
         answered = passing.pong.or(answered);
         ended = passing.ends;
-        let mut frames = FrameReader::new(masked);
-        let mut all = passed.as_slice();
-        while frames.read(&mut all).unwrap().is_some() {}
-        assert_eq!(midway, !frames.is_between_frames());
+        assert_eq!(midway, !whole_frames(&passed, masked).1);
     }
-    assert_eq!((passed, answered, ended), (onward, pong, ends));
+    let (told, closed) = match ended {
+        Some(Ends::Broken((code, _))) => (Some(code), None),
+        Some(Ends::Left(last)) => (None, Some(last)),
+        Some(Ends::Gone) | None => (None, None),
+    };
+    let (passed, _) = whole_frames(&passed, masked);
+    assert!(passed.iter().all(|(.., fresh)| !masked || *fresh != key));
+    let passed: Vec<_> = passed
+        .into_iter()
+        .map(|(fin, opcode, payload, _)| (fin, opcode, payload))
+        .collect();
+    assert_eq!((passed, answered, told, closed), (onward, pong, ends, left));
 }
 
 #[hegel::test(crate::hegel_cases(200))]

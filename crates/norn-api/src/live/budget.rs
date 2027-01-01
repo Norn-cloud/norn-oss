@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
@@ -15,6 +16,7 @@ const TRIM_STEP: usize = 2 * 1_024 * 1_024;
 const MAX_REMEMBERED: usize = 1_024;
 const MOST_HITS: u8 = 3;
 const SMALL_SHARE: usize = 10;
+const SWEEP_FROM: usize = 64;
 
 static SHARED: OnceLock<Arc<HeldBudget>> = OnceLock::new();
 
@@ -32,17 +34,49 @@ struct Queues {
     main: VecDeque<Entry>,
     remembered: VecDeque<(u64, u64)>,
     trimmed: usize,
+    let_go: usize,
+    sweep_at: usize,
+}
+
+impl Queues {
+    fn entries(&self) -> usize {
+        self.small.len().saturating_add(self.main.len())
+    }
+
+    fn sweep(&mut self) {
+        let Self {
+            ledger,
+            small,
+            main,
+            ..
+        } = self;
+        small.retain(|entry| Ledger::weighed(ledger, entry.ticket).is_some());
+        main.retain(|entry| Ledger::weighed(ledger, entry.ticket).is_some());
+        self.sweep_at = self.entries().saturating_mul(2).saturating_add(SWEEP_FROM);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldUse {
     pub bytes_used: usize,
     pub byte_limit: usize,
+    pub entries: usize,
 }
 
 pub struct HeldBudget {
     limit: usize,
     queues: Mutex<Queues>,
+}
+
+pub(super) struct Pinned {
+    line: Arc<Line>,
+    _pin: Pin,
+}
+
+struct Pin {
+    hash: u64,
+    ticket: Option<Ticket>,
+    shelf: Arc<Shelf>,
 }
 
 pub(super) struct Shelf {
@@ -85,6 +119,8 @@ impl HeldBudget {
                 main: VecDeque::new(),
                 remembered: VecDeque::new(),
                 trimmed: 0,
+                let_go: 0,
+                sweep_at: SWEEP_FROM,
             }),
         }
     }
@@ -114,6 +150,7 @@ impl HeldBudget {
         HeldUse {
             bytes_used: self.bytes_used(),
             byte_limit: self.limit,
+            entries: self.queues().entries(),
         }
     }
 
@@ -126,9 +163,12 @@ impl HeldBudget {
         Ledger::used(&self.queues().ledger)
     }
 
-    fn admit(&self, shelf: &Arc<Shelf>, hash: u64) -> Option<Ticket> {
+    fn admit(&self, shelf: &Arc<Shelf>, hash: u64, bytes: usize) -> Option<Ticket> {
         let mut queues = self.queues();
-        let ticket = Ledger::admit(&mut queues.ledger, Held::default().size())?;
+        if queues.entries() >= queues.sweep_at {
+            queues.sweep();
+        }
+        let ticket = Ledger::admit(&mut queues.ledger, bytes)?;
         let entry = Entry {
             ticket,
             hash,
@@ -153,15 +193,23 @@ impl HeldBudget {
         let _before = Ledger::forget(&mut self.queues().ledger, ticket);
     }
 
+    fn let_go(&self, ticket: Ticket) {
+        let mut queues = self.queues();
+        let bytes = Ledger::weighed(&queues.ledger, ticket).unwrap_or(0);
+        queues.let_go = queues.let_go.saturating_add(bytes);
+    }
+
     pub(super) fn stay_within(&self) {
-        let queues = self.queues();
-        let used = queues.ledger.used();
-        let entries = queues.small.len().saturating_add(queues.main.len());
-        let trimmed = queues.trimmed;
-        drop(queues);
-        if used <= self.limit || used <= trimmed.saturating_add(TRIM_STEP.min(self.limit)) {
+        let mut queues = self.queues();
+        let over = queues.ledger.used().saturating_sub(self.limit);
+        let grown = queues.ledger.used().saturating_sub(queues.trimmed);
+        if over == 0 || (grown <= TRIM_STEP.min(self.limit) && queues.let_go < TRIM_STEP.min(over))
+        {
             return;
         }
+        queues.let_go = 0;
+        let entries = queues.entries();
+        drop(queues);
         let rounds = usize::from(MOST_HITS).saturating_add(2);
         let within = self.walk(entries.saturating_mul(rounds), false) || self.walk(entries, true);
         let mut queues = self.queues();
@@ -233,7 +281,30 @@ impl Shelf {
         &self.budget
     }
 
-    pub(super) fn line(self: &Arc<Self>, question: Question, now: u64) -> Arc<Line> {
+    fn pin(self: &Arc<Self>, hash: u64, line: &Arc<Line>) -> Pinned {
+        Pinned {
+            line: Arc::clone(line),
+            _pin: Pin {
+                hash,
+                ticket: line.ticket,
+                shelf: Arc::clone(self),
+            },
+        }
+    }
+
+    fn unpin(&self, hash: u64, ticket: Ticket) {
+        let lines = self.lines();
+        let bucket = lines.get(&hash);
+        let line = bucket.and_then(|bucket| bucket.iter().find(|line| line.ticket == Some(ticket)));
+        let idle = line.is_some_and(|line| !in_use(line));
+        drop(lines);
+        if idle {
+            self.budget.let_go(ticket);
+            self.budget.stay_within();
+        }
+    }
+
+    pub(super) fn line(self: &Arc<Self>, question: Question, now: u64) -> Pinned {
         let Question {
             pathname,
             query,
@@ -247,14 +318,17 @@ impl Shelf {
         if let Some(known) = known {
             known.used.store(now, Ordering::Release);
             hit(&known.hits);
-            return Arc::clone(known);
+            return self.pin(hash, known);
         }
         while lines.values().map(Vec::len).sum::<usize>() >= MAX_LINES
             && self.drop_oldest(&mut lines)
         {}
-        let line = Arc::new(Line::new(question, self.budget.admit(self, hash), now));
-        lines.entry(hash).or_default().push(Arc::clone(&line));
-        line
+        let held = Held::of(&question);
+        let ticket = self.budget.admit(self, hash, held.size());
+        let line = Arc::new(Line::new(question, held, ticket, now));
+        let pinned = self.pin(hash, &line);
+        lines.entry(hash).or_default().push(line);
+        pinned
     }
 
     fn drop_oldest(&self, lines: &mut Lines) -> bool {
@@ -331,6 +405,22 @@ fn take(lines: &mut Lines, hash: u64, ticket: Option<Ticket>) -> Option<Arc<Line
         lines.remove(&hash);
     }
     Some(line)
+}
+
+impl Deref for Pinned {
+    type Target = Line;
+
+    fn deref(&self) -> &Line {
+        &self.line
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket {
+            self.shelf.unpin(self.hash, ticket);
+        }
+    }
 }
 
 impl Drop for Shelf {

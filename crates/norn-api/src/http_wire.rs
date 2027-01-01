@@ -73,6 +73,7 @@ pub struct RequestReader {
     start: Option<Start>,
     headers: BTreeMap<String, Vec<String>>,
     body: Option<(usize, Vec<u8>)>,
+    asks_head: bool,
 }
 
 impl RequestReader {
@@ -114,6 +115,11 @@ impl RequestReader {
     }
 
     #[must_use]
+    pub const fn asks_head(&self) -> bool {
+        self.asks_head
+    }
+
+    #[must_use]
     pub fn cut_off(&self) -> HttpResponse {
         invalid(if self.body.is_some() {
             "request body shorter than content-length"
@@ -132,7 +138,9 @@ impl RequestReader {
             return Err(invalid("bare CR is not allowed in HTTP/1.1 head"));
         }
         if self.start.is_none() {
-            self.start = Some(parse_request_line(line)?);
+            let start = parse_request_line(line)?;
+            self.asks_head = start.method == "HEAD";
+            self.start = Some(start);
             return Ok(false);
         }
         if line.is_empty() {
@@ -187,8 +195,10 @@ impl RequestReader {
             start,
             headers,
             body,
+            asks_head,
             ..
         } = std::mem::take(self);
+        self.asks_head = asks_head;
         let (Some(start), Some((_, body))) = (start, body) else {
             return Err(invalid("malformed HTTP/1.1 request line"));
         };
@@ -308,7 +318,10 @@ fn has_disallowed_header_value_byte(value: &str) -> bool {
 }
 
 #[must_use]
-pub fn response_head(response: &HttpResponse, keeps_open: bool) -> (String, &str) {
+pub fn response_head(
+    response: &HttpResponse,
+    (keeps_open, asks_head): (bool, bool),
+) -> (String, &str) {
     use std::fmt::Write as _;
 
     let reason = status_reason(response.status);
@@ -341,7 +354,8 @@ pub fn response_head(response: &HttpResponse, keeps_open: bool) -> (String, &str
         head.push_str("connection: close\r\n");
     }
     head.push_str("\r\n");
-    (head, if no_body { "" } else { &response.body })
+    let hides_body = no_body || asks_head;
+    (head, if hides_body { "" } else { &response.body })
 }
 
 const fn status_reason(status: u16) -> &'static str {

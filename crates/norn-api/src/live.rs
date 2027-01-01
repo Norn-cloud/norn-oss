@@ -33,7 +33,7 @@ mod sign_in;
 mod text;
 
 pub use budget::{HeldBudget, HeldUse};
-use budget::{Shelf, hit};
+use budget::{Pinned, Shelf, hit};
 use budget_core::Ticket;
 use changes::{Document, quoted};
 pub use doorway::{Doorway, MAX_UNSIGNED};
@@ -353,14 +353,28 @@ enum Ask {
     WhenDue,
 }
 
-#[derive(Default)]
 struct Held {
+    asked: usize,
     read: Option<Read>,
     missed: Option<Missed>,
     answers: VecDeque<Arc<Answer>>,
 }
 
 impl Held {
+    fn of(question: &Question) -> Self {
+        let fields = question.fields.iter().flatten().map(String::capacity);
+        let asked = question
+            .pathname
+            .capacity()
+            .saturating_add(question.query.capacity());
+        Self {
+            asked: fields.fold(asked, usize::saturating_add),
+            read: None,
+            missed: None,
+            answers: VecDeque::new(),
+        }
+    }
+
     fn size(&self) -> usize {
         let answers: usize = self.answers.iter().map(|answer| answer.size()).sum();
         let places = self
@@ -368,6 +382,7 @@ impl Held {
             .capacity()
             .saturating_mul(size_of::<Arc<Answer>>());
         size_of::<Line>()
+            .saturating_add(self.asked)
             .saturating_add(SHARED_OVERHEAD)
             .saturating_add(answers)
             .saturating_add(places)
@@ -397,13 +412,13 @@ struct Line {
 }
 
 impl Line {
-    fn new(question: Question, ticket: Option<Ticket>, now: u64) -> Self {
+    const fn new(question: Question, held: Held, ticket: Option<Ticket>, now: u64) -> Self {
         Self {
             question,
             ticket,
             used: AtomicU64::new(now),
             hits: AtomicU8::new(0),
-            held: Mutex::default(),
+            held: Mutex::new(held),
         }
     }
 
@@ -590,7 +605,7 @@ impl LiveReads {
         self.epoch.load(Ordering::Acquire)
     }
 
-    fn line(&self, question: Question, now: u64) -> Arc<Line> {
+    fn line(&self, question: Question, now: u64) -> Pinned {
         self.shelf.line(question, now)
     }
 
@@ -753,7 +768,7 @@ struct Behind {
 }
 
 struct Subscription {
-    line: Arc<Line>,
+    line: Pinned,
     sent: Option<Arc<Answer>>,
     seen: u64,
     covers: Option<u64>,

@@ -3,6 +3,7 @@ use std::hash::{BuildHasher as _, RandomState};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use super::changes::{between, quoted};
+use super::frames_core::Packing;
 
 const MAX_KNOWN_TAILS: usize = 256;
 const MAX_KNOWN_CHANGES: usize = 64;
@@ -40,11 +41,19 @@ impl Shared {
         self.marked
     }
 
+    pub(super) fn most_packed(&self) -> usize {
+        let packing = crate::live::frames_core::packing(self.marked, 0, self.text.len());
+        if packing == Packing::Split {
+            self.text.len().div_ceil(2)
+        } else {
+            0
+        }
+    }
+
     pub(super) fn size(&self) -> usize {
-        let packed = self.packed.get().and_then(Option::as_ref);
         self.text
             .capacity()
-            .saturating_add(packed.map_or(0, |packed| packed.len()))
+            .saturating_add(self.most_packed())
             .saturating_add(size_of::<Self>())
     }
 }

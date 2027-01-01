@@ -61,11 +61,16 @@ const fn open_files() -> u64 {
     1_024
 }
 
-fn connection_limit() -> usize {
-    let most = open_files()
-        .saturating_sub(OTHER_FILES)
-        .clamp(FEWEST_CONNECTIONS, MOST_CONNECTIONS);
-    usize::try_from(most).unwrap_or(usize::MAX)
+fn connection_limit() -> Result<usize, String> {
+    let files = open_files();
+    let most = files.saturating_sub(OTHER_FILES).min(MOST_CONNECTIONS);
+    if most < FEWEST_CONNECTIONS {
+        let needed = OTHER_FILES.saturating_add(FEWEST_CONNECTIONS);
+        return Err(format!(
+            "this process may open {files} files, and the server needs at least {needed}; raise the limit with `ulimit -n`"
+        ));
+    }
+    Ok(usize::try_from(most).unwrap_or(usize::MAX))
 }
 
 #[doc = " Optional app pack source/artifacts for `norn dev`."]
@@ -252,7 +257,7 @@ pub(super) fn serve_listener(
 ) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel::<Job>(MOST_REQUESTS);
     let limits = Limits {
-        connections: connection_limit(),
+        connections: connection_limit()?,
         threads: live_workers_wanted().min(MOST_SOCKET_THREADS),
     };
     let (maint_sender, maint_receiver) = mpsc::sync_channel::<MaintenanceEvent>(4);

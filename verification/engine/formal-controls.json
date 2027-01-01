@@ -2993,6 +2993,30 @@
       "function": "upgraded",
       "before": "place: Place::Live { forwards: false }",
       "after": "place: Place::Live { forwards: true }"
+    },
+    {
+      "name": "weigh-old-ticket",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "weighed",
+      "before": "slot.taken && slot.turn == ticket.turn",
+      "after": "slot.taken"
+    },
+    {
+      "name": "weigh-returned-ticket",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "weighed",
+      "before": "slot.taken && slot.turn == ticket.turn",
+      "after": "slot.turn == ticket.turn"
+    },
+    {
+      "name": "ask-past-a-whole-head",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "if bytes.len() < size {\n        return HeadRead::Need(size);",
+      "after": "if bytes.len() <= size {\n        return HeadRead::Need(size.saturating_add(1));"
     }
   ],
   "bridges": {

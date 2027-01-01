@@ -16,7 +16,7 @@ use crate::http_wire::{
 };
 use crate::live::{Frame, Inbox, MAX_MESSAGE, Next, Outbox, SUBSCRIBE_PATH};
 use crate::runtime::{HttpRequest, HttpResponse};
-use crate::socket_io::read_some;
+use crate::socket_io::{Streak, read_some};
 use crate::wire::{Pen, Wire};
 use crate::wire_order_core::Act;
 use crate::ws_frame::{BINARY, CLOSE, Ending, Messages, PONG, Said, TEXT};
@@ -187,18 +187,18 @@ impl<F: Floor> Host<F> {
 
     async fn next_request(
         &self,
-        wire: &mut Wire,
-        early: &mut Vec<u8>,
+        (wire, early): (&mut Wire, &mut Vec<u8>),
+        reader: &mut Option<Box<RequestReader>>,
         patience: Duration,
     ) -> Result<Option<(Arrived, Turn, Instant)>, HttpResponse> {
-        let mut reader = None;
+        let mut streak = Streak::default();
         let mut turn = None;
         let now = Instant::now();
         let mut expires = now.checked_add(patience).unwrap_or(now);
         loop {
             let began = reader.is_some();
             let heard = if early.is_empty() {
-                match read_some(wire.stream(), |bytes| hear(&mut reader, early, bytes)) {
+                match read_some(wire.stream(), |bytes| hear(reader, early, bytes)) {
                     Ok(Some(heard)) => heard,
                     Ok(None) => {
                         match timeout_at(expires, wire.stream().readable()).await {
@@ -212,12 +212,13 @@ impl<F: Floor> Host<F> {
                 }
             } else {
                 let held = std::mem::take(early);
-                hear(&mut reader, early, &held)
+                hear(reader, early, &held)
             };
             if !began && reader.is_some() && wire.pen().heard(Act::Began).is_err() {
                 return Ok(None);
             }
             let heard = heard?;
+            streak.another().await;
             let now = Instant::now();
             if !began {
                 expires = now.checked_add(REQUEST_WITHIN).unwrap_or(now);
@@ -252,12 +253,19 @@ impl<F: Floor> Host<F> {
         let mut early = Vec::new();
         let mut patience = REQUEST_WITHIN;
         loop {
-            let next = self.next_request(&mut wire, &mut early, patience).await;
+            let mut reader = None;
+            let next = self
+                .next_request((&mut wire, &mut early), &mut reader, patience)
+                .await;
+            let asks_head = reader.is_some_and(|reader| reader.asks_head());
             let (arrived, turn, expires) = match next {
                 Ok(Some(next)) => next,
                 Ok(None) => return,
                 Err(refusal) => {
-                    let _told = wire.pen().answer(&refusal, false, WRITE_WITHIN).await;
+                    let _told = wire
+                        .pen()
+                        .answer(&refusal, (false, asks_head), WRITE_WITHIN)
+                        .await;
                     return;
                 }
             };
@@ -286,8 +294,9 @@ impl<F: Floor> Host<F> {
                 Some(Reply::Answer(response)) => {
                     let keeps_open = arrived.keeps_open
                         && !self.stopping.load(Ordering::Acquire)
-                        && response.status != 503;
-                    let told = wire.pen().answer(&response, keeps_open, WRITE_WITHIN).await;
+                        && !matches!(response.status, 408 | 413 | 503);
+                    let manner = (keeps_open, asks_head);
+                    let told = wire.pen().answer(&response, manner, WRITE_WITHIN).await;
                     if told.is_err() || !keeps_open {
                         return;
                     }
@@ -365,6 +374,7 @@ async fn listen(stream: &TcpStream, mut early: Vec<u8>, seated: &Seated) -> Endi
     let mut messages = Messages::new(MAX_MESSAGE);
     let mut frames = messages.finished();
     let mut expires: Option<Instant> = None;
+    let mut streak = Streak::default();
     loop {
         let mut said = Vec::new();
         let heard = if early.is_empty() {
@@ -413,6 +423,7 @@ async fn listen(stream: &TcpStream, mut early: Vec<u8>, seated: &Seated) -> Endi
             return (4408, "message not finished in time");
         }
         frames = messages.finished();
+        streak.another().await;
     }
 }
 

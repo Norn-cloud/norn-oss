@@ -18,6 +18,8 @@ use norn_api::http_wire::{Arrived, Progress, RequestReader};
 use norn_api::runtime::{HttpRequest, HttpResponse};
 use norn_api::socket_host::{Floor, Job, Limits, Reply, serve};
 
+const TOO_MUCH: &str = "/too-much";
+
 #[derive(Debug, Clone)]
 struct Sent {
     method: &'static str,
@@ -33,7 +35,11 @@ impl Sent {
         let body = tc.draw(crate::ints(0_usize, 3_000));
         Self {
             method: ["GET", "POST", "DELETE", "HEAD"][tc.draw(crate::ints(0_usize, 3))],
-            path: format!("/v1/{}", tc.draw(gs::integers::<u32>())),
+            path: format!(
+                "/v1/{}{}",
+                tc.draw(gs::integers::<u32>()),
+                ["", "", "", TOO_MUCH][tc.draw(crate::ints(0_usize, 3))]
+            ),
             person: format!("user:{}", tc.draw(gs::integers::<u32>())),
             body: "é".repeat(body / 2),
             version: ["1.1", "1.1", "1.1", "1.0"][tc.draw(crate::ints(0_usize, 3))],
@@ -162,7 +168,8 @@ fn work(jobs: &Receiver<Job>) {
     while let Ok(job) = jobs.recv() {
         let (method, path, person, body) = heard(&job.request);
         let says = format!("{method} {path} {person} {body}");
-        job.answer(Reply::Answer(HttpResponse::json(200, says)));
+        let status = if path.ends_with(TOO_MUCH) { 413 } else { 200 };
+        job.answer(Reply::Answer(HttpResponse::json(status, says)));
     }
 }
 
@@ -192,7 +199,7 @@ fn hosting<T>(connections: usize, talk: impl FnOnce(SocketAddr) -> T) -> T {
     })
 }
 
-fn response(reader: &mut BufReader<TcpStream>) -> Option<(String, bool, String)> {
+fn response(reader: &mut BufReader<TcpStream>, asks_head: bool) -> Option<(String, bool, String)> {
     let mut lines = Vec::new();
     loop {
         let mut line = String::new();
@@ -207,7 +214,8 @@ fn response(reader: &mut BufReader<TcpStream>) -> Option<(String, bool, String)>
     let length = lines
         .iter()
         .find_map(|line| line.strip_prefix("content-length: "))?;
-    let mut body = vec![0; length.parse().unwrap()];
+    let length = length.parse().unwrap();
+    let mut body = vec![0; if asks_head { 0 } else { length }];
     reader.read_exact(&mut body).unwrap();
     let closes = lines.iter().any(|line| line == "connection: close");
     Some((lines[0].clone(), closes, String::from_utf8(body).unwrap()))
@@ -232,15 +240,27 @@ fn one_connection_answers_every_request_as_its_own_sender(tc: hegel::TestCase) {
             }
         }
         for sent in &sent {
-            let Some((status, closes, says)) = response(&mut reader) else {
+            let Some((status, closes, says)) = response(&mut reader, sent.method == "HEAD") else {
                 panic!("no answer for {sent:?}");
             };
             let (method, path, person, body) = sent.says();
-            assert_eq!(status, "http/1.1 200 ok");
-            assert_eq!(says, format!("{method} {path} {person} {body}"));
-            assert_eq!(closes, !sent.keeps_open());
+            let too_much = path.ends_with(TOO_MUCH);
+            assert_eq!(status.contains(" 413 "), too_much);
+            assert_eq!(status.contains(" 200 "), !too_much);
+            let expected = format!("{method} {path} {person} {body}");
+            assert_eq!(
+                says,
+                if method == "HEAD" {
+                    String::new()
+                } else {
+                    expected
+                }
+            );
+            assert_eq!(closes, !sent.keeps_open() || too_much);
             if closes {
-                assert!(response(&mut reader).is_none());
+                let mut more = Vec::new();
+                let _ended = reader.read_to_end(&mut more);
+                assert_eq!(more, [0_u8; 0]);
                 break;
             }
         }
@@ -254,6 +274,7 @@ fn a_full_house_says_so_and_has_room_again(tc: hegel::TestCase) {
     hosting(most, |place| {
         let sent = Sent {
             method: "GET",
+            path: "/v1/one".to_owned(),
             version: "1.1",
             connection: "keep-alive",
             ..Sent::draw(&tc)
@@ -262,7 +283,7 @@ fn a_full_house_says_so_and_has_room_again(tc: hegel::TestCase) {
             let mut stream = TcpStream::connect(place).unwrap();
             let _sent = stream.write_all(sent.wire().as_bytes());
             let mut reader = BufReader::new(stream);
-            response(&mut reader).map(|(status, _, _)| (status.contains("200"), reader))
+            response(&mut reader, false).map(|(status, _, _)| (status.contains("200"), reader))
         };
         let mut held: Vec<_> = (1..most).map(|_| open().unwrap()).collect();
         assert!(held.iter().all(|(answered, _)| *answered));
