@@ -11,6 +11,17 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
+  targets:
+    script: |
+      set -euo pipefail
+      bun scripts/ci/targets-check.ts check
+      bun scripts/ci/targets-check.ts compare benchmarks/performance/targets-baseline.json benchmarks/performance/targets-baseline.json
+    deps:
+      - "authoring:install"
+    inputs: []
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   python:
     command: "bun scripts/ci/python-checks.ts"
     deps:
@@ -37,7 +48,7 @@ tasks:
       cache: false
       runFromWorkspaceRoot: true
   fixtures:
-    command: "bun scripts/ci/fixtures.ts --core-only"
+    command: "bun scripts/ci/task-env.ts without-cache-credentials bun scripts/ci/fixtures.ts --core-only"
     inputs: []
     deps:
       - "~:interop-fixtures"
@@ -47,7 +58,7 @@ tasks:
       cache: false
       runFromWorkspaceRoot: true
   services:
-    command: "bun scripts/ci/service-check.ts"
+    command: "bun scripts/ci/task-env.ts without-cache-credentials bun scripts/ci/service-check.ts"
     inputs:
       - "group://rust-shared"
       - "group://crates-native"
@@ -58,7 +69,7 @@ tasks:
     options:
       runFromWorkspaceRoot: true
   foundation:
-    command: "bun scripts/ci/foundation-check.ts"
+    command: "bun scripts/ci/task-env.ts without-cache-credentials bun scripts/ci/foundation-check.ts"
     inputs:
       - "group://rust-shared"
       - "group://crates-native"
@@ -69,7 +80,7 @@ tasks:
     options:
       runFromWorkspaceRoot: true
   clients:
-    command: "bun scripts/ci/clients.ts"
+    command: "bun scripts/ci/task-env.ts without-cache-credentials bun scripts/ci/clients.ts"
     inputs:
       - "group://rust-shared"
       - "!/tools/norn-ts/test/**/*"
@@ -112,6 +123,7 @@ tasks:
     command: "noop"
     deps:
       - "~:ael"
+      - "~:targets"
       - "~:python"
       - "~:guard-suite"
       - "authoring:policy"

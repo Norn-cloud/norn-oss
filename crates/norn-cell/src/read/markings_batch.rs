@@ -12,7 +12,7 @@ use super::{
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::marking_evidence::{EvidenceKey, Snapshot, same_live_record};
-use crate::system::{FACT_VALUES, MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
+use crate::system::{MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, SCOPE_COLUMN, TYPE_COLUMN, VERSION_COLUMN, WORLD_COLUMN, quote_identifier,
 };
@@ -87,11 +87,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let root = self.root_type(&record.object_type)?;
         let requested = record_key(world, record)?;
         let rows = self.conn.query(
-            &format!(
-                r#"SELECT world, object_type, id, version, hash FROM "{FACT_VALUES}"
-                WHERE world = ?1 AND root_type = ?2 AND object_type = ?3 AND id = ?4
-                AND version = ?5 LIMIT 2"#
-            ),
+            &crate::saved_versions::commitments(),
             params![
                 world,
                 root,
@@ -306,8 +302,8 @@ fn current_marking_sql(table: &str) -> String {
         LEFT JOIN "{MARKING_CURRENT}" AS m
             ON m.world = ?1 AND m.object_type = q.object_type AND m.subject = ms.subject
             AND v.version > 0 AND s.version = v.version AND s.nonempty_slots >= 0
-        LEFT JOIN "{FACT_VALUES}" AS fv
-            ON fv.world = ?1 AND fv.root_type = q.root AND fv.id = q.id AND fv.version = v.version"#
+        {}"#,
+        crate::saved_versions::joined(["?1", "q.root", "q.id", "v.version"])
     );
     format!(
         "SELECT * FROM (WITH requested AS (

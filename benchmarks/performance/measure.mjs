@@ -172,7 +172,7 @@ async function live(n) {
       request(
         "/v2/actions/inventory.receive" + query,
         JSON.stringify({
-          ids: { bin: id === n ? "a-new" : "b" + id },
+          ids: { bin: id < n ? "b" + id : id === n ? "a-new" : "a-" + (900 + n - id) },
           input: { qty: id + 1 },
           idempotencyKey: "receive-" + id,
         }),
@@ -242,7 +242,7 @@ async function live(n) {
       JSON.stringify({ type: "subscribe", id: "bin", path: "/v1/objects/inventory.Bin/a-new" + query }),
     )
     assert.equal((await missing).body.status, 404)
-    const inserted = Promise.withResolvers()
+    let inserted = Promise.withResolvers()
     const opened = Promise.withResolvers()
     const changes = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, {
       headers,
@@ -261,11 +261,17 @@ async function live(n) {
       changeStart = now()
     const final = await commit(n)
     assert.equal(final.value.ok, true)
-    const [update, single, insertBytes] = await changed
+    const [update, single, firstInsert] = await changed
     assert.equal(single.body.status, 200)
     assert.equal(update.body.status, 200)
     assert.notEqual(update.body.digest, snapshot.body.digest)
     socket.close()
+    const inserts = [firstInsert]
+    for (let more = 1; more < 15; more++) {
+      inserted = Promise.withResolvers()
+      await commit(n + more)
+      inserts.push(await inserted.promise)
+    }
     changes.onclose = null
     changes.close()
     child.kill("SIGTERM")
@@ -314,7 +320,7 @@ async function live(n) {
         wsInitial: snapshot.bytes,
         wsChange: update.bytes,
         wsSingle: single.bytes,
-        wsInsert: insertBytes,
+        wsInsert: summary(inserts).p50,
       },
       wsFirstSnapshotMs: round(snapshot.at - wsStart),
       wsWriteToUpdateMs: round(update.at - changeStart),

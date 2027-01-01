@@ -119,13 +119,64 @@ class ParseModeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_mode(invalid)
         with self.assertRaisesRegex(ValueError, "unsupported controls mode: formal"):
-            run(Path("/tmp"), mode="formal")
+            run(Path("/tmp"), "formal", {})
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             self.assertEqual(main(["--formal"]), 2)
+            self.assertEqual(main(["--formal", "--inputs", "inputs.json"]), 2)
+            self.assertEqual(main(["--engine-runtime"]), 2)
+            self.assertEqual(main(["--engine-runtime", "--inputs", ""]), 2)
         self.assertNotIn("--formal", stderr.getvalue())
+        self.assertEqual(stderr.getvalue().count("--inputs <file>"), 4)
         for removed in ("run_formal", "check_module", "check_bridge", "verify", "fails_postcondition", "require_rejection"):
             self.assertFalse(hasattr(controls, removed), removed)
+
+
+class SealedInputTests(unittest.TestCase):
+    def sealed(self, *paths):
+        return {path: controls.sha((ROOT / path).read_bytes()) for path in paths}
+
+    def manifests(self):
+        members = controls.tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["members"]
+        return ["Cargo.toml", *(f"{member}/Cargo.toml" for member in members)]
+
+    def test_checkout_holds_only_sealed_files_and_empty_targets(self):
+        source = "crates/norn-match/src/lib.rs"
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            files = self.sealed(*self.manifests(), source)
+            controls.checkout(work, files, {source: files[source]})
+            found = {str(path.relative_to(work)): path for path in work.rglob("*") if path.is_file()}
+            for path, digest in files.items():
+                self.assertEqual(controls.sha(found.pop(path).read_bytes()), digest)
+            self.assertIn("crates/norn-api/src/lib.rs", found)
+            self.assertFalse(any(path.startswith("crates/norn-match/") for path in found))
+            self.assertTrue(all(path.stat().st_size == 0 for path in found.values()))
+
+    def test_checkout_refuses_changed_missing_and_unsealed_inputs(self):
+        source = "crates/norn-match/src/lib.rs"
+        files = self.sealed(*self.manifests(), source)
+        for changed, required, error in (
+            ({**files, source: "0" * 64}, {}, f"changed control input {source}"),
+            (files, {source: "0" * 64}, f"control input is not sealed: {source}"),
+            (files, {"crates/norn-match/src/compile.rs": "0" * 64}, "control input is not sealed"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, error):
+                controls.checkout(Path(tmp) / "work", changed, required)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(FileNotFoundError):
+            controls.checkout(Path(tmp) / "work", {**files, "crates/norn-match/src/absent.rs": "0" * 64}, {})
+
+    def test_read_inputs_refuses_other_suites_and_outside_paths(self):
+        good = {"schema": 1, "suite": "match-runtime", "files": {"Cargo.toml": "0" * 64}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "inputs.json"
+            path.write_text(json.dumps(good))
+            self.assertEqual(controls.read_inputs(path, "match-runtime"), good["files"])
+            for change in ({"schema": 2}, {"suite": "engine-runtime"}, {"files": {}}, {"files": []},
+                           {"files": {"/etc/hosts": "0" * 64}}, {"files": {"crates/../../x": "0" * 64}}):
+                path.write_text(json.dumps({**good, **change}))
+                with self.assertRaises(ValueError):
+                    controls.read_inputs(path, "match-runtime")
 
 
 class CargoTestCommandTests(unittest.TestCase):
@@ -311,6 +362,8 @@ class CargoTestCommandTests(unittest.TestCase):
 
     def test_work_dir_refuses_relative_and_existing_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
+            inputs = Path(tmp) / "inputs.json"
+            inputs.write_text(json.dumps({"schema": 1, "suite": "engine-runtime", "files": {"Cargo.toml": "0" * 64}}))
             old = os.environ.get("NORN_CONTROLS_WORK_DIR")
             try:
                 for value, expected in (
@@ -320,7 +373,7 @@ class CargoTestCommandTests(unittest.TestCase):
                     os.environ["NORN_CONTROLS_WORK_DIR"] = value
                     stderr = io.StringIO()
                     with contextlib.redirect_stderr(stderr):
-                        self.assertEqual(main(["--engine-runtime"]), 1)
+                        self.assertEqual(main(["--engine-runtime", "--inputs", str(inputs)]), 1)
                     self.assertIn(expected, stderr.getvalue())
             finally:
                 if old is None:
@@ -333,8 +386,8 @@ class FormalManifestTests(unittest.TestCase):
     def test_manifest_counts_and_every_control_and_bridge_mutates(self):
         raw = json.loads(FORMAL_MANIFEST.read_text(encoding="utf-8"))
         self.assertEqual(raw["schema"], 1)
-        self.assertEqual(len(CONTROLS), 299)
-        self.assertEqual(len({item[2] for item in CONTROLS}), 29)
+        self.assertEqual(len(CONTROLS), 326)
+        self.assertEqual(len({item[2] for item in CONTROLS}), 33)
         self.assertEqual(len(BRIDGES), 6)
         self.assertEqual(len(LOCAL_COMPOSITIONS), 5)
         self.assertEqual(set(BRIDGES) & set(LOCAL_COMPOSITIONS), set())
