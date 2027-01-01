@@ -12,11 +12,10 @@ mod model;
 mod packed;
 mod por;
 mod state;
-mod symmetry;
 mod trace;
 
 pub use conformance::{ConformanceReport, ConformanceVerdict, ObservedStep};
-pub use explore::{LeadsToReport, McOutcome, McReport, McStats, PreparedModel, check};
+pub use explore::{LeadsToOutcome, LeadsToReport, McOutcome, McReport, McStats, PreparedModel, check};
 pub use model::{
     ActionFrame, ActionModel, CORE_FUEL, ClaimFrame, FairnessMode, FieldDomain, FieldSpec,
     FieldValue, LawSpec, LifecycleModel, McConfig, McError, McModel, McProgram, ObjectTypeModel,

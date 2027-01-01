@@ -248,10 +248,15 @@ pub struct PreparedModel<'m> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeadsToOutcome {
+    Satisfied,
+    Violated(Box<CounterexampleTrace>),
+    Unknown { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeadsToReport {
-    pub satisfied: bool,
-    pub complete: bool,
-    pub counterexample: Option<CounterexampleTrace>,
+    pub outcome: LeadsToOutcome,
     pub stats: McStats,
 }
 
@@ -320,18 +325,22 @@ impl<'m> PreparedModel<'m> {
             &self.compiled,
             initial,
             events,
+            false,
         ))
     }
 
-    pub fn canonicalize_symmetry(
+    pub fn check_full_conformance(
         &self,
-        symmetric_types: &[&str],
-        state: &McState,
-    ) -> Result<Vec<u64>, McError> {
-        let plan =
-            crate::symmetry::SymmetryPlan::from_layout(&self.compiled.layout, symmetric_types);
-        let words = self.compiled.layout.encode(state)?;
-        Ok(plan.canonicalize(&self.compiled.layout, words))
+        initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
+        events: &[crate::conformance::ObservedStep],
+    ) -> Result<crate::conformance::ConformanceReport, McError> {
+        let initial = self.compiled.materialize_initial(initial_overrides)?;
+        Ok(crate::conformance::check_production_trace(
+            &self.compiled,
+            initial,
+            events,
+            true,
+        ))
     }
 
     pub fn check_leads_to(
@@ -381,7 +390,6 @@ impl<'m> PreparedModel<'m> {
             por_applied: false,
             depth_truncated: search.depth_truncated,
         };
-        let complete = matches!(explored, Explored::Done { complete: true });
         let spec = liveness::LeadsToSpec {
             name,
             bindings,
@@ -392,18 +400,23 @@ impl<'m> PreparedModel<'m> {
             liveness::leads_to(&self.compiled, &initial, &graph, &spec, config.fairness)?
         {
             return Ok(LeadsToReport {
-                satisfied: false,
-                complete,
-                counterexample: Some(trace),
+                outcome: LeadsToOutcome::Violated(Box::new(trace)),
                 stats,
             });
         }
-        Ok(LeadsToReport {
-            satisfied: true,
-            complete,
-            counterexample: None,
-            stats,
-        })
+        let outcome = match explored {
+            Explored::Done { complete: true } => LeadsToOutcome::Satisfied,
+            Explored::Done { complete: false } => LeadsToOutcome::Unknown {
+                reason: "depth_truncated".to_owned(),
+            },
+            Explored::Budget => LeadsToOutcome::Unknown {
+                reason: "state_budget_exceeded".to_owned(),
+            },
+            Explored::Violation(_) => LeadsToOutcome::Unknown {
+                reason: "aborted_on_safety_violation".to_owned(),
+            },
+        };
+        Ok(LeadsToReport { outcome, stats })
     }
 
     pub fn replay_trace(&self, trace: &CounterexampleTrace) -> Result<(), McError> {
@@ -442,6 +455,7 @@ pub(crate) struct Graph {
     depth: Vec<u32>,
     track_edges: bool,
     edges: Vec<Vec<(usize, usize)>>,
+    expanded: Vec<bool>,
     edge_count: usize,
     enabled: Vec<BitSet>,
 }
@@ -456,6 +470,7 @@ impl Graph {
             depth: Vec::new(),
             track_edges,
             edges: Vec::new(),
+            expanded: Vec::new(),
             edge_count: 0,
             enabled: Vec::new(),
         }
@@ -482,11 +497,22 @@ impl Graph {
         self.depth.push(u32::try_from(depth).unwrap_or(u32::MAX));
         if self.track_edges {
             self.edges.push(Vec::new());
+            self.expanded.push(false);
         }
         if track_enabled {
             self.enabled.push(BitSet::empty());
         }
         node
+    }
+
+    fn mark_expanded(&mut self, node: usize) {
+        if let Some(flag) = self.expanded.get_mut(node) {
+            *flag = true;
+        }
+    }
+
+    pub(crate) fn is_expanded(&self, node: usize) -> bool {
+        self.expanded.get(node).copied().unwrap_or(false)
     }
 
     fn push_edge(&mut self, from: usize, step: usize, to: usize) {
@@ -920,10 +946,17 @@ impl Search<'_, '_> {
         }
         if depth >= self.config.max_depth {
             let has_more = start_idx < self.scratch_successors.len();
+            if !has_more {
+                self.graph.mark_expanded(node);
+            }
             self.scratch_successors.clear();
             return Ok(has_more.then_some(Explored::Done { complete: false }));
         }
-        self.commit_successors(node, depth, start_idx)
+        let outcome = self.commit_successors(node, depth, start_idx)?;
+        if outcome.is_none() {
+            self.graph.mark_expanded(node);
+        }
+        Ok(outcome)
     }
 
     fn commit_successors(

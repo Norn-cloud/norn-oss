@@ -1,37 +1,45 @@
 use crate::explore::Compiled;
-use crate::explore::Step;
-use crate::state::{McState, action_enabled, fire_action, law_violation};
-use crate::trace::Property;
+use crate::model::FieldValue;
+use crate::state::{McState, law_violation};
+use crate::trace::{Property, StepLabel};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedStep {
-    pub action: String,
+    pub label: StepLabel,
     pub observed_after: Option<McState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConformanceVerdict {
     Conforming,
-    UnknownAction {
+    UnknownStep {
         step_index: usize,
-        action: String,
+        label: StepLabel,
     },
-    ActionDisabled {
+    StepDisabled {
         step_index: usize,
-        action: String,
+        label: StepLabel,
     },
     StepFault {
         step_index: usize,
-        action: String,
+        label: StepLabel,
         property: Property,
     },
     LawViolated {
         step_index: usize,
         property: Property,
     },
+    MissingObservedState {
+        step_index: usize,
+        label: StepLabel,
+    },
     StateDiverged {
         step_index: usize,
-        action: String,
+        label: StepLabel,
+    },
+    LayoutViolation {
+        step_index: usize,
+        detail: String,
     },
 }
 
@@ -41,11 +49,109 @@ pub struct ConformanceReport {
     pub verdict: ConformanceVerdict,
 }
 
+fn apply_observed_step(
+    compiled: &Compiled<'_>,
+    state: &McState,
+    event: &ObservedStep,
+    step_index: usize,
+    require_observed_after: bool,
+    scratch: &mut Vec<FieldValue>,
+) -> Result<McState, Box<ConformanceReport>> {
+    let Some(step_id) = compiled.step_id(&event.label) else {
+        return Err(Box::new(ConformanceReport {
+            steps_checked: step_index,
+            verdict: ConformanceVerdict::UnknownStep {
+                step_index,
+                label: event.label.clone(),
+            },
+        }));
+    };
+    let enabled = compiled
+        .enabled(state, step_id)
+        .map_err(|property| {
+            Box::new(ConformanceReport {
+                steps_checked: step_index,
+                verdict: ConformanceVerdict::StepFault {
+                    step_index,
+                    label: event.label.clone(),
+                    property,
+                },
+            })
+        })?;
+    if !enabled {
+        return Err(Box::new(ConformanceReport {
+            steps_checked: step_index,
+            verdict: ConformanceVerdict::StepDisabled {
+                step_index,
+                label: event.label.clone(),
+            },
+        }));
+    }
+    let next = compiled
+        .fire_with_scratch(state, step_id, scratch)
+        .map_err(|property| {
+            Box::new(ConformanceReport {
+                steps_checked: step_index,
+                verdict: ConformanceVerdict::StepFault {
+                    step_index,
+                    label: event.label.clone(),
+                    property,
+                },
+            })
+        })?;
+    let checked = step_index.saturating_add(1);
+    if let Err(err) = compiled.layout.encode(&next) {
+        return Err(Box::new(ConformanceReport {
+            steps_checked: checked,
+            verdict: ConformanceVerdict::LayoutViolation {
+                step_index: checked,
+                detail: err.to_string(),
+            },
+        }));
+    }
+    if let Some(property) = law_violation(&compiled.laws, &next) {
+        return Err(Box::new(ConformanceReport {
+            steps_checked: checked,
+            verdict: ConformanceVerdict::LawViolated {
+                step_index: checked,
+                property,
+            },
+        }));
+    }
+    match &event.observed_after {
+        Some(expected) if *expected != next => Err(Box::new(ConformanceReport {
+            steps_checked: checked,
+            verdict: ConformanceVerdict::StateDiverged {
+                step_index,
+                label: event.label.clone(),
+            },
+        })),
+        None if require_observed_after => Err(Box::new(ConformanceReport {
+            steps_checked: checked,
+            verdict: ConformanceVerdict::MissingObservedState {
+                step_index,
+                label: event.label.clone(),
+            },
+        })),
+        Some(_) | None => Ok(next),
+    }
+}
+
 pub(crate) fn check_production_trace(
     compiled: &Compiled<'_>,
     initial: McState,
     events: &[ObservedStep],
+    require_observed_after: bool,
 ) -> ConformanceReport {
+    if let Err(err) = compiled.layout.encode(&initial) {
+        return ConformanceReport {
+            steps_checked: 0,
+            verdict: ConformanceVerdict::LayoutViolation {
+                step_index: 0,
+                detail: err.to_string(),
+            },
+        };
+    }
     if let Some(property) = law_violation(&compiled.laws, &initial) {
         return ConformanceReport {
             steps_checked: 0,
@@ -56,76 +162,19 @@ pub(crate) fn check_production_trace(
         };
     }
     let mut state = initial;
-    let mut values = Vec::new();
+    let mut scratch = Vec::new();
     for (step_index, event) in events.iter().enumerate() {
-        let Some(action) = compiled.steps.iter().find_map(|step| match step {
-            Step::Action(act) if act.action.name == event.action => Some(act),
-            Step::Action(_) | Step::Tick(_) | Step::Timer(_) => None,
-        }) else {
-            return ConformanceReport {
-                steps_checked: step_index,
-                verdict: ConformanceVerdict::UnknownAction {
-                    step_index,
-                    action: event.action.clone(),
-                },
-            };
-        };
-        let enabled = match action_enabled(action, &state) {
-            Ok(flag) => flag,
-            Err(property) => {
-                return ConformanceReport {
-                    steps_checked: step_index,
-                    verdict: ConformanceVerdict::StepFault {
-                        step_index,
-                        action: event.action.clone(),
-                        property,
-                    },
-                };
-            }
-        };
-        if !enabled {
-            return ConformanceReport {
-                steps_checked: step_index,
-                verdict: ConformanceVerdict::ActionDisabled {
-                    step_index,
-                    action: event.action.clone(),
-                },
-            };
+        match apply_observed_step(
+            compiled,
+            &state,
+            event,
+            step_index,
+            require_observed_after,
+            &mut scratch,
+        ) {
+            Ok(next) => state = next,
+            Err(report) => return *report,
         }
-        let next = match fire_action(action, &state, &mut values) {
-            Ok(after) => after,
-            Err(property) => {
-                return ConformanceReport {
-                    steps_checked: step_index,
-                    verdict: ConformanceVerdict::StepFault {
-                        step_index,
-                        action: event.action.clone(),
-                        property,
-                    },
-                };
-            }
-        };
-        if let Some(property) = law_violation(&compiled.laws, &next) {
-            return ConformanceReport {
-                steps_checked: step_index.saturating_add(1),
-                verdict: ConformanceVerdict::LawViolated {
-                    step_index: step_index.saturating_add(1),
-                    property,
-                },
-            };
-        }
-        if let Some(expected) = &event.observed_after
-            && *expected != next
-        {
-            return ConformanceReport {
-                steps_checked: step_index.saturating_add(1),
-                verdict: ConformanceVerdict::StateDiverged {
-                    step_index,
-                    action: event.action.clone(),
-                },
-            };
-        }
-        state = next;
     }
     ConformanceReport {
         steps_checked: events.len(),

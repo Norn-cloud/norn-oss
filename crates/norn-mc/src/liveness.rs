@@ -470,6 +470,27 @@ pub(crate) struct LeadsToSpec<'a> {
     pub(crate) response: &'a crate::model::McProgram,
 }
 
+fn rebuild_trigger_path(
+    graph: &Graph,
+    parent_from_p: &[Option<(usize, usize)>],
+    target: usize,
+) -> Vec<Hop> {
+    let mut suffix = Vec::new();
+    let mut cursor = target;
+    while let Some((prev, step)) = parent_from_p.get(cursor).copied().flatten() {
+        suffix.push(Hop {
+            from: prev,
+            step,
+            to: cursor,
+        });
+        cursor = prev;
+    }
+    suffix.reverse();
+    let mut hops = graph.path_to(cursor);
+    hops.extend(suffix);
+    hops
+}
+
 pub(crate) fn leads_to(
     compiled: &Compiled<'_>,
     initial: &crate::state::McState,
@@ -482,9 +503,10 @@ pub(crate) fn leads_to(
     let mut is_q = vec![false; n];
     for node in 0..n {
         let state = compiled.layout.decode(graph.words(node))?;
-        let p_holds = crate::state::eval_bool(spec.trigger, spec.bindings, &state).unwrap_or(false);
-        let q_holds =
-            crate::state::eval_bool(spec.response, spec.bindings, &state).unwrap_or(false);
+        let p_holds = crate::state::eval_bool(spec.trigger, spec.bindings, &state)
+            .map_err(|prop| McError::Invalid(format!("leads_to trigger fault: {prop:?}")))?;
+        let q_holds = crate::state::eval_bool(spec.response, spec.bindings, &state)
+            .map_err(|prop| McError::Invalid(format!("leads_to response fault: {prop:?}")))?;
         if let Some(slot) = is_p.get_mut(node) {
             *slot = p_holds;
         }
@@ -494,6 +516,7 @@ pub(crate) fn leads_to(
     }
 
     let mut visited = vec![false; n];
+    let mut parent_from_p: Vec<Option<(usize, usize)>> = vec![None; n];
     let mut queue = VecDeque::new();
     for node in 0..n {
         if is_p.get(node).copied().unwrap_or(false) && !is_q.get(node).copied().unwrap_or(false) {
@@ -506,8 +529,8 @@ pub(crate) fn leads_to(
     let mut avoid_q = Vec::new();
     while let Some(node) = queue.pop_front() {
         avoid_q.push(node);
-        if graph.edges(node).is_empty() {
-            let hops = graph.path_to(node);
+        if graph.is_expanded(node) && graph.edges(node).is_empty() {
+            let hops = rebuild_trigger_path(graph, &parent_from_p, node);
             return hops_trace(
                 compiled,
                 initial,
@@ -520,12 +543,15 @@ pub(crate) fn leads_to(
             )
             .map(Some);
         }
-        for &(_, target) in graph.edges(node) {
+        for &(step, target) in graph.edges(node) {
             if !is_q.get(target).copied().unwrap_or(false)
                 && !visited.get(target).copied().unwrap_or(true)
             {
                 if let Some(slot) = visited.get_mut(target) {
                     *slot = true;
+                }
+                if let Some(slot) = parent_from_p.get_mut(target) {
+                    *slot = Some((node, step));
                 }
                 queue.push_back(target);
             }
@@ -541,7 +567,7 @@ pub(crate) fn leads_to(
             .copied()
             .min_by_key(|&node| (graph.depth(node), node))
             .ok_or_else(missing)?;
-        let mut hops = graph.path_to(entry);
+        let mut hops = rebuild_trigger_path(graph, &parent_from_p, entry);
         let start = hops.len();
         hops.extend(
             cycle(
