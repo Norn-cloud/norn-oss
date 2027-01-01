@@ -2,7 +2,7 @@ use crate::hegel_support::{assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
-use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
+use norn_cell::disclosure::{AuthorityGrants, DisclosedField, DisclosureRole};
 use norn_cell::{CellError, HostStore, Model, SqliteCell, StoreOptions};
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -23,6 +23,7 @@ use norn_kernel::{
     ACTION_CALL_TYPE, CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation,
     FactVersion, FactWrite,
 };
+use norn_testkit::finite::check_oracle;
 use serde_json::{Value, from_value, json};
 
 use crate::builders::{install_input, put_row, writes_batch};
@@ -64,6 +65,48 @@ fn cell() -> Result<Cell, Box<dyn std::error::Error>> {
     let opened = json!({"status": "open", "counted": null, "expected_balance": 1000, "variance": null});
     store.commit(&writes_batch(SCOPE, 2, vec![put_row(SHIFT, "s1", from_value(opened)?)]))?;
     Ok(SqliteCell::new(store, SCOPE, |_| ())?)
+}
+
+#[test]
+fn a_filtered_query_gives_the_listed_rows_that_match() -> Result<(), Box<dyn std::error::Error>> {
+    let cell = cell()?;
+    let treasury: norn_ir::MarkingIr = from_value(marking())?;
+    let clearances = [
+        ClassificationLabel::default(),
+        ClassificationLabel::from_marking(&treasury),
+    ];
+    let values = [
+        RuntimeValue::Null,
+        RuntimeValue::from("open"),
+        RuntimeValue::from("closed"),
+        RuntimeValue::from(1_000_i64),
+    ];
+    check_oracle(clearances, |clearance| {
+        let reader = cell.owner().issue_caller_authority(AuthorityGrants {
+            principal: "reader".to_owned(),
+            clearance,
+            roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
+            declassifications: BTreeSet::new(),
+        });
+        let view = cell.store().read(&reader);
+        let listed = view.list(SHIFT, None, 10)?;
+        assert_eq!(listed.len(), 1);
+        for name in [
+            "status",
+            "counted",
+            "expected_balance",
+            "variance",
+            "undeclared",
+        ] {
+            for value in &values {
+                let filter = BTreeMap::from([(name.to_owned(), value.clone())]);
+                let mut want = listed.clone();
+                want.retain(|row| row.fields().get(name).map(DisclosedField::value) == Some(value));
+                assert_eq!(view.query(SHIFT, &filter, None, 10)?, want, "{filter:?}");
+            }
+        }
+        Ok(())
+    })
 }
 
 #[rustfmt::skip]
@@ -178,7 +221,7 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     let check = |cell: &Cell, summary: &IfcSummary, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
         let types = cell.owner().model().action_catalog();
         attempt(|attempt| {
-            let slot = CallSlot::of(&record.action_id, &record.turn).read(attempt, cell)?.resolve(cell, record, delta)?;
+            let slot = CallSlot::of(&record.action_id, &record.turn).read(attempt, cell)?.resolve(cell, record, delta, delta)?;
             check_v2_commit(&V2CommitPlan {
             host: cell, slot: &slot, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
             rows: &read_at(version), links: &links, traced: &BTreeMap::new(), delta, claim_reads: reads, laws: &[], now_ms: 10, types: norn_kernel::KeyScope::Catalog(&types),
@@ -330,7 +373,7 @@ fn capture_counter(
         let delta = ClaimDelta::default();
         let slot = CallSlot::of(&call.action_id, &call.turn)
             .read(attempt, cell)?
-            .resolve(cell, call, &delta)?;
+            .resolve(cell, call, &delta, &delta)?;
         check_v2_commit(&V2CommitPlan {
             host: cell,
             slot: &slot,

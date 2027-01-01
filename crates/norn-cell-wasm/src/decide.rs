@@ -11,15 +11,14 @@ use norn_kernel::action_commit::v2_claims::{
     ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest,
 };
 use norn_kernel::action_commit::v2_commit::{
-    LawObservation, V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit_with_declassify,
+    LawObservation, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit_with_declassify,
 };
 use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::action_commit::v2_exec::resolve::{Attempt, CallSlot, attempt};
 use norn_kernel::action_commit::v2_lcwa::{SliceCoverage, UnknownPolicy};
 use norn_kernel::{
-    ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost, ClaimBinding,
-    DecisionRefusal, FactKey, FactMutation, FactState, FactVersion, FactWrite, KeyScope, Refusable,
-    Refusal, RefusalCategory, TypeCatalog,
+    ActionCallAttribution, ActionCallRecord, CellHost, ClaimBinding, DecisionRefusal, FactKey,
+    FactState, FactVersion, KeyScope, Refusable, Refusal, RefusalCategory, TypeCatalog,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +47,18 @@ pub struct ActionMsg {
     #[serde(default)]
     pub input: RuntimeObject,
     pub idempotency_key: String,
+}
+
+#[must_use]
+pub fn call_input(ids: BTreeMap<String, String>, input: RuntimeObject) -> RuntimeObject {
+    let ids = ids
+        .into_iter()
+        .map(|(name, id)| (name, RuntimeValue::String(id)))
+        .collect();
+    RuntimeObject::from([
+        ("ids".to_owned(), RuntimeValue::Object(ids)),
+        ("input".to_owned(), RuntimeValue::Object(input)),
+    ])
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,15 +119,9 @@ pub struct Preflight {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Commit {
-    pub admitted: V2Admitted,
-    pub writes: Vec<FactWrite>,
-}
-
-#[derive(Debug, PartialEq)]
 pub struct Decided {
     pub preflight: Preflight,
-    pub commit: Option<Commit>,
+    pub committable: bool,
 }
 
 pub struct Ctx<'a, H: ?Sized> {
@@ -126,6 +131,7 @@ pub struct Ctx<'a, H: ?Sized> {
     pub consumed: &'a BTreeSet<ClaimRef>,
     pub now_ms: u64,
     pub authz: &'a dyn Authorize,
+    pub withheld: &'a dyn Fn(&FactKey) -> bool,
 }
 
 struct Bound {
@@ -183,7 +189,7 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
             catalog,
         )
     }) {
-        Ok((preview, commit)) => Decided {
+        Ok(preview) => Decided {
             preflight: Preflight {
                 can_run: true,
                 refusal: None,
@@ -191,23 +197,23 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
                 masked_fields: masked,
                 reveal_prompt: reveal,
             },
-            commit: (!action.def.contract.preflight_only).then_some(commit),
+            committable: !action.def.contract.preflight_only,
         },
         Err(refusal) => refused(*refusal, masked, reveal),
     }
 }
 
 pub(crate) fn unpredictable(action_id: &str) -> Decided {
-    refused(
-        fail(
-            "v2.wasm.unpredictable",
-            RefusalCategory::Invalid,
-            format!(
-                "{action_id} uses a record that is not fully available here, so only the server can decide it"
-            ),
+    refused(only_the_server_decides(action_id), Vec::new(), None)
+}
+
+fn only_the_server_decides(action_id: &str) -> RefusalV2 {
+    fail(
+        "v2.wasm.unpredictable",
+        RefusalCategory::Invalid,
+        format!(
+            "{action_id} uses a record that is not fully available here, so only the server can decide it"
         ),
-        Vec::new(),
-        None,
     )
 }
 
@@ -224,7 +230,7 @@ fn refused(
             reveal_prompt,
             optimistic_preview: None,
         },
-        commit: None,
+        committable: false,
     }
 }
 
@@ -233,7 +239,7 @@ fn run<H: CellHost + ?Sized>(
     (ctx, action, msg): (&Ctx<'_, H>, &Action, &ActionMsg),
     (effective_clearance, masked): (&[MarkingId], &[MaskedField]),
     catalog: Option<&TypeCatalog<'_>>,
-) -> Result<(Preview, Commit), Box<RefusalV2>> {
+) -> Result<Preview, Box<RefusalV2>> {
     let inputs = inputs(action, msg)?;
     let bound = bind(ctx.host, action, msg)?;
     let rows: BTreeMap<&str, &Bound> = bound.iter().map(|b| (b.name.as_str(), b)).collect();
@@ -252,7 +258,8 @@ fn run<H: CellHost + ?Sized>(
         }
         None => KeyScope::Parents(&ctx.defs.object_parents),
     };
-    let (delta, claim_reads) = claims(ctx.defs, catalog, &bound, ctx.consumed, key_scope)?;
+    let (delta, as_named, claim_reads) =
+        claims(ctx.defs, catalog, &bound, ctx.consumed, key_scope)?;
     let trigger = action
         .trigger()
         .and_then(|name| rows.get(name))
@@ -264,6 +271,9 @@ fn run<H: CellHost + ?Sized>(
     };
     authorize(&record).map_err(unauthorized)?;
     let call_slot = CallSlot::of(&msg.action_id, &msg.idempotency_key);
+    if (ctx.withheld)(call_slot.key()) {
+        return Err(Box::new(only_the_server_decides(&msg.action_id)));
+    }
     let read_slot = call_slot.read(attempt, ctx.host).map_err(slot_refusal)?;
     let read_rows = read_rows(action, &rows);
     let clearance = ctx
@@ -276,7 +286,7 @@ fn run<H: CellHost + ?Sized>(
         .release_authority(&msg.action_id, &ctx.principal.roles)
         .map_err(|_error| internal())?;
     let slot = read_slot
-        .resolve(ctx.host, &record, &delta)
+        .resolve(ctx.host, &record, &delta, &as_named)
         .map_err(stop_refusal)?;
     let links = BTreeMap::new();
     let plan = V2CommitPlan {
@@ -297,16 +307,14 @@ fn run<H: CellHost + ?Sized>(
         now_ms: ctx.now_ms,
         types: key_scope,
     };
-    let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(stop_refusal)?;
+    check_v2_commit_with_declassify(&plan, &grants).map_err(stop_refusal)?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
     check_fields((ctx.defs, action), catalog, &after, &rows)?;
     let write_laws = evaluate_write_laws(ctx, &clearance, &after, &rows)?;
-    let final_admitted = if write_laws.is_empty() {
-        admitted
-    } else {
-        admit_with_laws(&plan, &grants, &write_laws)?
-    };
+    if !write_laws.is_empty() {
+        admit_with_laws(&plan, &grants, &write_laws)?;
+    }
     check_written(action, catalog, &after, &rows)?;
     for &binding in after.keys() {
         let row = rows.get(binding).ok_or_else(internal)?;
@@ -323,23 +331,8 @@ fn run<H: CellHost + ?Sized>(
             )));
         }
     }
-    let preview = mask_preview(action, preview, masked);
-    let writes = build_writes(
-        ctx.host,
-        record,
-        &preview,
-        (call_slot.key().clone(), FactVersion::ABSENT),
-        (&delta, key_scope),
-        after,
-        &rows,
-    )?;
-    Ok((
-        preview,
-        Commit {
-            admitted: final_admitted,
-            writes,
-        },
-    ))
+    check_claims_load(ctx.host, &delta, key_scope)?;
+    Ok(mask_preview(action, preview, masked))
 }
 
 fn slot_refusal<E>(stop: V2Stop<E>) -> RefusalV2 {
@@ -360,7 +353,7 @@ fn admit_with_laws<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     grants: &LabelSet,
     laws: &[WriteLaw],
-) -> Result<V2Admitted, Box<RefusalV2>> {
+) -> Result<(), Box<RefusalV2>> {
     let with_laws = V2CommitPlan {
         host: plan.host,
         slot: plan.slot,
@@ -379,7 +372,8 @@ fn admit_with_laws<H: CellHost + ?Sized>(
         now_ms: plan.now_ms,
         types: plan.types,
     };
-    check_v2_commit_with_declassify(&with_laws, grants).map_err(|stop| stop_refusal(stop).into())
+    check_v2_commit_with_declassify(&with_laws, grants).map_err(stop_refusal)?;
+    Ok(())
 }
 
 fn evaluate_write_laws<H: CellHost + ?Sized>(
@@ -627,64 +621,19 @@ fn check_written(
     Ok(())
 }
 
-fn build_writes<H: CellHost + ?Sized>(
+fn check_claims_load<H: CellHost + ?Sized>(
     host: &H,
-    mut stored: ActionCallRecord,
-    preview: &Preview,
-    (record_key, record_version): (FactKey, FactVersion),
-    (delta, key_scope): (&ClaimDelta, KeyScope<'_>),
-    after: BTreeMap<&str, RuntimeObject>,
-    rows: &BTreeMap<&str, &Bound>,
-) -> Result<Vec<FactWrite>, Box<RefusalV2>> {
-    stored.derived_values = preview
-        .output
-        .iter()
-        .flat_map(|(binding, row)| {
-            row.iter().map(move |(property, value)| ActionDerivedValue {
-                field: format!("/{binding}/{property}"),
-                value: value.clone(),
-            })
-        })
-        .collect();
-    let values = stored.to_values();
-    let mut writes = Vec::with_capacity(
-        1_usize
-            .saturating_add(delta.consume.len())
-            .saturating_add(after.len()),
-    );
-    writes.push(FactWrite {
-        key: record_key,
-        expected: record_version,
-        mutation: FactMutation::Put {
-            values: values.clone(),
-        },
-    });
+    delta: &ClaimDelta,
+    key_scope: KeyScope<'_>,
+) -> Result<(), Box<RefusalV2>> {
     for claim in &delta.consume {
         let canonical = key_scope
             .try_canonical_claim(claim)
             .ok_or_else(|| Box::new(internal()))?;
-        let key = claim_key(&canonical);
-        let expected = host
-            .load(&key)
-            .map_err(|_error| Box::new(internal()))?
-            .version;
-        writes.push(FactWrite {
-            key,
-            expected,
-            mutation: FactMutation::Put {
-                values: values.clone(),
-            },
-        });
+        host.load(&claim_key(&canonical))
+            .map_err(|_error| Box::new(internal()))?;
     }
-    for (name, row_values) in after {
-        let row = rows.get(name).ok_or_else(|| Box::new(internal()))?;
-        writes.push(FactWrite {
-            key: row.key.clone(),
-            expected: row.state.version,
-            mutation: FactMutation::Put { values: row_values },
-        });
-    }
-    Ok(writes)
+    Ok(())
 }
 
 fn project<'r>(
@@ -836,7 +785,7 @@ fn bind<H: CellHost + ?Sized>(
     Ok(out)
 }
 
-type Claims = (ClaimDelta, Vec<ClaimRead>);
+type Claims = (ClaimDelta, ClaimDelta, Vec<ClaimRead>);
 
 fn claims(
     defs: &Definitions,
@@ -862,8 +811,21 @@ fn claims(
             .into_claim_ref();
         refs.push((row.mode, claim));
     }
-    let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
-        .map_err(|refused| Box::new(refuse(V2Stop::<()>::Claims(refused).refusal())))?;
+    let named: Vec<(BindingMode, ClaimRef)> = bound
+        .iter()
+        .map(|row| {
+            let claim = ClaimRef {
+                object_type: row.key.object_type.clone(),
+                object_id: row.key.key.clone(),
+            };
+            (row.mode, claim)
+        })
+        .collect();
+    let bind = |refs: &[(BindingMode, ClaimRef)]| {
+        bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
+            .map_err(|refused| Box::new(refuse(V2Stop::<()>::Claims(refused).refusal())))
+    };
+    let (delta, as_named) = (bind(&refs)?, bind(&named)?);
     let reads = bound
         .iter()
         .zip(refs)
@@ -880,7 +842,7 @@ fn claims(
             }
         })
         .collect();
-    Ok((delta, reads))
+    Ok((delta, as_named, reads))
 }
 
 fn unauthorized(code: String) -> RefusalV2 {
@@ -921,7 +883,7 @@ fn record<H: CellHost + ?Sized>(
         action_id: msg.action_id.clone(),
         attribution: ActionCallAttribution::default(),
         object: trigger.key.clone(),
-        input: msg.input.clone(),
+        input: call_input(msg.ids.clone(), msg.input.clone()),
         effective_input: None,
         derived_values: Vec::new(),
         precondition_outcomes: Vec::new(),

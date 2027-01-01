@@ -27,8 +27,8 @@ pub use authz::{
 #[cfg(any(feature = "conformance", not(target_arch = "wasm32")))]
 pub use conformance::conformance_json;
 pub use decide::{
-    ActionMsg, Change, Commit, Ctx, Decided, MaskedField, Preflight, Preview, Principal,
-    REFUSAL_FORMAT, RefusalV2, RevealPrompt, decide, decide_with_catalog,
+    ActionMsg, Change, Ctx, Decided, MaskedField, Preflight, Preview, Principal, REFUSAL_FORMAT,
+    RefusalV2, RevealPrompt, call_input, decide, decide_with_catalog,
 };
 pub use defs::{Definitions, DefsError, FUEL_BUDGET};
 #[cfg(not(target_arch = "wasm32"))]
@@ -231,10 +231,11 @@ impl LocalCell {
                 consumed: &self.consumed,
                 now_ms,
                 authz: &gate,
+                withheld: &|key| self.host.withholds(key),
             };
             decide(&ctx, msg)
         };
-        if decided.commit.is_some()
+        if decided.committable
             && let Some(tok) = token
         {
             self.nonces.borrow_mut().consume(tok.claims.nonce.clone());
@@ -263,6 +264,7 @@ impl LocalCell {
                 consumed: &self.consumed,
                 now_ms,
                 authz: &gate,
+                withheld: &|key| self.host.withholds(key),
             };
             decide(&ctx, msg).preflight
         };
