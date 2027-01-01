@@ -269,6 +269,33 @@ impl Domain {
         }
     }
 
+    fn skipped_action_target<'a>(
+        &'a self,
+        act: &'a Act,
+        candidates: &BTreeSet<&str>,
+    ) -> Option<&'a str> {
+        if candidates.contains(act.artifact.as_str()) {
+            return Some(act.artifact.as_str());
+        }
+        self.laws
+            .iter()
+            .find(|law| {
+                candidates.contains(law.artifact.as_str())
+                    && act
+                        .bindings
+                        .iter()
+                        .any(|b| b.object_type == law.object_type)
+            })
+            .map(|law| law.artifact.as_str())
+            .or_else(|| {
+                act.bindings
+                    .iter()
+                    .filter_map(|b| self.kind_of(&b.object_type))
+                    .find(|kind| candidates.contains(kind.artifact.as_str()))
+                    .map(|kind| kind.artifact.as_str())
+            })
+    }
+
     fn report_skips(&self, candidates: &BTreeSet<&str>, out: &mut Vec<Diagnostic>) {
         let mut governed_types: BTreeSet<&ObjectTypeName> = self
             .laws
@@ -322,9 +349,6 @@ impl Domain {
             let Some(skip) = act.skip else {
                 continue;
             };
-            if !candidates.contains(act.artifact.as_str()) {
-                continue;
-            }
             let touches_governed = act
                 .bindings
                 .iter()
@@ -332,6 +356,9 @@ impl Domain {
             if !touches_governed {
                 continue;
             }
+            let Some(artifact_id) = self.skipped_action_target(act, candidates) else {
+                continue;
+            };
             let reason = skip.as_str();
             out.push(Diagnostic {
                 code: DiagnosticCode::new("verification.analysis.advisory"),
@@ -341,13 +368,13 @@ impl Domain {
                     act.id
                 ),
                 span: Some(Span::pointer("/payload")),
-                artifact_id: Some(act.artifact.clone()),
+                artifact_id: Some(artifact_id.to_owned()),
                 remediation: RemediationHint::None,
                 witness: Some(DiagnosticWitness {
                     steps: Vec::new(),
                     counterexample: None,
                     bounded: Some(BoundedIncomplete {
-                        law_id: Some(act.id.clone()),
+                        law_id: None,
                         reason,
                         maximum: None,
                         grounded_steps: 0,
