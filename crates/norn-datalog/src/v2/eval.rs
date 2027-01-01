@@ -764,84 +764,203 @@ fn improves(op: LatticeOp, candidate: &TypedValue, current: &TypedValue) -> bool
     }
 }
 
-enum RelationStore {
+enum StoreKind {
     Set(BTreeSet<Vec<TypedValue>>),
     Lattice {
         op: LatticeOp,
-        entries: BTreeMap<Vec<TypedValue>, TypedValue>,
+        entries: BTreeMap<Vec<TypedValue>, (TypedValue, usize)>,
     },
+}
+
+struct RelationStore {
+    kind: StoreKind,
+    rows: Vec<Vec<TypedValue>>,
+    active: Vec<bool>,
+    delta: Vec<usize>,
+    next_delta: Vec<usize>,
+    indexes: BTreeMap<Vec<usize>, BTreeMap<Vec<TypedValue>, Vec<usize>>>,
 }
 
 impl RelationStore {
     fn new(lattice: Option<LatticeOp>) -> Self {
-        match lattice {
-            Some(op) => Self::Lattice {
+        let kind = match lattice {
+            Some(op) => StoreKind::Lattice {
                 op,
                 entries: BTreeMap::new(),
             },
-            None => Self::Set(BTreeSet::new()),
+            None => StoreKind::Set(BTreeSet::new()),
+        };
+        Self {
+            kind,
+            rows: Vec::new(),
+            active: Vec::new(),
+            delta: Vec::new(),
+            next_delta: Vec::new(),
+            indexes: BTreeMap::new(),
         }
     }
 
     fn contains(&self, tuple: &[TypedValue]) -> bool {
-        match self {
-            Self::Set(set) => set.contains(tuple),
-            Self::Lattice { entries, .. } => {
+        match &self.kind {
+            StoreKind::Set(set) => set.contains(tuple),
+            StoreKind::Lattice { entries, .. } => {
                 let Some((val, key)) = tuple.split_last() else {
                     return false;
                 };
-                entries.get(key) == Some(val)
+                entries.get(key).is_some_and(|(cur, _)| cur == val)
             }
         }
     }
 
-    fn rows(&self) -> Vec<Vec<TypedValue>> {
-        match self {
-            Self::Set(set) => set.iter().cloned().collect(),
-            Self::Lattice { entries, .. } => entries
-                .iter()
-                .map(|(k, v)| {
-                    let mut row = Vec::with_capacity(k.len().saturating_add(1));
-                    row.extend(k.iter().cloned());
-                    row.push(v.clone());
-                    row
-                })
-                .collect(),
-        }
+    fn all_rows(&self) -> Vec<Vec<TypedValue>> {
+        let mut out: Vec<Vec<TypedValue>> = self
+            .rows
+            .iter()
+            .zip(&self.active)
+            .filter(|&(_, &live)| live)
+            .map(|(row, _)| row.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn has_delta(&self) -> bool {
+        !self.delta.is_empty()
+    }
+
+    fn advance_delta(&mut self) {
+        self.delta.clear();
+        std::mem::swap(&mut self.delta, &mut self.next_delta);
     }
 
     fn insert(&mut self, tuple: Vec<TypedValue>) -> (bool, Option<Vec<TypedValue>>) {
-        match self {
-            Self::Set(set) => (set.insert(tuple), None),
-            Self::Lattice { op, entries } => {
+        match &mut self.kind {
+            StoreKind::Set(set) => {
+                if !set.insert(tuple.clone()) {
+                    return (false, None);
+                }
+                let row_id = self.rows.len();
+                for (cols, index) in &mut self.indexes {
+                    let key = project_cols(&tuple, cols);
+                    index.entry(key).or_default().push(row_id);
+                }
+                self.rows.push(tuple);
+                self.active.push(true);
+                self.next_delta.push(row_id);
+                (true, None)
+            }
+            StoreKind::Lattice { op, entries } => {
                 let Some((val, key)) = tuple.split_last() else {
                     return (false, None);
                 };
                 let key_vec = key.to_vec();
-                match entries.get(&key_vec) {
-                    Some(existing) if !improves(*op, val, existing) => (false, None),
-                    Some(existing) => {
-                        let mut old_row = Vec::with_capacity(key.len().saturating_add(1));
-                        old_row.extend(key.iter().cloned());
-                        old_row.push(existing.clone());
-                        entries.insert(key_vec, val.clone());
-                        (true, Some(old_row))
+                let mut replaced = None;
+                if let Some((existing, old_id)) = entries.get(&key_vec) {
+                    if !improves(*op, val, existing) {
+                        return (false, None);
                     }
-                    None => {
-                        entries.insert(key_vec, val.clone());
-                        (true, None)
+                    let mut old_row = Vec::with_capacity(key.len().saturating_add(1));
+                    old_row.extend(key.iter().cloned());
+                    old_row.push(existing.clone());
+                    replaced = Some(old_row);
+                    if let Some(flag) = self.active.get_mut(*old_id) {
+                        *flag = false;
                     }
                 }
+                let row_id = self.rows.len();
+                entries.insert(key_vec, (val.clone(), row_id));
+                for (cols, index) in &mut self.indexes {
+                    let proj = project_cols(&tuple, cols);
+                    index.entry(proj).or_default().push(row_id);
+                }
+                self.rows.push(tuple);
+                self.active.push(true);
+                self.next_delta.push(row_id);
+                (true, replaced)
             }
         }
     }
 
     fn key_count(&self) -> usize {
-        match self {
-            Self::Set(set) => set.len(),
-            Self::Lattice { entries, .. } => entries.len(),
+        match &self.kind {
+            StoreKind::Set(set) => set.len(),
+            StoreKind::Lattice { entries, .. } => entries.len(),
         }
     }
+
+    fn ensure_index(&mut self, cols: &[usize]) {
+        if self.indexes.contains_key(cols) {
+            return;
+        }
+        let mut index: BTreeMap<Vec<TypedValue>, Vec<usize>> = BTreeMap::new();
+        for (row_id, (row, &live)) in self.rows.iter().zip(&self.active).enumerate() {
+            if live {
+                let key = project_cols(row, cols);
+                index.entry(key).or_default().push(row_id);
+            }
+        }
+        self.indexes.insert(cols.to_vec(), index);
+    }
+
+    fn lookup_rows(
+        &mut self,
+        bound_cols: &[usize],
+        key: &[TypedValue],
+        delta_only: bool,
+    ) -> Vec<Vec<TypedValue>> {
+        if delta_only {
+            let mut out = Vec::new();
+            for &row_id in &self.delta {
+                if self.active.get(row_id).copied().unwrap_or(false)
+                    && let Some(row) = self.rows.get(row_id)
+                {
+                    let matches = bound_cols
+                        .iter()
+                        .zip(key)
+                        .all(|(&c, k)| row.get(c) == Some(k));
+                    if matches {
+                        out.push(row.clone());
+                    }
+                }
+            }
+            return out;
+        }
+        if bound_cols.is_empty() {
+            return self
+                .rows
+                .iter()
+                .zip(&self.active)
+                .filter(|&(_, &live)| live)
+                .map(|(row, _)| row.clone())
+                .collect();
+        }
+        self.ensure_index(bound_cols);
+        let Some(index) = self.indexes.get(bound_cols) else {
+            return Vec::new();
+        };
+        let Some(ids) = index.get(key) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for &row_id in ids {
+            if self.active.get(row_id).copied().unwrap_or(false)
+                && let Some(row) = self.rows.get(row_id)
+            {
+                out.push(row.clone());
+            }
+        }
+        out
+    }
+}
+
+fn project_cols(row: &[TypedValue], cols: &[usize]) -> Vec<TypedValue> {
+    let mut key = Vec::with_capacity(cols.len());
+    for &c in cols {
+        if let Some(val) = row.get(c) {
+            key.push(val.clone());
+        }
+    }
+    key
 }
 
 struct EvalContext {
@@ -873,49 +992,12 @@ impl EvalContext {
     }
 }
 
-fn match_body(rule: &V2Rule, ctx: &mut EvalContext) -> Result<Vec<EnvMatch>, V2Error> {
-    let positives: Vec<&V2Atom> = rule
-        .body
-        .iter()
-        .filter_map(|lit| match lit {
-            V2Literal::Positive(a) => Some(a),
-            V2Literal::Negative(_) => None,
-        })
-        .collect();
-    let negatives: Vec<&V2Atom> = rule
-        .body
-        .iter()
-        .filter_map(|lit| match lit {
-            V2Literal::Positive(_) => None,
-            V2Literal::Negative(a) => Some(a),
-        })
-        .collect();
-
-    let mut envs: Vec<EnvMatch> = vec![(BTreeMap::new(), Vec::new())];
-    for atom in positives {
-        if envs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rows = ctx
-            .stores
-            .get(&atom.predicate)
-            .map_or_else(Vec::new, RelationStore::rows);
-        let mut next = Vec::new();
-        for (env, premises) in envs {
-            for row in &rows {
-                ctx.charge_work(1)?;
-                if let Some(bound) = unify_atom(atom, row, &env) {
-                    let mut p = premises.clone();
-                    if ctx.track_provenance {
-                        p.push((atom.predicate.clone(), row.clone()));
-                    }
-                    next.push((bound, p));
-                }
-            }
-        }
-        envs = next;
-    }
-
+fn apply_guards_and_negatives(
+    rule: &V2Rule,
+    negatives: &[&V2Atom],
+    envs: Vec<EnvMatch>,
+    ctx: &mut EvalContext,
+) -> Result<Vec<EnvMatch>, V2Error> {
     let mut filtered = Vec::new();
     for (mut env, premises) in envs {
         let mut keep = true;
@@ -946,7 +1028,7 @@ fn match_body(rule: &V2Rule, ctx: &mut EvalContext) -> Result<Vec<EnvMatch>, V2E
         if !keep {
             continue;
         }
-        for neg in &negatives {
+        for neg in negatives {
             ctx.charge_work(1)?;
             let grounded = ground_atom(neg, &env, &rule.id)?;
             if ctx
@@ -963,6 +1045,155 @@ fn match_body(rule: &V2Rule, ctx: &mut EvalContext) -> Result<Vec<EnvMatch>, V2E
         }
     }
     Ok(filtered)
+}
+
+fn eval_rule_round(
+    rule: &V2Rule,
+    first_round: bool,
+    ctx: &mut EvalContext,
+    pending: &mut Vec<(String, Vec<TypedValue>, DerivationWitness)>,
+) -> Result<(), V2Error> {
+    if let Some(agg) = &rule.aggregate {
+        if !first_round {
+            return Ok(());
+        }
+        let matches = match_body_plan(rule, None, ctx)?;
+        for (tuple, premises) in eval_aggregate_rule(rule, agg, matches)? {
+            pending.push((
+                rule.head.predicate.clone(),
+                tuple,
+                DerivationWitness {
+                    rule_id: rule.id.clone(),
+                    premises,
+                },
+            ));
+        }
+        return Ok(());
+    }
+    if first_round {
+        for (env, premises) in match_body_plan(rule, None, ctx)? {
+            let tuple = ground_atom(&rule.head, &env, &rule.id)?;
+            pending.push((
+                rule.head.predicate.clone(),
+                tuple,
+                DerivationWitness {
+                    rule_id: rule.id.clone(),
+                    premises,
+                },
+            ));
+        }
+        return Ok(());
+    }
+    for (pos_idx, pred_name) in rule
+        .body
+        .iter()
+        .filter_map(|lit| match lit {
+            V2Literal::Positive(a) => Some(a.predicate.as_str()),
+            V2Literal::Negative(_) => None,
+        })
+        .enumerate()
+    {
+        if !ctx
+            .stores
+            .get(pred_name)
+            .is_some_and(RelationStore::has_delta)
+        {
+            continue;
+        }
+        for (env, premises) in match_body_plan(rule, Some(pos_idx), ctx)? {
+            let tuple = ground_atom(&rule.head, &env, &rule.id)?;
+            pending.push((
+                rule.head.predicate.clone(),
+                tuple,
+                DerivationWitness {
+                    rule_id: rule.id.clone(),
+                    premises,
+                },
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn match_body_plan(
+    rule: &V2Rule,
+    delta_pos: Option<usize>,
+    ctx: &mut EvalContext,
+) -> Result<Vec<EnvMatch>, V2Error> {
+    let positives: Vec<&V2Atom> = rule
+        .body
+        .iter()
+        .filter_map(|lit| match lit {
+            V2Literal::Positive(a) => Some(a),
+            V2Literal::Negative(_) => None,
+        })
+        .collect();
+    let negatives: Vec<&V2Atom> = rule
+        .body
+        .iter()
+        .filter_map(|lit| match lit {
+            V2Literal::Positive(_) => None,
+            V2Literal::Negative(a) => Some(a),
+        })
+        .collect();
+
+    let mut order: Vec<(usize, bool)> = Vec::with_capacity(positives.len());
+    if let Some(dpos) = delta_pos {
+        order.push((dpos, true));
+        for idx in 0..positives.len() {
+            if idx != dpos {
+                order.push((idx, false));
+            }
+        }
+    } else {
+        for idx in 0..positives.len() {
+            order.push((idx, false));
+        }
+    }
+
+    let mut envs: Vec<EnvMatch> = vec![(BTreeMap::new(), Vec::new())];
+    for (atom_idx, delta_only) in order {
+        let Some(&atom) = positives.get(atom_idx) else {
+            continue;
+        };
+        let mut next = Vec::new();
+        for (env, premises) in envs {
+            let mut bound_cols = Vec::new();
+            let mut key = Vec::new();
+            for (col_idx, term) in atom.terms.iter().enumerate() {
+                match term {
+                    V2Term::Const(c) => {
+                        bound_cols.push(col_idx);
+                        key.push(c.clone());
+                    }
+                    V2Term::Var(name) => {
+                        if let Some(val) = env.get(name) {
+                            bound_cols.push(col_idx);
+                            key.push(val.clone());
+                        }
+                    }
+                }
+            }
+            let rows = ctx
+                .stores
+                .get_mut(&atom.predicate)
+                .map_or_else(Vec::new, |store| {
+                    store.lookup_rows(&bound_cols, &key, delta_only)
+                });
+            for row in &rows {
+                ctx.charge_work(1)?;
+                if let Some(bound) = unify_atom(atom, row, &env) {
+                    let mut p = premises.clone();
+                    if ctx.track_provenance {
+                        p.push((atom.predicate.clone(), row.clone()));
+                    }
+                    next.push((bound, p));
+                }
+            }
+        }
+        envs = next;
+    }
+    apply_guards_and_negatives(rule, &negatives, envs, ctx)
 }
 
 fn unify_atom(
@@ -1194,6 +1425,10 @@ fn eval_stratum(
             lattice_preds.insert(rule.head.predicate.clone());
         }
     }
+    for store in ctx.stores.values_mut() {
+        store.advance_delta();
+    }
+    let mut first_round = true;
     loop {
         *rounds = rounds.saturating_add(1);
         stratum_rounds = stratum_rounds.saturating_add(1);
@@ -1205,31 +1440,7 @@ fn eval_stratum(
             let Some(rule) = program.rules.get(rule_idx) else {
                 continue;
             };
-            let matches = match_body(rule, ctx)?;
-            if let Some(agg) = &rule.aggregate {
-                for (tuple, premises) in eval_aggregate_rule(rule, agg, matches)? {
-                    pending.push((
-                        rule.head.predicate.clone(),
-                        tuple,
-                        DerivationWitness {
-                            rule_id: rule.id.clone(),
-                            premises,
-                        },
-                    ));
-                }
-            } else {
-                for (env, premises) in matches {
-                    let tuple = ground_atom(&rule.head, &env, &rule.id)?;
-                    pending.push((
-                        rule.head.predicate.clone(),
-                        tuple,
-                        DerivationWitness {
-                            rule_id: rule.id.clone(),
-                            premises,
-                        },
-                    ));
-                }
-            }
+            eval_rule_round(rule, first_round, ctx, &mut pending)?;
         }
         let mut changed = false;
         let mut improved_lattice: Option<String> = None;
@@ -1254,6 +1465,10 @@ fn eval_stratum(
                 changed = true;
             }
         }
+        for store in ctx.stores.values_mut() {
+            store.advance_delta();
+        }
+        first_round = false;
         if !changed {
             return Ok(());
         }
@@ -1300,7 +1515,7 @@ pub fn evaluate_v2(
         if pred.kind == RelationKind::Derived
             && let Some(store) = ctx.stores.get(&pred.name)
         {
-            relations.insert(pred.name.clone(), store.rows());
+            relations.insert(pred.name.clone(), store.all_rows());
         }
     }
     Ok(V2Evaluation {

@@ -826,4 +826,80 @@ fn datalog_v2_smurfing_aggregate_lattice_shortest_path_and_fail_closed_overflow(
         validate_v2(&non_monotone_lattice),
         Err(V2Error::InvalidLattice { .. })
     ));
+
+    let chain_len = 120_i64;
+    let chain_edges: Vec<Vec<TypedValue>> = (0..chain_len)
+        .map(|i| {
+            vec![
+                TypedValue::Text(format!("n{i}")),
+                TypedValue::Text(format!("n{}", i + 1)),
+                TypedValue::Int(1),
+            ]
+        })
+        .collect();
+    let chain_prog = V2Program {
+        predicates: vec![
+            V2Predicate {
+                name: "edge".to_owned(),
+                columns: vec![ColumnType::Text, ColumnType::Text, ColumnType::Int],
+                kind: RelationKind::Input,
+                lattice: None,
+            },
+            V2Predicate {
+                name: "seed".to_owned(),
+                columns: vec![ColumnType::Text, ColumnType::Int],
+                kind: RelationKind::Input,
+                lattice: None,
+            },
+            V2Predicate {
+                name: "reach_dist".to_owned(),
+                columns: vec![ColumnType::Text, ColumnType::Int],
+                kind: RelationKind::Derived,
+                lattice: Some(LatticeOp::Min),
+            },
+        ],
+        rules: vec![
+            V2Rule {
+                id: "init".to_owned(),
+                head: atom("reach_dist", vec![var("x"), var("d")]),
+                body: vec![V2Literal::Positive(atom("seed", vec![var("x"), var("d")]))],
+                guards: Vec::new(),
+                aggregate: None,
+            },
+            V2Rule {
+                id: "step".to_owned(),
+                head: atom("reach_dist", vec![var("y"), var("nd")]),
+                body: vec![
+                    V2Literal::Positive(atom("reach_dist", vec![var("x"), var("d")])),
+                    V2Literal::Positive(atom("edge", vec![var("x"), var("y"), var("w")])),
+                ],
+                guards: vec![Guard::Bind {
+                    var: "nd".to_owned(),
+                    expr: Expr::Add {
+                        lhs: Box::new(Expr::Var {
+                            name: "d".to_owned(),
+                        }),
+                        rhs: Box::new(Expr::Var {
+                            name: "w".to_owned(),
+                        }),
+                    },
+                }],
+                aggregate: None,
+            },
+        ],
+    };
+    let chain_facts = std::collections::BTreeMap::from([
+        (
+            "seed".to_owned(),
+            vec![vec![TypedValue::Text("n0".to_owned()), TypedValue::Int(0)]],
+        ),
+        ("edge".to_owned(), chain_edges),
+    ]);
+    let chain_res = evaluate_v2(&chain_prog, &chain_facts, V2Budget::default(), false).unwrap();
+    assert_eq!(chain_res.tuples("reach_dist").len(), 121);
+    assert!(
+        chain_res.work < 5_000,
+        "semi-naive indexed work={}",
+        chain_res.work
+    );
 }
