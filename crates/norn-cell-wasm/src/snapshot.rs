@@ -5,8 +5,8 @@ use std::sync::Arc;
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::{ObjectTypeName, RuntimeObject};
 use norn_kernel::{
-    CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState, FactVersion,
-    LinkKey, LinkState, Observed, Performed,
+    ACTION_CALL_TYPE, CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey,
+    FactState, FactVersion, LinkKey, LinkState, Observed, Performed,
 };
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +111,7 @@ impl Snapshot {
             -> Result<Option<BTreeMap<String, BTreeSet<String>>>, H::Error>,
     ) -> Result<Self, H::Error> {
         let mut rows = Vec::with_capacity(keys.len());
+        let mut unpredictable = false;
         let clearance: BTreeSet<String> = principal.clearance.iter().map(|m| m.0.clone()).collect();
         for key in keys {
             let state = host.load(key)?;
@@ -123,15 +124,18 @@ impl Snapshot {
                 .flat_map(BTreeMap::keys)
                 .map(String::as_str)
                 .collect();
-            let Some(markings) = load_markings(key, state.version, &prop_names)? else {
+            let Some(mut markings) = load_markings(key, state.version, &prop_names)? else {
                 continue;
             };
+            markings.retain(|name, _| name.is_empty() || prop_names.contains(&name.as_str()));
             if !markings
                 .get("")
                 .is_some_and(|occurrence| occurrence.is_subset(&clearance))
             {
                 continue;
             }
+            unpredictable |= key.object_type.as_str() == ACTION_CALL_TYPE
+                && prop_names.iter().any(|name| !markings.contains_key(*name));
             let values = state
                 .values
                 .map(|values| cleared(values, &markings, &clearance));
@@ -150,7 +154,7 @@ impl Snapshot {
             now_ms,
             scope_key: String::new(),
             version: 0,
-            unpredictable: false,
+            unpredictable,
         })
     }
 
@@ -218,6 +222,14 @@ impl Row {
             object_type: self.object_type.clone(),
             key: self.key.clone(),
         }
+    }
+
+    fn has_cleared_field(&self) -> bool {
+        self.values.as_ref().is_some_and(|values| {
+            self.markings
+                .keys()
+                .any(|property| !property.is_empty() && !values.contains_key(property))
+        })
     }
 }
 
@@ -335,6 +347,11 @@ impl SnapshotHost {
 
     pub(crate) fn get(&self, key: &FactKey) -> Option<&Row> {
         self.overlay.get(key).or_else(|| self.base.get(key))
+    }
+
+    #[must_use]
+    pub fn withholds(&self, key: &FactKey) -> bool {
+        self.get(key).is_some_and(Row::has_cleared_field)
     }
 
     pub(crate) fn for_each_of_type(

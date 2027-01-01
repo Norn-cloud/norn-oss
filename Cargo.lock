@@ -2132,6 +2132,7 @@ dependencies = [
  "norn-core",
  "norn-ir",
  "norn-kernel",
+ "norn-testkit",
  "serde",
  "serde_json",
  "wasm-bindgen",
