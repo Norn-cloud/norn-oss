@@ -1956,3 +1956,99 @@ fn inherited_affine_claims_canonicalize_to_storage_root() -> Result<(), Box<dyn 
     assert_legacy_leaf_claim_refuses_all_aliases(&mut reopened, &types, &policy)?;
     Ok(())
 }
+
+fn run_enum_narrowing_upgrade_case(
+    nullable: bool,
+    stored_kind: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if stored_kind == "null" && !nullable {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("currency-narrow.sqlite");
+    let ty_name = "ledger.Voucher";
+    let constraints = if nullable {
+        json!({"nullable": true})
+    } else {
+        json!({})
+    };
+    let v1_def = json!({
+        "name": ty_name,
+        "properties": [
+            {"id": "currency", "type": {"kind": "text"}, "constraints": constraints}
+        ]
+    });
+    let v2_def = json!({
+        "name": ty_name,
+        "properties": [
+            {
+                "id": "currency",
+                "type": {
+                    "kind": "enum",
+                    "values": [{"value": "EGP"}, {"value": "USD"}, {"value": "EUR"}]
+                },
+                "constraints": constraints
+            }
+        ]
+    });
+    let (v1_model, v1_input) = entity_bundle(&[v1_def], "currency-v1", 1)?;
+    let (v2_model, v2_input) = entity_bundle(&[v2_def], "currency-v2", 2)?;
+    let store = HostStore::open(&path, v1_model.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(v1_model, v1_input, Some(0))?;
+
+    let stored_val = match stored_kind {
+        "valid" => RuntimeValue::String("EGP".to_owned()),
+        "lowercase" => RuntimeValue::String("egp".to_owned()),
+        "unknown" => RuntimeValue::String("ZZZ".to_owned()),
+        _ => RuntimeValue::Null,
+    };
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(ty_name, "v1"),
+            expected: FactVersion(0),
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([("currency".to_owned(), stored_val)]),
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+
+    let expect_ok = matches!(stored_kind, "valid" | "null");
+    let checked = cell.check_definitions(&v2_model, &v2_input, Some(1));
+    assert_eq!(
+        checked.is_ok(),
+        expect_ok,
+        "{stored_kind} nullable={nullable}: {checked:?}"
+    );
+    if expect_ok {
+        let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
+        assert_eq!(installed.version, 2);
+        drop(cell);
+        let mut reopened = Cell::open(&path, v2_model, StoreOptions::default(), SCOPE, |_| ())?;
+        reopened.with_definitions_version(2, |_| ())?;
+    } else {
+        let installed = cell.install_definitions(v2_model, v2_input, Some(1));
+        assert!(installed.is_err(), "{stored_kind} nullable={nullable}");
+    }
+    Ok(())
+}
+
+#[test]
+fn same_nullability_enum_narrowing_scans_stored_rows_on_upgrade() {
+    use norn_testkit::hegel::generators as gs;
+    assert_hegel(6, |tc| {
+        let nullable = tc.draw(gs::booleans());
+        let stored_kind = tc.draw(gs::sampled_from(vec![
+            "valid",
+            "lowercase",
+            "unknown",
+            "null",
+        ]));
+        let result = run_enum_narrowing_upgrade_case(nullable, stored_kind);
+        assert!(
+            result.is_ok(),
+            "{stored_kind} nullable={nullable}: {result:?}"
+        );
+    });
+}

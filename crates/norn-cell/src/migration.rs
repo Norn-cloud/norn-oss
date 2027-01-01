@@ -308,9 +308,12 @@ fn check_tightened_properties<E: SqlEngine>(
                 .ok_or_else(|| refused(format!("cannot resolve stored row of `{ty}`")))?;
             for &(before, property) in required {
                 let name = property.id.as_str();
-                if record.values.get(name).is_none_or(|value| {
-                    value.is_null() || property.check_runtime_value_from(before, value).is_err()
-                }) {
+                let invalid = match record.values.get(name) {
+                    None => !property.nullable,
+                    Some(value) if value.is_null() => !property.nullable,
+                    Some(value) => property.check_runtime_value_from(before, value).is_err(),
+                };
+                if invalid {
                     return Err(missing_required(ty, name));
                 }
             }
@@ -340,10 +343,7 @@ fn check_or_apply_columns(
                     next.property.as_str()
                 )));
             }
-            if prev.nullable
-                && !next.nullable
-                && let ColumnPass::Preflight(previous) = pass
-            {
+            if let ColumnPass::Preflight(previous) = pass {
                 let before = previous
                     .query_contract(ty)?
                     .property(name)
@@ -352,7 +352,9 @@ fn check_or_apply_columns(
                     .iter()
                     .find(|p| p.id == next.property)
                     .ok_or_else(|| missing_required(ty, name))?;
-                tightened.push((before, property));
+                if (prev.nullable && !next.nullable) || !property.same_contract(before) {
+                    tightened.push((before, property));
+                }
             }
             continue;
         }
