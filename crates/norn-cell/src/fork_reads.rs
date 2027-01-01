@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::engine::{SqlEngine, SqlValue};
 #[cfg(feature = "native")]
 use crate::engine::SqlValueRef;
+use crate::engine::{SqlEngine, SqlValue};
 use crate::error::CellError;
 use crate::read::HostReader;
 use crate::type_heads::Touches;

@@ -231,7 +231,9 @@ pub struct FrozenFork {
 
 fn read<'a, T: Deserialize<'a>>(body: &'a str) -> Result<T, Refusal> {
     serde_json::from_str(body).map_err(|error| {
-        Refusal::invalid(format!("the request body is not a change of definitions: {error}"))
+        Refusal::invalid(format!(
+            "the request body is not a change of definitions: {error}"
+        ))
     })
 }
 
@@ -389,7 +391,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         scope: &ScopeQuery,
         actor: Option<&'a LocalActor>,
     ) -> Result<&'a LocalActor, Refusal> {
-        let actor = actor.filter(|actor| actor.is_valid()).ok_or_else(read_denied)?;
+        let actor = actor
+            .filter(|actor| actor.is_valid())
+            .ok_or_else(read_denied)?;
         self.may_change_definitions(scope, Some(actor))?;
         if self.host().cell()?.owner().fork_pin().is_some() {
             return Err(Refusal::from_cell_error(&CellError::WorldPerformForbidden));
@@ -574,7 +578,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             .flatten()
             .collect();
         drop(cell);
-        let dates = DefinitionSnapshot::law_dates(&artifacts, now).map_err(Refusal::from_compute)?;
+        let dates =
+            DefinitionSnapshot::law_dates(&artifacts, now).map_err(Refusal::from_compute)?;
         Ok(Found {
             findings: Findings {
                 fork_head: frozen.map(|frozen| frozen.head.clone()),
@@ -683,7 +688,11 @@ impl<E: SqlEngine> CellRuntime<E> {
             .host()
             .cell()?
             .owner()
-            .approve_change(&asked.operation, asked.terms.into(), (&actor.user_id, self.clock_ms()))
+            .approve_change(
+                &asked.operation,
+                asked.terms.into(),
+                (&actor.user_id, self.clock_ms()),
+            )
             .map_err(|error| told(&error))?;
         Ok(state_of(&change, None))
     }
@@ -743,7 +752,10 @@ impl<E: SqlEngine> CellRuntime<E> {
                     operation: Some(operation.to_owned()),
                     approver_has_access: self.host().approver_has_access(&cell, operation)?,
                 };
-                let _decided = cell.owner().change_rule(&installer).map_err(|error| told(&error))?;
+                let _decided = cell
+                    .owner()
+                    .change_rule(&installer)
+                    .map_err(|error| told(&error))?;
             }
             change = self.change_named(operation)?;
         }
@@ -773,7 +785,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         let cell = self.host().cell()?;
         let store = cell.owner();
         if let Some(change) = store.open_change_of(world).map_err(Refusal::host)? {
-            store.abort_change(&change.operation).map_err(Refusal::host)?;
+            store
+                .abort_change(&change.operation)
+                .map_err(Refusal::host)?;
         }
         Ok(())
     }

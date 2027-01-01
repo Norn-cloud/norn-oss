@@ -1795,7 +1795,11 @@ impl<E: SqlEngine> HostStore<E> {
         self.install_definitions_inner(
             Model::from_retained_install(install)?,
             &input,
-            (Some(install.installed.version.saturating_sub(1)), None, None),
+            (
+                Some(install.installed.version.saturating_sub(1)),
+                None,
+                None,
+            ),
             &record.batch.scope,
             (install.retained.as_ref(), &install.riding),
             CommitOrigin::Retained(record),

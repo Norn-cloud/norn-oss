@@ -204,9 +204,7 @@ impl ForkRegistry {
         ctx.sql().exec(SCHEMA).await?;
         Ok(held(ctx, world)
             .await?
-            .filter(|fork| {
-                fork.stage == Stage::Ready && fork.source_actor_id == ctx.actor_id()
-            })
+            .filter(|fork| fork.stage == Stage::Ready && fork.source_actor_id == ctx.actor_id())
             .and_then(|fork| fork.fork_actor_id))
     }
 }

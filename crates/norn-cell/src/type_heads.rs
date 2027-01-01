@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{FactChange, ObjectTypeDef};
 
-use crate::{MAIN_WORLD, Model};
 use crate::engine::{SqlEngine, SqlRow, params, params_ref};
 use crate::error::CellError;
 use crate::read::{HostReader, LedgerHead, to_i64, to_u64};
 use crate::store::{CommitBatch, FactWriteRow, LinkChange, LinkedRow, WrittenRow};
 use crate::system::TYPE_HEAD;
+use crate::{MAIN_WORLD, Model};
 
 const EVERY: &str = "";
 
@@ -33,7 +33,11 @@ pub(crate) struct Touched {
 
 pub(crate) type Touches = BTreeMap<String, Touched>;
 
-pub(crate) fn of_commit(batch: &CommitBatch, written: &[WrittenRow], linked: &[LinkedRow]) -> Touches {
+pub(crate) fn of_commit(
+    batch: &CommitBatch,
+    written: &[WrittenRow],
+    linked: &[LinkedRow],
+) -> Touches {
     let deleted: BTreeSet<&str> = batch
         .writes
         .iter()
@@ -43,9 +47,9 @@ pub(crate) fn of_commit(batch: &CommitBatch, written: &[WrittenRow], linked: &[L
         })
         .chain(batch.facts.iter().filter_map(|fact| match fact {
             FactChange::Delete { key, .. } => Some(key.as_str()),
-            FactChange::Create { .. }
-            | FactChange::Set { .. }
-            | FactChange::Transition { .. } => None,
+            FactChange::Create { .. } | FactChange::Set { .. } | FactChange::Transition { .. } => {
+                None
+            }
         }))
         .collect();
     let unlinked: BTreeSet<(&str, &str, &str)> = batch

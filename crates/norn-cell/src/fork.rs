@@ -258,20 +258,21 @@ impl<E: SqlEngine> HostStore<E> {
         decision: Option<Decision>,
     ) -> Result<ForkState, CellError> {
         self.refuse_closed_fork()?;
-        self.conn.transaction(|| {
-            crate::open_checkpoint::check_fence(&self.conn)?;
-            let same = self
-                .frozen()?
-                .is_some_and(|frozen| frozen.operation == operation);
-            let next = match crate::promotion_core::gate(same, decision) {
-                Gate::Stay => return Ok(ForkState::Open),
-                Gate::Reopen => ForkState::Open,
-                Gate::Finish => ForkState::Promoted,
-            };
-            write_state(&self.conn, next)?;
-            Ok::<_, CellError>(next)
-        })
-        .inspect(|state| self.fork_state.set(Some(*state)))
+        self.conn
+            .transaction(|| {
+                crate::open_checkpoint::check_fence(&self.conn)?;
+                let same = self
+                    .frozen()?
+                    .is_some_and(|frozen| frozen.operation == operation);
+                let next = match crate::promotion_core::gate(same, decision) {
+                    Gate::Stay => return Ok(ForkState::Open),
+                    Gate::Reopen => ForkState::Open,
+                    Gate::Finish => ForkState::Promoted,
+                };
+                write_state(&self.conn, next)?;
+                Ok::<_, CellError>(next)
+            })
+            .inspect(|state| self.fork_state.set(Some(*state)))
     }
 
     pub fn fork_pin_for(&self, world: &str, base: &LedgerHead) -> Result<ForkPin, CellError> {

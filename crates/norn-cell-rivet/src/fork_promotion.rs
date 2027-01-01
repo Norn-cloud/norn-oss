@@ -7,7 +7,8 @@ use norn_api::definition_changes::{
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, HttpResponse, LocalActor};
-use rivetkit::client::{ActorHandle, GetOptions};
+use rivetkit::client::GetOptions;
+use rivetkit::client::handle::ActorHandle;
 use rivetkit::{Ctx, Request, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -65,7 +66,9 @@ async fn ask<T: DeserializeOwned>(
     headers.insert("content-type", HeaderValue::from_static("application/json"));
     let body = serde_json::to_value(body)?.to_string();
     let asked = async {
-        let response = handle.fetch(path, Method::POST, headers, Some(body.into())).await?;
+        let response = handle
+            .fetch(path, Method::POST, headers, Some(body.into()))
+            .await?;
         anyhow::ensure!(response.status() == http::StatusCode::OK, "refused");
         anyhow::Ok(response.bytes().await?)
     };

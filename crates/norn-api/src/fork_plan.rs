@@ -179,11 +179,7 @@ fn decoded(raw: &str) -> Result<String, Refusal> {
 }
 
 fn asks(request: &HttpRequest) -> Result<(ForkOperation, Asks), Refusal> {
-    let segments: Vec<&str> = request
-        .path
-        .trim_start_matches('/')
-        .split('/')
-        .collect();
+    let segments: Vec<&str> = request.path.trim_start_matches('/').split('/').collect();
     let read = |asks| Ok((ForkOperation::Read, asks));
     match (request.method.as_str(), segments.as_slice()) {
         ("GET", ["v1", "defs" | "definitions" | "labels" | "openapi.json"]) => read(Asks::Nothing),
@@ -305,7 +301,9 @@ fn tested<E: SqlEngine>(
 
 impl<E: SqlEngine> CellRuntime<E> {
     fn mentions(&self, reader: &HostReader<'_, E>) -> Result<Arc<Mentions>, Refusal> {
-        let active = reader.active_definitions_identity().map_err(Refusal::host)?;
+        let active = reader
+            .active_definitions_identity()
+            .map_err(Refusal::host)?;
         let mut held = self.fork_mentions.lock().map_err(Refusal::host)?;
         if let Some(known) = held.as_ref()
             && Some(&known.identity) == active.as_ref()
@@ -380,11 +378,9 @@ impl<E: SqlEngine> CellRuntime<E> {
                 tested(self.host(), object_type, &reached, query.as_ref())?
             }
             Asks::One(object_type, _) => tested(self.host(), object_type, &reached, None)?,
-            Asks::Nothing
-            | Asks::Every
-            | Asks::Whole(_)
-            | Asks::Artifact(_)
-            | Asks::Linked(_) => None,
+            Asks::Nothing | Asks::Every | Asks::Whole(_) | Asks::Artifact(_) | Asks::Linked(_) => {
+                None
+            }
         };
         let sources = reached
             .iter()

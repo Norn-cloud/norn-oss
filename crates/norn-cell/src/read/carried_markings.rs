@@ -3,9 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::read::HostReader;
-use crate::system::{
-    LINK_MARKINGS, MARKING_CURRENT, MARKING_CURRENT_NONEMPTY, MARKING_OCCURRENCE,
-};
+use crate::system::{LINK_MARKINGS, MARKING_CURRENT, MARKING_CURRENT_NONEMPTY, MARKING_OCCURRENCE};
 
 #[doc = "`pub type CarriedMarkings`"]
 pub type CarriedMarkings = BTreeMap<String, BTreeSet<String>>;
@@ -23,7 +21,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<CarriedMarkings, CellError> {
         self.check_live()?;
         let model = self.model();
-        if crate::history_selection::storage_root(object_type, model.chain(object_type)?).is_none() {
+        if crate::history_selection::storage_root(object_type, model.chain(object_type)?).is_none()
+        {
             return Err(CellError::UnknownObjectType(object_type.to_owned()));
         }
         let mut carried: CarriedMarkings = model

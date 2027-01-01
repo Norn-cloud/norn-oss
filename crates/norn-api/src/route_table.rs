@@ -429,9 +429,7 @@ pub fn http_body_bytes(method: &str, path: &str) -> usize {
     };
     if matches!(
         route.template,
-        "/v1/cell/definitions:plan"
-            | "/v1/cell/definitions:apply"
-            | "/v1/cell/definitions:propose"
+        "/v1/cell/definitions:plan" | "/v1/cell/definitions:apply" | "/v1/cell/definitions:propose"
     ) {
         route.max_body_bytes
     } else {

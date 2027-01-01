@@ -203,7 +203,10 @@ fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
                     told.to_string(),
                     format!("{stage} {role} {} {}", request.method, request.path),
                 );
-                println!("{what} => {status} {}", told.chars().take(420).collect::<String>());
+                println!(
+                    "{what} => {status} {}",
+                    told.chars().take(420).collect::<String>()
+                );
                 for secret in hidden(stage, role) {
                     assert!(!told.contains(secret), "{what} shows {secret}: {told}");
                 }

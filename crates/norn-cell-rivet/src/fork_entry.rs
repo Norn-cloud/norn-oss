@@ -6,7 +6,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use norn_api::fork_access::{ForkAnswer, ForkQuestion};
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
-use norn_api::{HttpRequest, HttpResponse, LocalActor};
+use norn_api::{HttpRequest, HttpResponse};
 use rivetkit::client::GetOptions;
 use rivetkit::{Ctx, Request, Response};
 use tokio::sync::Mutex;
@@ -136,7 +136,8 @@ impl CellActor {
         request: &HttpRequest,
     ) -> Result<(), HttpResponse> {
         let denied = || HttpResponse::refusal(&norn_api::authz::read_denied());
-        let asked = ForkQuestion::read(&request.body).map_err(|refusal| HttpResponse::refusal(&refusal))?;
+        let asked =
+            ForkQuestion::read(&request.body).map_err(|refusal| HttpResponse::refusal(&refusal))?;
         let Some([fork]) = request.headers.get(FORK_HEADER).map(Vec::as_slice) else {
             return Err(denied());
         };
@@ -175,9 +176,10 @@ impl CellActor {
             .await
             .map_err(refused)?
             .ok_or_else(|| refused(norn_api::authz::read_denied()))?;
-        let place = self.cell.enter(Some(&person)).ok_or_else(|| {
-            Box::new(unavailable_response("too many requests are waiting"))
-        })?;
+        let place = self
+            .cell
+            .enter(Some(&person))
+            .ok_or_else(|| Box::new(unavailable_response("too many requests are waiting")))?;
         let _alone = self.entry.alone().await;
         let asked = self.entry.asked.fetch_add(1, Ordering::Relaxed);
         let nonce = format!("{}/{now}/{asked}", ctx.actor_id());

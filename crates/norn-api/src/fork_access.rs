@@ -385,11 +385,16 @@ pub fn answer<E: SqlEngine>(
         let mut start = None;
         let (marking_ids, held, definitions) = locked(host, &access, &mut start, |reader| {
             Ok((
-                host.marking_catalog(reader)?.keys().cloned().collect::<Vec<_>>(),
+                host.marking_catalog(reader)?
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 reader
                     .holds_receipt(&question.horizon)
                     .map_err(Refusal::host)?,
-                reader.active_definitions_identity().map_err(Refusal::host)?,
+                reader
+                    .active_definitions_identity()
+                    .map_err(Refusal::host)?,
             ))
         })?;
         if !held {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::{
     authz::{
-        AccessRequest, AutomationGrantRequest, Authorizer, Operation, ReadCapability, ReadRequest,
+        AccessRequest, Authorizer, AutomationGrantRequest, Operation, ReadCapability, ReadRequest,
         RefusalDetailRequest, VerifiedAutomationGrant, read_denied,
     },
     declared_reads::ROW_MARKER,
@@ -104,9 +104,7 @@ impl Lineage {
 
 fn certified(plan: &Plan, reached: &BTreeSet<String>, whole: impl Fn(&str) -> bool) -> bool {
     let names: Vec<&str> = reached.iter().map(String::as_str).collect();
-    let node = |name: &str| {
-        names.binary_search(&name).unwrap_or(names.len())
-    };
+    let node = |name: &str| names.binary_search(&name).unwrap_or(names.len());
     let asked: Vec<usize> = plan.reading.asked.iter().map(|name| node(name)).collect();
     let edges: Vec<(usize, usize)> = names
         .iter()
@@ -152,7 +150,9 @@ pub(crate) fn judge(plan: &Plan, digest: &str, answer: ForkAnswer) -> Result<Mai
         .iter()
         .map(|name| (name.clone(), told(&answer, name)))
         .collect();
-    let changed = reached.iter().any(|name| plan.lineage.changed.contains(name));
+    let changed = reached
+        .iter()
+        .any(|name| plan.lineage.changed.contains(name));
     let whole = certified(plan, &reached, |name| {
         sights.get(name).map(grade) == Some(Sight::Whole)
     });
@@ -251,7 +251,8 @@ pub(crate) fn conceal(
         })
         .cloned()
         .collect();
-    row.values.retain(|property, _value| !hidden.contains(property));
+    row.values
+        .retain(|property, _value| !hidden.contains(property));
     hidden.into_iter().collect()
 }
 

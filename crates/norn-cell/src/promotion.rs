@@ -6,10 +6,8 @@ use serde_json::{Value, json};
 
 use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
+use crate::promotion_core::{Approver, Evidence, Outcome, approved, one_is_enough, outcome};
 pub use crate::promotion_core::{Decision, Rule};
-use crate::promotion_core::{
-    Approver, Evidence, Outcome, approved, one_is_enough, outcome,
-};
 use crate::read::{HostReader, LedgerHead};
 use crate::store::install::DefinitionSnapshot;
 use crate::store::{DefinitionInstallContext, HostStore, InstalledDefinitionSet};
@@ -609,7 +607,9 @@ impl<E: SqlEngine> HostStore<E> {
                 .as_ref()
                 .filter(|review| review.terms() == terms)
                 .ok_or(CellError::ComputeRefused(NEEDS_FRESH_REVIEW))?;
-            if !inputs_hold(&self.conn, &self.read(), review, || Ok(review.dates.clone()))? {
+            if !inputs_hold(&self.conn, &self.read(), review, || {
+                Ok(review.dates.clone())
+            })? {
                 return Err(CellError::ComputeRefused(NEEDS_FRESH_REVIEW));
             }
             if let Some(held) = &change.approval
