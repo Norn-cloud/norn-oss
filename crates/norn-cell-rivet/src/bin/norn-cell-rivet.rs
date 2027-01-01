@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use axum::serve::ListenerExt as _;
 use norn_api::http_server::install_post_quantum_tls_provider;
+use norn_api::live::HeldBudget;
 use norn_cell_rivet::actor::{install_live_updates, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
@@ -102,6 +103,11 @@ async fn main() -> Result<()> {
     )
     .map_err(anyhow::Error::msg)?;
     install_live_updates(live_updates);
+    if let Ok(raw) = std::env::var("NORN_LIVE_CACHE_MIB") {
+        let mib = raw.trim().parse().context("invalid NORN_LIVE_CACHE_MIB")?;
+        HeldBudget::limit_process(mib).map_err(anyhow::Error::msg)?;
+    }
+    let live_cache_bytes = HeldBudget::process_use().byte_limit;
     let shutdown = CancellationToken::new();
     let (probe, status) = tokio::sync::watch::channel(None);
     let router = Arc::new(
@@ -119,7 +125,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, live_updates, warning, unused_key, unused_git, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, live_cache_bytes, warning, unused_key, unused_git, "norn-cell-rivet serving");
     let listener = listener.tap_io(|link| {
         if let Err(error) = link.set_nodelay(true) {
             tracing::debug!(%error, "a connection keeps its write delay");

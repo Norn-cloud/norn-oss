@@ -71,7 +71,7 @@ impl FrameReader {
                     let end = filled.saturating_add(wanted);
                     let place = self.bytes.get_mut(filled..end).ok_or(BROKEN_FRAME)?;
                     place.copy_from_slice(now);
-                    self.filled = u8::try_from(end).map_err(|_| BROKEN_FRAME)?;
+                    self.filled = u8::try_from(end).map_err(|_err| BROKEN_FRAME)?;
                     *input = later;
                 }
             }
@@ -235,7 +235,7 @@ impl Messages {
             _ if !head.fin => None,
             _ => {
                 let message = String::from_utf8(std::mem::take(&mut self.message));
-                Some(Said::Text(message.map_err(|_| (1007, "not JSON"))?))
+                Some(Said::Text(message.map_err(|_err| (1007, "not JSON"))?))
             }
         })
     }

@@ -118,7 +118,7 @@ impl RequestReader {
 
     fn read_line(&mut self, bytes: &[u8]) -> Result<bool, HttpResponse> {
         let text =
-            std::str::from_utf8(bytes).map_err(|_| invalid("HTTP head is not valid UTF-8"))?;
+            std::str::from_utf8(bytes).map_err(|_err| invalid("HTTP head is not valid UTF-8"))?;
         let line = text
             .strip_suffix("\r\n")
             .ok_or_else(|| invalid("HTTP/1.1 lines must end with CRLF"))?;
@@ -187,7 +187,7 @@ impl RequestReader {
             return Err(invalid("malformed HTTP/1.1 request line"));
         };
         let body =
-            String::from_utf8(body).map_err(|_| invalid("request body is not valid UTF-8"))?;
+            String::from_utf8(body).map_err(|_err| invalid("request body is not valid UTF-8"))?;
         let (path, query) = start
             .target
             .split_once('?')
@@ -363,6 +363,7 @@ const fn status_reason(status: u16) -> &'static str {
     }
 }
 
+#[must_use]
 pub fn synthetic_refusal(
     status: u16,
     code: &str,
@@ -382,6 +383,7 @@ pub fn synthetic_refusal(
     HttpResponse::json(status, body)
 }
 
+#[must_use]
 pub fn request_timeout_response() -> HttpResponse {
     synthetic_refusal(
         408,

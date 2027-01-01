@@ -201,7 +201,8 @@ pub(crate) fn read_head(bytes: &[u8], masked: bool) -> HeadRead {
         number(bytes, 2, digits)
     };
     if (digits == 2 && length < 126)
-        || (digits == 8 && (length < 65_536 || length >= 0x8000_0000_0000_0000))
+        || (digits == 8 && length < 65_536)
+        || (digits == 8 && length >= 0x8000_0000_0000_0000)
     {
         return HeadRead::Refused;
     }
@@ -293,6 +294,7 @@ fn last_digit(value: u64) -> (u64, u8) {
             fin, opcode, key: None, length, size: written.text().len() as usize,
         }),
 ))]
+#[must_use]
 pub fn write_head(fin: bool, opcode: u8, length: u64) -> Option<Written> {
     let control = opcode >= 8;
     if (opcode > 2 && !control)
@@ -346,6 +348,7 @@ pub fn write_head(fin: bool, opcode: u8, length: u64) -> Option<Written> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Written {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r@ == self.text()))]
+    #[must_use]
     pub fn bytes(&self) -> &[u8] {
         #[cfg(verus_keep_ghost)]
         proof! {

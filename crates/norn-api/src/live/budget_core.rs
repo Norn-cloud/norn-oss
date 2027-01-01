@@ -155,7 +155,8 @@ impl Ledger {
     pub(crate) fn admit(&mut self, bytes: usize) -> Option<Ticket> {
         let used = self.used.checked_add(bytes)?;
         if let Some(place) = self.free.pop() {
-            if let Some(slot) = self.slots.get_mut(place) {
+            let free = self.slots.get_mut(place);
+            if let Some(slot) = free {
                 let turn = slot.turn;
                 let taken = Slot {
                     bytes,

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
+use norn_api::live::HeldBudget;
 use norn_api::local_cell::LocalCell;
 use norn_api::runtime::{HttpRequest, HttpResponse};
 use serde_json::json;
@@ -71,6 +72,9 @@ struct ServeRunArgs {
     #[doc = " Permit a non-loopback --bind (put TLS in front of it)."]
     #[arg(long)]
     allow_non_loopback: bool,
+    #[doc = " Memory for answers that live connections share, in MiB (default 256)."]
+    #[arg(long, value_name = "MIB")]
+    live_cache_mib: Option<usize>,
     #[command(flatten)]
     auth: ServeAuthArgs,
     #[command(flatten)]
@@ -309,6 +313,9 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(addr) => addr,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
+    if let Some(Err(err)) = run.live_cache_mib.map(HeldBudget::limit_process) {
+        return CommandOutput::usage_or_io_error(err);
+    }
     let scope = super::local_scope(org, env);
     let resolver = match configure_auth(&run.auth, &scope) {
         Ok(resolver) => resolver,

@@ -2471,8 +2471,8 @@
       "law": "execution-refinement",
       "module": "crates/norn-api/src/ws_frame_core.rs",
       "function": "read_head",
-      "before": "|| length >= 0x8000_0000_0000_0000))",
-      "after": "))"
+      "before": "        || (digits == 8 && length >= 0x8000_0000_0000_0000)\n",
+      "after": ""
     },
     {
       "name": "ask-too-few-head-bytes",

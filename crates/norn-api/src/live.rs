@@ -32,7 +32,7 @@ mod room;
 mod sign_in;
 mod text;
 
-pub use budget::HeldBudget;
+pub use budget::{HeldBudget, HeldUse};
 use budget::{Shelf, hit};
 use budget_core::Ticket;
 use changes::{Document, quoted};

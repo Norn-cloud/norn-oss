@@ -91,7 +91,7 @@ fn cells_share_one_budget_without_sharing_an_answer(tc: hegel::TestCase) {
             }
         }
         let held = shops.iter().map(|shop: &Shop| shop.reads.held_bytes());
-        assert_eq!(budget.used(), held.sum::<usize>());
+        assert_eq!(budget.bytes_used(), held.sum::<usize>());
     }
     for shop in &mut shops {
         shop.screens.clear();
@@ -101,10 +101,10 @@ fn cells_share_one_budget_without_sharing_an_answer(tc: hegel::TestCase) {
         let _left = last.open(0, page);
     }
     assert!(
-        budget.used() <= limit.saturating_mul(2),
+        budget.bytes_used() <= limit.saturating_mul(2),
         "{}",
-        budget.used()
+        budget.bytes_used()
     );
     drop((shops, last));
-    assert_eq!(budget.used(), 0);
+    assert_eq!(budget.bytes_used(), 0);
 }

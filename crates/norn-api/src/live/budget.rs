@@ -8,11 +8,15 @@ use super::budget_core::{Ledger, Ticket};
 use super::{Held, Line, Question};
 
 const MAX_LINES: usize = 1_024;
-const MAX_PROCESS_BYTES: usize = 256 * 1_024 * 1_024;
+const MIB: usize = 1_024 * 1_024;
+const MAX_PROCESS_MIB: usize = 256;
+const MOST_PROCESS_MIB: usize = 64 * 1_024;
 const TRIM_STEP: usize = 2 * 1_024 * 1_024;
 const MAX_REMEMBERED: usize = 1_024;
 const MOST_HITS: u8 = 3;
 const SMALL_SHARE: usize = 10;
+
+static SHARED: OnceLock<Arc<HeldBudget>> = OnceLock::new();
 
 type Lines = HashMap<u64, Vec<Arc<Line>>>;
 
@@ -28,6 +32,12 @@ struct Queues {
     main: VecDeque<Entry>,
     remembered: VecDeque<(u64, u64)>,
     trimmed: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldUse {
+    pub bytes_used: usize,
+    pub byte_limit: usize,
 }
 
 pub struct HeldBudget {
@@ -80,8 +90,31 @@ impl HeldBudget {
     }
 
     pub(super) fn of_process() -> Arc<Self> {
-        static SHARED: OnceLock<Arc<HeldBudget>> = OnceLock::new();
-        Arc::clone(SHARED.get_or_init(|| Arc::new(Self::new(MAX_PROCESS_BYTES))))
+        let usual = || Arc::new(Self::new(MAX_PROCESS_MIB.saturating_mul(MIB)));
+        Arc::clone(SHARED.get_or_init(usual))
+    }
+
+    pub fn limit_process(mib: usize) -> Result<(), &'static str> {
+        if !(1..=MOST_PROCESS_MIB).contains(&mib) {
+            return Err("the live read limit is 1 to 65536 MiB");
+        }
+        let chosen = Arc::new(Self::new(mib.saturating_mul(MIB)));
+        SHARED
+            .set(chosen)
+            .map_err(|_kept| "the live read limit is set once, before the first live read")
+    }
+
+    #[must_use]
+    pub fn process_use() -> HeldUse {
+        Self::of_process().in_use()
+    }
+
+    #[must_use]
+    pub fn in_use(&self) -> HeldUse {
+        HeldUse {
+            bytes_used: self.bytes_used(),
+            byte_limit: self.limit,
+        }
     }
 
     fn queues(&self) -> MutexGuard<'_, Queues> {
@@ -89,7 +122,7 @@ impl HeldBudget {
     }
 
     #[must_use]
-    pub fn used(&self) -> usize {
+    pub fn bytes_used(&self) -> usize {
         self.queues().ledger.used()
     }
 
@@ -162,7 +195,7 @@ impl HeldBudget {
                 }
             }
         }
-        self.used() <= self.limit
+        self.bytes_used() <= self.limit
     }
 
     fn next(&self) -> Option<(Entry, Queue)> {

@@ -72,7 +72,7 @@
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
   "crates/norn-api/src/ws_frame_core.rs": {
-    "@specification": "2340956b842570404d2461a1733c155709dbe1470b4179c2c4b0742cbfd3bccc",
+    "@specification": "8e7712040ac7fc5920702a6c2ed08bf248e775d62dd20b716d24ce201397c529",
     "Written::bytes": "r => ensures r@ == self.text()",
     "gathered": "r => ensures\n    r is None <==> held + more > limit,\n    r matches Some(total) ==> total == held + more,",
     "last_digit": "r => ensures\n    r.0 == value / 256,\n    r.1 == value % 256,",
