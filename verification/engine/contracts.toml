@@ -36,8 +36,8 @@ assumptions = ["explicit conformance feature", "trusted WASM harness"]
 [layers.source]
 requires = []
 laws = ["deterministic-extraction", "canonical-roundtrip", "scope-and-identity", "pack-composition"]
-sources = ["crates/norn-api/foundation.rs", "crates/norn-api/src/provision.rs", "crates/norn-cell-rivet/build.rs", "crates/norn-cli/build.rs", "crates/norn-authoring/src/program.rs", "crates/norn-authoring/src/imports.rs", "crates/norn-canonical/src/lib.rs", "crates/norn-ir/src/i18n.rs", "crates/norn-ir/src/marking.rs", "crates/norn-ir/src/v2/integrity.rs", "crates/norn-cli/src/authoring/base_packs.rs", "crates/norn-checker/src/ifc/v2/lattice.rs"]
-units = ["crates/norn-ir/src/artifact_governance.rs", "crates/norn-ir/src/i18n_core.rs", "crates/norn-ir/src/marking_core.rs", "crates/norn-ir/src/v2/integrity.rs"]
+sources = ["crates/norn-api/foundation.rs", "crates/norn-api/src/provision.rs", "crates/norn-api/src/label_routes.rs", "crates/norn-cell-rivet/build.rs", "crates/norn-cli/build.rs", "crates/norn-authoring/src/program.rs", "crates/norn-authoring/src/imports.rs", "crates/norn-canonical/src/lib.rs", "crates/norn-ir/src/i18n.rs", "crates/norn-ir/src/labels.rs", "crates/norn-ir/src/marking.rs", "crates/norn-ir/src/v2/integrity.rs", "crates/norn-cli/src/authoring/base_packs.rs", "crates/norn-checker/src/ifc/v2/lattice.rs"]
+units = ["crates/norn-ir/src/artifact_governance.rs", "crates/norn-ir/src/i18n_core.rs", "crates/norn-ir/src/labels_core.rs", "crates/norn-ir/src/marking_core.rs", "crates/norn-ir/src/v2/integrity.rs"]
 gap = "Correspondence from typed source, imported packs and ordered foundation artifacts to admitted IR and the deployed bundle"
 
 [layers.source.callers]
@@ -47,6 +47,8 @@ gap = "Correspondence from typed source, imported packs and ordered foundation a
 "crates/norn-ir/src/marking_core.rs#join_strongest" = ["crates/norn-ir/src/marking.rs::MaskPolicy::strongest"]
 "crates/norn-ir/src/marking_core.rs#mask_strength" = ["crates/norn-ir/src/marking.rs::MaskPolicy::strength"]
 "crates/norn-ir/src/marking_core.rs#mask_weakened_by" = ["crates/norn-ir/src/marking.rs::MaskPolicy::weakened_by"]
+"crates/norn-ir/src/labels_core.rs#select_locale_index" = ["crates/norn-api/src/label_routes.rs::select_locale"]
+"crates/norn-ir/src/labels_core.rs#winning_layer_index" = ["crates/norn-ir/src/labels.rs::resolve"]
 "crates/norn-ir/src/v2/integrity.rs#integrity_flows_to" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::flows_to"]
 
 [layers.checker]

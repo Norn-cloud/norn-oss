@@ -1160,12 +1160,12 @@ fn scan_view_rows<E: SqlEngine>(
                     rows,
                     row_keys,
                     exhausted: false,
-                    version: start.map_or(0, |(version, _)| version),
+                    version: start.map_or(0, |version| version.commit),
                     revision: revision.flatten(),
                 });
             }
         }
-        if lookup.is_none() && reduce(&rows, examined, start.map_or(0, |(version, _)| version))? {
+        if lookup.is_none() && reduce(&rows, examined, start.map_or(0, |version| version.commit))? {
             rows.clear();
             row_keys.clear();
         }
@@ -1174,7 +1174,7 @@ fn scan_view_rows<E: SqlEngine>(
                 rows,
                 row_keys,
                 exhausted: true,
-                version: start.map_or(0, |(version, _)| version),
+                version: start.map_or(0, |version| version.commit),
                 revision: revision.flatten(),
             });
         }

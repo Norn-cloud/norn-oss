@@ -131,7 +131,7 @@ fn permitted<E: SqlEngine>(
             |name, scope| visibility.whole_type(name, scope),
         )
     })?;
-    Ok(tally.zip(start.map(|(version, _)| version)))
+    Ok(tally.zip(start.map(|version| version.commit)))
 }
 
 pub(super) fn report_unanswered<E: SqlEngine>(
