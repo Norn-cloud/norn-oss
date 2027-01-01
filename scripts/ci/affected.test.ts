@@ -61,8 +61,9 @@ import {
 } from "./moon-crates.ts"
 import { mbxNamespaceForGroup, stripMbxIncompatibleRustflags } from "./moon-group.ts"
 import { assignStudioShards, parseShardSpec, selectStudioShard } from "./studio-shards.ts"
-import { CACHE_CREDENTIAL_KEYS, checksCacheEnv, matchesWithNativeCache, nativeCacheEnv, stripCacheCredentials } from "./task-env.ts"
+import { CACHE_CREDENTIAL_KEYS, checksCacheEnv, matchesWithNativeCache, nativeCacheEnv, runDocTests, stripCacheCredentials } from "./task-env.ts"
 import {
+  chmodSync,
   type AppError,
   Result,
   ScriptError,
@@ -2793,6 +2794,31 @@ describe("GraphDrift", () => {
           ])
         })
       }),
+    ))
+
+  test("doc tests run without the compiler cache settings that their build keeps", () =>
+    Effect.runPromise(
+      withTempDir("doc-tests-", root =>
+        Effect.gen(function* () {
+          const real = join(root, "it's rustdoc")
+          writeFile(root, "it's rustdoc", `#!/bin/sh\nenv > "${root}/seen"\nprintf '%s\\n' "$@" > "${root}/args"\nexit 3\n`)
+          chmodSync(real, 0o755)
+          const env: Record<string, string> = { PATH: "/usr/bin:/bin", KEPT: "yes", RUSTDOC: real }
+          for (const key of CACHE_CREDENTIAL_KEYS) env[key] = "secret"
+          const code = yield* runDocTests(
+            ["sh", "-c", `env > "${root}/build"; "$RUSTDOC" --test "a b"`],
+            { cwd: root, env },
+          )
+          assert.equal(code, 3)
+          const names = (file: string) => new Set(readFileSync(join(root, file), "utf8").split("\n").map(line => line.split("=")[0]!))
+          assert(names("seen").has("KEPT"))
+          for (const key of CACHE_CREDENTIAL_KEYS) {
+            assert(names("build").has(key), key)
+            assert(!names("seen").has(key), key)
+          }
+          assert.equal(readFileSync(join(root, "args"), "utf8"), "--test\na b\n")
+        }),
+      ),
     ))
 
   test("stripCacheCredentials removes all remote cache credential keys while preserving other env vars", () => {

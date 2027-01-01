@@ -2,6 +2,7 @@ import { join } from "node:path"
 import {
   type AppError,
   Effect,
+  type EnvMap,
   ScriptError,
   currentEnv,
   currentProcess,
@@ -11,7 +12,21 @@ import {
   runMain,
   withTempDir,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, ensureTool, withChecksCache } from "./task-env.ts"
+import { checksCacheEnv, defaultCargoTargetDir, ensureTool, stripCacheCredentials } from "./task-env.ts"
+
+function buildThenTest(
+  lane: string,
+  cargo: readonly [string, ...string[]],
+  testArgs: readonly string[],
+  opts: { readonly cwd: string; readonly env: EnvMap },
+): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const env = yield* checksCacheEnv(lane, opts)
+    const built = yield* runInherit([...cargo, "--no-run"], { cwd: opts.cwd, env })
+    if (built !== 0) return built
+    return yield* runInherit([...cargo, ...testArgs], { cwd: opts.cwd, env: stripCacheCredentials(env) })
+  })
+}
 
 export function runWasmParity(argv: readonly string[]): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
@@ -58,9 +73,10 @@ export function runWasmParity(argv: readonly string[]): Effect.Effect<number, Ap
 
         if (mode === "all" || mode === "--checker") {
           yield* removePath(checkerOut)
-          const code = yield* withChecksCache(
+          const code = yield* buildThenTest(
             "checker",
-            ["cargo", "test", "--locked", "--profile", profile, "-p", "norn-checker-wasm", "--test", "parity", "--", "--test-threads=1"],
+            ["cargo", "test", "--locked", "--profile", profile, "-p", "norn-checker-wasm", "--test", "parity"],
+            ["--", "--test-threads=1"],
             { cwd, env: runEnv },
           )
           if (code !== 0) return code
@@ -68,9 +84,10 @@ export function runWasmParity(argv: readonly string[]): Effect.Effect<number, Ap
 
         if (mode === "all" || mode === "--cell") {
           yield* removePath(cellOut)
-          const code = yield* withChecksCache(
+          const code = yield* buildThenTest(
             "cell",
             ["cargo", "test", "--locked", "--profile", profile, "-p", "norn-cell-wasm"],
+            [],
             { cwd, env: runEnv },
           )
           if (code !== 0) return code
