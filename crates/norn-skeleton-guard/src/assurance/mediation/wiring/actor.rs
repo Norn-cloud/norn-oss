@@ -144,10 +144,10 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
     }") && exact(file, "search_disclosure", "{
         if row.version != Some(version) || row.values.is_none() { return None; }
         let restricted: BTreeSet<_> = row.withheld_properties.iter().chain(row.masked.keys()).cloned().collect();
-        if !restricted.is_empty() && (query.mode != SearchMode::Trigram
-            || query.filters.iter().any(|predicate| restricted.contains(predicate.field())))
-        { return None; }
-        Some(SearchDisclosure { row, restricted, version, location, })
+        if query.filters.iter().any(|predicate| restricted.contains(predicate.field())) { return None; }
+        Some(SearchDisclosure {
+            row, restricted, reads_whole_text: query.mode != SearchMode::Trigram, version, location,
+        })
     }") && binds_projection_request(file)
     && exact(file, "search_disclosures", r#"{
         let unavailable = || SearchError::Storage("cell disclosure unavailable".to_owned());
@@ -241,13 +241,24 @@ fn binds_exact_document_location(file: &syn::File) -> bool {
             visibility.revoke_doc(&candidate.0, &candidate.1);
             return;
         }
+        let hidden: BTreeSet<String> = indexed
+            .text_fields
+            .keys()
+            .chain(indexed.filter_fields.keys())
+            .filter(|field| self.restricted.contains(*field))
+            .cloned()
+            .collect();
+        if self.reads_whole_text && !hidden.is_empty() {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        }
         visibility.bind_projection(
             candidate,
             self.location,
             self.version,
             indexed,
             values,
-            &self.restricted,
+            &hidden,
         );
     }",
     )
@@ -565,7 +576,13 @@ mod tests {
                 ("chain(row.masked.keys())", "chain(std::iter::empty())"),
                 ("query.mode != SearchMode::Trigram", "false"),
                 ("restricted.contains(predicate.field())", "false"),
-                ("&self.restricted,", "&BTreeSet::new(),"),
+                ("self.restricted.contains(*field)", "false"),
+                (
+                    "chain(indexed.filter_fields.keys())",
+                    "chain(std::iter::empty())",
+                ),
+                ("self.reads_whole_text && !hidden.is_empty()", "false"),
+                ("&hidden,", "&BTreeSet::new(),"),
             ],
         );
     }

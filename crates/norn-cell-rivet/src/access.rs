@@ -172,6 +172,7 @@ pub(crate) async fn admit(
 pub(crate) struct SearchDisclosure {
     row: NornQueriedRecord,
     restricted: BTreeSet<String>,
+    reads_whole_text: bool,
     version: u64,
     location: (usize, u32),
 }
@@ -195,13 +196,24 @@ impl SearchDisclosure {
             visibility.revoke_doc(&candidate.0, &candidate.1);
             return;
         }
+        let hidden: BTreeSet<String> = indexed
+            .text_fields
+            .keys()
+            .chain(indexed.filter_fields.keys())
+            .filter(|field| self.restricted.contains(*field))
+            .cloned()
+            .collect();
+        if self.reads_whole_text && !hidden.is_empty() {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        }
         visibility.bind_projection(
             candidate,
             self.location,
             self.version,
             indexed,
             values,
-            &self.restricted,
+            &hidden,
         );
     }
 }
@@ -428,18 +440,17 @@ fn search_disclosure(
         .chain(row.masked.keys())
         .cloned()
         .collect();
-    if !restricted.is_empty()
-        && (query.mode != SearchMode::Trigram
-            || query
-                .filters
-                .iter()
-                .any(|predicate| restricted.contains(predicate.field())))
+    if query
+        .filters
+        .iter()
+        .any(|predicate| restricted.contains(predicate.field()))
     {
         return None;
     }
     Some(SearchDisclosure {
         row,
         restricted,
+        reads_whole_text: query.mode != SearchMode::Trigram,
         version,
         location,
     })
@@ -512,6 +523,69 @@ mod tests {
     use norn_cell::search::{AuthorizedCorpus, DocMetaBlock, DocMetaEntry};
 
     #[test]
+    fn a_hidden_field_stops_a_word_search_only_when_it_is_stored() {
+        let named = |fields: u8| -> BTreeSet<String> {
+            ["a", "b", "c"]
+                .iter()
+                .enumerate()
+                .filter(|(place, _)| fields & (1 << place) != 0)
+                .map(|(_, name)| (*name).to_owned())
+                .collect()
+        };
+        let cases = (0..512_u16).flat_map(|fields| [(fields, true), (fields, false)]);
+        let checked = crate::check_oracle(cases, |(fields, reads_whole_text)| {
+            let part = |from: u16| named(u8::try_from((fields >> from) & 7).unwrap_or(0));
+            let (texts, filters, restricted) = (part(0), part(3), part(6));
+            let held = |names: &BTreeSet<String>| -> BTreeMap<String, String> {
+                names
+                    .iter()
+                    .map(|name| (name.clone(), "x".to_owned()))
+                    .collect()
+            };
+            let docs = BTreeMap::from([(
+                (0, 0),
+                StoredDocFields {
+                    doc_id: 0,
+                    text_fields: held(&texts),
+                    filter_fields: held(&filters),
+                },
+            )]);
+            let values = ["a", "b", "c"].map(|name| (name.to_owned(), "x".into()));
+            let shown = values
+                .into_iter()
+                .filter(|(name, _)| !restricted.contains(name));
+            let disclosure = SearchDisclosure {
+                row: NornQueriedRecord {
+                    object_type: "Note".to_owned(),
+                    id: "n".to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    version: Some(1),
+                    values: Some(shown.collect()),
+                    withheld: false,
+                    withheld_properties: restricted.iter().cloned().collect(),
+                    masked: BTreeMap::new(),
+                },
+                restricted: restricted.clone(),
+                reads_whole_text,
+                version: 1,
+                location: (0, 0),
+            };
+            let mut visibility = VisibilitySet::empty();
+            disclosure.bind(&docs, &mut visibility);
+            let hides = texts.union(&filters).any(|name| restricted.contains(name));
+            let has_text = texts.iter().any(|name| !restricted.contains(name));
+            let found = visibility.permits_doc("Note", "n");
+            assert_eq!(found, has_text && !(reads_whole_text && hides));
+            for name in &restricted {
+                let stored = texts.contains(name) || filters.contains(name);
+                assert!(!found || !stored || !visibility.permits_field("Note", "n", name));
+            }
+            Ok::<(), std::convert::Infallible>(())
+        });
+        let Ok(()) = checked;
+    }
+
+    #[test]
     fn search_projection_requires_the_same_revision_segment_and_document() {
         let docs = BTreeMap::from([(
             (2, 7),
@@ -563,6 +637,7 @@ mod tests {
                     masked: BTreeMap::new(),
                 },
                 restricted: BTreeSet::new(),
+                reads_whole_text: true,
                 version: 3,
                 location,
             };
