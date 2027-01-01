@@ -1540,11 +1540,11 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
                 let eq_guard = RulePayloadV3 {
                     rule_id: "acme.guarded.eq".to_owned(),
                     rule_version: RuleVersionV3::V3,
-                    params: params_map(&[("debit", p_ty.clone()), ("credit", p_ty.clone())]),
+                    params: params_map(&[("credit", p_ty.clone()), ("debit", p_ty.clone())]),
                     output: CoreType::Bool,
                     slice: Vec::new(),
                     program: CoreProgram {
-                        params: params_vec(&[("debit", p_ty.clone()), ("credit", p_ty.clone())]),
+                        params: params_vec(&[("credit", p_ty.clone()), ("debit", p_ty.clone())]),
                         tables: IdxVec::new(),
                         body: Block {
                             lets: vec![
