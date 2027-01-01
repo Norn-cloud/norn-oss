@@ -220,6 +220,9 @@ impl<'a> SetPasses<'a> {
             let mut findings = crate::v2_ext::check_scoped(artifacts, base, views);
             findings.extend(crate::v2_ext::interfaces::check(artifacts, base));
             findings.extend(crate::v2_ext::link_fields::check(artifacts, base));
+            findings.extend(crate::obligations::conservation::check_artifact_set(
+                artifacts, base,
+            ));
             findings
         }));
         early.extend(observe.when(

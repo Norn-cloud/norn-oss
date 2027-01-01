@@ -30,10 +30,10 @@ pub struct ProofReport {
     pub laws: BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
     pub evidence: Vec<Evidence>,
     certificates: BTreeMap<(String, String), (String, LawCertificate)>,
+    balance_certificates:
+        BTreeMap<(String, String), (String, super::conservation::BalanceCertificate)>,
     violations: BTreeMap<(String, String), Violation>,
     base: Option<String>,
-    pub certified_ledgers: Vec<String>,
-    pub certified_quantity_actions: usize,
     evidence_index: BTreeMap<(String, String), usize>,
 }
 
@@ -42,10 +42,9 @@ impl PartialEq for ProofReport {
         self.laws == other.laws
             && self.evidence == other.evidence
             && self.certificates == other.certificates
+            && self.balance_certificates == other.balance_certificates
             && self.violations == other.violations
             && self.base == other.base
-            && self.certified_ledgers == other.certified_ledgers
-            && self.certified_quantity_actions == other.certified_quantity_actions
     }
 }
 
@@ -123,12 +122,28 @@ impl ProofReport {
     }
 
     #[must_use]
+    pub fn balance_certificate(
+        &self,
+        artifact: &str,
+        member: &str,
+    ) -> Option<&super::conservation::BalanceCertificate> {
+        self.balance_certificates
+            .get(&(artifact.to_owned(), member.to_owned()))
+            .map(|(_, cert)| cert)
+    }
+
+    #[must_use]
     pub fn law_receipts(
         &self,
         artifacts: &[ArtifactEnvelope],
     ) -> Vec<crate::law_honesty::LawReceiptEntry> {
         let mut entries = crate::law_honesty::classify_law_honesty(artifacts);
-        let relevant = self.certificates.keys().map(|(id, _)| id.clone()).collect();
+        let relevant = self
+            .certificates
+            .keys()
+            .chain(self.balance_certificates.keys())
+            .map(|(id, _)| id.clone())
+            .collect();
         let set = ArtifactSet::new(artifacts, self.base.clone(), &relevant);
         for entry in &mut entries {
             if entry.proof == LawProofStatus::Unknown {
@@ -149,6 +164,18 @@ impl ProofReport {
                 } else {
                     ". Every declared action that creates or writes this object keeps the predicate true. Writes from outside the declared actions rely on the runtime check."
                 });
+            } else if let Some((digest, _)) = self.balance_certificates.get(&key)
+                && set.current(&entry.artifact_id, digest)
+            {
+                entry.proof = LawProofStatus::CheckedProof;
+                entry.evidence_digest = Some(digest.clone());
+                let reason = entry.reason.get_or_insert_default();
+                if let Some(enforcement) = reason.strip_suffix(", not proved") {
+                    reason.truncate(enforcement.len());
+                }
+                reason.push_str(
+                    ". Every declared action writing signed ledger effects balances to zero per event and currency.",
+                );
             } else {
                 entry.proof = LawProofStatus::Unknown;
                 entry
@@ -327,6 +354,48 @@ pub fn prove_admitted_artifact_set(
             report.certificates.insert((artifact, id), (digest, bundle));
         } else {
             report.record_law_proof(&artifact, &id, LawProofStatus::Unknown, None);
+        }
+    }
+    let base_digests: BTreeMap<String, Option<String>> = base
+        .iter()
+        .filter(|a| a.kind() == norn_ir::ArtifactKind::Law)
+        .map(|a| (a.artifact_id.clone(), super::exact_artifact_digest(a).ok()))
+        .collect();
+    let balance_digest = |artifact_id: &str| -> Option<String> {
+        if let Some(digest) = set.with_writers(artifact_id) {
+            return Some(digest);
+        }
+        let own = base_digests.get(artifact_id)?.as_ref()?;
+        let parts = [own, set.all.as_ref()?, set.base.as_ref()?];
+        super::exact_commitment(
+            b"norn-checker/inductive-law/1",
+            &parts.map(String::as_bytes),
+        )
+        .ok()
+    };
+    for (artifact, id, outcome) in
+        super::conservation::certify_for_report(artifacts, base, &balance_digest)
+    {
+        match outcome {
+            super::conservation::ConservationOutcome::Certified(cert) => {
+                let digest = cert.assembly_digest().to_owned();
+                report.record_law_proof(
+                    &artifact,
+                    &id,
+                    LawProofStatus::CheckedProof,
+                    Some(digest.clone()),
+                );
+                report
+                    .balance_certificates
+                    .insert((artifact, id), (digest, cert));
+            }
+            super::conservation::ConservationOutcome::Violated(violation) => {
+                report
+                    .violations
+                    .insert((artifact.clone(), id.clone()), violation);
+                report.record_law_proof(&artifact, &id, LawProofStatus::Unknown, None);
+            }
+            super::conservation::ConservationOutcome::Unknown => {}
         }
     }
     report

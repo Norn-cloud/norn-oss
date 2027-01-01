@@ -163,6 +163,54 @@
       "after": "\n    false"
     },
     {
+      "name": "accept-empty-conservation-legs",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "if legs.is_empty() {\n        return BalanceVerdict::Empty;\n    }",
+      "after": "if legs.is_empty() {\n        return BalanceVerdict::Balanced(VerifiedBalance { leg_count: 0_usize, var_count: n_vars });\n    }"
+    },
+    {
+      "name": "accept-aliased-conservation-legs",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "find_alias_pair",
+      "before": "if aliased {\n                    #[cfg(verus_keep_ghost)]\n                    proof! {\n                        assert(pair_may_alias(legs@[i as int], legs@[j as int]));\n                    }\n                    return Some((i, j));\n                }",
+      "after": "if false {\n                    return Some((i, j));\n                }"
+    },
+    {
+      "name": "accept-nonzero-conservation-constant",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "if const_sum != 0_i128 {",
+      "after": "if false {"
+    },
+    {
+      "name": "accept-nonzero-conservation-coefficient",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "if col_sum != 0_i128 {",
+      "after": "if false {"
+    },
+    {
+      "name": "accept-conservation-const-overflow",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "sum_partition_const",
+      "before": "let Some(next) = acc.checked_add(leg.constant) else {\n                    #[cfg(verus_keep_ghost)]\n                    proof! {\n                        assert(!in_i128(partition_const_sum(legs@, partition, (i + 1) as nat)));\n                    }\n                    return None;\n                };",
+      "after": "let Some(next) = acc.checked_add(leg.constant) else {\n                    return Some(0_i128);\n                };"
+    },
+    {
+      "name": "reject-valid-balanced-action",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "BalanceVerdict::Balanced(VerifiedBalance {\n        leg_count: legs.len(),\n        var_count: n_vars,\n    })",
+      "after": "BalanceVerdict::Malformed"
+    },
+    {
       "name": "advance-closed-receipt-past-end",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/history_selection.rs",

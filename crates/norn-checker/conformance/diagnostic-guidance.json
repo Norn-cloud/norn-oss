@@ -1208,6 +1208,10 @@
     "fix": "Add a precondition that keeps the reported keys distinct (for example input.from != input.to), or make the aliased case balance on its own."
   },
   {
+    "code": "law.conservation.unbalanced",
+    "fix": "Ensure the signed effect legs for each event and currency cancel to zero for every input valuation, or fix mismatched currencies or coefficients."
+  },
+  {
     "code": "law.example.mismatch",
     "fix": "Fix the law, its exceptions or the example's expectation so they agree."
   },
