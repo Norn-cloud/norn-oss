@@ -34,6 +34,8 @@ use crate::blob_store::{
 };
 use crate::search_follow::{Behind, Turns, whole};
 
+const CATCHING_UP: &str =
+    "the search index is catching up with the latest saves; send the request again";
 #[doc = "`pub const SEARCH_ACTOR: &str`"]
 pub const SEARCH_ACTOR: &str = "search";
 #[doc = "`pub const SEARCH_DEFAULT_CACHE_BYTES: u64`"]
@@ -611,6 +613,11 @@ impl SearchActorService {
             ),
             ("GET", "/v2/search/manifest") | ("POST", "/v2/search/index") => {
                 match self.load_manifest().await {
+                    Ok(Some(loaded))
+                        if path == "/v2/search/index" && whole(&loaded.manifest).is_err() =>
+                    {
+                        json_refusal_rivet_response(503, "search.catching_up", CATCHING_UP)
+                    }
                     Ok(Some(loaded)) => json_rivet_response(
                         200,
                         json!({
@@ -1514,10 +1521,7 @@ impl Actor for SearchActor {
         }
         if let Err(behind) = self.turns.caught_up(&self.service).await {
             let (code, message) = match behind {
-                Behind::StillCatchingUp => (
-                    "search.catching_up",
-                    "the search index is catching up with the latest saves; send the request again",
-                ),
+                Behind::StillCatchingUp => ("search.catching_up", CATCHING_UP),
                 Behind::Failed => (
                     "search.index_unavailable",
                     "the search index can't be brought up to date; an operator finds the reason in the log",

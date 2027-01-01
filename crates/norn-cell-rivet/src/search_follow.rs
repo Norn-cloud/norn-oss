@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::mem::{Discriminant, discriminant};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -58,14 +60,17 @@ pub(crate) struct Turns {
 }
 
 #[derive(Debug, Default)]
-struct Trouble(AtomicBool);
+struct Trouble(std::sync::Mutex<Option<Discriminant<SearchError>>>);
 
 impl Trouble {
     fn note(&self, what: &str, failure: Option<&SearchError>) {
-        let was_failing = self.0.swap(failure.is_some(), Ordering::AcqRel);
+        let now = failure.map(discriminant);
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = std::mem::replace(&mut *last, now) != now;
+        drop(last);
         let Some(error) = failure else { return };
         let line = format!("{what}: {error}");
-        if let Some(line) = crate::ignored_rule::at_open(!was_failing, &line) {
+        if let Some(line) = crate::ignored_rule::at_open(changed, &line) {
             tracing::warn!("{line}");
         }
     }
