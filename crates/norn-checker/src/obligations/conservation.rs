@@ -177,6 +177,7 @@ struct Assembly<'a> {
     items: Vec<(&'a ArtifactEnvelope, Json)>,
     object_extends: BTreeMap<String, String>,
     effect_types: BTreeSet<String>,
+    other_effects_linkers: BTreeSet<String>,
     event_types: BTreeSet<String>,
     event_links: BTreeMap<String, (String, String)>,
     balance_laws: Vec<(String, String)>,
@@ -754,6 +755,29 @@ fn find_inherited_event_link(
     }
 }
 
+fn has_any_effects_inverse_link(
+    ty: &str,
+    object_extends: &BTreeMap<String, String>,
+    links_by_type: &BTreeMap<String, LinkList>,
+) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut current = Some(ty);
+    while let Some(name) = current {
+        if !seen.insert(name) {
+            break;
+        }
+        if links_by_type.get(name).is_some_and(|links| {
+            links
+                .iter()
+                .any(|(_, _, inv)| inv.as_deref() == Some("effects"))
+        }) {
+            return true;
+        }
+        current = object_extends.get(name).map(String::as_str);
+    }
+    false
+}
+
 fn build_assembly<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
@@ -805,6 +829,15 @@ fn build_assembly<'a>(
         }
     }
 
+    let mut other_effects_linkers = BTreeSet::new();
+    for name in &object_names {
+        if !effect_types.contains(name)
+            && has_any_effects_inverse_link(name, &object_extends, &links_by_type)
+        {
+            other_effects_linkers.insert(name.clone());
+        }
+    }
+
     let mut event_links = BTreeMap::new();
     for eff in &effect_types {
         if let Some(found) =
@@ -818,6 +851,7 @@ fn build_assembly<'a>(
         items,
         object_extends,
         effect_types,
+        other_effects_linkers,
         event_types,
         event_links,
         balance_laws,
@@ -1288,6 +1322,11 @@ fn residual_has_feasible_nonzero(
 }
 
 fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
+    if !assembly.other_effects_linkers.is_empty()
+        && mentions_any(payload, &assembly.other_effects_linkers)
+    {
+        return ActionEval::Unknown;
+    }
     let mentions_effect = mentions_any(payload, &assembly.effect_types);
     let action = at(at(payload, EXT), "/action");
     if !action.is_object() {
@@ -1481,7 +1520,8 @@ pub(crate) fn inspect_assembly(
             }
         } else if kind != ArtifactKind::Entity
             && !is_passive(&kind)
-            && mentions_any(payload, &assembly.effect_types)
+            && (mentions_any(payload, &assembly.effect_types)
+                || mentions_any(payload, &assembly.other_effects_linkers))
         {
             saw_unknown = true;
         }
