@@ -42,25 +42,23 @@ struct Contracts<'a> {
 }
 
 struct Reads {
-    links: bool,
+    beyond_record: bool,
     whole_link: bool,
     collections: bool,
-    settings: bool,
 }
 
 fn reads(program: &CoreProgram, owner: &str, rules: &RuleContracts) -> Reads {
     let paths = program.read_paths();
     let mut found = Reads {
-        links: paths.iter().any(|path| !path.hops.is_empty()),
+        beyond_record: paths.iter().any(|path| !path.hops.is_empty()),
         whole_link: paths
             .iter()
             .any(|path| path.hops.is_empty() && rules.names_link(owner, path.property.as_str())),
         collections: false,
-        settings: false,
     };
     program.each_op(&mut |op| {
         found.collections |= matches!(op, Op::Tally { .. } | Op::ListQuery { .. });
-        found.settings |= matches!(op, Op::ReadSetting { .. });
+        found.beyond_record |= matches!(op, Op::ReadSetting { .. });
     });
     found
 }
@@ -123,7 +121,7 @@ fn named_rule(payload: &Value, known: Contracts<'_>) -> Result<LawReach, String>
                 "the rule {id:?} of {owner} reads more than fields of single records"
             ));
         }
-        if !reads.links && !reads.settings {
+        if !reads.beyond_record {
             continue;
         }
         if !rules.is_interface(holder) {

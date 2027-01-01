@@ -5,8 +5,8 @@ use super::law_flow::{self, canonical_declassify_rule};
 use super::{
     ActionFlows, ArtifactEnvelope, Audit, BTreeMap, BTreeSet, CoreProgram, EXT, GoverningLaw,
     LabelExpr, LabelSet, MarkingId, ObjectTypeName, Op, ProgramFacts, PropertyId, ReadPath, Sink,
-    Value, World, WriteTarget, admit_rule_cached, aliases, approved, at, extensions, member,
-    programs, snapshot_env, strings,
+    Value, World, WriteTarget, admit_rule_cached, aliases, approved, at, extensions, programs,
+    snapshot_env, strings,
 };
 use crate::ifc::flow_core::covers;
 
