@@ -97,7 +97,7 @@ fn read_all(mut wire: &[u8], tc: &hegel::TestCase, longest: usize) -> (Vec<Arriv
                 Ok(Progress::More) => break,
             }
         }
-        assert!(now.is_empty());
+        assert_eq!(now, [0_u8; 0]);
     }
     (arrived, None)
 }
@@ -127,7 +127,11 @@ fn requests_read_the_same_however_they_are_cut(tc: hegel::TestCase) {
     let mut refused = Some(400);
     match spoiled {
         0 => refused = None,
-        13 => wire += &format!("GET /v1 HTTP/1.1\r\na: {}\r\n\r\n", "b".repeat(16 * 1_024)),
+        13 => wire.extend([
+            "GET /v1 HTTP/1.1\r\na: ",
+            &"b".repeat(16 * 1_024),
+            "\r\n\r\n",
+        ]),
         14 => {
             refused = Some(413);
             wire += "POST /v1/none HTTP/1.1\r\ncontent-length: 65537\r\n\r\n";

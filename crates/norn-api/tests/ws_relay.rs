@@ -39,7 +39,11 @@ fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::Test
         for piece in 0..pieces {
             let length = tc.draw(crate::ints(0_usize, 140));
             let payload = vec![tc.draw(gs::integers::<u8>()); length];
-            let kind = if length % 2 == 0 { TEXT } else { BINARY };
+            let kind = if length.is_multiple_of(2) {
+                TEXT
+            } else {
+                BINARY
+            };
             let opcode = if piece == 0 { kind } else { 0 };
             let data = frame(piece + 1 == pieces, opcode, &payload, key);
             wire.extend_from_slice(&data);
