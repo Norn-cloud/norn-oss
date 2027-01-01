@@ -503,8 +503,7 @@ fn collect_unreachable_transitions(
     artifacts: &[&ArtifactEnvelope],
 ) -> BTreeSet<(String, String, String)> {
     let owned: Vec<ArtifactEnvelope> = artifacts.iter().map(|&a| a.clone()).collect();
-    let mut transition_states: BTreeMap<(String, String, String), (usize, usize)> =
-        BTreeMap::new();
+    let mut transition_states: BTreeMap<(String, String, String), (usize, usize)> = BTreeMap::new();
     for declared in declared_lifecycles(&owned) {
         let mut reachable: BTreeSet<&str> = BTreeSet::new();
         let mut queue: VecDeque<&str> = VecDeque::new();
@@ -1159,9 +1158,9 @@ mod tests {
                         ]
                     },
                     "slice": [
-                        {"name": "voucher", "objectType": "Voucher", "key": {"kind": "triggerObject"}, "optional": false},
-                        {"name": "buyer", "objectType": "Party", "key": {"kind": "link", "from": "voucher", "link": "counterparty"}, "optional": false},
-                        {"name": "extra", "objectType": "Depot", "key": {"kind": "triggerObject"}, "optional": false}
+                        {"name": "voucher", "objectType": "Voucher", "key": "triggerObject", "optional": false},
+                        {"name": "buyer", "objectType": "Party", "key": {"link": {"from": "voucher", "link": "counterparty"}}, "optional": false},
+                        {"name": "extra", "objectType": "Depot", "key": "triggerObject", "optional": false}
                     ],
                     "preconditions": [
                         {"refusal": "always", "rule": guard_rule}
@@ -1281,9 +1280,9 @@ mod tests {
                         ]
                     },
                     "slice": [
-                        {"name": "voucher", "objectType": "Voucher", "key": {"kind": "triggerObject"}, "optional": false},
-                        {"name": "counterparty", "objectType": "Party", "key": {"kind": "link", "from": "voucher", "link": "counterparty"}, "optional": false},
-                        {"name": "extra", "objectType": "Depot", "key": {"kind": "triggerObject"}, "optional": false}
+                        {"name": "voucher", "objectType": "Voucher", "key": "triggerObject", "optional": false},
+                        {"name": "counterparty", "objectType": "Party", "key": {"link": {"from": "voucher", "link": "counterparty"}}, "optional": false},
+                        {"name": "extra", "objectType": "Depot", "key": "triggerObject", "optional": false}
                     ],
                     "preconditions": [
                         {"refusal": "not_ready", "rule": guard_rule}
@@ -1312,46 +1311,63 @@ mod tests {
         });
     }
 
+    fn lifecycle_doc_entity(has_series: bool) -> ArtifactEnvelope {
+        let identity = if has_series {
+            json!([{
+                "name": "primary",
+                "properties": ["code"],
+                "namingSeries": {
+                    "pattern": "DOC-{####}",
+                    "timezone": "UTC",
+                    "resetPolicy": "never",
+                    "gapPolicy": "gapless_within_commit"
+                }
+            }])
+        } else {
+            json!([{"name": "primary", "properties": ["code"]}])
+        };
+        let entity = envelope(
+            &ArtifactKind::Entity,
+            "acme.Doc.entity",
+            "Doc",
+            json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "acme.Doc",
+                    "properties": [
+                        {"id": "code", "type": {"kind": "text"}},
+                        {"id": "status", "type": {"kind": "enum", "values": [
+                            {"value": "draft"}, {"value": "active"},
+                            {"value": "archived"}, {"value": "purged"}
+                        ]}}
+                    ],
+                    "identity": identity,
+                    "lifecycles": [{
+                        "property": "status",
+                        "initial": ["draft"],
+                        "terminal": ["purged"],
+                        "transitions": [
+                            {"id": "activate", "from": ["draft"], "to": "active"},
+                            {"id": "purge", "from": ["archived"], "to": "purged"}
+                        ]
+                    }]
+                }
+            }),
+        );
+        assert!(
+            entity
+                .payload
+                .to_json_value()
+                .decode::<EntityRoot>()
+                .is_ok()
+        );
+        entity
+    }
+
     #[test]
     fn qualified_action_matches_scoped_unreachable_lifecycle_and_produce_series_caller_id() {
         norn_testkit::finite::check_property([false, true], |has_series| {
-            let identity = if has_series {
-                json!([{
-                    "name": "primary",
-                    "properties": ["code"],
-                    "namingSeries": {"prefix": "DOC-", "padding": 4, "reset": "never"}
-                }])
-            } else {
-                json!([{"name": "primary", "properties": ["code"]}])
-            };
-            let entity = envelope(
-                &ArtifactKind::Entity,
-                "acme.Doc.entity",
-                "Doc",
-                json!({
-                    "entityVersion": "2.0",
-                    "objectType": {
-                        "name": "acme.Doc",
-                        "properties": [
-                            {"id": "code", "type": {"kind": "text"}},
-                            {"id": "status", "type": {"kind": "enum", "values": [
-                                {"value": "draft"}, {"value": "active"},
-                                {"value": "archived"}, {"value": "purged"}
-                            ]}}
-                        ],
-                        "identity": identity,
-                        "lifecycles": [{
-                            "property": "status",
-                            "initial": ["draft"],
-                            "terminal": ["purged"],
-                            "transitions": [
-                                {"id": "activate", "from": ["draft"], "to": "active"},
-                                {"id": "purge", "from": ["archived"], "to": "purged"}
-                            ]
-                        }]
-                    }
-                }),
-            );
+            let entity = lifecycle_doc_entity(has_series);
             let activate = action_envelope(
                 "acme.activate",
                 &json!({
@@ -1360,7 +1376,7 @@ mod tests {
                         "bindings": [{"name": "doc", "objectType": "acme.Doc", "mode": "pin"}]
                     },
                     "slice": [
-                        {"name": "doc", "objectType": "acme.Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                        {"name": "doc", "objectType": "acme.Doc", "key": "triggerObject", "optional": false}
                     ]
                 }),
             );
@@ -1373,7 +1389,7 @@ mod tests {
                         "bindings": [{"name": "doc", "objectType": "acme.Doc", "mode": "pin"}]
                     },
                     "slice": [
-                        {"name": "doc", "objectType": "acme.Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                        {"name": "doc", "objectType": "acme.Doc", "key": "triggerObject", "optional": false}
                     ],
                     "writes": [
                         {"binding": "doc", "objectType": "acme.Doc", "property": "status", "rule": status_write}
@@ -1388,7 +1404,7 @@ mod tests {
                         "bindings": [{"name": "doc", "objectType": "acme.Doc", "mode": "pin"}]
                     },
                     "slice": [
-                        {"name": "doc", "objectType": "acme.Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                        {"name": "doc", "objectType": "acme.Doc", "key": "triggerObject", "optional": false}
                     ]
                 }),
             );
@@ -1440,7 +1456,7 @@ mod tests {
                         "bindings": [{"name": "doc", "objectType": "Doc", "mode": "pin"}]
                     },
                     "slice": [
-                        {"name": "doc", "objectType": "Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                        {"name": "doc", "objectType": "Doc", "key": "triggerObject", "optional": false}
                     ],
                     "writes": [
                         {"binding": "doc", "objectType": "Doc", "property": "flag", "rule": write_rule}
@@ -1455,7 +1471,7 @@ mod tests {
                         "bindings": [{"name": "doc", "objectType": "Doc", "mode": "pin"}]
                     },
                     "slice": [
-                        {"name": "doc", "objectType": "Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                        {"name": "doc", "objectType": "Doc", "key": "triggerObject", "optional": false}
                     ]
                 }),
             );
@@ -1466,11 +1482,20 @@ mod tests {
                 "policy",
                 json!({
                     "accessVersion": "0.1",
-                    "roles": [
-                        {"id": "clerk", "actions": [granted]}
-                    ]
+                    "policyId": "acme.access",
+                    "rules": [{
+                        "ruleId": "grant_clerk",
+                        "actions": [granted],
+                        "resourceType": "acme.Doc",
+                        "scope": {"dimensions": ["org"]},
+                        "allOf": [{"role": {"anyOf": ["clerk"]}}]
+                    }]
                 }),
             );
+            assert!(matches!(
+                policy.payload.to_json_value().decode::<PolicyRoot>(),
+                Ok(PolicyRoot::Access(_))
+            ));
             let report = action_report(&[allowed, orphan, policy], &[]);
             assert_eq!(
                 report["summary"]["provedImpossibleActions"],
@@ -1508,9 +1533,9 @@ mod tests {
                         ]
                     },
                     "slice": [
-                        {"name": "src", "objectType": "Wallet", "key": {"kind": "triggerObject"}, "optional": false},
-                        {"name": "dst", "objectType": "Wallet", "key": {"kind": "triggerObject"}, "optional": false},
-                        {"name": "doc", "objectType": "Voucher", "key": {"kind": "triggerObject"}, "optional": false}
+                        {"name": "src", "objectType": "Wallet", "key": "triggerObject", "optional": false},
+                        {"name": "dst", "objectType": "Wallet", "key": "triggerObject", "optional": false},
+                        {"name": "doc", "objectType": "Voucher", "key": "triggerObject", "optional": false}
                     ],
                     "acceptReceipt": {
                         "binding": "doc",
