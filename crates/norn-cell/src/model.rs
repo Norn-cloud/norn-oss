@@ -708,9 +708,7 @@ impl Model {
         let has_iface_inherit = interfaces.iter().any(|d| !d.extends.is_empty());
         let inv_ifaces: BTreeMap<_, _> = interfaces
             .iter()
-            .filter(|d| {
-                has_iface_inherit || !d.invariants.is_empty() || !d.lifecycles.is_empty()
-            })
+            .filter(|d| has_iface_inherit || !d.invariants.is_empty() || !d.lifecycles.is_empty())
             .map(|d| (d.name.as_str(), d))
             .collect();
         let definitions_hash = hash_json(&ReplayDefinitions {

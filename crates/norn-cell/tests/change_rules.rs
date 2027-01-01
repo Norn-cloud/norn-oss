@@ -653,13 +653,19 @@ fn a_new_record_starts_in_the_state_its_type_gives_it() -> TestResult {
 
 #[test]
 fn starting_one_lifecycle_tells_nothing_about_a_hidden_one() -> TestResult {
-    check_oracle([false, true], |hidden| {
+    let domain = [false, true].map(|hidden| [false, true].map(|covered| (hidden, covered)));
+    check_oracle(domain.into_iter().flatten(), |(hidden, covered)| {
         let marked = Marked {
             note: false,
             held: false,
             phase: hidden,
         };
-        let approval = json!({"id": "approval", "constraints": {"nullable": true},
+        let labels = if covered {
+            json!([RESTRICTED])
+        } else {
+            json!([])
+        };
+        let approval = json!({"id": "approval", "markings": labels, "constraints": {"nullable": true},
             "type": {"kind": "enum", "values": PHASES.map(|phase| json!({"value": phase}))}});
         let mut entities = ruled(BIN, (Rule::Frozen, Declared::Own), marked, &[approval]);
         entities
@@ -682,29 +688,58 @@ fn starting_one_lifecycle_tells_nothing_about_a_hidden_one() -> TestResult {
         )?;
         action["extensions"][V2_EXTENSION_SLOT]["action"]["writes"][0]["property"] =
             json!("approval");
-        let answer = |phase: &'static str| -> TestResult<([Told; 2], Told)> {
+        let answer = |phase: &'static str, held: Option<&str>| -> TestResult<([Told; 2], Told)> {
             let row = Row {
                 note: 1,
                 held: "first",
                 phase,
             };
-            let rows = [(BIN.to_owned(), "bin".to_owned(), row.values())];
+            let mut values = row.values();
+            if let Some(held) = held {
+                values.insert("approval".to_owned(), held.into());
+            }
+            let rows = [(BIN.to_owned(), "bin".to_owned(), values)];
             let mut cell = stocked(&definitions, &rows, Vec::new())?;
             let given = json!({"qty": 1});
             let asked = ask(&mut cell, &policy, (&action, false), ("bin", &given))?;
             Ok((asked.first, asked.again))
         };
-        let (open, closed) = (answer("open")?, answer("closed")?);
-        let case = format!("{hidden} {open:?} {closed:?}");
+        let (open, closed) = (answer("open", None)?, answer("closed", None)?);
+        let started = [
+            answer("open", Some("open"))?,
+            answer("closed", Some("open"))?,
+        ];
+        let case = format!("{hidden} {covered} {open:?} {closed:?} {started:?}");
+        let [started_open, started_closed] = &started;
         if hidden {
             assert_eq!(open, closed, "{case}");
-        } else {
+            assert_eq!(started_open, started_closed, "{case}");
+        }
+        if covered {
+            assert_eq!(&open, started_open, "{case}");
+            assert_eq!(&closed, started_closed, "{case}");
+        }
+        if !hidden && !covered {
             let ([_, open], _) = &open;
             let ([_, closed], _) = &closed;
             assert!(open.is_ok(), "{case}");
             let code = closed.as_ref().err().map(|(code, _)| code.as_str());
             assert_eq!(code, Some(TRANSITION), "{case}");
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_changed_state_rule_gives_the_model_another_hash() -> TestResult {
+    check_oracle(DECLARED, |declared| {
+        let hash = |rule: Rule| -> TestResult<String> {
+            let definitions = with_markings(ruled(BIN, (rule, declared), Marked::default(), &[]));
+            let (model, _) = installing(&definitions, 1)?;
+            Ok(model.model_hash().to_owned())
+        };
+        assert_eq!(hash(Rule::Open)?, hash(Rule::Open)?, "{declared:?}");
+        assert_ne!(hash(Rule::Open)?, hash(Rule::Frozen)?, "{declared:?}");
         Ok(())
     })
 }
