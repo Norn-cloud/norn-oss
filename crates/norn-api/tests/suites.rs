@@ -14,9 +14,6 @@ macro_rules! forward_engine_metadata {
             self.inner.platform_table_globs()
         }
         norn_cell::forward_sql_read_isolation!(inner);
-        fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-            self.inner.external_data_version()
-        }
         fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
             self.inner.read_cache_revision()
         }
