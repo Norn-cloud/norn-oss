@@ -445,6 +445,23 @@ impl CellActor {
         self.serve_http(ctx, main, req).await
     }
 
+    async fn asked_by(
+        &self,
+        http_req: &HttpRequest,
+        scope: &CellScope,
+        now: u64,
+    ) -> Result<Option<SignedIn>, Refusal> {
+        if norn_api::route_table::is_public_health(&http_req.method, &http_req.path) {
+            return Ok(None);
+        }
+        let now_secs = Duration::from_millis(now).as_secs();
+        let lease = self
+            .resolver
+            .lease_async(http_req, scope, (now_secs, LeaseEnd::WithLeeway))
+            .await?;
+        Ok(Some(lease.who().clone()))
+    }
+
     async fn serve_http(
         self: &Arc<Self>,
         ctx: &Ctx<Self>,
@@ -493,19 +510,9 @@ impl CellActor {
             body,
         };
         let now = now_ms();
-        let now_secs = Duration::from_millis(now).as_secs();
-        let asked_by = if norn_api::route_table::is_public_health(&http_req.method, &http_req.path)
-        {
-            None
-        } else {
-            match self
-                .resolver
-                .lease_async(&http_req, &scope, (now_secs, LeaseEnd::WithLeeway))
-                .await
-            {
-                Ok(lease) => Some(lease.who().clone()),
-                Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
-            }
+        let asked_by = match self.asked_by(&http_req, &scope, now).await {
+            Ok(asked_by) => asked_by,
+            Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
         };
         let actor = asked_by.as_ref().and_then(SignedIn::actor);
         let Some(place) = self.cell.enter(actor.map(Arc::as_ref)) else {
