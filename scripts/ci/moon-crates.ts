@@ -329,11 +329,11 @@ function handWrittenProjects(text: string): ReadonlyMap<string, string> {
   return projects
 }
 
-function closureGlobs(
+export function crateClosure(
   graph: CrateGraph,
   roots: readonly string[],
   includeRootDev: boolean,
-): string[] {
+): readonly string[] {
   const seen = new Set<string>()
   const rootSet = new Set(roots)
   const queue = roots.filter(name => graph.has(name))
@@ -350,7 +350,15 @@ function closureGlobs(
       }
     }
   }
-  const sortedSeen = [...seen].sort()
+  return [...seen].sort()
+}
+
+function closureGlobs(
+  graph: CrateGraph,
+  roots: readonly string[],
+  includeRootDev: boolean,
+): string[] {
+  const sortedSeen = crateClosure(graph, roots, includeRootDev)
   const globs = sortedSeen.map(name => `/${graph.get(name)![0]}/**/*`)
   if (!includeRootDev) {
     for (const name of sortedSeen) {
