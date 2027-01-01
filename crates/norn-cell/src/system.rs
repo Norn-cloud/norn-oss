@@ -10,7 +10,6 @@ pub const GENESIS_HASH: &str = "000000000000000000000000000000000000000000000000
 macro_rules! table_consts { ($($name:ident = $val:literal;)*) => { $(pub(crate) const $name: &str = $val;)* }; }
 
 table_consts! {
-    FACT_VALUES = "_norn_fact_values";
     LEDGER = "_norn_ledger";
     RECEIPT = "_norn_receipt";
     OUTBOX = "_norn_outbox";

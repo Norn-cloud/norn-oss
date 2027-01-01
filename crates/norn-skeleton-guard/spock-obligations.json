@@ -72,6 +72,15 @@
     },
     "specification_sha256": "65b27332c83dd0c26bd77aff8427465debfc82d1764c254379dcdc7998ff7567"
   },
+  "spock:prove:search-deletions": {
+    "model": "search_deletions",
+    "obligation_statements": {
+      "State::answers": "dbcf0e4d3b7ec64de4900a660d392d2c8012e0ee40620dddcf17c6c46a018070",
+      "State::exact_marker": "32bad4dc0531692cf79dc20ebf7dae79628192b021f37b4a5a17e83f54313f02",
+      "State::kept": "a3ede21200cfd57fa5818c775c37ee5673b03d6b0a0276c54c606c50dc7797f9"
+    },
+    "specification_sha256": "9eec7abd820479e4f5c45025d92ed730edd86ca9a19e9689e5d2a020686a7cfe"
+  },
   "spock:prove:timers": {
     "model": "timers",
     "obligation_statements": {

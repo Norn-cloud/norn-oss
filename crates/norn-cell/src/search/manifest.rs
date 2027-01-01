@@ -5,6 +5,7 @@ use transparency_sha2::{Digest as _, Sha256};
 
 use crate::codec::canonical_json;
 
+use super::revision_core::{advance_deletion, retains_deletion};
 use super::segment::is_valid_segment_id;
 use super::types::{AnalyzerPin, EmbeddingPin, SearchError};
 
@@ -36,7 +37,7 @@ pub struct SearchManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<EmbeddingPin>,
     pub segments: Vec<SegmentManifestEntry>,
-    #[serde(default, with = "tombstones_serde")]
+    #[serde(with = "tombstones_serde")]
     pub tombstones: BTreeMap<(String, String), u64>,
 }
 
@@ -103,10 +104,8 @@ impl SearchManifest {
         version: u64,
     ) {
         let key = (object_type.into(), object_id.into());
-        let entry = self.tombstones.entry(key).or_insert(0);
-        if version > *entry {
-            *entry = version;
-        }
+        let deleted = advance_deletion(self.tombstones.get(&key).copied(), version);
+        self.tombstones.insert(key, deleted);
     }
 
     pub fn next_generation(&self, frontier_commit_seq: u64) -> Result<Self, SearchError> {
@@ -155,6 +154,13 @@ impl SearchManifest {
                 "manifest frontier_commit_seq regressed from {} to {}",
                 self.frontier_commit_seq, next.frontier_commit_seq
             )));
+        }
+        for (key, deleted) in &self.tombstones {
+            if !retains_deletion(*deleted, next.tombstones.get(key).copied()) {
+                return Err(SearchError::InvalidManifest(
+                    "a recorded deletion was dropped or lowered across generations".to_owned(),
+                ));
+            }
         }
         if next.analyzer != self.analyzer || next.embedding != self.embedding {
             return Err(SearchError::PinMismatch(
@@ -236,7 +242,7 @@ struct TombstoneEntry {
 }
 
 mod tombstones_serde {
-    use super::{BTreeMap, Deserializer, Serialize, Serializer, TombstoneEntry};
+    use super::{BTreeMap, Deserializer, Serialize, Serializer, TombstoneEntry, advance_deletion};
     use serde::Deserialize;
 
     pub(super) fn serialize<S>(
@@ -266,10 +272,9 @@ mod tombstones_serde {
         let entries = Vec::<TombstoneEntry>::deserialize(deserializer)?;
         let mut map = BTreeMap::new();
         for entry in entries {
-            let slot = map.entry((entry.object_type, entry.object_id)).or_insert(0);
-            if entry.version > *slot {
-                *slot = entry.version;
-            }
+            let key = (entry.object_type, entry.object_id);
+            let deleted = advance_deletion(map.get(&key).copied(), entry.version);
+            map.insert(key, deleted);
         }
         Ok(map)
     }

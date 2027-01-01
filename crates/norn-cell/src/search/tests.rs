@@ -14,6 +14,8 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt as _};
 use tempfile::TempDir;
 
+use crate::hegel_support::{TestCase, cases, draw};
+
 use super::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 use super::scoring::{
     AuthorizedCorpus, PostingBlockRef, canonical_query_terms, rrf_fuse, score_bm25_block_max_wand,
@@ -463,11 +465,11 @@ fn partial_field_visibility_is_noninterfering_across_search_modes() {
         let queries = partial_search_queries();
         for (index, query) in queries.iter().enumerate() {
             let left = store_a
-                .query_hybrid(&loaded_a.manifest, &visibility, query)
+                .query_hybrid(loaded_a.manifest(), &visibility, query)
                 .await
                 .expect("query sparse document");
             let right = store_b
-                .query_hybrid(&loaded_b.manifest, &visibility, query)
+                .query_hybrid(loaded_b.manifest(), &visibility, query)
                 .await
                 .expect("query changed hidden fields");
             assert_responses_bit_identical(&left, &right, &format!("partial field mode {index}"));
@@ -492,7 +494,7 @@ fn partial_field_visibility_is_noninterfering_across_search_modes() {
             include_snippets: true,
         };
         let positive = store_b
-            .query_hybrid(&loaded_b.manifest, &visibility, &public_text)
+            .query_hybrid(loaded_b.manifest(), &visibility, &public_text)
             .await
             .expect("visible partial field search");
         assert!(positive.hits.iter().any(|hit| hit.object_id == "partial"));
@@ -668,11 +670,11 @@ fn hidden_document_non_interference_across_all_modes() {
 
         for (label, query) in non_interference_queries() {
             let res_a = store_a
-                .query_hybrid(&loaded_a.manifest, &visibility, &query)
+                .query_hybrid(loaded_a.manifest(), &visibility, &query)
                 .await
                 .expect("query index A");
             let res_b = store_b
-                .query_hybrid(&loaded_b.manifest, &visibility, &query)
+                .query_hybrid(loaded_b.manifest(), &visibility, &query)
                 .await
                 .expect("query index B");
             assert_responses_bit_identical(&res_a, &res_b, label);
@@ -713,7 +715,7 @@ fn search_totals_count_only_disclosed_documents() {
             include_snippets: false,
         };
         let found = store
-            .query_hybrid(&loaded.manifest, &bind_segment_docs(0, &auth_docs), &query)
+            .query_hybrid(loaded.manifest(), &bind_segment_docs(0, &auth_docs), &query)
             .await
             .expect("governed query");
         assert_eq!(
@@ -745,7 +747,7 @@ fn search_never_matches_a_withheld_field() {
         bind_doc(&mut limited, 0, &docs[0], &withheld);
         for (visibility, expected) in [(&open, 1), (&limited, 0)] {
             let found = store
-                .query_hybrid(&loaded.manifest, visibility, &query)
+                .query_hybrid(loaded.manifest(), visibility, &query)
                 .await
                 .expect("governed query");
             assert_eq!(
@@ -795,7 +797,7 @@ fn search_scopes_do_not_share_cached_blocks() {
                 .await
                 .expect("publish manifest");
             let found = store
-                .query_hybrid(&loaded.manifest, &bind_segment_docs(0, owned), &query)
+                .query_hybrid(loaded.manifest(), &bind_segment_docs(0, owned), &query)
                 .await
                 .map(|response| response.hits.len())
                 .map_err(|error| error.to_string());
@@ -955,11 +957,11 @@ fn disaggregated_store_wand_skips_remote_posting_blocks() {
 
         let prior_skips = store.stats().blocks_skipped_wand;
         let wand_res = store
-            .query_hybrid(&loaded.manifest, &visibility, &wand_query)
+            .query_hybrid(loaded.manifest(), &visibility, &wand_query)
             .await
             .expect("store wand query");
         let exh_res = store
-            .query_hybrid(&loaded.manifest, &visibility, &exhaustive_query)
+            .query_hybrid(loaded.manifest(), &visibility, &exhaustive_query)
             .await
             .expect("store exhaustive query");
 
@@ -1085,7 +1087,7 @@ fn cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones() {
         };
 
         let warm_res = store_a
-            .query_hybrid(&loaded.manifest, &visibility, &query)
+            .query_hybrid(loaded.manifest(), &visibility, &query)
             .await
             .expect("initial query");
         assert_eq!(
@@ -1113,7 +1115,7 @@ fn cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones() {
             .expect("load manifest")
             .expect("manifest exists");
         let cold_res = store_b
-            .query_hybrid(&reloaded.manifest, &visibility, &query)
+            .query_hybrid(reloaded.manifest(), &visibility, &query)
             .await
             .expect("cold restart query");
         assert_responses_bit_identical(&warm_res, &cold_res, "cold_restart");
@@ -1139,7 +1141,7 @@ fn revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores() {
         };
 
         let before = store
-            .query_hybrid(&loaded.manifest, &visibility, &query)
+            .query_hybrid(loaded.manifest(), &visibility, &query)
             .await
             .expect("warm cache query");
         assert!(
@@ -1149,7 +1151,7 @@ fn revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores() {
 
         visibility.revoke_doc("Invoice", "inv-01");
         let after = store
-            .query_hybrid(&loaded.manifest, &visibility, &query)
+            .query_hybrid(loaded.manifest(), &visibility, &query)
             .await
             .expect("post-revocation query");
         assert!(
@@ -1168,31 +1170,36 @@ fn revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores() {
         let (_mem_clean, clean_store, clean_loaded) =
             publish_single_segment_store(&without_inv01, SegmentBuildConfig::default()).await;
         let oracle = clean_store
-            .query_hybrid(&clean_loaded.manifest, &visibility, &query)
+            .query_hybrid(clean_loaded.manifest(), &visibility, &query)
             .await
             .expect("oracle query without inv-01");
         assert_responses_bit_identical(&after, &oracle, "post_revocation_oracle");
     });
 }
 
-#[test]
-fn compaction_drops_tombstones_and_cas_conflict_fails_closed() {
+#[hegel::test(cases(24))]
+fn compaction_keeps_tombstones_and_cas_conflict_fails_closed(tc: TestCase) {
     run_async(async {
         let mem = Arc::new(InMemory::new());
         let store = new_store(&mem, "compact-test", None);
         let (gen1, visibility) = publish_two_segment_fixture(&store).await;
 
         let query = SearchQuery {
-            mode: SearchMode::HybridRrf,
+            mode: [
+                SearchMode::HybridRrf,
+                SearchMode::Bm25Wand,
+                SearchMode::Vector,
+                SearchMode::Trigram,
+            ][draw(&tc, 0..4_usize)],
             text: Some("nebula pulsar".to_owned()),
             vector: Some(vec![0.0, 1.0, 0.0, 0.0]),
             substring: Some("nebula".to_owned()),
             filters: vec![],
-            top_k: 5,
-            include_snippets: true,
+            top_k: draw(&tc, 1..6_u32),
+            include_snippets: draw(&tc, 0..2_u8) == 0,
         };
         let pre = store
-            .query_hybrid(&gen1.manifest, &visibility, &query)
+            .query_hybrid(gen1.manifest(), &visibility, &query)
             .await
             .expect("pre-compaction query");
 
@@ -1200,19 +1207,21 @@ fn compaction_drops_tombstones_and_cas_conflict_fails_closed() {
             .compact_segments(&gen1, "seg-compacted")
             .await
             .expect("compact segments");
-        assert_eq!(gen2.manifest.generation, 2, "generation advanced");
-        assert_eq!(gen2.manifest.segments.len(), 1, "merged into 1 segment");
+        assert_eq!(gen2.manifest().generation, 2, "generation advanced");
+        assert_eq!(gen2.manifest().segments.len(), 1, "merged into 1 segment");
         assert_eq!(
-            gen2.manifest.segments[0].doc_count, 2,
+            gen2.manifest().segments[0].doc_count,
+            2,
             "tombstoned d2 and superseded d1 v1 dropped"
         );
-        assert!(
-            gen2.manifest.tombstones.is_empty(),
-            "purged tombstones cleared after compaction"
+        assert_eq!(
+            gen2.manifest().tombstones,
+            gen1.manifest().tombstones,
+            "compaction keeps every deletion"
         );
 
         let stale_post = store
-            .query_hybrid(&gen2.manifest, &visibility, &query)
+            .query_hybrid(gen2.manifest(), &visibility, &query)
             .await
             .expect("stale gen1 visibility query");
         assert_eq!(
@@ -1223,12 +1232,12 @@ fn compaction_drops_tombstones_and_cas_conflict_fails_closed() {
         let (_, seg2_docs) = two_segment_docs();
         let compacted_visibility = bind_segment_docs(0, &seg2_docs);
         let post = store
-            .query_hybrid(&gen2.manifest, &compacted_visibility, &query)
+            .query_hybrid(gen2.manifest(), &compacted_visibility, &query)
             .await
             .expect("post-compaction query");
         assert_responses_bit_identical(&pre, &post, "compaction_parity");
 
-        let stale_next = gen1.manifest.next_generation(7).expect("stale next gen");
+        let stale_next = gen1.manifest().next_generation(7).expect("stale next gen");
         let conflict = store.advance_manifest(Some(&gen1), &stale_next).await;
         assert!(
             matches!(
@@ -1236,6 +1245,38 @@ fn compaction_drops_tombstones_and_cas_conflict_fails_closed() {
                 Err(SearchError::ManifestConflict { generation: 2, .. })
             ),
             "stale CAS advance must fail with ManifestConflict, got {conflict:?}"
+        );
+
+        let unmarked = Shelf::open().await;
+        let mut deleting = unmarked.loaded.manifest().clone();
+        deleting.record_tombstone("Doc", "d1", 1);
+        let other = new_store(&Arc::new(InMemory::new()), "deletions", None);
+        other
+            .advance_manifest(None, &deleting)
+            .await
+            .expect("store with a deletion");
+        let foreign = unmarked.loaded.manifest().next_generation(9).expect("next");
+        let crossed = other
+            .advance_manifest(Some(&unmarked.loaded), &foreign)
+            .await;
+        assert!(
+            matches!(crossed, Err(SearchError::ManifestConflict { .. })),
+            "a manifest loaded from another store is refused, got {crossed:?}"
+        );
+
+        let mut without_field: serde_json::Value =
+            serde_json::to_value(gen2.manifest()).expect("manifest json");
+        without_field
+            .as_object_mut()
+            .expect("manifest object")
+            .remove("tombstones");
+        let bytes = without_field.to_string().into_bytes();
+        assert!(
+            matches!(
+                SearchManifest::from_bytes(&bytes),
+                Err(SearchError::Codec(_))
+            ),
+            "a manifest without its deletions is refused"
         );
     });
 }
@@ -1247,7 +1288,7 @@ fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
         let (mem, _writer, loaded) =
             publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
 
-        let seg_entry = &loaded.manifest.segments[0];
+        let seg_entry = &loaded.manifest().segments[0];
         let path = ObjectPath::from(seg_entry.object_path.as_str());
         let mut raw = mem
             .get(&path)
@@ -1281,7 +1322,7 @@ fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
             include_snippets: false,
         };
         let err = reader
-            .query_hybrid(&loaded.manifest, &visibility, &query)
+            .query_hybrid(loaded.manifest(), &visibility, &query)
             .await
             .expect_err("corrupted posting block must fail closed");
         assert!(
@@ -1312,7 +1353,7 @@ fn vector_dimension_mismatch_fails_closed() {
             include_snippets: false,
         };
         let err = store
-            .query_hybrid(&loaded.manifest, &visibility, &bad_query)
+            .query_hybrid(loaded.manifest(), &visibility, &bad_query)
             .await
             .expect_err("dimension mismatch must fail closed");
         assert_eq!(
@@ -1382,7 +1423,7 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
         let (_mem, store, loaded) =
             publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
 
-        let mut traversal_manifest = loaded.manifest.clone();
+        let mut traversal_manifest = loaded.manifest().clone();
         traversal_manifest.segments[0].object_path = "search/org-1/../other/seg.nsg2".to_owned();
         assert!(
             matches!(
@@ -1392,7 +1433,7 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
             "path traversal in manifest segment object_path must fail"
         );
 
-        let mut reserved_manifest = loaded.manifest.clone();
+        let mut reserved_manifest = loaded.manifest().clone();
         reserved_manifest.segments[0].object_path = "search/org-1/manifest.json".to_owned();
         assert!(
             matches!(
@@ -1402,7 +1443,7 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
             "reserved manifest.json segment path must fail"
         );
 
-        let mut cross_prefix_manifest = loaded.manifest.clone();
+        let mut cross_prefix_manifest = loaded.manifest().clone();
         cross_prefix_manifest.segments[0].object_path =
             "other-tenant/segments/seg-01.nsg2".to_owned();
         let visibility = bind_segment_docs(0, &docs);
@@ -1424,7 +1465,7 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
             "expected InvalidManifest for cross-prefix escape, got {err:?}"
         );
 
-        let mut base = loaded.manifest.clone();
+        let mut base = loaded.manifest().clone();
         base.frontier_commit_seq = 5;
         let regressed = base.next_generation(4).expect("build regressed candidate");
         assert!(
@@ -1433,6 +1474,43 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
                 Err(SearchError::InvalidManifest(_))
             ),
             "regressing frontier_commit_seq must fail closed"
+        );
+
+        base.record_tombstone("Doc", "a", 0);
+        base.record_tombstone("Doc", "b", 4);
+        let successor = base.next_generation(5).expect("successor");
+        for (key, version, accepted) in [
+            ("a", None, false),
+            ("b", None, false),
+            ("b", Some(3), false),
+            ("b", Some(4), true),
+            ("b", Some(5), true),
+            ("c", Some(1), true),
+        ] {
+            let mut next = successor.clone();
+            let key = ("Doc".to_owned(), key.to_owned());
+            match version {
+                Some(version) => next.tombstones.insert(key.clone(), version),
+                None => next.tombstones.remove(&key),
+            };
+            let outcome = base.validate_advance(&next);
+            assert_eq!(outcome.is_ok(), accepted, "{key:?} at {version:?}");
+            assert!(
+                accepted || matches!(outcome, Err(SearchError::InvalidManifest(_))),
+                "{outcome:?}"
+            );
+        }
+
+        let mut repeated = serde_json::to_value(&base).expect("manifest json");
+        repeated["tombstones"] = serde_json::json!([
+            {"object_type": "Doc", "object_id": "b", "version": 4},
+            {"object_type": "Doc", "object_id": "b", "version": 2},
+        ]);
+        let bytes = repeated.to_string().into_bytes();
+        let parsed = SearchManifest::from_bytes(&bytes).expect("repeated deletions");
+        assert!(
+            parsed.is_tombstoned("Doc", "b", 4),
+            "the greatest deletion wins in any order"
         );
     });
 }
@@ -1529,4 +1607,195 @@ fn can_prune_matches_ieee_float_comparison_across_special_values() {
             }
         }
     }
+}
+
+struct Shelf {
+    mem: Arc<InMemory>,
+    store: DisaggregatedSearchStore,
+    loaded: LoadedManifest,
+    segments: usize,
+}
+
+type Written = BTreeMap<(String, u64, u64), SearchDocument>;
+
+impl Shelf {
+    async fn open() -> Self {
+        let mem = Arc::new(InMemory::new());
+        let store = new_store(&mem, "deletions", None);
+        let loaded = store
+            .advance_manifest(
+                None,
+                &base_manifest(Some(default_embedding_pin()), vec![], 9),
+            )
+            .await
+            .expect("first manifest");
+        Self {
+            mem,
+            store,
+            loaded,
+            segments: 0,
+        }
+    }
+
+    fn segment_id(&mut self) -> String {
+        self.segments += 1;
+        format!("seg-{}", self.segments)
+    }
+
+    async fn advance(&mut self, change: impl FnOnce(&mut SearchManifest)) {
+        let mut next = self.loaded.manifest().next_generation(9).expect("next");
+        change(&mut next);
+        self.loaded = self
+            .store
+            .advance_manifest(Some(&self.loaded), &next)
+            .await
+            .expect("advance");
+    }
+
+    async fn write(&mut self, doc: &SearchDocument) {
+        let encoded = SegmentBuilder::build(
+            &self.segment_id(),
+            AnalyzerPin::default(),
+            Some(default_embedding_pin()),
+            std::slice::from_ref(doc),
+        )
+        .expect("segment");
+        let entry = self
+            .store
+            .publish_segment(&encoded)
+            .await
+            .expect("publish segment");
+        self.advance(|next| next.segments.push(entry)).await;
+    }
+
+    async fn compact(&mut self) {
+        let before = self.loaded.manifest().tombstones.clone();
+        let id = self.segment_id();
+        self.loaded = self
+            .store
+            .compact_segments(&self.loaded, &id)
+            .await
+            .expect("compact");
+        assert_eq!(before, self.loaded.manifest().tombstones);
+        self.store = new_store(&self.mem, "deletions", None);
+        self.loaded = self
+            .store
+            .load_manifest()
+            .await
+            .expect("reload")
+            .expect("manifest");
+        assert_eq!(before, self.loaded.manifest().tombstones);
+    }
+
+    async fn answer(&self, written: &Written) -> SearchResponse {
+        let mut greatest = BTreeMap::new();
+        for (segment, entry) in self.loaded.manifest().segments.iter().enumerate() {
+            let bytes = self
+                .mem
+                .get(&ObjectPath::from(entry.object_path.as_str()))
+                .await
+                .expect("segment")
+                .bytes()
+                .await
+                .expect("segment bytes");
+            let decoded = EncodedSegment::decode_from_bytes(bytes.to_vec()).expect("decode");
+            let (block, _entry) = decoded
+                .toc
+                .find_block(BlockKind::DocMeta, &doc_meta_label())
+                .expect("document block");
+            let metas: DocMetaBlock = decoded.decode_block_json(block).expect("documents");
+            for meta in metas.docs {
+                let rank = (meta.version, meta.commit_seq, segment, meta.doc_id);
+                let held = greatest.entry(meta.object_id).or_insert(rank);
+                *held = rank.max(*held);
+            }
+        }
+        let mut visibility = VisibilitySet::empty();
+        for (id, (version, commit_seq, segment, doc_id)) in greatest {
+            let mut doc = written[&(id, version, commit_seq)].clone();
+            doc.doc_id = doc_id;
+            bind_doc(&mut visibility, segment, &doc, &BTreeSet::new());
+        }
+        let query = SearchQuery {
+            mode: SearchMode::HybridRrf,
+            text: Some("nebula".to_owned()),
+            vector: Some(vec![1.0, 0.0, 0.0, 0.0]),
+            substring: Some("nebula".to_owned()),
+            filters: vec![],
+            top_k: 9,
+            include_snippets: true,
+        };
+        self.store
+            .query_hybrid(self.loaded.manifest(), &visibility, &query)
+            .await
+            .expect("search")
+    }
+}
+
+#[hegel::test(cases(96))]
+fn deletions_outlive_compaction_in_any_order(tc: TestCase) {
+    run_async(async {
+        let (mut compacted, mut whole) = (Shelf::open().await, Shelf::open().await);
+        let mut written = Written::new();
+        let mut latest: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        let mut deleted: BTreeMap<String, u64> = BTreeMap::new();
+        for _ in 0..draw(&tc, 1..12_usize) {
+            let id = format!("d{}", draw(&tc, 0..2_u8));
+            let version = draw(&tc, 0..4_u64);
+            match draw(&tc, 0..5_u8) {
+                0 | 1 => {
+                    let commit_seq = draw(&tc, 1..4_u64);
+                    let doc = make_doc(DocSpec {
+                        doc_id: 0,
+                        object_type: "Doc",
+                        object_id: &id,
+                        version,
+                        commit_seq,
+                        title: &format!("nebula v{version} c{commit_seq}"),
+                        secret_note: "",
+                        status: "live",
+                        embedding: vec![1.0, 0.0, 0.0, 0.0],
+                    });
+                    compacted.write(&doc).await;
+                    whole.write(&doc).await;
+                    written.insert((id.clone(), version, commit_seq), doc);
+                    let held = latest.entry(id).or_insert((version, commit_seq));
+                    *held = (version, commit_seq).max(*held);
+                }
+                2 => {
+                    for shelf in [&mut compacted, &mut whole] {
+                        shelf
+                            .advance(|next| next.record_tombstone("Doc", &id, version))
+                            .await;
+                    }
+                    let held = deleted.entry(id).or_insert(version);
+                    *held = version.max(*held);
+                }
+                _ => compacted.compact().await,
+            }
+            let answer = compacted.answer(&written).await;
+            assert_responses_bit_identical(&answer, &whole.answer(&written).await, "twin");
+            let shown: BTreeMap<String, u64> = answer
+                .hits
+                .iter()
+                .map(|hit| (hit.object_id.clone(), hit.version))
+                .collect();
+            let expected: BTreeMap<String, u64> = latest
+                .iter()
+                .filter(|(id, (version, _))| deleted.get(*id).is_none_or(|gone| version > gone))
+                .map(|(id, (version, _))| (id.clone(), *version))
+                .collect();
+            assert_eq!(shown, expected, "deleted {deleted:?}");
+            for hit in &answer.hits {
+                let (version, commit_seq) = latest[&hit.object_id];
+                let title = format!("v{version} c{commit_seq}");
+                assert!(
+                    hit.snippet
+                        .as_deref()
+                        .is_some_and(|text| text.contains(&title)),
+                    "the latest write is shown: {title}"
+                );
+            }
+        }
+    });
 }

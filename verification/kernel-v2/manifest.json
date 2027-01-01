@@ -117,8 +117,9 @@
       "formal/spock/backup.spock": "613edd0e4537acafc6c06a06b245e76355681983b64a6da81dc7ed61310dcc63",
       "verification/kernel-v2/models/quantity-ledger.spock": "df426cdce5dbb2c7ba145174c5840a93f93603c835f04f785319974ab620430a",
       "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
-      "verification/kernel-v2/replay.mjs": "c8c7d268eef94aea78ad3a4ce5edc96500e41f51efda6f4f3846c6362addea9e",
+      "verification/kernel-v2/replay.mjs": "69182d3459764848a832266c28dfa6a34219585f2e8a9580b5efca3810066127",
       "verification/kernel-v2/models/outbox.spock": "6151aee6959e7da41fb6facd083eabdf97ff9587a1635dd327a226013545a74b",
+      "verification/kernel-v2/models/search-deletions.spock": "3e20ab9ac0216b613e27ff5f18e8ab6ca681b037505ff3bc4a9108bdba258ccd",
       "verification/kernel-v2/models/visibility.spock": "8e2c4b344483f84bfdbfbb7b5a271437b0d66f10113dd539bdb996f204f73f57",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
@@ -168,7 +169,7 @@
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
       "crates/norn-kernel/src/action_commit/review.rs": "5b8da4ff56d30ae864d3c713b16d4fd3f027f53343a2891e099d4b3ae2063284",
-      "crates/norn-kernel/src/action_commit/v2_exec.rs": "c8c08e644a152703efb2c8c20e5c946b948ff21830f9e766324897838906bace",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "cdd35bcf376c58f5f743d25fdb32788f1aa632be449cfb3bf77694e3de03f097",
       "crates/norn-api/src/actions/v2/native/review.rs": "e3ee2c0fbc9d4f61a75934e627c5d22ab3f853cabcc9ee4b070201cf20828846",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
@@ -216,7 +217,7 @@
   "exactArithmeticCorrespondence": {
     "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",
     "sha256": {
-      "crates/norn-checker/src/entity_instance.rs": "149ebc7d781ddf006aaf0ffcb5cd2224217aa2a1de1ffc18fbfd61a0aa831297",
+      "crates/norn-checker/src/entity_instance.rs": "e1198065ebcccd1301285bac86d724bdf5ef3fda5af43a39b19962140ff49999",
       "crates/norn-core/src/num.rs": "7cb3247371d5f65325e4f2ecfe52bac00ea0a3412e01f08e40a9d8ab0135f133",
       "crates/norn-ir/src/rounding.rs": "7fef9960fabd402c9a81770cf6b366196d6f78f6e8e7567b2697cc6de010864e",
       "crates/norn-ir/src/runtime.rs": "fe988f91d187582cc23691a312b34d58e8859cc9dc1465ac3882e8dc35329b1b",

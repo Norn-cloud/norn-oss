@@ -32,7 +32,7 @@ const VERUS_FLAGS: [&str; 8] = [
 const TRACES: &str = "formal/spock";
 const KERNEL: &str = "verification/kernel-v2";
 const KERNEL_MODELS: &str = "verification/kernel-v2/models";
-const PROTOCOLS: [(&str, &str, &str, u64); 9] = [
+const PROTOCOLS: [(&str, &str, &str, u64); 10] = [
     (TRACES, "commitment", "transfer", 51),
     (TRACES, "reconciliation", "reconcile", 12),
     (TRACES, "handoff", "handoff", 18),
@@ -42,6 +42,7 @@ const PROTOCOLS: [(&str, &str, &str, u64); 9] = [
     (KERNEL_MODELS, "timers", "timers", 32),
     (KERNEL_MODELS, "overlay", "overlay", 12),
     (KERNEL_MODELS, "outbox", "outbox", 10),
+    (KERNEL_MODELS, "search-deletions", "search_deletions", 13),
 ];
 const SCRIPTS: [&str; 3] = ["quantity", "admission", "projection"];
 
