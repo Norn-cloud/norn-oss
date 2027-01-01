@@ -175,7 +175,7 @@ impl Actor for CellActor {
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
         let wake = self.alarm.enter();
-        let now = self.wake_time(&ctx).await?;
+        let now = self.alarm.or_call_back(&ctx, self.wake_time(&ctx)).await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
         let fired = self

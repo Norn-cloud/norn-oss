@@ -89,6 +89,9 @@ trait AlarmHost: AlarmSchedule + Send {
     async fn disarm(&self) -> Result<()>;
     async fn keep_scope(&self, scope: &str) -> Result<()>;
     fn wake_at(&self, at: i64) -> Result<()>;
+    fn call_back(&self, at: i64) -> Result<()> {
+        self.wake_at(at)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -708,7 +711,8 @@ impl Alarm {
         Fut: Future<Output = Result<Option<i64>>>,
     {
         let _running = self.run_lock.lock().await;
-        let Some(claim) = self.claim(host, now).await? else {
+        let claimed = Self::or_call_back_on(host, self.claim(host, now)).await?;
+        let Some(claim) = claimed else {
             wake.done();
             return Ok(());
         };
@@ -739,6 +743,30 @@ impl Alarm {
             (Some(error), Err(unkept)) => {
                 Err(error.context(format!("the next try of a wake isn't stored: {unkept:#}")))
             }
+        }
+    }
+
+    pub(crate) async fn or_call_back<A: Actor, T>(
+        &self,
+        ctx: &Ctx<A>,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        Self::or_call_back_on(&self.host(ctx), work).await
+    }
+
+    async fn or_call_back_on<T>(
+        host: &impl AlarmHost,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let error = match work.await {
+            Ok(done) => return Ok(done),
+            Err(error) => error,
+        };
+        match host.call_back(host.now().saturating_add(BACKUP_MS)) {
+            Ok(()) => Err(error),
+            Err(unasked) => Err(error.context(format!(
+                "the engine isn't asked for another wake: {unasked:#}"
+            ))),
         }
     }
 

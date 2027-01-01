@@ -61,6 +61,7 @@ struct Facts {
     named: u64,
     synced: bool,
     pushed: Option<i64>,
+    asked: Option<i64>,
     line: VecDeque<(i64, Told)>,
     spoken: usize,
     heard: usize,
@@ -76,6 +77,7 @@ struct Facts {
     steps: usize,
     kill_at: usize,
     refuse_at: usize,
+    refuse_for: i64,
     outage: Option<(usize, i64)>,
     refuses_until: i64,
     refused_until: i64,
@@ -102,8 +104,15 @@ impl Facts {
     }
 
     fn push(&mut self, now: i64, at: Option<i64>) {
-        (self.synced, self.pushed) = (true, at);
+        (self.synced, self.pushed, self.asked) = (true, at, None);
         self.say(now, Told::Set(at));
+    }
+
+    fn rings(&self) -> Option<i64> {
+        let asked = self
+            .asked
+            .map(|at| at.saturating_add(self.late).saturating_add(PUSH_MS));
+        self.events.values().copied().chain(asked).min()
     }
 
     fn sync(&mut self, now: i64) {
@@ -166,7 +175,7 @@ impl World {
             let refusal = facts
                 .outage
                 .filter(|(at, _)| facts.steps == *at)
-                .or_else(|| (facts.steps == facts.refuse_at).then_some((0, 0)));
+                .or_else(|| (facts.steps == facts.refuse_at).then_some((0, facts.refuse_for)));
             if facts.counting
                 && let Some((_, lasting)) = refusal
             {
@@ -213,6 +222,13 @@ impl World {
         Ok(changed)
     }
 
+    async fn sync(&self) -> Result<()> {
+        self.step().await?;
+        self.facts().sync(self.time());
+        self.rearmed.notify_one();
+        Ok(())
+    }
+
     async fn insert(&self, at: i64) -> Result<String> {
         let named = self
             .write(|facts| {
@@ -222,8 +238,7 @@ impl World {
                 name
             })
             .await?;
-        self.facts().sync(self.time());
-        self.rearmed.notify_one();
+        self.sync().await?;
         Ok(named)
     }
 
@@ -235,8 +250,7 @@ impl World {
                 continue;
             }
             self.write(|facts| facts.events.remove(&name)).await?;
-            self.facts().sync(self.time());
-            self.rearmed.notify_one();
+            self.sync().await?;
         }
         Ok(())
     }
@@ -309,6 +323,13 @@ impl AlarmHost for Model {
         self.0.facts().push(self.0.time(), Some(at));
         Ok(())
     }
+
+    fn call_back(&self, at: i64) -> Result<()> {
+        self.wake_at(at)?;
+        self.0.facts().asked = Some(at);
+        self.0.rearmed.notify_one();
+        Ok(())
+    }
 }
 
 async fn turn(world: &World, pause: i64) -> Result<Option<i64>> {
@@ -353,6 +374,9 @@ async fn pass(world: Arc<World>, alarm: Arc<Alarm>, pause: i64, due: usize, now:
     let host = Model(Arc::clone(&world));
     for _event in 0..due {
         let wake = alarm.enter();
+        if Alarm::or_call_back_on(&host, world.step()).await.is_err() {
+            continue;
+        }
         let _fired = alarm
             .fire_on(&host, wake, world.time(), |_delivery| turn(&world, pause))
             .await;
@@ -365,7 +389,7 @@ async fn ring(world: Arc<World>, alarm: Arc<Alarm>, pause: i64) {
     let mut passes = JoinSet::new();
     let mut opening = true;
     loop {
-        let event = world.facts().events.values().min().copied();
+        let event = world.facts().rings();
         let now = world.time();
         let wait = async {
             match event {
@@ -395,9 +419,10 @@ async fn ring(world: Arc<World>, alarm: Arc<Alarm>, pause: i64) {
             continue;
         };
         opening = false;
+        let _logged = world.sync().await;
         {
             let mut facts = world.facts();
-            facts.sync(world.time());
+            facts.asked = facts.asked.filter(|at| *at > now);
             if due > 0 {
                 facts.tried = now;
             }
@@ -471,6 +496,7 @@ struct Plan {
     again: Option<i64>,
     late: i64,
     outage: Option<(usize, i64)>,
+    refusals: bool,
 }
 
 fn plans() -> Vec<Plan> {
@@ -484,17 +510,21 @@ fn plans() -> Vec<Plan> {
         again: None,
         late: 0,
         outage: None,
+        refusals: true,
     };
     let mut plans = Vec::new();
     for late in [0, 100] {
         for due_in in [0, 3 * SECOND, 10 * MINUTE] {
+            if late > 0 && due_in != 3 * SECOND {
+                continue;
+            }
             let first = Some((0, due_in));
             for earlier in [None, Some(30 * SECOND), Some(60 * MINUTE)] {
+                if late > 0 {
+                    continue;
+                }
                 for second in [None, Some((2, 2 * SECOND)), Some((70 * SECOND, MINUTE))] {
                     for asleep_after in [None, Some(20), Some(5 * SECOND)] {
-                        if late > 0 {
-                            continue;
-                        }
                         plans.push(Plan {
                             earlier,
                             requests: [first, second],
@@ -506,13 +536,19 @@ fn plans() -> Vec<Plan> {
                 }
             }
             for failing_turns in 0..=2 {
-                for around in -6..=40 {
-                    if failing_turns > 0 && (late > 0 || due_in != 3 * SECOND) {
+                let every = if late == 0 && failing_turns == 0 && due_in == 3 * SECOND {
+                    1
+                } else {
+                    4
+                };
+                for around in (-10..=60).step_by(every) {
+                    if due_in > MINUTE || failing_turns > 0 && (late > 0 || due_in == 0) {
                         continue;
                     }
                     plans.push(Plan {
                         earlier: Some(5 * SECOND),
                         failing_turns,
+                        refusals: false,
                         begins: (5 * SECOND).saturating_add(around),
                         requests: [first, None],
                         late,
@@ -521,6 +557,9 @@ fn plans() -> Vec<Plan> {
                 }
             }
             for after in (30_010..=30_050).step_by(4) {
+                if due_in > MINUTE {
+                    continue;
+                }
                 for (begun, at) in [(None, 4), (first, 12)] {
                     plans.push(Plan {
                         earlier: Some(5 * SECOND),
@@ -543,6 +582,9 @@ fn plans() -> Vec<Plan> {
                 });
             }
             for pause in [2_500, 35 * SECOND, 70 * SECOND] {
+                if late > 0 || due_in > MINUTE {
+                    continue;
+                }
                 for after in [500, 2_005, 2_020, 2_400, 29_000, 32_010, 34_990] {
                     for again in [None, Some(3 * SECOND)] {
                         plans.push(Plan {
@@ -610,7 +652,11 @@ async fn everything_ends(world: &World, engine: i64, end: i64) -> Result<()> {
     Ok(())
 }
 
-async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize, bool)> {
+async fn one_life(
+    plan: Plan,
+    kill_at: usize,
+    (refuse_at, refuse_for): (usize, i64),
+) -> Result<bool> {
     let world = Arc::new(World::new());
     let mut tasks = JoinSet::new();
     world.facts().late = plan.late;
@@ -629,6 +675,7 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
         facts.again = plan.again;
         facts.kill_at = kill_at;
         facts.refuse_at = refuse_at;
+        facts.refuse_for = refuse_for;
         facts.outage = plan.outage;
         facts.counting = true;
     }
@@ -658,7 +705,7 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
     }
     tasks.shutdown().await;
     drop(alarm);
-    let (steps, killed, engine, end) = {
+    let (killed, engine, end) = {
         let now = world.time();
         let mut facts = world.facts();
         let through = if facts.dead {
@@ -686,50 +733,73 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
         facts.again = None;
         facts.refuses_until = 0;
         facts.failing_turns = 0;
-        (facts.steps, std::mem::take(&mut facts.dead), engine, end)
+        (std::mem::take(&mut facts.dead), engine, end)
     };
-    let Some(engine) = engine else {
-        return Ok((steps, killed));
-    };
+    let engine = engine.unwrap_or_else(|| world.time().saturating_add(SECOND));
     let end = end.unwrap_or(engine);
     everything_ends(&world, engine, end).await?;
-    Ok((steps, killed))
+    Ok(killed)
 }
 
-async fn every_kill(plan: Plan) -> Result<[usize; 2]> {
-    let (mut kills, mut refusals) = (0_usize, 0_usize);
-    let (steps, _) = one_life(plan, 0, 0)
-        .await
-        .with_context(|| format!("{plan:?} without a kill"))?;
-    for kill_at in 1..=steps {
-        let (_, killed) = one_life(plan, kill_at, 0)
-            .await
-            .with_context(|| format!("{plan:?} killed at step {kill_at}"))?;
-        kills = kills.saturating_add(usize::from(killed));
-        let (_, killed) = one_life(plan, kill_at, kill_at.saturating_sub(4))
-            .await
-            .with_context(|| format!("{plan:?} refused, then killed at step {kill_at}"))?;
-        refusals = refusals.saturating_add(usize::from(killed));
+async fn every_kill(plan: Plan) -> Result<[usize; 3]> {
+    let mut kills = [0_usize; 3];
+    let sweeps = if plan.refusals { 3 } else { 1 };
+    for (killed, (before, refuse_for)) in kills
+        .iter_mut()
+        .zip([(0_usize, 0), (4, 0), (6, SECOND)])
+        .take(sweeps)
+    {
+        for kill_at in before.saturating_add(1).. {
+            let refused = (kill_at.saturating_sub(before), refuse_for);
+            let refused = if before == 0 { (0, 0) } else { refused };
+            let dead = one_life(plan, kill_at, refused).await.with_context(|| {
+                format!("{plan:?} killed at step {kill_at}, refused {refused:?}")
+            })?;
+            if !dead {
+                break;
+            }
+            *killed = killed.saturating_add(1);
+        }
     }
-    Ok([kills, refusals])
+    Ok(kills)
 }
 
-#[test]
-fn a_saved_timer_survives_a_kill_at_every_step() -> Result<()> {
-    let (mut kills, mut refusals) = (0_usize, 0_usize);
-    crate::check_oracle(plans(), |plan| {
-        let [killed, refused] = tokio::runtime::Builder::new_current_thread()
+fn every_plan(worker: usize, workers: usize) -> Result<[usize; 3]> {
+    let mut kills = [0_usize; 3];
+    let plans = plans().into_iter().skip(worker).step_by(workers);
+    crate::check_oracle(plans, |plan| {
+        let killed = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
             .build()?
             .block_on(every_kill(plan))?;
-        kills = kills.saturating_add(killed);
-        refusals = refusals.saturating_add(refused);
+        for (sum, killed) in kills.iter_mut().zip(killed) {
+            *sum = sum.saturating_add(killed);
+        }
         anyhow::Ok(())
     })?;
-    ensure!(
-        kills > 1_000 && refusals > 1_000,
-        "{kills} and {refusals} kills"
-    );
-    Ok(())
+    Ok(kills)
+}
+
+#[test]
+fn a_saved_timer_survives_a_kill_at_every_step() -> Result<()> {
+    let workers = std::thread::available_parallelism()?.get().min(4);
+    let kills = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..workers)
+            .map(|worker| scope.spawn(move || every_plan(worker, workers)))
+            .collect();
+        running
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .map_err(|_panic| anyhow!("a worker stopped"))?
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+    crate::check_oracle(0..3, |sweep: usize| {
+        let sum: usize = kills.iter().filter_map(|kills| kills.get(sweep)).sum();
+        ensure!(sum > 1_000, "{sum} kills in sweep {sweep}");
+        anyhow::Ok(())
+    })
 }

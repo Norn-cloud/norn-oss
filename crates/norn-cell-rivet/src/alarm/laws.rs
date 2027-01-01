@@ -343,6 +343,11 @@ impl AlarmHost for Model {
         facts.engine = Some(at);
         Ok(())
     }
+
+    fn call_back(&self, at: i64) -> Result<()> {
+        self.0.facts().engine = Some(at);
+        Ok(())
+    }
 }
 
 struct Entered {
