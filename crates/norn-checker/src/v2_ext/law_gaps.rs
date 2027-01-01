@@ -2691,8 +2691,7 @@ mod tests {
         if let Some(gs) = p.pointer_mut(&format!("{EXT}/action/preconditions/0/rule/slice/0")) {
             gs["objectType"] = json!("acme.SpecialMeter");
         }
-        let jp: norn_ir::JsonValue =
-            serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
+        let jp: norn_ir::JsonValue = serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
         set_special.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
             .unwrap_or_else(|_| {
                 ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
