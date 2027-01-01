@@ -11,6 +11,17 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
+  targets:
+    script: |
+      set -euo pipefail
+      bun scripts/ci/targets-check.ts check
+      bun scripts/ci/targets-check.ts compare benchmarks/performance/targets-baseline.json benchmarks/performance/targets-baseline.json
+    deps:
+      - "authoring:install"
+    inputs: []
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   python:
     command: "bun scripts/ci/python-checks.ts"
     deps:
@@ -112,6 +123,7 @@ tasks:
     command: "noop"
     deps:
       - "~:ael"
+      - "~:targets"
       - "~:python"
       - "~:guard-suite"
       - "authoring:policy"
