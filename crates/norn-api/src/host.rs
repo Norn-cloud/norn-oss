@@ -68,9 +68,23 @@ pub(crate) struct CellGuard<'a, E: SqlEngine> {
     door: &'a door::Door,
 }
 
+impl<'a, E: SqlEngine> CellGuard<'a, E> {
+    fn taken(
+        held: MutexGuard<'a, Option<ActionCell<E>>>,
+        door: &'a door::Door,
+    ) -> Result<Self, Refusal> {
+        let cell = held
+            .as_ref()
+            .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
+        cell.owner().refuse_writes(door.reads());
+        Ok(Self { held, door })
+    }
+}
+
 impl<E: SqlEngine> Drop for CellGuard<'_, E> {
     fn drop(&mut self) {
         if let Some(cell) = self.held.as_ref() {
+            cell.owner().refuse_writes(false);
             self.door.follow(cell);
         }
     }
@@ -365,14 +379,9 @@ impl<E: SqlEngine> DevHost<E> {
         let guard = self.cell.lock();
         self.waiting.fetch_sub(1, Ordering::AcqRel);
         let guard = guard.map_err(Refusal::host)?;
-        let cell = guard
-            .as_ref()
-            .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
+        let cell = CellGuard::taken(guard, &self.door)?;
         Refusal::check_scrub(cell.owner().scrub_status())?;
-        Ok(CellGuard {
-            held: guard,
-            door: &self.door,
-        })
+        Ok(cell)
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         let cell = self.locked_cell()?;
@@ -599,12 +608,8 @@ impl<E: SqlEngine> DevHost<E> {
             Some(self.reads.write().map_err(Refusal::host)?)
         };
         let held = self.cell.lock().map_err(Refusal::host)?;
-        if held.is_none() {
-            return Err(Refusal::host("the cell is unavailable"));
-        }
-        let door = &self.door;
-        let mut cell = CellGuard { held, door };
-        door.admit(&cell)?;
+        let mut cell = CellGuard::taken(held, &self.door)?;
+        self.door.admit(&cell)?;
         Ok(step(&mut cell))
     }
 
