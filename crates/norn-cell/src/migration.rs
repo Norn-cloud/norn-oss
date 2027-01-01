@@ -276,17 +276,11 @@ fn missing_required(ty: &str, name: &str) -> CellError {
     ))
 }
 
-fn narrowed_contract_violation(ty: &str, name: &str) -> CellError {
-    refused(format!(
-        "cannot narrow property `{ty}.{name}` while stored rows violate the new contract"
-    ))
-}
-
 fn check_tightened_properties<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     ty: &str,
-    required: &[(&EffectiveProperty, &EffectiveProperty, bool)],
+    required: &[(&EffectiveProperty, &EffectiveProperty)],
 ) -> Result<(), CellError> {
     let root = previous
         .tables(ty)?
@@ -312,19 +306,12 @@ fn check_tightened_properties<E: SqlEngine>(
             let record = reader
                 .object(&world, ty, &id)?
                 .ok_or_else(|| refused(format!("cannot resolve stored row of `{ty}`")))?;
-            for &(before, property, became_required) in required {
+            for &(before, property) in required {
                 let name = property.id.as_str();
-                let invalid = match record.values.get(name) {
-                    None => !property.nullable,
-                    Some(value) if value.is_null() => !property.nullable,
-                    Some(value) => property.check_runtime_value_from(before, value).is_err(),
-                };
-                if invalid {
-                    return Err(if became_required {
-                        missing_required(ty, name)
-                    } else {
-                        narrowed_contract_violation(ty, name)
-                    });
+                if record.values.get(name).is_none_or(|value| {
+                    value.is_null() || property.check_runtime_value_from(before, value).is_err()
+                }) {
+                    return Err(missing_required(ty, name));
                 }
             }
             cursor = Some(InvariantScanCursor { world, id });
@@ -353,26 +340,19 @@ fn check_or_apply_columns(
                     next.property.as_str()
                 )));
             }
-            if let ColumnPass::Preflight(previous) = pass {
-                if prev.nullable && !next.nullable {
-                    let before = previous
-                        .query_contract(ty)?
-                        .property(name)
-                        .ok_or_else(|| missing_required(ty, name))?;
-                    let property = props
-                        .iter()
-                        .find(|p| p.id == next.property)
-                        .ok_or_else(|| missing_required(ty, name))?;
-                    tightened.push((before, property, true));
-                } else if let Some(property) = props.iter().find(|p| p.id == next.property) {
-                    let before = previous
-                        .query_contract(ty)?
-                        .property(name)
-                        .ok_or_else(|| missing_required(ty, name))?;
-                    if !property.same_contract(before) {
-                        tightened.push((before, property, false));
-                    }
-                }
+            if prev.nullable
+                && !next.nullable
+                && let ColumnPass::Preflight(previous) = pass
+            {
+                let before = previous
+                    .query_contract(ty)?
+                    .property(name)
+                    .ok_or_else(|| missing_required(ty, name))?;
+                let property = props
+                    .iter()
+                    .find(|p| p.id == next.property)
+                    .ok_or_else(|| missing_required(ty, name))?;
+                tightened.push((before, property));
             }
             continue;
         }

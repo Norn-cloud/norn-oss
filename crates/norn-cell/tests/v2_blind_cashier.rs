@@ -1957,25 +1957,16 @@ fn inherited_affine_claims_canonicalize_to_storage_root() -> Result<(), Box<dyn 
     Ok(())
 }
 
-fn run_enum_narrowing_upgrade_case(
-    nullable: bool,
+fn run_nullable_to_required_currency_upgrade(
     stored_kind: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if stored_kind == "null" && !nullable {
-        return Ok(());
-    }
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("currency-narrow.sqlite");
     let ty_name = "ledger.Voucher";
-    let constraints = if nullable {
-        json!({"nullable": true})
-    } else {
-        json!({})
-    };
     let v1_def = json!({
         "name": ty_name,
         "properties": [
-            {"id": "currency", "type": {"kind": "text"}, "constraints": constraints}
+            {"id": "currency", "type": {"kind": "text"}, "constraints": {"nullable": true}}
         ]
     });
     let v2_def = json!({
@@ -1987,7 +1978,7 @@ fn run_enum_narrowing_upgrade_case(
                     "kind": "enum",
                     "values": [{"value": "EGP"}, {"value": "USD"}, {"value": "EUR"}]
                 },
-                "constraints": constraints
+                "constraints": {}
             }
         ]
     });
@@ -2014,13 +2005,9 @@ fn run_enum_narrowing_upgrade_case(
         ..CellCommit::empty()
     })?;
 
-    let expect_ok = matches!(stored_kind, "valid" | "null");
+    let expect_ok = stored_kind == "valid";
     let checked = cell.check_definitions(&v2_model, &v2_input, Some(1));
-    assert_eq!(
-        checked.is_ok(),
-        expect_ok,
-        "{stored_kind} nullable={nullable}: {checked:?}"
-    );
+    assert_eq!(checked.is_ok(), expect_ok, "{stored_kind}: {checked:?}");
     if expect_ok {
         let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
         assert_eq!(installed.version, 2);
@@ -2028,33 +2015,32 @@ fn run_enum_narrowing_upgrade_case(
         let mut reopened = Cell::open(&path, v2_model, StoreOptions::default(), SCOPE, |_| ())?;
         reopened.with_definitions_version(2, |_| ())?;
     } else {
+        let err = checked.err().map_or_else(String::new, |e| e.to_string());
+        assert!(err.contains("cannot require property"), "{err}");
         let installed = cell.install_definitions(v2_model, v2_input, Some(1));
-        assert!(installed.is_err(), "{stored_kind} nullable={nullable}");
+        assert!(installed.is_err(), "{stored_kind}");
     }
     Ok(())
 }
 
 #[test]
-fn same_nullability_enum_narrowing_scans_stored_rows_on_upgrade() {
+fn nullable_to_required_currency_enum_upgrade_scans_stored_rows() {
     use norn_testkit::hegel::generators as gs;
     assert_hegel(6, |tc| {
-        let nullable = tc.draw(gs::booleans());
         let stored_kind = tc.draw(gs::sampled_from(vec![
             "valid",
             "lowercase",
             "unknown",
             "null",
         ]));
-        let result = run_enum_narrowing_upgrade_case(nullable, stored_kind);
-        assert!(
-            result.is_ok(),
-            "{stored_kind} nullable={nullable}: {result:?}"
-        );
+        let result = run_nullable_to_required_currency_upgrade(stored_kind);
+        assert!(result.is_ok(), "{stored_kind}: {result:?}");
     });
 }
 
 fn run_invoice_amount_currency_upgrade_case(
     valid_currency: bool,
+    tighten_amount_nullable: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("cell.sqlite");
@@ -2062,38 +2048,15 @@ fn run_invoice_amount_currency_upgrade_case(
     let v1_def = json!({
         "name": ty_name,
         "properties": [
-            {
-                "id": "currency",
-                "type": {"kind": "text"},
-                "constraints": {"nullable": false, "maxLength": 16}
-            },
-            {
-                "id": "amount",
-                "type": {"kind": "decimal", "scale": 6},
-                "constraints": {"nullable": false}
-            }
+            {"id": "currency", "type": {"kind": "text"}, "constraints": {"nullable": false, "maxLength": 16}},
+            {"id": "amount", "type": {"kind": "decimal", "scale": 6}, "constraints": {"nullable": tighten_amount_nullable}}
         ]
     });
     let v2_def = json!({
         "name": ty_name,
         "properties": [
-            {
-                "id": "currency",
-                "type": {
-                    "kind": "enum",
-                    "values": [{"value": "EGP"}, {"value": "USD"}, {"value": "EUR"}]
-                },
-                "constraints": {"nullable": false}
-            },
-            {
-                "id": "amount",
-                "type": {
-                    "kind": "decimal",
-                    "scale": 6,
-                    "currencySource": {"kind": "local", "property": "currency"}
-                },
-                "constraints": {"nullable": false}
-            }
+            {"id": "currency", "type": {"kind": "enum", "values": [{"value": "EGP"}, {"value": "USD"}, {"value": "EUR"}]}, "constraints": {"nullable": false}},
+            {"id": "amount", "type": {"kind": "decimal", "scale": 6, "currencySource": {"kind": "local", "property": "currency"}}, "constraints": {"nullable": false}}
         ]
     });
     let (v1_model, v1_input) = entity_bundle(&[v1_def], "invoice-v1", 1)?;
@@ -2122,24 +2085,54 @@ fn run_invoice_amount_currency_upgrade_case(
         ..CellCommit::empty()
     })?;
     let checked = cell.check_definitions(&v2_model, &v2_input, Some(1));
-    assert_eq!(checked.is_ok(), valid_currency, "{checked:?}");
-    if valid_currency {
+    if tighten_amount_nullable {
+        assert!(checked.is_err(), "{checked:?}");
+        let err = checked.err().map_or_else(String::new, |e| e.to_string());
+        assert!(err.contains("cannot require property"), "{err}");
+    } else {
+        assert!(checked.is_ok(), "{checked:?}");
         let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
         assert_eq!(installed.version, 2);
+        let currency_decl = v2_model
+            .object_types()
+            .find(|def| def.name.as_str() == ty_name)
+            .and_then(|def| def.properties.iter().find(|p| p.id.as_str() == "currency"))
+            .ok_or("missing currency")?;
+        let currency_prop =
+            norn_checker::EffectiveProperty::from_declared_property(currency_decl, &[]);
+        assert!(
+            currency_prop
+                .check_runtime_value(&RuntimeValue::String("USD".to_owned()))
+                .is_ok()
+        );
+        assert!(
+            currency_prop
+                .check_runtime_value(&RuntimeValue::String("egp".to_owned()))
+                .is_err()
+        );
+        assert!(
+            currency_prop
+                .check_runtime_value(&RuntimeValue::String("ZZZ".to_owned()))
+                .is_err()
+        );
         drop(cell);
         let mut reopened = Cell::open(&path, v2_model, StoreOptions::default(), SCOPE, |_| ())?;
         reopened.with_definitions_version(2, |_| ())?;
-    } else {
-        let err = checked.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(err.contains("cannot narrow property"), "{err}");
     }
     Ok(())
 }
 
 #[test]
 fn invoice_amount_plain_to_currency_bound_decimal_upgrade() {
-    norn_testkit::finite::check_property([true, false], |valid_currency| {
-        let res = run_invoice_amount_currency_upgrade_case(valid_currency);
-        assert!(res.is_ok(), "valid={valid_currency}: {res:?}");
-    });
+    norn_testkit::finite::check_property(
+        [(true, false), (false, false), (true, true), (false, true)],
+        |(valid_currency, tighten_amount_nullable)| {
+            let res =
+                run_invoice_amount_currency_upgrade_case(valid_currency, tighten_amount_nullable);
+            assert!(
+                res.is_ok(),
+                "valid={valid_currency} tighten={tighten_amount_nullable}: {res:?}"
+            );
+        },
+    );
 }
