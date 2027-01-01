@@ -3,7 +3,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) open spec fn marked(word: u64, bit: u64) -> bool {
+    pub open spec fn marked(word: u64, bit: u64) -> bool {
         (word >> bit) & 1u64 == 1u64
     }
 }

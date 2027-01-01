@@ -1487,6 +1487,7 @@ verus! {
     }
 
     #[verifier::verify]
+    #[verifier::spinoff_prover]
     proof fn tied_bound_witness()
         ensures
             distinct_places(tied()) && covers(tied(), seq![0, 1, 2]),

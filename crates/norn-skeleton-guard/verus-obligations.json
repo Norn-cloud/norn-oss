@@ -163,7 +163,7 @@
     "quarantined_for_subjects": "result => ensures\n    result == any_subject_applies(object_type@, chain@, aliases@, subjects@),"
   },
   "crates/norn-cell/src/search/bits_core.rs": {
-    "@specification": "bc9fceaf0cdcea99275399b0ce2c008defe160dccae1b8de7c90ddc2cf42bf6b",
+    "@specification": "625bbb665540b52f575123db1096c0736d3576aec83b3ec4f405637b3b3c00da",
     "has_bit": "result => ensures\n    result == (bit < 64 && marked(word, bit)),",
     "in_both": "result => ensures\n    forall |bit: u64| bit < 64 ==> #[trigger] marked(result, bit) == (marked(left, bit) && marked(right, bit)),",
     "in_either": "result => ensures\n    forall |bit: u64| bit < 64 ==> #[trigger] marked(result, bit) == (marked(left, bit) || marked(right, bit)),",
