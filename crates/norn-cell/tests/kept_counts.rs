@@ -379,8 +379,8 @@ impl Desk {
     fn was_deleted(&mut self, record: usize) -> Outcome<bool> {
         let key = self.id(record);
         let reader = self.store()?.read();
-        Ok(reader.version(MAIN_WORLD, PAPER, &key)? == 0
-            && reader.high_water(MAIN_WORLD, PAPER, &key)? > 0)
+        Ok(reader.version(MAIN_WORLD, PAPER, &key)? > 0
+            && reader.object(MAIN_WORLD, PAPER, &key)?.is_none())
     }
 
     fn drawn_write(&mut self, tc: &TestCase) -> Outcome<CommitBatch> {
@@ -402,7 +402,8 @@ impl Desk {
         let set = draw(tc, 0..RECORDS);
         let key = self.id(set);
         let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
-        let sets = live && !rows.contains_key(&set) && draw(tc, 0..2_u8) == 0;
+        let sets =
+            live && !rows.contains_key(&set) && !self.was_deleted(set)? && draw(tc, 0..2_u8) == 0;
         let mut batch = self.batch(rows.into_values().collect());
         if sets {
             batch.facts.push(FactChange::Set {
