@@ -647,10 +647,10 @@ pub(crate) fn accept_key(key: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn saved_reveal<E: SqlEngine>(
+fn entry_saved_under<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     key: &str,
-) -> Result<Option<(Receipt, MarkingReveal)>, Refusal> {
+) -> Result<Option<(Receipt, Option<MarkingReveal>)>, Refusal> {
     let Some(receipt) = reader
         .receipt_by_idempotency_key(MAIN_WORLD, key)
         .map_err(Refusal::host)?
@@ -662,8 +662,19 @@ fn saved_reveal<E: SqlEngine>(
         .map_err(Refusal::host)?
         .iter()
         .find(|entry| entry.commit_seq == receipt.body.commit_seq)
-        .and_then(|entry| MarkingReveal::from_ledger_event(&entry.event))
-        .ok_or_else(|| Refusal::host("the stored reveal receipt has no reveal entry"))?;
+        .and_then(|entry| MarkingReveal::from_ledger_event(&entry.event));
+    Ok(Some((receipt, first)))
+}
+
+fn saved_reveal<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    key: &str,
+) -> Result<Option<(Receipt, MarkingReveal)>, Refusal> {
+    let Some((receipt, first)) = entry_saved_under(reader, key)? else {
+        return Ok(None);
+    };
+    let first =
+        first.ok_or_else(|| Refusal::host("the stored reveal receipt has no reveal entry"))?;
     Ok(Some((receipt, first)))
 }
 
@@ -766,11 +777,9 @@ impl Opening<'_> {
         &self,
         reader: &HostReader<'_, E>,
     ) -> Result<bool, Refusal> {
-        Ok(self.taken(reader)?
-            && saved_reveal(reader, &self.key()?)
-                .ok()
-                .flatten()
-                .is_some_and(|(_, reveal)| self.matches(&reveal)))
+        Ok(entry_saved_under(reader, &self.key()?)?
+            .and_then(|(_, reveal)| reveal)
+            .is_some_and(|reveal| self.matches(&reveal)))
     }
 
     pub(crate) fn record<E: SqlEngine>(

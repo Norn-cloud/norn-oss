@@ -215,15 +215,22 @@ pub(super) fn unconfirmed(error: &ActionRefusal<CellError>) -> Option<Refusal> {
     ) {
         return None;
     }
+    let refusal = save_unconfirmed(
+        "It isn't confirmed whether the action was saved. Send it again with the same idempotency key.",
+        "send the same action and idempotency key again",
+    );
+    Some(refusal.with_cause(format!("{error:?}")))
+}
+
+pub(super) fn save_unconfirmed(message: &str, next: &str) -> Refusal {
     let mut refusal = Refusal::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "action.save_unconfirmed",
-        "It isn't confirmed whether the action was saved. Send it again with the same idempotency key.",
-        "send the same action and idempotency key again",
-    )
-    .with_cause(format!("{error:?}"));
+        message,
+        next,
+    );
     refusal.retryable = true;
-    Some(refusal)
+    refusal
 }
 
 #[must_use]

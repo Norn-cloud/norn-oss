@@ -6,7 +6,7 @@ use norn_ir::v2::owa::{OwaClaim, OwaClaimGraph};
 use norn_ir::{ActionRoot, MarkingId, ObjectTypeName, PropertyId};
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::action_commit::v2_exec::review::{
-    Finding, ScopedEvidence, confirmed_facts, evidence_history, propose, propose_stored,
+    Finding, ScopedEvidence, Stopped, confirmed_facts, evidence_history, propose, propose_stored,
 };
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -145,6 +145,7 @@ fn allocation_uses_only_the_bound_balance() -> ResultOf<()> {
                 markings,
             },
         )
+        .map_err(Stopped::finding)
     };
     assert!(matches!(
         run(&graph, &auth, "event", &[]),
@@ -206,7 +207,7 @@ fn allocation_uses_only_the_bound_balance() -> ResultOf<()> {
     pin.version = 2;
     assert!(matches!(
         propose_stored(&mut cell, &catalog, &template, &auth, &pin),
-        Err(Finding::StaleEvidence)
+        Err(Stopped::Found(Finding::StaleEvidence))
     ));
     assert_eq!(cell.load(&key)?, before);
     Ok(())
@@ -240,6 +241,7 @@ fn attendance_counts_a_confirmed_event_once() -> ResultOf<()> {
                 markings: &[],
             },
         )
+        .map_err(Stopped::finding)
     };
     let proposal = run(&graph).map_err(|e| format!("{e:?}"))?;
     assert_eq!(proposal.finding, None);
