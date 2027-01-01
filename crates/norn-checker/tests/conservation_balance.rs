@@ -287,7 +287,64 @@ fn const_text_rule(id: &str, value: &str) -> RulePayloadV3 {
     }
 }
 
-fn valued_interfaces_and_law() -> Vec<ArtifactEnvelope> {
+fn canonical_balance_law_payload() -> Value {
+    json!({
+        "id": EFFECTS_BALANCE_LAW_ID,
+        "lawVersion": "0.1",
+        "modality": {"kind": "always"},
+        "owner": "core",
+        "provenance": {"source": "authoring_sdk", "sourcePath": "fixture.ts"},
+        "rationale": "signed ledger effects balance to zero",
+        "condition": {
+            "params": [],
+            "body": {
+                "lets": [
+                    {
+                        "id": 0,
+                        "ty": {"kind": "list", "maxLen": 1000, "elem": {"kind": "record", "members": {}}},
+                        "op": {"kind": "read", "path": {"alias": "self", "property": "effects"}}
+                    },
+                    {"id": 1, "ty": {"kind": "int", "lo": 0, "hi": 1000}, "op": {"kind": "un", "fun": "len", "arg": 0}},
+                    {"id": 2, "ty": {"kind": "int", "lo": 0, "hi": 0}, "op": {"kind": "const", "value": {"kind": "int", "value": 0}}},
+                    {"id": 3, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "gt", "lhs": 1, "rhs": 2}}
+                ],
+                "result": 3
+            }
+        },
+        "response": {
+            "kind": "predicate",
+            "expression": {
+                "params": [],
+                "body": {
+                    "lets": [
+                        {
+                            "id": 0,
+                            "ty": {
+                                "kind": "list",
+                                "maxLen": 1000,
+                                "elem": {
+                                    "kind": "record",
+                                    "members": {
+                                        "amount": {"kind": "decimal", "scale": 6, "lo": "-10000.000000", "hi": "10000.000000"}
+                                    }
+                                }
+                            },
+                            "op": {"kind": "read", "path": {"alias": "self", "property": "effects"}}
+                        },
+                        {"id": 1, "ty": {"kind": "decimal", "scale": 6, "lo": "0.000000", "hi": "0.000000"}, "op": {"kind": "const", "value": {"kind": "decimal", "value": "0.000000"}}},
+                        {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "tally", "list": 0, "measure": {"kind": "sum-compare", "field": "amount", "cmp": "equal", "rhs": 1}}}
+                    ],
+                    "result": 2
+                }
+            }
+        },
+        "scope": {"objectTypes": ["core.ValuedEvent"], "root": {"id": "core.ValuedEvent", "kind": "entity"}},
+        "severity": "error",
+        "subject": "core.ValuedEvent"
+    })
+}
+
+fn valued_interfaces_with_law(law_payload: Value) -> Vec<ArtifactEnvelope> {
     let valued_event_iface = env(
         &ArtifactKind::Entity,
         "core.ValuedEvent.interface",
@@ -323,29 +380,13 @@ fn valued_interfaces_and_law() -> Vec<ArtifactEnvelope> {
         &ArtifactKind::Law,
         BALANCE_LAW_ARTIFACT_ID,
         "effects_balance",
-        json!({
-            "id": EFFECTS_BALANCE_LAW_ID,
-            "lawVersion": "0.1",
-            "modality": {"kind": "always"},
-            "owner": "core",
-            "provenance": {"source": "authoring_sdk", "sourcePath": "fixture.ts"},
-            "rationale": "signed ledger effects balance to zero",
-            "response": {
-                "kind": "predicate",
-                "expression": {
-                    "params": [],
-                    "body": {
-                        "lets": [{"id": 0, "ty": {"kind": "bool"}, "op": {"kind": "const", "value": {"kind": "bool", "value": true}}}],
-                        "result": 0
-                    }
-                }
-            },
-            "scope": {"objectTypes": ["core.ValuedEvent"], "root": {"id": "core.ValuedEvent", "kind": "entity"}},
-            "severity": "error",
-            "subject": "core.ValuedEvent"
-        }),
+        law_payload,
     );
     vec![valued_event_iface, valued_effect_iface, balance_law]
+}
+
+fn valued_interfaces_and_law() -> Vec<ArtifactEnvelope> {
+    valued_interfaces_with_law(canonical_balance_law_payload())
 }
 
 fn journal_entities() -> Vec<ArtifactEnvelope> {
@@ -1028,5 +1069,305 @@ fn fail_closed_on_vacuous_and_nonlinear_writers_and_invariant_on_unrelated_sets(
                 );
             }
         }
+    });
+}
+
+fn sub_ledger_line_entity() -> ArtifactEnvelope {
+    env(
+        &ArtifactKind::Entity,
+        "acme.SubLedgerLine.entity",
+        "SubLedgerLine",
+        json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "acme.SubLedgerLine",
+                "extends": "acme.LedgerLine",
+                "properties": []
+            },
+            "extensions": {
+                "norn.v2/1.0.0": {
+                    "object": {
+                        "name": "acme.SubLedgerLine",
+                        "extends": "acme.LedgerLine",
+                        "version": "1.0.0",
+                        "scope": ["org", "environment"],
+                        "timezone": "UTC",
+                        "properties": {}
+                    }
+                }
+            }
+        }),
+    )
+}
+
+fn dynamic_link_write_action(dynamic_credit: bool) -> ArtifactEnvelope {
+    let debit = param_rule("acme.dyn.d", "amt", int_ty(-1_000, 1_000), Vec::new());
+    let credit = neg_param_rule("acme.dyn.c", "amt", int_ty(-1_000, 1_000), Vec::new());
+    let ccy_d = const_text_rule("acme.dyn.d_ccy", "USD");
+    let ccy_c = const_text_rule("acme.dyn.c_ccy", "USD");
+    let target_rule = const_text_rule("acme.dyn.target", "other-ev");
+    let credit_link = if dynamic_credit {
+        json!({"alias": "credit", "link": "event", "rule": target_rule})
+    } else {
+        json!({"alias": "credit", "link": "event", "targetBinding": "ev"})
+    };
+    env(
+        &ArtifactKind::Action,
+        "acme.dyn.action",
+        "dyn",
+        json!({
+            "access": {"artifactId": "acme.read.policy", "version": "1.0.0"},
+            "actionId": "acme.dyn",
+            "idempotent": false,
+            "ledgered": true,
+            "scopeRequired": ["orgId", "environmentId"],
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ids", "input"],
+                "properties": {
+                    "ids": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["ev", "debit", "credit"],
+                        "properties": {"ev": {"type": "string"}, "debit": {"type": "string"}, "credit": {"type": "string"}}
+                    },
+                    "input": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["amt"],
+                        "properties": {"amt": {"type": "integer"}}
+                    }
+                }
+            },
+            "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+            "writes": [{"change": "created", "entityKind": "acme.LedgerLine"}],
+            "extensions": {
+                "norn.v2/1.0.0": {
+                    "action": {
+                        "access": "acme.read",
+                        "contract": {
+                            "actionId": "acme.dyn",
+                            "actionVersion": "2",
+                            "bindings": [
+                                {"name": "ev", "objectType": "acme.Journal", "mode": "pin"},
+                                {"name": "debit", "objectType": "acme.LedgerLine", "mode": "produce"},
+                                {"name": "credit", "objectType": "acme.LedgerLine", "mode": "produce"}
+                            ]
+                        },
+                        "slice": [{"name": "ev", "objectType": "acme.Journal", "key": "triggerObject"}],
+                        "inputSchema": {"amt": {"kind": "int", "lo": -1000, "hi": 1000}},
+                        "linkWrites": [
+                            {"alias": "debit", "link": "event", "targetBinding": "ev"},
+                            credit_link
+                        ],
+                        "scope": ["org", "environment"],
+                        "timezone": "UTC",
+                        "writes": [
+                            {"binding": "debit", "objectType": "acme.LedgerLine", "property": "amount", "rule": debit},
+                            {"binding": "debit", "objectType": "acme.LedgerLine", "property": "currency", "rule": ccy_d},
+                            {"binding": "credit", "objectType": "acme.LedgerLine", "property": "amount", "rule": credit},
+                            {"binding": "credit", "objectType": "acme.LedgerLine", "property": "currency", "rule": ccy_c}
+                        ]
+                    }
+                }
+            }
+        }),
+    )
+}
+
+#[test]
+fn dynamic_rule_link_write_does_not_certify_as_balanced() {
+    norn_testkit::finite::check_property([false, true], |dynamic_credit| {
+        let mut artifacts = valued_interfaces_and_law();
+        artifacts.extend(journal_entities());
+        artifacts.push(dynamic_link_write_action(dynamic_credit));
+        artifacts.push(access_policy(&["acme.dyn"]));
+        let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+        let certified = report
+            .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
+            .is_some();
+        assert_eq!(
+            certified, !dynamic_credit,
+            "dynamic_credit={dynamic_credit}"
+        );
+    });
+}
+
+#[test]
+fn bogus_predicate_with_balance_law_id_never_grades_checked_proof() {
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3], |variant| {
+        let mut payload = canonical_balance_law_payload();
+        match variant {
+            0 => {
+                payload["response"] = json!({
+                    "kind": "predicate",
+                    "expression": {
+                        "params": [],
+                        "body": {
+                            "lets": [{"id": 0, "ty": {"kind": "bool"}, "op": {"kind": "const", "value": {"kind": "bool", "value": true}}}],
+                            "result": 0
+                        }
+                    }
+                });
+            }
+            1 => {
+                if let Some(m) = payload.pointer_mut("/response/expression/body/lets/2/op/measure")
+                {
+                    m["field"] = json!("fee");
+                }
+            }
+            2 => {
+                if let Some(m) = payload.pointer_mut("/response/expression/body/lets/2/op/measure")
+                {
+                    m["cmp"] = json!("greater_than");
+                }
+            }
+            _ => {
+                if let Some(v) =
+                    payload.pointer_mut("/response/expression/body/lets/1/op/value/value")
+                {
+                    *v = json!("1.000000");
+                }
+            }
+        }
+        let mut artifacts = valued_interfaces_with_law(payload);
+        artifacts.extend(journal_entities());
+        let debit = param_rule("acme.post.d", "amt", int_ty(-1_000, 1_000), Vec::new());
+        let credit = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
+        artifacts.push(post_pair_action("post", &debit, &credit, "USD", "USD"));
+        artifacts.push(access_policy(&["acme.post"]));
+
+        let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+        assert!(
+            report
+                .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
+                .is_none(),
+            "variant {variant} must not certify"
+        );
+        let mut solver = LinearSolver;
+        let grading = grade_rules_with_solver(
+            &artifacts,
+            &[],
+            &BTreeSet::new(),
+            &[],
+            true,
+            Some(&mut solver),
+        );
+        for entry in grading
+            .grades
+            .iter()
+            .filter(|g| g.member == EFFECTS_BALANCE_LAW_ID)
+        {
+            assert_ne!(
+                entry.evidence_kind,
+                LawProofStatus::CheckedProof,
+                "variant {variant} must not grade CheckedProof"
+            );
+        }
+    });
+}
+
+#[test]
+fn subtype_and_base_pinned_effects_detected_as_aliased() {
+    norn_testkit::finite::check_property([0_u8, 1], |order| {
+        let mut artifacts = valued_interfaces_and_law();
+        artifacts.extend(journal_entities());
+        artifacts.push(sub_ledger_line_entity());
+        let (first_ty, second_ty) = if order == 0 {
+            ("acme.LedgerLine", "acme.SubLedgerLine")
+        } else {
+            ("acme.SubLedgerLine", "acme.LedgerLine")
+        };
+        let mut action = aliased_pinned_action();
+        let mut payload = serde_json::to_value(&action.payload).unwrap_or(Value::Null);
+        if let Some(b0) =
+            payload.pointer_mut("/extensions/norn.v2~11.0.0/action/contract/bindings/0")
+        {
+            b0["objectType"] = json!(first_ty);
+        }
+        if let Some(b1) =
+            payload.pointer_mut("/extensions/norn.v2~11.0.0/action/contract/bindings/1")
+        {
+            b1["objectType"] = json!(second_ty);
+        }
+        if let Some(s0) = payload.pointer_mut("/extensions/norn.v2~11.0.0/action/slice/0") {
+            s0["objectType"] = json!(first_ty);
+        }
+        if let Some(s1) = payload.pointer_mut("/extensions/norn.v2~11.0.0/action/slice/1") {
+            s1["objectType"] = json!(second_ty);
+        }
+        if let Some(w0) = payload.pointer_mut("/extensions/norn.v2~11.0.0/action/writes/0") {
+            w0["objectType"] = json!(first_ty);
+        }
+        if let Some(w1) = payload.pointer_mut("/extensions/norn.v2~11.0.0/action/writes/1") {
+            w1["objectType"] = json!(second_ty);
+        }
+        let json_payload: norn_ir::JsonValue =
+            serde_json::from_value(payload).unwrap_or(norn_ir::JsonValue::Null);
+        action.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, json_payload)
+            .unwrap_or_else(|_| {
+                ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
+            });
+        artifacts.push(action);
+        artifacts.push(access_policy(&["acme.alias_edit"]));
+
+        let errors = check_diags(&artifacts, &[]);
+        assert!(
+            errors.iter().any(|code| code == KEY_ALIAS_CODE),
+            "order {order} expected {KEY_ALIAS_CODE}, got {errors:?}"
+        );
+        let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+        assert!(
+            report
+                .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn consumed_effect_without_amount_write_does_not_certify() {
+    norn_testkit::finite::check_property([false, true], |with_consume| {
+        let mut artifacts = valued_interfaces_and_law();
+        artifacts.extend(journal_entities());
+        let debit = param_rule("acme.post.d", "amt", int_ty(-1_000, 1_000), Vec::new());
+        let credit = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
+        let mut action = post_pair_action("post", &debit, &credit, "USD", "USD");
+        if with_consume {
+            let mut payload = serde_json::to_value(&action.payload).unwrap_or(Value::Null);
+            if let Some(bindings) =
+                payload.pointer_mut("/extensions/norn.v2~11.0.0/action/contract/bindings")
+                && let Some(arr) = bindings.as_array_mut()
+            {
+                arr.push(
+                    json!({"name": "old_leg", "objectType": "acme.LedgerLine", "mode": "consume"}),
+                );
+            }
+            if let Some(props) = payload.pointer_mut("/inputSchema/properties/ids/properties")
+                && let Some(map) = props.as_object_mut()
+            {
+                map.insert("old_leg".to_owned(), json!({"type": "string"}));
+            }
+            if let Some(req) = payload.pointer_mut("/inputSchema/properties/ids/required")
+                && let Some(arr) = req.as_array_mut()
+            {
+                arr.push(json!("old_leg"));
+            }
+            let json_payload: norn_ir::JsonValue =
+                serde_json::from_value(payload).unwrap_or(norn_ir::JsonValue::Null);
+            action.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, json_payload)
+                .unwrap_or_else(|_| {
+                    ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
+                });
+        }
+        artifacts.push(action);
+        artifacts.push(access_policy(&["acme.post"]));
+
+        let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+        let certified = report
+            .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
+            .is_some();
+        assert_eq!(certified, !with_consume, "with_consume={with_consume}");
     });
 }

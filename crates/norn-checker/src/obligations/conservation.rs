@@ -2,8 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Dec;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, ReadPath, RulePayloadV3, UnOp};
+use norn_ir::v2::core::{
+    BinOp, Block, CoreProgram, Literal, Op, ReadPath, RulePayloadV3, TallyMeasure, UnOp,
+};
 use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::row::RowComparison;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::Value as Json;
 
@@ -170,9 +173,10 @@ enum ActionEval {
 
 struct Assembly<'a> {
     items: Vec<(&'a ArtifactEnvelope, Json)>,
+    object_extends: BTreeMap<String, String>,
     effect_types: BTreeSet<String>,
     event_types: BTreeSet<String>,
-    event_links: BTreeMap<String, String>,
+    event_links: BTreeMap<String, (String, String)>,
     balance_laws: Vec<(String, String)>,
 }
 
@@ -422,11 +426,138 @@ fn reaches(parents: &BTreeMap<String, Vec<String>>, start: &str, target: &str) -
     false
 }
 
+fn is_self_effects_read(block: &Block, id: ValueId) -> bool {
+    matches!(
+        op_of(block, id),
+        Some(Op::Read { path })
+            if path.alias == "self"
+                && path.hops.is_empty()
+                && path.property.as_str() == "effects"
+    )
+}
+
+fn is_zero_const(block: &Block, id: ValueId) -> bool {
+    match op_of(block, id) {
+        Some(Op::Const {
+            value: Literal::Int(0),
+        }) => true,
+        Some(Op::Const {
+            value: Literal::Decimal(raw),
+        }) => Dec::parse(raw.as_str()).is_some_and(|d| d.mantissa() == 0),
+        _ => false,
+    }
+}
+
+fn condition_matches_non_empty_effects(core: &CoreProgram) -> bool {
+    if !core.params.is_empty() {
+        return false;
+    }
+    let Some(Op::Bin { fun, lhs, rhs }) = op_of(&core.body, core.body.result) else {
+        return false;
+    };
+    let len_of_effects = |id: ValueId| {
+        matches!(
+            op_of(&core.body, id),
+            Some(Op::Un { fun: UnOp::Len, arg }) if is_self_effects_read(&core.body, *arg)
+        )
+    };
+    match fun {
+        BinOp::Gt => len_of_effects(*lhs) && is_zero_const(&core.body, *rhs),
+        BinOp::Ge => {
+            len_of_effects(*lhs)
+                && matches!(
+                    op_of(&core.body, *rhs),
+                    Some(Op::Const {
+                        value: Literal::Int(1)
+                    })
+                )
+        }
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
+        | BinOp::Min
+        | BinOp::Max
+        | BinOp::Eq
+        | BinOp::Ne
+        | BinOp::Lt
+        | BinOp::Le
+        | BinOp::And
+        | BinOp::Or => false,
+    }
+}
+
+fn response_matches_effects_sum_zero(core: &CoreProgram) -> bool {
+    if !core.params.is_empty() {
+        return false;
+    }
+    let Some(Op::Tally {
+        list,
+        filter: None,
+        measure:
+            TallyMeasure::SumCompare {
+                field: Some(field),
+                cmp: RowComparison::Equal,
+                rhs,
+            },
+    }) = op_of(&core.body, core.body.result)
+    else {
+        return false;
+    };
+    field == "amount" && is_self_effects_read(&core.body, *list) && is_zero_const(&core.body, *rhs)
+}
+
+fn is_effects_balance_law(payload: &Json) -> bool {
+    if at(payload, "/id").as_str() != Some(EFFECTS_BALANCE_LAW_ID)
+        || at(payload, "/subject").as_str() != Some(VALUED_EVENT_INTERFACE)
+        || at(payload, "/modality/kind").as_str() != Some("always")
+        || at(payload, "/response/kind").as_str() != Some("predicate")
+    {
+        return false;
+    }
+    let scope_types: Vec<&str> = array(at(payload, "/scope/objectTypes"))
+        .iter()
+        .filter_map(Json::as_str)
+        .collect();
+    if scope_types != [VALUED_EVENT_INTERFACE] {
+        return false;
+    }
+    let cond_json = at(payload, "/condition");
+    if !cond_json.is_null() {
+        let Ok(cond) = serde_json::from_value::<CoreProgram>(cond_json.clone()) else {
+            return false;
+        };
+        if !condition_matches_non_empty_effects(&cond) {
+            return false;
+        }
+    }
+    let Ok(expr) =
+        serde_json::from_value::<CoreProgram>(at(payload, "/response/expression").clone())
+    else {
+        return false;
+    };
+    response_matches_effects_sum_zero(&expr)
+}
+
+fn lineage_root(object_extends: &BTreeMap<String, String>, start: &str) -> String {
+    let mut current = start;
+    let mut seen = BTreeSet::new();
+    while seen.insert(current) {
+        let Some(parent) = object_extends.get(current) else {
+            break;
+        };
+        current = parent.as_str();
+    }
+    current.to_owned()
+}
+
 type LinkList = Vec<(String, String, Option<String>)>;
 
 fn collect_entity_metadata(
     payload: &Json,
     all_parents: &mut BTreeMap<String, Vec<String>>,
+    object_extends: &mut BTreeMap<String, String>,
     object_names: &mut BTreeSet<String>,
     links_by_type: &mut BTreeMap<String, LinkList>,
 ) {
@@ -449,6 +580,7 @@ fn collect_entity_metadata(
     let entry = all_parents.entry(name.to_owned()).or_default();
     if let Some(ext) = at(obj, "/extends").as_str() {
         entry.push(ext.to_owned());
+        object_extends.insert(name.to_owned(), ext.to_owned());
     }
     for imp in array(at(obj, "/implements"))
         .iter()
@@ -469,6 +601,37 @@ fn collect_entity_metadata(
     }
 }
 
+fn find_inherited_event_link(
+    eff: &str,
+    object_extends: &BTreeMap<String, String>,
+    links_by_type: &BTreeMap<String, LinkList>,
+    event_types: &BTreeSet<String>,
+) -> Option<(String, String)> {
+    let mut matches: Vec<(String, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut current = Some(eff);
+    while let Some(ty) = current {
+        if !seen.insert(ty) {
+            break;
+        }
+        if let Some(links) = links_by_type.get(ty) {
+            for (id, target, inv) in links {
+                if (inv.as_deref() == Some("effects") || id == "event")
+                    && (event_types.contains(target) || target == VALUED_EVENT_INTERFACE)
+                    && !matches.iter().any(|(existing, _)| existing == id)
+                {
+                    matches.push((id.clone(), target.clone()));
+                }
+            }
+        }
+        current = object_extends.get(ty).map(String::as_str);
+    }
+    match matches.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
 fn build_assembly<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
@@ -486,14 +649,13 @@ fn build_assembly<'a>(
     }
 
     let mut all_parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut object_extends: BTreeMap<String, String> = BTreeMap::new();
     let mut object_names = BTreeSet::new();
     let mut links_by_type: BTreeMap<String, LinkList> = BTreeMap::new();
     let mut balance_laws = Vec::new();
 
     for (artifact, payload) in &items {
-        if artifact.kind() == ArtifactKind::Law
-            && at(payload, "/id").as_str() == Some(EFFECTS_BALANCE_LAW_ID)
-        {
+        if artifact.kind() == ArtifactKind::Law && is_effects_balance_law(payload) {
             balance_laws.push((
                 artifact.artifact_id.clone(),
                 EFFECTS_BALANCE_LAW_ID.to_owned(),
@@ -503,6 +665,7 @@ fn build_assembly<'a>(
             collect_entity_metadata(
                 payload,
                 &mut all_parents,
+                &mut object_extends,
                 &mut object_names,
                 &mut links_by_type,
             );
@@ -522,19 +685,16 @@ fn build_assembly<'a>(
 
     let mut event_links = BTreeMap::new();
     for eff in &effect_types {
-        if let Some(links) = links_by_type.get(eff) {
-            let mut found = links.iter().filter(|(id, target, inv)| {
-                (inv.as_deref() == Some("effects") || id == "event")
-                    && (event_types.contains(target) || target == VALUED_EVENT_INTERFACE)
-            });
-            if let (Some((id, _, _)), None) = (found.next(), found.next()) {
-                event_links.insert(eff.clone(), id.clone());
-            }
+        if let Some(found) =
+            find_inherited_event_link(eff, &object_extends, &links_by_type, &event_types)
+        {
+            event_links.insert(eff.clone(), found);
         }
     }
 
     Assembly {
         items,
+        object_extends,
         effect_types,
         event_types,
         event_links,
@@ -572,40 +732,48 @@ fn check_action_surface(payload: &Json, action: &Json) -> bool {
 fn resolve_event_target(
     action: &Json,
     binding_name: &str,
-    binding_type: &str,
     is_produced: bool,
-    event_link: &str,
+    (event_link, event_link_target): (&str, &str),
     bindings: &BTreeMap<&str, (&str, BindingMode)>,
     event_types: &BTreeSet<String>,
 ) -> Option<String> {
-    let explicit: Vec<&str> = array(at(action, "/linkWrites"))
+    let link_writes = array(at(action, "/linkWrites"));
+    if link_writes.iter().any(|lw| {
+        at(lw, "/alias").as_str().is_none()
+            || at(lw, "/link").as_str().is_none()
+            || at(lw, "/targetBinding").as_str() == Some(binding_name)
+            || at(lw, "/link").as_str() == Some("effects")
+    }) {
+        return None;
+    }
+    let matching: Vec<&Json> = link_writes
         .iter()
         .filter(|lw| {
             at(lw, "/alias").as_str() == Some(binding_name)
                 && at(lw, "/link").as_str() == Some(event_link)
         })
-        .filter_map(|lw| {
-            at(lw, "/targetBinding")
-                .as_str()
-                .filter(|_| at(lw, "/rule").is_null())
-        })
         .collect();
-    if explicit.len() > 1 {
+    if matching.len() > 1 {
         return None;
     }
-    if let Some(&target) = explicit.first() {
+    if let Some(&lw) = matching.first() {
+        if !at(lw, "/rule").is_null() {
+            return None;
+        }
+        let target = at(lw, "/targetBinding").as_str()?;
         let (target_ty, _) = bindings.get(target)?;
         return event_types.contains(*target_ty).then(|| target.to_owned());
     }
     if !is_produced {
         return Some(format!("{binding_name}.{event_link}"));
     }
-    let _ = binding_type;
-    let mut matching_events = bindings
+    let mut implicit_targets = bindings
         .iter()
-        .filter(|(_, (ty, _))| event_types.contains(*ty))
+        .filter(|(_, (ty, mode))| {
+            *mode != BindingMode::Produce && *ty == event_link_target && event_types.contains(*ty)
+        })
         .map(|(name, _)| *name);
-    match (matching_events.next(), matching_events.next()) {
+    match (implicit_targets.next(), implicit_targets.next()) {
         (Some(only), None) => Some(only.to_owned()),
         _ => None,
     }
@@ -614,7 +782,6 @@ fn resolve_event_target(
 struct ActionTables<'a> {
     bindings: BTreeMap<&'a str, (&'a str, BindingMode)>,
     writes: BTreeMap<(&'a str, &'a str), RulePayloadV3>,
-    distinct_pairs: BTreeSet<(String, String)>,
 }
 
 enum PinnedLeg {
@@ -628,7 +795,7 @@ fn extract_pinned_leg(
     action: &Json,
     name: &str,
     object_type: &str,
-    event_link: &str,
+    (event_link, event_link_target): (&str, &str),
     tables: &ActionTables<'_>,
 ) -> PinnedLeg {
     let relinks_event = array(at(action, "/linkWrites")).iter().any(|lw| {
@@ -643,9 +810,8 @@ fn extract_pinned_leg(
     let Some(event_binding) = resolve_event_target(
         action,
         name,
-        object_type,
         false,
-        event_link,
+        (event_link, event_link_target),
         &tables.bindings,
         &assembly.event_types,
     ) else {
@@ -667,23 +833,7 @@ fn extract_pinned_leg(
         hops: Vec::new(),
         property: norn_ir::PropertyId("currency".to_owned()),
     });
-    let all_other_pinned_distinct =
-        tables
-            .bindings
-            .iter()
-            .all(|(other_name, (other_ty, other_mode))| {
-                *other_name == name
-                    || *other_mode == BindingMode::Produce
-                    || *other_ty != object_type
-                    || tables
-                        .distinct_pairs
-                        .contains(&(name.to_owned(), (*other_name).to_owned()))
-            });
-    let alias_group = if all_other_pinned_distinct {
-        format!("{object_type}::{name}")
-    } else {
-        object_type.to_owned()
-    };
+    let alias_group = lineage_root(&assembly.object_extends, object_type);
     PinnedLeg::Leg(Box::new(ExtractedLeg {
         partition: PartitionKey {
             event_binding,
@@ -726,50 +876,42 @@ fn extract_action_legs(
         }
     }
 
-    let mut distinct_pairs: BTreeSet<(String, String)> = BTreeSet::new();
-    for pair in array(at(action, "/distinctFrom")) {
-        if let (Some(a), Some(b)) = (
-            at(pair, "/left")
-                .as_str()
-                .or_else(|| pair.get(0).and_then(Json::as_str)),
-            at(pair, "/right")
-                .as_str()
-                .or_else(|| pair.get(1).and_then(Json::as_str)),
-        ) {
-            distinct_pairs.insert((a.to_owned(), b.to_owned()));
-            distinct_pairs.insert((b.to_owned(), a.to_owned()));
-        }
-    }
-    let tables = ActionTables {
-        bindings,
-        writes,
-        distinct_pairs,
-    };
+    let tables = ActionTables { bindings, writes };
 
     let mut legs = Vec::new();
     for (name, (object_type, mode)) in &tables.bindings {
         if !assembly.effect_types.contains(*object_type) {
             continue;
         }
-        let event_link = assembly.event_links.get(*object_type)?;
-        if *mode != BindingMode::Produce {
-            match extract_pinned_leg(assembly, action, name, object_type, event_link, &tables) {
-                PinnedLeg::Skip => continue,
-                PinnedLeg::Leg(leg) => {
-                    legs.push(*leg);
-                    continue;
+        let (event_link, event_link_target) = assembly.event_links.get(*object_type)?;
+        match *mode {
+            BindingMode::Consume => return None,
+            BindingMode::Pin => {
+                match extract_pinned_leg(
+                    assembly,
+                    action,
+                    name,
+                    object_type,
+                    (event_link.as_str(), event_link_target.as_str()),
+                    &tables,
+                ) {
+                    PinnedLeg::Skip => continue,
+                    PinnedLeg::Leg(leg) => {
+                        legs.push(*leg);
+                        continue;
+                    }
+                    PinnedLeg::Unsupported => return None,
                 }
-                PinnedLeg::Unsupported => return None,
             }
+            BindingMode::Produce => {}
         }
         let amount_rule = tables.writes.get(&(*name, "amount"))?;
         let currency_rule = tables.writes.get(&(*name, "currency"))?;
         let event_binding = resolve_event_target(
             action,
             name,
-            object_type,
             true,
-            event_link,
+            (event_link.as_str(), event_link_target.as_str()),
             &tables.bindings,
             &assembly.event_types,
         )?;
@@ -781,6 +923,7 @@ fn extract_action_legs(
             &event_binding,
             name,
         )?;
+        let alias_group = lineage_root(&assembly.object_extends, object_type);
         legs.push(ExtractedLeg {
             partition: PartitionKey {
                 event_binding,
@@ -788,7 +931,7 @@ fn extract_action_legs(
             },
             binding_name: (*name).to_owned(),
             is_produced: true,
-            alias_group: (*object_type).to_owned(),
+            alias_group,
             affine,
         });
     }

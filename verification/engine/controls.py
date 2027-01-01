@@ -234,6 +234,7 @@ def check_match(work, files):
 
 
 SUITES = {
+    "conservation": (("-p", "norn-checker", "--test", "suites"), "conservation_balance::", "crates/norn-checker/tests/conservation_balance.rs"),
     "direct": (("-p", "norn-core", "--lib"), "check::tests::", "crates/norn-core/src/check.rs"),
     "grants": (("-p", "norn-authz", "--lib"), "grants::differential_tests::", "crates/norn-authz/src/grants.rs"),
     "labels": (("-p", "norn-checker", "--lib"), "ifc::v2::lattice::tests::", "crates/norn-checker/src/ifc/v2/lattice.rs"),
@@ -615,6 +616,30 @@ ENGINE_RUNTIME = {
         "call_plan", "a_call_is_published_only_in_its_own_slot_and_with_an_exact_text", "a used slot at 1",
         ((PUBLICATION, "if call.expected != FactVersion::ABSENT\n                || call.mutation",
           "if call.mutation"),)),
+    "conservation-ignore-dynamic-link-write": (
+        "conservation", "dynamic_rule_link_write_does_not_certify_as_balanced",
+        "dynamic_credit=true",
+        (("crates/norn-checker/src/obligations/conservation.rs",
+          "            at(lw, \"/alias\").as_str() == Some(binding_name)\n                && at(lw, \"/link\").as_str() == Some(event_link)",
+          "            at(lw, \"/alias\").as_str() == Some(binding_name)\n                && at(lw, \"/link\").as_str() == Some(event_link)\n                && at(lw, \"/rule\").is_null()"),)),
+    "conservation-certify-without-predicate-check": (
+        "conservation", "bogus_predicate_with_balance_law_id_never_grades_checked_proof",
+        "must not certify",
+        (("crates/norn-checker/src/obligations/conservation.rs",
+          "if artifact.kind() == ArtifactKind::Law && is_effects_balance_law(payload) {",
+          "if artifact.kind() == ArtifactKind::Law && at(payload, \"/id\").as_str() == Some(EFFECTS_BALANCE_LAW_ID) {"),)),
+    "conservation-ignore-subtype-aliasing": (
+        "conservation", "subtype_and_base_pinned_effects_detected_as_aliased",
+        "expected law.conservation.key_alias",
+        (("crates/norn-checker/src/obligations/conservation.rs",
+          "let alias_group = lineage_root(&assembly.object_extends, object_type);\n    PinnedLeg::Leg",
+          "let alias_group = object_type.to_owned();\n    PinnedLeg::Leg"),)),
+    "conservation-skip-consumed-effect": (
+        "conservation", "consumed_effect_without_amount_write_does_not_certify",
+        "with_consume=true",
+        (("crates/norn-checker/src/obligations/conservation.rs",
+          "BindingMode::Consume => return None,",
+          "BindingMode::Consume => continue,"),)),
 }
 
 def _keep_a_slot(outside, inside):
