@@ -6,7 +6,7 @@ pub(crate) fn load_with_context(artifacts_json: &str, context_json: &str, limit:
             Ok(parsed) => parsed,
             Err(err) => error_sidecar(&format!("invalid law-gaps JSON: {err}")),
         },
-        Err(err) => error_sidecar(&err),
+        Err(err) => error_sidecar(&err.to_string()),
     }
 }
 
