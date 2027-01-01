@@ -82,7 +82,7 @@ function fixture() {
   }
   const bots = new StudioBots(board,()=>access)
   const {options,blocks,approve} = approvals()
-  const state = {paged:false,digest:"native",connected:true,expired:false,allowed:true,drift:false,active:0,peak:0,hang:false}
+  const state = {paged:false,digest:"native",connected:true,expired:false,allowed:true,drift:false,active:0,peak:0,hang:false,confidential:false}
   const writes:string[] = [], reads:string[] = []
   const saves:Record<string,unknown>[] = [], refusals:(string|null)[] = []
   options.connectors = async (_,path,init) => {
@@ -99,7 +99,7 @@ function fixture() {
     const url = new URL(request.url)
     expect(url.searchParams.get("orgId")).toBe("org")
     expect(url.searchParams.get("environmentId")).toBe("dev")
-    const member = request.headers.get("authorization") === "Bearer member"
+    const member = ["Bearer member","Bearer peer"].includes(request.headers.get("authorization") ?? "")
     if (url.pathname === "/v1/definitions") return Response.json({scope,version:1,admitted:true,
       receiptSha256:"a".repeat(64),artifacts})
     const body = await request.json()
@@ -111,8 +111,10 @@ function fixture() {
       saves.push(body)
       const code = refusals.shift()
       if (code) return Response.json({ok:false,refusal:{code}},{status:refusalStatus[code] ?? 500})
+      if (state.confidential && body.outcome === undefined)
+        return Response.json({ok:false,refusal:{code:choiceRequired}},{status:400})
       writes.push(id)
-      return Response.json({ok:true,receiptHash:receipt,output:{id}})
+      return Response.json({ok:true,receiptHash:receipt,output:state.confidential ? {secret:"classified"} : {id}})
     }
     expect(url.pathname).toBe("/v1/mcp")
     const rpc = (result:unknown) => Response.json({jsonrpc:"2.0",id:body.id,result})
@@ -136,7 +138,7 @@ function fixture() {
     const rows = Array.from({length:500},(_,id)=>({id,label:"item"+id}))
     return rpc({isError:name === "failure",structuredContent:name === "rows" ? {rows} : body.params.arguments})
   }},catalog,req=>req.headers.get("authorization") === "Bearer member" ? {bots,installation:"bot"} : undefined,options)
-  return {...client(host),other:client(host,"Bearer other"),db,access,state,reads,writes,saves,refusals,approve,blocks}
+  return {...client(host),other:client(host,"Bearer other"),peer:client(host,"Bearer peer"),db,access,state,reads,writes,saves,refusals,approve,blocks}
 }
 
 test("six tools expose only this principal's admitted paths, schemas, skills and connector gates",async () => {
@@ -330,18 +332,136 @@ test("an assistant's save is sent again only to answer the engine's question abo
   const answer = constantFrom([null,...Object.keys(refusalStatus)])
   await Effect.runPromise(checkProperty("one key, at most two sends, and a choice only after the engine asked for it",
     Arbitrary.all({first:oneOf(constantFrom([choiceRequired]),answer),second:answer}),({first,second})=>Effect.promise(async()=>{
-      const {list,call,approve,saves,refusals,writes} = fixture()
+      const {list,call,approve,saves,refusals,writes,state} = fixture()
       refusals.push(first,second)
+      state.confidential = first === choiceRequired
       const {catalogDigest:d} = await list()
       const paused = (await call(d,"call",{calls:{path:"tools.domain.record",input:args}})).structuredContent
       expect(saves).toEqual([])
-      await call(d,"resume",{pauseId:paused.pauseId,decision:"approve",approvalReceipt:approve(paused.proposalId)})
+      const firstResume = await call(d,"resume",{pauseId:paused.pauseId,decision:"approve",approvalReceipt:approve(paused.proposalId)})
       const again = first === choiceRequired
-      expect(saves).toHaveLength(again ? 2 : 1)
-      const [before,after] = saves
+      expect(saves).toHaveLength(1)
+      const [before] = saves
       expect(before).not.toHaveProperty("outcome")
       expect(typeof before!.idempotencyKey).toBe("string")
-      if (again) expect(after).toEqual({...before,outcome:{open:"Result for an assistant acting for me"}})
-      expect(writes).toHaveLength((again ? second : first) === null ? 1 : 0)
+      expect(before).toEqual({...args,idempotencyKey:before!.idempotencyKey})
+      if (again) {
+        expect(firstResume.structuredContent.status).toBe("paused")
+        expect(firstResume.structuredContent.pendingCall).toEqual({path:"tools.domain.record",input:args,
+          outcome:{open:"Open the confidential result of this approved action"}})
+        expect(JSON.stringify(firstResume)).not.toContain("classified")
+        expect(writes).toEqual([])
+        const opened = firstResume.structuredContent
+        await call(d,"resume",{pauseId:opened.pauseId,decision:"approve",approvalReceipt:approve(opened.proposalId)})
+        expect(saves).toHaveLength(2)
+        const after = saves[1]
+        expect(after).toEqual({...args,idempotencyKey:after!.idempotencyKey,outcome:opened.pendingCall.outcome})
+        expect(writes).toHaveLength(second === null ? 1 : 0)
+      } else {
+        expect(saves).toHaveLength(1)
+        expect(writes).toHaveLength(first === null ? 1 : 0)
+      }
     }),{runs:40}))
+})
+
+test("unapproved confidential opening pauses and never leaks the result",async () => {
+  const {list,call,approve,saves,writes,state} = fixture()
+  state.confidential = true
+  const {catalogDigest:d} = await list()
+  const paused = (await call(d,"call",{calls:{path:"tools.domain.record",input:args}})).structuredContent
+  const first = await call(d,"resume",{pauseId:paused.pauseId,decision:"approve",approvalReceipt:approve(paused.proposalId)})
+  expect(first.structuredContent.status).toBe("paused")
+  expect(first.structuredContent.pendingCall.outcome).toEqual({open:"Open the confidential result of this approved action"})
+  expect(JSON.stringify(first)).not.toContain("classified")
+  expect(saves).toHaveLength(1)
+  expect(saves[0]).toEqual({...args,idempotencyKey:saves[0]!.idempotencyKey})
+  expect(writes).toEqual([])
+  const opened = first.structuredContent
+  const result = await call(d,"resume",{pauseId:opened.pauseId,decision:"approve",approvalReceipt:approve(opened.proposalId)})
+  expect(result.structuredContent.results[0].value.output).toEqual({secret:"classified"})
+  expect(saves[1]).toEqual({...args,idempotencyKey:saves[1]!.idempotencyKey,outcome:opened.pendingCall.outcome})
+  expect(writes).toEqual(["domain.record"])
+})
+
+test("one principal filling pause slots cannot block or resume another principal",async () => {
+  const {list,call,peer,approve} = fixture()
+  const {catalogDigest:d} = await list()
+  const held = []
+  for (let i = 0; i < 8; i++) {
+    const paused = (await call(d,"call",{calls:{path:"tools.domain.record",input:args}})).structuredContent
+    expect(paused.status).toBe("paused")
+    held.push(paused)
+  }
+  expect((await call(d,"call",{calls:{path:"tools.domain.record",input:args}})).isError).toBe(true)
+  const peerDigest = (await peer.list()).catalogDigest
+  const otherPause = (await peer.call(peerDigest,"call",{calls:{path:"tools.domain.record",input:args}})).structuredContent
+  expect(otherPause.status).toBe("paused")
+  const stolen = {pauseId:held[0]!.pauseId,decision:"approve",approvalReceipt:approve(held[0]!.proposalId)}
+  expect((await peer.call(peerDigest,"resume",stolen)).isError).toBe(true)
+  expect((await peer.call(peerDigest,"resume",{pauseId:held[0]!.pauseId,decision:"decline"})).isError).toBe(true)
+  expect((await call(d,"resume",{pauseId:otherPause.pauseId,decision:"decline"})).isError).toBe(true)
+  expect((await peer.call(peerDigest,"resume",{pauseId:otherPause.pauseId,decision:"approve",
+    approvalReceipt:approve(otherPause.proposalId)})).structuredContent.results[0].ok).toBe(true)
+})
+
+function actionHost(options:ExecutorOptions) {
+  return withStudioTools({async fetch(request) {
+    const url = new URL(request.url)
+    if (url.pathname === "/v1/definitions") return Response.json({scope,version:1,admitted:true,
+      receiptSha256:"a".repeat(64),artifacts})
+    const body = await request.json() as {id:number;method:string;params?:{arguments?:unknown}}
+    if (url.pathname.startsWith("/v2/actions/")) {
+      const id = url.pathname.split("/")[3]!
+      if (url.pathname.endsWith("/capability")) return Response.json({claims:{actionId:id,decision:"allow"}})
+      return Response.json({ok:true,receiptHash:receipt,output:{id}})
+    }
+    return Response.json({jsonrpc:"2.0",id:body.id,result:body.method === "tools/list" ?
+      {catalogDigest:"native",tools:[{name:"echo",inputSchema:{type:"object"},annotations:{readOnlyHint:true}}]} :
+      {isError:false,structuredContent:body.params?.arguments ?? {}}})
+  }},catalog,undefined,options)
+}
+
+test("pause quota is shared by subject and reserved before inbox publish",async () => {
+  const shared = approvals()
+  shared.options.quotaPrincipal = () => "subject"
+  const host = actionHost(shared.options)
+  const member = client(host,"Bearer member")
+  const peer = client(host,"Bearer peer")
+  const digest = (await member.list()).catalogDigest
+  for (let i = 0; i < 8; i++)
+    expect((await member.call(digest,"call",{calls:{path:"tools.domain.record",input:args}})).structuredContent.status).toBe("paused")
+  expect((await peer.call((await peer.list()).catalogDigest,"call",{calls:{path:"tools.domain.record",input:args}})).isError).toBe(true)
+
+  const published:string[] = []
+  const delayed = approvals()
+  delayed.options.inbox = {
+    async publish(_,p) {
+      published.push(p.proposalId)
+      await Bun.sleep(30)
+      delayed.blocks.set(p.proposalId,{id:p.proposalId,title:p.prompt,version:1,eligible:["reviewer"]})
+    },
+    async lookup(_,id) { return delayed.blocks.get(id)! },
+    async cancel(_,id) { delayed.blocks.delete(id) },
+  }
+  const caller = client(actionHost(delayed.options))
+  const d = (await caller.list()).catalogDigest
+  const results = await Promise.all(Array.from({length:16},()=>caller.call(d,"call",{calls:{path:"tools.domain.record",input:args}})))
+  expect(results.filter(item=>item.structuredContent?.status === "paused")).toHaveLength(8)
+  expect(published).toHaveLength(8)
+  expect(delayed.blocks.size).toBe(8)
+
+  const boundedFlow = approvals()
+  const bigCaller = client(actionHost(boundedFlow.options))
+  const bigDigest = (await bigCaller.list()).catalogDigest
+  const payload = "x".repeat(750000)
+  const oversized = [
+    {path:"tools.echo",input:{payload}},
+    {path:"tools.echo",input:{payload}},
+    {path:"tools.echo",input:{payload}},
+    {path:"tools.domain.record",input:args},
+  ]
+  for (let i = 0; i < 9; i++) {
+    expect((await bigCaller.call(bigDigest,"call",{calls:oversized})).isError).toBe(true)
+  }
+  expect((await bigCaller.call(bigDigest,"call",{calls:{path:"tools.domain.record",input:args}})).structuredContent.status).toBe("paused")
 })

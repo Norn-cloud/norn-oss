@@ -277,14 +277,36 @@ export function plannedNativeTestShardCount(selection: Selection | null): number
   return shardGroups.length > 0 ? shardGroups.length : null
 }
 
+export function newestRecordFiles(dir: string): { readonly files: ReadonlyMap<string, string>; readonly errors: readonly string[] } {
+  const files = new Map<string, string>()
+  const errors: string[] = []
+  const newest = new Map<string, number>()
+  for (const name of existsSync(dir) ? readdirSync(dir).sort() : []) {
+    if (isRegularFile(join(dir, name))) {
+      files.set(name, join(dir, name))
+      continue
+    }
+    const match = /^tests-(.+)-([1-9]\d*)$/.exec(name)
+    if (match) newest.set(match[1]!, Math.max(newest.get(match[1]!) ?? 0, Number(match[2])))
+  }
+  for (const [job, attempt] of newest) {
+    const folder = join(dir, `tests-${job}-${attempt}`)
+    for (const name of readdirSync(folder).sort()) {
+      if (files.has(name)) errors.push(`${job}: a second job wrote ${name}`)
+      else files.set(name, join(folder, name))
+    }
+  }
+  return { files, errors }
+}
+
 export function readRecordsDetailed(
   dir: string,
   selection: Selection | null = null,
 ): Effect.Effect<ReadRecordsResult, AppError> {
   return Effect.gen(function* () {
     const records = new Map<Suite, readonly string[]>()
-    const shardErrors: string[] = []
-    const entries = existsSync(dir) ? readdirSync(dir) : []
+    const { files, errors } = newestRecordFiles(dir)
+    const shardErrors: string[] = [...errors]
 
     for (const suite of SUITES) {
       const prefix = suite.replace(":", "-")
@@ -296,13 +318,12 @@ export function readRecordsDetailed(
       const shardExpected = new Map<number, readonly string[]>()
       const totals = new Set<number>()
 
-      for (const name of entries) {
+      for (const [name, filePath] of files) {
         const xm = shardXmlRe.exec(name)
         if (xm) {
           const idx = Number.parseInt(xm[1]!, 10)
           const tot = Number.parseInt(xm[2]!, 10)
           totals.add(tot)
-          const filePath = join(dir, name)
           if (isRegularFile(filePath)) {
             shardRan.set(idx, rawCasesRun(suite, yield* readFileText(filePath)))
           }
@@ -313,7 +334,6 @@ export function readRecordsDetailed(
           const idx = Number.parseInt(em[1]!, 10)
           const tot = Number.parseInt(em[2]!, 10)
           totals.add(tot)
-          const filePath = join(dir, name)
           if (isRegularFile(filePath)) {
             const rawText = yield* readFileText(filePath)
             const parsed = yield* Effect.try({
@@ -350,8 +370,8 @@ export function readRecordsDetailed(
         continue
       }
 
-      const path = join(dir, recordFile(suite))
-      if (isRegularFile(path)) records.set(suite, casesRun(suite, yield* readFileText(path)))
+      const path = files.get(recordFile(suite))
+      if (path !== undefined && isRegularFile(path)) records.set(suite, casesRun(suite, yield* readFileText(path)))
     }
     return { records, shardErrors }
   })
