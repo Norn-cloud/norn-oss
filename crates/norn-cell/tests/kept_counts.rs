@@ -1033,7 +1033,7 @@ fn last_snapshot(desk: &mut Desk, record: usize) -> Outcome<Json> {
             |row| reader.saved_version(row),
         )?
         .ok_or("a snapshot")?;
-    Ok(serde_json::to_value(&saved.snapshot)?)
+    Ok(serde_json::to_value(&*saved.snapshot)?)
 }
 
 fn whole(snapshot: &Json) -> SqlValue {

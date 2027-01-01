@@ -3,7 +3,6 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -784,10 +783,8 @@ fn reads_back(to: &NativeEngine, old: &Older) -> Result<bool, CellError> {
     if row.commit_seq != old.commit_seq || row.hash != old.hash {
         return Ok(false);
     }
-    match super::rebuilt(to, &row, |commit| {
-        Ok(crate::commit_log::journal_at(to, commit)?.map(Arc::from))
-    }) {
-        Ok(snapshot) => Ok(canonical_json(&snapshot)? == canonical_json(&old.snapshot)?),
+    match super::rebuilt(to, &row, |commit| super::SavedWrites::at(to, commit)) {
+        Ok(snapshot) => Ok(canonical_json(&*snapshot)? == canonical_json(&old.snapshot)?),
         Err(CellError::HistoricalValueUnproven(_)) => Ok(false),
         Err(error) => Err(error),
     }

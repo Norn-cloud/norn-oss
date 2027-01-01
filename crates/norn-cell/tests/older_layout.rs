@@ -138,7 +138,7 @@ fn the_newest_commit_is_saved_as_agreed(desk: &mut Desk) -> Outcome<()> {
                 reader.saved_version(row)
             })?
             .ok_or("a saved version")?;
-        let (snapshot, hash) = canonical_json_and_hash(&saved.snapshot)?;
+        let (snapshot, hash) = canonical_json_and_hash(&*saved.snapshot)?;
         let limit = store.conn.payload_limit();
         let stored = match encode_payload(&snapshot, Some(model.pack_dictionary()), limit)? {
             SqlValue::Text(text) => text.len(),
@@ -257,7 +257,7 @@ fn as_before(desk: &mut Desk, storage: u32, whole: u64) -> Outcome<Charges> {
         let saved = engine
             .query_optional(&at_version(), place, |row| reader.saved_version(row))?
             .ok_or("a saved version")?;
-        let (snapshot, _) = canonical_json_and_hash(&saved.snapshot)?;
+        let (snapshot, _) = canonical_json_and_hash(&*saved.snapshot)?;
         let snapshot = encode_payload(&snapshot, None, engine.payload_limit())?;
         let mut older = place.to_vec();
         older.extend([

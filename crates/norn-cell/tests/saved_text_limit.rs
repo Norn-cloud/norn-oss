@@ -196,7 +196,7 @@ impl Desk {
             let saved = engine
                 .query_optional(&at_version(), &version, |row| reader.saved_version(row))?
                 .ok_or("a saved version")?;
-            snapshots.push(canonical_json_and_hash(&saved.snapshot)?.0);
+            snapshots.push(canonical_json_and_hash(&*saved.snapshot)?.0);
         }
         found.push(snapshots);
         Ok(found)

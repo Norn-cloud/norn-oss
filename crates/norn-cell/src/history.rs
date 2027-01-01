@@ -12,7 +12,7 @@ use crate::export::ExportRecord;
 use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
 use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
 use crate::record_proof::vouch;
-use crate::saved_versions::{self, SavedVersion};
+use crate::saved_versions::{self, Hashed, SavedVersion, SavedWrites};
 use crate::system::RUN;
 use crate::{HostStore, Receipt};
 
@@ -56,7 +56,7 @@ history_types! {
         receipts: BTreeMap<u64, (Proven, usize, u64)>,
     }
     #[derive(Debug, Clone)]
-    struct Proven { receipt: Arc<Receipt>, journal: Option<Arc<str>> }
+    struct Proven { receipt: Arc<Receipt>, writes: Option<Arc<SavedWrites>> }
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
@@ -198,6 +198,7 @@ impl FactVersionEvidence {
 
 const VERIFIED_RECEIPTS: usize = 1_024;
 const VERIFIED_RECEIPTS_MAX_BYTES: usize = 8 * 1024 * 1024;
+const WRITES_TO_TEXT: usize = 4;
 
 fn estimate_receipt_bytes(receipt: &Receipt) -> usize {
     let body = &receipt.body;
@@ -272,17 +273,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(self.proven_at(commit)?.map(|proven| proven.receipt))
     }
 
-    pub(crate) fn journal_of(&self, commit: u64) -> Result<Option<Arc<str>>, CellError> {
+    pub(crate) fn writes_of(&self, commit: u64) -> Result<Arc<SavedWrites>, CellError> {
         let kept = match self.verified_receipts {
             crate::read::ScopedCache::None => None,
             crate::read::ScopedCache::InTransaction(_) | crate::read::ScopedCache::Shared(_) => {
-                self.proven_at(commit)?.and_then(|proven| proven.journal)
+                self.proven_at(commit)?.and_then(|proven| proven.writes)
             }
         };
-        match kept {
-            Some(journal) => Ok(Some(journal)),
-            None => Ok(crate::commit_log::journal_at(self.conn, commit)?.map(Arc::from)),
-        }
+        kept.map_or_else(|| SavedWrites::at(self.conn, commit), Ok)
     }
 
     fn proven_at(&self, commit: u64) -> Result<Option<Proven>, CellError> {
@@ -309,10 +307,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(None);
         };
         let journal = Some(entry.journal()).filter(|text| text.len() <= MOST_TEXT_BYTES);
-        let entry_bytes =
-            estimate_receipt_bytes(&entry.receipt).saturating_add(journal.map_or(0, str::len));
+        let writes_bytes = journal.map_or(0, |text| text.len().saturating_mul(WRITES_TO_TEXT));
+        let entry_bytes = estimate_receipt_bytes(&entry.receipt).saturating_add(writes_bytes);
         let proven = Proven {
-            journal: journal.map(Arc::from),
+            writes: journal
+                .and_then(|text| SavedWrites::of(text).ok())
+                .map(Arc::new),
             receipt: Arc::new(entry.receipt),
         };
         if let Some((c, rev, in_tx)) = cache
@@ -359,7 +359,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         query: &SnapshotQuery<'_>,
         commit_seq: i64,
-        snapshot: FactSnapshot,
+        snapshot: Hashed,
         hash: &str,
     ) -> Result<ProvenSnapshot, CellError> {
         let commit = to_u64(commit_seq, "fact commit")?;
@@ -370,7 +370,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             || !snapshot.lineage.iter().any(|n| n == query.object_type)
             || snapshot.key != query.key
             || snapshot.version != query.version
-            || hash_json(&snapshot)? != hash
+            || snapshot.hash() != hash
         {
             return Err(unproven_snapshot());
         }
@@ -381,11 +381,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             hash,
         )?;
         let Some(receipt) = receipt else {
-            return Ok((snapshot, None));
+            return Ok((snapshot.into_snapshot(), None));
         };
         #[cfg(test)]
         PROVEN_SNAPSHOT_COUNT.with(|c| c.set(c.get().saturating_add(1)));
-        Ok((snapshot, Some(receipt)))
+        Ok((snapshot.into_snapshot(), Some(receipt)))
     }
 
     fn receipt_listing(
@@ -500,7 +500,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     fn load_snapshot_row(
         &self,
         query: &SnapshotQuery<'_>,
-    ) -> Result<Option<(i64, FactSnapshot, String)>, CellError> {
+    ) -> Result<Option<(i64, Hashed, String)>, CellError> {
         let Some(saved) = self.conn.query_optional(
             &saved_versions::at_version(),
             params![
