@@ -432,6 +432,7 @@ impl Owned {
             property: property.clone(),
         }));
         child.snapshot(catalog, paths.iter(), snapshot)?;
+        child.name_reached(self.through.iter(), &BTreeSet::new(), snapshot)?;
         let all = || labels.label(view.policy.markings.iter().map(|marking| &marking.id));
         let mut implicit = Vec::new();
         for path in &paths {

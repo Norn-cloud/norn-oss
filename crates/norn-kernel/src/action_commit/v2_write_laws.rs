@@ -19,6 +19,15 @@ fn observed(rule: &Rule, counterexample: bool, coverage: SliceCoverage) -> Write
     }
 }
 
+pub(in crate::action_commit::v2_exec) fn passed(
+    path: &ReadPath,
+) -> impl Iterator<Item = ReadPath> + '_ {
+    let ended = (!path.hops.is_empty()).then(|| path.clone());
+    (1..path.hops.len())
+        .map(|hop| visited(path, hop))
+        .chain(ended)
+}
+
 impl<H: CellHost + ?Sized> View<'_, H> {
     pub(in crate::action_commit::v2_exec) fn post_link_reads(
         &self,
@@ -66,10 +75,24 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             ..*self
         };
         post.snapshot(catalog, paths.iter(), snapshot)?;
+        self.name_reached(paths.iter(), &BTreeSet::new(), snapshot)?;
+        summary
+            .implicit_reads
+            .extend(paths.iter().map(|path| ImplicitRead {
+                guard: ValueId::from_raw(0),
+                label: super::occurrences(path, Vec::new(), &snapshot.0, &snapshot.1, &snapshot.2),
+            }));
+        Ok(())
+    }
+
+    pub(in crate::action_commit::v2_exec) fn name_reached<'r>(
+        &self,
+        paths: impl Iterator<Item = &'r ReadPath>,
+        kept: &BTreeSet<ReadPath>,
+        snapshot: &mut super::Snapshot,
+    ) -> Result<(), Refused<H::Error>> {
         for path in paths {
-            let passed = (1..path.hops.len()).map(|hop| visited(path, hop));
-            let ended = (!path.hops.is_empty()).then(|| path.clone());
-            for reached in passed.chain(ended) {
+            for reached in passed(path).filter(|reached| !kept.contains(reached)) {
                 if let Some((key, _)) = snapshot.0.get_mut(&reached)
                     && self
                         .policy
@@ -80,12 +103,6 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 }
             }
         }
-        summary
-            .implicit_reads
-            .extend(paths.iter().map(|path| ImplicitRead {
-                guard: ValueId::from_raw(0),
-                label: super::occurrences(path, Vec::new(), &snapshot.0, &snapshot.1, &snapshot.2),
-            }));
         Ok(())
     }
 

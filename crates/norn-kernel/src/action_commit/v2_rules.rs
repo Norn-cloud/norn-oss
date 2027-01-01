@@ -54,7 +54,7 @@ mod fits;
 #[path = "v2_list_laws.rs"]
 mod list_laws;
 #[path = "v2_write_laws.rs"]
-mod write_laws;
+pub(super) mod write_laws;
 
 pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
 

@@ -271,6 +271,7 @@ const RESTRICTED: &str = "stock.restricted";
 #[derive(Clone, Copy, Debug)]
 enum Move {
     Write(i64),
+    Tag(i64),
     Point,
 }
 
@@ -305,6 +306,16 @@ fn moving(step: Move) -> TestResult<(Value, Value)> {
     let mut ids = json!({"bin": "bin"});
     let action = match step {
         Move::Write(note) => saving(note, false)?,
+        Move::Tag(note) => {
+            let mut action = saving(note, false)?;
+            let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+            stated["contract"]["bindings"][0]["objectType"] = json!(TAG);
+            stated["slice"][0]["objectType"] = json!(TAG);
+            stated["writes"][0]["objectType"] = json!(TAG);
+            stated["writes"][0]["rule"]["slice"][0]["objectType"] = json!(TAG);
+            ids = json!({"bin": "tag-0"});
+            action
+        }
         Move::Point => {
             let mut action = saving(1, false)?;
             let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
@@ -365,9 +376,16 @@ const TAGS: [&[i64]; 5] = [&[], &[1], &[2], &[1, 1], &[1, 2]];
 fn a_change_far_along_a_law_is_checked_for_every_record_it_reaches() -> TestResult {
     let definitions = tagged(false);
     let policy = policy_of(&definitions)?;
-    let moves = [Move::Write(1), Move::Write(2), Move::Point];
+    let moves = [
+        Move::Write(1),
+        Move::Write(2),
+        Move::Tag(1),
+        Move::Tag(2),
+        Move::Point,
+    ];
     let domain = moves.into_iter().flat_map(|step| {
         TAGS.into_iter()
+            .filter(move |tags| !tags.is_empty() || !matches!(step, Move::Tag(_)))
             .flat_map(move |tags| [1, 2].map(|other| (step, tags, other)))
     });
     check_oracle(domain, |(step, tags, other)| {
@@ -377,9 +395,13 @@ fn a_change_far_along_a_law_is_checked_for_every_record_it_reaches() -> TestResu
         let saved = commit_given(&mut cell, &policy, &action, &given)?;
         let (reached, changes) = match step {
             Move::Write(note) => (note, note != 1),
+            Move::Tag(_) => (1, true),
             Move::Point => (other, true),
         };
-        let holds = tags.iter().all(|note| *note == reached);
+        let holds = match step {
+            Move::Tag(note) => note == reached,
+            Move::Write(_) | Move::Point => tags.iter().all(|note| *note == reached),
+        };
         if changes || holds {
             assert_eq!(saved.is_ok(), holds, "{case} {saved:?}");
         }
@@ -388,7 +410,7 @@ fn a_change_far_along_a_law_is_checked_for_every_record_it_reaches() -> TestResu
         let bin = bin.and_then(|bin| note_of(&bin.values));
         let written = match step {
             Move::Write(note) if saved.is_ok() => note,
-            Move::Write(_) | Move::Point => 1,
+            Move::Write(_) | Move::Tag(_) | Move::Point => 1,
         };
         assert_eq!(bin, Some(RuntimeValue::from(written)), "{case}");
         let edges = reader.links_touching("main", CRATE, "crate")?;

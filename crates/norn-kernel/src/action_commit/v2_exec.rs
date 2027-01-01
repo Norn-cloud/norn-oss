@@ -746,22 +746,20 @@ where
         writes.iter().chain(guards).chain(admitted_clauses.rules())
     };
     let extra_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
-    view.snapshot(
-        catalog,
+    let asked = || {
         rules()
             .flat_map(|rule| rule.reads.keys())
             .chain(extra_paths.iter())
-            .chain(allocations.iter().flat_map(|a| a.scope_paths.iter())),
-        &mut snapshot,
-    )?;
-    produced.snapshot(
-        catalog,
-        governing
-            .iter()
-            .filter(|p| p.hops.is_empty() || link_sources.is_empty())
-            .chain(&compared),
-        &mut snapshot,
-    )?;
+            .chain(allocations.iter().flat_map(|a| a.scope_paths.iter()))
+    };
+    view.snapshot(catalog, asked(), &mut snapshot)?;
+    let judged = || {
+        let paths = governing.iter();
+        paths.filter(|path| path.hops.is_empty() || link_sources.is_empty())
+    };
+    produced.snapshot(catalog, judged().chain(&compared), &mut snapshot)?;
+    let kept = asked().flat_map(rules::write_laws::passed).collect();
+    produced.name_reached(judged(), &kept, &mut snapshot)?;
     for row in bound.iter().filter(|row| row.state.exists()) {
         snapshot.0.insert(
             liveness_path(&row.name),
