@@ -966,10 +966,10 @@ fn every_copy_of_a_workspace_opens_to_the_same_people() -> Result<(), Failure> {
             let who = format!("{copy} {} {:?}", actor.user_id, actor.responsible);
             let admission = runtime.admission(Some(&actor.clone().attested()));
             assert_eq!(admission.is_ok(), *allowed, "{who}");
-            let wanted = if *allowed {
-                (200, Value::Null)
-            } else {
-                closed.clone()
+            let wanted = match (*allowed, copy) {
+                (false, _) => closed.clone(),
+                (true, "fork") => (403, json!("authz.denied")),
+                (true, _) => (200, Value::Null),
             };
             assert_eq!(asked(&runtime, Some(actor), cards), wanted, "{who}");
         }

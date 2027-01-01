@@ -33,24 +33,9 @@ fn documents() -> Result<Vec<Value>, Failure> {
     Ok(documents)
 }
 
-fn opened_up(mut documents: Vec<Value>) -> Result<Vec<Value>, Failure> {
-    let vault = &mut documents[2]["payload"];
-    for place in [
-        "/objectType/properties/1",
-        "/extensions/norn.v2~11.0.0/object/properties/balance",
-    ] {
-        vault
-            .pointer_mut(place)
-            .and_then(Value::as_object_mut)
-            .ok_or("no balance")?
-            .remove("markings");
-    }
-    documents[3]["payload"]["extensions"][EXTENSION]["action"]
-        .as_object_mut()
-        .ok_or("no action")?
-        .remove("confidentialOutcome");
+fn opened_up(mut documents: Vec<Value>) -> Vec<Value> {
     everyone(&mut documents, &["operator", "auditor", "visitor"]);
-    Ok(documents)
+    documents
 }
 
 fn everyone(documents: &mut [Value], roles: &[&str]) {
@@ -175,7 +160,7 @@ fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
     let engine = NativeEngine::open_unsynced(&copied, StoreOptions::default())?;
     let _pin = norn_cell::fork::adopt_hosted_fork(&engine, WORLD)?;
     drop(engine);
-    installed_as_given(&copied, &opened_up(documents()?)?, 20)?;
+    installed_as_given(&copied, &opened_up(documents()?), 20)?;
     for stage in 0..4_u8 {
         match stage {
             1 => changed(&stored, 30, vec![vault("v1", "changed", 801)])?,
