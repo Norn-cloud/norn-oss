@@ -1,0 +1,442 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_cell::{HostReader, LedgerHead, MAIN_WORLD, engine::SqlEngine};
+use norn_ir::RuntimeObject;
+use norn_kernel::FactKey;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use crate::{
+    authz::{
+        AccessRequest, Operation,
+        ReadCapability::{Population, Values},
+        RefusalDetailRequest, read_denied,
+    },
+    host::DevHost,
+    object_routes::{
+        ObjectAccess, RowVisibilityCache, SCAN_BATCH, Version, grid_visibility_cached,
+        held_marked_disclosed, locked, question_sources_permitted, rows_with_sources,
+    },
+    policy::{LocalActor, PolicyObjectAccess, with_actor},
+    privacy::disclosure::{DisclosedListed, project_listed_row},
+    refusal::Refusal,
+    scope::CellScope,
+};
+
+#[doc = "`pub const MAX_LISTED: usize`"]
+pub const MAX_LISTED: usize = 20_000;
+const QUESTION_DOMAIN: &[u8] = b"norn.fork.question/1\0";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, tag = "kind")]
+#[doc = "`pub enum ForkOperation`"]
+pub enum ForkOperation {
+    #[doc = "`Read`"]
+    Read,
+    #[doc = "`Define`"]
+    Define,
+    #[doc = "`Act { action_id: String, target: (String, String), ids: BTreeMap<String, String>, input: RuntimeObject }`"]
+    #[serde(rename_all = "camelCase")]
+    Act {
+        #[doc = "`action_id: String`"]
+        action_id: String,
+        #[doc = "`target: (String, String)`"]
+        target: (String, String),
+        #[doc = "`ids: BTreeMap<String, String>`"]
+        ids: BTreeMap<String, String>,
+        #[doc = "`input: RuntimeObject`"]
+        input: RuntimeObject,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[doc = "`pub struct ForkQuestion`"]
+pub struct ForkQuestion {
+    #[doc = "`pub nonce: String`"]
+    pub nonce: String,
+    #[doc = "`pub world: String`"]
+    pub world: String,
+    #[doc = "`pub horizon: LedgerHead`"]
+    pub horizon: LedgerHead,
+    #[doc = "`pub operation: ForkOperation`"]
+    pub operation: ForkOperation,
+    #[doc = "`pub sources: BTreeMap<String, Option<BTreeSet<String>>>`"]
+    pub sources: BTreeMap<String, Option<BTreeSet<String>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, tag = "sight")]
+#[doc = "`pub enum MainSight`"]
+pub enum MainSight {
+    #[doc = "`Nothing`"]
+    Nothing,
+    #[doc = "`Listed { ids: BTreeSet<String>, cleared: BTreeSet<String> }`"]
+    Listed {
+        #[doc = "`ids: BTreeSet<String>`"]
+        ids: BTreeSet<String>,
+        #[doc = "`cleared: BTreeSet<String>`"]
+        cleared: BTreeSet<String>,
+    },
+    #[doc = "`Whole { removed: BTreeSet<String>, behind: bool, marked: BTreeSet<String> }`"]
+    Whole {
+        #[doc = "`removed: BTreeSet<String>`"]
+        removed: BTreeSet<String>,
+        #[doc = "`behind: bool`"]
+        behind: bool,
+        #[doc = "`marked: BTreeSet<String>`"]
+        marked: BTreeSet<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[doc = "`pub struct ForkAnswer`"]
+pub struct ForkAnswer {
+    #[doc = "`pub question: String`"]
+    pub question: String,
+    #[doc = "`pub definitions: Option<(u64, String)>`"]
+    pub definitions: Option<(u64, String)>,
+    #[doc = "`pub permitted: bool`"]
+    pub permitted: bool,
+    #[doc = "`pub every_type: bool`"]
+    pub every_type: bool,
+    #[doc = "`pub audits: bool`"]
+    pub audits: bool,
+    #[doc = "`pub explains: bool`"]
+    pub explains: bool,
+    #[doc = "`pub reveals: BTreeSet<String>`"]
+    pub reveals: BTreeSet<String>,
+    #[doc = "`pub declassifies: BTreeSet<String>`"]
+    pub declassifies: BTreeSet<String>,
+    #[doc = "`pub sources: BTreeMap<String, MainSight>`"]
+    pub sources: BTreeMap<String, MainSight>,
+}
+
+impl ForkQuestion {
+    #[doc = "`pub fn digest(&self, scope: &CellScope, actor: &str) -> Result<String, Refusal>`\n\n# Errors\n\n`Result<String, Refusal>`"]
+    pub fn digest(&self, scope: &CellScope, actor: &str) -> Result<String, Refusal> {
+        let asked = serde_json::to_vec(&(scope.key(), actor, self)).map_err(Refusal::host)?;
+        let digest = Sha256::new()
+            .chain_update(QUESTION_DOMAIN)
+            .chain_update(asked)
+            .finalize();
+        Ok(crate::uploads::hex(&digest))
+    }
+}
+
+fn too_many() -> Refusal {
+    Refusal::new(
+        http::StatusCode::PAYLOAD_TOO_LARGE,
+        "fork.too_many_records",
+        "this copy has too many records to check one by one",
+        "name the records, or use an account that may read the whole type",
+    )
+}
+
+struct Main<'a, E: SqlEngine> {
+    host: &'a DevHost<E>,
+    access: &'a dyn ObjectAccess,
+    actor: &'a str,
+    horizon: u64,
+    reveals: &'a BTreeSet<String>,
+}
+
+enum Standing {
+    Unknown,
+    Redefined,
+    RowByRow,
+    Whole(MainSight),
+}
+
+impl<E: SqlEngine> Main<'_, E> {
+    fn reads_all(&self, kinds: &BTreeSet<String>) -> bool {
+        let sources: Vec<_> = kinds
+            .iter()
+            .map(|kind| norn_cell::flow_run::RunQuestionSource {
+                source_type: kind.clone(),
+                requires_sources: false,
+            })
+            .collect();
+        [Population, Values].into_iter().all(|capability| {
+            question_sources_permitted(self.host, self.access, self.actor, &sources, capability)
+        })
+    }
+
+    fn standing(
+        &self,
+        reader: &HostReader<'_, E>,
+        object_type: &str,
+    ) -> Result<Standing, norn_cell::CellError> {
+        let model = reader.model();
+        if !model.has_type(object_type) {
+            return Ok(Standing::Unknown);
+        }
+        let kinds: BTreeSet<String> = model
+            .object_types()
+            .map(|kind| kind.name.as_str())
+            .filter(|kind| model.is_a(kind, object_type))
+            .map(str::to_owned)
+            .collect();
+        let (mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new());
+        let (mut behind, mut redefined) = (false, false);
+        let mut clear =
+            self.reads_all(&kinds) && reader.quarantined_object_types(object_type)?.is_empty();
+        for kind in &kinds {
+            let Some(head) = reader.type_head(kind, self.horizon)? else {
+                return Ok(Standing::Redefined);
+            };
+            redefined |= head.defined > self.horizon;
+            behind |= head.unlinked > self.horizon;
+            if !clear {
+                continue;
+            }
+            removed.extend(reader.removed_since(kind, self.horizon)?);
+            for (property, ids) in reader.carried_markings(MAIN_WORLD, kind)? {
+                clear &= ids.is_subset(self.reveals);
+                if !ids.is_empty() {
+                    marked.insert(property);
+                }
+            }
+        }
+        if clear {
+            behind |= redefined || !removed.is_empty();
+            return Ok(Standing::Whole(MainSight::Whole {
+                removed,
+                behind,
+                marked,
+            }));
+        }
+        Ok(if redefined {
+            Standing::Redefined
+        } else {
+            Standing::RowByRow
+        })
+    }
+
+    fn standing_now(
+        &self,
+        object_type: &str,
+        start: &mut Option<Version>,
+    ) -> Result<Standing, Refusal> {
+        locked(self.host, self.access, start, |reader| {
+            self.standing(reader, object_type).map_err(Refusal::host)
+        })
+    }
+
+    fn every_type(&self, start: &mut Option<Version>) -> Result<bool, Refusal> {
+        let kinds: Vec<String> = locked(self.host, self.access, start, |reader| {
+            Ok(reader
+                .model()
+                .object_types()
+                .map(|kind| kind.name.as_str().to_owned())
+                .collect())
+        })?;
+        for kind in kinds {
+            if !matches!(self.standing_now(&kind, start)?, Standing::Whole(_)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn listed(
+        &self,
+        object_type: &str,
+        named: Option<&BTreeSet<String>>,
+        start: &mut Option<Version>,
+    ) -> Result<MainSight, Refusal> {
+        let mut cache = RowVisibilityCache::new(self.host, self.access, self.actor);
+        let mut ids = BTreeSet::new();
+        let mut cleared: BTreeSet<String> = locked(self.host, self.access, start, |reader| {
+            reader
+                .model()
+                .effective_property_types(object_type)
+                .map_err(Refusal::host)
+        })?
+        .into_iter()
+        .map(|(property, _)| property)
+        .collect();
+        let mut named = named.map(|ids| ids.iter());
+        let mut cursor: Option<String> = None;
+        let mut seen_rows = 0_usize;
+        loop {
+            let (batch, ended) = locked(self.host, self.access, start, |reader| {
+                let (rows, ended) = if let Some(named) = named.as_mut() {
+                    let some: Vec<&str> = named
+                        .by_ref()
+                        .take(SCAN_BATCH)
+                        .map(String::as_str)
+                        .collect();
+                    let ended = some.len() < SCAN_BATCH;
+                    (
+                        reader.governed_objects(MAIN_WORLD, object_type, &some),
+                        ended,
+                    )
+                } else {
+                    let rows = reader.governed_objects_after(
+                        MAIN_WORLD,
+                        object_type,
+                        cursor.as_deref(),
+                        SCAN_BATCH,
+                    );
+                    let ended = rows.as_ref().map_or(0, Vec::len) < SCAN_BATCH;
+                    (rows, ended)
+                };
+                Ok((rows_with_sources(reader, rows)?, ended))
+            })?;
+            cursor = batch.last().map(|(row, _)| row.id.clone());
+            let visible = grid_visibility_cached(&mut cache, batch);
+            let checked =
+                held_marked_disclosed(self.host, self.access, self.actor, None, visible, start)?;
+            let rows: Vec<_> = checked
+                .rows
+                .into_iter()
+                .filter_map(|row| project_listed_row(self.host, self.actor, &checked.catalog, row))
+                .filter_map(|row| match row {
+                    DisclosedListed::Withheld(_) => None,
+                    DisclosedListed::Projected { row, projected } => Some((row, projected)),
+                })
+                .collect();
+            seen_rows = seen_rows.saturating_add(rows.len());
+            if seen_rows > MAX_LISTED {
+                return Err(too_many());
+            }
+            locked(self.host, self.access, start, |reader| {
+                for (row, projected) in rows {
+                    let written = reader
+                        .last_written(&row.object_type, &row.id)
+                        .map_err(Refusal::host)?;
+                    if written.is_none_or(|commit| commit > self.horizon) {
+                        continue;
+                    }
+                    cleared.retain(|property| {
+                        !projected.masked.contains_key(property)
+                            && !projected.withheld.contains(property)
+                    });
+                    ids.insert(row.id);
+                }
+                Ok(())
+            })?;
+            if ended {
+                return Ok(MainSight::Listed { ids, cleared });
+            }
+        }
+    }
+}
+
+fn allowed<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: &str,
+    operation: &ForkOperation,
+) -> Result<bool, Refusal> {
+    let asked = match operation {
+        ForkOperation::Read => Operation::QueryStorage,
+        ForkOperation::Define => Operation::WriteDefinitions,
+        ForkOperation::Act { action_id, .. } => Operation::CallAction(action_id.clone()),
+    };
+    let admitted = host
+        .authorizer
+        .authorize(&AccessRequest {
+            scope: host.scope(),
+            actor: Some(actor),
+            operation: asked,
+        })
+        .is_ok();
+    let ForkOperation::Act {
+        action_id,
+        target: (object_type, key),
+        ids,
+        input,
+    } = operation
+    else {
+        return Ok(admitted);
+    };
+    Ok(admitted
+        && crate::actions::v2::native::allows_in_fork(
+            host,
+            actor,
+            &norn_cell_wasm::ActionMsg {
+                action_id: action_id.clone(),
+                ids: ids.clone(),
+                input: input.clone(),
+                idempotency_key: String::new(),
+            },
+            &FactKey::new(object_type.clone(), key.clone()),
+        )?)
+}
+
+#[doc = "`pub fn answer<E: SqlEngine>(host: &DevHost<E>, actor: &LocalActor, question: &ForkQuestion) -> Result<ForkAnswer, Refusal>`\n\n# Errors\n\n`Result<ForkAnswer, Refusal>`"]
+pub fn answer<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: &LocalActor,
+    question: &ForkQuestion,
+) -> Result<ForkAnswer, Refusal> {
+    let person = actor.user_id.as_str();
+    with_actor(Some(actor), || {
+        let access = PolicyObjectAccess;
+        let mut start = None;
+        let (marking_ids, held, definitions) = locked(host, &access, &mut start, |reader| {
+            Ok((
+                host.marking_catalog(reader)?.keys().cloned().collect::<Vec<_>>(),
+                reader
+                    .holds_receipt(&question.horizon)
+                    .map_err(Refusal::host)?,
+                reader.active_definitions_identity().map_err(Refusal::host)?,
+            ))
+        })?;
+        if !held {
+            return Err(read_denied());
+        }
+        let granted = |holds: &dyn Fn(&str) -> bool| -> BTreeSet<String> {
+            marking_ids.iter().filter(|id| holds(id)).cloned().collect()
+        };
+        let reveals = granted(&|id| host.reveals(person, id));
+        let declassifies = granted(&|id| host.authorizer.declassify(person, id));
+        let main = Main {
+            host,
+            access: &access,
+            actor: person,
+            horizon: question.horizon.commits,
+            reveals: &reveals,
+        };
+        let mut sources = BTreeMap::new();
+        let mut asks_every_type = question.operation == ForkOperation::Define;
+        for (object_type, named) in &question.sources {
+            let sight = match main.standing_now(object_type, &mut start)? {
+                Standing::Unknown => {
+                    asks_every_type = true;
+                    MainSight::Nothing
+                }
+                Standing::Redefined => MainSight::Nothing,
+                Standing::Whole(whole) => whole,
+                Standing::RowByRow => main.listed(object_type, named.as_ref(), &mut start)?,
+            };
+            sources.insert(object_type.clone(), sight);
+        }
+        let explains = match &question.operation {
+            ForkOperation::Read | ForkOperation::Define => false,
+            ForkOperation::Act { action_id, .. } => {
+                host.authorizer
+                    .disclose_refusal_detail(&RefusalDetailRequest {
+                        scope: host.scope(),
+                        actor: person,
+                        action_id,
+                    })
+            }
+        };
+        let answer = ForkAnswer {
+            question: question.digest(host.scope(), person)?,
+            definitions,
+            permitted: allowed(host, person, &question.operation)?,
+            every_type: asks_every_type && main.every_type(&mut start)?,
+            audits: host.audits(person),
+            explains,
+            reveals,
+            declassifies,
+            sources,
+        };
+        locked(host, &access, &mut start, |_| Ok(()))?;
+        Ok(answer)
+    })
+}

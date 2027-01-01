@@ -54,6 +54,12 @@ pub(crate) fn at_version_in_any_root() -> String {
     format!(r#"SELECT {STORED} FROM "{TABLE}" WHERE "world"=?1 AND "id"=?2 AND "version"=?3"#)
 }
 
+pub(crate) fn current_commit() -> String {
+    format!(
+        r#"SELECT fv."commit_seq" FROM "{VERSIONS}" AS v JOIN "{TABLE}" AS fv ON fv."world"=v."world" AND fv."root_type"=v."root_type" AND fv."id"=v."id" AND fv."version"=v."version" WHERE v."world"=?1 AND v."root_type"=?2 AND v."id"=?3"#
+    )
+}
+
 pub(crate) fn of_commit() -> String {
     format!(
         r#"SELECT {STORED} FROM "{TABLE}" WHERE "world"=?1 AND "commit_seq"=?2 AND "root_type"=?3 AND "id"=?4 ORDER BY "version" LIMIT 4097"#

@@ -821,6 +821,20 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(encode_json_result(Ok((pin, rows))))
     }
 
+    #[doc = "`pub fn answer_fork(&self, question: &crate::fork_access::ForkQuestion, actor: Option<&LocalActor>) -> Result<crate::fork_access::ForkAnswer, Refusal>`\n\n# Errors\n\n`Result<crate::fork_access::ForkAnswer, Refusal>`"]
+    pub fn answer_fork(
+        &self,
+        question: &crate::fork_access::ForkQuestion,
+        actor: Option<&LocalActor>,
+    ) -> Result<crate::fork_access::ForkAnswer, Refusal> {
+        let actor = actor
+            .filter(|actor| actor.verified && actor.is_valid())
+            .ok_or_else(crate::authz::read_denied)?;
+        let _one_time = self.clock.hold();
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        crate::fork_access::answer(&self.host, actor, question)
+    }
+
     pub fn get_object(
         &self,
         scope: &ScopeQuery,

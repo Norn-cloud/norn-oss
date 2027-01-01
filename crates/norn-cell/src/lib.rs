@@ -128,7 +128,7 @@ pub use migration::v2_laws::{
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use observation_quality::AuthoritativePage;
 pub use read::{
-    HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
+    CarriedMarkings, HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
     PendingObservation, PendingTimer, ReportedMarkings, RunRecord, day_in,
 };
 #[cfg(feature = "native")]
