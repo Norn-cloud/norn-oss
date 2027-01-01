@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::TenantLayer;
 use norn_checker::obligations::layers::build_summary_challenge_for_context;
 use norn_checker::obligations::{
-    ChallengeError, DefinitionSource, GENERATOR_PROFILE, describe_challenge_limit,
+    ChallengeError, GENERATOR_PROFILE, check_source, describe_challenge_limit,
 };
 use norn_ir::{ArtifactEnvelope, PropertyTypeName, ResourceLimitProfile};
 use serde::Deserialize;
@@ -58,23 +58,19 @@ pub fn analyze_obligations_json(
 
     let base_json = context.base.as_deref().map_or("[]", RawValue::get);
 
-    let source = match DefinitionSource::parse(artifacts_json, base_json) {
-        Ok(source) => source,
-        Err(error) => {
-            let reason = if error == ChallengeError::Limit {
-                describe_parse_limit(artifacts_json, base_json)
-            } else {
-                error.to_string()
-            };
-            return Ok(unavailable_summary(&reason));
-        }
-    };
+    if let Err(error) = check_source(artifacts_json, base_json) {
+        let reason = if error == ChallengeError::Limit {
+            describe_parse_limit(artifacts_json, base_json)
+        } else {
+            error.to_string()
+        };
+        return Ok(unavailable_summary(&reason));
+    }
     let tenant = context.tenant.as_ref().map(|tenant| TenantLayer {
         tenant_id: &tenant.tenant_id,
         namespace: &tenant.namespace,
     });
     let challenge = match build_summary_challenge_for_context(
-        &source,
         &context.registry,
         tenant,
         &json!({ "exprProfile": norn_checker::receipt::EXPR_PROFILE }),
