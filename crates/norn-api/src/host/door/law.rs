@@ -50,10 +50,10 @@ fn the_clock_follows_the_workspace_and_a_read_keeps_its_time(tc: TestCase) {
             Moves::Observed => assert!(host.observing_raw(|cell| cell.advance_to(at)).is_ok()),
         }
         time = time.max(to);
+        assert_eq!(clock.present().as_millis(), time, "{moves:?} {to}");
         let wanted = held.as_ref().map_or(time, |(_held, began)| *began);
         let today = host.cell().map(|cell| host.door.now(&cell));
         assert_eq!(today.ok(), Some(wanted), "{moves:?} {to}");
         assert_eq!(clock.now().as_millis(), wanted, "{moves:?} {to}");
-        assert_eq!(clock.present().as_millis(), time, "{moves:?} {to}");
     }
 }

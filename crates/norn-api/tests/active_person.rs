@@ -595,7 +595,8 @@ fn no_message_is_answered_after_the_last_day() -> Result<(), Failure> {
     let batch = writes(demo_scope().key(), time, rows);
     filled(&stored, &documents()?, &batch)?;
     let runtime = opened(&stored, &[])?;
-    let _now = runtime.advance_clock_to(last_of_the_day()?);
+    let last = last_of_the_day()?;
+    let _now = runtime.advance_clock_to(last);
     let reads = LiveReads::default();
     let path = "/v1/objects/sample.Card?orgId=org_demo&environmentId=dev";
     let subscribe = |id: &str| json!({"type": "subscribe", "id": id, "path": path});
@@ -622,7 +623,7 @@ fn no_message_is_answered_after_the_last_day() -> Result<(), Failure> {
             sessions.push((message, session));
         }
     }
-    let _now = runtime.advance_clock_to(after);
+    let _now = runtime.advance_clock_to(last.saturating_add(1));
     for (message, mut session) in sessions {
         let told = session.receive(&reads, &runtime, &message.to_string());
         assert!(
@@ -2306,6 +2307,7 @@ fn access_follows_the_records_while_people_are_connected(tc: hegel::TestCase) {
 struct NextDay {
     asked: Cell<u64>,
     comes_at: Cell<Option<u64>>,
+    saved_at: Cell<Option<i64>>,
     runtime: OnceCell<Weak<CellRuntime<Passing>>>,
 }
 
@@ -2331,6 +2333,11 @@ impl Passing {
 impl SqlEngine for Passing {
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.asked();
+        if sql.starts_with("UPDATE \"_norn_clock\"")
+            && let Some(SqlValue::Integer(at)) = params.first()
+        {
+            self.next_day.saved_at.set(Some(*at));
+        }
         self.inner.execute(sql, params)
     }
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
@@ -2360,6 +2367,8 @@ fn whole_answer(
         Some((method, path)) => {
             let body = if *method == "GET" {
                 String::new()
+            } else if path == "/v1/mcp" {
+                planning().to_string()
             } else if path.starts_with("/v2/actions/") {
                 relabelling(key).to_string()
             } else {
@@ -2382,6 +2391,18 @@ fn whole_answer(
         }
     }
     (answer.status, told.to_string())
+}
+
+fn planning() -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "norn_plan_capacity",
+        "arguments": {"viewId": "sample.all", "goal": {
+            "population": "sample.Card", "period": "bucket", "count": "n", "through": 1,
+            "horizon": 1, "historyBlocks": 1, "maxMae": 1000, "minCoverageBps": 1,
+            "capacityPerUnit": 1, "unitCost": 1, "changeCost": 1, "maxCost": 100,
+            "current": [1], "committed": [null], "alternatives": [[1]]
+        }}
+    }})
 }
 
 fn relabelling(key: &str) -> Value {
@@ -2479,8 +2500,10 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
         };
         let comes_at = tc.draw(crate::ints(0, last));
         next_day.comes_at.set(Some(comes_at));
+        next_day.saved_at.set(None);
         let (during, _statements) = ask(route, if reads { "before" } else { "during" });
         assert_eq!(next_day.comes_at.take(), None, "{route:?} {comes_at}");
+        let saved_at = next_day.saved_at.take();
         let (after, _statements) = ask(route, "after");
         let (inside, outside) = if joins {
             (&after, &before)
@@ -2496,6 +2519,8 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
         let wanted = if reads { &before } else { &after };
         if saves && joins {
             assert_eq!(during.0, wanted.0, "{route:?} {during:?}");
+            let present = i64::try_from(runtime.clock_ms())?;
+            assert_eq!(saved_at, Some(present), "{route:?} {comes_at}");
         } else {
             assert_eq!(&during, wanted, "{route:?} {comes_at} of {statements}");
         }

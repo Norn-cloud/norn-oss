@@ -11,7 +11,7 @@ use norn_kernel::LogicalTime;
 use norn_kernel::authz::ActorKind;
 
 use super::{ActionCell, DevHost};
-use crate::clock::{Clock as _, ManualClock};
+use crate::clock::ManualClock;
 use crate::object_routes::{RowVisibilityCache, StoreState};
 use crate::policy::{self, LocalActor, PolicyObjectAccess};
 use crate::principal::is_reserved_principal;
