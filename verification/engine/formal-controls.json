@@ -3055,7 +3055,7 @@
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/type_head_core.rs",
       "function": "next_gap",
-      "before": "written < commit && commit - written == 1",
+      "before": "is_next(written, commit)",
       "after": "written < commit"
     },
     {
@@ -3063,7 +3063,7 @@
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/type_head_core.rs",
       "function": "covers",
-      "before": "written == newest && (gap <= since || gap - since == 1)",
+      "before": "written == newest && (gap <= since || is_next(since, gap))",
       "after": "written == newest"
     },
     {

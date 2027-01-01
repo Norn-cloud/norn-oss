@@ -1,6 +1,6 @@
 {
   "crates/norn-api/src/fork_access_core.rs": {
-    "@specification": "4e65dfd5948084730077ead719de812f775d35392efb2a9720332ac16aa60fed",
+    "@specification": "aef2cd68d95946f91f099a6cf02e66075a91dbcf614b87961f2c1206a79f0fbe",
     "marks_node": "r => ensures r == marked_at(marks@, node)",
     "proof:a_path_stays_marked": "proof fn a_path_stays_marked(\n        asked: Seq<usize>, edges: Seq<(usize, usize)>, marked: Seq<bool>, whole: Seq<bool>, path: Seq<usize>,\n    )\n        requires closes(asked, edges, marked, whole), walks(edges, path), asked.contains(path[0]),\n        ensures marked_at(marked, path.last()),\n        decreases path.len()",
     "proof:a_whole_current_source_is_usable": "proof fn a_whole_current_source_is_usable(used: Use, cleared: bool, changed: bool)\n        ensures usable_spec(Source { sight: Sight::Whole, used, cleared, changed, behind: false }) is Usable,",
@@ -189,7 +189,7 @@
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
   },
   "crates/norn-cell/src/promotion_core.rs": {
-    "@specification": "987ab3d9d38627fb1172ab5ba5ee5fa96340670625bd74a91d19a8067e55415b",
+    "@specification": "8588bfcff8463d7dcf4f9c5aeef9de40fc1d7270ac0e6e97fb3dfb42588859de",
     "approved": "r => ensures\n    r == approved_spec(proposed_under, now, holders, approver)",
     "gate": "r => ensures r == gate_spec(same_operation, decision)",
     "may_follow": "r => ensures r == may_follow_spec(held, next)",
@@ -267,8 +267,9 @@
     "stored_time": "r => ensures\n    r <= 9_007_199_254_740_991,\n    r <= now,\n    now <= 9_007_199_254_740_991 ==> r == now,"
   },
   "crates/norn-cell/src/type_head_core.rs": {
-    "@specification": "8376350bb575215c35e86be56396b7adeea92d1616587f45176ffb32c6126db6",
+    "@specification": "d1d50ba065a0368c7a9cd7c8209f19d04b8e2b64377d457b2665d75466637a80",
     "covers": "r => ensures r == covers_spec(held, newest, since)",
+    "is_next": "r => ensures r == (before + 1 == after)",
     "next_gap": "r => ensures r == gap_spec(held, commit)",
     "proof:a_covered_type_missed_no_commit": "proof fn a_covered_type_missed_no_commit(\n        recorded: Set<int>, held: Option<(u64, u64)>, newest: u64, since: u64,\n    )\n        requires unbroken(recorded, held), covers_spec(held, newest, since),\n        ensures forall|commit: int| since < commit <= newest ==> recorded.contains(commit),",
     "proof:a_full_run_is_covered": "proof fn a_full_run_is_covered(newest: u64, since: u64)\n        requires since < newest,\n        ensures covers_spec(Some((newest, (since + 1) as u64)), newest, since),",

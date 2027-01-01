@@ -50,10 +50,19 @@ verus! {
 }
 
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (before + 1 == after)))]
+const fn is_next(before: u64, after: u64) -> bool {
+    match before.checked_add(1) {
+        Some(next) => next == after,
+        None => false,
+    }
+}
+
+#[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == gap_spec(held, commit)))]
 pub(crate) const fn next_gap(held: Option<(u64, u64)>, commit: u64) -> u64 {
     match held {
-        Some((written, gap)) if written < commit && commit - written == 1 => gap,
+        Some((written, gap)) if is_next(written, commit) => gap,
         Some(_) | None => commit,
     }
 }
@@ -65,7 +74,7 @@ pub(crate) const fn covers(held: Option<(u64, u64)>, newest: u64, since: u64) ->
         return true;
     }
     match held {
-        Some((written, gap)) => written == newest && (gap <= since || gap - since == 1),
+        Some((written, gap)) => written == newest && (gap <= since || is_next(since, gap)),
         None => false,
     }
 }

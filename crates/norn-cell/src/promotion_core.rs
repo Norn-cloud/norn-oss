@@ -39,6 +39,13 @@ pub enum Rule {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(
+        clippy::struct_excessive_bools,
+        reason = "each field is one independent fact the proof names"
+    )
+)]
 pub(crate) struct Approver {
     pub(crate) proposed: bool,
     pub(crate) installed_here: bool,
@@ -49,6 +56,13 @@ pub(crate) struct Approver {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(
+        clippy::struct_excessive_bools,
+        reason = "each field is one independent fact the proof names"
+    )
+)]
 pub(crate) struct Evidence {
     pub(crate) same_change: bool,
     pub(crate) descends: bool,

@@ -44,6 +44,13 @@ pub(crate) enum Verdict {
 
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(
+        clippy::struct_excessive_bools,
+        reason = "each field is one independent fact the proof names"
+    )
+)]
 pub(crate) struct Sides {
     pub(crate) bound: bool,
     pub(crate) uncovered: bool,

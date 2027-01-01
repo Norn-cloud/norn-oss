@@ -195,22 +195,22 @@ impl<E: SqlEngine> HostReader<'_, E> {
         for kind in model.object_types() {
             let kind = kind.name.as_str();
             let root = self.root_type(kind)?;
-            add(kind, &root);
+            add(kind, root);
             for table in model.tables(kind)? {
-                add(&table.table, &root);
+                add(&table.table, root);
             }
             for link in &model.schema().link_tables {
                 if [&link.source, &link.target]
                     .into_iter()
                     .any(|end| model.is_a(kind, end.as_str()))
                 {
-                    add(&link.table, &root);
+                    add(&link.table, root);
                 }
             }
             for shared in model.interfaces() {
                 let shared = shared.name.as_str();
                 if model.is_a(kind, shared) {
-                    add(shared, &root);
+                    add(shared, root);
                 }
             }
         }

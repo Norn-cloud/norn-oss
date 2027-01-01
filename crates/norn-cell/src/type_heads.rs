@@ -131,13 +131,13 @@ fn seen<E: SqlEngine>(
         if row.get::<String>(0)? == EVERY {
             held = Some((written, unlinked));
         } else {
-            let head = TypeHead {
+            let found = TypeHead {
                 written,
                 unlinked,
                 defined,
                 removed: BTreeSet::new(),
             };
-            rows.insert(row.get(1)?, head);
+            rows.insert(row.get(1)?, found);
         }
     }
     Ok(Seen {
