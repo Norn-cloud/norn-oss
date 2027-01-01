@@ -553,6 +553,59 @@ fn a_law_on_a_type_reads_only_through_links_the_type_has() {
     });
 }
 
+#[test]
+fn a_new_type_keeps_the_links_an_installed_law_follows() {
+    norn_testkit::finite::check_property(0_usize..8, |at| {
+        let (linked, of_kind, was_broken) = (at & 1 != 0, at & 2 != 0, at & 4 != 0);
+        let open = json!([{"id": "open", "type": {"kind": "boolean"}}]);
+        let to = |id: &str, target: &str| {
+            json!([{"id": id, "target": target,
+                "cardinality": {"from": "many", "to": "one"}}])
+        };
+        let law = json!({
+            "ruleId": "sample.law", "ruleVersion": "3", "params": {}, "output": {"kind": "bool"},
+            "slice": [{"key": "triggerObject", "name": "self", "objectType": PART}],
+            "program": {"params": [], "body": {"result": 0, "lets": [{
+                "id": 0, "ty": {"kind": "bool"}, "op": {"kind": "read",
+                    "path": {"alias": "self", "hops": ["item", "owner"], "property": "open"}}
+            }]}}
+        });
+        let entity = |id: &str, object: Value, form: Value| {
+            let payload = json!({
+                "entityVersion": "2.0", "objectType": object, "extensions": form
+            });
+            envelope(id, "entity", &payload)
+        };
+        let named = json!({"entityVersion": "2.0",
+            "interface": {"name": NAMED, "properties": open}});
+        let held = [
+            envelope("sample.named", "entity", &named),
+            entity(
+                "sample.item",
+                json!({"name": ITEM, "properties": open, "implements": [NAMED],
+                    "links": if was_broken { json!([]) } else { to("owner", ITEM) }}),
+                json!({}),
+            ),
+            entity(
+                "sample.part",
+                json!({"name": PART, "properties": [], "links": to("item", NAMED)}),
+                json!({(EXTENSION_KEY): {"laws": [law]}}),
+            ),
+        ];
+        let added = [entity(
+            "sample.added",
+            json!({"name": "sample.Added", "properties": open,
+                "implements": if of_kind { json!([NAMED]) } else { json!([]) },
+                "links": if linked { to("owner", ITEM) } else { json!([]) }}),
+            json!({}),
+        )];
+        assert_eq!(refused(&held, &[]).is_empty(), !was_broken, "{at}");
+        let breaks = of_kind && !linked && !was_broken;
+        let expected = BTreeSet::from_iter(breaks.then(|| "sample.part".to_owned()));
+        assert_eq!(refused(&added, &held), expected, "{at}");
+    });
+}
+
 fn named(names: &[&str]) -> BTreeSet<ObjectTypeName> {
     let names = names.iter();
     names

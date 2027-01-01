@@ -268,6 +268,16 @@ fn leading_nowhere(
         .collect()
 }
 
+fn whole_law(artifact: &ArtifactEnvelope, payload: &Value, known: Contracts<'_>) -> StandingLaw {
+    let id = at(payload, "/id").as_str();
+    StandingLaw {
+        artifact_id: artifact.artifact_id.clone(),
+        law_id: id.unwrap_or(&artifact.artifact_id).to_owned(),
+        pointer: "/payload/response".to_owned(),
+        reach: of_document(payload, known),
+    }
+}
+
 pub(crate) fn of_artifacts<'a>(
     artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
     rules: &RuleContracts,
@@ -281,13 +291,7 @@ pub(crate) fn of_artifacts<'a>(
     for artifact in artifacts {
         let payload = payload_json(artifact);
         if artifact.kind() == ArtifactKind::Law {
-            let id = at(&payload, "/id").as_str();
-            found.push(StandingLaw {
-                artifact_id: artifact.artifact_id.clone(),
-                law_id: id.unwrap_or(&artifact.artifact_id).to_owned(),
-                pointer: "/payload/response".to_owned(),
-                reach: of_document(&payload, known),
-            });
+            found.push(whole_law(artifact, &payload, known));
         }
         found.extend(unattached(artifact, &payload));
         found.extend(leading_nowhere(artifact, &payload, known));
@@ -409,39 +413,67 @@ fn check_base(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<
         .iter()
         .map(|artifact| artifact.artifact_id.as_str())
         .collect();
-    let stated: Vec<&ArtifactEnvelope> = base
+    let changes_types = artifacts
         .iter()
-        .filter(|held| held.kind() == ArtifactKind::Law && !own.contains(held.artifact_id.as_str()))
+        .any(|artifact| artifact.kind() == ArtifactKind::Entity);
+    let stated: Vec<(&ArtifactEnvelope, Value)> = base
+        .iter()
+        .filter(|held| !own.contains(held.artifact_id.as_str()))
+        .filter(|held| {
+            held.kind() == ArtifactKind::Law || changes_types && held.kind() == ArtifactKind::Entity
+        })
+        .map(|held| (held, payload_json(held)))
+        .filter(|(held, payload)| {
+            held.kind() == ArtifactKind::Law || through_links(payload).next().is_some()
+        })
         .collect();
     if stated.is_empty() || artifacts.is_empty() {
         return Vec::new();
     }
-    let (before, after) = (
-        RuleContracts::readable(base),
-        RuleContracts::readable(base.iter().chain(artifacts)),
-    );
-    let (types_before, types_after) = (before.types_by_kind(), after.types_by_kind());
+    let nowhere = |rules: &RuleContracts| {
+        let types = rules.types_by_kind();
+        let known = Contracts {
+            rules,
+            types: &types,
+        };
+        let laws = stated.iter().flat_map(|(held, payload)| {
+            if held.kind() == ArtifactKind::Law {
+                vec![whole_law(held, payload, known)]
+            } else {
+                leading_nowhere(held, payload, known)
+            }
+        });
+        laws.filter(|law| matches!(law.reach, LawReach::Nowhere(_)))
+            .collect::<Vec<_>>()
+    };
+    let broken = nowhere(&RuleContracts::readable(base.iter().chain(artifacts)));
+    if broken.is_empty() {
+        return Vec::new();
+    }
+    let before: BTreeSet<(String, String)> = nowhere(&RuleContracts::readable(base))
+        .into_iter()
+        .map(|law| (law.artifact_id, law.pointer))
+        .collect();
     let mut out = Vec::new();
-    for law in stated {
-        let payload = payload_json(law);
-        let reach = |rules, types| of_document(&payload, Contracts { rules, types });
-        let was_applied = !matches!(reach(&before, &types_before), LawReach::Nowhere(_));
-        if let LawReach::Nowhere(reason) = reach(&after, &types_after)
-            && was_applied
-        {
-            let mut site = Site {
-                artifact: &law.artifact_id,
-                out: &mut out,
-            };
-            site.push(
-                LAW_NOT_APPLIED,
-                "/payload/response",
-                format!(
-                    "the law {:?} could no longer be applied with these definitions: {reason}",
-                    law.artifact_id
-                ),
-            );
+    for law in broken {
+        let LawReach::Nowhere(reason) = law.reach else {
+            continue;
+        };
+        if before.contains(&(law.artifact_id.clone(), law.pointer.clone())) {
+            continue;
         }
+        let mut site = Site {
+            artifact: &law.artifact_id,
+            out: &mut out,
+        };
+        site.push(
+            LAW_NOT_APPLIED,
+            &law.pointer,
+            format!(
+                "the law {:?} could no longer be applied with these definitions: {reason}",
+                law.law_id
+            ),
+        );
     }
     out
 }
