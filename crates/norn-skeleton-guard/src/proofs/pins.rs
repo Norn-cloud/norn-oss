@@ -36,22 +36,26 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     let spock = format!("releases/download/{SPOCK_RELEASE}/");
     let required: [(&str, [&str; 3]); 3] = [
         (
-            "lean",
+            "proofs",
             [
                 "4.34.1",
                 "47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4",
                 "verification/assurance/check.sh",
             ],
         ),
-        ("verus", [VERUS_VERSION, VERUS_DIGEST, "prove --verus"]),
-        ("spock", [spock.as_str(), SPOCK_DIGEST, "prove --spock"]),
+        ("proofs", [VERUS_VERSION, VERUS_DIGEST, "prove --verus"]),
+        ("proofs", [spock.as_str(), SPOCK_DIGEST, "prove --spock"]),
     ];
     let mut findings = Vec::new();
     for (job, command) in [
         ("assurance", "verification/engine/report.py"),
-        ("verus", "norn-gate prove --controls --json"),
-        ("verus", "prove --verus --bind --json"),
-        ("spock", "prove --spock --bind --json"),
+        ("proofs", "norn-gate prove --controls --json"),
+        ("proofs", "prove --verus --bind --json"),
+        ("proofs", "prove --spock --bind --json"),
+        (
+            "runtime_controls",
+            "python3 -B verification/engine/controls.py",
+        ),
     ] {
         if !job_section(&text, job).contains(command) {
             findings.push(violation(

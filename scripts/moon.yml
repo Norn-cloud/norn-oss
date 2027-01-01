@@ -11,6 +11,14 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
+  targets:
+    command: "bun scripts/ci/targets-check.ts check"
+    deps:
+      - "authoring:install"
+    inputs: []
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   python:
     command: "bun scripts/ci/python-checks.ts"
     deps:
@@ -112,6 +120,7 @@ tasks:
     command: "noop"
     deps:
       - "~:ael"
+      - "~:targets"
       - "~:python"
       - "~:guard-suite"
       - "authoring:policy"
