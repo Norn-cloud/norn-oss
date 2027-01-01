@@ -7,7 +7,7 @@
 )]
 
 use super::common;
-use crate::hegel_support::{assert_hegel, draw};
+use crate::hegel_support::{assert_hegel, draw, gs};
 use norn_cell::export::{ExportError, ExportManifest, Exporter, MANIFEST_PATH, object_path};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CommitBatch, HostStore};
@@ -140,5 +140,43 @@ fn ledger_export_preserves_original_event_bytes_and_chain() {
             std::fs::write(dir.path().join(MANIFEST_PATH), b"{}").expect("corrupt manifest");
             assert!(cold.verify().await.is_err());
         });
+    });
+}
+
+#[test]
+fn a_range_of_receipts_is_whole_or_refused() {
+    assert_hegel(8, |tc| {
+        let number = |lo: u64, hi: u64| tc.draw(gs::integers::<u64>().min_value(lo).max_value(hi));
+        let saves = number(1, 140);
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
+        let mut store = common::open_unsynced_store(&path, common::corpus_model());
+        store.bind("scope", "org_demo/dev").expect("scope");
+        for _ in 0..saves {
+            store.commit(&batch(None, vec![])).expect("save");
+        }
+        let gone = number(0, saves);
+        rusqlite::Connection::open(&path)
+            .expect("raw")
+            .execute(
+                "DELETE FROM \"_norn_receipt\" WHERE \"commit_seq\" = ?1",
+                [i64::try_from(gone).expect("number")],
+            )
+            .expect("remove");
+        let reader = store.read();
+        let kept = reader.receipts().expect("receipts");
+        let past = saves.saturating_add(2);
+        for _ in 0..40 {
+            let (after, through) = (number(0, past), number(0, past));
+            let inside = |seq: u64| after < seq && seq <= through;
+            let held: Vec<_> = kept
+                .iter()
+                .filter(|receipt| inside(receipt.body.commit_seq))
+                .cloned()
+                .collect();
+            let whole = through.checked_sub(after) == u64::try_from(held.len()).ok();
+            let found = reader.receipts_between(after, through).expect("range");
+            assert_eq!(found, whole.then_some(held), "{after} {through} {gone}");
+        }
     });
 }

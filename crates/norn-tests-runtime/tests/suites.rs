@@ -34,4 +34,7 @@ mod prose_edits;
 #[cfg(feature = "native")]
 mod used_parts;
 
+#[cfg(feature = "native")]
+mod anf_cse;
+
 mod marked_places;

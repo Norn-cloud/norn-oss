@@ -2,6 +2,7 @@ mod anf;
 mod base;
 mod client;
 mod core_ty;
+mod cse;
 mod defs;
 mod dx;
 mod dx_abac;
