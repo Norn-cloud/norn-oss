@@ -9,14 +9,11 @@ on:
   schedule:
     - cron: "37 4 * * *"
   pull_request:
-    paths:
-      - ".github/workflows/performance.yml"
-      - "scripts/ci/targets-check.ts"
-      - "benchmarks/performance/**"
-      - "crates/*/examples/*_measure.rs"
+    types: [labeled, synchronize, reopened]
 permissions: {}
 jobs:
   sample:
+    if: ${{ github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'run-perf') && (github.event.action != 'labeled' || github.event.label.name == 'run-perf')) }}
     runs-on: ubuntu-24.04
     concurrency:
       group: performance-${{ inputs.from_release && format('release-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
