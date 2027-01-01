@@ -194,6 +194,25 @@
           ],
           "tests": "suites::change_rules::",
           "source": "crates/norn-cell/tests/change_rules.rs"
+        },
+        "link_limits": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--test",
+            "suites"
+          ],
+          "tests": "link_limits::",
+          "source": "crates/norn-cell/tests/link_limits.rs"
+        },
+        "linked_laws": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::linked_laws::",
+          "source": "crates/norn-cell/tests/linked_laws.rs"
         }
       },
       "faults": {
@@ -1759,6 +1778,54 @@
               "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
               "before": "                change::check_relinked(catalog, row)?;",
               "after": "                change::check_relinked(catalog, row).or_else(|error| if row.name.is_empty() { Err(error) } else { Ok(()) })?;"
+            }
+          ]
+        },
+        "interface-limit-covers-one-type": {
+          "suite": "link_limits",
+          "test": "a_limit_of_an_interface_covers_every_type_that_has_it",
+          "failure": "memo: Some(\"stock.Written\"), letter: None, draft: Some(\"stock.Written\")",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/mod.rs",
+              "before": "self.limit_sources(&mut limits, holders);",
+              "after": "self.limit_sources(&mut limits, holders.get(..1).unwrap_or_default());"
+            }
+          ]
+        },
+        "interface-limit-misses-a-subtype": {
+          "suite": "link_limits",
+          "test": "a_limit_of_an_interface_covers_every_type_that_has_it",
+          "failure": "memo: None, letter: None, draft: Some(\"stock.Written\")",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/decision_commit/object_index.rs",
+              "before": "if !above.iter().any(",
+              "after": "if def.extends.is_none() && !above.iter().any("
+            }
+          ]
+        },
+        "only-one-interface-limit-is-kept": {
+          "suite": "link_limits",
+          "test": "a_limit_of_an_interface_covers_every_type_that_has_it",
+          "failure": "memo: Some(\"stock.Written\"), letter: Some(\"stock.Signed\"), draft: Some(\"stock.Written\")",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/mod.rs",
+              "before": "for limited in &limits.one_source_of {",
+              "after": "for limited in limits.one_source_of.iter().take(1) {"
+            }
+          ]
+        },
+        "law-judges-a-removed-row": {
+          "suite": "linked_laws",
+          "test": "a_named_row_that_is_removed_or_replaced_does_not_tell_what_its_law_reads",
+          "failure": "false false None",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+              "before": "others.iter().any(|other| other.key == row.key)",
+              "after": "others.iter().any(|other| other.key == row.key && row.name.is_empty())"
             }
           ]
         }
