@@ -9,6 +9,8 @@
 use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::BTreeMap;
 
+use crate::commit_log::kept_entries;
+use norn_cell::engine::NativeEngine;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
@@ -116,32 +118,15 @@ fn check_receipts(n: u64) {
     };
     assert!(after_del.snapshot().values.is_none());
 
-    let mut body = store
-        .read()
-        .receipt_at(1)
-        .expect("read")
-        .expect("first")
-        .body;
-    let digest = body
-        .written
-        .first_mut()
-        .expect("written")
-        .snapshot_sha256
-        .as_mut()
-        .expect("commitment");
-    let other = if digest.starts_with('0') { "1" } else { "0" };
-    digest.replace_range(..1, other);
-    let tampered = serde_json::to_string(&body).expect("valid receipt body");
     drop(store);
-    let raw = rusqlite::Connection::open(&path).expect("raw");
-    assert_eq!(
-        raw.execute(
-            "UPDATE _norn_receipt SET receipt = ?1 WHERE commit_seq = 1",
-            [tampered],
-        )
-        .expect("tamper"),
-        1,
-    );
+    let raw = NativeEngine::open(&path, StoreOptions::default()).expect("raw");
+    let change = |kept: &mut kept_entries::Kept| {
+        let row = kept.receipt.body.written.first_mut().expect("written");
+        let digest = row.snapshot_sha256.as_mut().expect("commitment");
+        let other = if digest.starts_with('0') { "1" } else { "0" };
+        digest.replace_range(..1, other);
+    };
+    kept_entries::replace(&raw, 1, change).expect("tamper");
     drop(raw);
     assert!(matches!(
         HostStore::open(&path, model(), StoreOptions::default()),

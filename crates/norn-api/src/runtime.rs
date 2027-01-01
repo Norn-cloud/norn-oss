@@ -830,8 +830,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             with_actor(Some(actor), || {
                 let rules = self.rules();
                 let unavailable = || Refusal::host("projection revision unavailable");
+                let head = self.host.cell()?.owner().read().head_commit_seq();
                 let pin = (
-                    self.head_commit_seq().ok_or_else(unavailable)?,
+                    head.map_err(|_err| unavailable())?,
                     rules.model.ok_or_else(unavailable)?,
                     rules.policy.ok_or_else(unavailable)?,
                 );

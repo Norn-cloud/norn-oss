@@ -534,6 +534,14 @@ impl Refusal {
                 error.to_string(),
             );
         }
+        if matches!(error, norn_cell::CellError::EngineUpgradeUnsupported { .. }) {
+            return Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                norn_checker::ENGINE_UPGRADE_UNSUPPORTED,
+                "this cell has an older storage layout; it was left unchanged",
+                error.to_string(),
+            );
+        }
         Self::host(error)
     }
 

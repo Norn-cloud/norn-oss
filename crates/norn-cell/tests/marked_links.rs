@@ -849,7 +849,8 @@ fn returned_after(change: Option<&str>, ahead: Ahead) -> Outcome<()> {
     for refused in [found.err(), planned.err()] {
         assert!(
             matches!(&refused, Some(CellError::LedgerCorrupt { seq, reason })
-                if *seq == damaged.commit_seq && reason == "export journal record does not verify"),
+                if *seq == damaged.commit_seq && (reason == "export journal record does not verify"
+                    || reason == "the commit's text does not verify")),
             "{refused:?}"
         );
     }
@@ -866,7 +867,7 @@ fn a_type_returns_only_when_every_earlier_version_verifies() {
                 WHERE "version" = ?1"#,
         ),
         Some(
-            r#"UPDATE "_norn_export_journal" SET "hash" = 'other' WHERE "commit_seq" =
+            r#"UPDATE "_norn_commit_log" SET "body" = 'other' WHERE "commit_seq" =
                 (SELECT "commit_seq" FROM "_norn_definition_version" WHERE "version" = ?1)"#,
         ),
     ] {
@@ -911,14 +912,11 @@ fn returned_after_the_first(first: First, ahead: Ahead) -> Outcome<()> {
             let mut record = store.export_record(1)?.ok_or("no first record")?;
             assert!(!record.initial_model.is_none());
             record.initial_model = ExportInitialModel::None;
-            raw.execute(
-                r#"UPDATE "_norn_export_journal" SET "record" = ?1, "hash" = ?2
-                    WHERE "commit_seq" = 1"#,
-                [String::from_utf8(record.bytes()?)?, record.hash()?],
-            )?
+            crate::commit_log::kept_entries::replace_record(&store.conn, &record)?;
+            1
         }
         First::Missing => raw.execute(
-            r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq" = 1"#,
+            r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq" = 1"#,
             [],
         )?,
     };
@@ -934,10 +932,15 @@ fn returned_after_the_first(first: First, ahead: Ahead) -> Outcome<()> {
     }
     let installed = installed.err().ok_or("installed without the first model")?;
     let installed = installed.downcast::<CellError>()?;
+    let expected = if first == First::Missing {
+        (0, "the commit after this one is missing")
+    } else {
+        (1, "first export record has no typed initial model")
+    };
     for refused in [found.err(), planned.err(), Some(*installed)] {
         assert!(
-            matches!(&refused, Some(CellError::LedgerCorrupt { seq: 1, reason })
-                if reason == "first export record has no typed initial model"),
+            matches!(&refused, Some(CellError::LedgerCorrupt { seq, reason })
+                if (*seq, reason.as_str()) == expected),
             "{refused:?}"
         );
     }
@@ -969,10 +972,23 @@ fn saved_in(store: &mut HostStore, world: &str, time: u64, names: &[&str]) -> Ou
     Ok(())
 }
 
+const SAME_KIND: &str = r#"INSERT OR IGNORE INTO "_norn_saved_kind"
+        ("object_type", "lineage", "model", "scope", "fields")
+    SELECT ?1, k."lineage", k."model", k."scope", k."fields" FROM "_norn_saved_row" AS r
+    JOIN "_norn_saved_kind" AS k ON k."id" = r."kind" WHERE r."commit_seq" = ?2"#;
+const AS_KIND: &str = r#"UPDATE "_norn_saved_row" SET "kind" = (
+        SELECT n."id" FROM "_norn_saved_kind" AS k JOIN "_norn_saved_kind" AS n
+            ON n."object_type" = ?1 AND n."lineage" = k."lineage" AND n."model" = k."model"
+                AND n."scope" = k."scope" AND n."fields" = k."fields"
+        WHERE k."id" = "_norn_saved_row"."kind")
+    WHERE "commit_seq" = ?2"#;
+
 fn searched(store: &HostStore) -> Outcome<FirstCommits> {
     let rows = store.conn.query(
-        r#"SELECT "object_type", MIN("commit_seq") FROM "_norn_fact_values"
-            WHERE "root_type" = ?1 GROUP BY "object_type""#,
+        r#"SELECT k."object_type", MIN(r."commit_seq") FROM "_norn_saved_row" AS r
+            JOIN "_norn_saved_kind" AS k ON k."id" = r."kind"
+            JOIN "_norn_saved_root" AS o ON o."id" = r."root"
+            WHERE o."name" = ?1 GROUP BY k."object_type""#,
         &[SqlValue::from(BOX)],
     )?;
     rows.into_iter()
@@ -1048,12 +1064,14 @@ fn looked_at_in_steps(step: usize, pause: usize) -> Outcome<usize> {
     assert_eq!(remembered(&store), searched(&store)?, "{step} {pause}");
 
     let last = store.read().head_commit_seq()?;
+    crate::commit_log::kept_entries::replace(&store.conn, last, |kept| {
+        kept.export = "f".repeat(64);
+    })?;
     let last = i64::try_from(last)?;
-    for change in [
-        r#"UPDATE "_norn_fact_values" SET "object_type" = 'yard.Tin' WHERE "commit_seq" = ?1"#,
-        r#"UPDATE "_norn_export_journal" SET "hash" = 'other' WHERE "commit_seq" = ?1"#,
-    ] {
-        store.conn.execute(change, &[SqlValue::from(last)])?;
+    for change in [SAME_KIND, AS_KIND] {
+        store
+            .conn
+            .execute(change, &[SqlValue::from(TIN), SqlValue::from(last)])?;
     }
     let mut goal = look(&store, None, true)?;
     while goal.is_some() {
@@ -1107,8 +1125,8 @@ fn read_while_saving(step: usize) -> Outcome<()> {
 
     let last = i64::try_from(store.read().head_commit_seq()?)?;
     let raw = rusqlite::Connection::open(&path)?;
-    let change = r#"UPDATE "_norn_fact_values" SET "object_type" = ?1 WHERE "commit_seq" = ?2"#;
-    assert_eq!(raw.execute(change, rusqlite::params![TIN, last])?, 3);
+    raw.execute(SAME_KIND, rusqlite::params![TIN, last])?;
+    assert_eq!(raw.execute(AS_KIND, rusqlite::params![TIN, last])?, 3);
     let _unread = store.unread_definitions(&candidate)?;
     let known = remembered(&store);
     assert_eq!(known, searched(&store)?, "{step}");
@@ -1118,7 +1136,8 @@ fn read_while_saving(step: usize) -> Outcome<()> {
     saved_in(&mut store, MAIN_WORLD, 15, &[BOX, BOX])?;
     let goal = store.read_saves_ahead(&candidate, None)?;
     assert!(goal.is_some(), "{step}");
-    assert_eq!(raw.execute(change, rusqlite::params![BOX, last])?, 3);
+    raw.execute(SAME_KIND, rusqlite::params![BOX, last])?;
+    assert_eq!(raw.execute(AS_KIND, rusqlite::params![BOX, last])?, 3);
     assert_eq!(store.read_saves_ahead(&candidate, goal)?, None, "{step}");
     let _unread = store.unread_definitions(&candidate)?;
     assert_eq!(remembered(&store), searched(&store)?, "{step}");

@@ -12,7 +12,7 @@ use norn_api::runtime::{
 };
 use norn_api::scope::CellScope;
 use norn_cell::engine::{
-    EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue,
+    EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine,
 };
 use norn_cell::{HostStore, MAIN_WORLD, MarkingReveal, RefusedAcceptance, StoreOptions};
 use norn_ir::RuntimeValue;
@@ -927,15 +927,9 @@ impl ReviewDesk {
     }
 
     fn recorded_opened(&self) -> Test<Value> {
-        let rows = self
-            .cell
-            .engine()?
-            .query(r#"SELECT "body" FROM "_norn_action_sight""#, &[])?;
-        let [row] = rows.as_slice() else {
+        let recorded = norn_cell::recorded_sights(&self.cell.engine()?)?;
+        let [(_, _, body)] = recorded.as_slice() else {
             return Err("one acceptance is recorded".into());
-        };
-        let [SqlValue::Text(body)] = row.as_slice() else {
-            return Err("the record has no body".into());
         };
         let body: Value = serde_json::from_str(body)?;
         body.pointer("/$review/opened/graph")

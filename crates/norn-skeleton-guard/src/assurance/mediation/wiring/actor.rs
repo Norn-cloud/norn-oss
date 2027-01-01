@@ -71,8 +71,9 @@ fn binds_projection_batch(file: &syn::File) -> bool {
             with_actor(Some(actor), || {
                 let rules = self.rules();
                 let unavailable = || Refusal::host("projection revision unavailable");
+                let head = self.host.cell()?.owner().read().head_commit_seq();
                 let pin = (
-                    self.head_commit_seq().ok_or_else(unavailable)?,
+                    head.map_err(|_err| unavailable())?,
                     rules.model.ok_or_else(unavailable)?,
                     rules.policy.ok_or_else(unavailable)?,
                 );
@@ -1111,7 +1112,7 @@ mod tests {
                 ("keys.is_empty()", "false"),
                 ("keys.len() > MAX_PROJECTION_KEYS", "false"),
                 ("!valid_projection_key(ty, id)", "false"),
-                ("self.head_commit_seq().ok_or_else(unavailable)?", "0"),
+                ("head.map_err(|_err| unavailable())?", "0"),
                 ("rules.model.ok_or_else(unavailable)?", "0"),
                 ("rules.policy.ok_or_else(unavailable)?", "other"),
                 (
