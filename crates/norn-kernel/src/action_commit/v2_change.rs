@@ -10,7 +10,8 @@ use crate::decision_commit::{DecisionRefusal, TypeCatalog};
 use crate::refusal::{CREATE_ONLY_FIELD, IMMUTABLE_OBJECT, RefusalCategory};
 
 use super::super::types::ActionRefusal;
-use super::bind::{MAX_LINK_KEY_BYTES, state};
+use super::bind::state;
+use super::owned::MAX_KEY_BYTES;
 use super::rules::Snapshot;
 use super::{Bound, Refused, typed, unwired};
 
@@ -135,13 +136,23 @@ pub(super) fn read_by_links<H: CellHost + ?Sized>(
     row: &Bound,
 ) -> Result<Vec<ReadPath>, Refused<H::Error>> {
     let rules = rules_of(catalog, &row.key.object_type)?;
-    let kept = host
-        .load_reference(&row.key, MAX_LINK_KEY_BYTES)
-        .map_err(super::super::host_failure)?
-        .and_then(|kept| kept.concrete_type);
-    if let Some(kept) = kept.filter(|kept| *kept != row.key.object_type) {
-        let kept = rules_of(catalog, &kept)?;
-        if kept.append_only() != rules.append_only() || !kept.freezing().eq(rules.freezing()) {
+    let states_more = |kept: &ObjectTypeName| -> Result<bool, Refused<H::Error>> {
+        let kept = rules_of(catalog, kept)?;
+        Ok(kept.append_only() != rules.append_only() || !kept.freezing().eq(rules.freezing()))
+    };
+    let mut narrower = false;
+    for held in catalog
+        .types_within(&row.key.object_type)
+        .unwrap_or_default()
+    {
+        narrower |= states_more(&held.name)?;
+    }
+    if narrower {
+        let kept = host
+            .load_projected(&row.key, &[], MAX_KEY_BYTES)
+            .map_err(super::super::host_failure)?
+            .and_then(|kept| kept.concrete_type);
+        if kept.as_ref().map_or(Ok(true), states_more)? {
             return Err(unwired(&format!(
                 "{} is bound by a type that doesn't state all its change rules",
                 row.name
