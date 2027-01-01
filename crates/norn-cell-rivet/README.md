@@ -58,9 +58,10 @@ restored workspace, a new version of the word rules, damaged index files or
 many deletions start a full rebuild, and large workspaces answer 503 until it
 is done. A query that finds a damaged, cut or lost file can get a 500 or 503,
 and the next one starts the rebuild. If `manifest.json` itself is damaged,
-every query gets `search.index_unavailable` until that file is removed. A query
-can take longer while small parts of the index are being merged or an admin
-runs `POST /v2/search/compact`.
+every query gets `search.index_unavailable` until the folder that holds it is
+removed. The next query then builds the index again. A query can take longer
+while small parts of the index are being merged or an admin runs
+`POST /v2/search/compact`.
 
 Text fields are searched, and choice fields can be used in filters. Marked
 fields, and records that only some people may know about, stay out of the
