@@ -1727,7 +1727,7 @@ fn check_requests_after_an_end(steps: &[Ending]) -> Result<(), Failure> {
             epochs[step.person] = issued.saturating_add(30);
             assert_eq!(read.map_err(|refusal| refusal.code)?, Some(401));
         }
-        for who in 0..ASKERS.len() {
+        for (who, name) in ASKERS.iter().enumerate() {
             for issued in epochs.into_iter().flat_map(|at| [at, at.saturating_add(1)]) {
                 let cards = ("GET", "/v1/objects/sample.Card");
                 let told = asking(who, issued).ask(|actor| asked(&runtime, actor, cards));
@@ -1736,7 +1736,7 @@ fn check_requests_after_an_end(steps: &[Ending]) -> Result<(), Failure> {
                 } else {
                     signed_out.clone()
                 };
-                assert_eq!(told, wanted, "{} signed in at {issued}", ASKERS[who]);
+                assert_eq!(told, wanted, "{name} signed in at {issued}");
             }
         }
     }
