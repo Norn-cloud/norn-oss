@@ -338,7 +338,7 @@ fn a_later_version_is_read_within_its_own_limit(tc: &TestCase) -> Outcome<()> {
         r#"UPDATE "_norn_saved_row" SET "charge" = ?1 WHERE "commit_seq" = ?2"#,
         params![over, i64::try_from(second.commit)?],
     )?;
-    for frontier in [first.commit - 1, first.commit, second.commit] {
+    for frontier in [first.commit.saturating_sub(1), first.commit, second.commit] {
         let found = read(frontier)?;
         let stops = frontier >= first.commit;
         assert_eq!(
