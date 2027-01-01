@@ -9,11 +9,14 @@ const KEEPS_FAILED: Bool;
 const RESTARTS: Bool;
 const IGNORES: Bool;
 const UNDO_CLEARS: Bool;
+const RESTARTS_PART: Bool;
+const NO_PAUSE: Bool;
+const SILENT: Bool;
 const BOUNDED: Bool;
 
 type Amount = 0..2;
 type Stage = | Idle | Open | Saved
-type Story = | Fresh | Full | Part | Moved | Joined | Undoing | Undone | Other
+type Story = | Fresh | Full | Part | Moved | Joined | Ended | Waited | Undoing | Undone | Other
 
 struct Rows { first: Int, second: Int }
 struct Stamp { commit: Int, outside: Int }
@@ -34,13 +37,13 @@ fn changed(rows: Rows, second: Bool, v: Int) -> Rows {
 fn restarted(rows: Rows, at: Stamp) -> Kept { Kept { total: 0, upto: 0, again: 0, pause: 0, at: at, basis: rows } }
 fn followed(kept: Kept, old: Rows, new: Rows, at: Stamp) -> Kept {
     let seen = if FOLLOWS_FIRST && kept.upto == 1 { 2 } else { kept.upto };
-    if RESTARTS { restarted(new, at) } else if IGNORES { kept } else {
+    if RESTARTS || RESTARTS_PART && kept.upto == 1 { restarted(new, at) } else if IGNORES { kept } else {
         Kept { ..kept, total: kept.total - part(old, seen) + part(new, seen), at: at, basis: new }
     }
 }
 fn failed(kept: Kept, rows: Rows, at: Stamp) -> Kept {
     Kept { total: if KEEPS_FAILED { kept.total } else { 0 }, upto: 0, again: at.commit + kept.pause,
-        pause: if kept.pause == 0 { 1 } else { 2 * kept.pause }, at: at, basis: rows }
+        pause: if NO_PAUSE { 0 } else if kept.pause == 0 { 1 } else { 2 * kept.pause }, at: at, basis: rows }
 }
 fn whole(kept: Kept) -> Bool {
     0 <= kept.upto && kept.upto <= 2 && kept.total == part(kept.basis, kept.upto)
@@ -95,7 +98,13 @@ impl State {
         State { ..self, kept: Kept { ..kept, upto: kept.upto + 1,
                 total: kept.total + part(self.rows, kept.upto + 1) - part(self.rows, kept.upto) },
             story: if self.story == Fresh && kept.upto == 0 { Part } else if self.story == Part { Full }
-                else if self.story == Joined { Joined } else { Other } }
+                else if self.story == Joined && kept.upto == 1 { Ended } else { Other } }
+    }
+    action wait(self) -> State {
+        require self.stage == Idle;
+        let kept = self.refreshed();
+        require kept.upto < 2 && kept.again > self.at.commit;
+        State { ..self, kept: kept, story: Waited }
     }
     action fail(self) -> State {
         require self.stage == Idle;
@@ -117,41 +126,42 @@ impl State {
             at: Stamp { commit: self.at.commit + (if counted { 1 } else { 0 }), outside: self.at.outside + 1 } }
     }
     action open(self) -> State {
-        State { ..self, reader: Reader { ..self.reader, on: true, rows: self.rows, at: self.at } }
+        State { ..self, reader: Reader { ..self.reader, on: true, said: -1, rows: self.rows, at: self.at } }
     }
-    action take(self) -> State { State { ..self, reader: Reader { ..self.reader, kept: self.kept } } }
+    action take(self) -> State { State { ..self, reader: Reader { ..self.reader, said: -1, kept: self.kept } } }
     action read(self) -> State {
         require self.stage == Idle;
         let kept = self.refreshed();
         State { ..self, kept: kept, reader: Reader { on: true, rows: self.rows, at: self.at, kept: kept,
-            said: if kept.upto == 2 || PARTIAL { kept.total } else { -1 } } }
+            said: if !SILENT && (kept.upto == 2 || PARTIAL) { kept.total } else { -1 } } }
     }
     action driven(self) -> State {
         any {
             any v1: Amount, v2: Amount { self.begin(v1, v2) },
-            any second: Bool, v: Amount { self.elsewhere(second, v) },
-            self.commit(), self.undo(), self.publish(), self.fill(), self.fail(), self.read()
+            any second: Bool, v: Amount, counted: Bool { self.elsewhere(second, v, counted) },
+            self.commit(), self.undo(), self.publish(), self.fill(), self.wait(), self.fail(), self.read()
         }
     }
-    action elsewhere(self, second: Bool, v: Amount) -> State {
+    action elsewhere(self, second: Bool, v: Amount, counted: Bool) -> State {
         require self.stage == Idle;
-        self.outside(second, v, true)
+        self.outside(second, v, counted)
     }
     action next(self) -> State {
         any {
             any v1: Amount, v2: Amount { self.begin(v1, v2) },
             any second: Bool, v: Amount, counted: Bool { self.outside(second, v, counted) },
             self.commit(), self.undo(), self.publish(), self.lost(), self.unfollowed(), self.unread(),
-            self.fill(), self.fail(), self.open(), self.take(), self.read()
+            self.fill(), self.wait(), self.fail(), self.open(), self.take(), self.read()
         }
     }
 
     fn answers(self) -> Bool {
-        self.reader.on && (PARTIAL || self.reader.kept.upto == 2)
+        self.reader.on && self.reader.kept.upto == 2
             && (ANY_COMMIT || self.reader.kept.at.commit == self.reader.at.commit)
             && (ANY_OUTSIDE || self.reader.kept.at.outside == self.reader.at.outside)
     }
     fn exact(self) -> Bool { self.answers() ==> self.reader.kept.total == recount(self.reader.rows) }
+    fn spoken(self) -> Bool { self.reader.said == -1 || self.reader.said == recount(self.reader.rows) }
     fn kept_on_undo(self, n: State) -> Bool {
         self.stage == Open && n.stage == Idle ==> n.kept == self.kept && n.rows == self.rows && n.at == self.at
     }
@@ -185,10 +195,14 @@ impl State {
     }
     fn small(self) -> Bool { self.at.commit < 3 && self.at.outside < 2 }
 
-    fn told(self) -> Bool { self.stage == Idle && self.answers() && self.reader.kept.at == self.at && self.reader.kept.total > 0 }
+    fn told(self) -> Bool {
+        self.stage == Idle && self.reader.on && self.reader.at == self.at
+            && self.reader.said > 0 && self.reader.said == recount(self.rows)
+    }
     fn told_after_save() -> Temporal { possibly(fn(s: State) { s.story == Moved && s.told() }) }
-    fn told_after_save_in_fill() -> Temporal { possibly(fn(s: State) { s.story == Joined && s.told() }) }
+    fn told_after_save_in_fill() -> Temporal { possibly(fn(s: State) { s.story == Ended && s.told() }) }
     fn told_after_undo() -> Temporal { possibly(fn(s: State) { s.story == Undone && s.told() && s.kept.upto == 2 && s.kept.at == s.at }) }
+    fn waits() -> Temporal { possibly(fn(s: State) { s.story == Waited }) }
     fn earlier_reader() -> Temporal { possibly(fn(s: State) { s.answers() && s.reader.at.commit < s.kept.at.commit && s.reader.kept.total != s.kept.total && s.kept.upto == 2 }) }
     fn taken_too_early() -> Temporal { possibly(fn(s: State) { s.reader.on && s.reader.kept.upto == 2 && s.reader.kept.at.commit < s.reader.at.commit && s.reader.kept.total != recount(s.reader.rows) }) }
     fn outside_before_publish() -> Temporal { possibly(fn(s: State) { s.stage == Saved && s.kept.upto == 2 && s.at.outside > s.kept.at.outside && s.rows != s.new && s.old != s.new }) }
@@ -205,25 +219,31 @@ model tallies {
     const RESTARTS = false;
     const IGNORES = false;
     const UNDO_CLEARS = false;
+    const RESTARTS_PART = false;
+    const NO_PAUSE = false;
+    const SILENT = false;
     const BOUNDED = false;
     init = State::init;
     next = State::next;
-    invariants = [State::exact, State::bits, State::counted, State::dated, State::one_content_per_stamp, State::held];
-    inductive = [State::exact, State::bits, State::counted, State::dated, State::one_content_per_stamp, State::held];
+    invariants = [State::exact, State::spoken, State::bits, State::counted, State::dated, State::one_content_per_stamp, State::held];
+    inductive = [State::exact, State::spoken, State::bits, State::counted, State::dated, State::one_content_per_stamp, State::held];
     step_properties = [State::kept_on_undo];
     constraints = [State::small];
     deadlock = false;
 }
-model tally_paths { ..tallies; const BOUNDED = true; constraints = []; properties = [State::told_after_save, State::told_after_save_in_fill, State::told_after_undo, State::earlier_reader, State::taken_too_early, State::outside_before_publish]; }
+model tally_paths { ..tallies; const BOUNDED = true; constraints = []; properties = [State::told_after_save, State::told_after_save_in_fill, State::told_after_undo, State::waits, State::earlier_reader, State::taken_too_early, State::outside_before_publish]; }
 model published_early { ..tallies; const EARLY = true; invariants = [State::exact]; inductive = [State::exact]; step_properties = []; expect = invariant(State::exact); }
 model stamped_late { ..tallies; const LATE_STAMP = true; invariants = [State::exact]; inductive = [State::exact]; step_properties = []; expect = invariant(State::exact); }
 model any_commit { ..tallies; const ANY_COMMIT = true; invariants = [State::exact]; inductive = [State::exact]; step_properties = []; expect = invariant(State::exact); }
 model any_outside { ..tallies; const ANY_OUTSIDE = true; invariants = [State::exact]; inductive = [State::exact]; step_properties = []; expect = invariant(State::exact); }
-model partial_answer { ..tallies; const PARTIAL = true; invariants = [State::exact]; inductive = [State::exact]; step_properties = []; expect = invariant(State::exact); }
+model partial_answer { ..tallies; const PARTIAL = true; invariants = [State::spoken]; inductive = [State::spoken]; step_properties = []; expect = invariant(State::spoken); }
 model no_refresh { ..tallies; const NO_REFRESH = true; invariants = [State::exact]; inductive = [State::exact]; step_properties = []; expect = invariant(State::exact); }
 model follows_first { ..tallies; const FOLLOWS_FIRST = true; invariants = [State::exact]; inductive = [State::exact]; step_properties = []; expect = invariant(State::exact); }
 model keeps_failed { ..tallies; const KEEPS_FAILED = true; invariants = [State::exact]; inductive = [State::exact]; step_properties = []; expect = invariant(State::exact); }
 model clears_on_undo { ..tallies; const UNDO_CLEARS = true; invariants = []; inductive = []; expect = step_property(State::kept_on_undo); }
 model restarts { ..tally_paths; const RESTARTS = true; properties = [State::told_after_save]; expect = property(State::told_after_save); }
 model ignores { ..tally_paths; const IGNORES = true; properties = [State::told_after_save]; expect = property(State::told_after_save); }
+model restarts_part { ..tally_paths; const RESTARTS_PART = true; properties = [State::told_after_save_in_fill]; expect = property(State::told_after_save_in_fill); }
+model silent { ..tally_paths; const SILENT = true; properties = [State::told_after_save]; expect = property(State::told_after_save); }
+model never_waits { ..tally_paths; const NO_PAUSE = true; properties = [State::waits]; expect = property(State::waits); }
 model tallies_driven { ..tallies; const BOUNDED = true; constraints = []; next = State::driven; }

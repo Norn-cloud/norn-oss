@@ -109,13 +109,21 @@ impl Driven {
         Ok(told)
     }
 
-    fn other_process_saves(&mut self, second: bool, value: i64) -> Outcome<()> {
-        let row = if second {
-            row(SECOND, value.saturating_mul(2))
+    fn other_process_writes(&mut self, second: bool, value: i64, counted: bool) -> Outcome<()> {
+        let (record, value) = if second {
+            (SECOND, value.saturating_mul(2))
         } else {
-            row(0, value)
+            (0, value)
         };
-        let batch = self.desk.batch(vec![row]);
+        if !counted {
+            let [papers, hours, id] = paper_column(&self.desk, COUNTED)?;
+            let set = format!("UPDATE {papers} SET {hours} = ?2 WHERE {id} = ?1");
+            let key = SqlValue::from(record_id(record, false));
+            NativeEngine::open(&self.desk.path, Desk::options())?
+                .execute(&set, &[key, SqlValue::from(value)])?;
+            return Ok(());
+        }
+        let batch = self.desk.batch(vec![row(record, value)]);
         let mut other =
             HostStore::open(&self.desk.path, model(self.desk.edition)?, Desk::options())?;
         let _written = other.commit(&batch)?;
@@ -179,10 +187,15 @@ impl Driven {
             "commit" => return Ok(json!({})),
             "publish" => self.save()?,
             "undo" => self.stopped_save()?,
-            "outside" => self.other_process_saves(args[0] == true, value(1)?)?,
+            "outside" => self.other_process_writes(args[0] == true, value(1)?, args[2] == true)?,
             "fill" => {
                 self.planned()?;
                 let _filled = self.desk.store()?.fill_next_tallies()?;
+            }
+            "wait" => {
+                if self.desk.store()?.fill_next_tallies()? {
+                    return Err("a count that had to wait".into());
+                }
             }
             "fail" => {
                 self.planned()?;
@@ -190,10 +203,10 @@ impl Driven {
                 let _failed = with_failed_fill(|| store.fill_next_tallies())?;
             }
             "read" => {
+                let (rows, at) = self.now()?;
                 let said = self.read()?;
                 let mut told = self.told()?;
-                told["reader"] =
-                    json!({"on": true, "said": said, "rows": told["rows"], "at": told["at"]});
+                told["reader"] = json!({"on": true, "said": said, "rows": rows, "at": at});
                 return Ok(told);
             }
             _ => return Err(action.to_owned().into()),

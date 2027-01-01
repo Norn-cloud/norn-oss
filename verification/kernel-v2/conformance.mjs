@@ -99,12 +99,12 @@ const LIVE_DRIVERS = {
         ...Array.from({ length: stops + 1 }, () => [step("begin", 0, 0), "undo"]).flat(), "read", ...saved(1, 0), "read"]),
       ["fill", step("begin", 1, 1), "undo", "fill", "read"],
       [...saved(1, 1), "fill", "fail", "read", "fill", "fill", "read"],
-      [...saved(1, 1), "fill", "fail", "fail", ...saved(0, 1), "fill", "fill", "read"],
+      [...saved(1, 1), "fill", "fail", "fail", "wait", "read", ...saved(0, 1), "fill", "fill", "read"],
       ["fail", "fill", "fail", ...saved(1, 1), "fill", "fill", "read"],
-      ...[false, true].flatMap(second => [
-        ["fill", "fill", step("outside", second, 1, true), "read", "fill", "fill", "read"],
-        ["fill", step("outside", second, 1, true), "fill", "fill", "read"],
-        ["fill", "fill", step("outside", second, 1, true), ...saved(1, 1), "read", "fill", "fill", "read"],
+      ...[[false, false], [false, true], [true, false], [true, true]].flatMap(([second, counted]) => [
+        ["fill", "fill", step("outside", second, 1, counted), "read", "fill", "fill", "read"],
+        ["fill", step("outside", second, 1, counted), "fill", "fill", "read"],
+        ["fill", "fill", step("outside", second, 1, counted), ...saved(1, 1), "read", "fill", "fill", "read"],
       ]),
     ],
   },
@@ -179,6 +179,14 @@ for (const model of targets) {
     const required = [...new Set(steps.map(s => s.action))].join(",");
     const fields = driven ? [] : ["--require-all-fields"];
     const report = JSON.parse(run(spock, ["trace", spec, "-", ...args, ...fields, "--require-actions", required], lines.join("\n") + "\n"));
+    if (model === "tallies") {
+      for (const [at, { action }] of steps.entries()) {
+        const told = Object.keys(states[at + 1]).sort();
+        assert.deepEqual(told, ["begin", "commit"].includes(action) ? [] : action === "read" ? ["at", "kept", "reader", "rows", "stage"] : ["at", "kept", "rows", "stage"]);
+        const { kept } = states[at + 1];
+        assert.ok(!kept || kept.at || kept.upto === 0 && kept.total === 0);
+      }
+    }
     if (model === "tallies" && steps.at(-1).action === "read") {
       const { said } = states.at(-1).reader;
       const wrong = { ...steps.at(-1), state: { ...states.at(-1), reader: { ...states.at(-1).reader, said: said + 1 } } };

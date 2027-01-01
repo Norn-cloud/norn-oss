@@ -1125,16 +1125,16 @@ fn renew(desk: &mut Desk, tc: &TestCase, few_left: bool) -> Outcome<BTreeSet<usi
     Ok(renewed)
 }
 
-fn paper_body(desk: &Desk) -> Outcome<[String; 3]> {
+fn paper_column(desk: &Desk, property: &str) -> Outcome<[String; 3]> {
     let model = model(desk.edition)?;
     let papers = model.schema().object_table(PAPER).ok_or("the papers")?;
-    let body = papers
+    let column = papers
         .columns
         .iter()
-        .find(|column| column.property.as_str() == "body")
+        .find(|column| column.property.as_str() == property)
         .and_then(|column| column.column.as_deref())
-        .ok_or("the body")?;
-    Ok([papers.table.as_str(), body, ID_COLUMN].map(quote_identifier))
+        .ok_or("the column")?;
+    Ok([papers.table.as_str(), column, ID_COLUMN].map(quote_identifier))
 }
 
 fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
@@ -1142,7 +1142,7 @@ fn alter(desk: &Desk, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
         .map(|_| draw(tc, 0..RECORDS))
         .chain([SEEDED.saturating_sub(1)])
         .collect::<BTreeSet<_>>();
-    let [papers, body, id] = paper_body(desk)?;
+    let [papers, body, id] = paper_column(desk, "body")?;
     let alter = format!("UPDATE {papers} SET {body} = 'altered' WHERE {id} = ?1");
     let other = NativeEngine::open(&desk.path, Desk::options())?;
     for record in &altered {
@@ -1198,7 +1198,7 @@ fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
         let _written = desk.store()?.commit(&batch)?;
     }
     desk.change_definitions(Change::AddField)?;
-    let [papers, _, id] = paper_body(&desk)?;
+    let [papers, _, id] = paper_column(&desk, "body")?;
     let other = NativeEngine::open(&desk.path, Desk::options())?;
     other.execute_batch("PRAGMA foreign_keys = OFF")?;
     let as_deleted = format!(

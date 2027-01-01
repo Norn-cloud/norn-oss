@@ -38,7 +38,7 @@ export function checkProtocols() {
     ["search-deletions", "cleared_marker", "invariant", 0],
     ["search-deletions", "lowered_marker", "invariant", 0],
     ["search-deletions", "raised_marker", "invariant", 0],
-    ["tallies", "tally_paths", "ok", 6],
+    ["tallies", "tally_paths", "ok", 7],
     ["tallies", "tallies_driven", "ok", 0],
     ["tallies", "published_early", "invariant", 0],
     ["tallies", "stamped_late", "invariant", 0],
@@ -51,6 +51,9 @@ export function checkProtocols() {
     ["tallies", "clears_on_undo", "step_property", 0],
     ["tallies", "restarts", "property", 0],
     ["tallies", "ignores", "property", 0],
+    ["tallies", "restarts_part", "property", 0],
+    ["tallies", "silent", "property", 0],
+    ["tallies", "never_waits", "property", 0],
   ];
   for (const [file, model, outcome, witnesses] of checks) {
     const spec = fileURLToPath(new URL("models/" + file + ".spock", import.meta.url));

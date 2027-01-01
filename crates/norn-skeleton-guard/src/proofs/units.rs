@@ -43,7 +43,7 @@ const PROTOCOLS: [(&str, &str, &str, u64); 11] = [
     (KERNEL_MODELS, "overlay", "overlay", 13),
     (KERNEL_MODELS, "outbox", "outbox", 11),
     (KERNEL_MODELS, "search-deletions", "search_deletions", 13),
-    (KERNEL_MODELS, "tallies", "tallies", 328),
+    (KERNEL_MODELS, "tallies", "tallies", 367),
 ];
 const SCRIPTS: [&str; 3] = ["quantity", "admission", "projection"];
 
