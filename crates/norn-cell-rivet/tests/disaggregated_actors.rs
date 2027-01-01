@@ -1632,8 +1632,9 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     let target = RouteTarget::Search(demo_scope());
     for (role, route, env, expected) in [
         ("viewer", "query", "prod", true),
-        ("viewer", "index", "prod", false),
-        ("admin", "index", "prod", true),
+        ("viewer", "compact", "prod", false),
+        ("admin", "compact", "prod", true),
+        ("admin", "index", "prod", false),
         ("admin", "query", "dev", false),
         ("admin", "unknown", "prod", false),
         ("admin", "projections", "prod", false),

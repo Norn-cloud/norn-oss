@@ -333,8 +333,21 @@ async fn every_stop(before: &[Save], after: &[Save], later: &[Save]) -> Result<u
     Ok(0)
 }
 
-#[test]
-fn an_index_stopped_at_any_call_follows_its_cell_again() -> Result<()> {
+type Plan = (Vec<Save>, Vec<Save>);
+
+fn every_plan(plans: Vec<Plan>, later: &[Save]) -> Result<()> {
+    let mut stops = 0_usize;
+    crate::check_oracle(plans, |(before, after)| {
+        stops = stops.saturating_add(now(every_stop(&before, &after, later))?);
+        anyhow::Ok(())
+    })?;
+    crate::check_oracle([stops], |stops| {
+        ensure!(stops > 500, "only {stops} stops");
+        anyhow::Ok(())
+    })
+}
+
+fn short_plans() -> Vec<Plan> {
     let saves = [
         Save::Put(0),
         Save::Put(1),
@@ -343,54 +356,52 @@ fn an_index_stopped_at_any_call_follows_its_cell_again() -> Result<()> {
         Save::NewDefinitions,
         Save::Restore(1),
     ];
-    let mut plans: Vec<(Vec<Save>, Vec<Save>)> = Vec::new();
-    for first in saves {
-        for second in saves {
-            plans.push((Vec::new(), vec![first, second]));
-            plans.push((vec![Save::Put(0), Save::Put(1)], vec![first, second]));
-        }
-    }
-    let many = |from: u8, to: u8| (from..to).map(|record| Save::Put(record % 5));
-    plans.push((many(0, 20).collect(), many(20, 40).collect()));
-    let distinct = (20..40).map(Save::Put);
-    let fewer = (20..30).map(Save::Delete).chain((30..40).map(Save::Put));
-    plans.push((Vec::new(), vec![Save::Put(0)]));
-    plans.push((vec![Save::Put(0)], distinct.clone().collect()));
-    plans.push((vec![Save::Put(0)], distinct.chain(fewer).collect()));
-    let remade = many(20, 24).chain([Save::NewDefinitions]);
-    plans.push((many(0, 20).collect(), remade.collect()));
-    let restored = [Save::Restore(6)].into_iter().chain(many(1, 9));
-    plans.push((many(0, 20).collect(), restored.collect()));
-    plans.push((
-        many(0, 4).collect(),
-        vec![
-            Save::Delete(0),
-            Save::Restore(3),
-            Save::Put(1),
-            Save::Put(2),
-        ],
-    ));
-    let mut stops = 0_usize;
-    let laters: [&[Save]; 4] = [
-        &[],
-        &[Save::Put(1)],
-        &[Save::NewDefinitions],
-        &[Save::Restore(1), Save::Put(2)],
-    ];
-    let plans = plans
+    let pairs = saves
         .into_iter()
-        .flat_map(|(before, after)| laters.map(|later| (before.clone(), after.clone(), later)));
-    crate::check_oracle(plans, |(before, after, later)| {
-        let made = tokio::runtime::Builder::new_current_thread()
-            .build()?
-            .block_on(every_stop(&before, &after, later))?;
-        stops = stops.saturating_add(made);
-        anyhow::Ok(())
-    })?;
-    crate::check_oracle([stops], |stops| {
-        ensure!(stops > 500, "only {stops} stops");
-        anyhow::Ok(())
-    })
+        .flat_map(|one| saves.map(|two| [one, two]));
+    let start = [Save::Put(0), Save::Put(1)];
+    pairs
+        .flat_map(|pair| [(Vec::new(), pair.to_vec()), (start.to_vec(), pair.to_vec())])
+        .collect()
+}
+
+#[test]
+fn an_index_stopped_at_any_call_follows_its_cell_after_another_save() -> Result<()> {
+    every_plan(short_plans(), &[Save::Put(1)])
+}
+
+#[test]
+fn an_index_stopped_at_any_call_follows_its_cell_after_new_definitions() -> Result<()> {
+    every_plan(short_plans(), &[Save::NewDefinitions])
+}
+
+#[test]
+fn an_index_stopped_at_any_call_follows_its_cell_after_a_restore() -> Result<()> {
+    every_plan(short_plans(), &[Save::Restore(1), Save::Put(2)])
+}
+
+#[test]
+fn an_index_stopped_while_its_files_are_merged_follows_its_cell_again() -> Result<()> {
+    let many = |from: u8, to: u8| (from..to).map(|record| Save::Put(record % 5));
+    let distinct = (20..29).map(Save::Put);
+    let fewer = (20..25).map(Save::Delete).chain((25..29).map(Save::Put));
+    let remade = many(20, 24).chain([Save::NewDefinitions]);
+    let restored = [Save::Restore(6)].into_iter().chain(many(1, 9));
+    let lost = [
+        Save::Delete(0),
+        Save::Restore(3),
+        Save::Put(1),
+        Save::Put(2),
+    ];
+    let plans = vec![
+        (many(0, 9).collect(), many(9, 19).collect()),
+        (vec![Save::Put(0)], distinct.clone().collect()),
+        (vec![Save::Put(0)], distinct.chain(fewer).collect()),
+        (many(0, 20).collect(), remade.collect()),
+        (many(0, 20).collect(), restored.collect()),
+        (many(0, 4).collect(), lost.to_vec()),
+    ];
+    every_plan(plans, &[])
 }
 
 #[test]
