@@ -274,6 +274,10 @@ impl AlarmSchedule for Model {
         self.0.rearmed.notify_one();
         Ok(at.max(self.0.time()).saturating_add(BACKUP_MS))
     }
+
+    async fn add_trigger(&self, _at: i64) -> Result<()> {
+        self.0.database().await
+    }
 }
 
 #[async_trait::async_trait]
@@ -511,8 +515,7 @@ async fn run_wake(world: Arc<World>, alarm: Arc<Alarm>, turn: Turn, mut entered:
     }
     entered.arrive();
     let work = async {
-        let wake = alarm.enter_on(&Model(Arc::clone(&world)));
-        let _asked_on_arrival = world.facts().told.pop();
+        let wake = alarm.enter();
         let slot = match world.kind {
             Kind::Agent => Some(world.slot.lock().await),
             Kind::Cell => None,

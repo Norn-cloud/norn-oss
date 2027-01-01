@@ -76,8 +76,9 @@ struct Facts {
     steps: usize,
     kill_at: usize,
     refuse_at: usize,
-    outage: i64,
+    outage: Option<(usize, i64)>,
     refuses_until: i64,
+    refused_until: i64,
     dead: bool,
 }
 
@@ -162,8 +163,16 @@ impl World {
                 facts.dead |= facts.steps == facts.kill_at;
             }
             let now = self.time();
-            if facts.counting && facts.steps == facts.refuse_at {
-                facts.refuses_until = now.saturating_add(facts.outage).saturating_add(1);
+            let refusal = facts
+                .outage
+                .filter(|(at, _)| facts.steps == *at)
+                .or_else(|| (facts.steps == facts.refuse_at).then_some((0, 0)));
+            if facts.counting
+                && let Some((_, lasting)) = refusal
+            {
+                let until = now.saturating_add(lasting).saturating_add(1);
+                facts.refuses_until = facts.refuses_until.max(until);
+                facts.refused_until = until;
             }
             (facts.dead, now < facts.refuses_until)
         };
@@ -184,6 +193,13 @@ impl World {
         drop(facts);
         ensure!(!refused, "the database refuses");
         Ok(())
+    }
+
+    async fn gap(&self) {
+        let _refused = self.step().await;
+        let mut facts = self.facts();
+        let spoken = facts.spoken;
+        facts.hear(self.time(), spoken);
     }
 
     async fn write<T>(&self, change: impl FnOnce(&mut Facts) -> T) -> Result<T> {
@@ -243,6 +259,10 @@ impl WakeEvents for Model {
 impl AlarmSchedule for Model {
     async fn arm_trigger(&self, at: i64) -> Result<i64> {
         arm(self, at, self.0.time()).await
+    }
+
+    async fn add_trigger(&self, at: i64) -> Result<()> {
+        self.insert(at).await.map(drop)
     }
 }
 
@@ -332,7 +352,7 @@ async fn turn(world: &World, pause: i64) -> Result<Option<i64>> {
 async fn pass(world: Arc<World>, alarm: Arc<Alarm>, pause: i64, due: usize, now: i64) {
     let host = Model(Arc::clone(&world));
     for _event in 0..due {
-        let wake = alarm.enter_on(&host);
+        let wake = alarm.enter();
         let _fired = alarm
             .fire_on(&host, wake, world.time(), |_delivery| turn(&world, pause))
             .await;
@@ -379,6 +399,7 @@ async fn ring(world: Arc<World>, alarm: Arc<Alarm>, pause: i64) {
                 facts.tried = now;
             }
         }
+        world.gap().await;
         passes.spawn(pass(
             Arc::clone(&world),
             Arc::clone(&alarm),
@@ -508,6 +529,16 @@ fn plans() -> Vec<Plan> {
                     });
                 }
             }
+            for after in (31_000..=33_100).step_by(150) {
+                plans.push(Plan {
+                    earlier: Some(5 * SECOND),
+                    begins: (5 * SECOND).saturating_sub(20),
+                    requests: [None, Some((after, due_in))],
+                    late,
+                    outage: Some((4, 31 * SECOND)),
+                    ..plain
+                });
+            }
             for pause in [2_500, 35 * SECOND, 70 * SECOND] {
                 for after in [500, 2_005, 2_020, 2_400, 29_000, 32_010, 34_990] {
                     for again in [None, Some(3 * SECOND)] {
@@ -529,12 +560,17 @@ fn plans() -> Vec<Plan> {
 }
 
 fn latest(facts: &Facts, order: &Order, killed: i64) -> i64 {
+    let after = if facts.outage.is_some() && order.saved <= facts.refused_until {
+        LAST_MS
+    } else {
+        30 * SECOND
+    };
     order
         .due
         .max(killed)
         .max(order.saved.saturating_add(MINUTE))
         .max(facts.tried.saturating_add(MINUTE))
-        .saturating_add(30 * SECOND)
+        .saturating_add(after)
 }
 
 async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize, bool)> {
@@ -555,7 +591,8 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
         facts.failing_turns = plan.failing_turns;
         facts.again = plan.again;
         facts.kill_at = kill_at;
-        (facts.refuse_at, facts.outage) = plan.outage.unwrap_or((refuse_at, 0));
+        facts.refuse_at = refuse_at;
+        facts.outage = plan.outage;
         facts.counting = true;
     }
     for (after, due_in) in plan.requests.into_iter().flatten() {

@@ -1,6 +1,7 @@
 const GUARD: Int;
 const RETRY: Int;
 const BACKUP: Int;
+const RESORT: Int;
 const AHEAD: Int;
 const LEFT: Int;
 const LAST: Int;
@@ -12,7 +13,8 @@ const PROMPT: Bool;
 const NO_GUARD: Bool;
 const ROW_ONLY: Bool;
 const NO_BACKUP: Bool;
-const NO_ARRIVAL: Bool;
+const NO_RESORT: Bool;
+const NO_RENEWAL: Bool;
 const GUARD_AFTER_SAVE: Bool;
 const GUARD_BEFORE_QUEUE: Bool;
 const SKIP_UNASKED: Bool;
@@ -42,6 +44,7 @@ type Timer =
 
 type Lock =
     | Free
+    | Resort
     | Backup
     | Main
     | Flush
@@ -64,9 +67,12 @@ struct State {
     row: Int,
     main: Int,
     backup: Int,
+    resort: Int,
     told: Int,
     acked: Int,
     cut: Int,
+    behind: Int,
+    failed: Int,
     engine: Int,
     fired: Int,
     asked: Int,
@@ -105,7 +111,10 @@ impl State {
             row: -1,
             main: -1,
             backup: -1,
+            resort: -1,
             told: -2,
+            behind: -1,
+            failed: -1,
             acked: -1,
             cut: -1,
             engine: -1,
@@ -160,9 +169,24 @@ impl State {
                 ..self,
                 row: sooner(self.row, at),
                 save: Guarding,
-                lock: Backup,
+                lock: Resort,
                 asked: asked,
             }
+        }
+    }
+
+    fn soonest(self, main: Int, backup: Int, resort: Int) -> Int {
+        sooner(main, sooner(backup, resort))
+    }
+
+    action store_resort(self) -> State {
+        require self.alive && self.lock == Resort;
+        let resort = if NO_RESORT { -1 } else { larger(self.row, self.now + AHEAD) + RESORT };
+        Self {
+            ..self,
+            resort: resort,
+            told: self.soonest(self.main, self.backup, resort),
+            lock: Backup,
         }
     }
 
@@ -172,7 +196,7 @@ impl State {
         Self {
             ..self,
             backup: backup,
-            told: sooner(self.main, backup),
+            told: self.soonest(self.main, backup, self.resort),
             lock: Main,
         }
     }
@@ -183,7 +207,7 @@ impl State {
         Self {
             ..self,
             main: main,
-            told: sooner(main, self.backup),
+            told: self.soonest(main, self.backup, self.resort),
             lock: Flush,
         }
     }
@@ -250,7 +274,7 @@ impl State {
                 ..self,
                 row: self.due,
                 save: Arming,
-                lock: Backup,
+                lock: Resort,
                 asked: asked,
             }
         }
@@ -261,7 +285,7 @@ impl State {
         require self.row >= 0 && self.row < self.now && self.main < 0;
         Self {
             ..self,
-            lock: Backup,
+            lock: Resort,
         }
     }
 
@@ -292,21 +316,53 @@ impl State {
         }
     }
 
+    fn due_now(self) -> Bool {
+        (self.main >= 0 && self.main <= self.now)
+        || (self.backup >= 0 && self.backup <= self.now)
+        || (self.resort >= 0 && self.resort <= self.now)
+    }
+
     action fire(self) -> State {
-        require self.alive && self.wake == Quiet && self.acked < 0;
-        require (self.main >= 0 && self.main <= self.now)
-        || (self.backup >= 0 && self.backup <= self.now);
+        require self.alive
+        && (self.behind < 0 || self.wake != Quiet)
+        && self.acked < 0
+        && self.due_now();
         let main = rest(self.main, self.now);
         let backup = rest(self.backup, self.now);
-        let kept = sooner(main, backup);
+        let resort = rest(self.resort, self.now);
         Self {
             ..self,
             main: main,
             backup: backup,
+            resort: resort,
+            behind: self.now,
+            told: self.soonest(main, backup, resort),
+        }
+    }
+
+    action enter(self) -> State {
+        require self.alive && self.wake == Quiet && self.behind >= 0 && self.acked < 0;
+        Self {
+            ..self,
             wake: Fired,
-            cut: self.now,
+            cut: self.behind,
+            behind: -1,
             tried: self.now,
-            told: if NO_ARRIVAL { kept } else { self.now + BACKUP },
+        }
+    }
+
+    fn handling(self) -> Bool {
+        self.wake == Claimed || self.wake == Turned
+    }
+
+    action renew(self) -> State {
+        require self.alive && self.handling() && self.lock == Free && !NO_RENEWAL;
+        require self.backup < self.now + LEFT;
+        let backup = self.now + BACKUP;
+        Self {
+            ..self,
+            backup: backup,
+            told: self.soonest(self.main, backup, self.resort),
         }
     }
 
@@ -322,7 +378,7 @@ impl State {
             Self {
                 ..self,
                 wake: Finishing,
-                lock: Backup,
+                lock: Resort,
             }
         } else {
             Self {
@@ -330,7 +386,7 @@ impl State {
                 row: self.now + RETRY,
                 asked: -1,
                 wake: Claiming,
-                lock: Backup,
+                lock: Resort,
             }
         }
     }
@@ -342,6 +398,7 @@ impl State {
             wake: Quiet,
             acked: self.cut,
             fails: self.fails + 1,
+            failed: self.now,
         }
     }
 
@@ -366,6 +423,7 @@ impl State {
                 row: -1,
                 main: -1,
                 backup: -1,
+                resort: -1,
                 told: -1,
                 asked: -1,
                 next: -1,
@@ -379,7 +437,7 @@ impl State {
                 asked: -1,
                 next: -1,
                 wake: Finishing,
-                lock: Backup,
+                lock: Resort,
             }
         }
     }
@@ -397,6 +455,7 @@ impl State {
             told: -2,
             acked: -1,
             cut: -1,
+            behind: -1,
             asked: -1,
             next: -1,
         }
@@ -407,8 +466,8 @@ impl State {
         Self {
             ..self,
             alive: true,
-            told: sooner(self.main, self.backup),
-            lock: if self.row >= 0 { Backup } else { Free },
+            told: self.soonest(self.main, self.backup, self.resort),
+            lock: if self.row >= 0 { Resort } else { Free },
         }
     }
 
@@ -417,8 +476,8 @@ impl State {
             self.wake != Quiet
             || self.save != Idle
             || self.lock != Free
-            || (self.main >= 0 && self.main <= self.now)
-            || (self.backup >= 0 && self.backup <= self.now)
+            || self.behind >= 0
+            || self.due_now()
         } else {
             self.fired >= 0
         }
@@ -426,7 +485,16 @@ impl State {
 
     action tick(self) -> State {
         require self.now < END && self.told == -2 && self.acked < 0;
-        require self.engine < 0 || self.engine >= self.now;
+        require self.engine < 0 || self.engine > self.now;
+        require !self.alive
+        || (
+            self.lock == Free
+            && !self.due_now()
+            && self.wake != Fired
+            && (GUARD_BEFORE_QUEUE || self.save != Covered)
+            && (self.behind < 0 || self.wake != Quiet)
+        );
+        require NO_RENEWAL || !self.handling() || self.backup >= self.now + LEFT;
         require !PROMPT || (!self.busy() && (self.engine < 0 || self.engine > self.now));
         Self {
             ..self,
@@ -437,7 +505,10 @@ impl State {
     action next(self) -> State {
         any {
             self.guard(),
+            self.store_resort(),
             self.store_backup(),
+            self.enter(),
+            self.renew(),
             self.store_main(),
             self.flushed(),
             any wait: 0..=3 {
@@ -463,7 +534,7 @@ impl State {
         larger(
             larger(self.due, self.died),
             larger(self.saved + GUARD, self.tried + RETRY)
-        ) + AHEAD + BACKUP
+        ) + AHEAD + (if self.failed >= self.saved { RESORT } else { BACKUP })
     }
 
     fn covered(self) -> Bool {
@@ -501,6 +572,7 @@ model timer_guard {
     const RETRY = 1;
     const BACKUP = 2;
     const AHEAD = 1;
+    const RESORT = 7;
     const LEFT = 2;
     const LAST = 2;
     const END = 8;
@@ -511,7 +583,8 @@ model timer_guard {
     const NO_GUARD = false;
     const ROW_ONLY = false;
     const NO_BACKUP = false;
-    const NO_ARRIVAL = false;
+    const NO_RESORT = false;
+    const NO_RENEWAL = false;
     const GUARD_AFTER_SAVE = false;
     const GUARD_BEFORE_QUEUE = false;
     const SKIP_UNASKED = false;
@@ -539,9 +612,12 @@ model fair_restart {
     ..timer_guard;
     const PROMPT = true;
     const LAST = 1;
-    const END = 14;
+    const END = 26;
     fairness = [
+        weakly_fair(State::store_resort),
         weakly_fair(State::store_backup),
+        weakly_fair(State::enter),
+        weakly_fair(State::renew),
         weakly_fair(State::store_main),
         weakly_fair(State::flushed),
         weakly_fair(State::arm),
@@ -586,9 +662,15 @@ model no_backup {
     expect = invariant(State::covered);
 }
 
-model no_arrival {
+model no_resort {
     ..timer_guard;
-    const NO_ARRIVAL = true;
+    const NO_RESORT = true;
+    expect = invariant(State::covered);
+}
+
+model no_renewal {
+    ..timer_guard;
+    const NO_RENEWAL = true;
     expect = invariant(State::covered);
 }
 

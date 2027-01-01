@@ -4,6 +4,7 @@ mod known;
 #[cfg(test)]
 mod laws;
 
+use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
@@ -25,6 +26,7 @@ const LATE_MS: i64 = 5_000;
 const GUARD_MS: i64 = 60_000;
 const BACKUP_MS: i64 = 30_000;
 const BACKUP_LEFT_MS: i64 = 10_000;
+const LAST_MS: i64 = 600_000;
 const AHEAD_MS: i64 = 100;
 const WATCH_WAIT: Duration = Duration::from_secs(3);
 
@@ -75,6 +77,7 @@ trait WakeEvents: Sync {
 #[async_trait::async_trait]
 trait AlarmSchedule: Sync {
     async fn arm_trigger(&self, at: i64) -> Result<i64>;
+    async fn add_trigger(&self, at: i64) -> Result<()>;
 }
 
 #[async_trait::async_trait]
@@ -132,6 +135,10 @@ impl<A: Actor> WakeEvents for RivetHost<A> {
 impl<A: Actor> AlarmSchedule for RivetHost<A> {
     async fn arm_trigger(&self, at: i64) -> Result<i64> {
         arm(self, at, self.now()).await
+    }
+
+    async fn add_trigger(&self, at: i64) -> Result<()> {
+        self.insert(at).await.map(drop)
     }
 }
 
@@ -367,12 +374,7 @@ impl Alarm {
         }
     }
 
-    pub(crate) fn enter<A: Actor>(&self, ctx: &Ctx<A>) -> Wake {
-        self.enter_on(&self.host(ctx))
-    }
-
-    fn enter_on(&self, host: &impl AlarmHost) -> Wake {
-        ask_again(host);
+    pub(crate) fn enter(&self) -> Wake {
         Wake::enter(&self.known)
     }
 
@@ -710,7 +712,12 @@ impl Alarm {
             wake.done();
             return Ok(());
         };
-        let (next, failed) = match handler(claim.delivery).await {
+        let outcome = tokio::select! {
+            biased;
+            done = handler(claim.delivery) => done,
+            never = self.keep_backup(host) => match never {},
+        };
+        let (next, failed) = match outcome {
             Ok(next) => (next, None),
             Err(error) => (None, Some(error)),
         };
@@ -731,6 +738,26 @@ impl Alarm {
             }
             (Some(error), Err(unkept)) => {
                 Err(error.context(format!("the next try of a wake isn't stored: {unkept:#}")))
+            }
+        }
+    }
+
+    async fn keep_backup(&self, host: &impl AlarmHost) -> Infallible {
+        loop {
+            let left = self.lock.lock().await.map_or(0, |cur| {
+                let renew_at = cur.backup.saturating_sub(BACKUP_LEFT_MS);
+                renew_at.saturating_sub(host.now())
+            });
+            let wait = Duration::from_millis(u64::try_from(left).unwrap_or(0));
+            tokio::time::sleep(wait.max(WATCH_WAIT)).await;
+            let mut armed = self.lock.lock().await;
+            let now = host.now();
+            let Some(cur) = armed.as_mut().filter(|cur| !cur.lasts(now)) else {
+                continue;
+            };
+            let backup = now.saturating_add(BACKUP_MS);
+            if host.add_trigger(backup).await.is_ok() {
+                cur.backup = backup;
             }
         }
     }
@@ -883,14 +910,11 @@ impl Alarm {
     }
 }
 
-fn ask_again(host: &impl AlarmHost) {
-    let _asked = host.wake_at(host.now().saturating_add(BACKUP_MS));
-}
-
 async fn arm(events: &impl WakeEvents, at: i64, now: i64) -> Result<i64> {
     let at = at.max(now.saturating_add(AHEAD_MS));
     let backup = at.saturating_add(BACKUP_MS);
-    let kept = [events.insert(backup).await?, events.insert(at).await?];
+    let last = events.insert(at.saturating_add(LAST_MS)).await?;
+    let kept = [last, events.insert(backup).await?, events.insert(at).await?];
     events.cancel_except(&kept).await?;
     Ok(backup)
 }
@@ -961,6 +985,10 @@ mod tests {
                 .push(at);
             *self.live.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
             Ok(at.saturating_add(BACKUP_MS))
+        }
+
+        async fn add_trigger(&self, _at: i64) -> Result<()> {
+            Ok(())
         }
     }
 
