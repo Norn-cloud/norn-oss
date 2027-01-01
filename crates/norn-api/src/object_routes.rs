@@ -185,23 +185,24 @@ pub(crate) fn effective_properties<E: SqlEngine>(
     })
 }
 
-pub(crate) fn collection<'h, E: SqlEngine>(
-    host: &'h DevHost<E>,
+pub(crate) fn collection<E: SqlEngine>(
+    host: &Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     object_type: &str,
     access: &dyn ObjectAccess,
-) -> Result<(std::sync::RwLockReadGuard<'h, ()>, String), Refusal> {
+) -> Result<String, Refusal> {
     let actor = actor.ok_or_else(read_denied)?;
     let request = mapped(host.scope(), access, actor, Population, object_type, None)?;
-    let epoch = host.read_access(
+    host.definition_read()?;
+    host.read_allowed(
         scope,
         &ReadRequest {
             capability: Population,
             access: &request,
         },
     )?;
-    Ok((epoch, actor.to_owned()))
+    Ok(actor.to_owned())
 }
 
 pub fn get_object_page<E: SqlEngine>(
@@ -213,7 +214,7 @@ pub fn get_object_page<E: SqlEngine>(
     limit: usize,
     access: &dyn ObjectAccess,
 ) -> Result<DisclosedObjectPage, Refusal> {
-    let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+    let actor = collection(host, scope, actor, object_type, access)?;
     if limit == 0 || limit > MAX_PAGE {
         return Err(Refusal::invalid(format!("limit must be 1..={MAX_PAGE}")));
     }
@@ -307,7 +308,7 @@ pub fn get_object<E: SqlEngine>(
     id: &str,
     access: &dyn ObjectAccess,
 ) -> Result<DisclosedObject, Refusal> {
-    let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+    let actor = collection(host, scope, actor, object_type, access)?;
     let (observed, catalog) = observed_object(host, access, &actor, object_type, id)?;
     let ObservedRow::Projected(identity, values, markings) = observed else {
         return Err(not_found());
@@ -793,7 +794,7 @@ pub fn get_object_query_within<E: SqlEngine>(
     access: &dyn ObjectAccess,
     (max_scan, first_total): (usize, usize),
 ) -> Result<DisclosedObjectQueryPage, Refusal> {
-    let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+    let actor = collection(host, scope, actor, object_type, access)?;
     let properties = effective_properties(host, object_type)?.ok_or_else(not_found)?;
     let query = object_query::parse(params, &properties)?;
     let digest = query.digest(object_type);
@@ -964,7 +965,7 @@ pub fn get_queried_object<E: SqlEngine>(
     id: &str,
     access: &dyn ObjectAccess,
 ) -> Result<DisclosedQueriedObject, Refusal> {
-    let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+    let actor = collection(host, scope, actor, object_type, access)?;
     let (observed, catalog) = observed_object(host, access, &actor, object_type, id)?;
     project_listed_row(host, &actor, &catalog, observed)
         .map(|listed| listed.to_queried())

@@ -1434,7 +1434,7 @@ pub(crate) fn activity_within<E: SqlEngine>(
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
         .ok_or_else(read_denied)?;
-    let _epoch = host.definition_read()?;
+    host.definition_read()?;
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_refusal| read_denied())?;

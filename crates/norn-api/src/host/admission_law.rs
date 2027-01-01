@@ -153,6 +153,9 @@ fn answers_during_a_save(folder: &Path, steps: &[Step]) -> Outcome<()> {
                 })
             });
             drop(saving);
+            if host.definitions.try_write().is_ok() {
+                return Err("a read keeps a connection but not its definitions".into());
+            }
             let alone = with_actor(Some(person), || host.cell().map(drop));
             let reads = [
                 let_in(request)?,

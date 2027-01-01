@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ops::Deref;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use norn_cell::engine::SqlEngine;
@@ -192,6 +192,7 @@ pub struct Reads<'a, E: SqlEngine> {
     pool: Option<&'a Arc<ReadPool<E>>>,
     rules: DefinitionsIdentity,
     lease: RefCell<Option<Lease<E>>>,
+    epoch: RefCell<Option<RwLockReadGuard<'a, ()>>>,
 }
 
 impl<E: SqlEngine> Deref for Reads<'_, E> {
@@ -209,6 +210,7 @@ impl<E: SqlEngine> DevHost<E> {
             pool: self.readers.as_ref(),
             rules: self.authorizer.authority_identity(),
             lease: RefCell::new(None),
+            epoch: RefCell::new(None),
         }
     }
 
@@ -219,6 +221,7 @@ impl<E: SqlEngine> DevHost<E> {
             pool: None,
             rules: None,
             lease: RefCell::new(None),
+            epoch: RefCell::new(None),
         }
     }
 
@@ -230,10 +233,26 @@ impl<E: SqlEngine> DevHost<E> {
 }
 
 impl<E: SqlEngine> Reads<'_, E> {
+    pub(crate) fn definition_read(&self) -> Result<(), Refusal> {
+        let mut epoch = self.epoch.borrow_mut();
+        if epoch.is_none() {
+            *epoch = Some(self.host.definition_read()?);
+        }
+        Ok(())
+    }
+
+    fn before_lease(&self) -> Result<(), Refusal> {
+        if self.pool.is_some() {
+            self.definition_read()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn with_store<T>(
         &self,
         read: impl FnOnce(&HostStore<E>) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
+        self.before_lease()?;
         self.before_admission(LONGEST_WAIT, |store| {
             self.host.door.admit(store)?;
             read(store)
@@ -247,6 +266,7 @@ impl<E: SqlEngine> Reads<'_, E> {
             &dyn Fn(StoreState) -> Result<(), Refusal>,
         ) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
+        self.before_lease()?;
         self.before_admission(LONGEST_WAIT, |store| {
             read(store, &|state| self.host.door.admit_at(store, || Ok(state)))
         })

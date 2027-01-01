@@ -325,6 +325,14 @@ impl<E: SqlEngine> DevHost<E> {
         request: &ReadRequest<'_>,
     ) -> Result<RwLockReadGuard<'_, ()>, Refusal> {
         let epoch = self.definition_read();
+        self.read_allowed(scope, request)?;
+        epoch
+    }
+    pub(crate) fn read_allowed(
+        &self,
+        scope: &ScopeQuery,
+        request: &ReadRequest<'_>,
+    ) -> Result<(), Refusal> {
         let allowed = self.read_permitted(request);
         let scoped = self
             .scope
@@ -332,7 +340,7 @@ impl<E: SqlEngine> DevHost<E> {
         if !allowed || scoped.is_err() {
             return Err(read_denied());
         }
-        epoch
+        Ok(())
     }
     pub(crate) fn read_permitted(&self, request: &ReadRequest<'_>) -> bool {
         let physical = self.scope.authz_key();
