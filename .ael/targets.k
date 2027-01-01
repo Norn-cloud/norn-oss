@@ -630,7 +630,7 @@ style.PerfRoofline("kpi_cold_cell_wake_hosted") {
 
 style.PerfRoofline("kpi_core_rule_eval") {
     title = "Pure Ring-0 Core rule evaluation throughput"
-    statement = "The simple rule benchmark measures a direct integer comparison with observed reads. The baseline is the median of 31 runs of 20,000 evaluations on the recorded CPU."
+    statement = "The simple rule benchmark measures a direct integer comparison with observed reads. The baseline predates the predicate_core extraction and is the median of 31 runs of 20,000 evaluations on the recorded CPU."
     kpi_group = "throughput"
     gate = "same_cpu_ratio"
     tolerance = 0.25

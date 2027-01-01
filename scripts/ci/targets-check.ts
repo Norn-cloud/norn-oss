@@ -92,6 +92,7 @@ export interface MetricDelta {
 
 export interface ComparisonSummary {
   readonly baselineRevision: string
+  readonly metricRevisions: Readonly<Record<string, string>>
   readonly candidateRevision: string
   readonly baselineCpu: string
   readonly candidateCpu: string
@@ -784,6 +785,16 @@ export function comparePerformanceReports(
   const candCpu = String((candidate.machine as Record<string, unknown>).cpu)
   const sameCpu = baseCpu === candCpu
 
+  const metricRevisions: Record<string, string> = {}
+  if (baseline.metricRevisions !== undefined) {
+    if (!isPlainObject(baseline.metricRevisions)) return err("invalid baseline metric revisions")
+    for (const [path, revision] of Object.entries(baseline.metricRevisions)) {
+      if (typeof revision !== "string" || !SHA40_RE.test(revision) || !ledger.rooflines.some(t => t.reportPath === path && path !== "")) {
+        return err(`invalid baseline revision for ${path}`)
+      }
+      metricRevisions[path] = revision.slice(0, 10)
+    }
+  }
   const deltas: MetricDelta[] = []
 
   for (const target of ledger.rooflines) {
@@ -957,6 +968,7 @@ export function comparePerformanceReports(
 
   return ok({
     baselineRevision: String(baseline.revision).slice(0, 10),
+    metricRevisions,
     candidateRevision: String(candidate.revision).slice(0, 10),
     baselineCpu: baseCpu,
     candidateCpu: candCpu,
@@ -968,18 +980,19 @@ export function comparePerformanceReports(
 
 export function formatComparisonMarkdown(summary: ComparisonSummary): string {
   const lines = [
-    `# Norn Roofline Revalidation (${summary.baselineRevision} -> ${summary.candidateRevision})`,
+    `# Norn Roofline Revalidation for ${summary.candidateRevision}`,
     `CPU match: ${summary.sameCpu ? `yes (${summary.candidateCpu})` : `no (${summary.baselineCpu} vs ${summary.candidateCpu})`}`,
     "",
-    "| KPI | Gate | Baseline | Candidate | Ratio | Status |",
-    "| --- | --- | ---: | ---: | ---: | --- |",
+    "| KPI | Gate | Baseline revision | Baseline | Candidate | Ratio | Status |",
+    "| --- | --- | --- | ---: | ---: | ---: | --- |",
   ]
   for (const d of summary.deltas) {
     const b = d.baseline === null ? "n/a" : d.baseline.toPrecision(5)
     const c = d.candidate === null ? "n/a" : d.candidate.toPrecision(5)
     const r = d.ratio === null ? "—" : `${d.ratio.toFixed(3)}x`
     const st = d.regressed ? `REGRESSED: ${d.reason}` : d.reason
-    lines.push(`| ${d.id} | ${d.gate} | ${b} | ${c} | ${r} | ${st} |`)
+    const revision = summary.metricRevisions[d.reportPath] ?? summary.baselineRevision
+    lines.push(`| ${d.id} | ${d.gate} | ${revision} | ${b} | ${c} | ${r} | ${st} |`)
   }
   return lines.join("\n")
 }

@@ -2,6 +2,15 @@
   "schema": "norn.performance/2",
   "revision": "77bc009c785074d279a87dc30b44427c710595f4",
   "date": "2026-12-31T17:15:51.719Z",
+  "metricRevisions": {
+    "core.simple_rule_evaluations_per_second": "a0735c4de7c5c54b0f66654fa8f23221c977cd4e",
+    "live.payloadBytes.list": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "live.payloadBytes.wsChange": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "live.payloadBytes.wsInsert": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "crowd.samePage.0.frameBytes": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "crowd.pagePerPerson.0.frameBytes": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "slowLink.bytesPerWrite": "bb5b1bdbf17be7f345704a230b10b1a703951ebd"
+  },
   "machine": {
     "os": "linux",
     "arch": "x64",
