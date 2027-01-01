@@ -1532,6 +1532,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         };
         let version = to_i64(snapshot.version, "snapshot version")?;
         let new = self.new_row(snapshot, place)?;
+        let hash = crate::commit_log::hash_bytes(&new.hash)
+            .ok_or(CellError::OutOfRange("snapshot hash"))?;
         self.conn.execute_ref(
             &crate::saved_versions::insert(),
             params_ref![
@@ -1544,7 +1546,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self.commit_seq_sql()?,
                 new.place,
                 new.charge,
-                new.hash,
+                crate::engine::SqlValueRef::Blob(&hash),
                 new.rest
             ],
         )?;

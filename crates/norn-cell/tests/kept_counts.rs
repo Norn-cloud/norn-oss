@@ -1229,7 +1229,7 @@ fn lost_rows_are_reported(tc: &TestCase) -> Outcome<()> {
         r#"UPDATE "{FACT_VALUES}" SET place = NULL, rest = ?2 WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1)"#
     );
     let rewrite = format!(
-        r#"UPDATE "{FACT_VALUES}" SET place = NULL, rest = ?2, hash = ?3 WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1)"#
+        r#"UPDATE "{FACT_VALUES}" SET place = NULL, rest = ?2, hash = unhex(?3) WHERE subject IN (SELECT subject FROM "{VERSIONS}" WHERE id = ?1)"#
     );
     for record in &lost {
         let key = SqlValue::from(desk.id(**record));
@@ -1342,7 +1342,7 @@ fn every_record_from_before_an_install_is_checked_against_its_receipt() {
 
 fn every_older_record(other: &NativeEngine, root: &str) -> Outcome<Vec<Vec<SqlValue>>> {
     let sql = format!(
-        r#"SELECT v.id, fv.hash, fv.commit_seq FROM "{VERSIONS}" AS v
+        r#"SELECT v.id, lower(hex(fv.hash)), fv.commit_seq FROM "{VERSIONS}" AS v
         JOIN "{FACT_VALUES}" AS fv ON fv.subject = v.subject AND fv.version = v.version
         WHERE v.world = ?1 AND v.root_type = ?2 AND fv.commit_seq < (
             SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
@@ -1470,7 +1470,7 @@ fn a_record_without_a_hash_stays_in_the_answer(
     start: &str,
 ) -> Outcome<()> {
     let sql = format!(
-        r#"SELECT v.id, r.hash, r.version, r.commit_seq FROM "{FACT_VALUES}" AS r
+        r#"SELECT v.id, lower(hex(r.hash)), r.version, r.commit_seq FROM "{FACT_VALUES}" AS r
         JOIN "{VERSIONS}" AS v ON v.subject = r.subject
         WHERE v.world = ?1 AND v.root_type = ?2 ORDER BY v.id < ?3, v.id, r.version LIMIT 1"#
     );

@@ -16,7 +16,8 @@ use crate::commit_log::stored_rows;
 use crate::compression::{PackDictionary, decode_payload, encode_wrapped};
 use crate::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue, params_ref};
 use crate::engine_release::{
-    EXPORTS, EngineStamp, LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, StoredVersion, admit,
+    CONVERTING, EXPORTS, EngineStamp, EngineVersion, FIRST_LAYOUT_VERSION, LAYOUT_VERSION,
+    OLD_HISTORY, STAMP_KEY, StoredVersion, admit,
 };
 use crate::error::CellError;
 use crate::export::ExportRecord;
@@ -25,14 +26,34 @@ use crate::history::{FactSnapshot, unproven_snapshot};
 use crate::open_checkpoint::CHECKPOINT_META_KEY;
 use crate::read::{LedgerEntry, entry_hash_with_pin, to_i64, to_u64};
 use crate::store::{FactWriteRow, Receipt, ReceiptBody, has_table, meta_get, meta_insert};
-use crate::system::{GENESIS_HASH, LEDGER, META, PACK_DICT, VERSIONS};
+use crate::system::{
+    GENESIS_HASH, LEDGER, MARKING_SNAPSHOT, MERKLE_NODE, META, PACK_DICT, VERSIONS,
+};
 
-const CONVERTING: &str = "converting";
 const OLD_RECEIPT: &str = "_norn_receipt";
 const OLD_JOURNAL: &str = "_norn_export_journal";
 const OLD_SIGHT: &str = "_norn_action_sight";
 const CONTEXT: &str = "_norn_export_context";
 const OPENED: &str = "another process has it open";
+const WITH_THE_LOG: EngineVersion = EngineVersion {
+    storage: FIRST_LAYOUT_VERSION,
+    reads_through: LAYOUT_VERSION.saturating_sub(1),
+    upgrades_from: FIRST_LAYOUT_VERSION,
+};
+const KEYED: [Rebuilt; 2] = [
+    Rebuilt {
+        table: MARKING_SNAPSHOT,
+        columns: r#""world","object_type","id","version","is_current","nonempty_slots""#,
+        order: "1,2,3,4,5",
+    },
+    Rebuilt {
+        table: MERKLE_NODE,
+        columns: r#""level","idx","hash""#,
+        order: "1,2",
+    },
+];
+const ROWS: &str =
+    r#""row","subject","version","kind","root","commit_seq","place","charge","rest""#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversionStep {
@@ -52,6 +73,12 @@ pub struct Converted {
 
 struct Moving {
     held: u32,
+}
+
+struct Rebuilt {
+    table: &'static str,
+    columns: &'static str,
+    order: &'static str,
 }
 
 struct OlderCommit {
@@ -96,7 +123,7 @@ pub fn convert_store_with(
     after(ConversionStep::Locked)?;
     let backup = moving.back_up(&from, path, &stamp)?;
     after(ConversionStep::BackedUp)?;
-    let next = beside(path, ".converting-21");
+    let next = beside(path, ".converting-22");
     let versions = moving.build(&from, &next)?;
     after(ConversionStep::Built)?;
     moving.compare(&from, &next)?;
@@ -159,15 +186,24 @@ fn beside(path: &Path, ending: &str) -> PathBuf {
 }
 
 fn older_stamp(from: &NativeEngine) -> Result<String, CellError> {
-    if !has_table(from, META)? || !has_table(from, OLD_HISTORY)? {
-        return Err(stopped("it does not have the older layout"));
+    let has_log = has_table(from, crate::commit_log::LOG)?;
+    let other = || stopped("it does not have an older layout");
+    if !has_table(from, META)? || has_table(from, OLD_HISTORY)? == has_log {
+        return Err(other());
     }
     let found = match meta_get(from, CONVERTING)? {
         Some(stamp) => Some(stamp),
         None => meta_get(from, STAMP_KEY)?,
     };
     let stamp = found.ok_or_else(|| stopped("it has no engine stamp"))?;
-    admit(&StoredVersion::Stamped(stamp.clone()), EXPORTS)?;
+    if has_log
+        && serde_json::from_str::<EngineStamp>(&stamp)
+            .is_ok_and(|held| held.storage == LAYOUT_VERSION)
+    {
+        return Err(other());
+    }
+    let window = if has_log { WITH_THE_LOG } else { EXPORTS };
+    admit(&StoredVersion::Stamped(stamp.clone()), window)?;
     Ok(stamp)
 }
 
@@ -303,7 +339,7 @@ impl Moving {
     }
 
     fn back_up(&self, from: &NativeEngine, path: &Path, stamp: &str) -> Result<PathBuf, CellError> {
-        let partial = beside(path, ".before-21.partial");
+        let partial = beside(path, ".before-22.partial");
         let copy = self.copied(from, &partial)?;
         if meta_get(&copy, CONVERTING)?.is_some() {
             copy.transaction(|| {
@@ -313,11 +349,11 @@ impl Moving {
         }
         drop(copy);
         self.synced(&partial)?;
-        let mut backup = beside(path, ".before-21");
+        let mut backup = beside(path, ".before-22");
         let mut copies = 1_u32;
         while backup.try_exists().map_err(|error| failed(&error))? {
             copies = copies.saturating_add(1);
-            backup = beside(path, &format!(".before-21-{copies}"));
+            backup = beside(path, &format!(".before-22-{copies}"));
         }
         self.renamed(&partial, &backup)?;
         Ok(backup)
@@ -326,24 +362,22 @@ impl Moving {
     fn build(&self, from: &NativeEngine, next: &Path) -> Result<u64, CellError> {
         let to = self.copied(from, next)?;
         let versions = to.transaction(|| {
-            self.run(
-                &to.conn,
-                &format!(
-                    r#"CREATE TEMP TABLE "kept_versions" AS SELECT * FROM "{VERSIONS}" ORDER BY rowid; DROP TABLE "{VERSIONS}""#
-                ),
-            )?;
-            for table in [OLD_HISTORY, OLD_RECEIPT, OLD_JOURNAL, OLD_SIGHT, LEDGER] {
-                self.run(&to.conn, &format!(r#"DROP TABLE IF EXISTS "{table}""#))?;
+            for Rebuilt { table, .. } in KEYED {
+                self.set_aside(&to, table)?;
             }
-            crate::system::init_core_tables(&to)?;
-            crate::export_journal::init(&to)?;
-            self.run(
-                &to.conn,
-                &format!(
-                    r#"INSERT INTO "{VERSIONS}" ("world","root_type","id","version","subject") SELECT "world","root_type","id","version",ROW_NUMBER() OVER (ORDER BY rowid) FROM "kept_versions""#
-                ),
-            )?;
-            let versions = self.move_commits(from, &to)?;
+            let versions = if self.has_the_log() {
+                self.move_rows(&to)?
+            } else {
+                self.move_history(from, &to)?
+            };
+            for Rebuilt { table, columns, .. } in KEYED {
+                self.run(
+                    &to.conn,
+                    &format!(
+                        r#"INSERT INTO "{table}" ({columns}) SELECT {columns} FROM temp."kept{table}""#
+                    ),
+                )?;
+            }
             self.forget_meta(&to, CHECKPOINT_META_KEY)?;
             self.forget_meta(&to, CONVERTING)?;
             self.set_meta(&to, STAMP_KEY, &self.new_stamp()?)?;
@@ -352,6 +386,62 @@ impl Moving {
         drop(to);
         self.run(&Connection::open(next)?, "VACUUM")?;
         Ok(versions)
+    }
+
+    const fn has_the_log(&self) -> bool {
+        self.held >= FIRST_LAYOUT_VERSION
+    }
+
+    fn set_aside(&self, to: &NativeEngine, table: &str) -> Result<(), CellError> {
+        self.run(
+            &to.conn,
+            &format!(
+                r#"CREATE TEMP TABLE "kept{table}" AS SELECT * FROM "{table}"; DROP TABLE "{table}""#
+            ),
+        )
+    }
+
+    fn move_rows(&self, to: &NativeEngine) -> Result<u64, CellError> {
+        let unreadable: i64 = self.one(
+            &to.conn,
+            &format!(
+                r#"SELECT COUNT(*) FROM "{TABLE}" WHERE typeof("hash") <> 'text' OR octet_length("hash") <> 64 OR "hash" GLOB '*[^0-9a-f]*'"#
+            ),
+        )?;
+        if unreadable != 0 {
+            return Err(damaged("a version has an unreadable hash"));
+        }
+        self.set_aside(to, TABLE)?;
+        crate::system::init_core_tables(to)?;
+        self.run(
+            &to.conn,
+            &format!(
+                r#"INSERT INTO "{TABLE}" ({ROWS},"hash") SELECT {ROWS},unhex("hash") FROM temp."kept{TABLE}" ORDER BY "row""#
+            ),
+        )?;
+        let moved: i64 = self.one(&to.conn, &format!(r#"SELECT COUNT(*) FROM "{TABLE}""#))?;
+        to_u64(moved, "moved versions")
+    }
+
+    fn move_history(&self, from: &NativeEngine, to: &NativeEngine) -> Result<u64, CellError> {
+        self.run(
+            &to.conn,
+            &format!(
+                r#"CREATE TEMP TABLE "kept_versions" AS SELECT * FROM "{VERSIONS}" ORDER BY rowid; DROP TABLE "{VERSIONS}""#
+            ),
+        )?;
+        for table in [OLD_HISTORY, OLD_RECEIPT, OLD_JOURNAL, OLD_SIGHT, LEDGER] {
+            self.run(&to.conn, &format!(r#"DROP TABLE IF EXISTS "{table}""#))?;
+        }
+        crate::system::init_core_tables(to)?;
+        crate::export_journal::init(to)?;
+        self.run(
+            &to.conn,
+            &format!(
+                r#"INSERT INTO "{VERSIONS}" ("world","root_type","id","version","subject") SELECT "world","root_type","id","version",ROW_NUMBER() OVER (ORDER BY rowid) FROM "kept_versions""#
+            ),
+        )?;
+        self.move_commits(from, to)
     }
 
     fn commits(&self, from: &NativeEngine) -> Result<u64, CellError> {
@@ -422,16 +512,43 @@ impl Moving {
 
     fn compare(&self, from: &NativeEngine, next: &Path) -> Result<(), CellError> {
         let to = NativeEngine::open_read_only(next)?;
+        if self.has_the_log() {
+            self.same_rows(
+                (
+                    from,
+                    &format!(r#"SELECT {ROWS},"hash" FROM "{TABLE}" ORDER BY "row""#),
+                ),
+                (
+                    &to,
+                    &format!(r#"SELECT {ROWS},lower(hex("hash")) FROM "{TABLE}" ORDER BY "row""#),
+                ),
+            )?;
+        } else {
+            self.compare_history(from, &to)?;
+        }
+        for Rebuilt {
+            table,
+            columns,
+            order,
+        } in KEYED
+        {
+            let sql = format!(r#"SELECT {columns} FROM "{table}" ORDER BY {order}"#);
+            self.same_rows((from, &sql), (&to, &sql))?;
+        }
+        self.compare_rest(from, &to)
+    }
+
+    fn compare_history(&self, from: &NativeEngine, to: &NativeEngine) -> Result<(), CellError> {
         let (mut contexts, mut moved) = (Contexts::new(), Contexts::new());
         let (mut events, mut sights) = (0_usize, 0_usize);
         let commits = self.commits(from)?;
         for commit_seq in 1..=commits {
             let old = older_commit(from, commit_seq, &mut contexts)?;
-            let entry = crate::commit_log::entry_at(&to, commit_seq)?
+            let entry = crate::commit_log::entry_at(to, commit_seq)?
                 .ok_or_else(|| stopped("the new file lost a commit"))?;
-            let record = crate::export_journal::record_of_entry(&to, &entry, &mut moved)?;
-            crate::commit_log::check_indexes(&to, &[(&entry, &record.entries)])?;
-            let sight = crate::commit_log::sight_at(&to, commit_seq)?;
+            let record = crate::export_journal::record_of_entry(to, &entry, &mut moved)?;
+            crate::commit_log::check_indexes(to, &[(&entry, &record.entries)])?;
+            let sight = crate::commit_log::sight_at(to, commit_seq)?;
             if record != old.record
                 || entry.head.charge != old.charge
                 || sight != Some(old.sight.clone())
@@ -447,13 +564,13 @@ impl Moving {
         let records: i64 =
             self.one(&from.conn, &format!(r#"SELECT COUNT(*) FROM "{VERSIONS}""#))?;
         for (engine, table, expected) in [
-            (&to, NAME, usize::try_from(records).unwrap_or(0)),
-            (&to, TABLE, places.len()),
-            (&to, LEDGER, events),
+            (to, NAME, usize::try_from(records).unwrap_or(0)),
+            (to, TABLE, places.len()),
+            (to, LEDGER, events),
             (from, LEDGER, events),
             (from, OLD_SIGHT, sights),
             (
-                &to,
+                to,
                 crate::commit_log::LOG,
                 usize::try_from(commits).unwrap_or(0),
             ),
@@ -468,25 +585,25 @@ impl Moving {
             }
         }
         for (_, place) in places {
-            if !reads_back(&to, &older(from, place)?)? {
+            if !reads_back(to, &older(from, place)?)? {
                 return Err(stopped("a version reads differently in the new file"));
             }
         }
-        self.same_rows(
-            from,
-            &to,
-            &format!(
-                r#"SELECT "world","root_type","id","version" FROM "{VERSIONS}" ORDER BY rowid"#
-            ),
-        )?;
-        self.same_rows(
-            from,
-            &to,
-            &format!(
-                r#"SELECT "key","value" FROM "{META}" WHERE "key" NOT IN ('{STAMP_KEY}','{CONVERTING}','{CHECKPOINT_META_KEY}') ORDER BY "key""#
-            ),
-        )?;
-        let (old, new) = (self.parts(from)?, self.parts(&to)?);
+        let sql = format!(
+            r#"SELECT "world","root_type","id","version" FROM "{VERSIONS}" ORDER BY rowid"#
+        );
+        self.same_rows((from, &sql), (to, &sql))
+    }
+
+    fn compare_rest(&self, from: &NativeEngine, to: &NativeEngine) -> Result<(), CellError> {
+        let sql = format!(
+            r#"SELECT "key","value" FROM "{META}" WHERE "key" NOT IN ('{STAMP_KEY}','{CONVERTING}','{CHECKPOINT_META_KEY}') ORDER BY "key""#
+        );
+        self.same_rows((from, &sql), (to, &sql))?;
+        let (old, new) = (self.parts(from)?, self.parts(to)?);
+        if self.has_the_log() && old.len() != new.len() {
+            return Err(stopped("the new file has another number of tables"));
+        }
         for ((kind, name), sql) in &old {
             if new.get(&(kind.clone(), name.clone())) != Some(sql) {
                 return Err(stopped(&format!("the new file changes {name}")));
@@ -494,15 +611,12 @@ impl Moving {
             if kind == "table" && name != META {
                 let table = norn_projections::sqlite_ddl::quote_identifier(name);
                 let kept = match name.as_str() {
-                    PACK_DICT => self.older_ids(from, &table, "dict_id")?,
-                    CONTEXT => self.older_ids(from, &table, "id")?,
+                    PACK_DICT if !self.has_the_log() => self.older_ids(from, &table, "dict_id")?,
+                    CONTEXT if !self.has_the_log() => self.older_ids(from, &table, "id")?,
                     _ => String::new(),
                 };
-                self.same_rows(
-                    from,
-                    &to,
-                    &format!("SELECT * FROM {table} NOT INDEXED{kept}"),
-                )?;
+                let sql = format!("SELECT * FROM {table} NOT INDEXED{kept}");
+                self.same_rows((from, &sql), (to, &sql))?;
             }
         }
         Ok(())
@@ -520,8 +634,15 @@ impl Moving {
         &self,
         engine: &NativeEngine,
     ) -> Result<BTreeMap<(String, String), String>, CellError> {
+        let compared_before = if self.has_the_log() {
+            format!(r#""type" = 'table' AND "name" = '{TABLE}'"#)
+        } else {
+            format!(
+                r#""tbl_name" IN ('{OLD_HISTORY}','{VERSIONS}','{OLD_RECEIPT}','{OLD_JOURNAL}','{OLD_SIGHT}','{LEDGER}')"#
+            )
+        };
         let mut statement = engine.conn.prepare(&format!(
-            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND "tbl_name" NOT IN ('{OLD_HISTORY}','{VERSIONS}','{OLD_RECEIPT}','{OLD_JOURNAL}','{OLD_SIGHT}','{LEDGER}')"#
+            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND NOT ({compared_before}) AND NOT ("type" = 'table' AND "name" IN ('{MARKING_SNAPSHOT}','{MERKLE_NODE}'))"#
         ))?;
         let parts = self
             .rows(&mut statement)?
@@ -531,11 +652,10 @@ impl Moving {
 
     fn same_rows(
         &self,
-        from: &NativeEngine,
-        to: &NativeEngine,
-        sql: &str,
+        (from, sql): (&NativeEngine, &str),
+        (to, new_sql): (&NativeEngine, &str),
     ) -> Result<(), CellError> {
-        let (mut old, mut new) = (from.conn.prepare(sql)?, to.conn.prepare(sql)?);
+        let (mut old, mut new) = (from.conn.prepare(sql)?, to.conn.prepare(new_sql)?);
         let columns = old.column_count();
         let (mut old, mut new) = (self.rows(&mut old)?, self.rows(&mut new)?);
         loop {
