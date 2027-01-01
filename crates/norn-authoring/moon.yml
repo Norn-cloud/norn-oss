@@ -12,6 +12,7 @@ tasks:
   fixture-inputs:
     command: "noop"
     inputs:
+      - "/tools/norn-ts/src/v2/builders.ts"
       # Compiler parity mounts the installed Effect declarations.
       - "group://authoring-dependencies"
     options:
