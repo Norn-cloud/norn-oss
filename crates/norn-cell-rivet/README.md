@@ -146,6 +146,43 @@ at `POST /v1/cell/definitions:apply`. Submit `ids`, `input` and `idempotencyKey`
 to `POST /v2/actions/{actionId}`. Use `/preflight` on that route to preview.
 Object and view reads remain under `/v1`.
 
+## Home certificates and forks
+
+A copy of a cell's database holds the same timers and queued work as the cell.
+To keep a copy from acting, a cell runs timers and sends work only while it
+holds a certificate that names its own actor, organization, environment and
+engine. Keys are kept outside the runner. Run `norn-homes` on an operator
+machine, never beside the runner.
+
+| Runner setting | Meaning |
+| --- | --- |
+| `NORN_HOME_DEPLOYMENT` | A name for this engine. Choose a new one after you restore or clone the whole engine. |
+| `NORN_HOME_KEYS` | The base64 public key from `norn-homes SETTINGS key`, and during a key change the previous one after a comma. |
+| `NORN_HOME_ENFORCED=true` | Refuse to act without a certificate. Without it a cell that has none acts as before. |
+
+`SETTINGS` is a JSON file with `endpoint`, `deployment`, `signingKey` (32 random
+bytes in base64) and optionally `namespace` and `token`.
+
+Introduce certificates in this order:
+
+1. Set the name and the key on every runner and restart them.
+2. Run `norn-homes SETTINGS watch` and leave it running. It certifies every
+   cell and agent, and each new one within seconds.
+3. When `norn-homes SETTINGS sweep` prints nothing, set `NORN_HOME_ENFORCED=true`.
+
+With enforcement on, a new cell answers 503 until `watch` has certified it. Make
+forks only after every runner enforces certificates.
+
+| Command | Result |
+| --- | --- |
+| `norn-homes SETTINGS fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS]` | Makes a fork. `WORLD` is 32 random hex digits. Running it again returns the same fork. |
+| `norn-homes SETTINGS list ORG/ENV` | Lists the cell's forks and their stage. |
+| `norn-homes SETTINGS discard ORG/ENV WORLD` | Deletes a fork for good. Its `WORLD` cannot be used again. |
+
+`watch` also finishes forks that were cut off half way and deletes those past
+their keeping time. It reports copies nobody asked for and leaves them in place.
+Nobody can read or write a hosted fork yet.
+
 ## RivetKit upgrades
 
 RivetKit is pinned at `=3.1.6` (`RIVETKIT_VERSION` and `RIVETKIT_FORMAT` in `src/config.rs`). Every change to `rivetkit`, `rivetkit-core` or `sqlite-embedded` in `Cargo.lock` raises both numbers and appends one matching entry to `RIVETKIT_CHANNEL`; earlier entries never change (checked by `norn-gate rivetkit-channel --require-lock`). `RIVETKIT_FORMAT` is checked only in the source. It isn't written to a store, and Norn's `STORAGE_VERSION` stays separate. Stores opened with this version can't be opened by earlier RivetKit versions. Back up the store first. For hosted stores, restoring a complete copy of the stopped store folder from before the upgrade into an empty folder is the only way back.
