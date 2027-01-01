@@ -1,39 +1,58 @@
 use crate::CellError;
 
 #[derive(Debug, Default)]
-pub struct WriteRevision(std::cell::Cell<u64>);
+pub struct WriteRevision {
+    writes: std::cell::Cell<u64>,
+    unsaved: std::cell::Cell<Option<bool>>,
+}
+
+struct Unsaved<'a>(&'a WriteRevision);
 
 impl WriteRevision {
     #[must_use]
     pub const fn new() -> Self {
-        Self(std::cell::Cell::new(0))
-    }
-    pub fn note(&self, sql: &str) {
-        if !read_only(sql) {
-            self.bump();
+        Self {
+            writes: std::cell::Cell::new(0),
+            unsaved: std::cell::Cell::new(None),
         }
     }
-    pub fn bump(&self) {
-        self.0.set(self.0.get().wrapping_add(1));
+    pub fn note(&self, sql: &str) {
+        if !statement::only_reads(sql) {
+            self.wrote();
+        }
+    }
+    pub fn wrote(&self) {
+        if self.unsaved.get().is_some() {
+            self.unsaved.set(Some(true));
+        } else {
+            self.writes.set(self.writes.get().wrapping_add(1));
+        }
+    }
+    pub fn saving<T, X>(&self, body: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+        self.unsaved.set(Some(false));
+        let unsaved = Unsaved(self);
+        let value = body()?;
+        unsaved.committing();
+        Ok(value)
     }
     #[must_use]
     pub fn current(&self, in_transaction: bool) -> Option<(u64, u64)> {
-        (!in_transaction).then(|| (self.0.get(), 0))
+        (!in_transaction).then(|| (self.writes.get(), 0))
     }
 }
 
-const WRITE_KEYWORDS: &[&str] = &[
-    "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER", "PRAGMA", "ATTACH",
-    "VACUUM", "REINDEX",
-];
+impl Unsaved<'_> {
+    fn committing(self) {
+        if self.0.unsaved.take() == Some(true) {
+            self.0.wrote();
+        }
+    }
+}
 
-fn read_only(sql: &str) -> bool {
-    let t = sql.trim().trim_end_matches(';').trim_end();
-    t.get(..6).is_some_and(|h| h.eq_ignore_ascii_case("SELECT"))
-        && !t.contains(';')
-        && !t
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|w| WRITE_KEYWORDS.iter().any(|k| w.eq_ignore_ascii_case(k)))
+impl Drop for Unsaved<'_> {
+    fn drop(&mut self) {
+        self.0.unsaved.set(None);
+    }
 }
 
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_992;
@@ -412,6 +431,9 @@ mod transact;
 pub use transact::{Transact, run_transaction};
 #[cfg(all(target_arch = "wasm32", not(feature = "fault-injection")))]
 pub(crate) use transact::{Transact, run_transaction};
+
+mod statement;
+pub use statement::controls_transaction;
 
 #[cfg(feature = "native")]
 pub type DefaultEngine = NativeEngine;
@@ -825,6 +847,18 @@ mod native {
         }
     }
 
+    #[cfg(feature = "fault-injection")]
+    fn told_apart(sql: &str, statement: &rusqlite::Statement<'_>) -> Result<(), CellError> {
+        if super::statement::may_read(sql)
+            && super::statement::only_reads(sql) != statement.readonly()
+        {
+            return Err(CellError::Engine(format!(
+                "a read and a write were not told apart: {sql}"
+            )));
+        }
+        Ok(())
+    }
+
     struct Reading<'a>(&'a Cell<bool>);
 
     impl Drop for Reading<'_> {
@@ -909,9 +943,10 @@ mod native {
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
-            self.conn
-                .prepare_cached(sql)?
-                .execute(rusqlite::params_from_iter(params))?;
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            #[cfg(feature = "fault-injection")]
+            told_apart(sql, &stmt)?;
+            stmt.execute(rusqlite::params_from_iter(params))?;
             Ok(())
         }
         fn execute_ref(&self, sql: &str, params: &[SqlValueRef<'_>]) -> Result<(), CellError> {
@@ -920,9 +955,10 @@ mod native {
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
-            self.conn
-                .prepare_cached(sql)?
-                .execute(rusqlite::params_from_iter(params))?;
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            #[cfg(feature = "fault-injection")]
+            told_apart(sql, &stmt)?;
+            stmt.execute(rusqlite::params_from_iter(params))?;
             Ok(())
         }
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
@@ -932,6 +968,8 @@ mod native {
             let _u = UserSql(&self.user_sql);
             self.next_statement();
             let mut stmt = self.conn.prepare_cached(sql)?;
+            #[cfg(feature = "fault-injection")]
+            told_apart(sql, &stmt)?;
             let width = stmt.column_count();
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut result = Vec::new();
@@ -967,6 +1005,8 @@ mod native {
             let _u = UserSql(&self.user_sql);
             self.next_statement();
             let mut stmt = self.conn.prepare_cached(sql)?;
+            #[cfg(feature = "fault-injection")]
+            told_apart(sql, &stmt)?;
             let width = stmt.column_count();
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut result = Vec::new();
