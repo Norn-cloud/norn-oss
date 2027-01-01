@@ -78,6 +78,38 @@ fn resting_states_still_admit_outgoing_transitions() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn transitionless_lifecycle_with_missing_property_deadlocks() {
+    norn_testkit::finite::check_property([false, true], |has_field| {
+        let item = fixtures::obj("test.Job", "one");
+        let mut model = McModel::default();
+        let fields = if has_field {
+            vec![(
+                "status",
+                fixtures::states(&["open"]),
+                fixtures::enumv("open"),
+            )]
+        } else {
+            Vec::new()
+        };
+        model.types.insert(
+            item.object_type.clone(),
+            fixtures::ty(
+                norn_ir::ConsumptionMode::Unrestricted,
+                Some(fixtures::lifecycle("open", &[], &fixtures::edges(&[]))),
+                &fields,
+            ),
+        );
+        model
+            .initial
+            .insert(item, std::collections::BTreeMap::new());
+        assert_eq!(
+            compare(&model, FairnessMode::None).unwrap(),
+            Some((ViolationKind::Deadlock, Property::DeadlockFreedom))
+        );
+    });
+}
+
+#[test]
 fn undeclared_transition_destination_is_invalid() {
     let item = fixtures::obj("test.Job", "one");
     let mut model = McModel::default();

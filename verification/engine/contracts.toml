@@ -260,7 +260,7 @@ gap = "Production step evaluation, hash indexing, depth truncation, partial-orde
 "crates/norn-mc/src/compact_core.rs#pack" = ["crates/norn-mc/src/compact.rs::CompactLayout::encode"]
 "crates/norn-mc/src/compact_core.rs#plan" = ["crates/norn-mc/src/compact.rs::CompactLayout::new"]
 "crates/norn-mc/src/compact_core.rs#read_bits" = ["crates/norn-mc/src/compact.rs::CompactLayout::is_undischarged"]
-"crates/norn-mc/src/compact_core.rs#reserve_state" = ["crates/norn-mc/src/explore.rs::Search::commit_successors", "crates/norn-mc/src/explore.rs::Search::run"]
+"crates/norn-mc/src/compact_core.rs#reserve_state" = ["crates/norn-mc/src/explore.rs::Search::expand", "crates/norn-mc/src/explore.rs::Search::run"]
 "crates/norn-mc/src/compact_core.rs#same_state" = ["crates/norn-mc/src/explore.rs::StateIndex::get"]
 "crates/norn-mc/src/compact_core.rs#unpack" = ["crates/norn-mc/src/compact.rs::CompactLayout::decode"]
 

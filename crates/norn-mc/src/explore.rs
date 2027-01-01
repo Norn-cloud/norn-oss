@@ -328,6 +328,7 @@ pub(crate) struct Hop {
 }
 
 const NO_PARENT: u32 = u32::MAX;
+const MAX_INDEXED_STATES: usize = 0xffff_fffe;
 
 #[derive(Debug)]
 pub(crate) struct Graph {
@@ -765,30 +766,12 @@ impl Search<'_, '_> {
         Ok(0)
     }
 
-    fn expand(&mut self, node: usize) -> Result<Option<Explored>, McError> {
-        self.scratch_current.copy_from_slice(self.graph.words(node));
-        let depth = self.graph.depth(node);
-        let use_lazy_por = self.por && depth < self.config.max_depth;
-        let collected = if use_lazy_por {
-            self.collect_por_successors()
-        } else {
-            self.collect_all_successors()
-        };
-        let start_idx = match collected {
-            Ok(start) => start,
-            Err(StepError::Refused(step, fault)) => {
-                return build_violation(
-                    self.compiled,
-                    &self.initial,
-                    &self.graph,
-                    node,
-                    Some(step),
-                    ViolationKind::Safety,
-                    fault,
-                )
-                .map(Some);
-            }
-        };
+    fn record_stuck_or_finish(
+        &mut self,
+        node: usize,
+        depth: usize,
+        start_idx: usize,
+    ) -> Result<Option<Explored>, McError> {
         if start_idx >= self.scratch_successors.len()
             && let Some((kind, property)) = self.compiled.packed.stuck(&self.scratch_current)
         {
@@ -819,15 +802,39 @@ impl Search<'_, '_> {
             self.scratch_successors.clear();
             return Ok(has_more.then_some(Explored::Done { complete: false }));
         }
-        self.commit_successors(node, depth, start_idx)
+        Ok(None)
     }
 
-    fn commit_successors(
-        &mut self,
-        node: usize,
-        depth: usize,
-        start_idx: usize,
-    ) -> Result<Option<Explored>, McError> {
+    fn expand(&mut self, node: usize) -> Result<Option<Explored>, McError> {
+        self.scratch_current.copy_from_slice(self.graph.words(node));
+        let depth = self.graph.depth(node);
+        let use_lazy_por = self.por && depth < self.config.max_depth;
+        let collected = if use_lazy_por {
+            self.collect_por_successors()
+        } else {
+            self.collect_all_successors()
+        };
+        let start_idx = match collected {
+            Ok(start) => start,
+            Err(StepError::Refused(step, fault)) => {
+                return build_violation(
+                    self.compiled,
+                    &self.initial,
+                    &self.graph,
+                    node,
+                    Some(step),
+                    ViolationKind::Safety,
+                    fault,
+                )
+                .map(Some);
+            }
+        };
+        if let Some(done) = self.record_stuck_or_finish(node, depth, start_idx)? {
+            return Ok(Some(done));
+        }
+        if depth >= self.config.max_depth {
+            return Ok(None);
+        }
         let track_enabled = self.track_enabled();
         let wps = self.graph.words_per_state;
         let succ_count = self.scratch_successors.len();
@@ -849,7 +856,8 @@ impl Search<'_, '_> {
             {
                 target
             } else {
-                let Some(slot) = reserve_state(self.graph.len(), self.config.max_states) else {
+                let limit = self.config.max_states.min(MAX_INDEXED_STATES);
+                let Some(slot) = reserve_state(self.graph.len(), limit) else {
                     return Ok(Some(Explored::Budget));
                 };
                 let hop = Hop {
@@ -880,7 +888,8 @@ impl Search<'_, '_> {
     }
 
     fn run(&mut self) -> Result<Explored, McError> {
-        let Some(root) = reserve_state(self.graph.len(), self.config.max_states) else {
+        let limit = self.config.max_states.min(MAX_INDEXED_STATES);
+        let Some(root) = reserve_state(self.graph.len(), limit) else {
             return Ok(Explored::Budget);
         };
         let words = self.compiled.layout.encode(&self.initial)?;

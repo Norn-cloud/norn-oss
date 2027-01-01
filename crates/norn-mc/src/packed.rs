@@ -156,7 +156,7 @@ enum PackedLaw<'m> {
 #[derive(Debug)]
 struct PackedLifecycleCheck {
     claim_span: Span,
-    field_span: Span,
+    field_span: Option<Span>,
     rest_codes: BitSet,
 }
 
@@ -520,14 +520,24 @@ impl<'m> PackedModel<'m> {
             else {
                 continue;
             };
-            if let Some(frame) = layout.frame(obj_id)
-                && let Some(prop_idx) = obj.properties.iter().position(|p| p == &lifecycle.property)
-                && let Some(slot) = frame.slots.get(prop_idx)
-            {
-                let rest_codes = enum_bitset(&slot.domain, |v| lifecycle.allows_rest(v));
+            if let Some(frame) = layout.frame(obj_id) {
+                let (field_span, rest_codes) = obj
+                    .properties
+                    .iter()
+                    .position(|p| p == &lifecycle.property)
+                    .and_then(|prop_idx| frame.slots.get(prop_idx))
+                    .map_or_else(
+                        || (None, BitSet::empty()),
+                        |slot| {
+                            (
+                                Some(slot.span),
+                                enum_bitset(&slot.domain, |v| lifecycle.allows_rest(v)),
+                            )
+                        },
+                    );
                 lifecycle_checks.push(PackedLifecycleCheck {
                     claim_span: frame.claim,
-                    field_span: slot.span,
+                    field_span,
                     rest_codes,
                 });
             }
@@ -631,7 +641,10 @@ impl<'m> PackedModel<'m> {
             if tag == CLAIM_ABSENT || tag == CLAIM_CONSUMED {
                 continue;
             }
-            let code = usize::try_from(read_bits(words, check.field_span)).unwrap_or(usize::MAX);
+            let Some(field_span) = check.field_span else {
+                return Some((ViolationKind::Deadlock, Property::DeadlockFreedom));
+            };
+            let code = usize::try_from(read_bits(words, field_span)).unwrap_or(usize::MAX);
             if !check.rest_codes.has(code) {
                 return Some((ViolationKind::Deadlock, Property::DeadlockFreedom));
             }
@@ -758,6 +771,50 @@ fn writable(
     Ok(())
 }
 
+fn eval_packed_add(
+    write: &PackedWrite<'_>,
+    next: &[u64],
+    delta: i64,
+    lo: i64,
+    hi: i64,
+    is_int: bool,
+    action_name: &str,
+) -> Result<Option<u64>, Property> {
+    if !is_int {
+        return Err(Property::Eval {
+            detail: format!("{action_name} adds to a missing integer"),
+        });
+    }
+    let Some(field_span) = write.field_span else {
+        return Err(Property::Eval {
+            detail: format!("{action_name} adds to a missing integer"),
+        });
+    };
+    let raw = read_bits(next, field_span);
+    let current_wide =
+        i128::from(lo)
+            .checked_add(i128::from(raw))
+            .ok_or_else(|| Property::Domain {
+                object: write.object.clone(),
+                property: write.property.clone(),
+            })?;
+    let current = i64::try_from(current_wide).map_err(|_ovf| Property::Domain {
+        object: write.object.clone(),
+        property: write.property.clone(),
+    })?;
+    let updated = current.checked_add(delta).ok_or_else(|| Property::Domain {
+        object: write.object.clone(),
+        property: write.property.clone(),
+    })?;
+    if updated >= lo && updated <= hi {
+        Ok(i128::from(updated)
+            .checked_sub(i128::from(lo))
+            .and_then(|d| u64::try_from(d).ok()))
+    } else {
+        Ok(None)
+    }
+}
+
 fn fire_action(
     act: &PackedAction<'_>,
     before: &[u64],
@@ -790,42 +847,12 @@ fn fire_action(
                 hi,
                 is_int,
                 action_name,
-            } => {
-                if !is_int {
-                    return Err(Property::Eval {
-                        detail: format!("{action_name} adds to a missing integer"),
-                    });
-                }
-                let Some(field_span) = write.field_span else {
-                    return Err(Property::Eval {
-                        detail: format!("{action_name} adds to a missing integer"),
-                    });
-                };
-                let raw = read_bits(next, field_span);
-                let current_wide =
-                    i128::from(lo).checked_add(i128::from(raw)).ok_or_else(|| {
-                        Property::Domain {
-                            object: write.object.clone(),
-                            property: write.property.clone(),
-                        }
-                    })?;
-                let current = i64::try_from(current_wide).map_err(|_ovf| Property::Domain {
-                    object: write.object.clone(),
-                    property: write.property.clone(),
-                })?;
-                let updated = current.checked_add(delta).ok_or_else(|| Property::Domain {
-                    object: write.object.clone(),
-                    property: write.property.clone(),
-                })?;
-                if updated >= lo && updated <= hi {
-                    i128::from(updated)
-                        .checked_sub(i128::from(lo))
-                        .and_then(|d| u64::try_from(d).ok())
-                } else {
-                    None
-                }
-            }
-            PackedUpdate::Core(prog_id) => Some(pool.eval(prog_id, next, memo)?),
+            } => eval_packed_add(write, next, delta, lo, hi, is_int, action_name)?,
+            PackedUpdate::Core(prog_id) => match pool.eval(prog_id, next, memo) {
+                Ok(code) => Some(code),
+                Err(Property::Domain { .. }) => None,
+                Err(other) => return Err(other),
+            },
         };
         write_codes.push(computed);
     }
