@@ -41,12 +41,34 @@ struct Kind {
     fields: BTreeMap<PropertyId, FieldDomain>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkipReason {
+    Input,
+    Setting,
+    LinkedRead,
+    UnsupportedField,
+    UnsupportedRuleShape,
+}
+
+impl SkipReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Setting => "setting",
+            Self::LinkedRead => "linked_read",
+            Self::UnsupportedField => "unsupported_field",
+            Self::UnsupportedRuleShape => "unsupported_rule_shape",
+        }
+    }
+}
+
 struct Act {
     artifact: String,
     id: String,
     bindings: Vec<ResourceBinding>,
     moves: BTreeMap<String, Option<String>>,
     exact: Option<Exact>,
+    skip: Option<SkipReason>,
 }
 
 #[derive(Default)]
@@ -65,10 +87,19 @@ struct Law {
     program: McProgram,
 }
 
+struct SkippedLaw {
+    artifact: String,
+    pointer: String,
+    id: String,
+    object_type: Option<ObjectTypeName>,
+    reason: SkipReason,
+}
+
 struct Domain {
     kinds: BTreeMap<ObjectTypeName, Kind>,
     acts: Vec<Act>,
     laws: Vec<Law>,
+    skipped_laws: Vec<SkippedLaw>,
 }
 
 struct Grounded {
@@ -99,6 +130,7 @@ pub(crate) fn check(
     }
     let lifecycle = domain.lifecycle_slice();
     domain.check_slice(&lifecycle, candidates, &mut diagnostics);
+    domain.report_skips(candidates, &mut diagnostics);
     diagnostics
 }
 
@@ -217,15 +249,116 @@ impl Domain {
                     .map(|(pointer, rule)| (id, pointer, rule)),
             );
         }
-        let laws: Vec<Law> = rules
-            .iter()
-            .filter_map(|(id, pointer, rule)| law(&kinds, id, pointer, rule))
-            .collect();
+        let mut laws = Vec::new();
+        let mut skipped_laws = Vec::new();
+        for (id, pointer, rule) in &rules {
+            match law(&kinds, id, pointer, rule) {
+                Ok(admitted) => laws.push(admitted),
+                Err(skipped) => skipped_laws.push(skipped),
+            }
+        }
         let acts: Vec<Act> = actions
             .into_iter()
             .map(|(name, (id, action))| act(&kinds, id, name, action))
             .collect();
-        Self { kinds, acts, laws }
+        Self {
+            kinds,
+            acts,
+            laws,
+            skipped_laws,
+        }
+    }
+
+    fn report_skips(&self, candidates: &BTreeSet<&str>, out: &mut Vec<Diagnostic>) {
+        let mut governed_types: BTreeSet<&ObjectTypeName> = self
+            .laws
+            .iter()
+            .map(|law| &law.object_type)
+            .chain(
+                self.skipped_laws
+                    .iter()
+                    .filter_map(|law| law.object_type.as_ref()),
+            )
+            .chain(self.kinds.iter().filter_map(|(name, kind)| {
+                (kind.lifecycle.is_some() || kind.consumption == ConsumptionMode::Linear)
+                    .then_some(name)
+            }))
+            .collect();
+        for law in &self.skipped_laws {
+            if !candidates.contains(law.artifact.as_str()) {
+                continue;
+            }
+            if let Some(ty) = &law.object_type {
+                governed_types.insert(ty);
+            }
+            let reason = law.reason.as_str();
+            out.push(Diagnostic {
+                code: DiagnosticCode::new("verification.analysis.advisory"),
+                severity: DiagnosticSeverity::Warning,
+                message: format!(
+                    "{}: BoundedIncomplete ({reason}, law skipped from bounded model check)",
+                    law.id
+                ),
+                span: Some(Span::pointer(&law.pointer)),
+                artifact_id: Some(law.artifact.clone()),
+                remediation: RemediationHint::None,
+                witness: Some(DiagnosticWitness {
+                    steps: Vec::new(),
+                    counterexample: None,
+                    bounded: Some(BoundedIncomplete {
+                        law_id: Some(law.id.clone()),
+                        reason,
+                        maximum: None,
+                        grounded_steps: 0,
+                        states_explored: 0,
+                        edges_explored: 0,
+                        max_depth_reached: 0,
+                        initial_index: None,
+                    }),
+                }),
+            });
+        }
+        for act in &self.acts {
+            let Some(skip) = act.skip else {
+                continue;
+            };
+            if !candidates.contains(act.artifact.as_str()) {
+                continue;
+            }
+            let touches_governed = act
+                .bindings
+                .iter()
+                .any(|binding| governed_types.contains(&binding.object_type));
+            if !touches_governed {
+                continue;
+            }
+            let reason = skip.as_str();
+            out.push(Diagnostic {
+                code: DiagnosticCode::new("verification.analysis.advisory"),
+                severity: DiagnosticSeverity::Warning,
+                message: format!(
+                    "{}: BoundedIncomplete ({reason}, action skipped from bounded model check)",
+                    act.id
+                ),
+                span: Some(Span::pointer("/payload")),
+                artifact_id: Some(act.artifact.clone()),
+                remediation: RemediationHint::None,
+                witness: Some(DiagnosticWitness {
+                    steps: Vec::new(),
+                    counterexample: None,
+                    bounded: Some(BoundedIncomplete {
+                        law_id: Some(act.id.clone()),
+                        reason,
+                        maximum: None,
+                        grounded_steps: 0,
+                        states_explored: 0,
+                        edges_explored: 0,
+                        max_depth_reached: 0,
+                        initial_index: None,
+                    }),
+                }),
+            });
+        }
     }
 
     fn kind_of(&self, object_type: &ObjectTypeName) -> Option<&Kind> {
