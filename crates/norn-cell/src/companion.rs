@@ -136,7 +136,7 @@ pub(crate) fn open(
     let (head, rest) = rest.split_at_checked(head_len)?;
     let (nonce, rest) = rest.split_first_chunk::<NONCE_BYTES>()?;
     let (tag, sealed) = rest.split_first_chunk::<TAG_BYTES>()?;
-    let given: Header = serde_json::from_str(str::from_utf8(head).ok()?).ok()?;
+    let given: Header = crate::codec::from_json_bytes(head).ok()?;
     let salt = hex::decode(&given.salt).ok()?;
     let derived = derive(&key.0, &salt, cell_id(export).ok()?).ok()?;
     let key_id = hex::decode(&given.key_id).ok()?;
@@ -157,5 +157,5 @@ pub(crate) fn open(
         .ok()?;
     let (length, body) = content.split_first_chunk::<LENGTH_BYTES>()?;
     let length = usize::try_from(u64::from_be_bytes(*length)).ok()?;
-    serde_json::from_str(str::from_utf8(body.get(..length)?).ok()?).ok()
+    crate::codec::from_json_bytes(body.get(..length)?).ok()
 }
