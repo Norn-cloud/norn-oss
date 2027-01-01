@@ -1,4 +1,5 @@
 mod dictionary;
+mod documents;
 pub mod manifest;
 mod postings;
 mod revision_core;
@@ -14,6 +15,7 @@ pub mod types;
     reason = "Verus needs public types for the open specification; the module stays crate-private"
 )]
 mod visibility_core;
+mod wire;
 
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 pub use revision_core::{LiveDocRef, selects_live_revision};

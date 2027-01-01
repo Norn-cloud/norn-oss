@@ -1,63 +1,13 @@
 use std::cmp::Ordering;
 
 use super::types::SearchError;
+use super::wire::{Reader, put_number, put_shared};
 
 const BLOCK_BYTES: usize = 16_384;
 const MAX_TERM_BYTES: usize = 65_536;
 
 fn invalid(what: &str) -> SearchError {
     SearchError::InvalidSegment(format!("term dictionary: {what}"))
-}
-
-fn put_number(mut value: u64, out: &mut Vec<u8>) {
-    loop {
-        let low = value.to_le_bytes()[0] & 0x7f;
-        value >>= 7;
-        if value == 0 {
-            out.push(low);
-            return;
-        }
-        out.push(low | 0x80);
-    }
-}
-
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn number(&mut self) -> Result<u64, SearchError> {
-        let mut value = 0_u64;
-        for shift in (0..u64::BITS).step_by(7) {
-            let (byte, rest) = self.0.split_first().ok_or_else(|| invalid("cut short"))?;
-            self.0 = rest;
-            let low = u64::from(byte & 0x7f);
-            let placed = low.wrapping_shl(shift);
-            if placed.wrapping_shr(shift) != low || (shift > 0 && *byte == 0) {
-                return Err(invalid("malformed number"));
-            }
-            value |= placed;
-            if byte & 0x80 == 0 {
-                return Ok(value);
-            }
-        }
-        Err(invalid("malformed number"))
-    }
-
-    fn size(&mut self) -> Result<usize, SearchError> {
-        usize::try_from(self.number()?).map_err(|_err| invalid("number too large"))
-    }
-
-    fn bytes(&mut self, len: usize) -> Result<&'a [u8], SearchError> {
-        let (taken, rest) = self
-            .0
-            .split_at_checked(len)
-            .ok_or_else(|| invalid("cut short"))?;
-        self.0 = rest;
-        Ok(taken)
-    }
-
-    const fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,16 +43,13 @@ impl DictionaryWriter {
         if self.block.len() >= BLOCK_BYTES {
             self.close_block();
         }
-        let shared = if self.block.is_empty() {
+        let before = if self.block.is_empty() {
             term.clone_into(&mut self.first);
-            0
+            ""
         } else {
-            shared_prefix(self.last.as_deref().unwrap_or_default(), term)
+            self.last.as_deref().unwrap_or_default()
         };
-        let suffix = term.as_bytes().get(shared..).unwrap_or_default();
-        put_size(shared, &mut self.block)?;
-        put_size(suffix.len(), &mut self.block)?;
-        self.block.extend_from_slice(suffix);
+        put_shared(before.as_bytes(), term.as_bytes(), &mut self.block)?;
         put_number(u64::from(doc_count), &mut self.block);
         put_number(postings_len, &mut self.block);
         self.block_postings = self
@@ -130,22 +77,6 @@ impl DictionaryWriter {
         self.close_block();
         (self.index, self.blocks)
     }
-}
-
-fn put_size(size: usize, out: &mut Vec<u8>) -> Result<(), SearchError> {
-    put_number(
-        u64::try_from(size).map_err(|_err| invalid("number too large"))?,
-        out,
-    );
-    Ok(())
-}
-
-fn shared_prefix(before: &str, after: &str) -> usize {
-    before
-        .bytes()
-        .zip(after.bytes())
-        .take_while(|(a, b)| a == b)
-        .count()
 }
 
 #[derive(Debug, PartialEq, Eq)]
