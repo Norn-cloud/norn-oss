@@ -26,13 +26,10 @@ function normalizeJsonNumberLexeme(raw: string): string {
   const neg = m[1] === "-"
   const intPart = m[2]!
   const fracPart = m[3] ?? ""
-  const expPart = m[4] !== undefined ? Number.parseInt(m[4], 10) : 0
-  if (!Number.isSafeInteger(expPart)) {
-    throw new Error(`JSON number exponent out of bounds: '${raw}'`)
-  }
+  const expPart = m[4] !== undefined ? BigInt(m[4]) : 0n
 
   let digits = `${intPart}${fracPart}`
-  let exp = expPart - fracPart.length
+  let exp = expPart - BigInt(fracPart.length)
 
   let lead = 0
   while (lead < digits.length && digits[lead] === "0") lead += 1
@@ -44,25 +41,26 @@ function normalizeJsonNumberLexeme(raw: string): string {
   let trail = digits.length
   while (trail > 0 && digits[trail - 1] === "0") {
     trail -= 1
-    exp += 1
+    exp += 1n
   }
   digits = digits.slice(0, trail)
 
   const sign = neg ? "-" : ""
-  if (exp >= 0 && digits.length + exp <= 1000) {
-    return `${sign}${digits}${"0".repeat(exp)}`
+  const lenBig = BigInt(digits.length)
+  if (exp >= 0n && lenBig + exp <= 1000n) {
+    return `${sign}${digits}${"0".repeat(Number(exp))}`
   }
-  if (exp < 0 && -exp < digits.length) {
-    const split = digits.length + exp
+  if (exp < 0n && -exp < lenBig) {
+    const split = Number(lenBig + exp)
     return `${sign}${digits.slice(0, split)}.${digits.slice(split)}`
   }
-  if (exp < 0 && -exp >= digits.length && -exp <= 1000) {
-    const zeros = -exp - digits.length
+  if (exp < 0n && -exp >= lenBig && -exp <= 1000n) {
+    const zeros = Number(-exp - lenBig)
     return `${sign}0.${"0".repeat(zeros)}${digits}`
   }
-  const sciExp = exp + digits.length - 1
+  const sciExp = exp + lenBig - 1n
   const mantissa = digits.length > 1 ? `${digits[0]!}.${digits.slice(1)}` : digits
-  return `${sign}${mantissa}e${sciExp}`
+  return `${sign}${mantissa}e${sciExp.toString(10)}`
 }
 
 function parseLosslessJson(text: string): LosslessJson {
@@ -284,7 +282,7 @@ export function canonicalJson(value: unknown): string {
     if (!Number.isFinite(value)) {
       throw new Error(`non-finite number in canonical JSON: ${String(value)}`)
     }
-    return Object.is(value, -0) ? "0" : JSON.stringify(value)
+    return normalizeJsonNumberLexeme(Object.is(value, -0) ? "0" : JSON.stringify(value))
   }
   if (typeof value === "bigint") {
     return value.toString(10)

@@ -97,10 +97,15 @@ function validateEnvelopeArray(rawJson: string): readonly Record<string, unknown
     const env = item as Record<string, unknown>
     if (
       typeof env["artifactId"] !== "string" ||
+      env["artifactId"].trim().length === 0 ||
       typeof env["irVersion"] !== "string" ||
+      env["irVersion"].trim().length === 0 ||
       typeof env["kind"] !== "string" ||
+      env["kind"].trim().length === 0 ||
       typeof env["namespace"] !== "string" ||
+      env["namespace"].trim().length === 0 ||
       typeof env["version"] !== "string" ||
+      env["version"].trim().length === 0 ||
       env["payload"] === null ||
       typeof env["payload"] !== "object" ||
       Array.isArray(env["payload"]) ||
@@ -254,8 +259,8 @@ export class ConvertHub {
     const inputScope = extractEnvelopeScope(inputArtifacts)
 
     if (
-      (baseOpts.org !== undefined && inputScope.org !== undefined && baseOpts.org !== inputScope.org) ||
-      (baseOpts.env !== undefined && inputScope.env !== undefined && baseOpts.env !== inputScope.env)
+      (baseOpts.org !== undefined && baseOpts.org !== inputScope.org) ||
+      (baseOpts.env !== undefined && baseOpts.env !== inputScope.env)
     ) {
       throw new NornLangError([
         {

@@ -6,8 +6,10 @@ import { Effect, checkContract, checkOracle, checkProperty } from "../../../tool
 import { convertSource, createDefaultConvertHub, type DslAdapter } from "../src/convert.ts"
 import { emitTs } from "../src/emit_ts.ts"
 import {
+  canonicalJson,
   canonicalJsonText,
   definitionHashesFromJson,
+  semanticSetHash,
   semanticSetHashFromJson,
 } from "../src/hash.ts"
 import { parseNorn } from "../src/parser.ts"
@@ -38,6 +40,10 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             const protoWith = `[{"artifactId":"d.a","__proto__":{"evil":1}}]`
             const protoWithout = `[{"artifactId":"d.a"}]`
             const dupIds = `[{"artifactId":"d.a"},{"artifactId":"d.a"}]`
+            const bigExpA = `[{"artifactId":"d.a","n":10e9007199254740991}]`
+            const bigExpB = `[{"artifactId":"d.a","n":1e9007199254740991}]`
+            const smallFloatJson = `[{"artifactId":"d.a","n":1e-7}]`
+            const smallFloatObj = [{ artifactId: "d.a", n: 1e-7 }]
             const dupKeys = `[{"artifactId":"d.a","kind":"deny","kind":"allow"}]`
             const dupUnicodeKeys = `[{"artifactId":"d.a","a":1,"\\u0061":2}]`
 
@@ -75,6 +81,10 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
               hashProtoWith: semanticSetHashFromJson(protoWith),
               hashProtoWithout: semanticSetHashFromJson(protoWithout),
               canonA: canonicalJsonText(`{"b":9007199254740993,"a":1.0,"c":1E2}`),
+              bigExpDistinct: semanticSetHashFromJson(bigExpA) !== semanticSetHashFromJson(bigExpB),
+              smallFloatParity:
+                semanticSetHashFromJson(smallFloatJson) === semanticSetHash(smallFloatObj) &&
+                canonicalJsonText(`{"n":1e-7}`) === canonicalJson({ n: 1e-7 }),
               dupRejected,
               dupKeysRejected,
               dupUnicodeKeysRejected,
@@ -91,6 +101,8 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             expect(out.hashExpThousand).toBe(out.hashIntThousand)
             expect(out.hashProtoWith).not.toBe(out.hashProtoWithout)
             expect(out.canonA).toBe(`{"a":1,"b":9007199254740993,"c":100}`)
+            expect(out.bigExpDistinct).toBe(true)
+            expect(out.smallFloatParity).toBe(true)
             expect(out.dupRejected).toBe(true)
             expect(out.dupKeysRejected).toBe(true)
             expect(out.dupUnicodeKeysRejected).toBe(true)
@@ -392,6 +404,31 @@ permissions desk
                 if (err instanceof NornLangError) junkIrCode = err.diagnostics[0]?.code ?? ""
               }
               expect(junkIrCode).toBe("NORN-LANG-CONVERT-INVALID-IR")
+
+              let emptyFieldIrCode = ""
+              try {
+                await convertSource({
+                  from: "ir",
+                  to: "ir",
+                  source: `[{"artifactId":"x","irVersion":"","kind":"","namespace":"","version":"","payload":{},"scope":{}}]`,
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) emptyFieldIrCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(emptyFieldIrCode).toBe("NORN-LANG-CONVERT-INVALID-IR")
+
+              let scopelessConflictCode = ""
+              try {
+                await convertSource({
+                  from: "ir",
+                  to: "ir",
+                  source: `[{"artifactId":"x","irVersion":"2","kind":"entity","namespace":"d","version":"1.0.0","payload":{},"scope":{}}]`,
+                  options: { org: "acme" },
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) scopelessConflictCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(scopelessConflictCode).toBe("NORN-LANG-CONVERT-SCOPE-CONFLICT")
               return
             }
 
@@ -486,7 +523,9 @@ permissions desk
               hashEqual: true,
               missingOutVal: 2,
               swallowedFlag: 2,
+              swallowedShortFlag: 2,
               unknownFlag: 2,
+              unknownFmtFlag: 2,
             })),
           subject: () =>
             Effect.tryPromise(async () => {
@@ -507,7 +546,9 @@ permissions desk
 
                 const badMissing = runCli(["convert", nornIn, "--to", "ts", "--out"])
                 const badSwallow = runCli(["convert", nornIn, "--to", "ts", "--out", "--org", "acme"])
+                const badShortSwallow = runCli(["convert", nornIn, "--to", "ts", "--out", "-h"])
                 const badUnknown = runCli(["convert", nornIn, "--to", "ts", "--ogr", "acme"])
+                const badFmtFlag = runCli(["fmt", nornIn, "--chek"])
 
                 const expected = await compileNorn(TILL_NORN, { file: "till.norn", org: "acme", env: "prod" })
                 const actual = await compileNorn(readFileSync(nornOut, "utf8"), { file: "till.out.norn", org: "acme", env: "prod" })
@@ -519,7 +560,9 @@ permissions desk
                   hashEqual: expected.semanticHash === actual.semanticHash,
                   missingOutVal: badMissing.exitCode,
                   swallowedFlag: badSwallow.exitCode,
+                  swallowedShortFlag: badShortSwallow.exitCode,
                   unknownFlag: badUnknown.exitCode,
+                  unknownFmtFlag: badFmtFlag.exitCode,
                 }
               } finally {
                 rmSync(dir, { recursive: true, force: true })

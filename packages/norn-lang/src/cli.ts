@@ -60,7 +60,7 @@ function parseFlags(
     const arg = args[i]!
     if (valueFlags.has(arg)) {
       const next = args[i + 1]
-      if (next === undefined || next.length === 0 || next.startsWith("--")) {
+      if (next === undefined || next.length === 0 || next.startsWith("-")) {
         return { ok: false, error: `flag '${arg}' requires a value` }
       }
       if (values.has(arg)) {
@@ -93,16 +93,25 @@ async function main(argv: readonly string[]): Promise<number> {
 
   try {
     if (cmd === "fmt") {
+      const flagRes = parseFlags(rest, new Set(), new Set(["--check", "--write"]))
+      if (!flagRes.ok) {
+        process.stderr.write(`${flagRes.error}\n`)
+        return 2
+      }
+      if (flagRes.parsed.positionals.length > 0) {
+        process.stderr.write(`unexpected positional argument: ${flagRes.parsed.positionals[0]!}\n`)
+        return 2
+      }
       const source = readBoundedTextFile(target, MAX_SOURCE_BYTES)
       const formatted = formatNorn(source, target)
-      if (rest.includes("--check")) {
+      if (flagRes.parsed.bools.has("--check")) {
         if (formatted !== source) {
           process.stderr.write(`${target}: needs formatting\n`)
           return 1
         }
         return 0
       }
-      if (rest.includes("--write")) {
+      if (flagRes.parsed.bools.has("--write")) {
         writeFileSync(target, formatted, "utf8")
       } else {
         process.stdout.write(formatted)
@@ -111,10 +120,19 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "print") {
+      const flagRes = parseFlags(rest, new Set(), new Set(["--no-verify"]))
+      if (!flagRes.ok) {
+        process.stderr.write(`${flagRes.error}\n`)
+        return 2
+      }
+      if (flagRes.parsed.positionals.length > 0) {
+        process.stderr.write(`unexpected positional argument: ${flagRes.parsed.positionals[0]!}\n`)
+        return 2
+      }
       const rawText = readBoundedTextFile(target, MAX_IR_JSON_BYTES)
       const raw = JSON.parse(rawText) as Record<string, unknown>[]
       const printed = formatNorn(printIrToNorn(raw), `${target}.norn`)
-      if (!rest.includes("--no-verify")) {
+      if (!flagRes.parsed.bools.has("--no-verify")) {
         const expectedHash = semanticSetHashFromJson(rawText)
         const scope = extractEnvelopeScope(raw)
         const recompiled = await compileNorn(printed, { file: `${target}.norn`, ...scope })
@@ -168,12 +186,24 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "hash") {
+      const flagRes = parseFlags(rest, new Set(["--org", "--env"]), new Set())
+      if (!flagRes.ok) {
+        process.stderr.write(`${flagRes.error}\n`)
+        return 2
+      }
+      if (flagRes.parsed.positionals.length > 0) {
+        process.stderr.write(`unexpected positional argument: ${flagRes.parsed.positionals[0]!}\n`)
+        return 2
+      }
+      const org = flagRes.parsed.values.get("--org")
+      const env = flagRes.parsed.values.get("--env")
+      const scopeOpts = { ...(org !== undefined ? { org } : {}), ...(env !== undefined ? { env } : {}) }
       let compiled
       if (target.endsWith(".ts")) {
         readBoundedTextFile(target, MAX_SOURCE_BYTES)
-        compiled = await compileTsFile(target)
+        compiled = await compileTsFile(target, scopeOpts)
       } else {
-        compiled = await compileNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), { file: target })
+        compiled = await compileNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), { file: target, ...scopeOpts })
       }
       process.stdout.write(`${JSON.stringify({
         semanticHash: compiled.semanticHash,
@@ -183,7 +213,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "compile") {
-      const flagRes = parseFlags(rest, new Set(["--out", "--client-out"]), new Set())
+      const flagRes = parseFlags(rest, new Set(["--out", "--client-out", "--org", "--env"]), new Set())
       if (!flagRes.ok) {
         process.stderr.write(`${flagRes.error}\n`)
         return 2
@@ -194,9 +224,13 @@ async function main(argv: readonly string[]): Promise<number> {
       }
       const outFile = flagRes.parsed.values.get("--out")
       const clientFile = flagRes.parsed.values.get("--client-out")
+      const org = flagRes.parsed.values.get("--org")
+      const env = flagRes.parsed.values.get("--env")
       const compiled = await compileNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), {
         file: target,
         withClient: clientFile !== undefined,
+        ...(org !== undefined ? { org } : {}),
+        ...(env !== undefined ? { env } : {}),
       })
       const json = compiled.rawArtifactsJson.endsWith("\n") ? compiled.rawArtifactsJson : `${compiled.rawArtifactsJson}\n`
       if (outFile !== undefined) {
@@ -211,7 +245,22 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "check") {
-      const res = await checkNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), { file: target })
+      const flagRes = parseFlags(rest, new Set(["--org", "--env"]), new Set())
+      if (!flagRes.ok) {
+        process.stderr.write(`${flagRes.error}\n`)
+        return 2
+      }
+      if (flagRes.parsed.positionals.length > 0) {
+        process.stderr.write(`unexpected positional argument: ${flagRes.parsed.positionals[0]!}\n`)
+        return 2
+      }
+      const org = flagRes.parsed.values.get("--org")
+      const env = flagRes.parsed.values.get("--env")
+      const res = await checkNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), {
+        file: target,
+        ...(org !== undefined ? { org } : {}),
+        ...(env !== undefined ? { env } : {}),
+      })
       for (const d of res.diagnostics) {
         process.stderr.write(`${d.span.file}:${d.span.line}:${d.span.col} [${d.code}] ${d.message}\n`)
       }
@@ -224,13 +273,24 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 
     if (cmd === "test") {
-      const scenarioPath = rest[0]
-      if (scenarioPath === undefined) {
-        process.stderr.write("usage: norn-lang test <file.norn> <scenario.json>\n")
+      const flagRes = parseFlags(rest, new Set(["--org", "--env"]), new Set())
+      if (!flagRes.ok) {
+        process.stderr.write(`${flagRes.error}\n`)
         return 2
       }
+      const scenarioPath = flagRes.parsed.positionals[0]
+      if (scenarioPath === undefined || flagRes.parsed.positionals.length > 1) {
+        process.stderr.write("usage: norn-lang test <file.norn> <scenario.json> [--org ORG] [--env ENV]\n")
+        return 2
+      }
+      const org = flagRes.parsed.values.get("--org")
+      const env = flagRes.parsed.values.get("--env")
       const scenario = JSON.parse(readBoundedTextFile(scenarioPath, MAX_SCENARIO_JSON_BYTES)) as Record<string, unknown>
-      const res = await testNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), scenario, { file: target })
+      const res = await testNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), scenario, {
+        file: target,
+        ...(org !== undefined ? { org } : {}),
+        ...(env !== undefined ? { env } : {}),
+      })
       process.stdout.write(`${JSON.stringify(res.rawReport, null, 2)}\n`)
       return res.ok ? 0 : 1
     }
