@@ -542,10 +542,30 @@ impl<'a, 'r> State<'a, 'r> {
                 if check_interfaces && !object.interfaces.is_empty() {
                     self.check_interface_properties(idx, &object, &properties);
                 }
+                if check_interfaces {
+                    self.check_lifecycle_states(idx, &object);
+                }
                 out.insert(idx, (object, self.effective_links(def)));
             }
         }
         out
+    }
+
+    fn check_lifecycle_states(&mut self, idx: usize, object: &EffectiveObjectType) {
+        for property in &object.unresolved_lifecycles {
+            self.out.push(error(
+                crate::lifecycles::codes::PROPERTY_NOT_ENUM,
+                format!(
+                    "the states of '{}' on '{}' cannot be resolved: declare it as an enum that rules write, on the type and on every interface that states its lifecycle, and give inherited lifecycles a common initial state",
+                    property.as_str(),
+                    object.name.as_str()
+                ),
+                span_at(
+                    &pointer(self.roots.object_types, &idx.to_string()),
+                    &["name"],
+                ),
+            ));
+        }
     }
 
     fn marking_contracts(&self) -> MarkingContracts {

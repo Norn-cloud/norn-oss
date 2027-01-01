@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
+use norn_cell::engine::NativeEngine;
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{HostStore, LinkChange, RestoreSights, SqliteCell, StoreOptions, WithoutSights};
+use norn_cell::{
+    HostStore, LinkChange, Model, RestoreSights, SqliteCell, StoreOptions, WithoutSights,
+};
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::{preflight_action, v2_exec::V2Policy};
@@ -820,6 +823,45 @@ fn a_cell_recorded_without_interface_states_opens_and_restores() -> TestResult {
             let broken = broken_by_change(rule, row("closed"), Some(moved));
             assert_eq!(told.err(), broken.first().copied(), "{case} {file}");
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_repeated_provisioning_answers_under_the_earlier_hash() -> TestResult {
+    check_oracle(RULES, |rule| {
+        let defined = |extra: &[Value], at| {
+            let declared = (rule, Declared::Interface);
+            let entities = ruled(BIN, declared, Marked::default(), extra);
+            installing(&with_markings(entities), at)
+        };
+        let (model, input) = defined(&[], 1)?;
+        let earlier = model
+            .hash_without_interface_lifecycles()
+            .ok_or("no earlier hash")?
+            .to_owned();
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("cell");
+        let provision = |model: Model| -> TestResult<HostStore> {
+            let engine = NativeEngine::open(&path, StoreOptions::default())?;
+            Ok(HostStore::provision_definitions(
+                engine, model, &input, SCOPE,
+            )?)
+        };
+        let first = provision(model.clone().recorded_as(&earlier)?)?;
+        assert_eq!(first.model().model_hash(), earlier, "{rule:?}");
+        drop(first);
+        let mut again = provision(model.clone())?;
+        assert_eq!(again.model().model_hash(), earlier, "{rule:?}");
+        let more = json!({"id": "more", "type": {"kind": "text"},
+            "constraints": {"nullable": true}});
+        let (next, next_input) = defined(&[more], 2)?;
+        let changed = next.model_hash().to_owned();
+        again.install_definitions(next, next_input, Some(1), SCOPE)?;
+        drop(again);
+        let last = provision(model)?;
+        assert_eq!(last.model().model_hash(), changed, "{rule:?}");
+        assert_eq!(last.read().active_definitions_version()?, Some(2));
         Ok(())
     })
 }

@@ -556,3 +556,50 @@ fn each_type_has_the_lifecycles_above_it(tc: &TestCase) {
         }
     }
 }
+
+#[test]
+fn a_lifecycle_needs_states_wherever_it_is_stated() {
+    let places = ["own", "interface", "both"];
+    let domain = places
+        .into_iter()
+        .flat_map(|place| ["enum", "text", "unlisted"].map(|phase| (place, phase)))
+        .filter(|(place, phase)| *place != "own" || *phase != "unlisted");
+    norn_testkit::finite::check_property(domain, |(place, phase)| {
+        let states = json!({"id": "phase", "type": {"kind": "enum",
+            "values": [{"value": "open"}, {"value": "closed"}]}});
+        let text = json!({"id": "phase", "type": {"kind": "text"}});
+        let lifecycles = json!([{"property": "phase", "initial": ["open"],
+            "terminal": ["closed"],
+            "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]}]);
+        let mut item = json!({"name": "sample.Item", "properties": [states]});
+        if place == "own" && phase == "text" {
+            item["properties"] = json!([text]);
+        }
+        if place != "interface" {
+            item["lifecycles"] = lifecycles.clone();
+        }
+        let mut set = Vec::new();
+        if place != "own" {
+            item["implements"] = json!(["sample.Staged"]);
+            let listed = match phase {
+                "enum" => json!([states]),
+                "text" => json!([text]),
+                _ => json!([]),
+            };
+            set.push(envelope(
+                "sample.Staged",
+                "entity",
+                &json!({"entityVersion": "2.0", "interface": {"name": "sample.Staged",
+                    "properties": listed, "lifecycles": lifecycles}}),
+            ));
+        }
+        set.push(envelope(
+            "sample.Item",
+            "entity",
+            &json!({"entityVersion": "2.0", "objectType": item}),
+        ));
+        let refused =
+            set_codes(&set, &[]).contains(norn_checker::lifecycles::codes::PROPERTY_NOT_ENUM);
+        assert_eq!(refused, phase != "enum", "{place} {phase}");
+    });
+}
