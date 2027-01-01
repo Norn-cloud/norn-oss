@@ -123,8 +123,20 @@
             "--test",
             "suites"
           ],
-          "tests": "",
-          "source": "crates/norn-api/tests/suites.rs"
+          "tests": "active_person::",
+          "source": "crates/norn-api/tests/active_person.rs"
+        },
+        "live_room": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--test",
+            "suites"
+          ],
+          "tests": "live_room::",
+          "source": "crates/norn-api/tests/live_room.rs"
         },
         "live_pages": {
           "cargo": [
@@ -1310,7 +1322,7 @@
         },
         "answer-an-ended-sign-in": {
           "suite": "sign_ins",
-          "test": "active_person::an_ended_sign_in_gets_no_answer_and_saves_nothing",
+          "test": "an_ended_sign_in_gets_no_answer_and_saves_nothing",
           "failure": "assertion `left == right` failed",
           "edits": [
             {
@@ -1321,8 +1333,8 @@
           ]
         },
         "keep-an-ended-connection": {
-          "suite": "sign_ins",
-          "test": "live_room::a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
+          "suite": "live_room",
+          "test": "a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
           "failure": "after its sign-in ended",
           "edits": [
             {
@@ -1333,8 +1345,8 @@
           ]
         },
         "serve-only-the-last-writer-first": {
-          "suite": "sign_ins",
-          "test": "live_room::everyone_whose_save_landed_in_a_group_is_answered_first",
+          "suite": "live_room",
+          "test": "everyone_whose_save_landed_in_a_group_is_answered_first",
           "failure": "a writer waits behind people who saved nothing",
           "edits": [
             {
@@ -1345,8 +1357,8 @@
           ]
         },
         "compress-a-marked-answer": {
-          "suite": "sign_ins",
-          "test": "live_room::a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
+          "suite": "live_room",
+          "test": "a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
           "failure": "a marked answer was compressed",
           "edits": [
             {
