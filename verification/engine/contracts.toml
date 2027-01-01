@@ -501,6 +501,7 @@ sources = [
     "crates/norn-cell-rivet/src/live_route.rs",
     "crates/norn-cell-rivet/src/readiness.rs",
     "crates/norn-cell-rivet/src/router.rs",
+    "crates/norn-cell-rivet/src/search_follow.rs",
     "crates/norn-cell-rivet/src/thread.rs",
     "crates/norn-cli/src/local/serve_live.rs",
     "crates/norn-cli/src/main.rs",
