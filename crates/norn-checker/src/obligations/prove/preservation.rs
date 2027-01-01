@@ -348,6 +348,7 @@ impl Law {
         let mut expected = BTreeSet::new();
         let mut certificates = Vec::new();
         let mut complete = true;
+        let mut first_violation: Option<Violation> = None;
         for obligation in &obligations {
             match prove_core_program_metered(
                 &obligation.core,
@@ -361,10 +362,16 @@ impl Law {
                 } => certificates.extend(found),
                 CoreProofOutcome::Refuted { model } => {
                     if let Some(assignment) = self.replay(obligation, writers, &model) {
-                        return Some(Verdict::Violated(Violation {
+                        let violation = Violation {
                             action: obligation.step.action.id.clone(),
                             assignment,
-                        }));
+                        };
+                        if obligation.step.created || self.siblings.is_empty() {
+                            return Some(Verdict::Violated(violation));
+                        }
+                        if first_violation.is_none() {
+                            first_violation = Some(violation);
+                        }
                     }
                     complete = false;
                 }
@@ -393,6 +400,7 @@ impl Law {
                 .map(|bundle| Verdict::Preserved(Box::new(bundle)));
         }
         self.induct_houdini(writers, solver)
+            .or_else(|| first_violation.map(Verdict::Violated))
     }
 
     fn build_houdini_obligations(

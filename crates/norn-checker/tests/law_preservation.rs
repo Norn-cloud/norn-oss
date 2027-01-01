@@ -871,6 +871,7 @@ fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unb
             &json!({"actionId": format!("books.{name}"), "extensions": {"norn.v2/1.0.0": {"action": {
                 "contract": {
                     "actionId": format!("books.{name}"),
+                    "actionVersion": "2",
                     "bindings": [{"name":"entry","objectType":"books.Vault","mode":mode}]
                 },
                 "preconditions": [],
@@ -907,22 +908,19 @@ fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unb
                 "entityVersion": "2.0",
                 "objectType": {
                     "name": "books.Vault",
-                    "properties": [
-                        {"name": "balance", "type": "int"},
-                        {"name": "escrow", "type": "int"}
-                    ]
+                    "properties": []
                 },
                 "extensions": {
                     "norn.v2/1.0.0": {
                         "laws": [
                             vault_rule("books.balance_nonneg", &|code| {
                                 let bal = code.read("balance", &int_ty());
-                                let zero = code.push(&int_ty(), &json!({"kind":"const","value":{"kind":"int","value":0}}));
+                                let zero = code.push(&json!({"kind":"int","lo":0,"hi":0}), &json!({"kind":"const","value":{"kind":"int","value":0}}));
                                 code.bin("ge", bal, zero)
                             }),
                             vault_rule("books.escrow_nonneg", &|code| {
                                 let esc = code.read("escrow", &int_ty());
-                                let zero = code.push(&int_ty(), &json!({"kind":"const","value":{"kind":"int","value":0}}));
+                                let zero = code.push(&json!({"kind":"int","lo":0,"hi":0}), &json!({"kind":"const","value":{"kind":"int","value":0}}));
                                 code.bin("ge", esc, zero)
                             })
                         ]
@@ -948,7 +946,7 @@ fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unb
                 vault_write("escrow", &nonneg_int(), &|code| {
                     let raw = code.input("escrow", &int_ty());
                     let zero = code.push(
-                        &int_ty(),
+                        &json!({"kind":"int","lo":0,"hi":0}),
                         &json!({"kind":"const","value":{"kind":"int","value":0}}),
                     );
                     code.push(
@@ -963,16 +961,34 @@ fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unb
             "pin",
             &[
                 vault_write("balance", &int_ty(), &|code| {
+                    let wide = json!({"kind":"int","lo":-2_000_000,"hi":2_000_000});
+                    let lo_clamped = json!({"kind":"int","lo":-1_000_000,"hi":2_000_000});
                     let bal = code.read("balance", &int_ty());
                     let esc = code.read("escrow", &int_ty());
+                    let sum = code.push(
+                        &wide,
+                        &json!({"kind":"bin","fun":"add","lhs":bal,"rhs":esc}),
+                    );
+                    let floor = code.push(
+                        &json!({"kind":"int","lo":-1_000_000,"hi":-1_000_000}),
+                        &json!({"kind":"const","value":{"kind":"int","value":-1_000_000}}),
+                    );
+                    let raised = code.push(
+                        &lo_clamped,
+                        &json!({"kind":"bin","fun":"max","lhs":sum,"rhs":floor}),
+                    );
+                    let cap = code.push(
+                        &json!({"kind":"int","lo":1_000_000,"hi":1_000_000}),
+                        &json!({"kind":"const","value":{"kind":"int","value":1_000_000}}),
+                    );
                     code.push(
                         &int_ty(),
-                        &json!({"kind":"bin","fun":"add","lhs":bal,"rhs":esc}),
+                        &json!({"kind":"bin","fun":"min","lhs":raised,"rhs":cap}),
                     )
                 }),
                 vault_write("escrow", &nonneg_int(), &|code| {
                     code.push(
-                        &nonneg_int(),
+                        &json!({"kind":"int","lo":0,"hi":0}),
                         &json!({"kind":"const","value":{"kind":"int","value":0}}),
                     )
                 }),
