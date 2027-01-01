@@ -87,6 +87,8 @@ mod earlier_reads;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
+#[cfg(not(target_arch = "wasm32"))]
+mod live_batches;
 mod live_updates;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;

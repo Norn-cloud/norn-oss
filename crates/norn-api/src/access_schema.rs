@@ -65,16 +65,21 @@ impl<'a> AccessSchemas<'a> {
         if let Some(shared) = self.by_principal.get(principal) {
             return Ok(Arc::clone(shared));
         }
-        let projection = project_cedar_schema_with_catalog_and_principal_attributes(
-            self.types,
-            self.interfaces,
-            self.property_types,
-            self.actions,
-            principal,
-        );
+        let (projection, scalars) = if principal.is_empty() {
+            (self.plain.clone(), Arc::clone(&self.scalars))
+        } else {
+            let projection = project_cedar_schema_with_catalog_and_principal_attributes(
+                self.types,
+                self.interfaces,
+                self.property_types,
+                self.actions,
+                principal,
+            );
+            let scalars = Arc::new(scalar_attributes(&projection));
+            (projection, scalars)
+        };
         let schema =
             AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &self.host])?;
-        let scalars = Arc::new(scalar_attributes(&projection));
         let shared = Arc::new(ProjectedSchema {
             projection,
             schema,

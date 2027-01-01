@@ -5,8 +5,8 @@ use super::law_flow::{self, canonical_declassify_rule};
 use super::{
     ActionFlows, ArtifactEnvelope, Audit, BTreeMap, BTreeSet, CoreProgram, EXT, GoverningLaw,
     LabelExpr, LabelSet, MarkingId, ObjectTypeName, Op, ProgramFacts, PropertyId, ReadPath, Sink,
-    Value, World, WriteTarget, admit_rule_cached, aliases, approved, at, extensions, programs,
-    snapshot_env, strings,
+    Value, World, WriteTarget, admit_rule_cached, aliases, approved, at, programs, snapshot_env,
+    strings,
 };
 use crate::ifc::flow_core::covers;
 
@@ -440,13 +440,12 @@ fn computed_fields(
     })
 }
 
-fn derived_fields(
-    artifacts: &[ArtifactEnvelope],
+fn derived_fields_declared(
+    declared: &[(&ArtifactEnvelope, Value)],
     unread: &mut BTreeSet<String>,
 ) -> Vec<DerivedField> {
     let mut found = Vec::new();
-    for artifact in artifacts {
-        let payload = super::payload_json(artifact);
+    for (artifact, payload) in declared {
         if let Some(stated) = payload.get("objectTypeExtension") {
             if let Ok(added) = serde_json::from_value::<ObjectTypeExtension>(stated.clone()) {
                 found.extend(computed_fields(&added.target, &added.properties));
@@ -549,16 +548,24 @@ fn saves_the_input_only(action: &ActionRoot) -> bool {
 }
 
 fn earlier_form(artifact: &ArtifactEnvelope) -> Option<String> {
-    let payload = super::payload_json(artifact);
-    let current = at(&payload, EXT).get("action").is_some();
-    if artifact.kind() != norn_ir::ArtifactKind::Action || current {
+    if artifact.kind() != norn_ir::ArtifactKind::Action {
         return None;
     }
-    let action = artifact.payload.to_json_value().decode::<ActionRoot>();
+    let map = artifact.payload.as_object_map();
+    let current = map
+        .get("extensions")
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|ext| ext.get(super::EXTENSION_KEY))
+        .and_then(norn_ir::JsonValue::as_object)
+        .is_some_and(|v2| v2.contains_key("action"));
+    if current {
+        return None;
+    }
+    let action = crate::ir_json::decode_action_root_ir(map);
     if action.is_ok_and(|action| saves_the_input_only(&action)) {
         return None;
     }
-    let action_id = at(&payload, "/actionId").as_str();
+    let action_id = map.get("actionId").and_then(norn_ir::JsonValue::as_str);
     Some(action_id.unwrap_or(&artifact.artifact_id).to_owned())
 }
 
@@ -580,7 +587,11 @@ fn count(flows: &Flows) -> usize {
 
 impl ValueFlows {
     pub fn add(&mut self, artifacts: &[ArtifactEnvelope]) {
-        let world = World::new(&artifacts.iter().collect::<Vec<_>>());
+        let declared: Vec<(&ArtifactEnvelope, Value)> = artifacts
+            .iter()
+            .map(|artifact| (artifact, super::payload_json(artifact)))
+            .collect();
+        let world = World::from_declared(&declared);
         let narrower = world.narrower();
         let flow = |flows: &mut Flows, source: &Source, to: &MarkedPlace| {
             for place in widened(&narrower, &source.place) {
@@ -592,7 +603,7 @@ impl ValueFlows {
             }
         };
         let mut unread: BTreeSet<String> = artifacts.iter().filter_map(earlier_form).collect();
-        let derived = derived_fields(artifacts, &mut unread);
+        let derived = derived_fields_declared(&declared, &mut unread);
         for (object_type, from, to) in &derived {
             let source = Source {
                 place: MarkedPlace::field(object_type.as_str(), from.as_str()),
@@ -604,14 +615,14 @@ impl ValueFlows {
                 &MarkedPlace::field(object_type.as_str(), to.as_str()),
             );
         }
-        for (_, payload) in extensions(artifacts) {
-            let Some(action) = at(&payload, EXT).get("action") else {
+        for (_, payload) in &declared {
+            let Some(action) = at(payload, EXT).get("action") else {
                 continue;
             };
             let action_id = at(action, "/contract/actionId")
                 .as_str()
                 .unwrap_or_default();
-            for written in world.value_flows((action_id, &payload, action), &derived) {
+            for written in world.value_flows((action_id, payload, action), &derived) {
                 let Some(sources) = written.sources else {
                     unread.insert(action_id.to_owned());
                     continue;

@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ArtifactEnvelope;
@@ -104,8 +105,8 @@ pub fn check_upgrade(
 ) -> Vec<crate::Diagnostic> {
     let installed = upgrade::effective_laws(before);
     let candidate = upgrade::effective_laws(after);
-    let installed_limits = FieldLimits::of(before);
-    let candidate_limits = FieldLimits::of(after);
+    let installed_limits: OnceCell<FieldLimits> = OnceCell::new();
+    let candidate_limits: OnceCell<FieldLimits> = OnceCell::new();
     let mut findings = Vec::new();
     for (owner, previous) in installed {
         let current = candidate.get(&owner);
@@ -126,8 +127,8 @@ pub fn check_upgrade(
                     pointer = &new.pointer;
                     let fields = UpgradeFields {
                         owner: owner.object(),
-                        installed: &installed_limits,
-                        candidate: &candidate_limits,
+                        installed: installed_limits.get_or_init(|| FieldLimits::of(before)),
+                        candidate: candidate_limits.get_or_init(|| FieldLimits::of(after)),
                     };
                     match new.implication(old, &fields) {
                         Some(Ok(())) => continue,

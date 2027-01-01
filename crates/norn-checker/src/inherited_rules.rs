@@ -282,11 +282,16 @@ impl RuleContracts {
         artifact: &ArtifactEnvelope,
         stated: &mut Vec<(ObjectTypeName, JsonValue)>,
     ) {
-        let payload = artifact.payload.to_json_value();
-        if let Some(value) = member(&payload, "interface") {
+        let payload = artifact.payload.as_object_map();
+        let field = |name: &str| {
+            payload
+                .get(name)
+                .filter(|held| !matches!(held, JsonValue::Null))
+        };
+        if let Some(value) = field("interface") {
             self.interface(&artifact.artifact_id, value);
         }
-        let Some(object) = member(&payload, "objectType") else {
+        let Some(object) = field("objectType") else {
             return;
         };
         let mut reading = Reading {
@@ -318,7 +323,7 @@ impl RuleContracts {
             JsonValue::decode,
         );
         let mut parent_unread = extends.is_none() && member(object, "extends").is_some();
-        let form = member(&payload, "extensions").and_then(|held| member(held, EXTENSION_KEY));
+        let form = field("extensions").and_then(|held| member(held, EXTENSION_KEY));
         if let Some(form) = form {
             let mut rules: Vec<RulePayloadV3> =
                 reading.each("laws", member(form, "laws"), JsonValue::decode);

@@ -1,16 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::change_lock::{ChangeLock, Turn};
 use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
-use norn_checker::{
-    EntityArtifactSetContext, ReceiptSourceReader, check_artifact_set_with_receipt,
-};
+use norn_checker::{EntityArtifactSetContext, ReceiptSources, check_artifact_set_with_receipt};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-use serde::Deserialize as _;
 
 mod accepted;
+pub(crate) mod json_decode;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod listed_pairs;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -204,6 +202,9 @@ pub fn reject_lossy_ir_numbers(raw_json: &str) -> Result<(), String> {
             | RuntimeValue::String(_) => Ok(()),
         }
     }
+    if !json_decode::has_lossy_ir_number_candidate(raw_json) {
+        return Ok(());
+    }
     if let Ok(value) = RuntimeValue::from_json_text(raw_json) {
         check(&value)?;
     }
@@ -212,17 +213,21 @@ pub fn reject_lossy_ir_numbers(raw_json: &str) -> Result<(), String> {
 
 pub fn admit_kernel_set_json(artifacts_json: &str) -> Result<AdmittedSet, KernelRefusal> {
     reject_lossy_ir_numbers(artifacts_json).map_err(KernelRefusal::Invalid)?;
-    let RuntimeValue::Array(values) = RuntimeValue::from_json_text(artifacts_json)
-        .map_err(|e| invalid("artifact set json")(&e))?
-    else {
-        return Err(KernelRefusal::Invalid(
-            "artifact set json must be an array".to_owned(),
-        ));
+    let artifacts = if let Ok(artifacts) = json_decode::decode_retained_artifacts(artifacts_json) {
+        artifacts
+    } else {
+        let RuntimeValue::Array(values) = RuntimeValue::from_json_text(artifacts_json)
+            .map_err(|e| invalid("artifact set json")(&e))?
+        else {
+            return Err(KernelRefusal::Invalid(
+                "artifact set json must be an array".to_owned(),
+            ));
+        };
+        values
+            .iter()
+            .map(|rv| norn_ir::runtime::decode(rv).map_err(KernelRefusal::Invalid))
+            .collect::<Result<Vec<_>, _>>()?
     };
-    let artifacts: Vec<ArtifactEnvelope> = values
-        .iter()
-        .map(|rv| norn_ir::runtime::decode(rv).map_err(KernelRefusal::Invalid))
-        .collect::<Result<_, _>>()?;
     admit_kernel_set(&artifacts)
 }
 
@@ -250,11 +255,13 @@ pub(crate) fn admit_initial_base(
     admit_with(turn, artifacts, |_, _| true)
 }
 
-type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, String);
+type CheckedValues = (norn_checker::receipt::CheckedArtifactSet, String, bool);
 
-fn admitted((checked, values): CheckedValues) -> Result<CheckedValues, KernelRefusal> {
+fn admitted(
+    (checked, values, all_canonical): CheckedValues,
+) -> Result<CheckedValues, KernelRefusal> {
     if checked.receipt.admitted {
-        Ok((checked, values))
+        Ok((checked, values, all_canonical))
     } else {
         Err(KernelRefusal::Refused(checked.diagnostics))
     }
@@ -273,7 +280,7 @@ fn fits(turn: &Turn<'_>, bytes: usize, room: Room<'_>) -> Result<(), KernelRefus
         || match room {
             Room::Any => true,
             Room::New => false,
-            Room::Over(installed) => bytes <= canonical_text(installed, |_, _, _| Ok(()))?.len(),
+            Room::Over(installed) => bytes <= canonical_text_only(installed)?.len(),
         };
     fits.then_some(()).ok_or(KernelRefusal::TooLarge(limit))
 }
@@ -285,31 +292,45 @@ pub(crate) fn fits_with_base(
 ) -> Result<(), KernelRefusal> {
     let ids: BTreeSet<_> = base.iter().map(|own| &own.artifact_id).collect();
     let added = app.iter().filter(|own| !ids.contains(&own.artifact_id));
-    let whole = canonical_text(base.iter().chain(added), |_, _, _| Ok(()))?;
+    let whole = canonical_text_only(base.iter().chain(added))?;
     fits(turn, whole.len(), Room::New)
 }
 
-fn canonical_text<'a>(
+fn push_canonical_artifact(
+    artifact: &ArtifactEnvelope,
+    canonical_set: &mut String,
+) -> Result<(bool, Option<RuntimeValue>), KernelRefusal> {
+    let state = json_decode::artifact_fast_canonical_state(artifact);
+    if state.direct_canonical
+        && let Ok(bytes) = norn_ir::canonical::canonical_json_of(artifact)
+        && let Ok(text) = std::str::from_utf8(&bytes)
+    {
+        canonical_set.push_str(text);
+        return Ok((state.all_nfc_and_roundtrip, None));
+    }
+    let value = encode_artifact_value(artifact)?;
+    let mut element = String::new();
+    RuntimeValue::Array(vec![value.clone()])
+        .write_canonical(&mut element)
+        .map_err(|e| invalid("canonical set")(&e))?;
+    canonical_set.push_str(
+        element
+            .strip_prefix('[')
+            .and_then(|text| text.strip_suffix(']'))
+            .ok_or_else(|| KernelRefusal::Invalid("canonical set element".to_owned()))?,
+    );
+    Ok((false, Some(value)))
+}
+
+fn canonical_text_only<'a>(
     artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
-    mut each: impl FnMut(usize, &ArtifactEnvelope, &RuntimeValue) -> Result<(), KernelRefusal>,
 ) -> Result<String, KernelRefusal> {
     let mut canonical_set = String::from("[");
     for (index, artifact) in artifacts.into_iter().enumerate() {
-        let value = encode_artifact_value(artifact)?;
-        each(index, artifact, &value)?;
         if index > 0 {
             canonical_set.push(',');
         }
-        let mut element = String::new();
-        RuntimeValue::Array(vec![value])
-            .write_canonical(&mut element)
-            .map_err(|e| invalid("canonical set")(&e))?;
-        canonical_set.push_str(
-            element
-                .strip_prefix('[')
-                .and_then(|text| text.strip_suffix(']'))
-                .ok_or_else(|| KernelRefusal::Invalid("canonical set element".to_owned()))?,
-        );
+        let _ = push_canonical_artifact(artifact, &mut canonical_set)?;
     }
     canonical_set.push(']');
     Ok(canonical_set)
@@ -321,18 +342,32 @@ fn check_partition(
     room: Room<'_>,
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<CheckedValues, KernelRefusal> {
-    let mut reader = ReceiptSourceReader::default();
-    let canonical_set = canonical_text(artifacts, |index, artifact, value| {
-        if is_base(index, artifact) {
-            reader.push_base(value)
-        } else {
-            reader.push(value)
+    let mut canonical_set = String::with_capacity(artifacts.len().saturating_mul(512).max(16));
+    canonical_set.push('[');
+    let mut candidates = Vec::new();
+    let mut base = Vec::new();
+    let mut all_canonical = true;
+    for (index, artifact) in artifacts.iter().enumerate() {
+        if index > 0 {
+            canonical_set.push(',');
         }
-        .map_err(|e| invalid("receipt sources")(&e))
-    })?;
+        let (is_canonical, fallback_value) = push_canonical_artifact(artifact, &mut canonical_set)?;
+        all_canonical &= is_canonical;
+        let decoded = match fallback_value {
+            None => artifact.clone(),
+            Some(value) => {
+                norn_ir::runtime::decode(&value).map_err(|e| invalid("receipt sources")(&e))?
+            }
+        };
+        if is_base(index, artifact) {
+            base.push(decoded);
+        } else {
+            candidates.push(decoded);
+        }
+    }
+    canonical_set.push(']');
     fits(turn, canonical_set.len(), room)?;
-    let sources = reader
-        .finish()
+    let sources = ReceiptSources::from_decoded(candidates, base, BTreeMap::new())
         .map_err(|e| invalid("receipt sources")(&e))?;
     let checked = check_artifact_set_with_receipt(
         &sources,
@@ -344,7 +379,7 @@ fn check_partition(
         &ResourceLimitProfile::norn_limits_v1(),
     )
     .map_err(|e| invalid("admission")(&e))?;
-    Ok((checked, canonical_set))
+    Ok((checked, canonical_set, all_canonical))
 }
 
 fn admit_with(
@@ -360,25 +395,22 @@ fn admitted_set(
     artifacts: &[ArtifactEnvelope],
     checked: CheckedValues,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    let (checked, canonical_set) = admitted(checked)?;
+    let (checked, canonical_set, _all_canonical) = admitted(checked)?;
     let model = kernel_model(artifacts)?;
     if let Some(reason) = access_conflict(&model, artifacts) {
         return Err(KernelRefusal::Invalid(reason));
     }
     check_principal_catalog(artifacts, &model)?;
-    let receipt = checked
+    let (receipt, receipt_sha256) = checked
         .receipt
-        .canonical_json()
+        .canonical_json_and_sha256()
         .map_err(|e| invalid("receipt")(&e))?;
     Ok(AdmittedSet {
         model,
         admission: Admission {
             diagnostics: checked.diagnostics,
             canonical_set,
-            receipt_sha256: checked
-                .receipt
-                .content_sha256()
-                .map_err(|e| invalid("receipt digest")(&e))?,
+            receipt_sha256,
             receipt: String::from_utf8(receipt).map_err(|e| invalid("receipt")(&e))?,
         },
     })
@@ -540,13 +572,7 @@ fn scope_conflicts(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
     let policies: Vec<_> = artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Policy)
-        .filter_map(|artifact| {
-            let payload = artifact.payload.to_json_value();
-            let Ok(norn_ir::access::PolicyRoot::Access(access)) = payload.decode() else {
-                return None;
-            };
-            Some(access)
-        })
+        .filter_map(|artifact| json_decode::decode_access_ir_ref(artifact.payload.as_object_map()))
         .collect();
     norn_ir::access_scope::scope_conflicts(&policies)
 }
@@ -555,18 +581,13 @@ pub fn check_principal_catalog(
     artifacts: &[ArtifactEnvelope],
     model: &Model,
 ) -> Result<(), KernelRefusal> {
-    fn payload<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> Option<T> {
-        serde_json::to_value(artifact.payload.to_json_value())
-            .and_then(serde_json::from_value)
-            .ok()
-    }
     let mut policies = Vec::new();
     let mut declaring = None;
     for artifact in artifacts
         .iter()
         .filter(|a| a.kind() == ArtifactKind::Policy)
     {
-        if let Some(norn_ir::access::PolicyRoot::Access(access)) = payload(artifact) {
+        if let Some(access) = json_decode::decode_access_ir_ref(artifact.payload.as_object_map()) {
             if declaring.is_none() && !access.principal_catalog.is_empty() {
                 declaring = Some(artifact.artifact_id.clone());
             }
@@ -579,7 +600,10 @@ pub fn check_principal_catalog(
     let actions: Vec<norn_ir::ActionRoot> = artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Action)
-        .filter_map(payload)
+        .filter_map(|artifact| {
+            json_decode::decode_object_ref::<norn_ir::ActionRoot>(artifact.payload.as_object_map())
+                .ok()
+        })
         .collect();
     let object_types: Vec<_> = model.object_types().cloned().collect();
     let interfaces: Vec<_> = model.interfaces().cloned().collect();
@@ -623,10 +647,8 @@ fn kernel_snapshot(
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
     {
-        let payload = serde_json::to_value(artifact.payload.to_json_value())
+        let root = json_decode::decode_entity_root_ref(artifact.payload.as_object_map())
             .map_err(|e| invalid(&artifact.artifact_id)(&e))?;
-        let root =
-            EntityRoot::deserialize(&payload).map_err(|e| invalid(&artifact.artifact_id)(&e))?;
         match root {
             EntityRoot::V2(root) => {
                 objects.push(root.object_type);
@@ -854,10 +876,15 @@ pub fn prepare_action_model_keeping(
     artifacts: &[ArtifactEnvelope],
     kept: Serving,
 ) -> Result<Model, crate::refusal::Refusal> {
+    let (v2_actions, function_receipts) = scan_action_capabilities(
+        artifacts,
+        !kept.records_claim_deltas(),
+        !kept.function_commands,
+    );
     let action_records = ActionRecords::served(
         declares_principal_inputs(artifacts) || kept.records_principal_inputs(),
     )
-    .claiming(declares_v2_actions(artifacts) || kept.records_claim_deltas());
+    .claiming(v2_actions || kept.records_claim_deltas());
     let observed_tombstone = if declares_mappings(artifacts) {
         ObservedTombstone::Served
     } else {
@@ -872,7 +899,7 @@ pub fn prepare_action_model_keeping(
         model,
         Serving {
             action_records,
-            function_commands: accepts_function_receipts(artifacts) || kept.function_commands,
+            function_commands: function_receipts || kept.function_commands,
             observed_tombstone,
             naming_series_counters,
         },
@@ -885,9 +912,8 @@ pub fn prepare_action_model_installed(
     model_hash: &str,
 ) -> Result<Model, crate::refusal::Refusal> {
     let principal = declares_principal_inputs(artifacts);
-    let function = accepts_function_receipts(artifacts);
+    let (v2, function) = scan_action_capabilities(artifacts, true, true);
     let tombstone = declares_mappings(artifacts);
-    let v2 = declares_v2_actions(artifacts);
     let series = declares_naming_series(model);
     for (observed_tombstone, claims) in [
         (tombstone, v2),
@@ -941,21 +967,43 @@ fn decode_action_root(artifact: &ArtifactEnvelope) -> Option<norn_ir::ActionRoot
     if artifact.kind() != norn_ir::ArtifactKind::Action {
         return None;
     }
-    artifact
-        .payload
-        .to_json_value()
-        .decode::<norn_ir::ActionRoot>()
-        .ok()
+    json_decode::decode_object_ref::<norn_ir::ActionRoot>(artifact.payload.as_object_map()).ok()
 }
 
-fn accepts_function_receipts(artifacts: &[ArtifactEnvelope]) -> bool {
-    artifacts.iter().any(|artifact| {
-        decode_action_root(artifact).is_some_and(|action| {
-            action.decode_spec().is_ok_and(|spec| {
-                spec.accepts_function_receipt() || spec.binds_connector_function()
-            })
-        })
-    })
+fn scan_action_capabilities(
+    artifacts: &[ArtifactEnvelope],
+    need_v2: bool,
+    need_fn: bool,
+) -> (bool, bool) {
+    if !need_v2 && !need_fn {
+        return (false, false);
+    }
+    let mut has_v2 = false;
+    let mut has_fn = false;
+    for artifact in artifacts {
+        if artifact.kind() != norn_ir::ArtifactKind::Action {
+            continue;
+        }
+        let Some(action) = decode_action_root(artifact) else {
+            continue;
+        };
+        let Ok(spec) = action.decode_spec() else {
+            continue;
+        };
+        if need_v2 && !has_v2 && spec.is_v2() {
+            has_v2 = true;
+        }
+        if need_fn
+            && !has_fn
+            && (spec.accepts_function_receipt() || spec.binds_connector_function())
+        {
+            has_fn = true;
+        }
+        if (!need_v2 || has_v2) && (!need_fn || has_fn) {
+            break;
+        }
+    }
+    (has_v2, has_fn)
 }
 
 fn declares_mappings(artifacts: &[ArtifactEnvelope]) -> bool {
@@ -970,22 +1018,11 @@ fn declares_naming_series(model: &Model) -> bool {
         .any(|ty| ty.identity.iter().any(|key| key.naming_series.is_some()))
 }
 
-fn declares_v2_actions(artifacts: &[ArtifactEnvelope]) -> bool {
-    artifacts.iter().any(|artifact| {
-        decode_action_root(artifact)
-            .is_some_and(|action| action.decode_spec().is_ok_and(|spec| spec.is_v2()))
-    })
-}
-
 fn declares_principal_inputs(artifacts: &[ArtifactEnvelope]) -> bool {
     artifacts.iter().any(|artifact| {
         artifact.kind() == norn_ir::ArtifactKind::Rule
             && matches!(
-                artifact
-                    .payload
-                    .to_json_value()
-                    .as_object()
-                    .and_then(|payload| payload.get("principalInputs")),
+                artifact.payload.as_object_map().get("principalInputs"),
                 Some(norn_ir::JsonValue::Array(inputs)) if !inputs.is_empty()
             )
     })
@@ -1036,7 +1073,7 @@ pub(crate) fn admit_over(
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
     let installed = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
-    admit_over_artifacts(turn, &installed, receipt, added)
+    admit_over_artifacts(turn, &installed, receipt, added).map(|(admitted, _)| admitted)
 }
 
 fn admit_over_artifacts(
@@ -1044,7 +1081,7 @@ fn admit_over_artifacts(
     installed: &[ArtifactEnvelope],
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
-) -> Result<AdmittedSet, KernelRefusal> {
+) -> Result<(AdmittedSet, Option<Vec<ArtifactEnvelope>>), KernelRefusal> {
     let base = match receipt {
         Some(stored) => resolved_base_ids(stored, installed).map_err(KernelRefusal::Invalid)?,
         None if installed.is_empty() => BTreeSet::new(),
@@ -1066,7 +1103,7 @@ fn admit_over_artifacts(
         .collect();
     let retained = artifacts.len();
     artifacts.extend(added.iter().cloned());
-    let (mut checked, values) = check_partition(
+    let (mut checked, values, all_canonical) = check_partition(
         turn,
         &artifacts,
         Room::Over(installed),
@@ -1078,7 +1115,7 @@ fn admit_over_artifacts(
             .any(|artifact| artifact.artifact_id == id && !installed.contains(artifact))
     };
     if checked.may_be_installed(untouched)
-        && let Ok((known, _)) = check_partition(turn, installed, Room::Any, |_, artifact| {
+        && let Ok((known, _, _)) = check_partition(turn, installed, Room::Any, |_, artifact| {
             base.contains(&artifact.artifact_id)
         })
     {
@@ -1086,7 +1123,8 @@ fn admit_over_artifacts(
             .over_installed(&known.diagnostics, untouched)
             .map_err(|error| invalid("admission")(&error))?;
     }
-    admitted_set(&artifacts, (checked, values))
+    let admitted = admitted_set(&artifacts, (checked, values, all_canonical))?;
+    Ok((admitted, all_canonical.then_some(artifacts)))
 }
 
 pub(crate) fn base_findings(
@@ -1109,12 +1147,12 @@ pub(crate) fn base_findings(
         norn_checker::v2_ext::codes::MARKED_PARTS.contains(&code)
             || code == norn_checker::v2_ext::codes::LAW_NOT_APPLIED
     };
-    let (alone, _) = check_partition(turn, &base, Room::Any, |_, _| false)?;
+    let (alone, _, _) = check_partition(turn, &base, Room::Any, |_, _| false)?;
     if !alone.diagnostics.iter().any(marked) {
         return Ok(Vec::new());
     }
     drop((alone, base));
-    let (mut checked, _) = check_partition(turn, &installed, Room::Any, |_, _| false)?;
+    let (mut checked, _, _) = check_partition(turn, &installed, Room::Any, |_, _| false)?;
     let mut told = BTreeSet::new();
     checked.diagnostics.retain(|finding| {
         marked(finding)
@@ -1128,12 +1166,7 @@ pub(crate) fn base_findings(
 }
 
 pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, String> {
-    let RuntimeValue::Array(sources) =
-        RuntimeValue::from_json_text(canonical_set).map_err(|error| error.to_string())?
-    else {
-        return Err("retained definitions must be an artifact array".to_owned());
-    };
-    sources.iter().map(norn_ir::runtime::decode).collect()
+    json_decode::decode_retained_artifacts(canonical_set)
 }
 
 #[cfg(feature = "native")]

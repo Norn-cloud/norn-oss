@@ -174,7 +174,7 @@ impl<'a> Core<'a> {
             core.param_of.insert(name.clone(), id);
         }
         let (result, ty) = build(&mut core)?;
-        let program = CoreProgram {
+        let mut program = CoreProgram {
             params: core.params,
             tables: core.tables,
             body: Block {
@@ -182,6 +182,7 @@ impl<'a> Core<'a> {
                 result,
             },
         };
+        super::cse::deduplicate(&mut program);
         Ok((program, ty))
     }
 

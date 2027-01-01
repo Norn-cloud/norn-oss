@@ -377,7 +377,7 @@ impl FromSqlValue for i64 {
         match value {
             SqlValue::Integer(n) => Ok(*n),
             SqlValue::Null | SqlValue::Real(_) | SqlValue::Text(_) | SqlValue::Blob(_) => {
-                Err(CellError::Engine("expected an integer column".to_owned()))
+                Err(CellError::Encoding("expected an integer column".to_owned()))
             }
         }
     }
@@ -387,7 +387,7 @@ impl FromSqlValue for String {
         match value {
             SqlValue::Text(t) => Ok(t.clone()),
             SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) | SqlValue::Blob(_) => {
-                Err(CellError::Engine("expected a text column".to_owned()))
+                Err(CellError::Encoding("expected a text column".to_owned()))
             }
         }
     }
@@ -397,7 +397,7 @@ impl FromSqlValue for Vec<u8> {
         match value {
             SqlValue::Blob(b) => Ok(b.clone()),
             SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) | SqlValue::Text(_) => {
-                Err(CellError::Engine("expected a blob column".to_owned()))
+                Err(CellError::Encoding("expected a blob column".to_owned()))
             }
         }
     }
@@ -982,7 +982,7 @@ mod native {
                         ValueRef::Real(v) => SqlValue::Real(v),
                         ValueRef::Text(v) => SqlValue::Text(
                             std::str::from_utf8(v)
-                                .map_err(|e| CellError::Engine(e.to_string()))?
+                                .map_err(|e| CellError::Encoding(e.to_string()))?
                                 .to_owned(),
                         ),
                         ValueRef::Blob(v) => SqlValue::Blob(v.to_vec()),
@@ -1019,7 +1019,7 @@ mod native {
                         ValueRef::Real(v) => SqlValue::Real(v),
                         ValueRef::Text(v) => SqlValue::Text(
                             std::str::from_utf8(v)
-                                .map_err(|e| CellError::Engine(e.to_string()))?
+                                .map_err(|e| CellError::Encoding(e.to_string()))?
                                 .to_owned(),
                         ),
                         ValueRef::Blob(v) => SqlValue::Blob(v.to_vec()),
