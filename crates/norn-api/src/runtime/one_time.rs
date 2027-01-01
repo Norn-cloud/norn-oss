@@ -27,6 +27,7 @@ enum Step {
     Saved,
     SavedElsewhere,
     OnlyTimeMoves,
+    SavedByTheRead,
     Read,
 }
 
@@ -184,6 +185,14 @@ fn read_while_others_save(
                 done.map_err(|_panic| "the save panicked")??;
                 moved = moved || (saves && passed);
             }
+            Step::SavedByTheRead => {
+                let told = relabel(&runtime, (&stored, options), *step, label.saturating_add(1));
+                let told = told.map_err(|error| error.to_string());
+                assert!(
+                    matches!(&told, Err(why) if why.contains("a read may not save")),
+                    "{steps:?} {told:?}"
+                );
+            }
             Step::Read => {
                 let leaver = label_seen(&runtime, "leaver", path)?;
                 let joiner = label_seen(&runtime, "joiner", path)?;
@@ -205,6 +214,12 @@ fn read_while_others_save(
         (passed, passed),
         "{steps:?} {path}"
     );
+    relabel(
+        &runtime,
+        (&stored, options),
+        Step::Saved,
+        label.saturating_add(1),
+    )?;
     Ok(())
 }
 
@@ -219,6 +234,7 @@ fn nothing_saved_after_access_ended_is_read_with_the_time_before(tc: hegel::Test
             Step::Saved,
             Step::SavedElsewhere,
             Step::OnlyTimeMoves,
+            Step::SavedByTheRead,
             Step::Read,
         ])
     };

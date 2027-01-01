@@ -11,6 +11,7 @@ pub(crate) use door::{Admission, Members, SavedCallers};
 mod install_backfill;
 mod pack_seal;
 mod reads;
+mod taken;
 use crate::{
     authz::{Authorizer, DenyAll, ReadRequest, bind_result_authz, read_denied},
     kernel_set::Serving,
@@ -28,10 +29,8 @@ pub use pack_seal::{
 };
 pub(crate) use reads::ReadPool;
 pub use reads::Reads;
-use std::{
-    ops::{Deref, DerefMut},
-    sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, atomic::Ordering},
-};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, atomic::Ordering};
+pub(crate) use taken::CellGuard;
 pub(crate) type ActionCell<E> = norn_cell::SqliteCell<FactEvent, RuntimeObject, RuntimeObject, E>;
 pub struct DevHost<E: SqlEngine> {
     pub(crate) scope: CellScope,
@@ -69,36 +68,6 @@ std::thread_local! {
 impl Drop for Reading<'_> {
     fn drop(&mut self) {
         READING.with(|reading| reading.set(reading.get().saturating_sub(1)));
-    }
-}
-
-pub(crate) struct CellGuard<'a, E: SqlEngine> {
-    held: MutexGuard<'a, Option<ActionCell<E>>>,
-    door: &'a door::Door,
-}
-
-impl<E: SqlEngine> Drop for CellGuard<'_, E> {
-    fn drop(&mut self) {
-        if let Some(cell) = self.held.as_ref() {
-            self.door.follow(cell);
-        }
-    }
-}
-
-impl<E: SqlEngine> Deref for CellGuard<'_, E> {
-    type Target = ActionCell<E>;
-    fn deref(&self) -> &ActionCell<E> {
-        self.held
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("a cell guard always holds the cell"))
-    }
-}
-
-impl<E: SqlEngine> DerefMut for CellGuard<'_, E> {
-    fn deref_mut(&mut self) -> &mut ActionCell<E> {
-        self.held
-            .as_mut()
-            .unwrap_or_else(|| unreachable!("a cell guard always holds the cell"))
     }
 }
 
@@ -395,14 +364,9 @@ impl<E: SqlEngine> DevHost<E> {
         let guard = self.cell.lock();
         self.waiting.fetch_sub(1, Ordering::AcqRel);
         let guard = guard.map_err(Refusal::host)?;
-        let cell = guard
-            .as_ref()
-            .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
+        let cell = CellGuard::taken(guard, &self.door)?;
         Refusal::check_scrub(cell.owner().scrub_status())?;
-        Ok(CellGuard {
-            held: guard,
-            door: &self.door,
-        })
+        Ok(cell)
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         let cell = self.locked_cell()?;
@@ -623,12 +587,8 @@ impl<E: SqlEngine> DevHost<E> {
             Some(self.reads.write().map_err(Refusal::host)?)
         };
         let held = self.cell.lock().map_err(Refusal::host)?;
-        if held.is_none() {
-            return Err(Refusal::host("the cell is unavailable"));
-        }
-        let door = &self.door;
-        let mut cell = CellGuard { held, door };
-        door.admit(cell.owner())?;
+        let mut cell = CellGuard::taken(held, &self.door)?;
+        self.door.admit(cell.owner())?;
         Ok(step(&mut cell))
     }
 
