@@ -246,4 +246,4 @@ model ignores { ..tally_paths; const IGNORES = true; properties = [State::told_a
 model restarts_part { ..tally_paths; const RESTARTS_PART = true; properties = [State::told_after_save_in_fill]; expect = property(State::told_after_save_in_fill); }
 model silent { ..tally_paths; const SILENT = true; properties = [State::told_after_save]; expect = property(State::told_after_save); }
 model never_waits { ..tally_paths; const NO_PAUSE = true; properties = [State::waits]; expect = property(State::waits); }
-model tallies_driven { ..tallies; const BOUNDED = true; constraints = []; next = State::driven; }
+model tallies_driven { ..tallies; next = State::driven; }

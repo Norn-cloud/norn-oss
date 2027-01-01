@@ -1869,7 +1869,7 @@ impl Damage {
     fn done(desk: &mut Desk, record: usize, kind: u8) -> Outcome<Self> {
         let facts = |column: &str| [FACT_VALUES, column, "id"].map(quote_identifier);
         let [table, column, key] = match kind {
-            0 => paper_body(desk)?,
+            0 => paper_column(desk, "body")?,
             1 => facts("hash"),
             _ => facts("commit_seq"),
         };

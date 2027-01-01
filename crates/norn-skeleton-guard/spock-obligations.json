@@ -93,7 +93,7 @@
       "State::one_content_per_stamp": "07d2a739b4c3244c6b81f99ea086867e8c5f645acab9ed3a74f85b81345cfaaf",
       "State::spoken": "800ff954a7fc06400f1ea775d7423f6d335723c7256a3c6e814404e69984e43e"
     },
-    "specification_sha256": "a3dd04da4318885d142f43c5213fba04faeb360568846387ded4d1aa5413d022"
+    "specification_sha256": "d56810e41bb4f6afd9247b0d0f3cc92031b98bc521301ce46d9876f638e630af"
   },
   "spock:prove:timers": {
     "model": "timers",

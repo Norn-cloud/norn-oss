@@ -41,7 +41,6 @@ function generate(spec, args, maxStates = "10000") {
 const step = (action, ...args) => ({ action, args });
 const apply = (cmd, g = 0, result = 1) => step("apply", cmd, g, result);
 const stage = (i, op = "Put") => step("stage", i, op);
-const saved = (first, second) => [step("begin", first, second), "commit", "publish"];
 const schedule = (right, delay) => step("schedule", right, delay);
 
 const LIVE_DRIVERS = {
@@ -89,24 +88,6 @@ const LIVE_DRIVERS = {
     target: "lib",
     test: "suites::kept_counts::tallies_trace::trace_tallies",
     model: "tallies_driven",
-    extra: [
-      ["fill", "fill", ...saved(1, 1), "read", ...saved(0, 1), "read"],
-      ["fill", "fill", ...saved(1, 1), "read", ...saved(1, 0), "read"],
-      ["fill", ...saved(1, 1), "fill", "read", ...saved(1, 0), "read"],
-      [...saved(1, 1), "fill", ...saved(0, 1), "fill", "read"],
-      [...saved(0, 1), "fill", ...saved(1, 0), "fill", "read"],
-      ...[0, 1, 2, 3, 4, 5].map(stops => ["fill", "fill", ...saved(1, 1),
-        ...Array.from({ length: stops + 1 }, () => [step("begin", 0, 0), "undo"]).flat(), "read", ...saved(1, 0), "read"]),
-      ["fill", step("begin", 1, 1), "undo", "fill", "read"],
-      [...saved(1, 1), "fill", "fail", "read", "fill", "fill", "read"],
-      [...saved(1, 1), "fill", "fail", "fail", "wait", "read", ...saved(0, 1), "fill", "fill", "read"],
-      ["fail", "fill", "fail", ...saved(1, 1), "fill", "fill", "read"],
-      ...[[false, false], [false, true], [true, false], [true, true]].flatMap(([second, counted]) => [
-        ["fill", "fill", step("outside", second, 1, counted), "read", "fill", "fill", "read"],
-        ["fill", step("outside", second, 1, counted), "fill", "fill", "read"],
-        ["fill", "fill", step("outside", second, 1, counted), ...saved(1, 1), "read", "fill", "fill", "read"],
-      ]),
-    ],
   },
 };
 
@@ -136,15 +117,65 @@ function observe(model, steps) {
   return observations;
 }
 
+const SEEN = ["at", "kept", "rows", "stage"];
+const OBSERVED = { begin: [], commit: [], read: [...SEEN, "reader"].sort() };
+
+function replayHistories(name) {
+  const { pkg, target, test, model } = LIVE_DRIVERS[name];
+  const args = ["trace", "verification/kernel-v2/models/" + name + ".spock", "-", "--model", model, "--json"];
+  const check = (steps, status) => {
+    const input = steps.map(s => JSON.stringify(s)).join("\n") + "\n";
+    const result = spawnSync(spock, args, { cwd: root, input, encoding: "utf8" });
+    if (result.error) throw result.error;
+    assert.equal(result.status, status, result.stderr + result.stdout.slice(0, 2000) + "\n" + input);
+    return JSON.parse(result.stdout);
+  };
+  const start = performance.now();
+  const histories = [];
+  for (const observed of driver(pkg, target, test, "")()) {
+    if (observed.action === "init") histories.push([]);
+    histories.at(-1).push(observed);
+  }
+  assert.equal(histories.length, 2048);
+  const seen = new Set();
+  let leaves;
+  let refused = 0;
+  for (const steps of histories) {
+    for (const { action, state } of steps) {
+      assert.deepEqual(Object.keys(state).sort(), OBSERVED[action] ?? SEEN);
+      if (state.kept && !state.kept.at) assert.deepEqual(state.kept, { total: 0, upto: 0 });
+    }
+    const report = check(steps, 0);
+    assert.equal(report.outcome.kind, "matches");
+    assert.equal(report.matched, steps.length);
+    for (const action of report.coverage.actions) seen.add(action);
+    leaves = new Set(report.coverage.leaf_actions);
+    const last = steps.at(-1);
+    if (refused < 16 && last.state.reader.said > 0) {
+      const wrong = structuredClone(last);
+      wrong.state.reader.said += 1;
+      assert.equal(check([...steps.slice(0, -1), wrong], 14).outcome.line, steps.length);
+      refused += 1;
+    }
+  }
+  assert.equal(refused, 16);
+  assert.deepEqual(seen, leaves);
+  console.log(name, histories.length, "histories", seen.size, "actions", Math.round(performance.now() - start), "ms");
+}
+
 let executed = 0;
 for (const model of targets) {
-  const { extra, model: driven } = LIVE_DRIVERS[model];
+  if (LIVE_DRIVERS[model].model) {
+    replayHistories(model);
+    executed += 1;
+    continue;
+  }
+  const { extra } = LIVE_DRIVERS[model];
   const spec = "verification/kernel-v2/models/" + model + ".spock";
-  const args = ["--model", driven ?? model, "--json"];
+  const args = ["--model", model, "--json"];
   const generated = generate(spec, args);
   assert.equal(generated.covered_actions.length, generated.total_leaf_actions);
-  const mixed = driven ? JSON.parse(run(spock, ["trace", "gen", spec, ...args, "--strategy", "random", "--count", "24", "--steps", "14", "--seed", "1"])).traces : [];
-  const tests = [...generated.traces, ...mixed].map(({ events }) => {
+  const tests = generated.traces.map(({ events }) => {
     assert.ok(events.length >= 2);
     return events.slice(1).map(s => step(s.action.split("::").at(-1), ...(s.args ?? [])));
   });
@@ -178,24 +209,7 @@ for (const model of targets) {
       }
     }
     const required = [...new Set(steps.map(s => s.action))].join(",");
-    const fields = driven ? [] : ["--require-all-fields"];
-    const report = JSON.parse(run(spock, ["trace", spec, "-", ...args, ...fields, "--require-actions", required], lines.join("\n") + "\n"));
-    if (model === "tallies") {
-      for (const [at, { action }] of steps.entries()) {
-        const told = Object.keys(states[at + 1]).sort();
-        assert.deepEqual(told, ["begin", "commit"].includes(action) ? [] : action === "read" ? ["at", "kept", "reader", "rows", "stage"] : ["at", "kept", "rows", "stage"]);
-        const { kept } = states[at + 1];
-        assert.ok(!kept || kept.at || kept.upto === 0 && kept.total === 0);
-      }
-    }
-    if (model === "tallies" && steps.at(-1).action === "read") {
-      const { said } = states.at(-1).reader;
-      const wrong = { ...steps.at(-1), state: { ...states.at(-1), reader: { ...states.at(-1).reader, said: said + 1 } } };
-      const refused = spawnSync(spock, ["trace", spec, "-", ...args],
-        { cwd: root, input: [...lines.slice(0, -1), JSON.stringify(wrong)].join("\n") + "\n", encoding: "utf8" });
-      assert.equal(refused.status, 14, refused.stderr);
-      assert.equal(JSON.parse(refused.stdout).outcome.line, lines.length);
-    }
+    const report = JSON.parse(run(spock, ["trace", spec, "-", ...args, "--require-all-fields", "--require-actions", required], lines.join("\n") + "\n"));
     elapsed += performance.now() - start;
     assert.equal(report.outcome.kind, "matches");
     assert.equal(report.matched, lines.length);
