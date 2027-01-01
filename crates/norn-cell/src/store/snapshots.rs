@@ -19,6 +19,7 @@ pub struct SnapshotSource {
     served: Arc<Mutex<Option<Served>>>,
     catalog: Arc<Mutex<Option<crate::disclosure::CachedCatalog>>>,
     counts: crate::kept_count::ShownCounts,
+    tallies: crate::kept_tally::ShownTallies,
 }
 
 fn moved() -> CellError {
@@ -35,9 +36,12 @@ impl<E: SqlEngine> HostStore<E> {
         self.serve_model();
         let counts = Arc::clone(&self.shown_counts);
         self.show_counts();
+        let tallies = Arc::clone(&self.shown_tallies);
+        self.show_tallies();
         Some(SnapshotSource {
             engine,
             counts,
+            tallies,
             served: Arc::clone(&self.served),
             catalog: Arc::clone(&self.disclosure_catalog),
         })
@@ -72,6 +76,7 @@ impl SnapshotSource {
         let mut store = HostStore::unverified(E::open_reader(&self.engine)?, served.model);
         store.disclosure_catalog = Arc::clone(&self.catalog);
         store.shown_counts = Arc::clone(&self.counts);
+        store.shown_tallies = Arc::clone(&self.tallies);
         Ok(store)
     }
 

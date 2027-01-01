@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use http::StatusCode;
 mod authority;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod kept;
 pub mod opening;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod pages;
@@ -217,6 +219,8 @@ pub(crate) struct ViewIndex {
     goals: BTreeMap<String, Option<GoalIr>>,
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     objects: BTreeMap<String, ViewObjectDescriptor>,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    tallies: BTreeMap<String, norn_cell::TallyPlan>,
     #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
     objects: BTreeSet<String>,
     declared_object_types: Vec<String>,
@@ -317,7 +321,17 @@ impl ViewIndex {
             .collect();
         #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
         let _ = (receipt, build_object_descriptor);
+        #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+        let tallies = views
+            .iter()
+            .filter_map(|(id, view)| {
+                let object = objects.get(view.from.0.as_str())?;
+                Some((id.clone(), kept::tally_plan(view, object)?))
+            })
+            .collect();
         Ok(Self {
+            #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+            tallies,
             #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
             receipt: receipt.to_owned(),
             decision: std::sync::Mutex::default(),
@@ -349,6 +363,21 @@ impl ViewIndex {
         self.objects
             .contains(view.from.0.as_str())
             .then_some((view, ViewObjectDescriptor))
+    }
+
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    fn tally(&self, view_id: &str) -> Option<&norn_cell::TallyPlan> {
+        self.tallies.get(view_id)
+    }
+
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    pub(crate) fn tally_plans(&self) -> Vec<norn_cell::TallyPlan> {
+        self.tallies.values().cloned().collect()
+    }
+
+    #[cfg(not(all(feature = "datafusion", not(target_arch = "wasm32"))))]
+    pub(crate) const fn tally_plans(&self) -> Vec<norn_cell::TallyPlan> {
+        Vec::new()
     }
 
     pub(crate) fn goal(&self, goal_id: &str) -> Option<&GoalIr> {
@@ -783,6 +812,11 @@ fn read_view<E: SqlEngine>(reading: &Reading<'_, E>) -> Result<Read, Refusal> {
     };
     let mut labels = pages::Labels::new(reading.view, reading.object, grants, reading.opened, key)
         .with_identity(reading.object, &identity);
+    match kept::read_kept(reading, &labels, execute) {
+        Ok(Some(read)) => return Ok(read),
+        Ok(None) => {}
+        Err(refusal) => kept::report_unanswered(reading, &refusal)?,
+    }
     for _ in 0..VIEW_ATTEMPTS {
         if let Some(read) = run_datafusion_view(reading, &mut labels)? {
             return Ok(read);
@@ -822,7 +856,8 @@ fn run_datafusion_view<E: SqlEngine>(
     }
     let open = open_columns(view, &closed);
     let grouped = norn_olap_datafusion::v2_view::grouped(view);
-    let (mut paged, mut budget, mut kept) = (None, pages::Budget::new(), 0_usize);
+    let (mut paged, mut budget, mut kept) =
+        (None, pages::Budget::within(host.scanned_records), 0_usize);
     let mut reduce = |rows: &[pages::SourceRow], examined, version| {
         budget.charge_records(examined)?;
         let fresh = rows.get(std::mem::take(&mut kept)..).unwrap_or_default();
@@ -1509,6 +1544,7 @@ fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) 
             "the view reads data the caller may not see",
             format!("{view_id} reads data whose markings the caller's clearance does not reveal"),
         ),
+        ViewError::Kept(_) => Refusal::host(error),
         other @ (ViewError::NoColumns
         | ViewError::HopUnsupported(_)
         | ViewError::Admit(_)

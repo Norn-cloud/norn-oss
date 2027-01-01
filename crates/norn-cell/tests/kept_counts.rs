@@ -12,7 +12,9 @@ use crate::record_proof::{Checked, Place, Receipted, older_hashes, older_records
 use crate::system::{
     DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, MARKING_SNAPSHOT, VERSIONS,
 };
-use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
+use crate::test_door::{
+    BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged, with_failed_fill,
+};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,19 +32,23 @@ use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
     MAIN_WORLD, MarkingDeclassification, Model, Portion, ProofStep, StoreOptions,
 };
+use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
-use norn_ir::{ArtifactEnvelope, InterfaceDef, MarkingIr, ObjectTypeDef, RuntimeValue};
+use norn_ir::{
+    ArtifactEnvelope, FactChange, InterfaceDef, MarkingIr, ObjectTypeDef, ObjectTypeName,
+    RuntimeValue,
+};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use norn_projections::sqlite_ddl::{ID_COLUMN, quote_identifier};
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, install_input, put_row, writes_batch};
 
-type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
-const PAPER: &str = "desk.Paper";
-const MEMO: &str = "desk.Memo";
-const SOURCE: &str = "desk.Source";
+pub(super) const PAPER: &str = "desk.Paper";
+pub(super) const MEMO: &str = "desk.Memo";
+pub(super) const SOURCE: &str = "desk.Source";
 const FILED: &str = "desk.Filed";
 const TYPES: [&str; 3] = [PAPER, MEMO, SOURCE];
 const MARKS: [&str; 2] = ["desk.first", "desk.second"];
@@ -84,6 +90,7 @@ struct Edition {
     added: usize,
     marks_code: bool,
     marks_interface: bool,
+    reviews_memo: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -91,9 +98,16 @@ enum Change {
     AddField,
     MarkCode,
     MarkInterface,
+    ReviewMemo,
 }
 
-const CHANGES: [Change; 3] = [Change::AddField, Change::MarkCode, Change::MarkInterface];
+const CHANGES: [Change; 4] = [
+    Change::AddField,
+    Change::MarkCode,
+    Change::MarkInterface,
+    Change::ReviewMemo,
+];
+const TOO_FINE: &str = "fine";
 
 fn record_id(record: usize, accents: bool) -> String {
     let accent = if accents && record.is_multiple_of(3) {
@@ -102,6 +116,29 @@ fn record_id(record: usize, accents: bool) -> String {
         ""
     };
     format!("r{record:04}{accent}")
+}
+
+fn measures(body: &str) -> Vec<(String, RuntimeValue)> {
+    let size = body.bytes().map(i64::from).sum::<i64>();
+    let signed = if size % 2 == 0 { size } else { -size };
+    let amount = format!(
+        "{}{}.{:02}",
+        if signed < 0 { "-" } else { "" },
+        size / 7,
+        size % 100
+    ) + if body == TOO_FINE { "5" } else { "" };
+    let team = ["north", "caf\u{e9}", "cafe\u{301}"]
+        [usize::from(size % 3 == 0) + usize::from(size % 5 == 0)];
+    let all = [
+        ("team", RuntimeValue::from(team)),
+        ("hours", RuntimeValue::from(signed)),
+        ("amount", RuntimeValue::from(amount.as_str())),
+    ];
+    all.into_iter()
+        .zip([4, 5, 7])
+        .filter(|(_, every)| size % every != 0)
+        .map(|((name, value), _)| (name.to_owned(), value))
+        .collect()
 }
 
 fn marking(id: &str) -> Json {
@@ -114,7 +151,12 @@ fn text(id: &str, markings: &[&str]) -> Json {
 
 fn object_types(added: usize) -> Vec<Json> {
     let code = json!({"id": "code", "type": {"kind": "text"}});
-    let mut paper = vec![code, text("body", &MARKS)];
+    let hours =
+        json!({"id": "hours", "type": {"kind": "integer"}, "constraints": {"nullable": true}});
+    let amount = json!({"id": "amount", "type": {"kind": "decimal", "scale": 2},
+        "constraints": {"nullable": true}});
+    let team = text("team", &[]);
+    let mut paper = vec![code, text("body", &MARKS), team, hours, amount];
     paper.extend((0..added).map(|index| text(&format!("added{index}"), &[])));
     let [first, second] = MARKS;
     vec![
@@ -154,11 +196,22 @@ fn artifacts(edition: Edition) -> Vec<Json> {
     }
     payloads.push(json!({"entityVersion": "2.0", "interface": {"name": FILED, "markings": whole}}));
     payloads.push(json!({"entityVersion": "2.0", "markings": MARKS.map(marking)}));
-    payloads
+    let mut documents = payloads
         .iter()
         .enumerate()
         .map(|(index, payload)| envelope(&format!("desk.part{index}.entity"), payload))
-        .collect()
+        .collect::<Vec<_>>();
+    if edition.reviews_memo {
+        let review = json!({"subjectType": MEMO, "graphProperty": "evidence",
+            "keys": {"memo": "subject"}, "inputs": {}, "confirmations": {}});
+        let extensions = json!({V2_EXTENSION_SLOT: {"action": {"review": review}}});
+        let mut action = envelope("desk.review.action", &json!({"extensions": extensions}));
+        if let Some(action) = action.as_object_mut() {
+            action.insert("kind".to_owned(), json!("action"));
+        }
+        documents.push(action);
+    }
+    documents
 }
 
 fn model(edition: Edition) -> Outcome<Model> {
@@ -292,11 +345,12 @@ impl Desk {
     fn record(&self, record: usize, body: &str) -> FactWriteRow {
         let key = self.id(record);
         let written = if self.accents { "e\u{301}" } else { "" };
-        let [code, body] = [key.as_str(), body].map(|text| format!("{text}{written}"));
-        let fields = [("code", code), ("body", body)];
+        let [code, text] = [key.as_str(), body].map(|text| format!("{text}{written}"));
+        let fields = [("code", code), ("body", text)];
         let values =
             fields.map(|(name, value)| (name.to_owned(), RuntimeValue::from(value.as_str())));
-        put_row(Self::kind(record), key, BTreeMap::from(values))
+        let values = values.into_iter().chain(measures(body)).collect();
+        put_row(Self::kind(record), key, values)
     }
 
     fn batch(&mut self, writes: Vec<FactWriteRow>) -> CommitBatch {
@@ -348,7 +402,19 @@ impl Desk {
             };
             rows.insert(record, row);
         }
+        let set = draw(tc, 0..RECORDS);
+        let key = self.id(set);
+        let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
+        let sets = live && !rows.contains_key(&set) && draw(tc, 0..2_u8) == 0;
         let mut batch = self.batch(rows.into_values().collect());
+        if sets {
+            batch.facts.push(FactChange::Set {
+                object_type: ObjectTypeName(Self::kind(set).to_owned()),
+                key,
+                property: PropertyId("hours".to_owned()),
+                value: RuntimeValue::from(draw(tc, 0..1_000_i64)),
+            });
+        }
         let read = (0..MARKS.len())
             .filter(|_| draw(tc, 0..3_u8) == 0)
             .filter_map(|mark| ["first", "second"].get(mark))
@@ -419,16 +485,18 @@ impl Desk {
         self.reopen()
     }
 
-    fn damage_markings(&mut self, tc: &TestCase) -> Outcome<()> {
+    fn damage_markings(&mut self, tc: &TestCase) -> Outcome<BTreeSet<usize>> {
         let other = NativeEngine::open(&self.path, Self::options())?;
+        let mut damaged = BTreeSet::new();
         for _ in 0..draw(tc, 1..6_usize) {
             let change = DAMAGE
                 .get(draw(tc, 0..DAMAGE.len()))
                 .ok_or("marking damage")?;
-            let key = self.id(draw(tc, 0..RECORDS));
-            other.execute(change, &[SqlValue::from(key)])?;
+            let record = draw(tc, 0..RECORDS);
+            other.execute(change, &[SqlValue::from(self.id(record))])?;
+            damaged.insert(record);
         }
-        Ok(())
+        Ok(damaged)
     }
 
     fn forget_saved_counts(&self) -> Outcome<()> {
@@ -477,6 +545,7 @@ impl Desk {
             }
             Change::MarkCode => self.edition.marks_code = true,
             Change::MarkInterface => self.edition.marks_interface = true,
+            Change::ReviewMemo => self.edition.reviews_memo = true,
         }
         self.install()
     }
@@ -517,6 +586,7 @@ impl Desk {
     }
 
     fn count_some(&mut self, tc: &TestCase) -> Outcome<()> {
+        super::kept_tallies::drawn_fill(self.store()?, tc)?;
         for _ in 0..draw(tc, 1..4_usize) {
             let _step = self.drawn_turn(tc)??;
         }
@@ -547,6 +617,7 @@ impl Desk {
     }
 
     fn finish_counting(&mut self) -> Outcome<()> {
+        super::kept_tallies::fill(self.store()?)?;
         let now = self.clock;
         let store = self.store()?;
         for _ in 0..STEPS_TO_FINISH {
@@ -612,6 +683,67 @@ impl Desk {
         Ok(())
     }
 
+    fn write_too_fine(&mut self, tc: &TestCase) -> Outcome<()> {
+        let record = draw(tc, 0..RECORDS);
+        let read: [&[&str]; 3] = [&[], &["first"], &["first", "second"]];
+        let read = read.get(draw(tc, 0..read.len())).ok_or("read")?;
+        self.save_record(record, TOO_FINE, read)?;
+        let _counted = self.same_as_full_count()?;
+        self.save_record(record, "seed", &[])
+    }
+
+    fn write_beside_an_older_snapshot(&mut self, tc: &TestCase) -> Outcome<()> {
+        self.finish_counting()?;
+        let (source, mut readers) = self.beside.take().ok_or("no reads beside the saves")?;
+        let [older, newer] = &mut readers;
+        let _definitions = source.begin(older, Duration::from_secs(600))?;
+        let before = Self::saved_by(older)?;
+        let asked_early = draw(tc, 0..2_u8) == 0;
+        if asked_early {
+            Self::tallied_as(older, &before, true)?;
+        }
+        self.write(tc)?;
+        Self::tallied_as(older, &before, false)?;
+        let _definitions = source.begin(newer, Duration::from_secs(600))?;
+        let after = Self::saved_by(newer)?;
+        Self::tallied_as(newer, &after, true)?;
+        Self::tallied_as(older, &before, false)?;
+        assert!(older.end_snapshot() && newer.end_snapshot());
+        self.beside = Some((source, readers));
+        Ok(())
+    }
+
+    fn saved_by(store: &HostStore) -> Outcome<Vec<(&'static str, Vec<ObjectRecord>)>> {
+        TYPES
+            .iter()
+            .map(|object_type| {
+                let rows = store
+                    .read()
+                    .list_after(MAIN_WORLD, object_type, None, 1_000)?;
+                Ok((*object_type, rows))
+            })
+            .collect()
+    }
+
+    fn tallied_as(
+        store: &HostStore,
+        saved: &[(&'static str, Vec<ObjectRecord>)],
+        kept: bool,
+    ) -> Outcome<()> {
+        let authority = store.issue_caller_authority(AuthorityGrants {
+            principal: "reader".to_owned(),
+            clearance: ClassificationLabel::default(),
+            roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
+            declassifications: BTreeSet::new(),
+        });
+        let nothing: &[String] = &[];
+        let asked = (&authority, nothing);
+        let shown = super::kept_tallies::kept_plans(store, asked)?;
+        assert_eq!(shown.iter().any(|shown| *shown), kept);
+        let _rows = super::kept_tallies::same_as_full_scan(store, asked, saved)?;
+        Ok(())
+    }
+
     fn same_as_full_count(&mut self) -> Outcome<usize> {
         let counted = self.beside_as_full_count(0)?;
         if self.both {
@@ -664,9 +796,24 @@ impl Desk {
                         declassifications: BTreeSet::new(),
                     })
                 });
+                let mut read = if scope == SCOPE {
+                    let read = super::kept_tallies::same_as_full_scan(
+                        store,
+                        (&authority, &reveals),
+                        &saved,
+                    )?;
+                    let kept = super::kept_tallies::kept_plans(store, (&authority, &reveals))?;
+                    let asked = (&authority_beside, reveals.as_slice());
+                    let shown = super::kept_tallies::kept_plans(beside, asked)?;
+                    assert_eq!(shown, kept, "the kept totals beside the saves");
+                    let _rows = super::kept_tallies::same_as_full_scan(beside, asked, &saved)?;
+                    read
+                } else {
+                    BTreeMap::new()
+                };
                 for (object_type, rows) in &saved {
                     let rows = rows.iter().collect::<Vec<_>>();
-                    let mut classified = None;
+                    let mut classified = read.remove(object_type);
                     for hidden in [None, Some(MEMO), Some(PAPER)] {
                         let reads = |name: &str, _: &str| (hidden != Some(name), true);
                         let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
@@ -714,7 +861,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.finish_counting()?;
     }
     for _ in 0..draw(tc, 4..16_usize) {
-        match draw(tc, 0..14_u8) {
+        match draw(tc, 0..15_u8) {
             0 => desk.repeat()?,
             1 => desk.stop_inside_a_write(tc)?,
             2 => desk.reopen()?,
@@ -726,11 +873,28 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             5 => desk.count_some(tc)?,
             6 => desk.finish_counting()?,
             7 | 8 => desk.release_code(tc)?,
+            9 => desk.write_too_fine(tc)?,
+            10 => desk.write_beside_an_older_snapshot(tc)?,
             _ => desk.write(tc)?,
         }
         desk.both = draw(tc, 0..2_u8) == 0;
         let _counted = desk.same_as_full_count()?;
     }
+    desk.finish_counting()?;
+    if draw(tc, 0..2_u8) == 0 {
+        desk.repeat()?;
+        desk.write(tc)?;
+        assert!(super::kept_tallies::is_filled(desk.store()?)?);
+        let _counted = desk.same_as_full_count()?;
+        desk.finish_counting()?;
+    }
+    assert_eq!(desk.store()?.next_turn(), None);
+    NativeEngine::open(&desk.path, Desk::options())?.execute_batch(
+        "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
+                DELETE FROM _norn_meta WHERE key = 'outside'",
+    )?;
+    assert!(desk.store()?.wants_tally_plans()?);
+    assert!(desk.store()?.next_turn().is_some());
     desk.finish_counting()?;
     desk.both = true;
     let questions = SHOWN
@@ -750,7 +914,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.release_code(tc)?;
         assert_eq!(desk.same_as_full_count()?, questions);
     }
-    desk.damage_markings(tc)?;
+    let damaged = desk.damage_markings(tc)?;
     if draw(tc, 0..3_u8) == 0 {
         desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
     } else {
@@ -759,6 +923,13 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     }
     desk.finish_counting()?;
     assert_eq!(desk.same_as_full_count()?, questions);
+    for record in damaged {
+        for body in ["again", "seed"] {
+            let _refused = desk.save_record(record, body, &[]).is_err();
+            assert!(super::kept_tallies::is_filled(desk.store()?)?);
+        }
+    }
+    let _counted = desk.same_as_full_count()?;
     Ok(())
 }
 
@@ -889,6 +1060,42 @@ fn a_kept_total_is_the_full_count_for_every_reader_after_every_change() {
     });
 }
 
+fn a_failed_fill_starts_from_nothing(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
+    super::kept_tallies::fill_some(desk.store()?, draw(tc, 0..4_usize))?;
+    for _ in 0..draw(tc, 1..3_usize) {
+        let store = desk.store()?;
+        assert!(with_failed_fill(|| store.fill_next_tallies())?);
+    }
+    let fresh = draw(tc, SEEDED.saturating_add(1)..RECORDS);
+    desk.save_record(fresh, "seed", &[])?;
+    let _counted = desk.same_as_full_count()?;
+    super::kept_tallies::fill_some(desk.store()?, draw(tc, 0..4_usize))?;
+    for _ in 0..draw(tc, 1..4_usize) {
+        let end = draw(tc, 1..5_usize).saturating_mul(50);
+        let record = end.saturating_sub(draw(tc, 0..2_usize));
+        desk.save_record(record, &draw(tc, "[a-z]{1,4}"), &[])?;
+    }
+    desk.write(tc)?;
+    let _counted = desk.same_as_full_count()?;
+    super::kept_tallies::fill(desk.store()?)?;
+    let _counted = desk.same_as_full_count()?;
+    desk.reopen()?;
+    super::kept_tallies::fill_some(desk.store()?, 0)?;
+    desk.save_record(fresh.saturating_sub(1), "seed", &[])?;
+    super::kept_tallies::fill(desk.store()?)?;
+    let _counted = desk.same_as_full_count()?;
+    Ok(())
+}
+
+#[test]
+fn a_kept_sum_starts_from_nothing_after_a_failed_fill() {
+    assert_hegel(12, |tc| {
+        a_failed_fill_starts_from_nothing(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::open(&folder.path().join("cell.sqlite"), false)?;
@@ -962,7 +1169,8 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
         let [unmarked, ..] = SHOWN;
         let listed = desk.listed_without(unmarked, &key)?;
         desk.save_record(other, body, read)?;
-        if !desk.edition.marks_code && !desk.edition.marks_interface {
+        let edition = desk.edition;
+        if !edition.marks_code && !edition.marks_interface && !edition.reviews_memo {
             let left = desk.listed_without(unmarked, &key)?;
             assert_eq!(left.checked_add(1), Some(listed));
         }

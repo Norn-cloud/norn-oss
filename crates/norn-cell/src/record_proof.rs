@@ -544,13 +544,17 @@ impl<E: SqlEngine> HostStore<E> {
     pub fn has_unproven_records(&self) -> bool {
         let proofs = self.record_proofs.borrow();
         self.has_uncounted_records()
+            || self.has_unfilled_tallies()
             || !proofs.serves(self.model.model_hash())
             || (!proofs.again && !matches!(proofs.walk, Walk::Rested { .. }))
     }
 
     #[must_use]
     pub fn next_turn(&self) -> Option<Duration> {
-        if self.has_uncounted_records() {
+        if self.has_uncounted_records()
+            || self.has_unfilled_tallies()
+            || self.has_unplanned_tallies()
+        {
             Some(COUNTING_TURN)
         } else {
             self.has_unproven_records().then_some(CHECKING_TURN)
@@ -577,6 +581,9 @@ impl<E: SqlEngine> HostStore<E> {
                     Portion::Last(step)
                 }
             });
+        }
+        if self.fill_next_tallies()? {
+            return Ok(Portion::Counting);
         }
         let receipts = RefCell::default();
         let reader = self

@@ -256,6 +256,9 @@ fn a_parallel_read_answers_as_one_state_between_its_start_and_its_end(tc: hegel:
                 ),
             }
             confirmed.fetch_add(1, Ordering::AcqRel);
+            if *value > 2 {
+                finish_counting(&cell);
+            }
             states.lock().unwrap().push(alone());
         }
         drop(writing);

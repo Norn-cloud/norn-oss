@@ -184,6 +184,46 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(catalog)
     }
 
+    pub(super) fn plan_tallies(&self) -> Result<(), Refusal> {
+        let _epoch = self.definition_read()?;
+        let (identity, kept) = {
+            let cell = self.cell()?;
+            let store = cell.owner();
+            if !store.wants_tally_plans().map_err(Refusal::host)? {
+                return Ok(());
+            }
+            let reader = store.read();
+            let identity = reader
+                .active_definitions_identity()
+                .map_err(Refusal::host)?;
+            let kept = match &identity {
+                Some((version, receipt)) if self.compiled_pack_for_receipt(receipt).is_none() => {
+                    reader
+                        .installed_definitions(Some(*version))
+                        .map_err(Refusal::host)?
+                }
+                Some(_) | None => None,
+            };
+            (identity, kept)
+        };
+        let plans = match (&identity, kept) {
+            (Some((_, receipt)), Some(installed)) => {
+                crate::view_routes::ViewIndex::from_canonical_set(receipt, &installed.canonical_set)
+                    .map(|index| index.tally_plans())
+                    .unwrap_or_default()
+            }
+            (Some((_, receipt)), None) => self
+                .compiled_pack_for_receipt(receipt)
+                .map(|pack| pack.views().tally_plans())
+                .unwrap_or_default(),
+            (None, _) => Vec::new(),
+        };
+        self.cell()?
+            .owner()
+            .plan_tallies(identity.as_ref(), plans)
+            .map_err(Refusal::host)
+    }
+
     fn view_index_at(
         &self,
         reader: &HostReader<'_, E>,

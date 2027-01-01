@@ -14,6 +14,9 @@ macro_rules! forward_engine_metadata {
             self.inner.platform_table_globs()
         }
         norn_cell::forward_sql_read_isolation!(inner);
+        fn external_data_version(&self) -> Result<Option<u64>, CellError> {
+            self.inner.external_data_version()
+        }
         fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
             self.inner.read_cache_revision()
         }
@@ -85,6 +88,8 @@ mod catalog_counts;
 #[cfg(not(target_arch = "wasm32"))]
 mod earlier_reads;
 mod host_perimeter;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod kept_reports;
 #[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
 mod live_updates;
