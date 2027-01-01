@@ -200,9 +200,11 @@ sources = [
     "crates/norn-authz/src/pdp.rs",
     "crates/norn-authz/src/principal_inputs.rs",
     "crates/norn-authz/src/request.rs",
+    "crates/norn-cell-wasm/src/query.rs",
     "crates/norn-cell/src/disclosure/mod.rs",
     "crates/norn-checker/src/ifc/mod.rs",
     "crates/norn-checker/src/ifc/v2/lattice.rs",
+    "crates/norn-checker/src/ifc/v2/row_projection.rs",
     "crates/norn-kernel/src/action_commit/v2_confidential.rs",
     "crates/norn-kernel/src/action_commit/v2_labels.rs",
     "crates/norn-kernel/src/action_commit/v2_sources.rs",
@@ -216,6 +218,7 @@ units = [
     "crates/norn-checker/src/ifc/flow_core.rs",
     "crates/norn-checker/src/ifc/v2/coverage_core.rs",
     "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+    "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
     "crates/norn-kernel/src/action_commit/ifc_core.rs",
     "spock:prove:approval",
     "spock:prove:visibility",
@@ -236,6 +239,7 @@ gap = "Credential and policy translation, release authorization and two-run cove
 "crates/norn-checker/src/ifc/flow_core.rs#closure_rows" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::new"]
 "crates/norn-checker/src/ifc/flow_core.rs#flows" = ["crates/norn-checker/src/ifc/mod.rs::ClassificationLabel::flows_to"]
 "crates/norn-checker/src/ifc/v2/coverage_core.rs#covers_bits" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::flows_to"]
+"crates/norn-checker/src/ifc/v2/row_projection_core.rs#project_row" = ["crates/norn-cell/src/disclosure/mod.rs::Projection::project_classified", "crates/norn-cell-wasm/src/query.rs::visible"]
 "crates/norn-kernel/src/action_commit/ifc_core.rs#link_edge_visible" = ["crates/norn-kernel/src/action_commit/v2_labels.rs::check_link_edge_visible"]
 
 [layers.commit]
@@ -322,6 +326,9 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
 sources = [
+    "crates/norn-cell-rivet/src/fork_host.rs",
+    "crates/norn-cell-rivet/src/fork_registry.rs",
+    "crates/norn-cell-rivet/src/home.rs",
     "crates/norn-cell/src/added_fields.rs",
     "crates/norn-cell/src/companion.rs",
     "crates/norn-cell/src/engine.rs",
@@ -355,6 +362,8 @@ sources = [
     "crates/norn-cell/src/write.rs",
 ]
 units = [
+    "crates/norn-cell-rivet/src/fork_core.rs",
+    "crates/norn-cell-rivet/src/seat_core.rs",
     "crates/norn-cell/src/companion_core.rs",
     "crates/norn-cell/src/count_groups.rs",
     "crates/norn-cell/src/history_selection.rs",
@@ -367,6 +376,14 @@ units = [
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
 
 [layers.durable.callers]
+"crates/norn-cell-rivet/src/fork_core.rs#advance" = ["crates/norn-cell-rivet/src/fork_registry.rs::next"]
+"crates/norn-cell-rivet/src/fork_core.rs#code" = ["crates/norn-cell-rivet/src/fork_registry.rs::write"]
+"crates/norn-cell-rivet/src/fork_core.rs#may_rest" = ["crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::sweep"]
+"crates/norn-cell-rivet/src/fork_core.rs#may_touch" = ["crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::touch"]
+"crates/norn-cell-rivet/src/fork_core.rs#stage_of" = ["crates/norn-cell-rivet/src/fork_registry.rs::record"]
+"crates/norn-cell-rivet/src/fork_core.rs#tidy" = ["crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::tidy_forks"]
+"crates/norn-cell-rivet/src/seat_core.rs#fits" = ["crates/norn-cell-rivet/src/fork_host.rs::HostSettings::read", "crates/norn-cell-rivet/src/home.rs::rows", "crates/norn-cell-rivet/src/home.rs::written"]
+"crates/norn-cell-rivet/src/seat_core.rs#seat" = ["crates/norn-cell-rivet/src/home.rs::standing"]
 "crates/norn-cell/src/companion_core.rs#padding" = ["crates/norn-cell/src/companion.rs::seal"]
 "crates/norn-cell/src/companion_core.rs#within" = ["crates/norn-cell/src/sight_restore.rs::StoredSights::through", "crates/norn-cell/src/sight_restore.rs::read_sights"]
 "crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"]
@@ -450,6 +467,7 @@ sources = [
     "crates/norn-cell-rivet/src/search_actor.rs",
     "crates/norn-cell/src/export.rs",
     "crates/norn-cell/src/lake_store/manifest.rs",
+    "crates/norn-cell/src/search/manifest.rs",
     "crates/norn-cell/src/search/scoring.rs",
     "crates/norn-cell/src/search/store.rs",
     "crates/norn-cell/src/search/types.rs",
@@ -463,11 +481,14 @@ units = [
     "crates/norn-cell/src/search/revision_core.rs",
     "crates/norn-cell/src/search/visibility_core.rs",
     "spock:projection",
+    "spock:prove:search-deletions",
 ]
 gap = "Index, incremental maintenance, top-k, aggregate and mirror observations at the authorized revision"
 
 [layers.derived.callers]
-"crates/norn-cell/src/search/revision_core.rs#selects_live_revision" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
+"crates/norn-cell/src/search/revision_core.rs#advance_deletion" = ["crates/norn-cell/src/search/manifest.rs::SearchManifest::record_tombstone", "crates/norn-cell/src/search/manifest.rs::recorded_deletions"]
+"crates/norn-cell/src/search/revision_core.rs#retains_deletion" = ["crates/norn-cell/src/search/manifest.rs::SearchManifest::validate_advance"]
+"crates/norn-cell/src/search/revision_core.rs#selects_live_revision" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized", "crates/norn-cell/src/search/store.rs::resolve_live_doc_refs"]
 "crates/norn-cell/src/search/visibility_core.rs#include_bound_document" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
 "crates/norn-cell/src/search/visibility_core.rs#scan_complete" = ["crates/norn-cell/src/search/scoring.rs::Bm25WandPlanner::can_prune"]
 "crates/norn-cell/src/search/visibility_core.rs#projected_fields_valid" = ["crates/norn-cell/src/search/types.rs::VisibilitySet::bind_projection"]
@@ -651,6 +672,30 @@ unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "protocol-fidelity"
 guard = "crate::live_delivery::passes"
 
+[mediation."crates/norn-cell-rivet/src/fork_host.rs::HostSettings::read -> std::fs::read_to_string"]
+layer = "durable"
+unit = "crates/norn-cell-rivet/src/seat_core.rs"
+law = "fork-isolation"
+guard = "crate::seat_core::fits"
+
+[mediation."crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::touch -> send"]
+layer = "durable"
+unit = "crates/norn-cell-rivet/src/fork_core.rs"
+law = "fork-isolation"
+guard = "crate::fork_core::may_touch"
+
+[mediation."crates/norn-cell-rivet/src/home.rs::rows -> query"]
+layer = "durable"
+unit = "crates/norn-cell-rivet/src/seat_core.rs"
+law = "fork-isolation"
+guard = "crate::seat_core::fits"
+
+[mediation."crates/norn-cell-rivet/src/home.rs::written -> serde_json::to_string"]
+layer = "durable"
+unit = "crates/norn-cell-rivet/src/seat_core.rs"
+law = "fork-isolation"
+guard = "crate::seat_core::fits"
+
 [mediation."crates/norn-cell-rivet/src/live.rs::Outlet::deliver -> send"]
 layer = "delivery"
 unit = "crates/norn-cell-rivet/src/live_delivery.rs"
@@ -823,6 +868,12 @@ guard = "crate::marking_evidence::raised_version"
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "classification-version"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/read/ledger.rs::HostReader::saved_at -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "strict-serializability"
 guard = "crate::history_selection::decode_high_water"
 
 [mediation."crates/norn-cell/src/read/late_markings.rs::HostReader::find_released -> query"]
@@ -1352,6 +1403,15 @@ forbid = "Reusing stale authority, acknowledging unflushed work, or losing pendi
 profiles = ["hosted"]
 layers = ["external", "delivery", "derived", "durable"]
 entries = ["actor CellActor.create", "actor CellActor.on_start", "actor CellActor.on_sleep", "actor CellActor.on_fetch_response", "actor CellActor.on_websocket", "actor CellActor.handle", "actor AnalyticsActor.create", "actor AnalyticsActor.on_fetch_response", "actor SearchActor.create", "actor SearchActor.on_fetch_response"]
+
+[features.hosted-fork]
+role = "Operator who holds the home signing key and the engine token"
+when = "The cell is certified, the runner enforces certificates and the source recorded this fork before the copy was made"
+success = "The copy records its source and base, drops the copied alarm and stands as a preview"
+forbid = "A copy acting as its source, a fork nobody requested, a copied timer or delivery firing, or a discarded fork returning"
+profiles = ["hosted"]
+layers = ["durable", "external"]
+entries = ["actor CellActor.on_fork"]
 
 [features.screen]
 role = "Authorized Studio operator"

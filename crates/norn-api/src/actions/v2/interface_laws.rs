@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell_wasm::{
-    ActionMsg, Authorize, Ctx, Definitions, Preflight, Principal, Row, Snapshot, decide,
+    ActionMsg, Authorize, Ctx, Definitions, Preflight, Principal, Row, Snapshot, call_input, decide,
 };
 use norn_ir::ObjectTypeName;
 use norn_kernel::ActionCallRecord;
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
-use super::SharedV2Pack;
+use super::{SharedV2Pack, resubmits};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -131,6 +131,7 @@ fn pick(pack: &SharedV2Pack, qty: i64) -> Preflight {
         consumed: &snapshot.consumed,
         now_ms: 10,
         authz: &Allow,
+        withheld: &|_| false,
     };
     decide(
         &ctx,
@@ -220,4 +221,28 @@ fn a_generated_edit_stays_in_the_ledger_of_its_record_type() {
             assert_eq!(kept, Ok(generated), "{field}");
         }
     });
+}
+
+#[test]
+fn a_resubmitted_call_has_the_same_input_and_any_ids_it_recorded() -> TestResult {
+    let ids = |bin: &str| BTreeMap::from([("bin".to_owned(), bin.to_owned())]);
+    let input = |qty: i64| BTreeMap::from([("qty".to_owned(), qty.into())]);
+    let asked = |bin: &str, qty: i64| ActionMsg {
+        action_id: "stock.pick".to_owned(),
+        ids: ids(bin),
+        input: input(qty),
+        idempotency_key: "once".to_owned(),
+    };
+    let mut call: ActionCallRecord = serde_json::from_value(json!({
+        "actionId": "stock.pick", "object": {"objectType": "stock.Bin", "key": "b1"},
+        "input": {}, "actor": "sam", "turn": "once", "transition": "pick", "from": "", "to": ""
+    }))?;
+    let repeats = [("b1", 5, true), ("b1", 6, false), ("b2", 5, false)];
+    norn_testkit::finite::check_property(repeats, |(bin, qty, same)| {
+        call.input = call_input(ids("b1"), input(5));
+        assert_eq!(resubmits(&call, &asked(bin, qty)), same, "{bin} {qty}");
+        call.input = input(5);
+        assert_eq!(resubmits(&call, &asked(bin, qty)), qty == 5, "{bin} {qty}");
+    });
+    Ok(())
 }

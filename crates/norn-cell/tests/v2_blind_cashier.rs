@@ -2,7 +2,7 @@ use crate::hegel_support::{assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
-use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
+use norn_cell::disclosure::{AuthorityGrants, DisclosedField, DisclosureRole};
 use norn_cell::{CellError, HostStore, Model, SqliteCell, StoreOptions};
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -23,6 +23,7 @@ use norn_kernel::{
     ACTION_CALL_TYPE, CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation,
     FactVersion, FactWrite,
 };
+use norn_testkit::finite::check_oracle;
 use serde_json::{Value, from_value, json};
 
 use crate::builders::{install_input, put_row, writes_batch};
@@ -64,6 +65,48 @@ fn cell() -> Result<Cell, Box<dyn std::error::Error>> {
     let opened = json!({"status": "open", "counted": null, "expected_balance": 1000, "variance": null});
     store.commit(&writes_batch(SCOPE, 2, vec![put_row(SHIFT, "s1", from_value(opened)?)]))?;
     Ok(SqliteCell::new(store, SCOPE, |_| ())?)
+}
+
+#[test]
+fn a_filtered_query_gives_the_listed_rows_that_match() -> Result<(), Box<dyn std::error::Error>> {
+    let cell = cell()?;
+    let treasury: norn_ir::MarkingIr = from_value(marking())?;
+    let clearances = [
+        ClassificationLabel::default(),
+        ClassificationLabel::from_marking(&treasury),
+    ];
+    let values = [
+        RuntimeValue::Null,
+        RuntimeValue::from("open"),
+        RuntimeValue::from("closed"),
+        RuntimeValue::from(1_000_i64),
+    ];
+    check_oracle(clearances, |clearance| {
+        let reader = cell.owner().issue_caller_authority(AuthorityGrants {
+            principal: "reader".to_owned(),
+            clearance,
+            roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
+            declassifications: BTreeSet::new(),
+        });
+        let view = cell.store().read(&reader);
+        let listed = view.list(SHIFT, None, 10)?;
+        assert_eq!(listed.len(), 1);
+        for name in [
+            "status",
+            "counted",
+            "expected_balance",
+            "variance",
+            "undeclared",
+        ] {
+            for value in &values {
+                let filter = BTreeMap::from([(name.to_owned(), value.clone())]);
+                let mut want = listed.clone();
+                want.retain(|row| row.fields().get(name).map(DisclosedField::value) == Some(value));
+                assert_eq!(view.query(SHIFT, &filter, None, 10)?, want, "{filter:?}");
+            }
+        }
+        Ok(())
+    })
 }
 
 #[rustfmt::skip]
@@ -178,7 +221,7 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     let check = |cell: &Cell, summary: &IfcSummary, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
         let types = cell.owner().model().action_catalog();
         attempt(|attempt| {
-            let slot = CallSlot::of(&record.action_id, &record.turn).read(attempt, cell)?.resolve(cell, record, delta)?;
+            let slot = CallSlot::of(&record.action_id, &record.turn).read(attempt, cell)?.resolve(cell, record, delta, delta)?;
             check_v2_commit(&V2CommitPlan {
             host: cell, slot: &slot, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
             rows: &read_at(version), links: &links, traced: &BTreeMap::new(), delta, claim_reads: reads, laws: &[], now_ms: 10, types: norn_kernel::KeyScope::Catalog(&types),
@@ -330,7 +373,7 @@ fn capture_counter(
         let delta = ClaimDelta::default();
         let slot = CallSlot::of(&call.action_id, &call.turn)
             .read(attempt, cell)?
-            .resolve(cell, call, &delta)?;
+            .resolve(cell, call, &delta, &delta)?;
         check_v2_commit(&V2CommitPlan {
             host: cell,
             slot: &slot,
@@ -1964,4 +2007,184 @@ fn inherited_affine_claims_canonicalize_to_storage_root() -> Result<(), Box<dyn 
     assert_eq!(reopened.owner().image()?, after_first);
     assert_legacy_leaf_claim_refuses_all_aliases(&mut reopened, &types, &policy)?;
     Ok(())
+}
+
+fn run_nullable_to_required_currency_upgrade(
+    stored_kind: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("currency-narrow.sqlite");
+    let ty_name = "ledger.Voucher";
+    let v1_def = json!({
+        "name": ty_name,
+        "properties": [
+            {"id": "currency", "type": {"kind": "text"}, "constraints": {"nullable": true}}
+        ]
+    });
+    let v2_def = json!({
+        "name": ty_name,
+        "properties": [
+            {
+                "id": "currency",
+                "type": {
+                    "kind": "enum",
+                    "values": [{"value": "EGP"}, {"value": "USD"}, {"value": "EUR"}]
+                },
+                "constraints": {}
+            }
+        ]
+    });
+    let (v1_model, v1_input) = entity_bundle(&[v1_def], "currency-v1", 1)?;
+    let (v2_model, v2_input) = entity_bundle(&[v2_def], "currency-v2", 2)?;
+    let store = HostStore::open(&path, v1_model.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(v1_model, v1_input, Some(0))?;
+
+    let stored_val = match stored_kind {
+        "valid" => RuntimeValue::String("EGP".to_owned()),
+        "lowercase" => RuntimeValue::String("egp".to_owned()),
+        "unknown" => RuntimeValue::String("ZZZ".to_owned()),
+        _ => RuntimeValue::Null,
+    };
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(ty_name, "v1"),
+            expected: FactVersion(0),
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([("currency".to_owned(), stored_val)]),
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+
+    let expect_ok = stored_kind == "valid";
+    let checked = cell.check_definitions(&v2_model, &v2_input, Some(1));
+    assert_eq!(checked.is_ok(), expect_ok, "{stored_kind}: {checked:?}");
+    if expect_ok {
+        let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
+        assert_eq!(installed.version, 2);
+        drop(cell);
+        let mut reopened = Cell::open(&path, v2_model, StoreOptions::default(), SCOPE, |_| ())?;
+        reopened.with_definitions_version(2, |_| ())?;
+    } else {
+        let err = checked.err().map_or_else(String::new, |e| e.to_string());
+        assert!(err.contains("cannot require property"), "{err}");
+        let installed = cell.install_definitions(v2_model, v2_input, Some(1));
+        assert!(installed.is_err(), "{stored_kind}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nullable_to_required_currency_enum_upgrade_scans_stored_rows() {
+    use norn_testkit::hegel::generators as gs;
+    assert_hegel(6, |tc| {
+        let stored_kind = tc.draw(gs::sampled_from(vec![
+            "valid",
+            "lowercase",
+            "unknown",
+            "null",
+        ]));
+        let result = run_nullable_to_required_currency_upgrade(stored_kind);
+        assert!(result.is_ok(), "{stored_kind}: {result:?}");
+    });
+}
+
+fn run_invoice_amount_currency_upgrade_case(
+    valid_currency: bool,
+    tighten_amount_nullable: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cell.sqlite");
+    let ty_name = "accounting.Invoice";
+    let v1_def = json!({
+        "name": ty_name,
+        "properties": [
+            {"id": "currency", "type": {"kind": "text"}, "constraints": {"nullable": false, "maxLength": 16}},
+            {"id": "amount", "type": {"kind": "decimal", "scale": 6}, "constraints": {"nullable": tighten_amount_nullable}}
+        ]
+    });
+    let v2_def = json!({
+        "name": ty_name,
+        "properties": [
+            {"id": "currency", "type": {"kind": "enum", "values": [{"value": "EGP"}, {"value": "USD"}, {"value": "EUR"}]}, "constraints": {"nullable": false}},
+            {"id": "amount", "type": {"kind": "decimal", "scale": 6, "currencySource": {"links": [], "property": "currency"}}, "constraints": {"nullable": false}}
+        ]
+    });
+    let (v1_model, v1_input) = entity_bundle(&[v1_def], "invoice-v1", 1)?;
+    let (v2_model, v2_input) = entity_bundle(&[v2_def], "invoice-v2", 2)?;
+    let store = HostStore::open(&path, v1_model.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(v1_model, v1_input, Some(0))?;
+    let currency = if valid_currency { "USD" } else { "ZZZ" };
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(ty_name, "inv-1"),
+            expected: FactVersion(0),
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([
+                    (
+                        "currency".to_owned(),
+                        RuntimeValue::String(currency.to_owned()),
+                    ),
+                    (
+                        "amount".to_owned(),
+                        RuntimeValue::String("125.500000".to_owned()),
+                    ),
+                ]),
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+    let checked = cell.check_definitions(&v2_model, &v2_input, Some(1));
+    if tighten_amount_nullable {
+        assert!(checked.is_err(), "{checked:?}");
+        let err = checked.err().map_or_else(String::new, |e| e.to_string());
+        assert!(err.contains("cannot require property"), "{err}");
+    } else {
+        assert!(checked.is_ok(), "{checked:?}");
+        let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
+        assert_eq!(installed.version, 2);
+        let currency_decl = v2_model
+            .object_types()
+            .find(|def| def.name.as_str() == ty_name)
+            .and_then(|def| def.properties.iter().find(|p| p.id.as_str() == "currency"))
+            .ok_or("missing currency")?;
+        let currency_prop =
+            norn_checker::EffectiveProperty::from_declared_property(currency_decl, &[]);
+        assert!(
+            currency_prop
+                .check_runtime_value(&RuntimeValue::String("USD".to_owned()))
+                .is_ok()
+        );
+        assert!(
+            currency_prop
+                .check_runtime_value(&RuntimeValue::String("egp".to_owned()))
+                .is_err()
+        );
+        assert!(
+            currency_prop
+                .check_runtime_value(&RuntimeValue::String("ZZZ".to_owned()))
+                .is_err()
+        );
+        drop(cell);
+        let mut reopened = Cell::open(&path, v2_model, StoreOptions::default(), SCOPE, |_| ())?;
+        reopened.with_definitions_version(2, |_| ())?;
+    }
+    Ok(())
+}
+
+#[test]
+fn invoice_amount_plain_to_currency_bound_decimal_upgrade() {
+    norn_testkit::finite::check_property(
+        [(true, false), (false, false), (true, true), (false, true)],
+        |(valid_currency, tighten_amount_nullable)| {
+            let res =
+                run_invoice_amount_currency_upgrade_case(valid_currency, tighten_amount_nullable);
+            assert!(
+                res.is_ok(),
+                "valid={valid_currency} tighten={tighten_amount_nullable}: {res:?}"
+            );
+        },
+    );
 }

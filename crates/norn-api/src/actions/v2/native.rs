@@ -9,7 +9,7 @@ use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{
     ActionSight, HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine,
 };
-use norn_cell_wasm::ActionMsg;
+use norn_cell_wasm::{ActionMsg, call_input};
 use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
     ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, ActionRefusal,
@@ -355,7 +355,14 @@ fn execute<E: SqlEngine>(
     };
     let call = ActionCall {
         seen,
-        ..build_call(host, artifact, action, msg, subject, now)
+        ..build_call(
+            host,
+            artifact,
+            action,
+            msg,
+            (subject, cell.owner().world()),
+            now,
+        )
     };
     if matches!(mode, Execution::Commit) {
         cell.advance_to(call.turn.now);
@@ -532,13 +539,13 @@ fn build_call<'a, E: SqlEngine>(
     artifact: &'a RetainedAction,
     action: &'a norn_ir::ActionRoot,
     msg: ActionMsg,
-    actor: String,
+    (actor, world): (String, World),
     now: u64,
 ) -> ActionCall<'a> {
     let turn = DecisionTurn {
         id: format!("{}/{}", action.action_id, msg.idempotency_key),
         now: LogicalTime::from_millis(now),
-        world: World::Main,
+        world,
         consumes: None,
     };
     ActionCall {
@@ -564,17 +571,6 @@ fn call_scope<E: SqlEngine>(host: &DevHost<E>) -> BTreeMap<String, String> {
             "environmentId".to_owned(),
             host.scope().environment_id.clone(),
         ),
-    ])
-}
-
-fn call_input(ids: BTreeMap<String, String>, input: RuntimeObject) -> RuntimeObject {
-    let ids = ids
-        .into_iter()
-        .map(|(name, id)| (name, RuntimeValue::String(id)))
-        .collect();
-    RuntimeObject::from([
-        ("ids".to_owned(), RuntimeValue::Object(ids)),
-        ("input".to_owned(), RuntimeValue::Object(input)),
     ])
 }
 

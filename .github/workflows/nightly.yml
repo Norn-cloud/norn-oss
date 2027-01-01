@@ -566,14 +566,15 @@ jobs:
                   and .unknown == 0 and .unchecked == [] and .passed == true)'
           }
           prove_protocol commitment transfer 51
-          prove_protocol reconciliation reconcile 12
-          prove_protocol handoff handoff 18
-          prove_protocol quantity-ledger quantity 36 verification/kernel-v2/models
-          prove_protocol approval approval 22 verification/kernel-v2/models
+          prove_protocol reconciliation reconcile 13
+          prove_protocol handoff handoff 19
+          prove_protocol quantity-ledger quantity 37 verification/kernel-v2/models
+          prove_protocol approval approval 23 verification/kernel-v2/models
           prove_protocol visibility visibility 22 verification/kernel-v2/models
-          prove_protocol timers timers 32 verification/kernel-v2/models
-          prove_protocol overlay overlay 12 verification/kernel-v2/models
-          prove_protocol outbox outbox 10 verification/kernel-v2/models
+          prove_protocol timers timers 33 verification/kernel-v2/models
+          prove_protocol overlay overlay 13 verification/kernel-v2/models
+          prove_protocol outbox outbox 11 verification/kernel-v2/models
+          prove_protocol search-deletions search_deletions 13 verification/kernel-v2/models
           node verification/kernel-v2/quantity.mjs "$dir/spock"
           node verification/kernel-v2/admission.mjs "$dir/spock"
           node verification/kernel-v2/projection.mjs "$dir/spock"
@@ -978,9 +979,47 @@ jobs:
           overwrite: false
           if-no-files-found: ignore
 
+  hosted-forks:
+    name: nightly (hosted-forks)
+    needs: [verus-proofs]
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out main to build the hosted programs.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build the hosted programs
+        working-directory: crates/norn-cell-rivet
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked --bins
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Run forks against a real engine
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/engine"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/engine.tgz" https://registry.npmjs.org/@rivetkit/engine-cli-linux-x64-musl/-/engine-cli-linux-x64-musl-3.1.6.tgz
+          echo "0f5cc6a966b5d84ca3db712f15ce4a6469e10b21af19fea9465721a433bff04d  $RUNNER_TEMP/engine.tgz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP/engine"
+          bun scripts/ci/hosted-forks.ts "$RUNNER_TEMP/engine/package/rivet-engine" crates/norn-cell-rivet/target/debug
+
   nightly:
     name: nightly
-    needs: [group, deep-property-dst, deep-property-verify, spock-protocols, verus-proofs, mutants-verify]
+    needs: [group, deep-property-dst, deep-property-verify, spock-protocols, verus-proofs, mutants-verify, hosted-forks]
     if: ${{ always() && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -994,6 +1033,7 @@ jobs:
           SPOCK_RESULT: ${{ needs.spock-protocols.result }}
           VERUS_PROOFS_RESULT: ${{ needs.verus-proofs.result }}
           MUTANTS_VERIFY_RESULT: ${{ needs.mutants-verify.result }}
+          HOSTED_FORKS_RESULT: ${{ needs.hosted-forks.result }}
         run: |
           set -euo pipefail
           failed=0
@@ -1003,7 +1043,8 @@ jobs:
             "deep-property-verify:$DEEP_PROPERTY_VERIFY_RESULT" \
             "spock-protocols:$SPOCK_RESULT" \
             "verus-proofs:$VERUS_PROOFS_RESULT" \
-            "mutants-verify:$MUTANTS_VERIFY_RESULT"; do
+            "mutants-verify:$MUTANTS_VERIFY_RESULT" \
+            "hosted-forks:$HOSTED_FORKS_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != success ]; then

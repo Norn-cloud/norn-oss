@@ -1091,6 +1091,30 @@
       "after": "false"
     },
     {
+      "name": "show-a-field-with-a-withheld-marking",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "permits_all",
+      "before": "assert(!permitted(*permits, markings@[index as int]));\n            }\n            return false;",
+      "after": "assert(!permitted(*permits, markings@[index as int]));\n            }\n            return true;"
+    },
+    {
+      "name": "show-a-field-without-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "is_shown",
+      "before": "return false;",
+      "after": "return true;"
+    },
+    {
+      "name": "withhold-every-field",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "project_row",
+      "before": "=~= fields@);\n    }\n    shown",
+      "after": "=~= fields@);\n    }\n    Vec::new()"
+    },
+    {
       "name": "equate-null-and-redacted-mask-strength",
       "law": "information-flow",
       "module": "crates/norn-ir/src/marking_core.rs",
@@ -2203,6 +2227,46 @@
       "after": "\n    true"
     },
     {
+      "name": "accept-lost-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "None => false",
+      "after": "None => true"
+    },
+    {
+      "name": "accept-lowered-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "kept >= prior",
+      "after": "kept <= prior"
+    },
+    {
+      "name": "refuse-unchanged-deletion",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "kept >= prior",
+      "after": "kept > prior"
+    },
+    {
+      "name": "keep-last-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "advance_deletion",
+      "before": "kept > deleted",
+      "after": "false"
+    },
+    {
+      "name": "keep-lowest-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "advance_deletion",
+      "before": "kept > deleted",
+      "after": "kept < deleted"
+    },
+    {
       "name": "revive-deleted-version",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/search/revision_core.rs",
@@ -2657,6 +2721,158 @@
       "function": "check_envelope_bound",
       "before": "if serialized_bytes > max_output_bytes {",
       "after": "if false {"
+    },
+    {
+      "name": "seat-quarantined-store",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "if facts.quarantined {",
+      "after": "if false {"
+    },
+    {
+      "name": "act-on-foreign-certificate",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Paper::Own(Kind::Main), Pin::Absent",
+      "after": "Paper::Own(Kind::Main) | Paper::Foreign, Pin::Absent"
+    },
+    {
+      "name": "act-with-fork-pin",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Paper::Own(Kind::Main), Pin::Absent",
+      "after": "Paper::Own(Kind::Main), _"
+    },
+    {
+      "name": "act-with-copied-lineage",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Pin::Absent, Lineage::Origin) => Seat::Main",
+      "after": "Pin::Absent, _) => Seat::Main"
+    },
+    {
+      "name": "act-without-certificate-when-enforced",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "if facts.enforced {",
+      "after": "if false {"
+    },
+    {
+      "name": "open-fork-under-another-pin",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Pin::Named, Lineage::Source",
+      "after": "_, Lineage::Source"
+    },
+    {
+      "name": "open-fork-of-another-source",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Pin::Named, Lineage::Source",
+      "after": "Pin::Named, _"
+    },
+    {
+      "name": "revive-discarded-fork",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "advance",
+      "before": "(None | Some(Stage::Requested), Step::Request)",
+      "after": "(None | Some(Stage::Requested | Stage::Discarded), Step::Request)"
+    },
+    {
+      "name": "ready-without-request",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "advance",
+      "before": "(Some(Stage::Requested | Stage::Ready), Step::Ready)",
+      "after": "(None | Some(Stage::Requested | Stage::Ready), Step::Ready)"
+    },
+    {
+      "name": "keep-late-copy",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "tidy",
+      "before": "(Stage::Discarded, true, _) => Tidy::Destroy",
+      "after": "(Stage::Discarded, true, _) => Tidy::Keep"
+    },
+    {
+      "name": "destroy-kept-fork",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "tidy",
+      "before": "(Stage::Ready, true, false) | (Stage::Discarded, false, _) => Tidy::Keep",
+      "after": "(Stage::Ready, true, false) => Tidy::Destroy, (Stage::Discarded, false, _) => Tidy::Keep"
+    },
+    {
+      "name": "abandon-requested-fork",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "tidy",
+      "before": "(Stage::Requested, _, false) => Tidy::Resume",
+      "after": "(Stage::Requested, _, false) => Tidy::Keep"
+    },
+    {
+      "name": "never-ask-again",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_rest",
+      "before": "age < asked.every",
+      "after": "true"
+    },
+    {
+      "name": "rest-after-change",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_rest",
+      "before": "same && unexpired",
+      "after": "unexpired"
+    },
+    {
+      "name": "rest-past-keeping-time",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_rest",
+      "before": "same && unexpired",
+      "after": "same"
+    },
+    {
+      "name": "home-destroyed",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_touch",
+      "before": "Touch::Destroy => copied",
+      "after": "Touch::Destroy => true"
+    },
+    {
+      "name": "fork-copied-again",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_touch",
+      "before": "Touch::Copy => !copied",
+      "after": "Touch::Copy => true"
+    },
+    {
+      "name": "discarded-stage-reads-ready",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "stage_of",
+      "before": "4 => Some(Stage::Discarded)",
+      "after": "4 => Some(Stage::Ready)"
+    },
+    {
+      "name": "host-read-limit-ignored",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "fits",
+      "before": "count <= most",
+      "after": "true"
     }
   ],
   "bridges": {
