@@ -47,6 +47,14 @@
     "proof:public_rows_are_exactly_the_permitted_history": "proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(\n        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,\n    )\n        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),\n        decreases left.len() + right.len(),",
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
+  "crates/norn-authz/src/permission_core.rs": {
+    "@specification": "30cd2f1b259d931ce137c96dc13574d5ee73d70b1daafd5c568be6a7780b6548",
+    "Permissions::allows": "result => ensures\n        result == member(self.bits, self.overflow@, query),\n        forall |ids: Seq<u64>| #[trigger] represents(self.bits, self.overflow@, ids)\n            ==> result == listed(ids, query),",
+    "Permissions::from_ids": "result => ensures\n        represents(result.bits, result.overflow@, ids@),",
+    "Permissions::insert": "ensures\n            forall |q: u64| #[trigger] member(final(self).bits, final(self).overflow@, q)\n                == (member(old(self).bits, old(self).overflow@, q) || q == next),\n            forall |ids: Seq<u64>| #[trigger] represents(old(self).bits, old(self).overflow@, ids)\n                ==> represents(final(self).bits, final(self).overflow@, ids.push(next)),",
+    "proof:append": "proof fn append(ids: Seq<u64>, next: u64, query: u64)\n        ensures listed(ids.push(next), query) == (listed(ids, query) || next == query),",
+    "proof:extend": "proof fn extend(bits: u64, high: Seq<u64>, ids: Seq<u64>, next: u64)\n        requires represents(bits, high, ids),\n        ensures\n            next < 64 ==> represents(bits | (1u64 << next), high, ids.push(next)),\n            next >= 64 ==> represents(bits, high.push(next), ids.push(next)),"
+  },
   "crates/norn-authz/src/scope_core.rs": {
     "@specification": "f73977ae129320d25330ad15e663b406895920c5af636a7e308088b162c358ae",
     "ScopeDimension::label": "r => ensures\n        #![verifier::proof_note(\"label_spec\")]\n        r@ == label_spec(self),",
@@ -250,6 +258,12 @@
     "proof:required_bit_has_grant_row": "proof fn required_bit_has_grant_row(\n        required: u64, grants: u64, closure: Seq<u64>, bit: u64,\n    ) -> (parent: u64)\n        requires\n            every_required_bit_covered(required, grants, closure),\n            bit < 64u64,\n            (required & (1u64 << bit)) != 0u64,\n        ensures\n            parent < 64u64,\n            (parent as int) < closure.len(),\n            (grants & (1u64 << parent)) != 0u64,\n            (closure[parent as int] & (1u64 << bit)) != 0u64,",
     "proof:uncovered_required_bit": "proof fn uncovered_required_bit(\n        required: u64, grants: u64, closure: Seq<u64>,\n    ) -> (bit: u64)\n        requires\n            !every_required_bit_covered(required, grants, closure),\n        ensures\n            bit < 64u64,\n            (required & (1u64 << bit)) != 0u64,\n            forall |parent: int| 0 <= parent < 64 && parent < closure.len()\n                && ((grants & (1u64 << (parent as u64))) != 0u64)\n                ==> ((#[trigger] closure[parent] & (1u64 << bit)) == 0u64),"
   },
+  "crates/norn-checker/src/ifc/v2/normalize_core.rs": {
+    "@specification": "c1dcb100186127078123beee099b367d6a781e77b2c477af89678e0cca4d7ec6",
+    "apply_parent": "result =>\n    requires index < 64,\n    ensures\n        forall |child: u64| child < 64 ==> #[trigger] selected(result, child)\n            == (selected(remaining, child) && !(index as int != child as int\n                && index < rows.len() && selected(mask, index as u64)\n                && selected(rows@[index as int], child))),\n        minimal(mask, rows@, remaining, index as int)\n            ==> minimal(mask, rows@, result, index as int + 1),",
+    "normalize_bits": "result => ensures\n    minimal(mask, rows@, result, 64),",
+    "proof:next_parent": "proof fn next_parent(mask: u64, rows: Seq<u64>, remaining: u64, index: u64, row: u64)\n        requires\n            index < 64,\n            minimal(mask, rows, remaining, index as int),\n            row == (if (index as int) < rows.len() && selected(mask, index) {\n                rows[index as int]\n            } else { 0u64 }),\n        ensures minimal(mask, rows, remaining & !(row & !(1u64 << index)), index as int + 1),"
+  },
   "crates/norn-checker/src/ifc/v2/row_projection_core.rs": {
     "@specification": "4705973d9b7f9e4b00bd4349b574d377a00fdcbfd41472a727738eeedc43f7ec",
     "is_shown": "result =>\n    requires\n        forall|marking: &M| #[trigger] (*permits).requires((marking,)),\n        forall|marking: &M| !(#[trigger] (*permits).ensures((marking,), true)\n            && (*permits).ensures((marking,), false)),\n    ensures\n        result == field_shown(*field, *permits),",
@@ -276,6 +290,23 @@
     "FuelState::charge": "r =>\n        requires old(self).wf(),\n        ensures\n            final(self).wf(),\n            final(self).limit == old(self).limit,\n            (r is Ok) == old(self).admits(units),\n            r is Ok ==> !final(self).exhausted\n                && final(self).spent as int == old(self).spent as int + units as int,\n            r matches Err(used) ==> final(self).exhausted\n                && final(self).spent == final(self).limit\n                && used as int == if old(self).spent as int + units as int <= u64::MAX as int {\n                    old(self).spent as int + units as int\n                } else {\n                    u64::MAX as int\n                },",
     "FuelState::new": "r => ensures\n        r.wf(), r.limit == limit, r.spent == 0, !r.exhausted,",
     "FuelState::remaining": "r =>\n        requires self.wf(),\n        ensures r as int == self.limit as int - self.spent as int,"
+  },
+  "crates/norn-core/src/observation_core.rs": {
+    "@specification": "3ec8b5d2daf6346b57654c33e11272ca9c93bedc0442507217e91cf5a7b8ed71",
+    "can_share": "result => ensures\n    result == complete(reads, exists, high_reads@, high_exists@, all_reads, all_exists),\n    result ==> represents(reads, high_reads@, all_reads),\n    result ==> represents(exists, high_exists@, all_exists),",
+    "observe": "result => ensures\n    records(word, position, result),\n    position >= 64 ==> result == word,",
+    "proof:equal_above": "proof fn equal_above(left: u64, right: u64, offset: u32)\n        requires offset < 64, same_members(left, right),\n        ensures (left >> offset) == (right >> offset),\n        decreases 64 - offset as int,",
+    "proof:extensional": "proof fn extensional(left: u64, right: u64)\n        ensures (left == right) == same_members(left, right),",
+    "proof:no_spill": "proof fn no_spill(low: u64, high: Seq<u64>, expected: u64)\n        requires high.len() == 0, same_members(low, expected),\n        ensures represents(low, high, expected),"
+  },
+  "crates/norn-core/src/predicate_core.rs": {
+    "@specification": "3c7965c3f8722ab4f53f2788db1e93bf3e6957f9e0e814af22a5f71c1d9773a8",
+    "compare": "result => ensures\n    executes(code, a, b, budget, result),",
+    "lower": "result => ensures\n    (result is Some) == valid(bindings@, lhs, rhs),\n    result matches Some(code) ==> lowered(bindings@, lhs, rhs, op, code),",
+    "proof:advance_name": "proof fn advance_name(bindings: Seq<Binding>, n: int, name: u32, prior: Option<Operand>)\n        requires 0 <= n < bindings.len(), picked(bindings, name, prior, n),\n        ensures picked(bindings, name, if bindings[n].name == name {\n            Some(bindings[n].source)\n        } else { prior }, n + 1),",
+    "proof:advance_reads": "proof fn advance_reads(bindings: Seq<Binding>, n: int, word: u64, next: u64)\n        requires 0 <= n < bindings.len(), footprint(bindings, word, n),\n            match bindings[n].source {\n                Operand::Read(i) => i < 64 && next == (word | (1u64 << i)),\n                _ => next == word,\n            },\n        ensures footprint(bindings, next, n + 1),",
+    "proof:bound_operand": "proof fn bound_operand(bindings: Seq<Binding>, name: u32, slot: Operand,\n        env: Map<u32,i64>, reads: Map<u16,i64>, params: Map<u16,i64>, value: i64)\n        requires input_relation(bindings, env, reads, params),\n            defines(bindings, name, slot, bindings.len() as int),\n            denotes(slot, reads, params, value),\n        ensures env.contains_key(name), env[name] == value,",
+    "proof:predicate_simulation": "proof fn predicate_simulation(bindings: Seq<Binding>, lhs: u32, rhs: u32, op: Relation,\n        env: Map<u32,i64>, reads: Map<u16,i64>, params: Map<u16,i64>,\n        code: Code, a: i64, b: i64, budget: u64, result: Option<bool>)\n        requires\n            input_relation(bindings, env, reads, params),\n            lowered(bindings, lhs, rhs, op, code),\n            denotes(code.left, reads, params, a), denotes(code.right, reads, params, b),\n            executes(code, a, b, budget, result),\n        ensures\n            env.contains_key(lhs), env.contains_key(rhs),\n            code.fuel as int == 2 * bindings.len() + 4,\n            footprint(bindings, code.observed, bindings.len() as int),\n            (budget as int) < 2 * bindings.len() + 4 ==> result is None,\n            (budget as int) >= 2 * bindings.len() + 4 ==>\n                result == Some(source_truth(op, env[lhs] as int, env[rhs] as int)),"
   },
   "crates/norn-core/src/scaled_alignment.rs": {
     "@specification": "d8039de3fb928ba3dc203bf067469452d02759cf57e87c141425dbff48fbe860",

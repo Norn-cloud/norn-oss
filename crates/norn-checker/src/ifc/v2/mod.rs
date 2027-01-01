@@ -1,6 +1,7 @@
 pub mod admission;
 mod coverage_core;
 pub mod lattice;
+mod normalize_core;
 pub mod row_projection;
 pub mod row_projection_core;
 pub mod summary;

@@ -18,6 +18,8 @@ mod narrow;
 #[cfg(feature = "cedar")]
 mod pdp;
 #[cfg(feature = "cedar")]
+mod permission_core;
+#[cfg(feature = "cedar")]
 mod principal_inputs;
 mod request;
 #[cfg(feature = "cedar")]
