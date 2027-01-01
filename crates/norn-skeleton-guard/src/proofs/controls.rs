@@ -1073,6 +1073,12 @@ mod tests {
     use super::*;
     use crate::proofs::{self, Mode, Options, Outcome, Stages};
 
+    const EXPECTED_MODULES: usize = 33;
+    const EXPECTED_CONTROLS: usize = 324;
+    const EXPECTED_HANDOFFS: usize = 6;
+    const EXPECTED_COMPOSITIONS: usize = 5;
+    const EXPECTED_UNITS: usize = EXPECTED_MODULES + EXPECTED_HANDOFFS + EXPECTED_COMPOSITIONS;
+
     fn repo_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
@@ -1159,11 +1165,11 @@ mod tests {
         let root = repo_root();
         let enrolled = super::super::units::verus_modules(&root).unwrap();
         let loaded = load_manifest(&root, &enrolled).unwrap();
-        assert_eq!(loaded.modules.len(), 29);
-        assert_eq!(loaded.bridges.len(), 6);
-        assert_eq!(loaded.local_compositions.len(), 5);
+        assert_eq!(loaded.modules.len(), EXPECTED_MODULES);
+        assert_eq!(loaded.bridges.len(), EXPECTED_HANDOFFS);
+        assert_eq!(loaded.local_compositions.len(), EXPECTED_COMPOSITIONS);
         let total_controls: usize = loaded.modules.values().map(Vec::len).sum();
-        assert_eq!(total_controls, 297);
+        assert_eq!(total_controls, EXPECTED_CONTROLS);
 
         let payloads: Vec<CachedPayload> = build_all_payloads(&root, &loaded)
             .into_iter()
@@ -1171,10 +1177,10 @@ mod tests {
             .collect();
         let report = assemble_report(loaded.policy_sha256, &payloads).unwrap();
         assert_eq!(report.scope, REPORT_SCOPE);
-        assert_eq!(report.modules.len(), 29);
-        assert_eq!(report.controls.len(), 297);
-        assert_eq!(report.handoffs.len(), 6);
-        assert_eq!(report.local_compositions.len(), 5);
+        assert_eq!(report.modules.len(), EXPECTED_MODULES);
+        assert_eq!(report.controls.len(), EXPECTED_CONTROLS);
+        assert_eq!(report.handoffs.len(), EXPECTED_HANDOFFS);
+        assert_eq!(report.local_compositions.len(), EXPECTED_COMPOSITIONS);
         assert_eq!(
             report.local_compositions["noninterference"].queries.len(),
             7
@@ -1370,7 +1376,7 @@ mod tests {
         };
 
         let baseline = unit_keys(&ws, &resolved);
-        assert_eq!(baseline.len(), 40);
+        assert_eq!(baseline.len(), EXPECTED_UNITS);
         assert_eq!(unit_keys(&ws, &resolved), baseline);
 
         let all_inputs: BTreeSet<&str> = loaded
@@ -1451,7 +1457,7 @@ mod tests {
         };
         let cold = proofs::run_with_verus_for_test(&src_root, &cold_opts, &resolved).unwrap();
         assert!(!cold.ok);
-        assert_eq!(cold.count(Outcome::Missing), 40);
+        assert_eq!(cold.count(Outcome::Missing), EXPECTED_UNITS);
         assert!(cold.controls.is_none());
 
         let key_by_id: BTreeMap<String, String> = cold
@@ -1465,12 +1471,12 @@ mod tests {
 
         let warm = proofs::run_with_verus_for_test(&src_root, &cold_opts, &resolved).unwrap();
         assert!(warm.ok);
-        assert_eq!(warm.count(Outcome::Cached), 40);
+        assert_eq!(warm.count(Outcome::Cached), EXPECTED_UNITS);
         assert_eq!(warm.count(Outcome::Missing), 0);
         let controls = warm.controls.expect("cached controls report");
         assert_eq!(controls.policy_sha256, loaded.policy_sha256);
-        assert_eq!(controls.modules.len(), 29);
-        assert_eq!(controls.controls.len(), 297);
+        assert_eq!(controls.modules.len(), EXPECTED_MODULES);
+        assert_eq!(controls.controls.len(), EXPECTED_CONTROLS);
         assert_eq!(controls.handoffs.len(), 6);
         assert_eq!(controls.local_compositions.len(), 5);
     }
@@ -1494,7 +1500,7 @@ mod tests {
             let res =
                 proofs::run_with_verus_for_test(self.src_root, self.opts, self.resolved).unwrap();
             assert!(!res.ok);
-            assert_eq!(res.count(Outcome::Cached), 39);
+            assert_eq!(res.count(Outcome::Cached), EXPECTED_UNITS - 1);
             assert_eq!(res.count(Outcome::Missing), 1);
             let missed: Vec<&str> = res
                 .units
@@ -1647,7 +1653,7 @@ mod tests {
 
         let restored = proofs::run_with_verus_for_test(&src_root, &opts, &resolved).unwrap();
         assert!(restored.ok);
-        assert_eq!(restored.count(Outcome::Cached), 40);
+        assert_eq!(restored.count(Outcome::Cached), EXPECTED_UNITS);
         assert_eq!(restored.count(Outcome::Missing), 0);
     }
 
