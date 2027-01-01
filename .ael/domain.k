@@ -736,6 +736,7 @@ impl.Bind(ref.invariant("explicit_survivorship")) {
 impl.Bind(ref.invariant("resources_used_once")) {
     verified_by = [
         impl.symbol("resting_paths_preserve_deadlocks_and_linear_discharges", file = "crates/norn-cli/src/authoring/security_tests.rs", purpose = "norn check refuses a linear object that can be stranded.")
+        impl.symbol("three_state_progress_table", file = "crates/norn-checker/src/consumption_v2.rs", purpose = "Compares progress over every three-state lifecycle.")
         impl.symbol("linear_consumption_excludes_frozen_starts_and_successors", file = "crates/norn-checker/src/v2_mc/tests.rs")
     ]
     unverified = [impl.Gap { reason = "Consumption defaults to unrestricted, and nothing suggests affine or linear for an object that looks like a hold or an approval." }]

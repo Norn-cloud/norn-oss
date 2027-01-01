@@ -1,5 +1,7 @@
 use hegel::generators as gs;
+use std::collections::BTreeMap;
 
+use crate::proof_log::{ManifestFinding, ProofManifestEntry, TrustedBaseLog, source_sha256};
 use crate::{
     BoundCertificate, CertBudget, CertError, CertGoal, Certificate, LinearInequality, Obligation,
     count, verify,
@@ -246,6 +248,51 @@ fn finite_enumeration_matches_pointwise_reference(tc: hegel::TestCase) {
     };
     let verdict = verify(&goal, &bound, &budget).map(|sealed| sealed.binding());
     assert_eq!(verdict, expected.map_or_else(|| Ok(goal.binding()), Err));
+}
+
+#[test]
+fn trusted_base_log_audits_source_drift_and_taint() {
+    let sources = [("a.rs", b"a"), ("b.rs", b"b"), ("c.rs", b"c")];
+    let m = |module: &str| module.to_owned();
+    let entry = |module: &str, source: &[u8]| ProofManifestEntry {
+        module: m(module),
+        source_sha256: source_sha256(source),
+        tool: m("verus"),
+        tool_version: m("0.2026.11.22"),
+        axioms: Vec::new(),
+        unstable_flags: Vec::new(),
+    };
+    let current: BTreeMap<String, String> = sources
+        .iter()
+        .map(|(module, source)| (m(module), source_sha256(*source)))
+        .collect();
+    crate::check_property(0..32_u8, |mask| {
+        let mut entries: Vec<_> = sources
+            .iter()
+            .map(|(module, source)| entry(module, *source))
+            .collect();
+        let mut expected = Vec::new();
+        if mask & 1 != 0 {
+            entries[1].source_sha256 = source_sha256(b"old");
+            expected.push(ManifestFinding::StaleSource { module: m("b.rs") });
+        }
+        if mask & 2 != 0 {
+            entries[1].unstable_flags.push(m("--no-lifetime"));
+            expected.push(ManifestFinding::Tainted { module: m("b.rs") });
+        }
+        if mask & 4 != 0 {
+            entries.swap(0, 1);
+            expected.push(ManifestFinding::Unsorted { module: m("a.rs") });
+        }
+        if mask & 8 != 0 {
+            entries.pop();
+            expected.push(ManifestFinding::Unrecorded { module: m("c.rs") });
+        } else if mask & 16 != 0 {
+            entries[2].source_sha256 = m("ABC");
+            expected.push(ManifestFinding::MalformedHash { module: m("c.rs") });
+        }
+        assert_eq!(TrustedBaseLog { entries }.audit(&current), expected);
+    });
 }
 
 fn ints<T: hegel::generators::Integer>(lo: T, hi: T) -> hegel::generators::IntegerGenerator<T> {

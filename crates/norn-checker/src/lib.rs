@@ -10,6 +10,7 @@ pub mod cardinality;
 pub mod carried_markings;
 pub mod codes;
 pub mod connector_path;
+pub mod consumption;
 pub mod decision;
 mod diagnostic;
 pub(crate) mod engine_release;
