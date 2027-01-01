@@ -40,7 +40,7 @@ pub struct DevHost<E: SqlEngine> {
     markings: Mutex<Option<CachedCatalog>>,
     views: Mutex<Option<CachedViews>>,
     view_results: Mutex<CachedViewResults>,
-    compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
+    compiled_pack: RwLock<Option<crate::pack_registry::InstalledPack>>,
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     pub(crate) scanned_records: u32,
     door: door::Door,
@@ -184,13 +184,7 @@ impl<E: SqlEngine> DevHost<E> {
         self
     }
 
-    #[must_use]
-    pub(crate) fn with_compiled_pack(self, pack: Arc<crate::pack_registry::CompiledPack>) -> Self {
-        self.set_compiled_pack(Some(pack));
-        self
-    }
-
-    pub(crate) fn set_compiled_pack(&self, pack: Option<Arc<crate::pack_registry::CompiledPack>>) {
+    pub(crate) fn set_compiled_pack(&self, pack: Option<crate::pack_registry::InstalledPack>) {
         match self.compiled_pack.write() {
             Ok(mut guard) => *guard = pack,
             Err(poisoned) => *poisoned.into_inner() = pack,
@@ -198,18 +192,23 @@ impl<E: SqlEngine> DevHost<E> {
     }
 
     pub(crate) fn compiled_pack(&self) -> Option<Arc<crate::pack_registry::CompiledPack>> {
-        self.compiled_pack.read().ok()?.as_ref().map(Arc::clone)
+        self.compiled_pack
+            .read()
+            .ok()?
+            .as_ref()
+            .map(|installed| Arc::clone(installed.pack()))
     }
 
-    pub(crate) fn compiled_pack_for_receipt(
+    pub(crate) fn compiled_pack_at(
         &self,
-        receipt_sha256: &str,
+        version: u64,
+        receipt: &str,
     ) -> Option<Arc<crate::pack_registry::CompiledPack>> {
-        let guard = self.compiled_pack.read().ok()?;
-        guard
-            .as_ref()
-            .filter(|pack| pack.receipt_sha256() == receipt_sha256)
-            .map(Arc::clone)
+        self.compiled_pack
+            .read()
+            .ok()?
+            .as_ref()?
+            .at(version, receipt)
     }
 
     pub(crate) fn shrink_memory(&self) {
