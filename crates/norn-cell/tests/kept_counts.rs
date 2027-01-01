@@ -759,12 +759,7 @@ impl Desk {
         assert!(matches!(reader.kept_groups(PAPER)?, KeptGroups::Ready(_)));
         Self::tallied_as(reader, &before, true)?;
         assert!(reader.end_snapshot());
-        let edit = || {
-            NativeEngine::open(&self.path, Self::options())?.execute_batch(
-                "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
-                DELETE FROM _norn_meta WHERE key = 'outside'",
-            )
-        };
+        let edit = || edited(&self.path);
         if while_the_writer_reads {
             store.conn.read_snapshot(|| {
                 if writer_first == 0 {
@@ -795,6 +790,36 @@ impl Desk {
         );
         Self::tallied_as(reader, &before, false)?;
         assert!(reader.end_snapshot());
+        Ok(())
+    }
+
+    fn edit_unnoticed_by_the_reader(&mut self, tc: &TestCase) -> Outcome<()> {
+        self.finish_counting()?;
+        let (source, [mut open, other]) = self.beside.take().ok_or("no reads beside the saves")?;
+        let _definitions = source.begin(&mut open, Duration::from_secs(600))?;
+        assert!(matches!(open.kept_groups(PAPER)?, KeptGroups::Ready(_)));
+        assert!(open.end_snapshot());
+        edited(&self.path)?;
+        let saved_too = draw(tc, 0..2_u8) == 0;
+        if saved_too {
+            self.write(tc)?;
+        }
+        assert!(matches!(
+            self.store()?.kept_groups(PAPER)?,
+            KeptGroups::Counting
+        ));
+        let mut fresh = source.connect()?;
+        for reader in [&mut fresh, &mut open] {
+            let _definitions = source.begin(reader, Duration::from_secs(600))?;
+            assert!(
+                matches!(reader.kept_groups(PAPER)?, KeptGroups::Counting),
+                "a total from before the edit is told after the writer noticed it, saved too: {saved_too}"
+            );
+            let saved = Self::saved_by(reader)?;
+            Self::tallied_as(reader, &saved, false)?;
+            assert!(reader.end_snapshot());
+        }
+        self.beside = Some((source, [open, other]));
         Ok(())
     }
 
@@ -940,6 +965,13 @@ impl Desk {
     }
 }
 
+fn edited(path: &Path) -> Result<(), CellError> {
+    NativeEngine::open(path, Desk::options())?.execute_batch(
+        "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
+        DELETE FROM _norn_meta WHERE key = 'outside'",
+    )
+}
+
 fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::open(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
@@ -961,6 +993,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             7 | 8 => desk.release_code(tc)?,
             9 => desk.write_too_fine(tc)?,
             10 => desk.write_beside_an_older_snapshot(tc)?,
+            11 => desk.edit_unnoticed_by_the_reader(tc)?,
             14 | 15 => desk.edit_from_outside(tc)?,
             _ => desk.write(tc)?,
         }
@@ -976,10 +1009,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.finish_counting()?;
     }
     assert_eq!(desk.store()?.next_turn(), None);
-    NativeEngine::open(&desk.path, Desk::options())?.execute_batch(
-        "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
-                DELETE FROM _norn_meta WHERE key = 'outside'",
-    )?;
+    edited(&desk.path)?;
     assert!(desk.store()?.wants_tally_plans()?);
     assert!(desk.store()?.next_turn().is_some());
     desk.finish_counting()?;
