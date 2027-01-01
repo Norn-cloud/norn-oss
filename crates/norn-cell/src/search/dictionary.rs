@@ -4,7 +4,6 @@ use super::types::SearchError;
 use super::wire::{Reader, put_number, put_shared};
 
 const BLOCK_BYTES: usize = 16_384;
-const MAX_TERM_BYTES: usize = 65_536;
 
 fn invalid(what: &str) -> SearchError {
     SearchError::InvalidSegment(format!("term dictionary: {what}"))
@@ -34,8 +33,8 @@ impl DictionaryWriter {
         doc_count: u32,
         postings_len: u64,
     ) -> Result<(), SearchError> {
-        if term.is_empty() || term.len() > MAX_TERM_BYTES || doc_count == 0 || postings_len == 0 {
-            return Err(invalid("empty or oversized term"));
+        if term.is_empty() || doc_count == 0 || postings_len == 0 {
+            return Err(invalid("empty term"));
         }
         if self.last.as_deref().is_some_and(|last| last >= term) {
             return Err(invalid("terms are not sorted"));

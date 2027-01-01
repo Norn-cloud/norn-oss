@@ -1,12 +1,16 @@
 mod dictionary;
 mod documents;
 pub mod manifest;
+mod packed;
+mod packed_writer;
+mod posting_list;
 mod postings;
 mod revision_core;
 pub mod scoring;
 pub mod segment;
 #[cfg(feature = "native")]
 pub mod store;
+mod stored_text;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 pub mod types;

@@ -87,6 +87,10 @@ impl<'a> Reader<'a> {
         usize::try_from(self.number()?).map_err(|_err| invalid("number too large"))
     }
 
+    pub(super) fn narrow(&mut self) -> Result<u32, SearchError> {
+        u32::try_from(self.number()?).map_err(|_err| invalid("number too large"))
+    }
+
     pub(super) fn bytes(&mut self, len: usize) -> Result<&'a [u8], SearchError> {
         let (taken, rest) = self
             .0
@@ -133,6 +137,13 @@ impl<'a> Reader<'a> {
             return Err(invalid("column is not the smallest"));
         }
         Ok(values)
+    }
+
+    pub(super) fn narrow_column(&mut self, count: usize) -> Result<Vec<u32>, SearchError> {
+        self.column(count)?
+            .into_iter()
+            .map(|value| u32::try_from(value).map_err(|_err| invalid("number too large")))
+            .collect()
     }
 
     pub(super) const fn is_empty(&self) -> bool {

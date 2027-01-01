@@ -555,7 +555,7 @@ fn index_documents(
         vectors: Vec::new(),
     };
     for doc in docs {
-        let doc_len = index_doc_text(doc, &mut out.postings, &mut out.trigrams);
+        let doc_len = index_doc_text(doc, doc.doc_id, &mut out.postings, &mut out.trigrams);
         out.doc_lens.insert(doc.doc_id, doc_len);
         out.doc_metas.push(DocMetaEntry {
             doc_id: doc.doc_id,
@@ -575,21 +575,7 @@ fn index_documents(
         }
         if let Some(raw_vec) = doc.embedding.as_deref() {
             let pin = embedding_pin.ok_or(SearchError::MissingEmbeddingPin)?;
-            let normalized = validate_and_prepare_vector(raw_vec, pin)?;
-            let prepared = if prepared_vectors && pin.metric == VectorMetric::Cosine {
-                if normalized
-                    .iter()
-                    .zip(raw_vec)
-                    .any(|(a, b)| (a - b).abs() > 1e-6)
-                {
-                    return Err(SearchError::InvalidSegment(
-                        "invalid prepared cosine vector".to_owned(),
-                    ));
-                }
-                raw_vec.to_vec()
-            } else {
-                normalized
-            };
+            let prepared = prepare_embedding(raw_vec, pin, prepared_vectors)?;
             let partition_id = Some(coarse_partition_id(&prepared));
             let vector_bits = prepared.into_iter().map(f32::to_bits).collect();
             out.vectors.push(StoredVectorEntry {
@@ -602,8 +588,30 @@ fn index_documents(
     Ok(out)
 }
 
-fn index_doc_text(
+pub(super) fn prepare_embedding(
+    raw: &[f32],
+    pin: &EmbeddingPin,
+    prepared: bool,
+) -> Result<Vec<f32>, SearchError> {
+    let normalized = validate_and_prepare_vector(raw, pin)?;
+    if !prepared || pin.metric != VectorMetric::Cosine {
+        return Ok(normalized);
+    }
+    if normalized
+        .iter()
+        .zip(raw)
+        .any(|(a, b)| (a - b).abs() > 1e-6)
+    {
+        return Err(SearchError::InvalidSegment(
+            "invalid prepared cosine vector".to_owned(),
+        ));
+    }
+    Ok(raw.to_vec())
+}
+
+pub(super) fn index_doc_text(
     doc: &SearchDocument,
+    doc_number: u32,
     postings: &mut BTreeMap<String, Vec<PostingEntry>>,
     trigrams: &mut BTreeMap<String, Vec<u32>>,
 ) -> u32 {
@@ -623,7 +631,7 @@ fn index_doc_text(
     }
     for (term, tf) in tf_map {
         postings.entry(term).or_default().push(PostingEntry {
-            doc_id: doc.doc_id,
+            doc_id: doc_number,
             tf,
         });
     }
@@ -631,7 +639,7 @@ fn index_doc_text(
         trigrams
             .entry(hex::encode(tri))
             .or_default()
-            .push(doc.doc_id);
+            .push(doc_number);
     }
     doc_len
 }

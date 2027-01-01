@@ -88,22 +88,15 @@ fn check_unique(mut doc_ids: Vec<u32>) -> Result<(), SearchError> {
     }
 }
 
-fn narrow(values: &[u64]) -> Result<Vec<u32>, SearchError> {
-    values
-        .iter()
-        .map(|value| u32::try_from(*value).map_err(|_err| invalid("number too large")))
-        .collect()
-}
-
 impl DocumentTable {
     pub(crate) fn open(bytes: &[u8]) -> Result<Self, SearchError> {
         let mut reader = Reader(bytes);
         let (types, count) = read_types(&mut reader)?;
         let (ids, id_ends) = read_ids(&mut reader, count)?;
-        let doc_ids = narrow(&reader.column(count)?)?;
+        let doc_ids = reader.narrow_column(count)?;
         let versions = reader.column(count)?;
         let commits = reader.column(count)?;
-        let doc_lens = narrow(&reader.column(count)?)?;
+        let doc_lens = reader.narrow_column(count)?;
         if !reader.is_empty() {
             return Err(invalid("bytes left over"));
         }
@@ -130,6 +123,10 @@ impl DocumentTable {
 
     pub(crate) const fn len(&self) -> usize {
         self.doc_ids.len()
+    }
+
+    pub(crate) fn doc_ids(&self) -> &[u32] {
+        &self.doc_ids
     }
 
     pub(crate) fn doc_lens(&self) -> &[u32] {

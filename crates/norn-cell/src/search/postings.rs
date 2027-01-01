@@ -135,6 +135,11 @@ pub(crate) fn decode_ordinals<'a>(
     Ok(ordinals)
 }
 
+pub(crate) fn ordinals_len(bytes: &[u8], count: usize) -> Option<usize> {
+    let width = bytes.get(size_of::<u32>())?;
+    packed_len(count.checked_sub(1)?, *width).checked_add(size_of::<u32>().saturating_add(1))
+}
+
 pub(crate) fn encode_frequencies(
     frequencies: &[u32],
     out: &mut Vec<u8>,
