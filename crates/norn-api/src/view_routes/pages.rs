@@ -60,6 +60,8 @@ impl<'a> PageScan<'a> {
     }
 }
 
+const WIDEST_SUM: usize = norn_cell::AMOUNT_BYTES + 8;
+
 pub(super) struct Budget {
     examined: usize,
     record_limit: u32,
@@ -73,6 +75,13 @@ impl Budget {
             examined: 0,
             record_limit: limits.max_scanned_records,
             bytes: limits.max_scanned_bytes,
+        }
+    }
+
+    pub(super) fn within(record_limit: u32) -> Self {
+        Self {
+            record_limit,
+            ..Self::new()
         }
     }
 
@@ -91,6 +100,25 @@ impl Budget {
     pub(super) fn cacheable_scan(&self, grouped: bool, batch: usize) -> bool {
         batch < SCAN_BATCH
             || (!grouped && self.examined.saturating_add(SCAN_BATCH) <= MAX_QUERY_SCAN)
+    }
+
+    pub(super) fn charge_kept<'b>(
+        &mut self,
+        values: &norn_ir::RuntimeObject,
+        sums: impl Iterator<Item = &'b String>,
+        records: u64,
+    ) -> Result<(), Refusal> {
+        let encoded = norn_ir::canonical::canonical_json_of(values)
+            .map_err(|_invalid| aggregate_bound_exceeded())?;
+        let widest = sums.fold(encoded.len(), |size, name| {
+            size.saturating_add(name.len()).saturating_add(WIDEST_SUM)
+        });
+        self.bytes = u64::try_from(widest)
+            .ok()
+            .and_then(|widest| widest.checked_mul(records))
+            .and_then(|size| self.bytes.checked_sub(size))
+            .ok_or_else(aggregate_bound_exceeded)?;
+        Ok(())
     }
 
     fn charge_projection(
@@ -147,6 +175,7 @@ pub(super) struct Labels {
     types: BTreeMap<String, CoreType>,
     properties: BTreeMap<String, LabelSet>,
     key: Vec<String>,
+    kept_rows: bool,
     pub(super) markings: BTreeSet<String>,
 }
 
@@ -167,12 +196,12 @@ impl Labels {
             integrity: norn_ir::v2::label::IntegrityLevel::Trusted,
         };
         let marked = |ids: Option<&[norn_ir::MarkingId]>| -> LabelSet {
-            ids.and_then(|ids| catalog.label(ids.iter()).ok())
+            ids.and_then(|ids| catalog.reading_label(ids.iter()).ok())
                 .unwrap_or_else(|| unrevealable.clone())
         };
         let down_close = |base: &LabelSet| {
             markings.iter().fold(base.clone(), |acc, marking| {
-                if let Ok(single) = catalog.label(std::iter::once(&marking.id))
+                if let Ok(single) = catalog.reading_label(std::iter::once(&marking.id))
                     && catalog.flows_to(&single, base)
                 {
                     label_join(&acc, &single)
@@ -181,7 +210,11 @@ impl Labels {
                 }
             })
         };
-        let allowed = down_close(&catalog.label(clearance.iter().copied()).unwrap_or_default());
+        let allowed = down_close(
+            &catalog
+                .reading_label(clearance.iter().copied())
+                .unwrap_or_default(),
+        );
         let reading = if opened {
             allowed.clone()
         } else {
@@ -192,7 +225,7 @@ impl Labels {
             if let Some((marking, _purpose)) =
                 norn_checker::v2_ext::law_flow::canonical_declassify_rule(rule)
                 && let Ok(base) =
-                    catalog.label(std::iter::once(&norn_ir::MarkingId(marking.to_owned())))
+                    catalog.reading_label(std::iter::once(&norn_ir::MarkingId(marking.to_owned())))
             {
                 declassify.insert(rule.clone(), down_close(&base));
             }
@@ -230,6 +263,7 @@ impl Labels {
             types,
             properties,
             key,
+            kept_rows: false,
             markings: ids,
         }
     }
@@ -246,7 +280,7 @@ impl Labels {
             let label = property
                 .markings
                 .as_ref()
-                .and_then(|ids| self.catalog.label(ids.iter()).ok())
+                .and_then(|ids| self.catalog.reading_label(ids.iter()).ok())
                 .unwrap_or_else(|| self.unrevealable.clone());
             self.type_label = self.catalog.join(&self.type_label, &label);
             self.markings
@@ -256,11 +290,27 @@ impl Labels {
         self
     }
 
+    pub(super) fn with_kept_rows(mut self) -> Self {
+        let name = norn_olap_datafusion::v2_view::KEPT_ROW;
+        let ty = CoreType::Int(norn_ir::v2::ty::IntRange {
+            lo: 0,
+            hi: i64::MAX,
+        });
+        self.types.insert(name.to_owned(), ty);
+        self.properties.insert(name.to_owned(), LabelSet::default());
+        self.kept_rows = true;
+        self
+    }
+
+    pub(super) const fn grants(&self) -> (&LabelSet, &BTreeMap<String, LabelSet>) {
+        (&self.reading, &self.declassify)
+    }
+
     fn label_of<'b>(&self, ids: impl IntoIterator<Item = &'b String>) -> LabelSet {
         let parsed: Vec<norn_ir::MarkingId> =
             ids.into_iter().cloned().map(norn_ir::MarkingId).collect();
         self.catalog
-            .label(&parsed)
+            .reading_label(&parsed)
             .unwrap_or_else(|_unknown| self.unrevealable.clone())
     }
 
@@ -353,7 +403,10 @@ impl Labels {
         scanned: &[SourceRow],
         budget: &mut Budget,
     ) -> Result<SnapshotTable, Refusal> {
-        let needed = referenced_properties(view);
+        let mut needed = referenced_properties(view);
+        if self.kept_rows {
+            needed.insert(norn_olap_datafusion::v2_view::KEPT_ROW.to_owned());
+        }
         let columns: Vec<(String, CoreType, LabelSet)> = self
             .types
             .iter()
@@ -403,7 +456,45 @@ impl Labels {
 #[cfg(test)]
 mod tests {
     use super::{Budget, CoreType, LabelSet};
+    use hegel::generators as gs;
+    use norn_ir::{RuntimeObject, RuntimeValue};
     use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[hegel::test(crate::hegel_cases(64))]
+    fn a_kept_row_costs_at_least_what_its_records_cost(tc: hegel::TestCase) {
+        let text = CoreType::Text { max_bytes: 128 };
+        let columns =
+            ["label", "price"].map(|name| (name.to_owned(), text.clone(), LabelSet::default()));
+        let mut kept = BTreeMap::<String, (RuntimeObject, u64)>::new();
+        let mut rows = Vec::new();
+        for priced in tc.draw(gs::vecs(gs::booleans()).max_size(12)) {
+            let label = tc.draw(gs::from_regex("[a\"\u{e9}]{0,3}"));
+            let price = tc.draw(gs::from_regex("-[0-9]{30}\\.[0-9]{8}"));
+            let mut row =
+                RuntimeObject::from([("label".to_owned(), RuntimeValue::from(label.as_str()))]);
+            let (_, records) = kept.entry(label).or_insert_with(|| (row.clone(), 0));
+            *records = records.saturating_add(1);
+            if priced {
+                row.insert("price".to_owned(), RuntimeValue::from(price.as_str()));
+            }
+            rows.push(row);
+        }
+        let (mut scan, mut tally) = (Budget::new(), Budget::new());
+        let read = scan.charge_projection(&columns, &rows, &LabelSet::default(), None);
+        assert!(read.is_ok());
+        for (values, records) in kept.values() {
+            assert!(
+                tally
+                    .charge_kept(values, ["price".to_owned()].iter(), *records)
+                    .is_ok()
+            );
+        }
+        assert!(tally.bytes <= scan.bytes);
+        tally.bytes = 0;
+        let refused = tally.charge_kept(&RuntimeObject::new(), std::iter::empty(), 1);
+        assert!(refused.is_err_and(|refusal| refusal.status == 413));
+    }
 
     #[test]
     fn cache_window_and_scan_limit_count_examined_records_even_without_disclosed_rows()

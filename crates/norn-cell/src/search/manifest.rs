@@ -53,8 +53,8 @@ impl SearchManifest {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SearchError> {
-        let manifest: Self =
-            serde_json::from_slice(bytes).map_err(|err| SearchError::Codec(err.to_string()))?;
+        let manifest: Self = crate::codec::from_json_bytes(bytes)
+            .map_err(|err| SearchError::Codec(err.to_string()))?;
         manifest.validate()?;
         Ok(manifest)
     }

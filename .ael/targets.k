@@ -44,13 +44,13 @@ style.BigOBound("bigo_history_deltas") {
 style.BigOBound("bigo_counts_and_aggregates") {
     title = "Counts and grouped aggregates are O(1) reads with O(|Delta|) commit maintenance"
     statement = "Reading total counts or declared grouped aggregates never scans live records; commit deltas update materialized aggregates atomically."
-    current_complexity = "O(R) for grouped aggregates"
+    current_complexity = "O(kept combinations) read, O(|Delta|) commit; a view outside the limits still reads its records"
     target_complexity = "O(1) read, O(|Delta|) commit"
     scale_axes = ["R", "Delta"]
     scaling_criterion = "100x growth in live rows R keeps grouped-total median read ratio at most 1.5x"
     workload_fixture = "benchmarks/performance/reads.mjs + totals_measure"
     proof_shield = "Verus incremental aggregate delta invariant + scope-exact disclosure law"
-    status = "target"
+    status = "measured"
     scope = [ref.component("cell"), ref.component("olap")]
 }
 
@@ -481,8 +481,8 @@ style.PerfRoofline("kpi_grouped_totals_30k_single") {
     kpi_group = "latency"
     gate = "same_cpu_ratio"
     tolerance = 0.25
-    baseline_rev = "77bc009c78"
-    baseline_num = 1089.961
+    baseline_rev = "304360803c"
+    baseline_num = 0.414
     unit = "ms"
     target_value = "< 1.0 ms"
     physical_floor = "0.1-0.5 ms O(1) indexed aggregate read"
@@ -490,7 +490,7 @@ style.PerfRoofline("kpi_grouped_totals_30k_single") {
     direction = "lower_is_better"
     disposable_repr = "Full-table scan and per-row JSON decode during grouped view read"
     proof_shield = "Verus incremental aggregate delta equivalence + disclosure non-interference"
-    status = "target"
+    status = "measured"
     scope = [ref.component("cell"), ref.component("olap")]
 }
 
@@ -500,8 +500,8 @@ style.PerfRoofline("kpi_grouped_totals_30k_eight_readers") {
     kpi_group = "latency"
     gate = "same_cpu_ratio"
     tolerance = 0.25
-    baseline_rev = "77bc009c78"
-    baseline_num = 8596.73
+    baseline_rev = "304360803c"
+    baseline_num = 1.7
     unit = "ms"
     target_value = "< 2.0 ms"
     physical_floor = "0.2-1.0 ms parallel O(1) aggregate reads"
@@ -509,7 +509,7 @@ style.PerfRoofline("kpi_grouped_totals_30k_eight_readers") {
     direction = "lower_is_better"
     disposable_repr = "Single-connection read lock + O(R) grouped scan"
     proof_shield = "Spock MVCC snapshot isolation + Verus incremental aggregate equivalence"
-    status = "target"
+    status = "measured"
     scope = [ref.component("cell"), ref.component("api")]
 }
 
@@ -937,7 +937,7 @@ style.PerfRoofline("kpi_incremental_tenant_ram") {
 
 style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     title = "SQLite database storage growth per commit"
-    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just _norn_fact_values)."
+    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just the record history). Ceilings for the layout that keeps one log entry per commit, the whole file per save of an action, creates and edits mixed: 2,600 B narrow records, 5,500 B wide records, 5,550 B purchase requests."
     kpi_group = "storage"
     gate = "exact"
     tolerance = 0.01
@@ -948,7 +948,7 @@ style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     physical_floor = "200-550 B (coalesced binary commit frame + 32B hash + live-state projection)"
     report_path = "live.usedBytesPerCommit"
     direction = "lower_is_better"
-    disposable_repr = "Full JSON snapshots across _norn_fact_values, journal, receipt, markings, versions, action rows, and sight + 64B hex hashes"
+    disposable_repr = "Values repeated across journal, receipt, markings, action rows and sight + 64B hex hashes"
     proof_shield = "Verus lossless binary round-trip + canonical hash parity + delta replay equivalence"
     status = "target"
     scope = [ref.component("cell"), ref.component("canonical")]
@@ -967,7 +967,7 @@ style.PerfRoofline("kpi_write_io_amplification") {
     physical_floor = "4,120 B/commit unbatched 4 KiB WAL floor; < 4 KiB/commit amortized when grouped"
     report_path = "live.writePhaseIO.write_bytes"
     direction = "lower_is_better"
-    disposable_repr = "Redundant _norn_fact_values indexes + full JSON snapshot writes on 1-field edits + unbatched WAL syncs"
+    disposable_repr = "Index pages of six tables written per save + unbatched WAL syncs"
     proof_shield = "SQLite WAL crash/reopen DST + lossless state/history replay equivalence"
     status = "target"
     scope = [ref.component("cell")]

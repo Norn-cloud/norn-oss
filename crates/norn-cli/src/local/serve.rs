@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use norn_api::local_cell::LocalCell;
+use norn_api::pseudonym_secret::PseudonymSecret;
 use serde_json::json;
 
 use crate::authoring::CommandOutput;
@@ -135,6 +136,9 @@ struct ServeStorage {
     #[doc = " Optional operator pack-seal JSON file."]
     #[arg(long)]
     pack_seal: Option<PathBuf>,
+    #[doc = " Owner-only (0600) file holding one line of at least 32 characters. With it, pseudonym masks show a stable code; without it the value stays hidden. Another secret gives other codes."]
+    #[arg(long)]
+    pseudonym_secret_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -326,6 +330,16 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         },
         None => None,
     };
+    let pseudonyms = match run
+        .storage
+        .pseudonym_secret_file
+        .as_deref()
+        .map(PseudonymSecret::read)
+        .transpose()
+    {
+        Ok(secret) => secret,
+        Err(err) => return CommandOutput::usage_or_io_error(&err),
+    };
     let app_pack = match (&run.pack.source, &run.pack.artifacts) {
         (Some(source), _) => Some(PackInput::Source(source.clone())),
         (None, Some(artifacts)) => Some(PackInput::Artifacts(artifacts.clone())),
@@ -339,9 +353,15 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         app_pack.as_ref(),
         seal,
     ) {
-        Ok(cell) => cell,
+        Ok(cell) => cell.with_pseudonym_secret(pseudonyms.as_ref()),
         Err(failure) => return failure.into_output(),
     };
+    log(if pseudonyms.is_some() {
+        "pseudonym masks use the configured secret"
+    } else {
+        "fields masked with a pseudonym stay hidden: no --pseudonym-secret-file is set"
+    });
+    drop(pseudonyms);
     match run.emergency.open(&cell) {
         Ok(opened) => {
             if let Some(line) = opened {

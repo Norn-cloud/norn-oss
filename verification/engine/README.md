@@ -41,7 +41,7 @@ This checks the binding to source, the required evidence and its interpretation.
 
 ## Reusing runtime control reports
 
-Each runtime control suite plants faults in the engine and requires a named test to reject every one. `scripts/ci/runtime-controls.ts keys` lists every file a suite can read and its digest. `controls.py` builds in a tree that holds only those files, so a suite that needs an unlisted file fails. A pull request reuses a report only from a passing push to `main` that is an ancestor of its base and whose key matches. A changed input, a push to `main` and a manual run execute the suite in full. The assessment counts reused rejections as cached.
+Each runtime control suite plants faults in the engine and requires a named test to reject every one. [runtime-faults.json](runtime-faults.json) lists the faults of each suite, the probes that must not compile and the documented examples that must not compile. `scripts/ci/runtime-controls.ts keys` lists every file a suite can read and its digest. `controls.py` builds in a tree that holds only those files, so a suite that needs an unlisted file fails. A pull request reuses a report only from a passing push to `main` that is an ancestor of its base and whose key matches. A changed input, a push to `main` and a manual run execute the suite in full. The assessment counts reused rejections as cached.
 
 To run one suite, write its inputs and pass them.
 
@@ -101,6 +101,33 @@ The guard compares [formal-controls.json](formal-controls.json) with the base by
 - A handoff or local composition keeps its `path`, `link`, `failure_kind`, queries and query modes. Each fault keeps its query and its target function, even if that function is renamed. Faults follow the same rule for edits, where a new edit can't repeat another fault of its query.
 - A control leaves only with its retired module, and a handoff or composition only with its retired path. Removing a control from a module that stays, including by a revert, needs a reviewed change to the guard.
 
+## Changing a runtime fault
+
+The guard compares [runtime-faults.json](runtime-faults.json) with the base by name. Additions need nothing else.
+
+- A fault keeps its name, suite, test and failure text. The last three may change only when the suite's source file is gone.
+- Each of its edits stays until it no longer applies to the source. A new edit may name another file. It has to apply, and the changed source can't repeat another fault of the group. An existing fault can't gain an edit. If moved code really needs one more, change the guard in a reviewed pull request.
+- A suite keeps its tests and source while the source file exists. Its Cargo arguments may change.
+- A probe keeps its error code, its files and its compiling twin. A file may change only when the old one is gone. The text may follow the code.
+- A documented example keeps its file, its error code and the line that identifies it, until the file or the line is gone.
+- A fault leaves only when every file it edits is retired, and a probe or example only when its file is.
+
+When code moves but the old file stays, record the move next to `groups`:
+
+```json
+"moves": {
+  "example": {
+    "approval": "#123",
+    "reason": "The packed stepper replaced the old one",
+    "controls": ["evolution_engine_runtime/example"]
+  }
+}
+```
+
+The record lets the named suites, faults, probes and examples follow the code, only in the change that adds it. Error codes stay, edits have to apply, and no control can be removed this way, though a named fault can lose an edit. Naming a suite affects every fault in it. Each named control has to need the record. It can be deleted later but not changed. A new record can name an old approval again, so read each one.
+
+The guard can't tell if a changed edit or probe still tests the same thing. An edit that breaks the test itself also makes it fail. A reviewer has to read changed edits, probes and move records.
+
 ## Retiring a surface
 
 A route, command, SDK operation, hosted actor callback or proof module leaves together with its code. Name it in [contracts.toml](contracts.toml):
@@ -142,6 +169,8 @@ Point and batch readers compare the requested world, concrete type, ID and revis
 A record written under an earlier definitions release is proven from its receipt once. The [record contract](../../crates/norn-cell/src/record_vouch.rs) keeps only the commitment that receipt named, and admits a later read only when the stored commitment and the commitment of the record being read both equal it. A changed record is never admitted this way and is checked against its history again. This has two assumptions: the hash has no collisions (`collision_free`), and receipts are only ever added while the store is open (`receipts_only_added`). A receipt damaged in a running store breaks the second one, so a background check proves every such record from its receipt again once a day, forgets those that fail and reports them as `CELL-RECORD-PROOF-1`. The values kept in memory are dropped when another connection writes to the store. The SQL reads, the canonical encoding and the receipt hash remain outside this proof.
 
 The total of an unfiltered list is kept instead of counted on each read. Records are grouped by type, scope and the markings a reader must hold to know that the record exists, and one number is kept per group. No reader and no right is stored. A read decides each group with the same identity check that decides a single record, then adds the permitted groups. The [count contract](../../crates/norn-cell/src/count_groups.rs) proves that moving the written record between groups keeps each number equal to a full count, that the permitted sum is the number of records a full read would list, and that a write a reader may not see changes nothing in that sum. A kept number is served only at the commit, definitions version and storage version it was kept at. The group of a record comes from its marking evidence without comparing its values to the receipt, so a damaged record can still be counted until a read that would show it hides it. Types whose access rules look at the record, `norn.*` types, filtered lists, forks and historical reads use a full count. Saved numbers carry a keyed seal and are dropped when it does not match. A background check counts each type again once a day and reports a difference as `CELL-KEPT-COUNT-1`. The SQL reads, the choice of written records and the assumption that no other path writes records remain outside this proof.
+
+Grouped views without joins are answered the same way. For each such view in the active definitions, one tally per record group holds the values the view groups, filters or compares by, and for each distinct combination the number of records, the number of present values and their exact sum. The [sum contract](../../crates/norn-cell/src/bucket_sums.rs) proves that after every insert, change, move and delete each number equals a full recount of the records in it, that joining the permitted numbers equals a recount of the permitted records, and that a write outside them changes no joined number. A sum is told only when it fits the integer type. Every record group has its own lists. The same reads and marking checks that a scan uses find the record before and after a write inside the transaction, and memory changes only after the commit. A tally is filled in the background after a start and is not saved. A view is answered from it only when both access checks pass for a whole type and the scan would stay within its record and byte limits. Otherwise the scan answers, so the way an answer is made changes neither the answer nor its status. A group with too many combinations is given up alone, and a tally with too many in all groups is given up as a whole. The proof covers one list of numbers. The access and marking checks, the record reads, the choice of written records, the copy of the permitted lists into one, the view labels and the final encoding remain outside it. Property tests compare every answer to the scan.
 
 When a marking changes, its slot contributes one to the count if it has any labels. Removing one of several labels leaves that count unchanged. Removing the last removes the slot. The [update contract](../../crates/norn-cell/src/marking_evidence.rs) rejects inconsistent revisions, impossible counts and overflow. For any complete sparse snapshot, the new count is the unique nonnegative count accepted by the reader after that edit. This assumes one slot per property and an atomic edit to the intended snapshot. The SQL, label derivation and crash behavior still need correspondence evidence.
 

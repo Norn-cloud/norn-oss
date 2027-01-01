@@ -1354,33 +1354,34 @@ component WorkBoard
                   button class=WorkIcon press=chooseFilter("all") aria-label="Clear filter"
                     image glyph("close") font-size=13 aria-hidden=true
               view class=WorkRule
-            scroll flex=1 min-height=0 min-width=0 testId="work-list"
-              if current(board) and board.available
-                column min-width=0
-                  if showViews
-                    column padding=9 gap=2
-                      for metric in board.metrics key=metric.id
-                        button class=WorkLink press=chooseFilter(metric.id) aria-pressed=(filter == metric.id) color="ink.primary" background-color=(filter == metric.id ? "surface.well" : "transparent") padding="8px 10px" testId=((metric.id.startsWith("view:") ? "saved-" : "metric-") + metric.id)
-                          text metric.label font="type.row" flex=1 overflow-wrap="anywhere"
-                          text metric.value font="type.meta" font-variant-numeric="tabular-nums" color="ink.muted" overflow-wrap="anywhere"
-                    view class=WorkRule
-                  if board.rows.length == 0
-                    column gap=12 padding=20 align-items="flex-start"
-                      text (board.incomplete ? "No matching records are visible in this partial result." : startHere and !compact ? "No records yet." : board.empty) font="type.row" color="ink.muted" role="status"
-                      if board.all > 0
-                        button class=WorkButton press=chooseFilter("all")
-                          text "Show all records"
-                      else if startHere and compact
-                        for offer in board.offers key=offer.id
-                          button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
-                            image glyph("plus") class=IconControl aria-hidden=true
-                            text offer.label
-                  else
-                    for item in board.rows key=item.id
-                      button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
-                        if activeId == item.id
-                          view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius=2 background-color="ink.primary"
-                        WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel=item.amountLabel, status=item.status, tone=item.tone, reference=item.id)
+            if current(board)
+              scroll flex=1 min-height=0 min-width=0 testId="work-list"
+                if board.available
+                  column min-width=0
+                    if showViews
+                      column padding=9 gap=2
+                        for metric in board.metrics key=metric.id
+                          button class=WorkLink press=chooseFilter(metric.id) aria-pressed=(filter == metric.id) color="ink.primary" background-color=(filter == metric.id ? "surface.well" : "transparent") padding="8px 10px" testId=((metric.id.startsWith("view:") ? "saved-" : "metric-") + metric.id)
+                            text metric.label font="type.row" flex=1 overflow-wrap="anywhere"
+                            text metric.value font="type.meta" font-variant-numeric="tabular-nums" color="ink.muted" overflow-wrap="anywhere"
+                      view class=WorkRule
+                    if board.rows.length == 0
+                      column gap=12 padding=20 align-items="flex-start"
+                        text (board.incomplete ? "No matching records are visible in this partial result." : startHere and !compact ? "No records yet." : board.empty) font="type.row" color="ink.muted" role="status"
+                        if board.all > 0
+                          button class=WorkButton press=chooseFilter("all")
+                            text "Show all records"
+                        else if startHere and compact
+                          for offer in board.offers key=offer.id
+                            button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
+                              image glyph("plus") class=IconControl aria-hidden=true
+                              text offer.label
+                    else
+                      for item in board.rows key=item.id
+                        button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
+                          if activeId == item.id
+                            view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius=2 background-color="ink.primary"
+                          WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel=item.amountLabel, status=item.status, tone=item.tone, reference=item.id)
             if current(board) and board.count > board.size
               view class=WorkRule
               row align-items="center" gap=3 padding="9px 0" padding-inline="19 13"

@@ -982,7 +982,7 @@ fn masking(
     clearance: &[MarkingId],
     catalog: Option<&TypeCatalog<'_>>,
 ) -> (Vec<MaskedField>, Option<RevealPrompt>) {
-    let clearance_label = defs.catalog.label(clearance).ok();
+    let clearance_label = defs.catalog.reading_label(clearance).ok();
     let mut masked = Vec::new();
     let mut reveal = None;
     for write in &action.def.writes {
@@ -997,7 +997,7 @@ fn masking(
         for marking in local.into_iter().flatten().chain(effective) {
             let is_cleared = clearance_label.as_ref().is_some_and(|allowed| {
                 defs.catalog
-                    .label([marking])
+                    .reading_label([marking])
                     .is_ok_and(|required| defs.catalog.flows_to(&required, allowed))
             });
             if is_cleared || !seen.insert(marking) {

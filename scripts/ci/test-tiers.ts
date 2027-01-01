@@ -20,7 +20,7 @@ export type TestTier = "all" | "fast" | "heavy"
 export type TestProfile = "default" | "nightly" | "release" | "staging"
 export type RustTargetKind = "lib" | "bin" | "test"
 export type RustTestBucket = "fast" | "release-evidence-heavy" | "heavy"
-export type TsPackage = "authoring" | "sdk" | "reconcile"
+export type TsPackage = "authoring" | "sdk" | "reconcile" | "lang"
 
 export interface ReleaseEvidenceRow {
   readonly kind: "Property" | "Oracle" | "Example"
@@ -835,6 +835,7 @@ export function scanTsTests(root: string = REPO): Effect.Effect<readonly TsTestF
       { pkg: "authoring", dir: "tools/norn-ts/test" },
       { pkg: "sdk", dir: "packages/norn-sdk/test" },
       { pkg: "reconcile", dir: "packages/norn-reconcile/test" },
+      { pkg: "lang", dir: "packages/norn-lang/test" },
     ]
     for (const { pkg, dir } of targets) {
       const fullDir = join(root, dir)
@@ -1124,6 +1125,7 @@ export interface ParityReport {
     readonly authoring: number
     readonly sdk: number
     readonly reconcile: number
+    readonly lang: number
   }
 }
 
@@ -1137,6 +1139,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     const authoringMoon = yield* readFileText(join(root, "tools/norn-ts/moon.yml"))
     const sdkMoon = yield* readFileText(join(root, "packages/norn-sdk/moon.yml"))
     const reconcileMoon = yield* readFileText(join(root, "packages/norn-reconcile/moon.yml"))
+    const langMoon = yield* readFileText(join(root, "packages/norn-lang/moon.yml"))
 
     for (const jobId of ["plan", "names", "core", "test", "studio", "proofs", "runtime_controls", "assurance", "ci"]) {
       if (!new RegExp(`^  ${jobId}:$`, "m").test(ciYml)) {
@@ -1235,6 +1238,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
       ["tools/norn-ts/moon.yml", authoringMoon],
       ["packages/norn-sdk/moon.yml", sdkMoon],
       ["packages/norn-reconcile/moon.yml", reconcileMoon],
+      ["packages/norn-lang/moon.yml", langMoon],
     ] as const) {
       if (!text.includes("$NORN_TEST_TIER")) {
         errors.push(`${label} must declare $NORN_TEST_TIER as a task input`)
@@ -1344,6 +1348,7 @@ export function verifyInventoryAndParity(
       authoring: selectTsTestFiles(inv, "authoring").length,
       sdk: selectTsTestFiles(inv, "sdk").length,
       reconcile: selectTsTestFiles(inv, "reconcile").length,
+      lang: selectTsTestFiles(inv, "lang").length,
     }
     for (const [label, count] of Object.entries(tsCounts)) {
       if (count === 0) errors.push(`${label} TS must have a test suite`)
@@ -1402,7 +1407,7 @@ function formatInventoryTable(inv: WorkspaceTestInventory): string {
   )
   lines.push(`Unwalked Rust test files: ${inv.unwalkedRustTestFiles.length}`)
   lines.push("")
-  for (const pkg of ["authoring", "sdk", "reconcile"] as const) {
+  for (const pkg of ["authoring", "sdk", "reconcile", "lang"] as const) {
     const files = selectTsTestFiles(inv, pkg)
     lines.push(`TS ${pkg}: ${files.length} (${files.join(", ")})`)
   }
@@ -1414,7 +1419,7 @@ export function runTestTiersCli(argv: readonly string[]): Effect.Effect<number, 
     const cmd = argv[0]
     if (!cmd || cmd === "--help" || cmd === "-h") {
       yield* writeLine(
-        "usage: test-tiers.ts <inventory [--json] | rust-filter --tier all|fast|heavy [--packages a,b] | ts-files --package authoring|sdk|reconcile | verify-parity [--no-workflows]>",
+        "usage: test-tiers.ts <inventory [--json] | rust-filter --tier all|fast|heavy [--packages a,b] | ts-files --package authoring|sdk|reconcile|lang | verify-parity [--no-workflows]>",
       )
       return 0
     }
@@ -1453,9 +1458,9 @@ export function runTestTiersCli(argv: readonly string[]): Effect.Effect<number, 
           pkgRaw = argv[++i]
         }
       }
-      if (pkgRaw !== "authoring" && pkgRaw !== "sdk" && pkgRaw !== "reconcile") {
+      if (pkgRaw !== "authoring" && pkgRaw !== "sdk" && pkgRaw !== "reconcile" && pkgRaw !== "lang") {
         return yield* Effect.fail(
-          new ScriptError({ message: `ts-files requires --package authoring|sdk|reconcile, got ${JSON.stringify(pkgRaw)}`, exitCode: 2 }),
+          new ScriptError({ message: `ts-files requires --package authoring|sdk|reconcile|lang, got ${JSON.stringify(pkgRaw)}`, exitCode: 2 }),
         )
       }
       const inv = yield* scanWorkspaceTests(REPO)
