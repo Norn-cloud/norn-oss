@@ -91,8 +91,8 @@ impl LiveCell for Fragile {
         self.cell.rules()
     }
 
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
-        self.cell.written_after(seq)
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+        self.cell.written_between(after, through)
     }
 
     fn ask(&self, question: &Question) -> Reply {
