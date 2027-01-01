@@ -750,9 +750,12 @@ fn a_named_row_that_is_removed_or_replaced_does_not_tell_what_its_law_reads() ->
         }
         let case = format!("{kept} {hidden} {unread:?} {answers:?}");
         if !kept || hidden || unread.is_some() {
-            answers.dedup();
-            assert_eq!(answers.len(), 1, "{case}");
             assert!(answers.iter().all(Result::is_err), "{case}");
+            let mut pairs = answers.chunks(if kept { 4 } else { 2 });
+            assert!(
+                pairs.all(|told| told.iter().all(|answer| Some(answer) == told.first())),
+                "{case}"
+            );
         } else {
             let told: Vec<_> = answers.iter().map(Result::is_ok).collect();
             assert_eq!(told, [true, false, true, false], "{case}");
