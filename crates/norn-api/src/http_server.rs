@@ -675,15 +675,11 @@ impl PrincipalResolver {
         lease.stands(now_secs, &authority)
     }
 
-    pub async fn keep_keys_async(&self) {
-        if let Some(jwks) = &self.jwks {
-            let _kept = jwks.current_verifier_async().await;
-        }
-    }
-
     pub fn keep_keys(&self) {
-        if let Some(jwks) = &self.jwks {
-            let _kept = jwks.current_verifier();
+        if let Some(jwks) = &self.jwks
+            && jwks.cached_fresh().is_none()
+        {
+            jwks.renew_ahead();
         }
     }
 

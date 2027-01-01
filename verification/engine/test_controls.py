@@ -334,7 +334,7 @@ class FormalManifestTests(unittest.TestCase):
         raw = json.loads(FORMAL_MANIFEST.read_text(encoding="utf-8"))
         self.assertEqual(raw["schema"], 1)
         self.assertEqual(len(CONTROLS), 327)
-        self.assertEqual(len({item[2] for item in CONTROLS}), 27)
+        self.assertEqual(len({item[2] for item in CONTROLS}), 31)
         self.assertEqual(len(BRIDGES), 6)
         self.assertEqual(len(LOCAL_COMPOSITIONS), 5)
         self.assertEqual(set(BRIDGES) & set(LOCAL_COMPOSITIONS), set())

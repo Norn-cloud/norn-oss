@@ -47,6 +47,7 @@ pub struct Slice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pause {
     More,
+    Broken,
     Until(u64),
     Empty,
 }
@@ -134,6 +135,7 @@ pub struct LiveRoom<O> {
     limits: Seats,
     table: Mutex<Table<O>>,
     rung: Condvar,
+    asked: Condvar,
     bell: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -231,6 +233,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                 closed: false,
             }),
             rung: Condvar::new(),
+            asked: Condvar::new(),
             bell,
         }
     }
@@ -398,6 +401,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
 
     pub fn end(&self, code: u16, reason: &'static str) {
         self.table().closed = true;
+        self.asked.notify_all();
         self.close_all(code, reason);
     }
 
@@ -419,6 +423,16 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         std::mem::take(&mut self.table().renewals)
     }
 
+    pub fn wait_for_renewals(&self, longest: Duration) -> Vec<Renewal> {
+        let (mut table, _timed_out) = self
+            .asked
+            .wait_timeout_while(self.table(), longest, |table| {
+                table.renewals.is_empty() && !table.closed
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut table.renewals)
+    }
+
     pub fn renewed(&self, seat: u64, lease: Option<AuthLease>) {
         let found = self
             .table()
@@ -434,7 +448,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     pub fn rest(&self, longest: Duration) {
         let table = self.table();
         let _rested = self.rung.wait_timeout_while(table, longest, |table| {
-            table.ready.is_empty() && table.renewals.is_empty() && !table.closed
+            table.ready.is_empty() && !table.closed
         });
     }
 
@@ -464,7 +478,10 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             let served = catch_unwind(AssertUnwindSafe(|| {
                 self.serve((id, &seat), cell, (clock, pulses))
             }));
-            let step = served.unwrap_or(Step::Ended(BROKEN.0, BROKEN.1));
+            let Ok(step) = served else {
+                self.settle(id, &seat, Step::Ended(BROKEN.0, BROKEN.1));
+                return Pause::Broken;
+            };
             self.settle(id, &seat, step);
         }
         self.table().pause()
@@ -534,14 +551,14 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             let before = state.session.authority();
             let actor = lease.actor().map(|actor| (**actor).clone());
             let mut out = state.session.become_actor(&self.reads, cell, actor);
+            if !super::closes(&out) {
+                out.extend(state.session.begin_pulse(&self.reads, cell));
+                state.pulse = pulses;
+            }
             if state.session.authority() == before {
                 seat.outlet.renew(&lease);
             } else {
                 Self::restart(seat, state, before);
-            }
-            if !super::closes(&out) {
-                out.extend(state.session.begin_pulse(&self.reads, cell));
-                state.pulse = pulses;
             }
             out
         } else if state.awaits_renewal {
@@ -672,7 +689,8 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                         sign_in: seat.asserted.with_token(&token),
                     });
                     token.zeroize();
-                    self.ring(false);
+                    self.asked.notify_one();
+                    (self.bell)();
                     continue;
                 }
                 Outgoing::Message(text) => (text.purpose().clone(), text),

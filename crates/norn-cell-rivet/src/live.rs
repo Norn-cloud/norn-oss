@@ -6,8 +6,8 @@ use norn_api::auth_lease::{AuthLease, LeaseEnd};
 use norn_api::http_server::PrincipalResolver;
 use norn_api::live::{
     CHANGES_PROTOCOL, Doorway, Frame, Inbox, LiveCell, LiveRoom, LiveSession, MAX_MESSAGE,
-    MAX_PERSON_CONNECTIONS, Moment, Opened, Outlet, Pause, Position, Purpose, SIGNED_OUT, Seats,
-    SignIn, Slice,
+    MAX_PERSON_CONNECTIONS, Moment, Opened, Outlet, Pause, Position, Purpose, Renewal, SIGNED_OUT,
+    Seats, SignIn, Slice,
 };
 use norn_api::scope::CellScope;
 use rivetkit::{WebSocket, WsMessage};
@@ -285,19 +285,25 @@ impl Drop for Driving {
     }
 }
 
+async fn renew(actor: Arc<CellActor>, live: Arc<Live>, scope: CellScope, renewal: Renewal) {
+    let request = renewal.sign_in.request();
+    let lease = actor
+        .resolver
+        .lease_async(request, &scope, signing_time())
+        .await;
+    live.room.renewed(renewal.seat, lease.ok());
+}
+
 async fn drive(actor: Arc<CellActor>, live: Arc<Live>, scope: CellScope) {
     let mut driving = Driving {
         live: Arc::clone(&live),
         rested: false,
     };
     loop {
-        actor.resolver.keep_keys_async().await;
+        actor.resolver.keep_keys();
         for renewal in live.room.renewals() {
-            let lease = actor
-                .resolver
-                .lease_async(renewal.sign_in.request(), &scope, signing_time())
-                .await;
-            live.room.renewed(renewal.seat, lease.ok());
+            let (actor, live) = (Arc::clone(&actor), Arc::clone(&live));
+            tokio::spawn(renew(actor, live, scope.clone(), renewal));
         }
         let (turning, scope) = (Arc::clone(&live), scope.clone());
         let paused = actor
@@ -306,11 +312,15 @@ async fn drive(actor: Arc<CellActor>, live: Arc<Live>, scope: CellScope) {
                 slot.tell_when_counted(&turning);
                 let runtime = runtime_on_slot(slot, scope, now_ms()).ok()?;
                 let clock = || turning.moment();
-                Some(turning.room.turn(runtime, &clock, SLICE))
+                let paused = turning.room.turn(runtime, &clock, SLICE);
+                if paused == Pause::Broken {
+                    slot.runtime = None;
+                }
+                Some(paused)
             })
             .await;
         match paused.ok().flatten() {
-            Some(Pause::More) => continue,
+            Some(Pause::More | Pause::Broken) => continue,
             Some(Pause::Until(at)) => {
                 let wakes = live.began.checked_add(Duration::from_millis(at));
                 tokio::select! {
