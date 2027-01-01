@@ -45,7 +45,7 @@ pub(in crate::action_commit::v2_exec) struct Lists<'p, X> {
 }
 
 impl<X> Lists<'_, X> {
-    pub(in crate::action_commit::v2_exec) const fn is_empty(&self) -> bool {
+    pub(in crate::action_commit::v2_exec) fn is_empty(&self) -> bool {
         self.counted.is_empty()
             && self.far.is_empty()
             && self.edges.is_empty()
@@ -129,7 +129,11 @@ impl super::V2Policy {
         below.chain([named])
     }
 
-    pub(super) fn may_be_one(&self, left: &FactKey, right: &FactKey) -> bool {
+    pub(in crate::action_commit::v2_exec) fn may_be_one(
+        &self,
+        left: &FactKey,
+        right: &FactKey,
+    ) -> bool {
         let covers = |above: &FactKey, below: &FactKey| {
             let mut kinds = self.can_be(&above.object_type);
             kinds.any(|kind| *kind == below.object_type)
@@ -207,7 +211,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
     }
 
     pub(super) fn exact(&self, key: &FactKey) -> Result<FactKey, Refused<H::Error>> {
-        Ok(FactKey::new(self.concrete(key)?, key.key.clone()))
+        Ok(FactKey::new(self.concrete(key)?.0, key.key.clone()))
     }
 
     fn changes(&self, deleted: &BTreeSet<FactKey>) -> Result<Vec<Changed>, Refused<H::Error>> {

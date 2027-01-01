@@ -1268,9 +1268,9 @@ where
             commit.link_reads.push(edge);
         }
     }
-    let writes = commit.writes.iter().map(|write| &write.key);
+    let written_now = commit.writes.iter().map(|write| &write.key);
     let reads = commit.reads.iter().map(|read| &read.key);
-    let mut held: BTreeSet<CanonicalKey> = writes
+    let mut held: BTreeSet<CanonicalKey> = written_now
         .chain(reads)
         .map(|key| commit_model.canonical_key(key))
         .collect();
