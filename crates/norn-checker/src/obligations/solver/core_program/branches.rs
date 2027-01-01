@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
-use norn_ir::v2::core::{Block, Let, Op};
+use norn_ir::v2::core::{BinOp, Block, Let, Op, UnOp};
 use norn_ir::v2::idx::ValueId;
 
+use super::super::super::explicit::expr::Compare;
 use super::domains::exact;
 use super::{BoolExpr, LinearDag, LinearVal, Scope, lower_core_op_dag};
 
@@ -80,6 +81,61 @@ impl Lowering<'_> {
         Ok(exits)
     }
 
+    fn fork_minmax(
+        &mut self,
+        binding: &Let,
+        fun: BinOp,
+        lhs: ValueId,
+        rhs: ValueId,
+        path: Path,
+    ) -> Result<Vec<Path>, String> {
+        self.forks = self.forks.checked_sub(1).ok_or(EXHAUSTED)?;
+        self.charge(path.values.len())?;
+        let left = path.values.get(&lhs).ok_or("unbound min/max lhs")?.clone();
+        let right = path.values.get(&rhs).ok_or("unbound min/max rhs")?.clone();
+        let (diff, left_val, right_val) = match (&left, &right) {
+            (LinearVal::Num(l), LinearVal::Num(r)) | (LinearVal::Date(l), LinearVal::Date(r)) => {
+                (l.add_scaled(r, -1)?, left, right)
+            }
+            _ => return Err("min/max requires numeric or date operands".to_owned()),
+        };
+        let op = if matches!(fun, BinOp::Min) {
+            Compare::Le
+        } else {
+            Compare::Ge
+        };
+        let test = self.dag.push(BoolExpr::NumCmp { op, diff });
+        let inverse = self.dag.push(BoolExpr::Not(test));
+        let mut first = path.clone();
+        first.guard = Some(self.both(first.guard, test));
+        first.bind(binding, left_val)?;
+        let mut second = path;
+        second.guard = Some(self.both(second.guard, inverse));
+        second.bind(binding, right_val)?;
+        Ok(vec![first, second])
+    }
+
+    fn fork_abs(&mut self, binding: &Let, arg: ValueId, path: Path) -> Result<Vec<Path>, String> {
+        self.forks = self.forks.checked_sub(1).ok_or(EXHAUSTED)?;
+        self.charge(path.values.len())?;
+        let Some(LinearVal::Num(aff)) = path.values.get(&arg).cloned() else {
+            return Err("abs requires a numeric operand".to_owned());
+        };
+        let negated = aff.scale(-1)?;
+        let nonneg = self.dag.push(BoolExpr::NumCmp {
+            op: Compare::Ge,
+            diff: aff.clone(),
+        });
+        let negative = self.dag.push(BoolExpr::Not(nonneg));
+        let mut first = path.clone();
+        first.guard = Some(self.both(first.guard, nonneg));
+        first.bind(binding, LinearVal::Num(aff))?;
+        let mut second = path;
+        second.guard = Some(self.both(second.guard, negative));
+        second.bind(binding, LinearVal::Num(negated))?;
+        Ok(vec![first, second])
+    }
+
     fn block(&mut self, block: &Block, entry: Path) -> Result<Vec<Path>, String> {
         let mut paths = vec![entry];
         for binding in &block.lets {
@@ -96,6 +152,27 @@ impl Lowering<'_> {
                 let mut next = Vec::new();
                 for path in paths {
                     next.extend(self.fork(binding, (*cond, then, otherwise), path)?);
+                }
+                paths = next;
+            } else if let Op::Bin {
+                fun: fun @ (BinOp::Min | BinOp::Max),
+                lhs,
+                rhs,
+            } = &binding.op
+            {
+                let mut next = Vec::new();
+                for path in paths {
+                    next.extend(self.fork_minmax(binding, *fun, *lhs, *rhs, path)?);
+                }
+                paths = next;
+            } else if let Op::Un {
+                fun: UnOp::Abs,
+                arg,
+            } = &binding.op
+            {
+                let mut next = Vec::new();
+                for path in paths {
+                    next.extend(self.fork_abs(binding, *arg, path)?);
                 }
                 paths = next;
             } else {
