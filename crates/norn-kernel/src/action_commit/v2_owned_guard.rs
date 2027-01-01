@@ -5,6 +5,7 @@ use norn_ir::ObjectTypeName;
 use crate::cell_host::{
     CellCommit, CellHost, CommitError, FactKey, FactMutation, FactWrite, LinkKey, LinkWrite,
 };
+use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::{DecisionRefusal, TypeCatalog};
 use crate::naming_series::NAMING_SERIES_COUNTER_TYPE;
 
@@ -12,7 +13,7 @@ use super::super::super::types::{ACTION_CALL_TYPE, ActionRefusal, OWNED_ROWS_TYP
 use super::super::{Refused, unwired};
 use super::{MAX_KEY_BYTES, protected};
 
-type Proposed<'c> = BTreeMap<&'c str, Vec<&'c ObjectTypeName>>;
+type Proposed<'c> = BTreeMap<CanonicalKey, Vec<&'c ObjectTypeName>>;
 
 pub(super) fn foreign<H: CellHost + ?Sized>(
     host: &H,
@@ -20,18 +21,19 @@ pub(super) fn foreign<H: CellHost + ?Sized>(
     commit: &CellCommit<H::Event, H::Command, H::Input>,
     (writes, links): (&[FactWrite], &[LinkWrite]),
 ) -> Result<(), Refused<H::Error>> {
+    let model = CommitModel::new(catalog);
     let staged: BTreeSet<&FactKey> = writes.iter().map(|write| &write.key).collect();
     let linked: BTreeSet<&LinkKey> = links.iter().map(|link| &link.key).collect();
     let mut proposed = Proposed::new();
     for write in &commit.writes {
-        let types = proposed.entry(write.key.key.as_str()).or_default();
+        let types = proposed.entry(model.canonical_key(&write.key)).or_default();
         types.push(&write.key.object_type);
     }
     for write in &commit.writes {
         fact(host, catalog, write, &staged)?;
     }
     for write in &commit.links {
-        link(host, catalog, write, (&linked, &proposed))?;
+        link(host, catalog, model, write, (&linked, &proposed))?;
     }
     Ok(())
 }
@@ -65,6 +67,7 @@ fn fact<H: CellHost + ?Sized>(
 fn link<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
+    model: CommitModel<'_, '_>,
     write: &LinkWrite,
     (linked, proposed): (&BTreeSet<&LinkKey>, &Proposed<'_>),
 ) -> Result<(), Refused<H::Error>> {
@@ -73,7 +76,10 @@ fn link<H: CellHost + ?Sized>(
     }
     for endpoint in [&write.key.source, &write.key.target] {
         let mut tys = types(host, endpoint)?;
-        let at = proposed.get(endpoint.key.as_str()).into_iter().flatten();
+        let at = proposed
+            .get(&model.canonical_key(endpoint))
+            .into_iter()
+            .flatten();
         tys.extend(at.map(|ty| (*ty).clone()));
         let collection = (endpoint == &write.key.source).then_some(write.key.link.as_str());
         if touches(catalog, &tys, collection) {

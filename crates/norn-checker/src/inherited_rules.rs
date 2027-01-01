@@ -76,7 +76,7 @@ struct Reading<'a> {
     unread: Vec<UnreadRule>,
 }
 
-fn member<'a>(value: &'a JsonValue, name: &str) -> Option<&'a JsonValue> {
+pub(crate) fn member<'a>(value: &'a JsonValue, name: &str) -> Option<&'a JsonValue> {
     match value {
         JsonValue::Object(fields) => fields
             .get(name)
