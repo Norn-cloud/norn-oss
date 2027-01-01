@@ -10,8 +10,8 @@ use std::error::Error;
 use crate::commit_log::kept_entries;
 use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_cell::{
-    CellError, HostStore, LedgerHead, MAIN_WORLD, Model, SqliteCell, StoreOptions, adopt_fork,
-    adopt_hosted_fork,
+    CellError, ForkPin, HostStore, LedgerHead, MAIN_WORLD, Model, SqliteCell, StoreOptions,
+    adopt_fork, adopt_hosted_fork,
 };
 use norn_ir::RuntimeValue;
 use norn_kernel::cell_host::{FactKey, FactMutation, FactVersion, FactWrite};
@@ -180,8 +180,26 @@ fn adopts_only_its_own_starting_point(store: &HostStore) -> Run<()> {
     Ok(())
 }
 
-fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
+fn adopted_copy(
+    store: &HostStore,
+    damage: impl FnOnce(&NativeEngine) -> Result<(), CellError>,
+) -> Run<Result<ForkPin, CellError>> {
     let dir = tempfile::tempdir()?;
+    let path = dir.path().join("copy.sqlite");
+    store.backup_to_file(&path)?;
+    let engine = NativeEngine::open(&path, StoreOptions::default())?;
+    damage(&engine)?;
+    Ok(adopt_hosted_fork(&engine, "hosted"))
+}
+
+fn refuses_another_end(part: &str, adopted: &Result<ForkPin, CellError>) {
+    assert!(
+        matches!(adopted, Err(CellError::LedgerCorrupt { reason, .. }) if reason == "the fork copy's ledger does not end at its newest receipt"),
+        "{part}: {adopted:?}"
+    );
+}
+
+fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
     for (part, damage) in [
         (
             "added",
@@ -192,16 +210,27 @@ fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
             r#"DELETE FROM "_norn_ledger" WHERE "seq"=(SELECT MAX("seq") FROM "_norn_ledger")"#,
         ),
     ] {
-        let path = dir.path().join(part);
-        store.backup_to_file(&path)?;
-        let engine = NativeEngine::open(&path, StoreOptions::default())?;
-        engine.execute_batch(damage)?;
-        let refused = adopt_hosted_fork(&engine, "hosted");
-        assert!(
-            matches!(&refused, Err(CellError::LedgerCorrupt { reason, .. }) if reason == "the fork copy's ledger does not end at its newest receipt"),
-            "{part}: {refused:?}"
+        refuses_another_end(
+            part,
+            &adopted_copy(store, |engine| engine.execute_batch(damage))?,
         );
     }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quiet.sqlite");
+    store.backup_to_file(&path)?;
+    let mut quiet = cell(HostStore::open(&path, model()?, StoreOptions::default())?)?;
+    quiet.commit(CellCommit::empty())?;
+    let quiet_head = quiet.owner().verified_head()?;
+    assert_eq!(quiet_head.commits, head.commits.saturating_add(1));
+    assert_eq!((quiet_head.seq, &quiet_head.hash), (head.seq, &head.hash));
+    assert_eq!(adopted_copy(quiet.owner(), |_| Ok(()))??.base, quiet_head);
+    let transplanted = adopted_copy(quiet.owner(), |engine| {
+        kept_entries::replace(engine, quiet_head.commits, |kept| {
+            kept.receipt.body.ledger_head = "a".repeat(64);
+            kept_entries::sealed(&mut kept.receipt, &mut kept.entries).expect("sealed");
+        })
+    })?;
+    refuses_another_end("transplanted", &transplanted);
     let path = dir.path().join("hosted.sqlite");
     store.backup_to_file(&path)?;
     let engine = NativeEngine::open(&path, StoreOptions::default())?;

@@ -97,6 +97,25 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok((seq, hash))
     }
 
+    pub(crate) fn ledger_ends_at(&self, head: &LedgerHead) -> Result<bool, CellError> {
+        let seq = crate::commit_log::highest(self.conn, LEDGER, "seq")?;
+        if seq != head.seq {
+            return Ok(false);
+        }
+        let Some(row) = self.ledger_rows(seq, Some(1))?.pop() else {
+            return Ok(head.hash == GENESIS_HASH);
+        };
+        let Some(entry) =
+            crate::commit_log::entry_at(self.conn, to_u64(row.commit, "commit_seq")?)?
+        else {
+            return Ok(false);
+        };
+        Ok(entry
+            .ledger_entries()?
+            .last()
+            .is_some_and(|event| event.seq == seq && event.hash == head.hash))
+    }
+
     pub fn ledger(&self, from: u64) -> Result<Vec<LedgerEntry>, CellError> {
         self.check_ledger(from.saturating_sub(1))?;
         self.ledger_range_with(from, None)

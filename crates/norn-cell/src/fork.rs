@@ -381,10 +381,9 @@ pub fn adopt_hosted_fork<E: SqlEngine>(engine: &E, world: &str) -> Result<ForkPi
     crate::engine_release::require_current(engine)?;
     let model = crate::Model::from_definitions(&[], &[])?;
     let base = copied_head(engine, &model)?;
-    let (seq, hash) = crate::HostReader::new(engine, &model).ledger_tail()?;
-    if (seq, hash) != (base.seq, base.hash.clone()) {
+    if !crate::HostReader::new(engine, &model).ledger_ends_at(&base)? {
         return Err(CellError::LedgerCorrupt {
-            seq,
+            seq: base.seq,
             reason: "the fork copy's ledger does not end at its newest receipt".to_owned(),
         });
     }
