@@ -29,88 +29,77 @@ const REQUIRED_IMPORTS: &[(&str, &[&str])] = &[
     ("ClaimDeltaShape", &["replay_core", "ClaimDeltaShape"]),
     ("ClaimDigest", &["replay_core", "ClaimDigest"]),
     ("ComputedDigest", &["replay_core", "ComputedDigest"]),
-    ("StoredCall", &["replay_core", "StoredCall"]),
     ("TraceIdentity", &["replay_core", "TraceIdentity"]),
+    ("CallRequest", &["replay_core", "CallRequest"]),
+    ("NamedCall", &["replay_core", "NamedCall"]),
+    ("StoredCall", &["replay_core", "StoredCall"]),
     ("V2ReplayDecision", &["replay_core", "V2ReplayDecision"]),
-    ("claim_delta_bound", &["replay_core", "claim_delta_bound"]),
     ("decide_v2_replay", &["replay_core", "decide_v2_replay"]),
 ];
 
-const CALL_IDENTITY_BODY: &str = r"{
-        let FactKey { object_type, key } = &record.object;
-        CallIdentity {
-            action_id: record.action_id.as_str(),
-            object_type: object_type.as_str(),
-            object_key: key.as_str(),
-            actor: record.actor.as_str(),
-            rule_binding: record.attribution.rule_binding.as_deref(),
-            trace: record.trace.as_ref().map(|trace| {
-                let norn_ir::TraceContext {
-                    trace_id,
-                    intent_ref,
-                    session_digest,
-                } = trace;
-                TraceIdentity {
-                    trace_id: trace_id.as_str(),
-                    intent_ref: intent_ref.as_deref(),
-                    session_digest: session_digest
-                        .as_ref()
-                        .map(norn_ir::function::Digest::as_str),
-                }
-            }),
-            claim_binding: match &record.claim_binding {
-                ClaimBinding::Unclaimed => ClaimDigest::Unclaimed,
-                ClaimBinding::Delta(digest) => ClaimDigest::Digest(digest.as_str()),
-            },
-        }
+const TRACE_IDENTITY_BODY: &str = r"{
+    let norn_ir::TraceContext {
+        trace_id,
+        intent_ref,
+        session_digest,
+    } = trace;
+    TraceIdentity {
+        trace_id: trace_id.as_str(),
+        intent_ref: intent_ref.as_deref(),
+        session_digest: session_digest
+            .as_ref()
+            .map(norn_ir::function::Digest::as_str),
+    }
 }";
 
-const REPLAY_BODY: &str = r"{
-    let bound = claim_delta_digest(self.plan.delta).ok();
-    let computed = match &bound {
-        Some(digest) => ComputedDigest::Digest(digest.as_str()),
-        None => ComputedDigest::Unavailable,
-    };
+const CALL_IDENTITY_BODY: &str = r"{
+    let FactKey { object_type, key } = &record.object;
+    CallIdentity {
+        action_id: record.action_id.as_str(),
+        object_type: object_type.as_str(),
+        object_key: key.as_str(),
+        actor: record.actor.as_str(),
+        rule_binding: record.attribution.rule_binding.as_deref(),
+        trace: record.trace.as_ref().map(trace_identity),
+        claim_binding: match &record.claim_binding {
+            ClaimBinding::Unclaimed => ClaimDigest::Unclaimed,
+            ClaimBinding::Delta(digest) => ClaimDigest::Digest(digest.as_str()),
+        },
+    }
+}";
+
+const DELTA_CLAIM_BODY: &str = r"{
     let ClaimDelta {
         consume,
         produce,
         pin,
-    } = self.plan.delta;
-    let delta = ClaimDeltaShape {
+    } = delta;
+    let computed = match digest {
+        Some(digest) => ComputedDigest::Digest(digest.as_str()),
+        None => ComputedDigest::Unavailable,
+    };
+    let shape = ClaimDeltaShape {
         consume: consume.len(),
         produce: produce.len(),
         pin: pin.len(),
     };
-    let call = call_identity(self.plan.record);
-    if !claim_delta_bound(call.claim_binding, computed, delta) {
-        return Err(V2Stop::DeltaDigestUnbound);
-    }
-    let digests;
-    let stored = match self.plan.recorded {
-        None => StoredCall::Empty,
-        Some(recorded) => {
-            let digest = |input| {
-                norn_ir::canonical::canonical_json_exact_of(input)
-                    .map(|bytes| {
-                        norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
-                    })
-                    .map_err(|_error| V2Stop::ReplayMismatch)
-            };
-            digests = (digest(&recorded.input)?, digest(&self.plan.record.input)?);
-            StoredCall::Present {
-                record: recorded,
-                identity: call_identity(recorded),
-                payloads: (&digests.0, &digests.1),
-            }
-        }
-    };
-    match decide_v2_replay(&call, computed, delta, stored) {
+    (computed, shape)
+}";
+
+const REPLAY_BODY: &str = r"{
+    let digest = claim_delta_digest(self.plan.delta).ok();
+    let (computed, delta) = delta_claim(self.plan.delta, digest.as_ref());
+    let request = CallRequest::Named(NamedCall {
+        identity: call_identity(self.plan.record),
+        computed,
+        delta,
+        earlier: None,
+    });
+    match decide_v2_replay::<()>(&request, StoredCall::Empty) {
         V2ReplayDecision::Fresh => Ok(()),
-        V2ReplayDecision::Replayed(recorded) => {
-            Err(V2Stop::Replayed(Box::new(recorded.clone())))
-        }
-        V2ReplayDecision::ReplayMismatch => Err(V2Stop::ReplayMismatch),
-        V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
+        V2ReplayDecision::Replayed(())
+        | V2ReplayDecision::ReplayMismatch
+        | V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
     }
 }";
 
@@ -311,8 +300,12 @@ fn valid_v2_commit(file: &syn::File) -> bool {
     imports_shipped_module(file, "replay_core", "v2_replay_core.rs")
         && imports_shipped_module(file, "publication", "v2_publication.rs")
         && required_imports(file, REQUIRED_IMPORTS)
+        && top_fn(file, "trace_identity", &["trace"])
+            .is_some_and(|block| same_block(block, TRACE_IDENTITY_BODY))
         && top_fn(file, "call_identity", &["record"])
             .is_some_and(|block| same_block(block, CALL_IDENTITY_BODY))
+        && top_fn(file, "delta_claim", &["delta", "digest"])
+            .is_some_and(|block| same_block(block, DELTA_CLAIM_BODY))
         && commit_checks_method(file, "replay", "Snap")
             .is_some_and(|block| same_block(block, REPLAY_BODY))
         && commit_checks_method(file, "authorize", "ReplayChecked")
@@ -363,11 +356,8 @@ fn contracted_fn(file: &syn::File, name: &str, params: &[&str]) -> bool {
 
 fn valid_replay_core(file: &syn::File) -> bool {
     contracted_fn(file, "claim_delta_bound", &["claimed", "computed", "delta"])
-        && contracted_fn(
-            file,
-            "decide_v2_replay",
-            &["call", "computed", "delta", "stored"],
-        )
+        && contracted_fn(file, "classify_replay_slot", &["version", "has_values"])
+        && contracted_fn(file, "decide_v2_replay", &["request", "stored"])
 }
 
 struct StageProbe {
@@ -482,7 +472,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
         fail(
             findings,
             "v2 commit replay adapter",
-            "v2 commit entrypoints must extract call identity, payload equality, claim binding, computed digest, and delta shape into v2_replay_core and return the stored recorded payload on replay",
+            "v2 commit entrypoints must extract call identity, claim binding, computed digest and delta shape into v2_replay_core and check on every plan that the call binds its delta",
         );
     }
     if !valid_witness_ordering(&witness) {
@@ -571,13 +561,8 @@ mod tests {
                 ),
                 (
                     "drop session_digest extraction",
-                    "session_digest: session_digest\n                    .as_ref()\n                    .map(norn_ir::function::Digest::as_str),",
+                    "session_digest: session_digest\n            .as_ref()\n            .map(norn_ir::function::Digest::as_str),",
                     "session_digest: None,",
-                ),
-                (
-                    "compare call identity against itself",
-                    "identity: call_identity(recorded),",
-                    "identity: call_identity(self.plan.record),",
                 ),
             ],
             valid_v2_commit,
@@ -601,8 +586,8 @@ mod tests {
                 ),
                 (
                     "drop computed delta digest",
-                    "let bound = claim_delta_digest(self.plan.delta).ok();",
-                    "let bound: Option<norn_ir::function::Digest> = None;",
+                    "let digest = claim_delta_digest(self.plan.delta).ok();",
+                    "let digest: Option<norn_ir::function::Digest> = None;",
                 ),
                 (
                     "discard present computed digest",
@@ -626,14 +611,14 @@ mod tests {
                 ),
                 ("drop pin delta count", "pin: pin.len(),", "pin: 0,"),
                 (
-                    "skip claim_delta_bound precheck",
-                    "if !claim_delta_bound(call.claim_binding, computed, delta) {",
-                    "if false {",
+                    "decide the plan without its delta",
+                    "            delta,\n            earlier: None,",
+                    "            delta: ClaimDeltaShape { consume: 0, produce: 0, pin: 0 },\n            earlier: None,",
                 ),
                 (
-                    "accept unbound digest from decision",
-                    "V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),",
-                    "V2ReplayDecision::DeltaDigestUnbound => Ok(()),",
+                    "accept a call that does not bind its delta",
+                    "            | V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),",
+                    "            => Err(V2Stop::DeltaDigestUnbound),\n            V2ReplayDecision::DeltaDigestUnbound => Ok(()),",
                 ),
             ],
             valid_v2_commit,
@@ -641,48 +626,13 @@ mod tests {
     }
 
     #[test]
-    fn v2_commit_replay_returns_stored_payload_and_uses_shipped_core() {
+    fn v2_commit_uses_the_shipped_core() {
         assert!(valid_replay_core(&parsed(V2_REPLAY_CORE_SOURCE)));
         let harmless_core = format!("{V2_REPLAY_CORE_SOURCE}\nfn unrelated_helper() {{}}");
         assert!(valid_replay_core(&parsed(&harmless_core)));
         rejects(
             V2_COMMIT_SOURCE,
             &[
-                (
-                    "store incoming record instead of recorded",
-                    "record: recorded,",
-                    "record: self.plan.record,",
-                ),
-                (
-                    "skip input payload equality",
-                    "payloads: (&digests.0, &digests.1),",
-                    "payloads: (&digests.1, &digests.1),",
-                ),
-                (
-                    "self-compare input payload",
-                    "payloads: (&digests.0, &digests.1),",
-                    "payloads: (&digests.0, &digests.0),",
-                ),
-                (
-                    "compare effective_input instead of input",
-                    "digest(&recorded.input)?",
-                    "digest(&recorded.effective_input)?",
-                ),
-                (
-                    "return incoming record on replay",
-                    "Err(V2Stop::Replayed(Box::new(recorded.clone())))",
-                    "Err(V2Stop::Replayed(Box::new(self.plan.record.clone())))",
-                ),
-                (
-                    "allow replayed call to commit again",
-                    "V2ReplayDecision::Replayed(recorded) => {\n                Err(V2Stop::Replayed(Box::new(recorded.clone())))\n            }",
-                    "V2ReplayDecision::Replayed(_) => Ok(()),",
-                ),
-                (
-                    "allow mismatched replay to commit",
-                    "V2ReplayDecision::ReplayMismatch => Err(V2Stop::ReplayMismatch),",
-                    "V2ReplayDecision::ReplayMismatch => Ok(()),",
-                ),
                 (
                     "redirect publication module path",
                     "#[path = \"v2_publication.rs\"]",
@@ -695,13 +645,13 @@ mod tests {
                 ),
                 (
                     "replace replay_core with inline module",
-                    "#[path = \"v2_replay_core.rs\"]\nmod replay_core;",
+                    "#[path = \"v2_replay_core.rs\"]\npub(super) mod replay_core;",
                     "mod replay_core {}",
                 ),
                 (
                     "shadow decide_v2_replay import",
-                    "    V2ReplayDecision, claim_delta_bound, decide_v2_replay,",
-                    "    V2ReplayDecision, claim_delta_bound,",
+                    "TraceIdentity, V2ReplayDecision, decide_v2_replay,",
+                    "TraceIdentity, V2ReplayDecision,",
                 ),
             ],
             valid_v2_commit,
@@ -711,7 +661,7 @@ mod tests {
             &[
                 (
                     "drop verus_spec from decide_v2_replay",
-                    "#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures\n    result == decide_replay_spec(*call, computed, delta, stored),\n))]",
+                    "#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures\n    result == decide_replay_spec(*request, stored),\n))]",
                     "",
                 ),
                 (
@@ -721,8 +671,13 @@ mod tests {
                 ),
                 (
                     "swap decide_v2_replay params",
-                    "pub(crate) fn decide_v2_replay<R>(\n    call: &CallIdentity<'_>,\n    computed: ComputedDigest<'_>,\n    delta: ClaimDeltaShape,\n    stored: StoredCall<'_, R>,",
-                    "pub(crate) fn decide_v2_replay<R>(\n    stored: StoredCall<'_, R>,\n    computed: ComputedDigest<'_>,\n    delta: ClaimDeltaShape,\n    call: &CallIdentity<'_>,",
+                    "pub(crate) fn decide_v2_replay<R>(\n    request: &CallRequest<'_>,\n    stored: StoredCall<'_, R>,",
+                    "pub(crate) fn decide_v2_replay<R>(\n    stored: StoredCall<'_, R>,\n    request: &CallRequest<'_>,",
+                ),
+                (
+                    "drop verus_spec from classify_replay_slot",
+                    "#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures\n    replay_slot_matches(version, has_values, result),\n))]",
+                    "",
                 ),
             ],
             valid_replay_core,
