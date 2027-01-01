@@ -20,10 +20,11 @@ use crate::alarm::{
     Alarm, Arming, WAKE_ACTION, forget_copied_alarm, next_known, wait_for_certificate,
 };
 use crate::config::parse_scope_pair;
+use crate::fork_entry::{FORK_ACCESS, ForkEntry, Received, receive};
 use crate::fork_registry::{FORKS_PATH, ForkRegistry};
 use crate::home::{Home, MainExecution, Standing};
 use crate::live::{Live, follow};
-use crate::thread::{CellThread, global_ingress_budget};
+use crate::thread::CellThread;
 
 #[doc = "`pub const CELL_ACTOR: &str`"]
 pub const CELL_ACTOR: &str = "cell";
@@ -93,7 +94,8 @@ pub struct CellActor {
     pub(crate) cell: CellThread,
     alarm: Arc<Alarm>,
     home: Home,
-    forks: ForkRegistry,
+    pub(crate) forks: ForkRegistry,
+    pub(crate) entry: ForkEntry,
     watching: tokio::sync::OnceCell<()>,
     failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
@@ -122,6 +124,7 @@ impl Actor for CellActor {
             alarm: Arc::default(),
             home: Home::default(),
             forks: ForkRegistry::default(),
+            entry: ForkEntry::default(),
             watching: tokio::sync::OnceCell::new(),
             failed_wakes: AtomicU32::new(0),
             resolver,
@@ -409,7 +412,8 @@ impl CellActor {
             Standing::Uncertified(_) => {
                 return unavailable_rivet("the cell waits for its certificate").into();
             }
-            Standing::Preview | Standing::Refused => {
+            Standing::Preview => return self.serve_fork(ctx, req).await.into(),
+            Standing::Refused => {
                 return into_rivet_response(HttpResponse::refusal(&norn_api::authz::read_denied()))
                     .into();
             }
@@ -430,49 +434,19 @@ impl CellActor {
         self: &Arc<Self>,
         ctx: &Ctx<Self>,
         main: &MainExecution,
-        mut req: Request,
+        req: Request,
     ) -> ActorHttpResponse {
-        let method = req.method().as_str().to_owned();
-        let raw_path = req.uri().path().to_owned();
-        let query = req.uri().query().unwrap_or_default().to_owned();
-        let limit = norn_api::route_table::max_body_bytes(&method, &raw_path);
-        let reserve = req.body().len().max(1).min(limit);
-        let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
-            return overloaded_response("runner ingress byte budget saturated").into();
+        let Received {
+            request: http_req,
+            scope,
+            ..
+        } = match receive(ctx, req).await {
+            Ok(received) => received,
+            Err(refused) => return (*refused).into(),
         };
-        if let Some(refused) = collect_body(&mut req, limit).await {
-            return refused.into();
-        }
-        if let Err(refusal) =
-            norn_api::http_server::validate_reveal_headers(&method, &raw_path, req.headers())
-        {
-            return into_rivet_response(HttpResponse::refusal(&refusal)).into();
-        }
-        let headers = collect_headers(req.headers());
-        let Ok(body) = String::from_utf8(req.into_body()) else {
-            return into_rivet_response(HttpResponse::refusal(&Refusal::invalid(
-                "request body must be valid UTF-8",
-            )))
-            .into();
-        };
-        let scope = match parse_cell_header(&headers) {
-            Ok(scope) => scope,
-            Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
-        };
-        if !actor_key_matches_scope(ctx.key(), &scope) {
-            return into_rivet_response(HttpResponse::refusal(&norn_api::authz::read_denied()))
-                .into();
-        }
-        let is_mutating = method != "GET"
-            && method != "HEAD"
-            && !(method == "POST" && raw_path == crate::access::PROJECTIONS);
-        let http_req = HttpRequest {
-            method,
-            path: raw_path,
-            query,
-            headers,
-            body,
-        };
+        let is_mutating = !["GET", "HEAD"].contains(&http_req.method.as_str())
+            && !(http_req.method == "POST"
+                && [crate::access::PROJECTIONS, FORK_ACCESS].contains(&http_req.path.as_str()));
         let now = now_ms();
         let now_secs = Duration::from_millis(now).as_secs();
         let actor = if norn_api::route_table::is_public_health(&http_req.method, &http_req.path) {
@@ -487,6 +461,11 @@ impl CellActor {
                 Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
             }
         };
+        if http_req.path == FORK_ACCESS
+            && let Err(refused) = self.knows_fork(ctx, main, &http_req).await
+        {
+            return into_rivet_response(refused).into();
+        }
         let Some(place) = self.cell.enter(actor.as_ref()) else {
             return overloaded_response("too many requests are waiting").into();
         };
@@ -628,6 +607,8 @@ fn dispatch_on_slot(
             runtime
                 .admission(actor)
                 .unwrap_or_else(|error| HttpResponse::refusal(&error))
+        } else if http_req.method == "POST" && http_req.path == FORK_ACCESS {
+            crate::fork_entry::answer(runtime, http_req, actor)
         } else {
             runtime.dispatch(http_req, actor)
         }
@@ -651,7 +632,7 @@ pub fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellSc
         && !scope.environment_id.contains('/')
 }
 
-fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>> {
+pub(crate) fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>> {
     let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in header_map {
         if let Ok(text) = value.to_str() {
@@ -668,7 +649,7 @@ fn unavailable_rivet(message: &str) -> Response {
     into_rivet_response(unavailable_response(message))
 }
 
-fn overloaded_response(message: &str) -> Response {
+pub(crate) fn overloaded_response(message: &str) -> Response {
     into_rivet_response(HttpResponse::json(
         503,
         json!({
@@ -682,7 +663,7 @@ fn overloaded_response(message: &str) -> Response {
     ))
 }
 
-fn unavailable_response(message: &str) -> HttpResponse {
+pub(crate) fn unavailable_response(message: &str) -> HttpResponse {
     HttpResponse::json(
         503,
         json!({ "code": "host.unavailable", "message": message }).to_string(),
@@ -758,7 +739,7 @@ pub(crate) fn host_answer(answer: Option<&impl Serialize>) -> Result<Response> {
     }))
 }
 
-async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {
+pub(crate) async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {
     if req.body().len() > limit {
         return Some(into_rivet_response(HttpResponse::refusal(&Refusal::new(
             http::StatusCode::PAYLOAD_TOO_LARGE,
@@ -793,7 +774,7 @@ async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {
     None
 }
 
-fn into_rivet_response(resp: HttpResponse) -> Response {
+pub(crate) fn into_rivet_response(resp: HttpResponse) -> Response {
     let headers: std::collections::HashMap<String, String> = resp.headers.into_iter().collect();
     Response::from_parts(resp.status, headers, resp.body.into_bytes())
         .unwrap_or_else(|_| Response::new(Vec::new()))

@@ -21,6 +21,7 @@ pub mod engine;
 pub mod fork_core;
 #[doc = "`pub mod fork_host`"]
 pub mod fork_host;
+mod fork_entry;
 #[doc = "`pub mod fork_registry`"]
 pub mod fork_registry;
 #[doc = "`pub mod home`"]

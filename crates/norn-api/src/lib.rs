@@ -12,6 +12,8 @@ pub mod declared_reads;
 pub mod explore;
 pub mod fork_access;
 mod fork_access_core;
+mod fork_gate;
+mod fork_plan;
 pub mod goal_routes;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
