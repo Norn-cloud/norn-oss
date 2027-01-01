@@ -26,10 +26,23 @@ struct Ends {
 }
 
 impl Ends {
-    const fn within(self, asked: Self) -> bool {
-        (self.to_one || !asked.to_one)
-            && (self.from_one || !asked.from_one)
-            && (self.required || !asked.required)
+    fn wider_than(self, asked: Self) -> Vec<&'static str> {
+        let wider = [
+            (
+                asked.to_one && !self.to_one,
+                "can lead to several records instead of one",
+            ),
+            (
+                asked.from_one && !self.from_one,
+                "can come from several records instead of one",
+            ),
+            (
+                asked.required && !self.required,
+                "is optional instead of required",
+            ),
+        ];
+        let told = wider.into_iter().filter(|(holds, _)| *holds);
+        told.map(|(_, text)| text).collect()
     }
 }
 
@@ -160,13 +173,11 @@ fn broken_links(
                 ),
             );
         }
-        if !link.ends.within(asked.ends) {
+        for wider in link.ends.wider_than(asked.ends) {
             site.push(
                 INTERFACE_LINK_WIDENS_CARDINALITY,
                 &place,
-                format!(
-                    "link {id} of {name} has a wider cardinality than interface {asks} requires"
-                ),
+                format!("link {id} of {name} {wider}, which interface {asks} requires"),
             );
         }
     }
@@ -184,12 +195,12 @@ fn clashes(
     for (one, contract) in contracts {
         for other in &contract.disjoint_with {
             let other = other.as_str();
-            let pair = BTreeSet::from([*one, other]);
-            if contracts.contains_key(other) && told.insert(pair) {
+            let (first, second) = ((*one).min(other), (*one).max(other));
+            if contracts.contains_key(other) && told.insert((first, second)) {
                 site.push(
                     DISJOINT_VIOLATION,
                     &place,
-                    format!("{name} has both {one} and {other}, which are disjoint"),
+                    format!("{name} has both {first} and {second}, which are disjoint"),
                 );
             }
         }
@@ -214,27 +225,17 @@ fn clashes(
     }
 }
 
-pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let is_entity = |artifact: &&ArtifactEnvelope| artifact.kind() == ArtifactKind::Entity;
-    let submitted: BTreeSet<&str> = artifacts
-        .iter()
-        .filter(is_entity)
-        .map(|artifact| artifact.artifact_id.as_str())
-        .collect();
-    let mut out = Vec::new();
-    if submitted.is_empty() {
-        return out;
-    }
-    let kept = base
-        .iter()
-        .filter(is_entity)
-        .filter(|artifact| !submitted.contains(artifact.artifact_id.as_str()));
-    let entities: Vec<_> = kept
-        .chain(artifacts.iter().filter(is_entity))
-        .map(|artifact| (artifact, payload_json(artifact)))
-        .collect();
+fn read(artifact: &ArtifactEnvelope) -> (&ArtifactEnvelope, Value) {
+    (artifact, payload_json(artifact))
+}
+
+fn judge(
+    entities: &[(&ArtifactEnvelope, Value)],
+    submitted: &BTreeSet<&str>,
+) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
     let rules = RuleContracts::readable(entities.iter().map(|(artifact, _)| *artifact));
-    let declared = Declared::of(&entities);
+    let declared = Declared::of(entities);
+    let (mut own, mut below) = (Vec::new(), Vec::new());
     for holder in &declared.holders {
         let contracts: BTreeMap<&str, &InterfaceDef> = rules
             .contracts_of(holder.name)
@@ -252,20 +253,55 @@ pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -
         let Some(first) = changed.next() else {
             continue;
         };
-        let artifact = if submitted.contains(holder.artifact) {
-            holder.artifact
+        let (artifact, out) = if submitted.contains(holder.artifact) {
+            (holder.artifact, &mut own)
         } else {
-            *first
+            (*first, &mut below)
         };
-        let mut site = Site {
-            artifact,
-            out: &mut out,
-        };
+        let mut site = Site { artifact, out };
         clashes(&mut site, &rules, holder, &contracts);
         let asked = contracts.values();
         for contract in asked.filter(|contract| contract.name.as_str() != holder.name) {
             broken_links(&mut site, (&declared, &rules), holder, contract);
         }
     }
-    out
+    (own, below)
+}
+
+pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    let is_entity = |artifact: &&ArtifactEnvelope| artifact.kind() == ArtifactKind::Entity;
+    let submitted: BTreeSet<&str> = artifacts
+        .iter()
+        .filter(is_entity)
+        .map(|artifact| artifact.artifact_id.as_str())
+        .collect();
+    if submitted.is_empty() {
+        return Vec::new();
+    }
+    let below: Vec<_> = base.iter().filter(is_entity).map(read).collect();
+    let mut entities: Vec<_> = below
+        .iter()
+        .filter(|(artifact, _)| !submitted.contains(artifact.artifact_id.as_str()))
+        .cloned()
+        .collect();
+    entities.extend(artifacts.iter().filter(is_entity).map(read));
+    let (mut found, caused) = judge(&entities, &submitted);
+    if caused.is_empty() {
+        return found;
+    }
+    let every: BTreeSet<&str> = below
+        .iter()
+        .map(|(artifact, _)| artifact.artifact_id.as_str())
+        .collect();
+    let (before, _) = judge(&below, &every);
+    let known: BTreeSet<(&str, &str)> = before
+        .iter()
+        .map(|finding| (finding.code.as_str(), finding.message.as_str()))
+        .collect();
+    found.extend(
+        caused
+            .into_iter()
+            .filter(|finding| !known.contains(&(finding.code.as_str(), finding.message.as_str()))),
+    );
+    found
 }

@@ -1858,8 +1858,8 @@
           "edits": [
             {
               "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
-              "before": "(self.to_one || !asked.to_one)",
-              "after": "(self.to_one || !asked.to_one || asked.to_one)"
+              "before": "asked.to_one && !self.to_one,",
+              "after": "asked.to_one && !self.to_one && asked.from_one,"
             }
           ]
         },
@@ -1882,8 +1882,32 @@
           "edits": [
             {
               "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
-              "before": "if contracts.contains_key(other) && told.insert(pair) {",
-              "after": "if *one > other && contracts.contains_key(other) && told.insert(pair) {"
+              "before": "if contracts.contains_key(other) && told.insert((first, second)) {",
+              "after": "if *one > other && contracts.contains_key(other) && told.insert((first, second)) {"
+            }
+          ]
+        },
+        "a-known-flaw-blames-the-next-change": {
+          "suite": "interface_links",
+          "test": "a_change_answers_only_for_what_it_breaks",
+          "failure": "only what is new: 1 0 0",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "    if caused.is_empty() {\n        return found;",
+              "after": "    if !caused.is_empty() {\n        found.extend(caused);\n        return found;"
+            }
+          ]
+        },
+        "interface-findings-are-merged": {
+          "suite": "interface_links",
+          "test": "a_change_answers_only_for_what_it_breaks",
+          "failure": "only what is new: 0 3 0",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/entity_artifacts.rs",
+              "before": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.code.as_str())",
+              "after": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.message.as_str())"
             }
           ]
         }
