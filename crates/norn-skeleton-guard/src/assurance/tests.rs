@@ -181,6 +181,13 @@ fn exports_are_bound_to_actual_names_and_targets() -> Result<(), String> {
     surfaces::actor_file("actors", &actors, &mut inventory)?;
     assert!(inventory.entries.contains_key("actor Store.run"));
     assert!(!inventory.entries.contains_key("actor Store.fake"));
+    assert!(inventory.entries.contains_key("actor Store.run<Wake>"));
+    assert!(surfaces::actor_file("again", &actors, &mut inventory).is_err());
+    let second = parsed("impl Handler<Read> for Store { fn run(&self) {} }")?;
+    surfaces::actor_file("second", &second, &mut inventory)?;
+    assert!(inventory.entries.contains_key("actor Store.run<Read>"));
+    let unnamed = parsed("impl Handler for Store { fn run(&self) {} }")?;
+    assert!(surfaces::actor_file("unnamed", &unnamed, &mut inventory).is_err());
     Ok(())
 }
 

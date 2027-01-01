@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -52,18 +52,35 @@ pub(crate) enum Behind {
 pub(crate) struct Turns {
     pub(crate) follow: Arc<Mutex<()>>,
     merge: Arc<Mutex<()>>,
+    behind: Arc<Trouble>,
+    unmerged: Arc<Trouble>,
+}
+
+#[derive(Debug, Default)]
+struct Trouble(AtomicBool);
+
+impl Trouble {
+    fn note(&self, what: &str, failure: Option<&SearchError>) {
+        let was_failing = self.0.swap(failure.is_some(), Ordering::AcqRel);
+        let Some(error) = failure else { return };
+        let line = format!("{what}: {error}");
+        if let Some(line) = crate::ignored_rule::at_open(!was_failing, &line) {
+            tracing::warn!("{line}");
+        }
+    }
 }
 
 impl Turns {
     pub(crate) async fn caught_up(&self, service: &Arc<SearchActorService>) -> Result<(), Behind> {
         let follow = async {
             let turn = Arc::clone(&self.follow).lock_owned().await;
-            let service = Arc::clone(service);
+            let (service, behind) = (Arc::clone(service), Arc::clone(&self.behind));
             tokio::spawn(async move {
                 let _turn = turn;
                 let ask = |followed| ask_cell(&service, followed);
                 let followed = service.follow(ask).await;
-                followed.inspect_err(|error| tracing::warn!(%error, "the search index is behind"))
+                behind.note("the search index is behind", followed.as_ref().err());
+                followed
             })
             .await
         };
@@ -79,11 +96,11 @@ impl Turns {
             return;
         };
         let (service, follow) = (Arc::clone(service), Arc::clone(&self.follow));
+        let unmerged = Arc::clone(&self.unmerged);
         tokio::spawn(async move {
             let _turn = turn;
-            if let Err(error) = service.merge_small(&follow).await {
-                tracing::warn!(%error, "small search segments stay unmerged");
-            }
+            let merged = service.merge_small(&follow).await;
+            unmerged.note("small search segments stay unmerged", merged.as_ref().err());
         });
     }
 }
