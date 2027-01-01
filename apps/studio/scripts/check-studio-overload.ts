@@ -48,20 +48,33 @@ for (let turn = 1; turn < tries; turn++) {
 }
 
 const pin = JSON.stringify(["person", "north", "a".repeat(64)])
-const legacy = { contextVersion: 0, workspaces: [
-  { id: "north", name: "North", active: true, practice: false, managed: false },
-  { id: "south", name: "South", active: false, practice: false, managed: false }] }
-const account = { user: { id: "person", name: "Person", email: "person@example.invalid" },
-  organization: { id: "north", name: "North" }, operations: true, sessionPin: "a".repeat(64) }
+function dashboard(activation = () => Response.json({ success: true, activeOrganizationId: "south" })) {
+  let active = "north"
+  return async (path: string) => {
+    if (path === "/api/workspaces" || path.startsWith("/api/workspaces?")) return Response.json({ contextVersion: 0,
+      workspaces: ["north", "south"].map(id => ({ id, name: id, active: id === active, practice: false, managed: false })) })
+    if (path === "/api/auth/sign-out") return Response.json({ success: true })
+    if (path.endsWith("/activate")) {
+      const answer = activation()
+      if (answer.ok) active = "south"
+      return answer
+    }
+    return Response.json({ user: { id: "person", name: "Person", email: "person@example.invalid" },
+      organization: { id: active, name: active }, operations: true, sessionPin: (active === "north" ? "a" : "b").repeat(64) })
+  }
+}
+const failed = () => new Response(null, { status: 500 })
 type Tab = ReturnType<typeof createWorkspaceTab>
-const leavings: Record<string, (tab: Tab) => Promise<unknown>> = {
-  restore: tab => tab.restore("other"),
-  "sign out": tab => tab.select(pin, ""),
-  activate: tab => tab.select(pin, "south"),
+const leavings: Record<string, [boolean, (tab: Tab) => Promise<unknown>]> = {
+  restore: [true, tab => tab.restore("other")],
+  "sign out": [true, tab => tab.select(pin, "")],
+  activate: [true, tab => tab.select(pin, "south")],
+  "failed activation": [false, tab => tab.select(pin, "south")],
 }
 let paused = 0
-for (const [name, leave] of Object.entries(leavings)) for (let held = 0; ; held++) {
+for (const [name, [leaves, leave]] of Object.entries(leavings)) for (let held = 0; ; held++) {
   const sent: string[] = [], begun: Promise<unknown>[] = []
+  const answer = name === "failed activation" ? dashboard(failed) : dashboard()
   let requests = 0
   const save = () => begun.push(tab.capture()("/v1/check", { method: "POST" }).then(answer => answer.status, () => "stopped"))
   const tab = createWorkspaceTab(async path => {
@@ -71,12 +84,11 @@ for (const [name, leave] of Object.entries(leavings)) for (let held = 0; ; held+
       save()
       await new Promise(done => setTimeout(done, overloadWaits[0]! + 50))
     }
-    if (path === "/api/workspaces" || path.startsWith("/api/workspaces?")) return Response.json(legacy)
-    if (path === "/api/auth/sign-out" || path.endsWith("/activate")) return Response.json({ success: true })
-    return name === "restore" ? new Response(null, { status: 401 }) : Response.json(account)
+    return name === "restore" && path === "/api/me" ? new Response(null, { status: 401 }) : answer(path)
   }, "https://studio.example.invalid")
   save()
-  await leave(tab).catch(() => null)
+  const left = await leave(tab).then(() => true, () => false)
+  assert.equal(left, leaves, name + " " + held)
   const after = sent.length
   if (requests <= held) break
   await Promise.all(begun)
@@ -85,21 +97,23 @@ for (const [name, leave] of Object.entries(leavings)) for (let held = 0; ; held+
   if (change >= 0) assert(sent.slice(change).filter(path => path === "/v1/check").length <= 1, name + " " + held)
   paused++
 }
-assert(paused >= 6, String(paused))
+assert(paused >= 8, String(paused))
 
 {
   const sent: string[] = [], reached = Promise.withResolvers<void>(), over = Promise.withResolvers<void>()
+  let activations = 0
+  const answer = dashboard()
   const tab = createWorkspaceTab(async path => {
     sent.push(path)
     if (path === "/v1/check") return answers.busy!()
-    if (path === "/api/workspaces" || path.startsWith("/api/workspaces?")) return Response.json(legacy)
-    if (!path.endsWith("/activate")) return Response.json(account)
-    if (sent.filter(path => path.endsWith("/activate")).length > 1) return new Response(null, { status: 500 })
-    reached.resolve()
-    await over.promise
-    return Response.json({ success: true })
+    if (path.endsWith("/activate")) {
+      if (++activations > 1) return failed()
+      reached.resolve()
+      await over.promise
+    }
+    return answer(path)
   }, "https://studio.example.invalid")
-  const first = tab.select(pin, "south").catch(() => null)
+  const first = tab.select(pin, "south")
   await reached.promise
   await assert.rejects(tab.select(pin, "south"))
   const save = tab.capture()("/v1/check", { method: "POST" })
@@ -108,5 +122,23 @@ assert(paused >= 6, String(paused))
   await Promise.all([first, save])
   assert.equal(sent.filter(path => path === "/v1/check").length, 1)
   paused++
+}
+
+{
+  let busyFor = 0, sends = 0
+  const answer = dashboard()
+  const tab = createWorkspaceTab(async path => {
+    if (path !== "/v1/check") return answer(path)
+    sends++
+    return busyFor-- > 0 ? answers.busy!() : answers.done!()
+  }, "https://studio.example.invalid")
+  for (const workspace of ["north", "south"]) {
+    if (workspace === "south") await tab.select(pin, workspace)
+    busyFor = 2
+    sends = 0
+    assert.equal((await tab.capture()("/v1/check", { method: "POST" })).status, 200, workspace)
+    assert.equal(sends, 3, workspace)
+    paused++
+  }
 }
 console.log("Studio overload checks:", (tries + 1) * kinds.length * 2 + tries - 1 + paused)
