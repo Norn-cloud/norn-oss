@@ -1,5 +1,7 @@
 mod acyclic;
 mod canonical_key;
+#[cfg(test)]
+mod link_limit_tests;
 pub(crate) mod overlay_core;
 pub(crate) mod ownership_core;
 mod ownership_guard;
@@ -115,17 +117,23 @@ impl<'m, 'a> CommitModel<'m, 'a> {
     fn link_limits(
         self,
         object_type: &ObjectTypeName,
-        declared: &norn_ir::Link,
-    ) -> Result<(Multiplicity, Multiplicity), InterfaceName> {
-        let interfaces = self.catalog.required_interfaces(object_type)?.into_iter();
-        let stated = interfaces
-            .flat_map(|interface| &interface.links)
-            .filter(|link| link.id == declared.id)
-            .map(|link| link.cardinality);
-        let own = (declared.cardinality.to, declared.cardinality.from);
-        Ok(stated.fold(own, |(to, from), limit| {
-            (narrower(to, limit.to), narrower(from, limit.from))
-        }))
+        link: &str,
+    ) -> Result<LinkLimits, InterfaceName> {
+        let mut limits = LinkLimits::default();
+        for def in self.catalog.ancestry(object_type).into_iter().rev() {
+            let own = def.links.iter().map(|held| (&held.id, held.cardinality));
+            let interfaces = self.catalog.required_interfaces(&def.name)?.into_iter();
+            let stated = interfaces
+                .flat_map(|interface| &interface.links)
+                .map(|held| (&held.id, held.cardinality));
+            for (_, limit) in own.chain(stated).filter(|(id, _)| id.as_str() == link) {
+                limits.one_target |= limit.to == Multiplicity::One;
+                if limit.from == Multiplicity::One {
+                    limits.one_source_of.get_or_insert_with(|| def.name.clone());
+                }
+            }
+        }
+        Ok(limits)
     }
 
     #[must_use]
@@ -139,10 +147,29 @@ impl<'m, 'a> CommitModel<'m, 'a> {
     }
 }
 
-const fn narrower(own: Multiplicity, stated: Multiplicity) -> Multiplicity {
-    match (own, stated) {
-        (Multiplicity::Many, Multiplicity::Many) => Multiplicity::Many,
-        (Multiplicity::One, _) | (Multiplicity::Many, Multiplicity::One) => Multiplicity::One,
+#[derive(Default)]
+struct LinkLimits {
+    one_target: bool,
+    one_source_of: Option<ObjectTypeName>,
+}
+
+fn one_record<E>(
+    taken: Option<bool>,
+    (link, endpoint): (&LinkKey, &FactKey),
+) -> Result<(), CommitError<E>> {
+    match taken {
+        Some(false) => Ok(()),
+        Some(true) => Err(CommitError::LinkCardinality {
+            key: Box::new(link.clone()),
+            endpoint: endpoint.clone(),
+        }),
+        None => Err(CommitError::TraversalLimitExceeded {
+            key: endpoint.clone(),
+            reason: format!(
+                "link `{}` allows one record, and its stored links can't all be read",
+                link.link
+            ),
+        }),
     }
 }
 
@@ -620,13 +647,13 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
         let Some(owner) = model.link_owner(&source_type, &key.link) else {
             continue;
         };
-        let (to, from) = model.link_limits(&source_type, decl).map_err(|interface| {
-            CommitError::InvariantModel {
+        let limits = model
+            .link_limits(&source_type, &key.link)
+            .map_err(|interface| CommitError::InvariantModel {
                 key: key.source.clone(),
                 interface: interface.0,
-            }
-        })?;
-        if to == Multiplicity::One {
+            })?;
+        if limits.one_target {
             let mut added = false;
             let mut excluded = BTreeSet::new();
             for (edge, add) in &post_changes {
@@ -641,48 +668,38 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
                     excluded.insert(edge.target.clone());
                 }
             }
-            if view
+            let taken = view
                 .has_link_target(&key.source, &key.link, &excluded)
-                .map_err(CommitError::Host)?
-                == Some(true)
-            {
-                return Err(CommitError::LinkCardinality {
-                    key: Box::new(link.key.clone()),
-                    endpoint: key.source.clone(),
-                });
-            }
+                .map_err(CommitError::Host)?;
+            one_record(taken, (&link.key, &key.source))?;
         }
-        if from == Multiplicity::One {
+        if let Some(limited) = &limits.one_source_of {
             let mut added = false;
             let mut excluded = BTreeSet::new();
             for (edge, add) in &post_changes {
                 if edge.link != key.link || edge.target != key.target {
                     continue;
                 }
-                let edge_src =
-                    resolve_type(&edge.source)?.unwrap_or_else(|| edge.source.object_type.clone());
-                if model.link_owner(&edge_src, &edge.link).as_ref() != Some(&owner) {
-                    continue;
+                if *add {
+                    let source = resolve_type(&edge.source)?
+                        .unwrap_or_else(|| edge.source.object_type.clone());
+                    if !model.is_a(&source, limited) {
+                        continue;
+                    }
+                    if added {
+                        return Err(CommitError::LinkCardinality {
+                            key: Box::new(link.key.clone()),
+                            endpoint: key.target.clone(),
+                        });
+                    }
+                    added = true;
                 }
-                if *add && added {
-                    return Err(CommitError::LinkCardinality {
-                        key: Box::new(link.key.clone()),
-                        endpoint: key.target.clone(),
-                    });
-                }
-                added |= *add;
                 excluded.insert(edge.source.clone());
             }
-            if view
-                .has_link_source(&owner, &key.target, &key.link, &excluded)
-                .map_err(CommitError::Host)?
-                == Some(true)
-            {
-                return Err(CommitError::LinkCardinality {
-                    key: Box::new(link.key.clone()),
-                    endpoint: key.target.clone(),
-                });
-            }
+            let taken = view
+                .has_link_source(limited, &key.target, &key.link, &excluded)
+                .map_err(CommitError::Host)?;
+            one_record(taken, (&link.key, &key.target))?;
         }
         if decl.acyclic {
             acyclic.include(owner, key);

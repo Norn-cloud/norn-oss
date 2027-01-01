@@ -273,7 +273,11 @@ pub(crate) fn has_link_source<S: SqlEngine>(
     );
     let (fetch_sql, mut key_bytes) = (i64::try_from(fetch).unwrap_or(i64::MAX), 0_u64);
     for table in &reader.model().schema().link_tables {
-        if table.link.as_str() != link || table.source != *source_type {
+        if table.link.as_str() != link
+            || !reader
+                .model()
+                .is_a(table.source.as_str(), source_type.as_str())
+        {
             continue;
         }
         let (decl, _) = reader.model().link(table.source.as_str(), link)?;
