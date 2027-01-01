@@ -312,8 +312,8 @@ fn link_open<E: SqlEngine>(
 
 type NamedCalls = (String, String, Rc<[(ActionCallRecord, bool)]>);
 
-pub(crate) struct ChangeReader<'a, E: SqlEngine> {
-    host: &'a Reads<'a, E>,
+pub(crate) struct ChangeReader<'a, 'r, E: SqlEngine> {
+    host: &'a Reads<'r, E>,
     access: &'a dyn ObjectAccess,
     actor: &'a str,
     audits: bool,
@@ -335,9 +335,9 @@ pub(crate) struct ChangeReader<'a, E: SqlEngine> {
     answers: Option<&'a mut Answers>,
 }
 
-impl<'a, E: SqlEngine> ChangeReader<'a, E> {
+impl<'a, 'r, E: SqlEngine> ChangeReader<'a, 'r, E> {
     pub(crate) fn open(
-        host: &'a Reads<'a, E>,
+        host: &'a Reads<'r, E>,
         actor: &'a str,
         access: &'a dyn ObjectAccess,
     ) -> Result<Self, Refusal> {
@@ -416,7 +416,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         admitted
     }
 
-    fn history<'h>(&'h self, current: &'h ObjectRecord) -> History<'h, 'a, E> {
+    fn history<'h>(&'h self, current: &'h ObjectRecord) -> History<'h, 'a, 'r, E> {
         History {
             host: self.host,
             access: self.access,
@@ -1128,7 +1128,7 @@ impl Feed<'_> {
 
     fn itemise<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         known: &Known,
         seen: &FieldChanges,
     ) -> Result<(), Refusal> {
@@ -1183,7 +1183,7 @@ impl Feed<'_> {
 
     fn day<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         known: &mut Known,
         day: u64,
         until: u64,
@@ -1200,7 +1200,7 @@ impl Feed<'_> {
 
     fn one<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         known: &mut Known,
     ) -> Result<(), Refusal> {
         let (from, _to) = self.filters.scanned();
@@ -1227,7 +1227,7 @@ impl Feed<'_> {
 
     fn close_day<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         day: u64,
         open: &mut Day,
     ) -> Result<(), Refusal> {
@@ -1257,7 +1257,7 @@ impl Feed<'_> {
 
     fn gather<E: SqlEngine>(
         &self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         day: u64,
         open: &mut Day,
         last: &Key,
@@ -1283,7 +1283,7 @@ impl Feed<'_> {
 
     fn written<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         known: &mut Known,
         (version, commit): (u64, u64),
     ) -> Result<(), Refusal> {
@@ -1297,7 +1297,7 @@ impl Feed<'_> {
 
     fn receipt<E: SqlEngine>(
         &mut self,
-        reader: &mut ChangeReader<'_, E>,
+        reader: &mut ChangeReader<'_, '_, E>,
         body: &ReceiptBody,
         open: &mut Day,
     ) -> Result<(), Refusal> {
@@ -1333,7 +1333,7 @@ impl Feed<'_> {
         Ok(())
     }
 
-    fn all<E: SqlEngine>(&mut self, reader: &mut ChangeReader<'_, E>) -> Result<(), Refusal> {
+    fn all<E: SqlEngine>(&mut self, reader: &mut ChangeReader<'_, '_, E>) -> Result<(), Refusal> {
         let resumed = self
             .after
             .as_ref()

@@ -297,7 +297,19 @@ verus! {
             next matches Some(group) ==> !permitted(group),
         ensures visible(after_write(records, id, next), permitted) == visible(records, permitted),
     {
-        assert(visible(after_write(records, id, next), permitted) =~= visible(records, permitted));
+        let written = after_write(records, id, next);
+        assert forall |other: K| visible(written, permitted).contains(other)
+            == visible(records, permitted).contains(other) by {
+            if other != id {
+                assert(written.contains_key(other) == records.contains_key(other));
+                if records.contains_key(other) { assert(written[other] == records[other]); }
+            } else if let Some(group) = next {
+                assert(written[id] == group);
+            } else {
+                assert(!written.contains_key(id));
+            }
+        }
+        assert(visible(written, permitted) =~= visible(records, permitted));
     }
 }
 

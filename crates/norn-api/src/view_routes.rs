@@ -771,8 +771,8 @@ const VIEW_ATTEMPTS: usize = 4;
 type Read = (NornViewRows, ReadOf);
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-struct Reading<'a, E: SqlEngine> {
-    host: &'a Reads<'a, E>,
+struct Reading<'a, 'r, E: SqlEngine> {
+    host: &'a Reads<'r, E>,
     access: &'a dyn ObjectAccess,
     actor: &'a str,
     selected: Option<&'a authority::Selected>,
@@ -787,7 +787,7 @@ struct Reading<'a, E: SqlEngine> {
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn read_view<E: SqlEngine>(reading: &Reading<'_, E>) -> Result<Read, Refusal> {
+fn read_view<E: SqlEngine>(reading: &Reading<'_, '_, E>) -> Result<Read, Refusal> {
     let key = reading.lookup.map(|request| &request.key);
     if let Some(key) = key {
         check_key_projection(reading.view, reading.object, key)?;
@@ -824,7 +824,7 @@ fn read_view<E: SqlEngine>(reading: &Reading<'_, E>) -> Result<Read, Refusal> {
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn run_datafusion_view<E: SqlEngine>(
-    reading: &Reading<'_, E>,
+    reading: &Reading<'_, '_, E>,
     labels: &mut pages::Labels,
 ) -> Result<Option<Read>, Refusal> {
     let &Reading {
@@ -908,7 +908,7 @@ fn open_columns(view: &ViewIrV2, closed: &norn_olap_datafusion::v2_view::ClosedP
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-impl<E: SqlEngine> Reading<'_, E> {
+impl<E: SqlEngine> Reading<'_, '_, E> {
     fn refuses(&self, closed: &norn_olap_datafusion::v2_view::ClosedParts) -> bool {
         closed.rows || (self.opened && !closed.columns.is_empty())
     }

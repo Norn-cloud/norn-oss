@@ -102,7 +102,7 @@ pub(super) fn tally_plan(view: &ViewIrV2, object: &ViewObjectDescriptor) -> Opti
 }
 
 fn permitted<E: SqlEngine>(
-    reading: &Reading<'_, E>,
+    reading: &Reading<'_, '_, E>,
     plan: &TallyPlan,
 ) -> Result<Option<(PermittedTally, u64)>, Refusal> {
     let &Reading {
@@ -135,7 +135,7 @@ fn permitted<E: SqlEngine>(
 }
 
 pub(super) fn report_unanswered<E: SqlEngine>(
-    reading: &Reading<'_, E>,
+    reading: &Reading<'_, '_, E>,
     refusal: &Refusal,
 ) -> Result<(), Refusal> {
     if refusal.status == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
@@ -159,7 +159,7 @@ pub(super) fn report_unanswered<E: SqlEngine>(
 }
 
 pub(super) fn read_kept<E: SqlEngine>(
-    reading: &Reading<'_, E>,
+    reading: &Reading<'_, '_, E>,
     labels: &pages::Labels,
     snapshot: Snapshot,
 ) -> Result<Option<Read>, Refusal> {
