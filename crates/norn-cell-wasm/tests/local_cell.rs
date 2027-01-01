@@ -1538,10 +1538,10 @@ fn wasm_intervals_overlap_evaluates_and_traps_invalid_intervals() -> Res {
             });
             write["rule"]["output"] = bool_ty.clone();
             write["rule"]["program"]["params"] = json!([
-                { "name": "a_start", "ty": instant_ty },
                 { "name": "a_end", "ty": instant_ty },
-                { "name": "b_start", "ty": instant_ty },
-                { "name": "b_end", "ty": instant_ty }
+                { "name": "a_start", "ty": instant_ty },
+                { "name": "b_end", "ty": instant_ty },
+                { "name": "b_start", "ty": instant_ty }
             ]);
             write["rule"]["program"]["body"] = json!({
                 "lets": [
@@ -1551,10 +1551,10 @@ fn wasm_intervals_overlap_evaluates_and_traps_invalid_intervals() -> Res {
                     { "id": 3, "ty": instant_ty, "op": { "kind": "param", "param": 3 } },
                     { "id": 4, "ty": bool_ty, "op": {
                         "kind": "intervals-overlap",
-                        "aStart": 0,
-                        "aEnd": 1,
-                        "bStart": 2,
-                        "bEnd": 3
+                        "aStart": 1,
+                        "aEnd": 0,
+                        "bStart": 3,
+                        "bEnd": 2
                     } }
                 ],
                 "result": 4
