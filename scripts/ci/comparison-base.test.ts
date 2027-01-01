@@ -218,6 +218,22 @@ test("pull requests use HEAD^1, warn when the base moved on, and fail when it wa
           assert.deepEqual(seen.sort(), [merged!, pr1!].sort())
         }
 
+        yield* runChecked(["git", "update-ref", "refs/remotes/origin/main", main1!], { cwd: root })
+        const rewound = yield* Effect.result(
+          resolveComparisonBase(
+            {
+              event: "pull_request",
+              ref: "refs/pull/1/merge",
+              given: main1!,
+              parentOnMain: false,
+              baseRef: "main",
+              draft: false,
+            },
+            root,
+          ),
+        )
+        assert.equal(Result.isSuccess(rewound), false)
+
         yield* runChecked(["git", "update-ref", "refs/remotes/origin/main", pr1!], { cwd: root })
         const staleReady = yield* Effect.result(
           resolveComparisonBase(
@@ -234,7 +250,7 @@ test("pull requests use HEAD^1, warn when the base moved on, and fail when it wa
         )
         assert.equal(Result.isSuccess(staleReady), false)
         if (!Result.isSuccess(staleReady)) {
-          assert.match(staleReady.failure.message, /This run tests an older main/)
+          assert.match(staleReady.failure.message, /was rewritten and no longer contains/)
           assert.match(staleReady.failure.message, /Re-running it won't help/)
           assert.match(staleReady.failure.message, /Close and reopen the pull request, or merge main into the branch/)
         }
@@ -256,7 +272,7 @@ test("pull requests use HEAD^1, warn when the base moved on, and fail when it wa
         if (Result.isSuccess(staleDraft)) {
           assert.equal(staleDraft.success.base, main2)
           assert.notEqual(staleDraft.success.warning, null)
-          assert.match(staleDraft.success.warning!, /This run tests an older main/)
+          assert.match(staleDraft.success.warning!, /was rewritten and no longer contains/)
           assert.match(staleDraft.success.warning!, /Close and reopen the pull request, or merge main into the branch/)
         }
 
@@ -277,7 +293,7 @@ test("pull requests use HEAD^1, warn when the base moved on, and fail when it wa
         assert.equal(cliDraft.exitCode, 0, cliDraft.stderr)
         assert.equal(cliDraft.stdout.trim(), main2)
         assert.match(cliDraft.stderr, /::warning title=Outdated base branch::/)
-        assert.match(readFileSync(summaryPath, "utf8"), /This run tests an older main/)
+        assert.match(readFileSync(summaryPath, "utf8"), /was rewritten and no longer contains/)
 
         const cliReady = yield* runCapture(["bun", scriptPath], {
           cwd: root,

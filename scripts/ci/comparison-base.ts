@@ -77,7 +77,7 @@ export function resolveComparisonBase(
           }
         }
         if (firstParent !== originBase) {
-          const message = `This run tests an older ${trimmedRef} (${firstParent.slice(0, 12)}, now ${originBase.slice(0, 12)}). Re-running it won't help. Close and reopen the pull request, or merge ${trimmedRef} into the branch.`
+          const message = `${trimmedRef} (now ${originBase.slice(0, 12)}) was rewritten and no longer contains ${firstParent.slice(0, 12)}, which this run tests. Re-running it won't help. Close and reopen the pull request, or merge ${trimmedRef} into the branch.`
           if (request.draft === true) {
             return { base: firstParent, warning: message }
           }
