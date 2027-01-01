@@ -2314,23 +2314,34 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
       checkProperty("draft-pull-request-check", [1], () =>
         Effect.sync(() => {
           type Job = { readonly name?: string; readonly if?: string; readonly needs?: string | readonly string[]; readonly steps?: readonly Record<string, unknown>[] }
-          const jobsOf = (file: string) =>
-            (Bun.YAML.parse(readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8")) as { readonly jobs: Record<string, Job> }).jobs
-          const jobs = jobsOf("ci.yml")
+          type Workflow = { readonly on: { readonly pull_request?: unknown }; readonly jobs: Record<string, Job> }
+          const workflow = (file: string) =>
+            Bun.YAML.parse(readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8")) as Workflow
+          const { on, jobs } = workflow("ci.yml")
+          assert.deepEqual(on.pull_request, { types: ["opened", "synchronize", "reopened", "ready_for_review"] })
           assert.equal(jobs["plan"]?.if, "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}")
           for (const [id, job] of Object.entries(jobs)) {
             if (id === "plan" || id === "ci") continue
             assert.ok([job.needs ?? []].flat().includes("plan"), `${id} must wait for the plan`)
             const condition = job.if ?? ""
             assert.ok(!condition.includes("always()"), `${id} must not run without a plan`)
-            assert.ok(!condition.includes("!cancelled()") || condition.includes("needs.plan.result == 'success'"), `${id} must need a passing plan`)
+            if (id !== "assurance" && id !== "cache") assert.ok(!condition.includes("cancelled()"), `${id} must need a passing plan`)
           }
+          assert.equal(jobs["assurance"]?.if, "${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}")
+          assert.equal(
+            jobs["cache"]?.if?.split("needs.plan.result == 'success' &&").length,
+            (jobs["cache"]?.if?.split("||").length ?? 0) + 1,
+            "each way to write the cache must need a passing plan",
+          )
           const required = jobs["ci"]
           assert.equal(required?.name, "ci")
           assert.equal(required?.if, "${{ always() }}", "a skipped required check counts as passed")
           const gate = required?.steps?.[0]
           assert.equal(gate?.["if"], undefined)
           assert.equal(gate?.["continue-on-error"], undefined)
+          const bound = gate?.["env"] as Record<string, unknown>
+          assert.equal(bound["EVENT"], "${{ github.event_name }}")
+          assert.equal(bound["DRAFT"], "${{ github.event.pull_request.draft || false }}")
           const results = ["PLAN", "NAMES", "CORE", "TEST", "STUDIO", "PROOFS", "RUNTIME_CONTROLS", "ASSURANCE"]
           const verdict = (draft: boolean, result: string) =>
             Bun.spawnSync(["/bin/bash", "-c", String(gate?.["run"])], {
@@ -2348,8 +2359,10 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           assert.equal(verdict(false, "skipped"), 1)
           assert.equal(verdict(true, "success"), 1)
           assert.equal(verdict(true, "skipped"), 1)
+          const performance = workflow("performance.yml")
+          assert.deepEqual(performance.on.pull_request, { types: ["labeled", "synchronize", "reopened", "ready_for_review"] })
           assert.equal(
-            jobsOf("performance.yml")["sample"]?.if,
+            performance.jobs["sample"]?.if,
             "${{ github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'run-perf') && (github.event.action != 'labeled' || github.event.label.name == 'run-perf')) }}",
           )
         }),
