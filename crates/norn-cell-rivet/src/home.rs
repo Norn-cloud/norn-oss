@@ -1420,7 +1420,7 @@ mod laws {
     }
 
     #[test]
-    fn a_saved_certificate_ends_every_standing_that_waits_for_one() {
+    fn a_saved_certificate_ends_every_standing_that_waits_for_one() -> Result<()> {
         let main = Standing::Main(MainExecution(()));
         let waiting = Standing::Uncertified(CertRetry(()));
         let held = [
@@ -1430,9 +1430,10 @@ mod laws {
             (Some(&Standing::Refused), false),
             (None, false),
         ];
-        for (standing, done) in held {
-            assert_eq!(seated(standing), done, "{standing:?}");
-        }
+        crate::check_oracle(held, |(standing, done)| {
+            ensure!(seated(standing) == done, "{standing:?}");
+            Ok(())
+        })
     }
 
     #[derive(Default)]
