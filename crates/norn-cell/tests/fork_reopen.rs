@@ -10,6 +10,7 @@ use std::error::Error;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{
     CellError, HostStore, LedgerHead, MAIN_WORLD, Model, SqliteCell, StoreOptions, adopt_fork,
+    adopt_hosted_fork,
 };
 use norn_ir::RuntimeValue;
 use norn_kernel::cell_host::{FactKey, FactMutation, FactVersion, FactWrite};
@@ -181,6 +182,40 @@ fn adopts_only_its_own_starting_point(store: &HostStore) -> Run<()> {
     drop(engine);
     let adopted = HostStore::open(&path, model()?, StoreOptions::default())?;
     assert_eq!(adopted.fork_pin(), Some(&right));
+    adopts_the_copied_head(store, &head)
+}
+
+fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("hosted.sqlite");
+    store.backup_to_file(&path)?;
+    let engine = NativeEngine::open(&path, StoreOptions::default())?;
+    for commits in 0..=head.commits {
+        let hash = match store.read().receipt_at(commits)? {
+            Some(receipt) => receipt.body.ledger_head,
+            None => LedgerHead::genesis().hash,
+        };
+        let seen = LedgerHead {
+            seq: 0,
+            hash,
+            commits,
+        };
+        let mut foreign = seen.clone();
+        foreign.hash = "f".repeat(64);
+        assert!(matches!(
+            adopt_hosted_fork(&engine, "hosted", &foreign),
+            Err(CellError::ForkStaleBase { .. })
+        ));
+        if commits == 0 {
+            let pin = adopt_hosted_fork(&engine, "hosted", &seen)?;
+            assert_eq!((&pin.base, pin.main_horizon), (head, head.commits));
+        } else {
+            assert!(adopt_hosted_fork(&engine, "hosted", &seen).is_err());
+        }
+    }
+    drop(engine);
+    let adopted = HostStore::open(&path, model()?, StoreOptions::default())?;
+    assert_eq!(&adopted.verified_head()?, head);
     Ok(())
 }
 

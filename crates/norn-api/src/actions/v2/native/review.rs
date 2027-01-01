@@ -296,7 +296,14 @@ fn review<E: SqlEngine>(
     };
     readable(host, &cell, access, &subject, &request.evidence, true)?;
     let msg = super::unmarked(super::request(action_id, r#"{"ids":{}}"#, true)?)?;
-    let mut call = super::build_call(host, artifact, action, msg, subject, now);
+    let mut call = super::build_call(
+        host,
+        artifact,
+        action,
+        msg,
+        (subject, cell.owner().world()),
+        now,
+    );
     call.input.clear();
     if step != Step::Show {
         cell.advance_to(call.turn.now);

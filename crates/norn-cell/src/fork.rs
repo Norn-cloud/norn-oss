@@ -6,7 +6,7 @@ use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::read::LedgerHead;
 use crate::store::{HostStore, MAIN_WORLD};
-use crate::system::META;
+use crate::system::{LEDGER, META};
 
 const WORLD_KEY: &str = "fork:world";
 const PARENT_KEY: &str = "fork:parent";
@@ -274,19 +274,10 @@ impl<E: SqlEngine> HostStore<E> {
     }
 
     fn close_fork(&mut self, target: ForkState) -> Result<(), CellError> {
-        let Some(pin) = self.fork.clone() else {
+        if self.fork.is_none() {
             return Err(CellError::WorldSimulationForbidden);
-        };
-        self.write_tx(|| {
-            if !matches!(target, ForkState::Promoted) && read_promoting_head(&self.conn)?.is_some()
-            {
-                return Err(CellError::ForkClosed {
-                    world: pin.world.clone(),
-                    state: "promoting".to_owned(),
-                });
-            }
-            write_state(&self.conn, target)
-        })?;
+        }
+        self.write_tx(|| write_state(&self.conn, target))?;
         self.fork_state.set(Some(target));
         Ok(())
     }
@@ -366,6 +357,43 @@ pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellErr
         });
     }
     engine.transaction(|| write_pin(engine, pin))
+}
+
+pub fn adopt_hosted_fork<E: SqlEngine>(
+    engine: &E,
+    world: &str,
+    seen: &LedgerHead,
+) -> Result<ForkPin, CellError> {
+    let model = crate::Model::from_definitions(&[], &[])?;
+    let reader = crate::HostReader::new(engine, &model);
+    let (commits, hash) = copied_head(engine, &model)?;
+    let found = if seen.commits == 0 {
+        Some(crate::system::GENESIS_HASH.to_owned())
+    } else {
+        reader
+            .receipt_at(seen.commits)?
+            .map(|receipt| receipt.body.ledger_head)
+    };
+    if found.as_ref() != Some(&seen.hash) {
+        return Err(CellError::ForkStaleBase {
+            expected: seen.commits,
+            head: commits,
+        });
+    }
+    let last = engine.query_optional(
+        &format!("SELECT COALESCE(MAX(\"seq\"),0) FROM \"{LEDGER}\""),
+        params![],
+        |row| row.get::<i64>(0),
+    )?;
+    let seq = u64::try_from(last.unwrap_or(0)).map_err(|_error| CellError::OutOfRange("seq"))?;
+    let pin = ForkPin {
+        world: world.to_owned(),
+        parent: MAIN_WORLD.to_owned(),
+        base: LedgerHead { seq, hash, commits },
+        main_horizon: commits,
+    };
+    adopt_fork(engine, &pin)?;
+    Ok(pin)
 }
 
 pub(crate) fn copied_head<E: SqlEngine>(

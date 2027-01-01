@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::home::{CertRetry, MainExecution};
 use known::{Known, Step, Wake};
 
 #[doc = "`pub const WAKE_ACTION: &str`"]
@@ -153,6 +154,10 @@ impl Drop for Alarm {
 pub struct HandedOver(Result<()>);
 
 impl HandedOver {
+    pub(crate) const fn nothing() -> Self {
+        Self(Ok(()))
+    }
+
     pub(crate) fn told(self) -> Result<()> {
         self.0
     }
@@ -303,7 +308,7 @@ impl Alarm {
             .take()
     }
 
-    fn host<A: Actor>(&self, ctx: &Ctx<A>) -> RivetHost<A> {
+    fn host<A: Actor>(&self, ctx: &Ctx<A>, _main: &MainExecution) -> RivetHost<A> {
         RivetHost {
             ctx: ctx.clone(),
             tables: self.tables.clone(),
@@ -314,13 +319,18 @@ impl Alarm {
         Wake::enter(&self.known)
     }
 
-    pub(crate) async fn start<A, W, Wanted>(self: &Arc<Self>, ctx: &Ctx<A>, wanted: W) -> Result<()>
+    pub(crate) async fn start<A, W, Wanted>(
+        self: &Arc<Self>,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+        wanted: W,
+    ) -> Result<()>
     where
         A: Actor,
         W: Fn() -> Wanted + Send + Sync + 'static,
         Wanted: Future<Output = Result<Option<i64>>> + Send + 'static,
     {
-        self.start_on(self.host(ctx), wanted).await
+        self.start_on(self.host(ctx, main), wanted).await
     }
 
     async fn start_on<H, W, Wanted>(self: &Arc<Self>, host: H, wanted: W) -> Result<()>
@@ -340,8 +350,12 @@ impl Alarm {
         Ok(())
     }
 
-    pub(crate) async fn before_sleep<A: Actor>(&self, ctx: &Ctx<A>) -> HandedOver {
-        self.before_sleep_on(&self.host(ctx)).await
+    pub(crate) async fn before_sleep<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+    ) -> HandedOver {
+        self.before_sleep_on(&self.host(ctx, main)).await
     }
 
     async fn before_sleep_on(&self, host: &impl AlarmHost) -> HandedOver {
@@ -496,9 +510,13 @@ impl Alarm {
         Self::arm_row(armed, row, sched).await
     }
 
-    #[doc = "`pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
-        self.set_earliest_on(&self.host(ctx), at).await
+    pub(crate) async fn set_earliest<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+        at: i64,
+    ) -> Result<()> {
+        self.set_earliest_on(&self.host(ctx, main), at).await
     }
 
     async fn set_earliest_on(&self, host: &impl AlarmHost, at: i64) -> Result<()> {
@@ -544,9 +562,12 @@ impl Alarm {
         Ok(())
     }
 
-    #[doc = "`pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
-        self.delete_on(&self.host(ctx)).await
+    pub(crate) async fn delete<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+    ) -> Result<()> {
+        self.delete_on(&self.host(ctx, main)).await
     }
 
     async fn delete_on(&self, host: &impl AlarmHost) -> Result<()> {
@@ -562,13 +583,21 @@ impl Alarm {
         Ok(())
     }
 
-    #[doc = "`pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
-        self.resync_on(&self.host(ctx), None).await
+    pub(crate) async fn resync<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+    ) -> Result<()> {
+        self.resync_on(&self.host(ctx, main), None).await
     }
 
-    pub(crate) async fn resync_after_write<A: Actor>(&self, ctx: &Ctx<A>, now: i64) -> Result<()> {
-        self.resync_on(&self.host(ctx), Some(now)).await
+    pub(crate) async fn resync_after_write<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+        now: i64,
+    ) -> Result<()> {
+        self.resync_on(&self.host(ctx, main), Some(now)).await
     }
 
     async fn resync_on(&self, host: &impl AlarmHost, now: Option<i64>) -> Result<()> {
@@ -584,6 +613,7 @@ impl Alarm {
     pub(crate) async fn fire<A: Actor, F, Fut>(
         &self,
         ctx: &Ctx<A>,
+        main: &MainExecution,
         wake: Wake,
         now: i64,
         handler: F,
@@ -592,7 +622,7 @@ impl Alarm {
         F: FnOnce(Delivery) -> Fut,
         Fut: Future<Output = Result<Option<i64>>>,
     {
-        self.fire_on(&self.host(ctx), wake, now, handler).await
+        self.fire_on(&self.host(ctx, main), wake, now, handler).await
     }
 
     async fn fire_on<F, Fut>(
@@ -798,6 +828,26 @@ async fn arm<A: Actor>(ctx: &Ctx<A>, at: i64) -> Result<()> {
         .await
         .context("arm the alarm trigger")?;
     disarm(ctx, Some(&id)).await
+}
+
+const CERTIFICATE_RETRY_MS: i64 = 30_000;
+
+pub(crate) async fn wait_for_certificate<A: Actor>(ctx: &Ctx<A>, _retry: &CertRetry) -> Result<()> {
+    let now = i64::try_from(crate::actor::now_ms()).unwrap_or(i64::MAX);
+    arm(ctx, now.saturating_add(CERTIFICATE_RETRY_MS)).await
+}
+
+pub(crate) async fn forget_copied_alarm<A: Actor>(ctx: &Ctx<A>) -> Result<()> {
+    let tables = Tables::default();
+    if Alarm::exists(&tables, ctx.sql()).await? {
+        ctx.sql()
+            .run("DELETE FROM _norn_host_alarm WHERE id = 1", None)
+            .await?;
+        ctx.sql()
+            .run("DELETE FROM _norn_host_scope WHERE id = 1", None)
+            .await?;
+    }
+    disarm(ctx, None).await
 }
 
 async fn disarm<A: Actor>(ctx: &Ctx<A>, keep: Option<&str>) -> Result<()> {

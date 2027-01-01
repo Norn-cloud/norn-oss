@@ -111,7 +111,9 @@ pub use definition_scope::{
     observed_tombstone_record_type,
 };
 pub use error::CellError;
-pub use fork::{ForkEngine, ForkPin, ForkState, StoreImage, adopt_fork};
+pub use fork::{
+    ForkEngine, ForkPin, ForkState, StoreImage, adopt_fork, adopt_hosted_fork,
+};
 pub use fork_evidence::{verify_main_export_record, verify_main_receipt};
 pub use function_receipt::ResultAuthority;
 pub use history::{

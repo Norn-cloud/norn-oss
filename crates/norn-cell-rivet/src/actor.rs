@@ -16,7 +16,10 @@ use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::alarm::{Alarm, Arming, WAKE_ACTION, next_known};
+use crate::alarm::{
+    Alarm, Arming, WAKE_ACTION, forget_copied_alarm, next_known, wait_for_certificate,
+};
+use crate::home::{Home, MainExecution, Standing};
 use crate::config::parse_scope_pair;
 use crate::live::{Live, follow};
 use crate::thread::{CellThread, global_ingress_budget};
@@ -88,6 +91,7 @@ impl Action for WakeNow {
 pub struct CellActor {
     pub(crate) cell: CellThread,
     alarm: Arc<Alarm>,
+    home: Home,
     failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
     live: Option<Arc<Live>>,
@@ -113,32 +117,60 @@ impl Actor for CellActor {
         Ok(Self {
             cell,
             alarm: Arc::default(),
+            home: Home::default(),
             failed_wakes: AtomicU32::new(0),
             resolver,
             live: live_updates().then(Arc::default),
         })
     }
 
+    async fn on_fork(
+        self: Arc<Self>,
+        ctx: Ctx<Self>,
+        fork: rivetkit_core::ActorForkStart,
+    ) -> Result<()> {
+        forget_copied_alarm(&ctx).await?;
+        crate::home::forget_source(&ctx).await?;
+        let adoption = match crate::home::adoption_of(
+            &ctx,
+            &fork.link.actor_id,
+            &fork.link.key,
+            fork.input.as_deref(),
+        ) {
+            Ok(adoption) => adoption,
+            Err(reason) => return crate::home::quarantine(&ctx, reason).await,
+        };
+        let (world, seen) = (adoption.world.clone(), adoption.seen.clone());
+        let adopted = self
+            .cell
+            .call(move |slot| norn_cell::adopt_hosted_fork(&slot.open_engine(), &world, &seen))
+            .await?;
+        match adopted {
+            Ok(_pin) => crate::home::keep_adoption(&ctx, &adoption).await,
+            Err(norn_cell::CellError::Engine(error)) => Err(anyhow::anyhow!("adopt the fork: {error}")),
+            Err(refused) => {
+                tracing::warn!(error = %refused, "a fork was set aside");
+                crate::home::quarantine(&ctx, "the copied cell cannot become this fork").await
+            }
+        }
+    }
+
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
-        self.failed_wakes
-            .store(self.alarm.failed_wakes(&ctx).await?, Ordering::Release);
-        let actor = Arc::downgrade(&self);
-        self.alarm
-            .start(&ctx, move || {
-                let actor = actor.upgrade();
-                async move {
-                    match actor {
-                        Some(actor) => actor.next_timer().await,
-                        None => Ok(None),
-                    }
-                }
-            })
-            .await
+        match self.home.settle(&ctx).await?.as_ref() {
+            Standing::Main(main) => self.watch_timers(&ctx, main).await,
+            Standing::Uncertified(retry) => wait_for_certificate(&ctx, retry).await,
+            Standing::Preview | Standing::Refused => Ok(()),
+        }
     }
 
     async fn on_sleep(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
         let _closing = self.cell.announce();
-        let handed = self.alarm.before_sleep(&ctx).await;
+        let handed = match self.home.now().await.as_ref() {
+            Standing::Main(main) => self.alarm.before_sleep(&ctx, main).await,
+            Standing::Uncertified(_) | Standing::Preview | Standing::Refused => {
+                crate::alarm::HandedOver::nothing()
+            }
+        };
         self.cell.evict_and_shrink(&handed).await;
         handed.told()
     }
@@ -157,7 +189,10 @@ impl Actor for CellActor {
         ws: WebSocket,
         _req: Request,
     ) -> Result<()> {
-        if let Some(live) = self.live.clone() {
+        if !matches!(self.home.now().await.as_ref(), Standing::Main(_)) {
+            ws.close(Some(1008), Some("live updates are off".to_owned()))
+                .await;
+        } else if let Some(live) = self.live.clone() {
             follow(self, live, ws, scope_from_actor_key(ctx.key()));
         } else {
             let reason = "live updates are off".to_owned();
@@ -169,6 +204,12 @@ impl Actor for CellActor {
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
+        let standing = self.home.now().await;
+        let main = match standing.as_ref() {
+            Standing::Main(main) => main,
+            Standing::Uncertified(retry) => return wait_for_certificate(&ctx, retry).await,
+            Standing::Preview | Standing::Refused => return Ok(()),
+        };
         let wake = self.alarm.enter();
         let now = self.wake_time(&ctx).await?;
         let this = Arc::clone(&self);
@@ -177,6 +218,7 @@ impl Handler<WakeNow> for CellActor {
             .alarm
             .fire(
                 &ctx,
+                main,
                 wake,
                 i64::try_from(now).unwrap_or(i64::MAX),
                 move |delivery| async move {
@@ -209,6 +251,55 @@ impl Handler<WakeNow> for CellActor {
 }
 
 impl CellActor {
+    async fn watch_timers(self: &Arc<Self>, ctx: &Ctx<Self>, main: &MainExecution) -> Result<()> {
+        self.failed_wakes
+            .store(self.alarm.failed_wakes(ctx).await?, Ordering::Release);
+        let actor = Arc::downgrade(self);
+        self.alarm
+            .start(ctx, main, move || {
+                let actor = actor.upgrade();
+                async move {
+                    match actor {
+                        Some(actor) => actor.next_timer().await,
+                        None => Ok(None),
+                    }
+                }
+            })
+            .await
+    }
+
+    async fn serve_home(self: &Arc<Self>, ctx: &Ctx<Self>, req: Request) -> Result<Response> {
+        let before = self.home.now().await;
+        if req.method() == http::Method::POST {
+            let accepted = match std::str::from_utf8(req.body()) {
+                Ok(raw) => crate::home::accept(ctx, raw).await?,
+                Err(_error) => false,
+            };
+            if !accepted {
+                return Ok(into_rivet_response(HttpResponse::refusal(
+                    &norn_api::authz::read_denied(),
+                )));
+            }
+            let after = self.home.settle(ctx).await?;
+            if let (Standing::Uncertified(_), Standing::Main(main)) =
+                (before.as_ref(), after.as_ref())
+            {
+                self.watch_timers(ctx, main).await?;
+            }
+        }
+        let standing = self.home.now().await;
+        Ok(into_rivet_response(HttpResponse::json(
+            200,
+            json!({
+                "format": "norn/home@1",
+                "actorId": ctx.actor_id(),
+                "namespace": ctx.namespace(),
+                "standing": standing.name(),
+            })
+            .to_string(),
+        )))
+    }
+
     async fn resolve_alarm_scope(&self, ctx: &Ctx<Self>) -> Result<Option<CellScope>> {
         let stored = self.alarm.scope(ctx).await?;
         Ok(alarm_scope(ctx.key(), stored.as_deref()))
@@ -273,14 +364,20 @@ impl CellActor {
         Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
     }
 
-    async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) -> bool {
+    async fn arm_next_timer(
+        &self,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        scope: &CellScope,
+        next_at: u64,
+    ) -> bool {
         let scope_json = json!([scope.org_id, scope.environment_id]).to_string();
         let kept = self.alarm.keep_scope(ctx, &scope_json).await;
         if let Err(err) = &kept {
             tracing::warn!(error = %err, "failed persisting alarm scope");
         }
         let at = i64::try_from(next_at).unwrap_or(i64::MAX);
-        let armed = self.alarm.set_earliest(ctx, at).await;
+        let armed = self.alarm.set_earliest(ctx, main, at).await;
         if let Err(err) = &armed {
             tracing::warn!(error = %err, at, "failed arming durable timer alarm");
         }
@@ -296,7 +393,31 @@ impl CellActor {
         worked
     }
 
-    async fn serve_http(&self, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
+    async fn serve_http(
+        self: &Arc<Self>,
+        ctx: &Ctx<Self>,
+        mut req: Request,
+    ) -> ActorHttpResponse {
+        if req.uri().path() == crate::home::HOME_PATH {
+            return match self.serve_home(ctx, req).await {
+                Ok(response) => response.into(),
+                Err(error) => {
+                    tracing::warn!(error = %format!("{error:#}"), "failed answering for the cell's home");
+                    unavailable_rivet("the cell cannot answer for its home").into()
+                }
+            };
+        }
+        let standing = self.home.now().await;
+        let main = match standing.as_ref() {
+            Standing::Main(main) => main,
+            Standing::Uncertified(_) => {
+                return unavailable_rivet("the cell waits for its certificate").into();
+            }
+            Standing::Preview | Standing::Refused => {
+                return into_rivet_response(HttpResponse::refusal(&norn_api::authz::read_denied()))
+                    .into();
+            }
+        };
         let method = req.method().as_str().to_owned();
         let raw_path = req.uri().path().to_owned();
         let query = req.uri().query().unwrap_or_default().to_owned();
@@ -381,7 +502,7 @@ impl CellActor {
             let Some(at) = next_due else {
                 return (response, Arming::NotAsked);
             };
-            if self.arm_next_timer(ctx, &scope_for_alarm, at).await {
+            if self.arm_next_timer(ctx, main, &scope_for_alarm, at).await {
                 (response, Arming::Settled)
             } else {
                 (response, Arming::Failed)
@@ -527,6 +648,10 @@ fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>
         }
     }
     headers
+}
+
+fn unavailable_rivet(message: &str) -> Response {
+    into_rivet_response(unavailable_response(message))
 }
 
 fn overloaded_response(message: &str) -> Response {
