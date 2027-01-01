@@ -92,6 +92,7 @@
           },
           "description": "Compute resource or token pool locked by this hold.",
           "id": "resource",
+          "inverse": "holds",
           "target": "compute.TokenPool"
         },
         {

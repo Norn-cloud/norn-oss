@@ -1357,6 +1357,7 @@ fn check_followed_link(marked: bool, followed: bool) -> Result<(), Box<dyn std::
         change.link_reads = vec![norn_kernel::LinkReadExpectation {
             source: one,
             link: "open".into(),
+            held_by: None,
             targets,
         }];
     }

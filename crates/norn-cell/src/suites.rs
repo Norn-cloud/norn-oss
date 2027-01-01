@@ -32,6 +32,9 @@ mod link_fields;
 #[path = "../tests/linked_laws.rs"]
 mod linked_laws;
 #[cfg(feature = "native")]
+#[path = "../tests/list_laws.rs"]
+mod list_laws;
+#[cfg(feature = "native")]
 #[path = "../tests/marked_links.rs"]
 mod marked_links;
 #[path = "../tests/markings.rs"]

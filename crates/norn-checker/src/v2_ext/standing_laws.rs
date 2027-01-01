@@ -15,7 +15,7 @@ const NOT_APPLIED: &str = "law.validation.invalid_document";
 pub enum LawReach {
     EverySave,
     EveryAction,
-    OverLinks,
+    Unused,
     Nowhere(String),
 }
 
@@ -143,21 +143,18 @@ fn own_program(payload: &Value, rules: &RuleContracts) -> LawReach {
     let owner = at(payload, "/subject").as_str().unwrap_or_default();
     let condition = payload.get("condition").filter(|held| !held.is_null());
     let programs = [Some(at(payload, "/response/expression")), condition];
-    let mut collections = false;
     for program in programs.into_iter().flatten() {
-        match serde_json::from_value::<CoreProgram>(program.clone()) {
-            Ok(program) => collections |= reads(&program, owner, rules).collections,
-            Err(error) => {
-                return LawReach::Nowhere(format!("its expression can't be read: {error}"));
-            }
+        if let Err(error) = serde_json::from_value::<CoreProgram>(program.clone()) {
+            return LawReach::Nowhere(format!("its expression can't be read: {error}"));
         }
     }
-    if collections {
-        LawReach::OverLinks
-    } else {
-        LawReach::Nowhere(format!(
+    match super::list_laws::of_document(payload, rules) {
+        Some(Ok(true)) => LawReach::EveryAction,
+        Some(Ok(false)) => LawReach::Unused,
+        Some(Err(reason)) => LawReach::Nowhere(reason),
+        None => LawReach::Nowhere(format!(
             "it reads single records only. Declare it in the invariants of {owner:?} and let the law refer to that rule"
-        ))
+        )),
     }
 }
 
@@ -244,6 +241,17 @@ pub fn standing_laws(
         .iter()
         .filter(|artifact| !own.contains(artifact.artifact_id.as_str()));
     of_artifacts(artifacts.iter().chain(below), &rules)
+}
+
+#[must_use]
+pub fn never_applied(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
+    let found = standing_laws(artifacts, &[]).into_iter();
+    found
+        .filter_map(|law| match law.reach {
+            LawReach::Nowhere(reason) => Some(format!("{}: {reason}", law.law_id)),
+            LawReach::EverySave | LawReach::EveryAction | LawReach::Unused => None,
+        })
+        .collect()
 }
 
 pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {

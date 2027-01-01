@@ -135,6 +135,14 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             };
             types.extend(stages.into_iter().flatten());
         }
+        self.coverage_of(&types, now_ms)
+    }
+
+    pub(super) fn coverage_of(
+        &self,
+        types: &BTreeSet<ObjectTypeName>,
+        now_ms: u64,
+    ) -> SliceCoverage {
         let mut coverage = SliceCoverage::Native;
         for ty in types {
             for source in self.policy.sources.get(ty.as_str()).into_iter().flatten() {

@@ -397,14 +397,6 @@
         "links": [
           {
             "cardinality": {
-              "from": "one",
-              "to": "many"
-            },
-            "id": "holds",
-            "target": "core.Hold"
-          },
-          {
-            "cardinality": {
               "from": "many",
               "required": true,
               "to": "one"

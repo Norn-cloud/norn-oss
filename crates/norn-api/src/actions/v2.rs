@@ -561,7 +561,13 @@ impl SharedV2Pack {
                     .map(|law| json!({ "kind": "law", "payload": law })),
             );
         }
-        let ruled = change_ruled_types(envelopes, &artifacts)?;
+        let mut ruled = change_ruled_types(envelopes, &artifacts)?;
+        let states_law = |envelope: &Value| envelope.get("kind") == Some(&json!("law"));
+        if envelopes.iter().any(states_law) {
+            ruled.extend(norn_checker::v2_ext::list_laws::touched_types(
+                &artifacts()?
+            )?);
+        }
         if !ruled.is_empty() {
             definitions.push(json!({
                 "kind": norn_cell_wasm::CHANGE_RULES,

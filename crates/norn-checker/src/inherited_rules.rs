@@ -59,6 +59,51 @@ impl AddedRules {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatedRole {
+    pub id: String,
+    pub target: String,
+    pub inverse: Option<String>,
+    pub to_many: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StatedShape {
+    roles: Vec<StatedRole>,
+    children: BTreeMap<String, String>,
+    fields: BTreeMap<String, bool>,
+}
+
+impl StatedShape {
+    fn extend(&mut self, object: &JsonValue) {
+        let text = |held: &JsonValue, name: &str| member(held, name)?.decode::<String>().ok();
+        let items = |name: &str| {
+            if let Some(JsonValue::Array(items)) = member(object, name) {
+                items.as_slice()
+            } else {
+                &[]
+            }
+        };
+        self.roles.extend(items("links").iter().filter_map(|held| {
+            let ends = member(held, "cardinality").and_then(|ends| text(ends, "to"));
+            Some(StatedRole {
+                id: text(held, "id")?,
+                target: text(held, "target")?,
+                inverse: text(held, "inverse"),
+                to_many: ends.as_deref() != Some("one"),
+            })
+        }));
+        let children = items("ownedCollections").iter();
+        self.children.extend(
+            children.filter_map(|held| Some((text(held, "id")?, text(held, "childType")?))),
+        );
+        let fields = items("properties").iter();
+        self.fields.extend(
+            fields.filter_map(|held| Some((text(held, "id")?, member(held, "computed").is_none()))),
+        );
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RuleContracts {
     parents: Parents,
@@ -67,6 +112,7 @@ pub struct RuleContracts {
     implements: BTreeMap<ObjectTypeName, Vec<InterfaceName>>,
     interfaces: BTreeMap<InterfaceName, InterfaceDef>,
     links: BTreeMap<ObjectTypeName, Option<StatedLinks>>,
+    shapes: BTreeMap<ObjectTypeName, StatedShape>,
     repeated: BTreeMap<String, Vec<UnreadRule>>,
     unread: BTreeMap<String, Vec<UnreadRule>>,
 }
@@ -282,6 +328,7 @@ impl RuleContracts {
                 stated.extend(interfaces.map(|value| (name.clone(), value)));
             }
         }
+        self.shapes.entry(name.clone()).or_default().extend(object);
         let links = member(object, "links").map_or_else(|| Some(Vec::new()), stated_links);
         let held = self
             .links
@@ -355,6 +402,50 @@ impl RuleContracts {
             at = parent;
         }
         chain
+    }
+
+    fn lineage<'a>(
+        &'a self,
+        name: &'a ObjectTypeName,
+    ) -> impl Iterator<Item = (&'a ObjectTypeName, &'a StatedShape)> {
+        let owners = [name].into_iter().chain(self.ancestors(name));
+        owners.filter_map(|owner| Some((owner, self.shapes.get(owner)?)))
+    }
+
+    #[must_use]
+    pub fn roles_of(&self, name: &ObjectTypeName) -> Vec<(ObjectTypeName, StatedRole)> {
+        let mut known = BTreeSet::new();
+        self.lineage(name)
+            .flat_map(|(owner, shape)| shape.roles.iter().map(move |role| (owner, role)))
+            .filter(|(_, role)| known.insert(role.id.as_str()))
+            .map(|(owner, role)| (owner.clone(), role.clone()))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn owned_child(&self, name: &ObjectTypeName, role: &str) -> Option<String> {
+        self.lineage(name)
+            .find_map(|(_, shape)| shape.children.get(role).cloned())
+    }
+
+    #[must_use]
+    pub fn stores_field(&self, name: &ObjectTypeName, field: &str) -> bool {
+        let mut lineage = self.lineage(name);
+        lineage
+            .find_map(|(_, shape)| shape.fields.get(field).copied())
+            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn role_target(&self, owner: &str, role: &str) -> Option<String> {
+        let name = ObjectTypeName(owner.to_owned());
+        let own = self.link_target(&name, role).map(str::to_owned);
+        own.or_else(|| {
+            let contracts = self.contracts_of(owner).into_iter();
+            let mut links = contracts.flat_map(|interface| &interface.links);
+            let link = links.find(|held| held.id.as_str() == role)?;
+            Some(link.target.as_str().to_owned())
+        })
     }
 
     #[must_use]

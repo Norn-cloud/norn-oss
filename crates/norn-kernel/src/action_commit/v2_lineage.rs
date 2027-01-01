@@ -44,6 +44,7 @@ pub(super) fn fence<E, C, I>(
         .map(|((source, link), targets)| LinkReadExpectation {
             source: source.clone(),
             link: link.clone(),
+            held_by: None,
             targets: targets.clone(),
         })
         .collect();

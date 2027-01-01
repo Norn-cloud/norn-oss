@@ -159,7 +159,7 @@ pub fn standing_law_receipts(
             let (enforcement, reason) = match law.reach {
                 LawReach::EverySave => (LawEnforcementStatus::Enforced, EVERY_SAVE.to_owned()),
                 LawReach::EveryAction => (LawEnforcementStatus::Enforced, EVERY_ACTION.to_owned()),
-                LawReach::OverLinks => (LawEnforcementStatus::DeclaredOnly, OVER_LINKS.to_owned()),
+                LawReach::Unused => (LawEnforcementStatus::DeclaredOnly, UNUSED.to_owned()),
                 LawReach::Nowhere(reason) => (LawEnforcementStatus::DeclaredOnly, reason),
             };
             LawReceiptEntry {
@@ -177,7 +177,8 @@ pub fn standing_law_receipts(
 const EVERY_SAVE: &str =
     "it names a rule of its own type, which every save of such a record applies; not proved";
 const EVERY_ACTION: &str = "it names a rule that reads linked records, which every action that saves such a record applies and an import doesn't; not proved";
-const OVER_LINKS: &str = "it reads a collection of linked records, so no save applies it";
+const UNUSED: &str =
+    "no type of this set keeps the list it adds up, so there is nothing to apply it to";
 
 pub(crate) const V2_ENFORCED: &str = "v2 core program admitted by norn-core; runtime-enforced over the post-state of every v2 action commit writing its object, not proved";
 pub(crate) const V2_UNREACHED: &str = "v2 core program admitted by norn-core, but it is not an entity law with a trigger-object slice, so no v2 commit evaluates it";

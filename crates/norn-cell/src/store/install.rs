@@ -81,6 +81,15 @@ pub fn readable_dates(artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
     }
 }
 
+fn applied_laws(artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
+    let laws = norn_checker::v2_ext::standing_laws::never_applied(artifacts);
+    if laws.is_empty() {
+        Ok(())
+    } else {
+        Err(CellError::LawsNotApplied { laws })
+    }
+}
+
 fn active_install<E: SqlEngine>(
     engine: &E,
     version: u64,
@@ -154,6 +163,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     let artifacts = crate::definition_scope::scoped_artifacts(cand_set, "candidate", &scope_ref)?;
     if !install.deferred_law_check && install.input.readmission.is_none() {
         readable_dates(&artifacts)?;
+        applied_laws(&artifacts)?;
     }
     crate::definition_scope::bind_model(candidate, &artifacts)?;
     candidate.check_governing_laws(&artifacts)?;

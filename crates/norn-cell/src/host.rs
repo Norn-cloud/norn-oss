@@ -11,6 +11,7 @@ use std::path::Path;
 
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::cell_host::{JsonObject, LinkMarkingsLookup, ObjectTypeName};
+use norn_kernel::limits::{MAX_LIST_EDGES, MAX_LIST_KEY_BYTES};
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Checked, Command, CommitError, CommitModel, CommitReceipt,
     CommitVersions, CommitView, Consumed, DueTimer, Effect, FactKey, FactMutation, FactState,
@@ -755,6 +756,14 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
         load_link_targets(self.0, source, &src_ty, link, limits)
     }
+    fn link_sources(
+        &self,
+        target: &FactKey,
+        held: (&ObjectTypeName, &str),
+    ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+        let limits = (MAX_LIST_EDGES, MAX_LIST_KEY_BYTES);
+        crate::link_guard::link_sources(self.0, target, held, limits)
+    }
 }
 
 pub(crate) fn sort_link_read_targets<S: SqlEngine>(
@@ -1443,6 +1452,16 @@ where
             link,
             limits,
         )
+    }
+    fn read_link_sources(
+        &self,
+        target: &FactKey,
+        held: (&ObjectTypeName, &str),
+        max_sources: usize,
+        max_key_bytes: u64,
+    ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+        let limits = (max_sources, max_key_bytes);
+        crate::link_guard::link_sources(&self.store.read(), target, held, limits)
     }
     fn fact_property_markings(
         &self,

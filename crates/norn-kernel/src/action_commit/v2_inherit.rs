@@ -41,6 +41,7 @@ pub(super) fn resolve(
     for (name, laws) in inherited.chain(contracts.interface_laws()?) {
         policy.laws.entry(name).or_default().extend(laws);
     }
+    policy.list_laws = norn_checker::v2_ext::list_laws::list_laws(artifacts, &contracts)?;
     Ok(policy)
 }
 

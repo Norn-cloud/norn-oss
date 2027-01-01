@@ -5,7 +5,8 @@ use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{CoreEnv, Date, Value};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::ReadSource;
-use norn_ir::v2::label::LabelSet;
+use norn_ir::v2::idx::{Idx, ValueId};
+use norn_ir::v2::label::{ImplicitRead, LabelSet};
 use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
 
 use crate::cell_host::{
@@ -848,6 +849,18 @@ where
         &constrained,
     )?;
     owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
+    let touched = governed.iter().copied().chain(owned.others());
+    let touched = touched.map(|row| &row.key.object_type);
+    if let Some(label) = policy.lists_touched(labels, touched) {
+        if outcome_label.is_some() {
+            return Err(unwired(
+                "a confidential outcome can't be decided by a law over linked records",
+            ));
+        }
+        let guard = ValueId::from_raw(0);
+        let read = ImplicitRead { guard, label };
+        summaries.main.implicit_reads.push(read);
+    }
     if let Some(admission) = review {
         admission.attach(&mut snapshot, &mut summaries.main, labels)?;
     }
@@ -1106,7 +1119,14 @@ where
             after.post_link_reads(catalog, read, &mut snapshot, &mut summaries.main)?;
             plan(&[], &snapshot, &summaries.main)?;
         }
+        let sink = (&mut snapshot, &mut summaries.main);
+        let lists = after.read_lists(catalog, &deleted, sink)?;
+        if !lists.is_empty() {
+            plan(&[], &snapshot, &summaries.main)?;
+        }
+        let (listed, edges) = after.list_laws(lists, now_ms)?;
         let mut laws = after.laws(&bound, &framed, now_ms)?;
+        laws.extend(listed);
         laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
         let admitted = plan(&laws, &snapshot, &summaries.main)?;
         for (key, values) in &after.pending {
@@ -1132,11 +1152,11 @@ where
             fact_writes,
             events,
             staged,
-            predicate_reads,
+            (predicate_reads, edges),
             admitted,
         ))
     })();
-    let (accepted, mut fact_writes, mut events, staged, predicate_reads, mut admitted) =
+    let (accepted, mut fact_writes, mut events, staged, (predicate_reads, edges), mut admitted) =
         match staged_turn {
             Ok(ready) => ready,
             Err(error) => {
@@ -1186,6 +1206,7 @@ where
     commit.writes = fact_writes;
     commit.links = link_writes;
     lineage::fence(&mut commit, &snapshot, &bound, &log);
+    commit.link_reads.extend(edges);
     let mut held: BTreeSet<FactKey> = commit
         .writes
         .iter()

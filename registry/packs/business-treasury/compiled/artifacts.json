@@ -98,14 +98,6 @@
             },
             "id": "facility",
             "target": "directory.Facility"
-          },
-          {
-            "cardinality": {
-              "from": "one",
-              "to": "many"
-            },
-            "id": "holds",
-            "target": "core.Hold"
           }
         ],
         "name": "treasury.FinancialAccount",

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ObjectTypeName;
 use norn_kernel::{
-    CellCommit, CommitError, FactExpectation, FactKey, FactVersion, LinkKey, LinkState,
-    PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadExpectation,
+    CellCommit, CommitError, FactExpectation, FactKey, FactVersion, LinkKey, LinkReadTarget,
+    LinkState, PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadExpectation,
 };
 use norn_projections::ValueEncoding;
 use norn_projections::sqlite_ddl::{
@@ -15,9 +15,9 @@ use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::reactive::{DecodeBudget, ReactiveLimits};
-use crate::read::{HostReader, LinkRecord, decode_row, query_projected};
+use crate::read::{HostReader, LinkRecord, decode_row, query_projected, to_u64};
 use crate::store::LinkChange;
-use crate::system::LINK_CREATION;
+use crate::system::{LINK_CREATION, LINK_VERSIONS};
 
 pub(crate) fn link_state<S: SqlEngine>(
     reader: &HostReader<'_, S>,
@@ -318,6 +318,66 @@ pub(crate) fn has_link_source<S: SqlEngine>(
         }
     }
     Ok(Some(false))
+}
+
+pub(crate) fn link_sources<S: SqlEngine>(
+    reader: &HostReader<'_, S>,
+    target: &FactKey,
+    (holder, link): (&ObjectTypeName, &str),
+    (max_sources, max_key_bytes): (usize, u64),
+) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+    reader.check_live()?;
+    let named = target.object_type.as_str();
+    let Some((concrete, _, _)) = reader.root_row(MAIN_WORLD, named, &target.key)? else {
+        return Ok(Some(Vec::new()));
+    };
+    let root = reader.canonical_type(named);
+    let fetch = i64::try_from(max_sources.saturating_add(1)).unwrap_or(i64::MAX);
+    let (mut found, mut key_bytes) = (Vec::new(), 0_u64);
+    let tables = reader.model().schema().link_tables.iter();
+    for table in tables.filter(|table| table.link.as_str() == link && table.source == *holder) {
+        let (decl, _) = reader.model().link(holder.as_str(), link)?;
+        if !reader.model().is_a(&concrete, decl.target.as_str()) {
+            continue;
+        }
+        let source = quote_identifier(SOURCE_COLUMN);
+        let (world, end) = (
+            quote_identifier(WORLD_COLUMN),
+            quote_identifier(TARGET_COLUMN),
+        );
+        let rows = reader.conn.query(
+            &format!(
+                "SELECT l.{source}, v.\"version\", v.\"target_type\" FROM {held} AS l INDEXED BY {index} LEFT JOIN \"{LINK_VERSIONS}\" AS v ON v.\"world\"=l.{world} AND v.\"link_table\"=?4 AND v.\"source\"=l.{source} AND v.\"target\"=l.{end} WHERE l.{world}=?1 AND l.{end}=?2 LIMIT ?3",
+                held = quote_identifier(&table.table),
+                index = quote_identifier(&format!("{}/target", table.table)),
+            ),
+            params![MAIN_WORLD, target.key, fetch, table.table],
+        )?;
+        for values in rows {
+            let row = SqlRow(values);
+            let key: String = row.get(0)?;
+            let (version, kind): (Option<i64>, Option<String>) = (row.get(1)?, row.get(2)?);
+            key_bytes = key_bytes.saturating_add(u64::try_from(key.len()).unwrap_or(u64::MAX));
+            let (Some(version), Some(kind)) = (version, kind) else {
+                return Ok(None);
+            };
+            if key_bytes > max_key_bytes || found.len() >= max_sources {
+                return Ok(None);
+            }
+            if reader.canonical_type(&kind) == root {
+                found.push(LinkReadTarget {
+                    key: LinkKey::new(
+                        FactKey::new(holder.as_str(), key),
+                        link,
+                        FactKey::new(kind, target.key.clone()),
+                    ),
+                    version: FactVersion(to_u64(version, "link version")?),
+                });
+            }
+        }
+    }
+    found.sort_by(|left, right| left.key.source.cmp(&right.key.source));
+    Ok(Some(found))
 }
 
 pub(crate) fn extend_predicate_marking_reads(

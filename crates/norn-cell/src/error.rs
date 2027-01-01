@@ -61,6 +61,7 @@ define_cell_error! {
     #[error("marking declassification refused: {0}")] MarkingDeclassificationInvalid(String),
     #[error("definition admission receipt refused: {0}")] DefinitionReceiptInvalid(String),
     #[error("a setting's date must be a day such as 2026-01-31 or a full time such as 2026-01-31T00:00:00Z. Correct these in the same change: {}", settings.join(", "))] SettingDatesUnreadable { settings: Vec<String> },
+    #[error("these laws would never be applied. Correct them in the same change: {}", laws.join("; "))] LawsNotApplied { laws: Vec<String> },
     #[error("definitions migration refused: {0}")] DefinitionMigrationRefused(String),
     #[error("candidate governing laws refuse {} live object finding(s) of {checked} checked", findings.len())] DefinitionLawRefused { findings: Vec<DefinitionLawFinding>, checked: u64 },
     #[error("candidate governing laws would need more than {limit} live objects checked (at {object_type})")] DefinitionLawUnbounded { object_type: String, limit: u64 },

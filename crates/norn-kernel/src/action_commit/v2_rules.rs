@@ -48,6 +48,8 @@ use norn_core::persisted::core;
 
 #[path = "v2_fits.rs"]
 mod fits;
+#[path = "v2_list_laws.rs"]
+mod list_laws;
 #[path = "v2_write_laws.rs"]
 mod write_laws;
 
@@ -69,6 +71,7 @@ pub struct V2Policy {
     pub restated_links: BTreeMap<(ObjectTypeName, String), BTreeSet<ObjectTypeName>>,
     pub sources: Sources,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
+    pub(super) list_laws: norn_checker::v2_ext::list_laws::ListLaws,
     pub settings: BTreeMap<String, Vec<V2Setting>>,
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
     pub timezones: BTreeMap<ObjectTypeName, String>,
@@ -1103,6 +1106,17 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             };
             reads.insert(path.clone(), value);
         }
+        self.run(rule, params, reads, today).map(Some)
+    }
+
+    fn run(
+        &self,
+        rule: &Rule,
+        params: Vec<Value>,
+        reads: BTreeMap<ReadPath, Value>,
+        today: Date,
+    ) -> Result<Value, Refused<H::Error>> {
+        let admitted = rule.facts.admitted();
         let settings = super::effects::settings(self.policy, admitted, today)
             .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
         let validated = ValidatedInputs::new(admitted, params, reads)
@@ -1112,7 +1126,6 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             eval(admitted, &validated).map_err(|_contract| rule_refusal(rule, "core.contract"))?;
         match report.exit {
             EvalExit::Value(value) => Abs::rule_output(&rule.output, value)
-                .map(Some)
                 .ok_or_else(|| rule_refusal(rule, "core.out_of_range")),
             EvalExit::Trap(_) => Err(rule_refusal(rule, "core.trap")),
             EvalExit::OutOfFuel => Err(rule_refusal(rule, "core.fuel")),

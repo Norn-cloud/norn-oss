@@ -192,6 +192,14 @@ pub trait CommitView {
     ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
         Ok(None)
     }
+
+    fn link_sources(
+        &self,
+        _target: &FactKey,
+        _held: (&ObjectTypeName, &str),
+    ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
+        Ok(None)
+    }
 }
 
 #[derive(Debug)]
@@ -431,16 +439,18 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     }
     for link_read in &commit.link_reads {
         let source = model.canonical_key(&link_read.source);
-        let Some(actual) = view
-            .link_targets(source.as_fact_key(), &link_read.link)
-            .map_err(CommitError::Host)?
-        else {
+        let link = link_read.link.as_str();
+        let read = match &link_read.held_by {
+            Some(holder) => view.link_sources(source.as_fact_key(), (holder, link)),
+            None => view.link_targets(source.as_fact_key(), link),
+        };
+        let Some(actual) = read.map_err(CommitError::Host)? else {
             return Err(CommitError::UnsupportedLinkRead {
                 source_key: link_read.source.clone(),
                 link: link_read.link.clone(),
             });
         };
-        let expected: Vec<_> = link_read
+        let mut expected: Vec<_> = link_read
             .targets
             .iter()
             .map(|target| LinkReadTarget {
@@ -456,6 +466,9 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             })
             .collect();
         actual.sort_by(|left, right| left.key.cmp(&right.key));
+        if link_read.held_by.is_some() {
+            expected.sort_by(|left, right| left.key.cmp(&right.key));
+        }
         if actual != expected {
             return Err(CommitError::LinkReadConflict {
                 source_key: link_read.source.clone(),
