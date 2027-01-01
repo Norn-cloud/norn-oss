@@ -1810,3 +1810,98 @@ jobs:
               echo "::notice title=CI duration::$((elapsed - 120))s over target. Review the slowest tasks in the job summaries."
             fi
           fi
+
+  wake-samples:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_PROFILE_RELEASE_STRIP: none
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      RUSTFLAGS: -Cforce-frame-pointers=yes
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - run: |
+          set -euo pipefail
+          mkdir samples
+          lscpu > samples/cpu
+          git rev-parse HEAD^ > samples/revision
+          git diff --exit-code HEAD^ -- crates
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          sudo apt-get update -qq
+          sudo apt-get install -y linux-tools-generic
+          find -L /usr/lib/linux-tools -type f -name perf | sort -V | tail -1 > perf-path
+          cat benchmarks/performance/wake_sample.rs >> crates/norn-api/tests/woken_stores.rs
+          cargo test --release --no-run --locked -p norn-api --features native --test suites --message-format json-render-diagnostics > build.jsonl
+          jq -r 'select(.reason == "compiler-artifact" and .target.name == "suites" and .executable != null) | .executable' build.jsonl > binary
+          test -x "$(cat binary)"
+          sha256sum "$(cat binary)" > samples/binary
+      - name: Measure 32 separately provisioned cells
+        run: |
+          set -euo pipefail
+          "$(cat binary)" --exact woken_stores::same_pack_residency --nocapture | tee samples/memory
+          grep -q 'MEM live 32 ' samples/memory
+      - name: Open 32 organizations sharing 128 object types in a fresh process
+        if: always() && hashFiles('binary') != ''
+        run: |
+          set -euo pipefail
+          export CELLS="$RUNNER_TEMP/native-cells"
+          mkdir "$CELLS"
+          PHASE=seed "$(cat binary)" --exact woken_stores::separate_organizations --nocapture | tee samples/setup
+          PHASE=reopen "$(cat binary)" --exact woken_stores::separate_organizations --nocapture | tee samples/tenants
+          grep -q 'MEM open 32 ' samples/tenants
+      - name: Sample 30000 committed writes and repeated checked opens
+        if: always() && hashFiles('binary') != ''
+        run: |
+          set -euo pipefail
+          sudo "$(cat perf-path)" record -o - -F 1999 -e cpu-clock:u --call-graph fp -- sudo -u "$USER" sh -c '"$1" --exact woken_stores::history_reopen --nocapture | tee samples/history >&2; grep -q "WAKE 30 " samples/history' sh "$(cat binary)" > wake.data
+          sudo "$(cat perf-path)" script -i - -F comm,ip,sym,dso < wake.data | gzip > samples/stacks.gz
+          grep -q 'test result: ok. 1 passed' samples/history
+      - name: Measure publication and concurrent reads on the same host
+        if: always() && hashFiles('binary') != ''
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p norn-cli --bin norn
+          sha256sum target/release/norn > samples/cli
+          bun benchmarks/performance/publish-sample.mjs target/release/norn > samples/no-load.json
+          PRESSURE=1 bun benchmarks/performance/publish-sample.mjs target/release/norn > samples/reads.json
+          sudo "$(cat perf-path)" record -o - --clockid mono -F 1999 -e cpu-clock:u --call-graph fp -- sudo -u "$USER" sh -c '"$1" benchmarks/performance/publish-sample.mjs target/release/norn > samples/timed.json' sh "$(command -v bun)" > publish.data
+          sudo "$(cat perf-path)" script -i - -F comm,pid,time,ip,sym,dso < publish.data | gzip > samples/publish.gz
+          for run in no-load reads timed; do
+            jq -e '(.requests | length) == 30 and .planMs.n == 10 and .applyMs.n == 10' "samples/$run.json"
+          done
+      - name: Separate registry retention from allocator effects
+        if: always() && hashFiles('samples/cli') != ''
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          file = Path("crates/norn-api/src/runtime.rs")
+          text = file.read_text()
+          anchor = "        Ok(applied)\n    }\n\n    pub fn open_in_emergency("
+          assert text.count(anchor) == 1
+          report = '        let pool = global_pack_registry();\n        eprintln!("POOL {} {}", pool.resident_charge(), pool.live_bypass_charge());\n'
+          file.write_text(text.replace(anchor, report + anchor))
+          PYTHON
+          cargo build --locked --release -p norn-cli --bin norn --features tikv-jemallocator/stats
+          sha256sum target/release/norn > samples/instrumented
+          MALLOC_CONF=stats_print:true bun benchmarks/performance/publish-sample.mjs target/release/norn > samples/pool.json
+          jq -e '.diagnostics | map(select(startswith("POOL "))) | length >= 10' samples/pool.json
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wake-profile
+          path: samples/
+          retention-days: 7
