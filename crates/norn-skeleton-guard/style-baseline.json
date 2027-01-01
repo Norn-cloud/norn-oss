@@ -774,7 +774,6 @@
       "block_max_wand_matches_exhaustive_oracle_and_skips_blocks",
       "can_prune_matches_ieee_float_comparison_across_special_values",
       "cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones",
-      "compaction_drops_tombstones_and_cas_conflict_fails_closed",
       "corrupt_disk_cache_is_rejected_without_promoting_to_memory",
       "corrupt_posting_block_fails_closed_with_digest_mismatch",
       "deterministic_rrf_tie_breaking_orders_by_type_and_id",
