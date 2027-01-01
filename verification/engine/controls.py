@@ -236,6 +236,7 @@ def check_match(work, files):
 SUITES = {
     "observation_cache": (("-p", "norn-cell", "--lib"), "observation_quality::", "crates/norn-cell/src/observation_quality.rs"),
     "cached_laws": (("-p", "norn-kernel", "--lib"), "action_commit::v2_exec::rules::", "crates/norn-kernel/src/action_commit/v2_rules.rs"),
+    "action_mount": (("-p", "norn-api", "--lib"), "actions::v2::", "crates/norn-api/src/actions/v2.rs"),
     "tenant_open": (("-p", "norn-api", "--features", "native", "--lib"), "runtime::changes::", "crates/norn-api/src/runtime/changes.rs"),
     "warm_store": (("-p", "norn-api", "--test", "suites"), "woken_stores::", "crates/norn-api/tests/woken_stores.rs"),
     "residency": (("-p", "norn-api", "--lib"), "pack_registry::tests::", "crates/norn-api/src/pack_registry/tests.rs"),
@@ -314,6 +315,9 @@ ENGINE_RUNTIME = {
     "pool-evict-live-source": (
         "residency", "retained_components_prevent_retirement_and_eviction", "retired live source",
         (("crates/norn-cell/src/model.rs", "Arc::strong_count(&source.0) > local", "Arc::strong_count(&source.0) > local.saturating_add(1)"),)),
+    "pool-reuse-other-mount": (
+        "action_mount", "action_mount_uses_version_and_receipt_for_cached_outcomes", "mount reused other receipt",
+        (("crates/norn-api/src/actions/v2.rs", "&known.identity == identity", "known.identity.0 == identity.0"),)),
     "pool-accept-old-binding": (
         "residency", "an_installation_binds_both_source_and_revision", "obsolete binding",
         (("crates/norn-api/src/pack_registry.rs", "self.version == version && self.pack.receipt_sha256() == receipt", "self.version <= version && self.pack.receipt_sha256() == receipt"),)),
