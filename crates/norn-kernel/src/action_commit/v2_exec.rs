@@ -96,7 +96,7 @@ pub use saved_input::{
 };
 pub use saved_record::SavedRecord;
 pub use sources::{ResultSources, SourceRecord, UnreachedPath, source_markings};
-use transitions::{authorized, transitions};
+use transitions::{authorized, stored_states, transitions};
 use values::{decode, runtime};
 
 pub const V2_EXTENSION: &str = "norn.v2/1.0.0";
@@ -709,16 +709,16 @@ where
         .collect();
     let (governing, framed, compared) = produced.governing_paths(&governed, flow)?;
     let mut snapshot = Snapshot::default();
-    let rules = writes
-        .iter()
-        .chain(guards.iter().flat_map(|(_, rule, payload)| {
+    let rules = || {
+        let guards = guards.iter().flat_map(|(_, rule, payload)| {
             std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
-        }))
-        .chain(admitted_clauses.rules());
+        });
+        writes.iter().chain(guards).chain(admitted_clauses.rules())
+    };
     let extra_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
     view.snapshot(
         catalog,
-        rules
+        rules()
             .flat_map(|rule| rule.reads.keys())
             .chain(extra_paths.iter())
             .chain(allocations.iter().flat_map(|a| a.scope_paths.iter())),
@@ -770,6 +770,17 @@ where
         confidential::check_alias_write_conflicts(decl, &written)?;
     }
     let contradicted = contradicted.or(deferred);
+    let mut states = Vec::new();
+    for row in &bound {
+        let is_written =
+            |state: &str| action_writes.contains_key(&(row.name.clone(), state.to_owned()));
+        states.extend(stored_states(
+            (policy, labels),
+            row,
+            is_written,
+            &mut snapshot,
+        ));
+    }
     let mut summaries = summarize(
         call,
         decl,
@@ -779,6 +790,8 @@ where
         guards,
         (&governing, &compared, &snapshot, &delta, &bound),
     )?;
+    states.extend(view.misread((catalog, labels), rules(), &snapshot));
+    summaries.main.implicit_reads.extend(states);
     let mut sinks: BTreeMap<_, _> = decl
         .writes
         .iter()

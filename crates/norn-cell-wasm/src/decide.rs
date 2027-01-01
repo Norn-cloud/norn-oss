@@ -308,6 +308,21 @@ fn run<H: CellHost + ?Sized>(
         admit_with_laws(&plan, &grants, &write_laws)?
     };
     check_written(action, catalog, &after, &rows)?;
+    for &binding in after.keys() {
+        let row = rows.get(binding).ok_or_else(internal)?;
+        let live_owned = ctx
+            .host
+            .load_projected(&row.key, &[], 65_536)
+            .map_err(|_error| internal())?
+            .and_then(|bounded| bounded.concrete_type)
+            .is_some_and(|ty| ctx.defs.is_owned_child_type(&ty));
+        if ctx.defs.touches_owned_child_hierarchy(&row.key.object_type) || live_owned {
+            let reason = format!("{} belongs to a protected owned-row transaction", row.key);
+            return Err(Box::new(refuse(
+                DecisionRefusal::<Infallible>::InvalidOutput { reason }.refusal(),
+            )));
+        }
+    }
     let preview = mask_preview(action, preview, masked);
     let writes = build_writes(
         ctx.host,
