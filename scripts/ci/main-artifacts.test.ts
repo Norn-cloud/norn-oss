@@ -2348,7 +2348,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             "each way to write the cache must need a passing plan",
           )
           const required = jobs["ci"]
-          assert.equal(required?.name, "ci")
+          assert.equal(required?.name, "${{ github.event_name == 'workflow_dispatch' && 'ci (started by hand)' || 'ci' }}", "only a pull request, a push or a merge group may report the required check")
           assert.equal(required?.if, "${{ always() }}", "a skipped required check counts as passed")
           const gate = required?.steps?.[0]
           assert.equal(gate?.["if"], undefined)
