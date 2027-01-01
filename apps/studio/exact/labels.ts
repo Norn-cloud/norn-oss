@@ -142,7 +142,8 @@ export function humanizeIdentifier(id: string): string {
 export function activeLocale(explicit?: string): string {
   const candidate = explicit?.trim()
   if (candidate && isValidLocaleTag(candidate)) return candidate
-  const docLang = typeof document === "object" && document?.documentElement?.lang?.trim()
+  const doc = (globalThis as { document?: { documentElement?: { lang?: unknown } } }).document
+  const docLang = typeof doc?.documentElement?.lang === "string" ? doc.documentElement.lang.trim() : ""
   if (docLang && isValidLocaleTag(docLang)) return docLang
   return "en"
 }
