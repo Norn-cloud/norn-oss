@@ -426,6 +426,71 @@ impl ArrowSnapshotBus {
         Ok(Arc::try_unwrap(slice).unwrap_or_else(|shared| shared.as_ref().clone()))
     }
 
+    pub fn read_scoped_graph(
+        &self,
+        scope_key: &str,
+        clearance: &LabelSet,
+        alias: &str,
+        src_property: &str,
+        dst_property: &str,
+    ) -> Result<crate::graph_olap::VisibleGraph, BusError> {
+        if scope_key != self.scope_key.as_ref() {
+            return Err(BusError::ScopeMismatch {
+                bound: String::from(self.scope_key.as_ref()),
+                requested: scope_key.to_owned(),
+            });
+        }
+        let state = self.state.lock().map_err(|_poisoned| BusError::Poisoned)?;
+        let _version = state.stats.version.ok_or(BusError::NotPublished)?;
+        let table = state
+            .tables
+            .get(alias)
+            .ok_or_else(|| BusError::UnknownTable(alias.to_owned()))?;
+        let schema = table.batch.schema();
+        let src_idx = schema
+            .index_of(src_property)
+            .map_err(|_missing| BusError::UnknownColumn {
+                table: alias.to_owned(),
+                column: src_property.to_owned(),
+            })?;
+        let dst_idx = schema
+            .index_of(dst_property)
+            .map_err(|_missing| BusError::UnknownColumn {
+                table: alias.to_owned(),
+                column: dst_property.to_owned(),
+            })?;
+        let src_arr = table
+            .batch
+            .column(src_idx)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or_else(|| BusError::ColumnType {
+                column: src_property.to_owned(),
+                expected: "text",
+            })?;
+        let dst_arr = table
+            .batch
+            .column(dst_idx)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or_else(|| BusError::ColumnType {
+                column: dst_property.to_owned(),
+                expected: "text",
+            })?;
+        let src_label = table.column_labels.get(src_idx).cloned().unwrap_or_default();
+        let dst_label = table.column_labels.get(dst_idx).cloned().unwrap_or_default();
+        let col_label = label_join(&src_label, &dst_label);
+        crate::graph_olap::VisibleGraph::from_arrow_columns(
+            src_arr,
+            dst_arr,
+            &col_label,
+            &table.row_labels,
+            clearance,
+            self.catalog.as_deref(),
+        )
+        .map_err(|err| BusError::Arrow(err.to_string()))
+    }
+
     pub fn stats(&self) -> Result<BusStats, BusError> {
         Ok(self
             .state

@@ -4,6 +4,7 @@
 pub mod dataflow;
 mod exec;
 pub mod graph;
+pub mod kernel;
 pub mod overlap;
 mod table;
 mod validate;

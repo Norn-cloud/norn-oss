@@ -410,3 +410,111 @@ fn graph_reachability_refuses_exactly_past_the_walk_charge() {
     .settings(Settings::new().test_cases(256))
     .run();
 }
+
+#[test]
+fn dense_closure_matches_csr_reachability() {
+    use ::norn_datalog::kernel::bitset::{DenseMatrix, MAX_DENSE_NODES};
+    use ::norn_datalog::kernel::csr::CsrGraph;
+
+    norn_testkit::finite::check_property([16_usize, 64, 130], |nodes| {
+        let mut edges = Vec::new();
+        let cycle_end = u32::try_from(nodes.saturating_sub(10)).expect("cycle_end");
+        for i in 0_u32..cycle_end {
+            edges.push((i, i.saturating_add(1)));
+            if i % 7 == 0 && i.saturating_add(5) <= cycle_end {
+                edges.push((i, i.saturating_add(5)));
+            }
+        }
+        if cycle_end > 0 {
+            edges.push((cycle_end, 0));
+        }
+        if nodes >= 130 {
+            edges.push((125, 126));
+            edges.push((126, 127));
+        }
+
+        let mut dense = DenseMatrix::new(nodes).expect("dense matrix fits");
+        for &(u, v) in &edges {
+            dense.insert(
+                usize::try_from(u).expect("u"),
+                usize::try_from(v).expect("v"),
+            );
+        }
+        dense.transitive_closure();
+
+        let csr = CsrGraph::from_edges(nodes, &edges).expect("csr builds");
+        for src in [
+            0_u32,
+            cycle_end / 2,
+            cycle_end,
+            u32::try_from(nodes.saturating_sub(1)).expect("last"),
+        ] {
+            let mut expected = csr.reachable_from(&[src], nodes).expect("bfs within cap");
+            expected.retain(|&dst| {
+                dst != src
+                    || dense.contains(
+                        usize::try_from(src).expect("src"),
+                        usize::try_from(dst).expect("dst"),
+                    )
+            });
+            for dst in 0..nodes {
+                let dense_has = dense.contains(usize::try_from(src).expect("src"), dst);
+                let bfs_has = expected.contains(&u32::try_from(dst).expect("dst"));
+                assert_eq!(dense_has, bfs_has, "mismatch ({src}, {dst})");
+            }
+        }
+    });
+    assert!(DenseMatrix::new(MAX_DENSE_NODES.saturating_add(1)).is_none());
+}
+
+#[test]
+fn leapfrog_intersect_and_wcoj_triangles_handle_skewed_hubs() {
+    use ::norn_datalog::kernel::csr::CsrGraph;
+    use ::norn_datalog::kernel::leapfrog::{
+        find_directed_triangles, find_triangles_wcoj, leapfrog_intersect,
+    };
+
+    let a = [1_u32, 3, 5, 7, 9, 100, 1000, 5000];
+    let b = [2_u32, 3, 7, 50, 100, 999, 5000];
+    let c = [3_u32, 4, 7, 100, 200, 5000];
+    let d = [0_u32, 3, 100, 5000];
+    let mut out = Vec::new();
+    leapfrog_intersect(&[&a[..], &b[..], &c[..], &d[..]], &mut out);
+    assert_eq!(out, vec![3, 100, 5000]);
+
+    let empty: [u32; 0] = [];
+    leapfrog_intersect(&[&a[..], &empty[..], &c[..]], &mut out);
+    assert!(out.is_empty());
+
+    norn_testkit::finite::check_property([25_u32, 100, 500], |spokes| {
+        let mut edges = Vec::new();
+        for s in 1..=spokes {
+            edges.push((0, s));
+            edges.push((s, 0));
+        }
+        for &(x, y) in &[(1_u32, 2_u32), (2, 3), (3, 1), (10, 20)] {
+            edges.push((x, y));
+            edges.push((y, x));
+        }
+        let csr = CsrGraph::from_edges(
+            usize::try_from(spokes).expect("spokes").saturating_add(1),
+            &edges,
+        )
+        .expect("csr");
+        let triangles = find_triangles_wcoj(&csr, 10_000).expect("triangles");
+        assert_eq!(
+            triangles,
+            vec![[0, 1, 2], [0, 1, 3], [0, 2, 3], [0, 10, 20], [1, 2, 3]]
+        );
+    });
+
+    let directed = CsrGraph::from_edges(4, &[(0, 1), (1, 2), (2, 0), (0, 3), (3, 2)]).expect("dir");
+    assert_eq!(
+        find_directed_triangles(&directed, 100).expect("dir cycles"),
+        vec![[0, 1, 2]]
+    );
+    assert_eq!(
+        find_triangles_wcoj(&directed, 100).expect("undir triangles"),
+        vec![[0, 1, 2], [0, 2, 3]]
+    );
+}
