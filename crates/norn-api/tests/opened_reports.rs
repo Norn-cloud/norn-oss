@@ -24,6 +24,7 @@ const LABELS: &str = "/v1/views/treasury.labels";
 const COUNT: &str = "/v1/views/treasury.count";
 const SAFE: &str = "treasury.Safe";
 const CHEST: &str = "treasury.Chest";
+const SOURCE: &str = "treasury.Source";
 const LOOKUP: &str = "/v1/views/treasury.labels/lookup";
 pub(crate) const REVEAL: &str = "/v1/views/reveal";
 
@@ -718,7 +719,18 @@ fn held_markings(chosen: usize) -> Vec<&'static str> {
         .collect()
 }
 
-fn marked_columns() -> Result<Vec<Value>, Failure> {
+fn marked_source(ledger: &Value, chosen: usize) -> Result<Value, Failure> {
+    let text = ledger.to_string().replace("treasury.Ledger", SOURCE);
+    let mut source: Value = serde_json::from_str(&text)?;
+    let marks = json!(held_markings(chosen));
+    source["name"] = json!("Source");
+    let payload = &mut source["payload"];
+    payload["objectType"]["properties"][0]["markings"] = marks.clone();
+    payload["extensions"][EXTENSION]["object"]["properties"]["note"]["markings"] = marks;
+    Ok(source)
+}
+
+fn marked_columns(source: usize) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
     let declared = documents[0]["payload"]["markings"]
@@ -753,7 +765,17 @@ fn marked_columns() -> Result<Vec<Value>, Failure> {
         .chain(["copied"])
         .map(|column| view(&format!("treasury.{column}"), &["label", column]))
         .collect();
+    let source = marked_source(&documents[1], source)?;
+    documents.push(source);
     let access = &mut documents[4]["payload"];
+    let rules = access["rules"].as_array_mut().ok_or("no rules")?;
+    let read = rules
+        .iter()
+        .find(|rule| rule["ruleId"] == json!("read_Ledger"));
+    let mut read = read.cloned().ok_or("no read rule")?;
+    read["ruleId"] = json!("read_Source");
+    read["resourceType"] = json!(SOURCE);
+    rules.push(read);
     for chosen in 0..8 {
         let role = json!(format!("reader_{chosen}"));
         access["extensions"][EXTENSION]["access"]["roles"]
@@ -784,7 +806,7 @@ fn marked_columns() -> Result<Vec<Value>, Failure> {
 }
 
 fn opened_columns(path: &Path, field: usize) -> Result<CellRuntime<NativeEngine>, Failure> {
-    drop(opened(path, &marked_columns()?)?);
+    drop(opened(path, &marked_columns(field)?)?);
     let row = |copied: i64| {
         let values = [
             ("label", "main".into()),
@@ -804,11 +826,13 @@ fn opened_columns(path: &Path, field: usize) -> Result<CellRuntime<NativeEngine>
         let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
         let mut batch = writes(demo_scope().key(), time, vec![row(copied)]);
         if copied > 0 {
-            let read = FactExpectation {
-                key: FactKey::new(VAULT, "main"),
+            batch.marking_reads = vec![FactExpectation {
+                key: FactKey::new(SOURCE, "source"),
                 expected: FactVersion(1),
-            };
-            batch.marking_property_reads = vec![(read, vec![format!("field_{field}")])];
+            }];
+        } else {
+            let source = put_row(SOURCE, "source", [("note", "main".into())]);
+            batch.writes.push(source);
         }
         drop(commit_owned(kept(path)?, &batch)?);
     }
