@@ -364,9 +364,9 @@ impl Owned {
         let mut paths = Vec::new();
         for (row, _, rule) in child.written_laws(self.rows.iter())? {
             let alias = row.name.clone();
-            paths.extend(rule.reads.into_keys().map(|path| ReadPath {
+            paths.extend(rule.reads.keys().map(|path| ReadPath {
                 alias: alias.clone(),
-                ..path
+                ..path.clone()
             }));
         }
         for row in every.iter().filter(|row| row.state.exists()) {
@@ -629,7 +629,7 @@ fn unguarded<X>(
         });
         reached
     };
-    for (owner, payloads) in &policy.laws {
+    for (owner, payloads) in policy.laws.iter() {
         for payload in payloads {
             let program = &payload.program;
             let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
