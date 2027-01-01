@@ -132,7 +132,7 @@
       "verification/kernel-v2/drivers/outbox.rs": "e8ba720673b0d4fdd895f644153f6dc5eb72ea10e48d41e7e998a8f342855775",
       "verification/kernel-v2/drivers/overlay.rs": "ebca491267ea06fcf26715897c8118d5e22a76244e0ecf31fef43c1a1307b30b",
       "verification/kernel-v2/drivers/stream.rs": "2449c72d69ebf4d12ea98b309d4fc7126e37e157ffe1156f54551005658749c7",
-      "verification/kernel-v2/drivers/tallies.rs": "757725c046240f003bf101f773b113a4fc3c0f4e9a78ee2b437dc3ea12a82a88",
+      "verification/kernel-v2/drivers/tallies.rs": "2f60d43a9c642cb1819087c9f8eb00524a96a971f6a3745f2d3e346b32c17c44",
       "verification/kernel-v2/drivers/timers.rs": "7c706d8adad21592d60cdee7e0a382c5a524cfe2b85ab9d6cd47ccdfd63455bc",
       "verification/kernel-v2/drivers/visibility.rs": "aa8a918c688de6324f04a3cdf8e8db688b2c305a0c1bafc3dade69a1f62da753",
       "verification/kernel-v2/drivers/lookups.rs": "c56df9e4c88fd134629da29e0cdc51e5dce2e652b7c58c89f7f1fa5851282f6f"

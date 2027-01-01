@@ -12,7 +12,8 @@ enum Step {
     Undo,
     Fill,
     Fail,
-    Outside { second: bool, counted: bool },
+    OutsideSave,
+    OutsideTouch,
     Read,
 }
 
@@ -22,14 +23,8 @@ const STEPS: [Step; 8] = [
     Step::Undo,
     Step::Fill,
     Step::Fail,
-    Step::Outside {
-        second: false,
-        counted: false,
-    },
-    Step::Outside {
-        second: true,
-        counted: true,
-    },
+    Step::OutsideSave,
+    Step::OutsideTouch,
     Step::Read,
 ];
 
@@ -205,28 +200,22 @@ impl Driven {
         tell("undo", &json!([]), &after)
     }
 
-    fn outside(&mut self, second: bool, counted: bool) -> Outcome<()> {
-        let saved = self.saved()?;
-        let (record, old, times) = if second {
-            (SECOND, saved.1, 2)
-        } else {
-            (0, saved.0, 1)
-        };
-        let new = 1_i64.saturating_sub(old);
-        let value = new.saturating_mul(times);
-        if counted {
-            let batch = self.desk.batch(vec![row(record, value)]);
-            let edition = model(self.desk.edition)?;
-            let mut other = HostStore::open(&self.desk.path, edition, Desk::options())?;
-            let _written = other.commit(&batch)?;
-        } else {
-            let [papers, hours, id] = paper_column(&self.desk, COUNTED)?;
-            let set = format!("UPDATE {papers} SET {hours} = ?2 WHERE {id} = ?1");
-            let key = SqlValue::from(record_id(record, false));
-            NativeEngine::open(&self.desk.path, Desk::options())?
-                .execute(&set, &[key, SqlValue::from(value)])?;
-        }
-        tell("outside", &json!([second, new, counted]), &self.told()?)
+    fn outside_save(&mut self) -> Outcome<()> {
+        let new = 1_i64.saturating_sub(self.saved()?.1);
+        let batch = self.desk.batch(vec![row(SECOND, new.saturating_mul(2))]);
+        let edition = model(self.desk.edition)?;
+        let mut other = HostStore::open(&self.desk.path, edition, Desk::options())?;
+        let _written = other.commit(&batch)?;
+        tell("outside", &json!([true, new, true]), &self.told()?)
+    }
+
+    fn outside_touch(&mut self) -> Outcome<()> {
+        let (first, _) = self.saved()?;
+        NativeEngine::open(&self.desk.path, Desk::options())?.execute_batch(
+            "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
+                DELETE FROM _norn_meta WHERE key = 'outside'",
+        )?;
+        tell("outside", &json!([false, first, false]), &self.told()?)
     }
 
     fn count(&mut self, fails: bool) -> Outcome<()> {
@@ -277,7 +266,8 @@ impl Driven {
             Step::Undo => self.undo()?,
             Step::Fill => self.count(false)?,
             Step::Fail => self.count(true)?,
-            Step::Outside { second, counted } => self.outside(second, counted)?,
+            Step::OutsideSave => self.outside_save()?,
+            Step::OutsideTouch => self.outside_touch()?,
             Step::Read => return self.read(),
         }
         Ok(false)
