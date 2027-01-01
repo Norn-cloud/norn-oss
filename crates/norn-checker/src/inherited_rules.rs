@@ -448,6 +448,17 @@ impl RuleContracts {
                 }
             }
         }
+        let contracts = self.contracts_of(name.as_str()).into_iter();
+        for asked in contracts.flat_map(|contract| &contract.links) {
+            let held = found
+                .iter_mut()
+                .find(|(_, held)| held.id == asked.id.as_str());
+            if let Some((_, held)) = held
+                && held.inverse.is_none()
+            {
+                held.inverse = asked.inverse.as_ref().map(|name| name.as_str().to_owned());
+            }
+        }
         found
     }
 
