@@ -514,6 +514,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         self
     }
 
+    #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn with_pseudonym_secret(
+        mut self,
+        secret: Option<&crate::pseudonym_secret::PseudonymSecret>,
+    ) -> Self {
+        if let Some(secret) = secret {
+            self.host.use_pseudonym_secret(secret);
+        }
+        self
+    }
+
     #[must_use]
     pub const fn scope(&self) -> &CellScope {
         self.host.scope()
