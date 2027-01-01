@@ -1,14 +1,14 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hegel::generators as gs;
 use norn_api::auth_lease::AuthLease;
 use norn_api::http_wire::{Arrived, Progress, RequestReader};
-use norn_api::live::{Inbox, Outbox, SUBSCRIBE_PATH};
+use norn_api::live::{Inbox, Outbox, Outlet as _, SUBSCRIBE_PATH};
 use norn_api::runtime::{HttpRequest, HttpResponse};
 use norn_api::socket_host::{Floor, Job, Limits, MOST_REQUESTS, Reply, Seated, serve};
 use norn_api::ws_frame::{PING, whole_frame};
@@ -168,21 +168,37 @@ impl Floor for Nobody {
     fn has_room(&self, _seat: u64) {}
 }
 
-fn seated(door: &Door) -> Option<Reply> {
+#[derive(Default)]
+struct Open(Mutex<Vec<Arc<Outbox>>>);
+
+impl Open {
+    fn end(&self) {
+        let open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for outbox in open.iter() {
+            outbox.close(1001, "server shutting down");
+        }
+    }
+}
+
+fn seated(door: &Door, open: &Open) -> Option<Reply> {
     let lease = Arc::new(door.lease(&door.sign_in(0), 0)?);
+    let outbox = Arc::new(Outbox::new(lease));
+    let mut held = open.0.lock().unwrap_or_else(PoisonError::into_inner);
+    held.push(Arc::clone(&outbox));
+    drop(held);
     Some(Reply::Live(Seated {
         seat: 1,
         inbox: Arc::new(Inbox::default()),
-        outbox: Arc::new(Outbox::new(lease)),
+        outbox,
         accept: "accepted".to_owned(),
         protocol: None,
     }))
 }
 
-fn work(jobs: &Receiver<Job>, door: &Door) {
+fn work(jobs: &Receiver<Job>, door: &Door, open: &Open) {
     while let Ok(job) = jobs.recv() {
         if job.asks_live() {
-            if let Some(reply) = seated(door) {
+            if let Some(reply) = seated(door, open) {
                 job.answer(reply);
             }
             continue;
@@ -204,15 +220,18 @@ fn hosting(
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let (place, door) = (listener.local_addr()?, Door::new()?);
     let (jobs, arrived) = sync_channel(4);
-    let stop = AtomicBool::new(false);
+    let (stop, open) = (AtomicBool::new(false), Open::default());
     std::thread::scope(|scope| {
-        scope.spawn(move || work(&arrived, &door));
+        let open = &open;
+        scope.spawn(move || work(&arrived, &door, open));
         let host = scope.spawn(|| {
             let limits = Limits {
                 connections,
                 threads,
             };
-            serve(&listener, (Arc::new(Nobody), jobs), &limits, &stop, || {})
+            serve(&listener, (Arc::new(Nobody), jobs), &limits, &stop, || {
+                open.end();
+            })
         });
         let idle = TcpStream::connect(place);
         let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| talk(place)));
