@@ -2155,6 +2155,38 @@
       "after": "\n    true"
     },
     {
+      "name": "read-the-wrong-search-bit",
+      "law": "hidden-counts-and-rank",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "has_bit",
+      "before": "    word & (1_u64 << bit) != 0",
+      "after": "    word & (1_u64 << 0) != 0"
+    },
+    {
+      "name": "mark-every-search-record",
+      "law": "hidden-counts-and-rank",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "with_bit",
+      "before": "    word | (1_u64 << bit)",
+      "after": "    word | u64::MAX"
+    },
+    {
+      "name": "filter-adds-hidden-records",
+      "law": "hidden-counts-and-rank",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "in_both",
+      "before": "    left & right",
+      "after": "    left | right"
+    },
+    {
+      "name": "merge-drops-matching-records",
+      "law": "hidden-counts-and-rank",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "in_either",
+      "before": "    left | right",
+      "after": "    left & right"
+    },
+    {
       "name": "reuse-unknown-authority",
       "law": "information-flow",
       "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
@@ -3786,6 +3818,16 @@
         "early_stop_is_exact": {
           "mode": "proof",
           "faults": {}
+        },
+        "skipping_is_exact": {
+          "mode": "proof",
+          "faults": {
+            "search-model-skip-below-the-bound": {
+              "target": "sweep",
+              "before": "bound(row)",
+              "after": "bound(row) - 1"
+            }
+          }
         },
         "withheld_match_is_absent": {
           "mode": "proof",

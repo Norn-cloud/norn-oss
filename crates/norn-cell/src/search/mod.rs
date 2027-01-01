@@ -1,3 +1,4 @@
+mod bits_core;
 mod dictionary;
 mod doc_bits;
 mod documents;

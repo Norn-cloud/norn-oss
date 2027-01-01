@@ -1,3 +1,4 @@
+use super::bits_core::{has_bit, in_both, in_either, with_bit};
 use super::scoring::u64_to_f64;
 
 const WORD_BITS: usize = 64;
@@ -10,8 +11,8 @@ pub(crate) struct DocBits {
 
 fn place(ordinal: u32) -> Option<(usize, u64)> {
     let ordinal = usize::try_from(ordinal).ok()?;
-    let bit = u32::try_from(ordinal % WORD_BITS).ok()?;
-    Some((ordinal / WORD_BITS, 1_u64.wrapping_shl(bit)))
+    let bit = u64::try_from(ordinal % WORD_BITS).ok()?;
+    Some((ordinal / WORD_BITS, bit))
 }
 
 fn ones(words: impl Iterator<Item = u64>) -> u64 {
@@ -33,13 +34,13 @@ impl DocBits {
         if let Some((word, bit)) = place(ordinal).filter(|_| inside)
             && let Some(word) = self.words.get_mut(word)
         {
-            *word |= bit;
+            *word = with_bit(*word, bit);
         }
     }
 
     pub(crate) fn contains(&self, ordinal: u32) -> bool {
         place(ordinal)
-            .and_then(|(word, bit)| self.words.get(word).map(|word| word & bit != 0))
+            .and_then(|(word, bit)| self.words.get(word).map(|word| has_bit(*word, bit)))
             .unwrap_or(false)
     }
 
@@ -48,12 +49,17 @@ impl DocBits {
     }
 
     pub(crate) fn count_shared(&self, other: &Self) -> u64 {
-        ones(self.words.iter().zip(&other.words).map(|(a, b)| a & b))
+        ones(
+            self.words
+                .iter()
+                .zip(&other.words)
+                .map(|(a, b)| in_both(*a, *b)),
+        )
     }
 
     pub(crate) fn add(&mut self, other: &Self) {
         for (to, from) in self.words.iter_mut().zip(&other.words) {
-            *to |= from;
+            *to = in_either(*to, *from);
         }
     }
 
@@ -61,7 +67,7 @@ impl DocBits {
         self.words
             .resize(other.words.len().min(self.words.len()), 0);
         for (to, from) in self.words.iter_mut().zip(&other.words) {
-            *to &= from;
+            *to = in_both(*to, *from);
         }
     }
 

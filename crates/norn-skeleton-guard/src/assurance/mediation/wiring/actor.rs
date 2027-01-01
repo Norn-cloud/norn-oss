@@ -351,10 +351,11 @@ fn binds_admission_answer(file: &syn::File) -> bool {
 }
 
 fn binds_kept_disclosures(file: &syn::File) -> bool {
-    exact(
-        file,
-        "gather",
-        "{
+    exact(file, "whole", "{ &self.whole }")
+        && exact(
+            file,
+            "gather",
+            "{
         let mut all = VisibilitySet::empty();
         let mut restricted = BTreeMap::new();
         for disclosure in readable.into_values() {
@@ -385,10 +386,11 @@ fn binds_kept_disclosures(file: &syn::File) -> bool {
             restricted,
         }
     }",
-    ) && exact(
-        file,
-        "visible",
-        "{
+        )
+        && exact(
+            file,
+            "visible",
+            "{
         if query.mode != SearchMode::Trigram {
             return Arc::clone(&self.whole);
         }
@@ -406,28 +408,31 @@ fn binds_kept_disclosures(file: &syn::File) -> bool {
         }
         narrowed.map_or_else(|| Arc::clone(&self.all), Arc::new)
     }",
-    ) && exact(
-        file,
-        "stamp",
-        "{
+        )
+        && exact(
+            file,
+            "stamp",
+            "{
         Some(Stamp {
             scope: digest_of(&sha256_hex(scope.key().as_bytes()))?,
             manifest: digest_of(manifest_sha256)?,
             authority: self.authority,
         })
     }",
-    ) && exact(
-        file,
-        "authority_of",
-        "{
+        )
+        && exact(
+            file,
+            "authority_of",
+            "{
     let mut named = headers.get_all(DISCLOSURE_AUTHORITY_HEADER).iter();
     let authority = digest_of(named.next()?.to_str().ok()?)?;
     named.next().is_none().then_some(authority)
 }",
-    ) && exact(
-        file,
-        "digest_of",
-        "{
+        )
+        && exact(
+            file,
+            "digest_of",
+            "{
     if text.len() != 64
         || !text
             .bytes()
@@ -441,7 +446,7 @@ fn binds_kept_disclosures(file: &syn::File) -> bool {
         low: u128::from_str_radix(low, 16).ok()?,
     })
 }",
-    )
+        )
 }
 
 fn binds_reuse(file: &syn::File) -> bool {
@@ -862,35 +867,40 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         let stamp = pass
             .stamp(&self.scope, &loaded.sha256)
             .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
-        let disclosures = match self.disclosures.get(stamp) {
+        let snapshot = SearchSnapshot::open(self, manifest).await?;
+        let readership = match self.disclosures.get(stamp) {
             Some(held) => held,
-            None => self.disclose(manifest, headers, stamp).await?,
+            None => self.disclose(&snapshot, headers, stamp).await?,
         };
-        self.query_against_manifest(manifest, &disclosures.visible(query), query)
-            .await
+        let visibility = readership.disclosures.visible(query);
+        let (response, skipped) = snapshot
+            .answer(self, &readership.records, &visibility, query)
+            .await?;
+        self.record_wand_skips(skipped);
+        Ok(response)
         }"#,
             )
     }) && exact(
         file,
         "disclose",
         "{
-        let segments = self.load_segment_headers(manifest).await?;
-        let latest = resolve_live_doc_refs(&segments, manifest);
         let Disclosed {
             readable,
             authority,
-        } = crate::access::search_disclosures(&self.scope, headers, latest).await?;
-        let locations: Vec<_> = readable.keys().copied().collect();
-        let docs = self
-            .load_doc_store_for_locations(&segments, &locations)
+        } = crate::access::search_disclosures(&self.scope, headers, snapshot.live_records())
             .await?;
-        let disclosures = Arc::new(Disclosures::gather(readable, &docs));
-        self.disclosures.insert(
-            Stamp { authority, ..asked },
-            disclosures.weight(),
-            &disclosures,
-        );
-        Ok(disclosures)
+        let locations: Vec<_> = readable.keys().copied().collect();
+        let docs = snapshot.stored_fields(self, locations).await?;
+        let disclosures = Disclosures::gather(readable, &docs);
+        let records = snapshot.readable(disclosures.whole());
+        let weight = disclosures.weight().saturating_add(records.size());
+        let readership = Arc::new(Readership {
+            disclosures,
+            records,
+        });
+        self.disclosures
+            .insert(Stamp { authority, ..asked }, weight, &readership);
+        Ok(readership)
     }",
     )
 }
@@ -1088,6 +1098,7 @@ mod tests {
                     "return Arc::clone(&self.all)",
                 ),
                 ("disclosure.bind(docs, &mut all);", ""),
+                ("        &self.whole\n", "        &self.all\n"),
                 ("whole.revoke_doc(ty, id);", ""),
                 ("!disclosure.restricted.is_empty()", "false"),
                 ("authority: self.authority,", "authority: None,"),
@@ -1297,16 +1308,32 @@ mod tests {
                     "crate::access::search_disclosures(",
                     "cache::search_disclosures(",
                 ),
-                ("&self.scope, headers, latest", "&other, headers, stale"),
+                (
+                    "&self.scope, headers, snapshot.live_records()",
+                    "&other, headers, stale",
+                ),
                 ("readable.keys().copied()", "unfiltered.keys().copied()"),
                 (
                     "Disclosures::gather(readable, &docs)",
                     "Disclosures::gather(readable, &other)",
                 ),
                 (
-                    "self.query_against_manifest(manifest, &disclosures.visible(query), query)",
-                    "self.query_against_manifest(manifest, &all, query)",
+                    "snapshot.readable(disclosures.whole())",
+                    "snapshot.readable(&everyone)",
                 ),
+                (
+                    "readership.disclosures.visible(query)",
+                    "other.disclosures.visible(query)",
+                ),
+                (
+                    "&readership.records, &visibility, query",
+                    "&everything, &visibility, query",
+                ),
+                (
+                    "&readership.records, &visibility, query",
+                    "&readership.records, &everyone, query",
+                ),
+                (".saturating_add(records.size())", ""),
                 ("self.disclosures.get(stamp)", "self.disclosures.get(other)"),
                 ("Stamp { authority, ..asked }", "asked"),
             ],
