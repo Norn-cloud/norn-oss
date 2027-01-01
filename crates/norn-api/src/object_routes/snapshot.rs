@@ -16,18 +16,6 @@ pub(crate) struct Version {
 }
 
 impl Version {
-    pub(crate) const fn told_by((commit, revision): (u64, Option<(u64, u64)>)) -> Self {
-        Self {
-            commit,
-            revision,
-            writes: None,
-        }
-    }
-
-    fn holds(self, now: Self) -> bool {
-        self.told() == now.told() && (self.writes.is_none() || self.writes == now.writes)
-    }
-
     pub(crate) const fn told(self) -> (u64, Option<(u64, u64)>) {
         (self.commit, self.revision)
     }
@@ -116,7 +104,7 @@ fn pinned<E: SqlEngine, T>(
     if access
         .read_version()
         .is_some_and(|expected| expected != version.told())
-        || start.is_some_and(|start| !start.holds(version))
+        || start.is_some_and(|start| start != version)
     {
         return Err(snapshot_moved());
     }
