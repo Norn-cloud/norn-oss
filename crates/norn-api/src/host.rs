@@ -65,12 +65,23 @@ impl Drop for Reading<'_> {
     }
 }
 
-pub(crate) struct CellGuard<'a, E: SqlEngine>(MutexGuard<'a, Option<ActionCell<E>>>);
+pub(crate) struct CellGuard<'a, E: SqlEngine> {
+    held: MutexGuard<'a, Option<ActionCell<E>>>,
+    door: &'a door::Door,
+}
+
+impl<E: SqlEngine> Drop for CellGuard<'_, E> {
+    fn drop(&mut self) {
+        if let Some(cell) = self.held.as_ref() {
+            self.door.follow(cell);
+        }
+    }
+}
 
 impl<E: SqlEngine> Deref for CellGuard<'_, E> {
     type Target = ActionCell<E>;
     fn deref(&self) -> &ActionCell<E> {
-        self.0
+        self.held
             .as_ref()
             .unwrap_or_else(|| unreachable!("a cell guard always holds the cell"))
     }
@@ -78,7 +89,7 @@ impl<E: SqlEngine> Deref for CellGuard<'_, E> {
 
 impl<E: SqlEngine> DerefMut for CellGuard<'_, E> {
     fn deref_mut(&mut self) -> &mut ActionCell<E> {
-        self.0
+        self.held
             .as_mut()
             .unwrap_or_else(|| unreachable!("a cell guard always holds the cell"))
     }
@@ -86,7 +97,6 @@ impl<E: SqlEngine> DerefMut for CellGuard<'_, E> {
 
 pub(crate) struct CellToPin<'a, E: SqlEngine> {
     cell: CellGuard<'a, E>,
-    door: &'a door::Door,
 }
 
 impl<E: SqlEngine> CellToPin<'_, E> {
@@ -95,7 +105,7 @@ impl<E: SqlEngine> CellToPin<'_, E> {
     }
 
     pub(crate) fn admit_at(&self, state: StoreState) -> Result<(), Refusal> {
-        self.door.admit_at(&self.cell, || Ok(state))
+        self.cell.door.admit_at(&self.cell, || Ok(state))
     }
 }
 
@@ -362,7 +372,10 @@ impl<E: SqlEngine> DevHost<E> {
             .as_ref()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
         Refusal::check_scrub(cell.owner().scrub_status())?;
-        Ok(CellGuard(guard))
+        Ok(CellGuard {
+            held: guard,
+            door: &self.door,
+        })
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         let cell = self.locked_cell()?;
@@ -372,7 +385,6 @@ impl<E: SqlEngine> DevHost<E> {
     pub(crate) fn cell_to_pin(&self) -> Result<CellToPin<'_, E>, Refusal> {
         Ok(CellToPin {
             cell: self.locked_cell()?,
-            door: &self.door,
         })
     }
 
@@ -589,12 +601,14 @@ impl<E: SqlEngine> DevHost<E> {
         } else {
             Some(self.reads.write().map_err(Refusal::host)?)
         };
-        let mut slot = self.cell.lock().map_err(Refusal::host)?;
-        let cell = slot
-            .as_mut()
-            .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
-        self.door.admit(cell)?;
-        Ok(step(cell))
+        let held = self.cell.lock().map_err(Refusal::host)?;
+        if held.is_none() {
+            return Err(Refusal::host("the cell is unavailable"));
+        }
+        let door = &self.door;
+        let mut cell = CellGuard { held, door };
+        door.admit(&cell)?;
+        Ok(step(&mut cell))
     }
 
     #[must_use]
