@@ -3,8 +3,10 @@ use norn_cell_wasm::{
     self as wasm, ActionMsg, Ctx, Definitions, Grant, LocalCell, Policies, Principal,
 };
 use norn_ir::RuntimeValue;
-use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation};
-use norn_testkit::finite;
+use norn_kernel::{
+    CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactMutation, FactState,
+    FactVersion, FactWrite, LinkKey, LinkState, Observed, Performed,
+};
 use serde_json::{Value, from_str, json};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "support/treasury.rs"]
@@ -59,42 +61,79 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
         key: &signer,
     };
     let token = policies.issue(&defs, &sup, &input, grant)?;
-    let ctx = Ctx {
-        defs: &defs,
-        host: &cell,
-        principal: &sup,
-        consumed: &consumed,
-        now_ms: 10,
-        authz: &policies,
-    };
-    let commit = wasm::decide(&ctx, &input).commit.ok_or("fresh commit")?;
-    let write = commit
-        .writes
-        .iter()
-        .find(|write| write.key.object_type.as_str() == norn_kernel::ACTION_CALL_TYPE)
-        .ok_or("replay slot")?;
-    assert_eq!(write.expected, norn_kernel::FactVersion::ABSENT);
-    let FactMutation::Put { values } = &write.mutation else {
-        return Err("missing replay payload".into());
-    };
     let base = wasm::Snapshot::capture(&cell, sup, &keys, consumed, 10)?;
     let vacant = LocalCell::load(&definitions, &serde_json::to_string(&base)?)?;
     assert!(vacant.preflight(&input, Some(&token), 10).can_run);
-    for (version, stored, code) in [
-        (1, Some(values.clone()), "commit.v2.replayed"),
-        (1, None, "commit.v2.replay_mismatch"),
-        (0, Some(values.clone()), "commit.v2.replay_mismatch"),
-        (1, Some(BTreeMap::new()), "commit.v2.replay_mismatch"),
-    ] {
-        let mut snapshot = base.clone();
-        snapshot.rows.push(wasm::Row {
-            object_type: write.key.object_type.clone(),
-            key: write.key.key.clone(),
+    let mut twice = input.clone();
+    for name in ["\u{e9}", "e\u{301}"] {
+        twice.ids.insert(name.to_owned(), "s1".to_owned());
+    }
+    let refused = vacant.preflight(&twice, Some(&token), 10).refusal;
+    assert_eq!(
+        refused.ok_or("one name twice")?.code,
+        "commit.v2.delta_unbound"
+    );
+    let mut occupied = base;
+    let slot = treasury::saved(&mut occupied, &input)?;
+    let row = occupied.rows.get(slot).ok_or("slot")?.clone();
+    let values = row.values.clone().ok_or("record")?;
+    let unmarked = row.markings.clone();
+    let mut cases = vec![
+        (
+            1,
+            Some(values.clone()),
+            unmarked.clone(),
+            "commit.v2.replayed",
+        ),
+        (
+            1,
+            Some(values.clone()),
+            BTreeMap::new(),
+            "commit.v2.replayed",
+        ),
+        (1, None, unmarked.clone(), "commit.v2.replay_mismatch"),
+        (
+            0,
+            Some(values.clone()),
+            unmarked.clone(),
+            "commit.v2.replay_mismatch",
+        ),
+        (
+            1,
+            Some(BTreeMap::new()),
+            BTreeMap::new(),
+            "commit.v2.replay_mismatch",
+        ),
+    ];
+    let optional = [
+        "effectiveInput",
+        "parameterPins",
+        "actionArtifactId",
+        "actionVersion",
+        "ruleBinding",
+        "effectKind",
+        "trace",
+        "principalInputs",
+    ];
+    for field in values.keys().map(String::as_str).chain(optional) {
+        let mut kept = values.clone();
+        kept.remove(field);
+        let mut marked = unmarked.clone();
+        marked.insert(
+            field.to_owned(),
+            BTreeSet::from(["treasury.blind_count".to_owned()]),
+        );
+        cases.push((1, Some(kept), marked, "v2.wasm.unpredictable"));
+    }
+    for (version, stored, markings, code) in cases {
+        let mut snapshot = occupied.clone();
+        *snapshot.rows.get_mut(slot).ok_or("slot")? = wasm::Row {
             version,
             values: stored,
-            markings: BTreeMap::new(),
-        });
-        let local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
+            markings,
+            ..row.clone()
+        };
+        let mut local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
         let denied = local.preflight(&input, None, 10);
         assert_eq!(
             denied.refusal.ok_or("missing token")?.code,
@@ -102,9 +141,229 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
         );
         let answer = local.preflight(&input, Some(&token), 10);
         assert!(!answer.can_run && answer.optimistic_preview.is_none());
-        assert_eq!(answer.refusal.ok_or("occupied slot")?.code, code);
+        assert_eq!(answer.refusal.as_ref().ok_or("occupied slot")?.code, code);
+        for _ in 0..2 {
+            let decided = local.decide(&input, Some(&token), 10);
+            assert!(!decided.committable);
+            assert_eq!(decided.preflight, answer);
+        }
     }
     Ok(())
+}
+
+#[test]
+fn a_call_saved_with_earlier_claims_is_recognised() -> Res {
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let (definitions, policies) = fixture(&signer);
+    let mut bundle: Value = from_str(&definitions)?;
+    let types = bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?;
+    for name in ["CashShift", "CashDrawer", "CashCount"] {
+        let kind = types
+            .iter_mut()
+            .find(|def| def["binding"] == name)
+            .ok_or(name)?;
+        let parent = |prefix: &str| {
+            let mut parent = kind.clone();
+            parent["binding"] = json!(format!("{prefix}{name}"));
+            parent["payload"]["name"] = json!(format!("treasury.{prefix}{name}"));
+            parent["payload"]["invariants"] = json!([]);
+            parent
+        };
+        let (root, mut middle) = (parent("Any"), parent("Some"));
+        middle["payload"]["extends"] = json!(format!("treasury.Any{name}"));
+        kind["payload"]["extends"] = json!(format!("treasury.Some{name}"));
+        types.extend([root, middle]);
+    }
+    let definitions = bundle.to_string();
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let input = msg("reconcile_count", "t1");
+    let grant = Grant {
+        now_ms: 10,
+        ttl_ms: 10,
+        nonce: "replay".into(),
+        key: &signer,
+    };
+    let token = policies.issue(&defs, &sup, &input, grant)?;
+    let base = wasm::Snapshot::capture(&seeded()?, sup, &keys, BTreeSet::new(), 10)?;
+    let vacant = LocalCell::load(&definitions, &serde_json::to_string(&base)?)?;
+    let free = vacant.preflight(&input, Some(&token), 10);
+    assert!(free.can_run, "{:?}", free.refusal);
+    let (known, other) = ("commit.v2.replayed", "commit.v2.replay_mismatch");
+    let kept = [
+        (["Any", "Any", "Any"], "d1", false, known),
+        (["", "", ""], "d1", false, known),
+        (["Some", "Some", "Some"], "d1", false, other),
+        (["Any", "", ""], "d1", false, other),
+        (["", "Any", ""], "d1", false, other),
+        (["", "", "Any"], "d1", false, other),
+        (["", "", ""], "d1", true, other),
+        (["", "", ""], "d2", false, other),
+        (["Any", "Any", "Any"], "d2", false, other),
+    ];
+    norn_testkit::finite::check_oracle(kept, |(roots, id, consumed, code)| -> Res {
+        let mut snapshot = base.clone();
+        treasury::saved_with(&mut snapshot, &input, (roots, id, consumed))?;
+        let local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
+        let told = local.preflight(&input, Some(&token), 10).refusal;
+        assert_eq!(
+            told.ok_or("refusal")?.code,
+            code,
+            "{roots:?} {id} {consumed}"
+        );
+        Ok(())
+    })
+}
+
+struct NoClaims(wasm::SnapshotHost);
+
+impl CellHost for NoClaims {
+    type Event = ();
+    type Command = ();
+    type Input = ();
+    type Error = wasm::ReadOnly;
+
+    fn load(&self, key: &FactKey) -> Result<FactState, wasm::ReadOnly> {
+        if key.key.starts_with("$claim/") {
+            return Err(wasm::ReadOnly);
+        }
+        self.0.load(key)
+    }
+
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<BTreeSet<String>>, wasm::ReadOnly> {
+        self.0.fact_property_markings(key, version, properties)
+    }
+
+    fn supports_v2_commit(&self) -> bool {
+        self.0.supports_v2_commit()
+    }
+
+    fn load_link(&self, key: &LinkKey) -> Result<LinkState, wasm::ReadOnly> {
+        self.0.load_link(key)
+    }
+
+    fn commit(
+        &mut self,
+        commit: CellCommit<(), (), ()>,
+    ) -> Result<CommitReceipt, CommitError<wasm::ReadOnly>> {
+        self.0.commit(commit)
+    }
+
+    fn perform(&mut self) -> Result<Option<Performed<()>>, wasm::ReadOnly> {
+        self.0.perform()
+    }
+
+    fn observe(&mut self) -> Result<Option<Observed<()>>, wasm::ReadOnly> {
+        self.0.observe()
+    }
+
+    fn clock(&mut self) -> Result<Option<DueTimer<()>>, wasm::ReadOnly> {
+        self.0.clock()
+    }
+
+    fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), wasm::ReadOnly> {
+        self.0.publish(receipt)
+    }
+}
+
+#[test]
+fn a_claim_that_cannot_be_read_stops_the_preview() -> Res {
+    let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let snapshot = wasm::Snapshot::capture(&seeded()?, sup.clone(), &keys, BTreeSet::new(), 10)?;
+    let (whole, broken) = (snapshot.host(), NoClaims(snapshot.host()));
+    let hosts: [(
+        &dyn CellHost<Event = (), Command = (), Input = (), Error = wasm::ReadOnly>,
+        _,
+    ); 2] = [(&whole, None), (&broken, Some("host.error"))];
+    norn_testkit::finite::check_property(hosts, |(host, code)| {
+        let ctx = Ctx {
+            defs: &defs,
+            host,
+            principal: &sup,
+            consumed: &snapshot.consumed,
+            now_ms: 10,
+            authz: &policies,
+            withheld: &|_| false,
+        };
+        let decided = wasm::decide(&ctx, &msg("reconcile_count", "t1"));
+        let refusal = decided.preflight.refusal.map(|refusal| refusal.code);
+        assert_eq!(refusal.as_deref(), code);
+        assert_eq!(decided.committable, code.is_none());
+    });
+    Ok(())
+}
+
+#[test]
+fn a_field_without_markings_makes_a_captured_call_unpredictable() -> Res {
+    let mut cell = seeded()?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let mut saved = wasm::Snapshot::capture(&cell, sup.clone(), &[], BTreeSet::new(), 10)?;
+    treasury::saved(&mut saved, &msg("reconcile_count", "t1"))?;
+    let row = saved.rows.pop().ok_or("record")?;
+    let key = FactKey::new(norn_kernel::ACTION_CALL_TYPE, row.key);
+    let values = row.values.ok_or("values")?;
+    let fields: Vec<Option<String>> = std::iter::once(None)
+        .chain(values.keys().cloned().map(Some))
+        .collect();
+    let mut commit = CellCommit::empty();
+    commit.writes.push(FactWrite {
+        key: key.clone(),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Put { values },
+    });
+    cell.commit(commit)?;
+    let absent = wasm::Snapshot::capture(&cell, sup.clone(), &[], BTreeSet::new(), 10)?;
+    norn_testkit::finite::check_oracle(fields, |unmarked| -> Res {
+        let capture = |readable: bool| {
+            wasm::Snapshot::capture_with(
+                &cell,
+                sup.clone(),
+                std::slice::from_ref(&key),
+                BTreeSet::new(),
+                10,
+                |_, _, properties| {
+                    let named = properties.iter().copied().chain(["", "neverSaved"]);
+                    let secret = || BTreeSet::from(["treasury.other".to_owned()]);
+                    Ok(Some(
+                        named
+                            .filter(|name| Some(*name) != unmarked.as_deref())
+                            .map(|name| {
+                                let hidden = name.is_empty() && !readable;
+                                (
+                                    name.to_owned(),
+                                    if hidden { secret() } else { BTreeSet::new() },
+                                )
+                            })
+                            .collect(),
+                    ))
+                },
+            )
+        };
+        let captured = capture(true)?;
+        assert_eq!(captured.unpredictable, unmarked.is_some(), "{unmarked:?}");
+        assert!(!serde_json::to_string(&captured)?.contains("neverSaved"));
+        assert_eq!(capture(false)?, absent, "{unmarked:?}");
+        Ok(())
+    })
 }
 
 fn reconcile(change: impl FnOnce(&mut Value)) -> Res<(LocalCell, wasm::CapabilityToken)> {
@@ -150,7 +409,7 @@ fn a_preflight_only_decision_yields_no_commit_and_keeps_the_token() -> Res {
         for spent in [false, true] {
             let decided = local.decide(&input, Some(&token), 10);
             assert_eq!(decided.preflight.can_run, preflight_only || !spent);
-            assert_eq!(decided.commit.is_some(), !preflight_only && !spent);
+            assert_eq!(decided.committable, !preflight_only && !spent);
         }
     }
     Ok(())
@@ -165,7 +424,7 @@ fn the_signed_row_is_the_consumed_row_in_any_binding_order() -> Res {
     })?;
     assert_eq!(token.claims.object.as_ref().ok_or("object")?.key, "s1");
     let decided = local.decide(&msg("reconcile_count", "t1"), Some(&token), 10);
-    assert!(decided.commit.is_some(), "{:?}", decided.preflight.refusal);
+    assert!(decided.committable, "{:?}", decided.preflight.refusal);
     Ok(())
 }
 
@@ -212,6 +471,7 @@ fn a_scoped_action_is_refused_locally_by_name() -> Res {
             consumed: &BTreeSet::new(),
             now_ms: 10,
             authz: &access,
+            withheld: &|_| false,
         };
         let decided = wasm::decide(&ctx, &msg("reconcile_count", "t1"));
         let named = format!("{:?}", decided.preflight.refusal).contains("scopedAccess");
@@ -254,15 +514,16 @@ fn saved_counts_defer_only_the_bound_action_to_the_server() -> Res {
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
     let count = wasm::decide(&ctx, &msg("begin_count", "one"));
-    assert!(count.commit.is_none() && count.preflight.optimistic_preview.is_none());
+    assert!(!count.committable && count.preflight.optimistic_preview.is_none());
     assert_eq!(
         count.preflight.refusal.ok_or("local refusal")?.code,
         "v2.wasm.unsupported_clause"
     );
     let other = wasm::decide(&ctx, &msg("reconcile_count", "two"));
-    assert!(other.preflight.can_run && other.commit.is_some());
+    assert!(other.preflight.can_run && other.committable);
     Ok(())
 }
 
@@ -287,13 +548,14 @@ fn named_writes_need_the_server_catalog_before_preview_or_commit() -> Res {
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
     let request = msg("reconcile_count", "t1");
     let local = wasm::decide(&ctx, &request);
     assert!(
         !local.preflight.can_run
             && local.preflight.optimistic_preview.is_none()
-            && local.commit.is_none()
+            && !local.committable
     );
     assert_eq!(
         local.preflight.refusal.ok_or("local refusal")?.code,
@@ -304,7 +566,7 @@ fn named_writes_need_the_server_catalog_before_preview_or_commit() -> Res {
     ]}))?;
     let unrelated = norn_kernel::TypeCatalog::new([&plain]);
     let mismatched = wasm::decide_with_catalog(&ctx, &request, Some(&unrelated));
-    assert!(!mismatched.preflight.can_run && mismatched.commit.is_none());
+    assert!(!mismatched.preflight.can_run && !mismatched.committable);
     let object = serde_json::from_value(json!({"name":"treasury.CashCount","properties":[
         {"id":"counted","type":{"kind":"ref","name":"treasury.total"}}
     ]}))?;
@@ -319,7 +581,7 @@ fn named_writes_need_the_server_catalog_before_preview_or_commit() -> Res {
             result.preflight.refusal
         );
         assert_eq!(result.preflight.optimistic_preview.is_some(), ok);
-        assert_eq!(result.commit.is_some(), ok);
+        assert_eq!(result.committable, ok);
         if !ok {
             assert_eq!(
                 result.preflight.refusal.ok_or("server refusal")?.code,
@@ -353,12 +615,13 @@ fn registry_targets_without_a_core_declaration_defer_to_the_live_contract() -> R
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
     let local = wasm::decide(&ctx, &request);
     assert!(
         !local.preflight.can_run
             && local.preflight.optimistic_preview.is_none()
-            && local.commit.is_none()
+            && !local.committable
     );
     assert_eq!(
         local.preflight.refusal.ok_or("local refusal")?.code,
@@ -374,7 +637,7 @@ fn registry_targets_without_a_core_declaration_defer_to_the_live_contract() -> R
             "{max}: {:?}",
             result.preflight.refusal
         );
-        assert_eq!(result.commit.is_some(), ok);
+        assert_eq!(result.committable, ok);
         assert_eq!(result.preflight.optimistic_preview.is_some(), ok);
         if let Some(preview) = result.preflight.optimistic_preview {
             let state = preview
@@ -396,7 +659,7 @@ fn registry_targets_without_a_core_declaration_defer_to_the_live_contract() -> R
             &request,
             Some(&catalog),
         );
-        assert!(!mismatched.preflight.can_run && mismatched.commit.is_none());
+        assert!(!mismatched.preflight.can_run && !mismatched.committable);
     }
     Ok(())
 }
@@ -440,6 +703,7 @@ fn a_local_save_checks_the_limits_of_the_values_it_gives() -> Res {
                 consumed: &BTreeSet::new(),
                 now_ms: 10,
                 authz: &policies,
+                withheld: &|_| false,
             };
             let limit = json!({"maxLength":longest});
             let types = [serde_json::from_value(json!({"name":"treasury.limited",
@@ -457,7 +721,7 @@ fn a_local_save_checks_the_limits_of_the_values_it_gives() -> Res {
             let case = format!("{shared} {field} {given} {longest} {:?}", result.preflight);
             assert_eq!(result.preflight.can_run, ok, "{case}");
             assert_eq!(result.preflight.optimistic_preview.is_some(), ok, "{case}");
-            assert_eq!(result.commit.is_some(), ok, "{case}");
+            assert_eq!(result.committable, ok, "{case}");
             let refused = result.preflight.refusal.map(|refusal| refusal.code);
             let code = (!ok).then_some("core.out_of_range");
             assert_eq!(refused.as_deref(), code, "{case}");
@@ -475,11 +739,11 @@ const PRINCIPALS: &str = r#"[{"subject":"sam","kind":"user","roles":["supervisor
     clippy::too_many_lines,
     reason = "end-to-end local preflight vs server parity test"
 )]
-fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res {
+fn a_snapshot_decides_like_the_store_it_was_taken_from() -> Res {
     fn rcode(pf: &wasm::Preflight) -> Option<&str> {
         pf.refusal.as_ref().map(|r| r.code.as_str())
     }
-    let (key, mut cell) = (SigningKey::from_bytes(&[7; 32]), seeded()?);
+    let (key, cell) = (SigningKey::from_bytes(&[7; 32]), seeded()?);
     let (definitions, policies) = fixture(&key);
     let defs = Definitions::from_json(&definitions)?;
     let [sup, ivy, cal, agent]: [Principal; 4] = from_str(PRINCIPALS)?;
@@ -521,30 +785,32 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         };
         policies.issue(&defs, w, m, g)
     };
-    let mut run_local = |c: &treasury::Cell,
-                         w: &Principal,
-                         m: &ActionMsg,
-                         tok: Option<wasm::CapabilityToken>,
-                         t|
+    let mut run_snapshot = |held: &wasm::Snapshot,
+                            m: &ActionMsg,
+                            tok: Option<wasm::CapabilityToken>,
+                            t|
      -> Res<_> {
-        let seen = c.consumed_claims(&ks)?;
-        let snap = serde_json::to_string(&wasm::Snapshot::capture(c, w.clone(), &ks, seen, 10)?)?;
+        let snap = serde_json::to_string(held)?;
         let pf = LocalCell::load(&definitions, &snap)?.preflight(m, tok.as_ref(), t);
-        let name = format!("{}:{}", w.subject, rcode(&pf).unwrap_or("ok"));
-        let r = json!({"name": name, "snapshot": snap, "msg": m, "token": tok, "nowMs": t, "preflight": pf});
-        cases.push(r);
+        let name = format!("{}:{}", held.principal.subject, rcode(&pf).unwrap_or("ok"));
+        cases.push(json!({"name": name, "snapshot": snap, "msg": m, "token": tok, "nowMs": t, "preflight": pf}));
         Ok(pf)
     };
-    let mut assert_differential = |c: &treasury::Cell, w: &Principal, m: &ActionMsg| -> Res<_> {
-        let pf = run_local(c, w, m, Some(issue(w, m)?), 10)?;
-        let consumed = c.consumed_claims(&ks)?;
+    let capture = |w: &Principal| -> Res<_> {
+        let seen = cell.consumed_claims(&ks)?;
+        Ok(wasm::Snapshot::capture(&cell, w.clone(), &ks, seen, 10)?)
+    };
+    let mut assert_differential = |w: &Principal, m: &ActionMsg| -> Res<_> {
+        let pf = run_snapshot(&capture(w)?, m, Some(issue(w, m)?), 10)?;
+        let consumed = cell.consumed_claims(&ks)?;
         let ctx = Ctx {
             defs: &defs,
-            host: c,
+            host: &cell,
             principal: w,
             consumed: &consumed,
             now_ms: 10,
             authz: &policies,
+            withheld: &|_| false,
         };
         let srv_reference = wasm::decide(&ctx, m);
         assert_eq!(pf, srv_reference.preflight);
@@ -554,43 +820,32 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         clearance: sup.clearance.clone(),
         ..cal.clone()
     };
-    for (w, a, want) in [
+    let refusals = [
         (&cleared_cashier, "reconcile_count", "ifc.uncleared"),
         (&ivy, "reconcile_count", "authz.denied"),
         (&cal, "reconcile_count", "ifc.uncleared"),
         (&sup, "begin_count", "treasury.shift_not_open"),
-    ] {
-        let pf = assert_differential(&cell, w, &msg(a, "t1"))?.preflight;
+    ];
+    norn_testkit::finite::check_oracle(refusals, |(w, a, want)| -> Res {
+        let pf = assert_differential(w, &msg(a, "t1"))?.preflight;
         assert!(!pf.can_run && rcode(&pf) == Some(want));
-    }
-    let ok = assert_differential(&cell, &sup, &msg("reconcile_count", "t1"))?;
+        Ok(())
+    })?;
+    let ok = assert_differential(&sup, &msg("reconcile_count", "t1"))?;
     assert!(ok.preflight.can_run, "{:?}", ok.preflight.refusal);
-    let (prev, com) = (
-        ok.preflight.optimistic_preview.ok_or("p")?,
-        ok.commit.ok_or("c")?,
-    );
-    let exact = com.writes.iter().find_map(|w| match &w.mutation {
-        FactMutation::Put { values } => values.get("variance").cloned(),
-        FactMutation::Delete => None,
-    });
-    let cnt = prev.output.get("count").ok_or("count")?;
-    let want_v = RuntimeValue::String("-10.00".into());
-    assert!(ok.preflight.can_run && matches!(exact, Some(RuntimeValue::Number(_))));
-    assert_eq!(cnt.get("variance"), Some(&want_v));
-    let mut commit = CellCommit::empty();
-    commit.events = cell.lifecycle_events(&com.writes)?;
-    commit.writes = com.writes;
-    cell.commit_v2(commit, &com.admitted, None, None, None)?;
-    let row = cell
-        .load(&FactKey::new("treasury.CashCount", "c-t1"))?
-        .values
-        .ok_or("r")?;
-    assert_eq!(row.get("band"), cnt.get("band"));
+    let preview = ok.preflight.optimistic_preview.ok_or("preview")?;
+    let count = preview.output.get("count").ok_or("count")?;
+    for (field, value) in [("variance", "-10.00"), ("band", "minor")] {
+        assert_eq!(count.get(field), Some(&RuntimeValue::String(value.into())));
+    }
+    let mut spent = wasm::Snapshot::capture(&cell, sup.clone(), &ks, BTreeSet::new(), 10)?;
+    treasury::saved(&mut spent, &msg("reconcile_count", "t1"))?;
     for (turn, code) in [
         ("t1", "commit.v2.replayed"),
         ("t2", "claims.already_consumed"),
     ] {
-        let pf = assert_differential(&cell, &sup, &msg("reconcile_count", turn))?.preflight;
+        let m = msg("reconcile_count", turn);
+        let pf = run_snapshot(&spent, &m, Some(issue(&sup, &m)?), 10)?;
         assert_eq!(rcode(&pf), Some(code));
     }
     let m3 = msg("reconcile_count", "t3");
@@ -603,7 +858,7 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
         (&agent, Some(g.clone()), 15, "authz.token_mismatch"),
         (&sup, Some(g), 20, "authz.token_expired"),
     ] {
-        let r = run_local(&cell, w, &m3, tok, at)?;
+        let r = run_snapshot(&capture(w)?, &m3, tok, at)?;
         let ok = r
             .refusal
             .as_ref()
@@ -766,9 +1021,10 @@ fn link_hops_and_unbound_slice_links_fail_closed() -> Res {
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
     let hop_decided = wasm::decide(&hop_ctx, &msg("begin_count", "hop-1"));
-    assert!(!hop_decided.preflight.can_run && hop_decided.commit.is_none());
+    assert!(!hop_decided.preflight.can_run && !hop_decided.committable);
     assert_eq!(
         hop_decided.preflight.refusal.ok_or("hop refusal")?.code,
         "v2.wasm.unsupported_clause"
@@ -797,9 +1053,10 @@ fn link_hops_and_unbound_slice_links_fail_closed() -> Res {
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
     let slice_decided = wasm::decide(&slice_ctx, &msg("begin_count", "slice-1"));
-    assert!(!slice_decided.preflight.can_run && slice_decided.commit.is_none());
+    assert!(!slice_decided.preflight.can_run && !slice_decided.committable);
     assert_eq!(
         slice_decided.preflight.refusal.ok_or("slice refusal")?.code,
         "v2.wasm.unsupported_clause"
@@ -831,9 +1088,10 @@ fn unsupported_and_violated_write_laws_fail_closed() -> Res {
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
     let law_blocked = wasm::decide(&unsupported_law_ctx, &msg("reconcile_count", "law-block"));
-    assert!(!law_blocked.preflight.can_run && law_blocked.commit.is_none());
+    assert!(!law_blocked.preflight.can_run && !law_blocked.committable);
     assert_eq!(
         law_blocked.preflight.refusal.ok_or("law refusal")?.code,
         "v2.wasm.unsupported_clause"
@@ -889,9 +1147,10 @@ fn unsupported_and_violated_write_laws_fail_closed() -> Res {
         consumed: &BTreeSet::new(),
         now_ms: 10,
         authz: &policies,
+        withheld: &|_| false,
     };
     let violated = wasm::decide(&violated_law_ctx, &msg("reconcile_count", "law-violated"));
-    assert!(!violated.preflight.can_run && violated.commit.is_none());
+    assert!(!violated.preflight.can_run && !violated.committable);
     assert_eq!(
         violated.preflight.refusal.ok_or("violated refusal")?.code,
         "law.violated"
@@ -1002,6 +1261,7 @@ fn a_write_law_on_whether_a_field_is_set_runs_when_an_action_clears_it() -> Res 
             consumed: &BTreeSet::new(),
             now_ms: 10,
             authz: &policies,
+            withheld: &|_| false,
         };
         let decided = wasm::decide(&ctx, &msg("reconcile_count", "keeps-its-day"));
         let code = decided.preflight.refusal.map(|refusal| refusal.code);
@@ -1180,10 +1440,10 @@ fn capability_nonce_replay_is_rejected_while_idempotent_preflight_works() -> Res
     );
 
     let committed = local.decide(&m1, Some(&token), 10);
-    assert!(committed.preflight.can_run && committed.commit.is_some());
+    assert!(committed.preflight.can_run && committed.committable);
 
     let replayed_decide = local.decide(&m1, Some(&token), 10);
-    assert!(!replayed_decide.preflight.can_run && replayed_decide.commit.is_none());
+    assert!(!replayed_decide.preflight.can_run && !replayed_decide.committable);
     assert_eq!(
         replayed_decide
             .preflight
@@ -1486,7 +1746,7 @@ fn a_local_query_answers_from_the_fields_its_caller_may_see() -> Res {
         wide.iter().cloned().collect(),
         everything,
     ];
-    finite::check_oracle(clearances, |cleared| -> Res {
+    norn_testkit::finite::check_oracle(clearances, |cleared| -> Res {
         let [mut supervisor, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
         supervisor.clearance = cleared.iter().cloned().map(norn_ir::MarkingId).collect();
         let grant = Grant {
