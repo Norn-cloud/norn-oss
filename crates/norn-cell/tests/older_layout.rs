@@ -8,7 +8,7 @@ use crate::commit_log::kept_entries;
 use crate::compression::{decode_payload, encode_payload};
 use crate::engine_release::{
     EngineStamp, FIRST_LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, STORAGE_VERSION, StoredVersion,
-    stored_version,
+    THIS_ENGINE, stored_version,
 };
 use crate::store::{has_table, meta_get};
 use crate::{ConversionStep, convert_store, convert_store_with};
@@ -622,11 +622,10 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
     Ok(())
 }
 
-fn a_damaged_hash_is_refused(tc: &TestCase) -> Outcome<()> {
+fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
     desk.install()?;
-    let many = draw(tc, 1..70);
     let rows = (0..many)
         .map(|record| desk.record(record, "seed"))
         .collect();
@@ -658,6 +657,17 @@ fn a_damaged_hash_is_refused(tc: &TestCase) -> Outcome<()> {
         )),
         Some(with(r#"DELETE FROM "_norn_version""#)),
         Some(with(r#"DELETE FROM "_norn_saved_name""#)),
+        Some(with(
+            r#"UPDATE "_norn_saved_name" SET "name" = randomblob(16)"#,
+        )),
+        Some(with(
+            r#"INSERT INTO "_norn_saved_name" SELECT randomblob(16), 1000000"#,
+        )),
+        Some(with(
+            r#"UPDATE "_norn_saved_root" SET "name" = "name" || 'x'"#,
+        )),
+        Some(with(r#"UPDATE "_norn_clock" SET "commit_seq" = "commit_seq" - 1"#)),
+        Some(with(r#"UPDATE "_norn_clock" SET "receipt_hash" = 'other'"#)),
         Some(with(r#"DELETE FROM "_norn_ledger""#)),
         Some(with(r#"DELETE FROM "_norn_receipt_key""#)),
         Some(with(r#"DELETE FROM "_norn_commit_log""#)),
@@ -687,16 +697,57 @@ fn a_damaged_hash_is_refused(tc: &TestCase) -> Outcome<()> {
         }
         assert_eq!(is_older(&copy, FIRST_LAYOUT_VERSION)?, damage.is_some());
     }
-    let conn = rusqlite::Connection::open(&desk.path)?;
-    let marked = "UPDATE _norn_meta SET key = 'converting' WHERE key = ?1";
-    assert_eq!(conn.execute(marked, [STAMP_KEY])?, 1);
-    drop(conn);
-    let told = convert_store(&desk.path);
+    let copy = folder.path().join("exchanged.sqlite");
+    std::fs::copy(&desk.path, &copy)?;
+    let engine = NativeEngine::configured(rusqlite::Connection::open(&copy)?)?;
+    let two = engine.query(
+        r#"SELECT "row", "subject" FROM "_norn_saved_row" WHERE "root" = (SELECT "root" FROM "_norn_saved_row" GROUP BY "root" HAVING COUNT(*) > 1 LIMIT 1) ORDER BY "row" LIMIT 2"#,
+        &[],
+    )?;
+    let [first, second] = two.as_slice() else {
+        return Err("two versions".into());
+    };
+    let [[one, its], [other, others]] = [first, second].map(|row| [0, 1].map(|at| row.get(at)));
+    for (row, subject) in [
+        (one, Some(&SqlValue::Integer(-1))),
+        (other, its),
+        (one, others),
+    ] {
+        let given = [row, subject].map(|value| value.cloned().unwrap_or(SqlValue::Null));
+        let sql = r#"UPDATE "_norn_saved_row" SET "subject" = ?2 WHERE "row" = ?1"#;
+        engine.execute(sql, &given)?;
+        assert_eq!(engine.conn.changes(), 1);
+    }
+    drop(engine);
+    let told = convert_store(&copy);
     assert!(
-        told.as_ref()
-            .is_err_and(|error| error.to_string().contains("no engine stamp")),
-        "without a stamp: {told:?}"
+        matches!(told, Err(CellError::HistoricalValueUnproven(_))),
+        "exchanged versions: {told:?}"
     );
+    let marked = r#"INSERT INTO "_norn_meta" SELECT 'converting', "value" FROM "_norn_meta" WHERE "key" = ?1"#;
+    let newer = THIS_ENGINE.reads_through.saturating_add(1);
+    let newer = serde_json::to_string(&EngineStamp::of(newer))?;
+    for (change, value, reason) in [
+        (
+            r#"DELETE FROM "_norn_meta" WHERE "key" = ?1 AND ?2 <> ''"#,
+            STAMP_KEY,
+            "no engine stamp",
+        ),
+        (
+            r#"UPDATE "_norn_meta" SET "value" = ?2 WHERE "key" = ?1"#,
+            newer.as_str(),
+            "newer",
+        ),
+    ] {
+        let copy = folder.path().join(format!("{reason}.sqlite"));
+        std::fs::copy(&desk.path, &copy)?;
+        let conn = rusqlite::Connection::open(&copy)?;
+        assert_eq!(conn.execute(marked, [STAMP_KEY])?, 1);
+        assert_eq!(conn.execute(change, [STAMP_KEY, value])?, 1);
+        drop(conn);
+        let told = convert_store(&copy);
+        assert!(told.is_err(), "a marked store with {reason}: {told:?}");
+    }
     Ok(())
 }
 
@@ -704,7 +755,9 @@ fn a_damaged_hash_is_refused(tc: &TestCase) -> Outcome<()> {
 fn a_store_with_a_damaged_older_history_is_not_converted() {
     assert_hegel(4, |tc| {
         a_damaged_older_store_is_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
-        a_damaged_hash_is_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
+        for many in [3, 70] {
+            a_damaged_log_is_refused(&tc, many).unwrap_or_else(|error| panic!("{error}"));
+        }
     });
 }
 

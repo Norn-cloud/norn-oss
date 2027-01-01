@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use rusqlite::{Connection, OpenFlags, Rows, Statement};
 
-use super::{NAME, Rest, Row, TABLE};
+use super::{NAME, ROOT, Rest, Row, TABLE};
 use crate::action_sight::Sight;
 use crate::codec::{canonical_json, hash_json};
 use crate::commit_log::stored_rows;
@@ -35,6 +35,11 @@ const OLD_JOURNAL: &str = "_norn_export_journal";
 const OLD_SIGHT: &str = "_norn_action_sight";
 const CONTEXT: &str = "_norn_export_context";
 const OPENED: &str = "another process has it open";
+const ANY_LAYOUT: EngineVersion = EngineVersion {
+    storage: LAYOUT_VERSION,
+    reads_through: THIS_ENGINE.reads_through,
+    upgrades_from: EXPORTS.upgrades_from,
+};
 const WITH_THE_LOG: EngineVersion = EngineVersion {
     storage: LAYOUT_VERSION,
     reads_through: THIS_ENGINE.reads_through,
@@ -194,11 +199,9 @@ fn older_stamp(from: &NativeEngine) -> Result<String, CellError> {
     if !has_table(from, META)? || has_table(from, OLD_HISTORY)? == has_log {
         return Err(other());
     }
-    let found = match meta_get(from, CONVERTING)? {
-        Some(stamp) => Some(stamp),
-        None => meta_get(from, STAMP_KEY)?,
-    };
-    let stamp = found.ok_or_else(|| stopped("it has no engine stamp"))?;
+    let newest = meta_get(from, STAMP_KEY)?.ok_or_else(|| stopped("it has no engine stamp"))?;
+    let _admitted = admit(&StoredVersion::Stamped(newest.clone()), ANY_LAYOUT)?;
+    let stamp = meta_get(from, CONVERTING)?.unwrap_or(newest);
     let window = if has_log { WITH_THE_LOG } else { EXPORTS };
     let admitted = admit(&StoredVersion::Stamped(stamp.clone()), window)?;
     if has_log && admitted == Admission::Current {
@@ -215,11 +218,12 @@ impl Moving {
         Ok(conn.execute_batch(sql)?)
     }
 
-    fn change(&self, conn: &Connection, sql: &str, values: &[&str]) -> Result<usize, CellError> {
+    fn change(&self, conn: &Connection, sql: &str, values: &[&str]) -> Result<(), CellError> {
         if crate::marking_evidence::raised_version(self.held, LAYOUT_VERSION) != LAYOUT_VERSION {
             return Err(backwards());
         }
-        Ok(conn.execute(sql, rusqlite::params_from_iter(values))?)
+        conn.execute(sql, rusqlite::params_from_iter(values))?;
+        Ok(())
     }
 
     fn one<T: rusqlite::types::FromSql>(
@@ -322,16 +326,12 @@ impl Moving {
 
     fn set_meta(&self, engine: &NativeEngine, key: &str, value: &str) -> Result<(), CellError> {
         let sql = format!(r#"UPDATE "{META}" SET "value"=?2 WHERE "key"=?1"#);
-        if self.change(&engine.conn, &sql, &[key, value])? == 1 {
-            Ok(())
-        } else {
-            Err(stopped("it has no engine stamp"))
-        }
+        self.change(&engine.conn, &sql, &[key, value])
     }
 
     fn forget_meta(&self, engine: &NativeEngine, key: &str) -> Result<(), CellError> {
         let sql = format!(r#"DELETE FROM "{META}" WHERE "key"=?1"#);
-        self.change(&engine.conn, &sql, &[key]).map(|_changed| ())
+        self.change(&engine.conn, &sql, &[key])
     }
 
     fn copied(&self, from: &NativeEngine, to: &Path) -> Result<NativeEngine, CellError> {
@@ -526,6 +526,8 @@ impl Moving {
     fn compare(&self, from: &NativeEngine, next: &Path) -> Result<(), CellError> {
         let to = NativeEngine::open_read_only(next)?;
         crate::engine_release::require_current(&to)?;
+        let _clock = crate::quantity::clock_floor(&to)
+            .map_err(|_err| damaged("its clock does not match its newest commit"))?;
         if self.has_the_log() {
             self.same_rows(
                 (
@@ -612,7 +614,7 @@ impl Moving {
 
     fn prove_history(&self, to: &NativeEngine) -> Result<(), CellError> {
         let sql = format!(
-            r#"SELECT r."commit_seq",v."world",v."root_type",v."id",r."version" FROM "{TABLE}" AS r LEFT JOIN "{VERSIONS}" AS v ON v."subject" = r."subject" ORDER BY r."commit_seq",r."row""#
+            r#"SELECT r."commit_seq",v."world",v."root_type",v."id",r."version" FROM "{TABLE}" AS r LEFT JOIN "{VERSIONS}" AS v ON v."subject" = r."subject" AND v."root_type" = (SELECT o."name" FROM "{ROOT}" AS o WHERE o."id" = r."root") ORDER BY r."commit_seq",r."row""#
         );
         let mut statement = to.conn.prepare(&sql)?;
         let places = self.rows(&mut statement)?.mapped(|row| {
@@ -623,7 +625,6 @@ impl Moving {
         let mut places = places.peekable();
         let (mut contexts, mut indexed) = (Contexts::new(), crate::commit_log::Indexed::default());
         let commits = crate::commit_log::newest_commit(to)?;
-        crate::commit_log::check_end(to, commits)?;
         let mut events = 0_usize;
         for commit_seq in 1..=commits {
             let entry = crate::commit_log::entry_at(to, commit_seq)?
@@ -655,14 +656,24 @@ impl Moving {
         }
         indexed.check(to)?;
         let held: i64 = self.one(&to.conn, &format!(r#"SELECT COUNT(*) FROM "{LEDGER}""#))?;
-        let nameless: i64 = self.one(
-            &to.conn,
-            &format!(
-                r#"SELECT COUNT(*) FROM "{VERSIONS}" WHERE "subject" NOT IN (SELECT "subject" FROM "{NAME}")"#
-            ),
-        )?;
-        if usize::try_from(held).ok() != Some(events) || nameless != 0 {
+        if usize::try_from(held).ok() != Some(events) {
             return Err(damaged("its search rows do not match its commits"));
+        }
+        let names: i64 = self.one(&to.conn, &format!(r#"SELECT COUNT(*) FROM "{NAME}""#))?;
+        let sql = format!(
+            r#"SELECT v."world",v."id",n."name" FROM "{VERSIONS}" AS v LEFT JOIN "{NAME}" AS n ON n."subject" = v."subject""#
+        );
+        let (mut statement, mut named) = (to.conn.prepare(&sql)?, 0_i64);
+        let mut rows = self.rows(&mut statement)?;
+        while let Some(row) = rows.next()? {
+            let (world, key): (String, String) = (row.get(0)?, row.get(1)?);
+            if row.get::<_, Option<Vec<u8>>>(2)? != Some(super::name_of(&world, &key)) {
+                return Err(damaged("a record has another name"));
+            }
+            named = named.saturating_add(1);
+        }
+        if named != names {
+            return Err(damaged("a name has no record"));
         }
         self.no_version_is_missing(to)
     }
@@ -1053,7 +1064,12 @@ fn saved_again(
     let Some(row) = row else { return Ok(None) };
     let snapshot = super::rebuilt(to, &row, |commit| super::SavedWrites::at(to, commit))?;
     let named = crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage);
-    if snapshot.hash() != row.hash || named != Some(root) {
+    if snapshot.hash() != row.hash
+        || named != Some(root)
+        || (snapshot.world.as_str(), snapshot.root_type.as_str()) != (world, root)
+        || nfc(&snapshot.key) != nfc(key)
+        || to_i64(snapshot.version, "fact version")? != version
+    {
         return Err(unproven_snapshot());
     }
     Ok(Some((row, snapshot.into_snapshot())))
