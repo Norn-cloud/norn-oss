@@ -303,7 +303,7 @@ impl CellActor {
         let limit = norn_api::route_table::max_body_bytes(&method, &raw_path);
         let reserve = req.body().len().max(1).min(limit);
         let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
-            return overloaded_response().into();
+            return overloaded_response("runner ingress byte budget saturated").into();
         };
         if let Some(refused) = collect_body(&mut req, limit).await {
             return refused.into();
@@ -352,6 +352,9 @@ impl CellActor {
                 Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
             }
         };
+        let Some(place) = self.cell.enter(actor.as_ref()) else {
+            return overloaded_response("too many requests are waiting").into();
+        };
         let scope_for_alarm = scope.clone();
         let may_commit = is_mutating
             || norn_api::route_table::effect(&http_req.method, &http_req.path)
@@ -360,17 +363,20 @@ impl CellActor {
         let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
         let announced = norn_api::route_table::installing(&http_req.method, &http_req.path)
             .map(|_installs| self.cell.announce());
-        let save = self.cell.call_as(announced, move |slot| {
-            dispatch_on_slot(
-                slot,
-                (scope, failed_wakes),
-                &http_req,
-                actor.as_ref(),
-                now,
-                is_mutating,
-                live.as_deref(),
-            )
-        });
+        let save = self.cell.call_as(
+            announced,
+            place.until_served(move |slot: &mut crate::thread::Slot| {
+                dispatch_on_slot(
+                    slot,
+                    (scope, failed_wakes),
+                    &http_req,
+                    actor.as_ref(),
+                    now,
+                    is_mutating,
+                    live.as_deref(),
+                )
+            }),
+        );
         let arm = |(response, next_due): (HttpResponse, Option<u64>)| async move {
             let Some(at) = next_due else {
                 return (response, Arming::NotAsked);
@@ -523,13 +529,13 @@ fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>
     headers
 }
 
-fn overloaded_response() -> Response {
+fn overloaded_response(message: &str) -> Response {
     into_rivet_response(HttpResponse::json(
         503,
         json!({
             "format": "norn/refusal@2",
             "code": "host.overloaded",
-            "message": "runner ingress byte budget saturated",
+            "message": message,
             "explanation": "retry with backoff",
             "retryable": true,
         })

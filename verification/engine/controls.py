@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import traceback
 from typing import NamedTuple
 
@@ -129,7 +130,8 @@ MATCH_FAULTS = {
 }
 
 
-MATCH_ROOT = ROOT / "crates/norn-match"
+MATCH_CRATE = "crates/norn-match"
+MATCH_ROOT = ROOT / MATCH_CRATE
 
 
 def match_material():
@@ -175,23 +177,31 @@ def match_artifacts(output):
     return libraries, search
 
 
-def check_match(work):
+def check_match(work, files):
     evidence, mutants, example = match_material()
-    work.mkdir()
+    checkout(work, files, {
+        f"{MATCH_CRATE}/{path if '/' in path else 'src/' + path}": digest
+        for path, digest in evidence["inputs"].items()
+    })
+    build_env, run_env, _ = _prepare_cargo_envs(enable_mbx=True)
+    source = work / MATCH_CRATE / "src"
     target = work / "target"
     cargo = ["cargo", "build", "--lib", "--locked", "--target-dir", str(target),
              "--message-format=json-render-diagnostics", "-p", "norn-ir", "-p", "norn-match"]
-    build = subprocess.run(cargo, cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE, timeout=600)
+    build = subprocess.run(cargo, cwd=work, env=build_env, text=True, capture_output=True, timeout=600)
+    _log_mbx_summary(build.stderr)
+    if build.returncode:
+        raise ValueError(f"match clean build failed\n{build.stdout}{build.stderr}")
     libraries, search = match_artifacts(build.stdout)
     common = ["rustc", "--edition=2024", *search, "--extern", f"norn_ir={libraries['norn_ir']}"]
-    test = MATCH_ROOT / "tests/soundness.rs"
+    test = work / MATCH_CRATE / "tests/soundness.rs"
 
     def exercise(folder, library, *args):
         library = library.resolve(strict=True)
         binary = folder / "witnesses"
         subprocess.run([*common, "--test", str(test), "--extern", f"norn_match={library}",
-                        "-o", str(binary)], cwd=folder, check=True, stdout=sys.stderr, timeout=120)
-        return subprocess.run([str(binary), *args], cwd=folder, text=True, timeout=60,
+                        "-o", str(binary)], cwd=folder, env=run_env, check=True, stdout=sys.stderr, timeout=120)
+        return subprocess.run([str(binary), *args], cwd=folder, env=run_env, text=True, timeout=60,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     clean = libraries["norn_match"]
@@ -200,21 +210,21 @@ def check_match(work):
         raise ValueError(f"expected all four baseline tests\n{baseline.stdout}")
     print(baseline.stdout, file=sys.stderr)
     doc = subprocess.run(["cargo", "test", "--locked", "--target-dir", str(target), "-p", "norn-match",
-                          "--doc", "CompiledMatch"], cwd=ROOT, text=True, timeout=600,
+                          "--doc", "CompiledMatch"], cwd=work, env=run_env, text=True, timeout=600,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if doc.returncode or "1 passed; 0 failed" not in doc.stdout:
         raise ValueError(f"expected CompiledMatch compile-fail doctest\n{doc.stdout}")
     probe = subprocess.run([*common, "--crate-type=lib", "--extern", f"norn_match={clean}", "-"],
-                           cwd=work, input=example, text=True, capture_output=True, timeout=60)
+                           cwd=work, env=run_env, input=example, text=True, capture_output=True, timeout=60)
     if probe.returncode != 1 or re.findall(r"^error\[(E\d+)\]", probe.stderr, re.M) != ["E0451"]:
         raise ValueError(f"expected private field rejection\n{probe.stderr}")
     print("rejected forge-root with E0451", file=sys.stderr)
     for name, (filename, changed, case, reason) in mutants.items():
-        folder = shutil.copytree(MATCH_ROOT / "src", work / name)
+        folder = shutil.copytree(source, work / "mutants" / name)
         (folder / filename).write_text(changed)
         library = folder / "libnorn_match.rlib"
         subprocess.run([*common, "--crate-name=norn_match", "--crate-type=rlib", "lib.rs",
-                        "-o", str(library)], cwd=folder, check=True, stdout=sys.stderr, timeout=120)
+                        "-o", str(library)], cwd=folder, env=run_env, check=True, stdout=sys.stderr, timeout=120)
         result = exercise(folder, library, "--exact", case)
         if (result.returncode != 101 or reason not in result.stdout
                 or "0 passed; 1 failed" not in result.stdout):
@@ -619,7 +629,50 @@ def _prepare_cargo_envs(base=None, *, include_test_debug=True, enable_mbx=False)
                 mutant_env["MBX_SHARED_INCREMENTAL"] = "true"
                 return build_env, run_env, mutant_env
     clean_env = _clean_cargo_env(source, include_test_debug=include_test_debug)
+    if enable_mbx:
+        clean_env["CARGO_PROFILE_TEST_LTO"] = "off"
     return clean_env, clean_env, clean_env
+
+
+def read_inputs(path, suite):
+    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    files = document.get("files")
+    if document.get("schema") != 1 or document.get("suite") != suite or not isinstance(files, dict) or not files:
+        raise ValueError(f"unsupported control inputs for {suite}")
+    for name in files:
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ValueError(f"control input leaves the repository: {name}")
+    return files
+
+
+def _stub_targets(manifest):
+    package = manifest["package"]
+    build = package.get("build")
+    paths = [build] if isinstance(build, str) else []
+    paths.append(manifest.get("lib", {}).get("path", "src/lib.rs"))
+    for kind, folder in (("bin", "src/bin"), ("example", "examples"), ("test", "tests"), ("bench", "benches")):
+        paths.extend(item.get("path", f"{folder}/{item['name']}.rs") for item in manifest.get(kind, ()))
+    return paths
+
+
+def checkout(work, files, required):
+    for path, digest in files.items():
+        data = (ROOT / path).read_bytes()
+        if sha(data) != digest:
+            raise ValueError(f"changed control input {path}")
+        target = work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    for path, digest in required.items():
+        if files.get(path) != digest:
+            raise ValueError(f"control input is not sealed: {path}")
+    for member in tomllib.loads((work / "Cargo.toml").read_text())["workspace"]["members"]:
+        if any(path.startswith(f"{member}/src/") for path in files):
+            continue
+        for path in _stub_targets(tomllib.loads((work / member / "Cargo.toml").read_text())):
+            stub = work / member / path
+            stub.parent.mkdir(parents=True, exist_ok=True)
+            stub.touch(exist_ok=False)
 
 
 def _log_mbx_summary(stderr_text):
@@ -628,13 +681,9 @@ def _log_mbx_summary(stderr_text):
             print(line, file=sys.stderr)
 
 
-def check_runtime(work):
+def check_runtime(work, files):
     material, mutants = runtime_material()
-    work.mkdir(parents=True)
-    subprocess.run(["git", "checkout-index", "--all", "--prefix", f"{work}/"], cwd=ROOT, check=True)
-    for path, digest in material["inputs_sha256"].items():
-        if sha((work / path).read_bytes()) != digest:
-            raise ValueError(f"changed runtime input {path}")
+    checkout(work, files, material["inputs_sha256"])
     build_env, run_env, mutant_env = _prepare_cargo_envs(enable_mbx=True)
 
     def cargo(suite, tests=None, *, no_run=False, env=run_env):
@@ -685,15 +734,6 @@ def check_runtime(work):
         print(f"rejected {name} in {test} ({time.monotonic() - mutant_started:.1f}s)", file=sys.stderr)
     print(f"runtime mutants total: {time.monotonic() - mutants_started:.1f}s ({len(mutants)} mutants)", file=sys.stderr)
     return material
-
-
-def _prepare_evolution_worktree(work, material, *, enable_mbx=False):
-    work.mkdir(parents=True)
-    subprocess.run(["git", "checkout-index", "--all", "--prefix", f"{work}/"], cwd=ROOT, check=True)
-    for path, digest in material["inputs_sha256"].items():
-        if sha((work / path).read_bytes()) != digest:
-            raise ValueError(f"changed evolution runtime input {path}")
-    return _prepare_cargo_envs(enable_mbx=enable_mbx)
 
 
 def _run_evolution_clean_and_mutants(
@@ -755,10 +795,11 @@ def _run_evolution_clean_and_mutants(
     return material
 
 
-def check_evolution_engine_runtime(work):
+def check_evolution_engine_runtime(work, files):
     material, mutants = evolution_engine_runtime_material()
     compile_fail_examples = evolution_compile_fail_examples()
-    build_env, run_env, mutant_env = _prepare_evolution_worktree(work, material, enable_mbx=True)
+    checkout(work, files, material["inputs_sha256"])
+    build_env, run_env, mutant_env = _prepare_cargo_envs(enable_mbx=True)
 
     def run_kernel_compile_fail():
         doc = subprocess.run(
@@ -791,9 +832,10 @@ def check_evolution_engine_runtime(work):
     )
 
 
-def check_evolution_cli_runtime(work):
+def check_evolution_cli_runtime(work, files):
     material, mutants = evolution_cli_runtime_material()
-    build_env, run_env, mutant_env = _prepare_evolution_worktree(work, material, enable_mbx=False)
+    checkout(work, files, material["inputs_sha256"])
+    build_env, run_env, mutant_env = _prepare_cargo_envs(enable_mbx=True)
 
     def run_cli_compile_fail():
         for name, path, code, snippet in EVOLUTION_CLI_COMPILE_FAIL:
@@ -919,13 +961,9 @@ def resolve_norn_cell_library(stdout):
     return library, search
 
 
-def check_batch_runtime(work):
+def check_batch_runtime(work, files):
     evidence, mutations, examples = batch_material()
-    work.mkdir(parents=True)
-    subprocess.run(["git", "checkout-index", "--all", "--prefix", str(work) + "/"], cwd=ROOT, check=True)
-    for path, digest in evidence["inputs"].items():
-        if sha((work / path).read_bytes()) != digest:
-            raise ValueError(f"batch input drift: {path}")
+    checkout(work, files, evidence["inputs"])
     target = work / "target"
     build_env, run_env, mutant_env = _prepare_cargo_envs(include_test_debug=True, enable_mbx=True)
     command = [
@@ -1050,62 +1088,62 @@ class ControlFailures(RuntimeError):
         super().__init__(f"{len(failures)} independent engine proof control job(s) failed\n{details}")
 
 
-def run_engine_runtime(work):
+def run_engine_runtime(work, files):
     try:
-        runtime = check_runtime(work / "workspace")
+        runtime = check_runtime(work / "workspace", files)
     except Exception:
         raise ControlFailures([("runtime mutations", traceback.format_exc())])
     return {"scope": "sampled runtime mutations", "policy_sha256": sha(POLICY.read_bytes()),
             "runtime": runtime}
 
 
-def run_match_runtime(work):
+def run_match_runtime(work, files):
     try:
-        match_results = check_match(work / "match")
+        match_results = check_match(work / "workspace", files)
     except Exception:
         raise ControlFailures([("match runtime", traceback.format_exc())])
     return {"scope": "sampled match runtime mutations", "policy_sha256": sha(POLICY.read_bytes()),
             "match_runtime": match_results}
 
 
-def run_batch_runtime(work):
+def run_batch_runtime(work, files):
     try:
-        batch_results = check_batch_runtime(work / "workspace")
+        batch_results = check_batch_runtime(work / "workspace", files)
     except Exception:
         raise ControlFailures([("checked batch runtime", traceback.format_exc())])
     return {"scope": "sampled checked batch runtime mutations", "policy_sha256": sha(POLICY.read_bytes()),
             "batch_runtime": batch_results}
 
 
-def run_evolution_engine_runtime(work):
+def run_evolution_engine_runtime(work, files):
     try:
-        evolution_results = check_evolution_engine_runtime(work / "workspace")
+        evolution_results = check_evolution_engine_runtime(work / "workspace", files)
     except Exception:
         raise ControlFailures([("evolution engine runtime", traceback.format_exc())])
     return {"scope": "sampled evolution engine runtime mutations", "policy_sha256": sha(POLICY.read_bytes()),
             "evolution_engine_runtime": evolution_results}
 
 
-def run_evolution_cli_runtime(work):
+def run_evolution_cli_runtime(work, files):
     try:
-        evolution_results = check_evolution_cli_runtime(work / "evolution-cli")
+        evolution_results = check_evolution_cli_runtime(work / "workspace", files)
     except Exception:
         raise ControlFailures([("evolution cli runtime", traceback.format_exc())])
     return {"scope": "sampled evolution cli runtime mutations", "policy_sha256": sha(POLICY.read_bytes()),
             "evolution_cli_runtime": evolution_results}
 
 
-def run(work, mode):
+def run(work, mode, files):
     if mode == "engine-runtime":
-        return run_engine_runtime(work)
+        return run_engine_runtime(work, files)
     if mode == "match-runtime":
-        return run_match_runtime(work)
+        return run_match_runtime(work, files)
     if mode == "batch-runtime":
-        return run_batch_runtime(work)
+        return run_batch_runtime(work, files)
     if mode == "evolution-engine-runtime":
-        return run_evolution_engine_runtime(work)
+        return run_evolution_engine_runtime(work, files)
     if mode == "evolution-cli-runtime":
-        return run_evolution_cli_runtime(work)
+        return run_evolution_cli_runtime(work, files)
     raise ValueError(f"unsupported controls mode: {mode}")
 
 
@@ -1122,18 +1160,25 @@ def parse_mode(argv):
         return "evolution-cli-runtime"
     raise ValueError(
         "usage: controls.py <--engine-runtime|--match-runtime|--batch-runtime|"
-        "--evolution-engine-runtime|--evolution-cli-runtime>"
+        "--evolution-engine-runtime|--evolution-cli-runtime> --inputs <file>"
     )
+
+
+def parse_arguments(argv):
+    if len(argv) != 3 or argv[1] != "--inputs" or not argv[2]:
+        parse_mode([])
+    return parse_mode(argv[:1]), argv[2]
 
 
 def main(argv=None):
     try:
-        mode = parse_mode(sys.argv[1:] if argv is None else argv)
+        mode, inputs = parse_arguments(sys.argv[1:] if argv is None else argv)
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
     work_dir = os.environ.get("NORN_CONTROLS_WORK_DIR")
     try:
+        files = read_inputs(inputs, mode)
         if work_dir:
             base = Path(work_dir)
             if not base.is_absolute():
@@ -1142,12 +1187,12 @@ def main(argv=None):
                 raise ValueError(f"controls work directory already exists: {base}")
             base.mkdir(parents=True, exist_ok=False)
             try:
-                report = run(base, mode=mode)
+                report = run(base, mode, files)
             finally:
                 shutil.rmtree(base, ignore_errors=True)
         else:
             with tempfile.TemporaryDirectory() as tmp:
-                report = run(Path(tmp), mode=mode)
+                report = run(Path(tmp), mode, files)
     except (ControlFailures, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1

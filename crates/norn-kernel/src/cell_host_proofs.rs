@@ -1,7 +1,4 @@
-use crate::cell_host::{
-    CellCommit, Consumed, FactExpectation, FactWrite, LinkReadExpectation, LinkWrite,
-    PredicateReadExpectation,
-};
+use crate::cell_host::{FactWrite, LinkWrite};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatorStampProof {
@@ -15,33 +12,34 @@ pub enum QuantityFenceMode {
     AutoResolve,
 }
 
-#[allow(
-    dead_code,
-    reason = "proof fields retained for host owned-row commit verification"
-)]
+#[doc = r"```compile_fail,E0451
+use norn_kernel::OwnedRowsCommitProof;
+fn forge() -> OwnedRowsCommitProof {
+    OwnedRowsCommitProof {
+        quantity: None,
+        staged_writes: Vec::new(),
+        staged_links: Vec::new(),
+    }
+}
+```"]
+#[doc = r"```compile_fail,E0624
+use norn_kernel::OwnedRowsCommitProof;
+let _proof = OwnedRowsCommitProof::new(&[], &[], None);
+```"]
 pub struct OwnedRowsCommitProof {
     quantity: Option<(
         norn_ir::quantity_ledger::QuantityRequest,
         String,
         QuantityFenceMode,
     )>,
-    max_events: u32,
-    consumes: Option<Consumed>,
-    reads: Vec<FactExpectation>,
-    writes: Vec<FactWrite>,
-    links: Vec<LinkWrite>,
-    link_reads: Vec<LinkReadExpectation>,
-    predicate_reads: Vec<PredicateReadExpectation>,
+    staged_writes: Vec<FactWrite>,
+    staged_links: Vec<LinkWrite>,
 }
 
-#[allow(
-    dead_code,
-    reason = "proof accessors retained for host owned-row commit verification"
-)]
 impl OwnedRowsCommitProof {
-    pub(crate) fn new<E, C, T>(
-        commit: &CellCommit<E, C, T>,
-        max_events: u32,
+    pub(crate) fn new(
+        staged_writes: &[FactWrite],
+        staged_links: &[LinkWrite],
         quantity: Option<(
             norn_ir::quantity_ledger::QuantityRequest,
             String,
@@ -50,13 +48,8 @@ impl OwnedRowsCommitProof {
     ) -> Self {
         Self {
             quantity,
-            max_events,
-            consumes: commit.consumes.clone(),
-            reads: commit.reads.clone(),
-            writes: commit.writes.clone(),
-            links: commit.links.clone(),
-            link_reads: commit.link_reads.clone(),
-            predicate_reads: commit.predicate_reads.clone(),
+            staged_writes: staged_writes.to_vec(),
+            staged_links: staged_links.to_vec(),
         }
     }
 
@@ -74,31 +67,11 @@ impl OwnedRowsCommitProof {
             .map_or(QuantityFenceMode::Explicit, |(_, _, mode)| *mode)
     }
 
-    pub(crate) const fn max_events(&self) -> u32 {
-        self.max_events
+    pub(crate) fn staged_writes(&self) -> &[FactWrite] {
+        &self.staged_writes
     }
 
-    pub(crate) const fn consumes(&self) -> Option<&Consumed> {
-        self.consumes.as_ref()
-    }
-
-    pub(crate) fn reads(&self) -> &[FactExpectation] {
-        &self.reads
-    }
-
-    pub(crate) fn writes(&self) -> &[FactWrite] {
-        &self.writes
-    }
-
-    pub(crate) fn links(&self) -> &[LinkWrite] {
-        &self.links
-    }
-
-    pub(crate) fn link_reads(&self) -> &[LinkReadExpectation] {
-        &self.link_reads
-    }
-
-    pub(crate) fn predicate_reads(&self) -> &[PredicateReadExpectation] {
-        &self.predicate_reads
+    pub(crate) fn staged_links(&self) -> &[LinkWrite] {
+        &self.staged_links
     }
 }

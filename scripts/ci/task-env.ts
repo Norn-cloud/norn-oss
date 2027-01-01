@@ -407,9 +407,16 @@ export function main(argv: readonly string[]): Effect.Effect<number, AppError> {
       const env = compilerReportEnv(lane, currentEnv())
       return yield* runInherit([prog, ...cmdArgs], { env })
     }
+    if (sub === "without-cache-credentials") {
+      const [prog, ...cmdArgs] = rest
+      if (!prog) {
+        return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts without-cache-credentials <cmd...>", exitCode: 2 }))
+      }
+      return yield* runInherit([prog, ...cmdArgs], { env: stripCacheCredentials(currentEnv()) })
+    }
     return yield* Effect.fail(
       new ScriptError({
-        message: `usage: task-env.ts <gate|clippy|with-checks-cache|with-native-cache|set-compiler-report> ... (got ${sub ?? "none"}, CARGO_TARGET_DIR=${getEnv("CARGO_TARGET_DIR") ?? ""})`,
+        message: `usage: task-env.ts <gate|clippy|with-checks-cache|with-native-cache|set-compiler-report|without-cache-credentials> ... (got ${sub ?? "none"}, CARGO_TARGET_DIR=${getEnv("CARGO_TARGET_DIR") ?? ""})`,
         exitCode: 2,
       }),
     )
