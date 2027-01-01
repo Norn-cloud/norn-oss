@@ -41,6 +41,7 @@ function generate(spec, args, maxStates = "10000") {
 const step = (action, ...args) => ({ action, args });
 const apply = (cmd, g = 0, result = 1) => step("apply", cmd, g, result);
 const stage = (i, op = "Put") => step("stage", i, op);
+const saved = (first, second) => [step("begin", first, second), "commit", "publish"];
 const schedule = (right, delay) => step("schedule", right, delay);
 
 const LIVE_DRIVERS = {
@@ -83,6 +84,27 @@ const LIVE_DRIVERS = {
       [step("request", 1, 2, true), apply("Dispatch", 1), step("request", 2, 2, true), apply("Outcome", 1)],
     ],
   },
+  tallies: {
+    pkg: "norn-cell",
+    target: "lib",
+    test: "suites::kept_counts::tallies_trace::trace_tallies",
+    model: "tallies_driven",
+    extra: [
+      ["fill", "fill", ...saved(1, 1), "read", ...saved(0, 1), "read", ...saved(1, 0), "read"],
+      ["fill", ...saved(1, 1), "fill", "read", ...saved(1, 0), "read"],
+      [...saved(1, 1), "fill", ...saved(0, 1), ...saved(1, 1), "fill", "read"],
+      ...[0, 1, 2, 3, 4, 5].map(stops => ["fill", "fill", ...saved(1, 1),
+        ...Array.from({ length: stops + 1 }, () => [step("begin", 0, 0), "undo"]).flat(), "read", ...saved(1, 0), "read"]),
+      ["fill", step("begin", 1, 1), "undo", "fill", "read"],
+      ["fill", "fail", "read", "fill", "fill", "read"],
+      ["fail", "fill", "fail", ...saved(1, 1), "fill", "fill", "read"],
+      ...[false, true].flatMap(second => [
+        ["fill", "fill", step("outside", second, 1, true), "read", "fill", "fill", "read"],
+        ["fill", step("outside", second, 1, true), "fill", "fill", "read"],
+        ["fill", "fill", step("outside", second, 1, true), ...saved(1, 1), "read", "fill", "fill", "read"],
+      ]),
+    ],
+  },
 };
 
 const UNCOMPILED_DRIVERS = new Set([
@@ -113,11 +135,11 @@ function observe(model, steps) {
 
 let executed = 0;
 for (const model of targets) {
-  const { extra } = LIVE_DRIVERS[model];
+  const { extra, model: driven } = LIVE_DRIVERS[model];
   const spec = "verification/kernel-v2/models/" + model + ".spock";
-  const args = ["--model", model, "--json"];
+  const args = ["--model", driven ?? model, "--json"];
   const generated = generate(spec, args);
-  assert.equal(generated.covered_actions.length + 1, generated.total_leaf_actions);
+  assert.equal(generated.covered_actions.length, generated.total_leaf_actions);
   const tests = generated.traces.map(({ events }) => {
     assert.ok(events.length >= 2);
     return events.slice(1).map(s => step(s.action.split("::").at(-1), ...(s.args ?? [])));
@@ -152,7 +174,17 @@ for (const model of targets) {
       }
     }
     const required = [...new Set(steps.map(s => s.action))].join(",");
-    const report = JSON.parse(run(spock, ["trace", spec, "-", ...args, "--require-all-fields", "--require-actions", required], lines.join("\n") + "\n"));
+    const fields = driven ? [] : ["--require-all-fields"];
+    const report = JSON.parse(run(spock, ["trace", spec, "-", ...args, ...fields, "--require-actions", required], lines.join("\n") + "\n"));
+    if (model === "tallies" && steps.at(-1).action === "read") {
+      const { said } = states.at(-1).reader;
+      if (steps.filter(s => s.action === "fill").length > 1) assert.ok(said >= 0);
+      const wrong = { ...steps.at(-1), state: { ...states.at(-1), reader: { ...states.at(-1).reader, said: said + 1 } } };
+      const refused = spawnSync(spock, ["trace", spec, "-", ...args],
+        { cwd: root, input: [...lines.slice(0, -1), JSON.stringify(wrong)].join("\n") + "\n", encoding: "utf8" });
+      assert.equal(refused.status, 14, refused.stderr);
+      assert.equal(JSON.parse(refused.stdout).outcome.line, lines.length);
+    }
     elapsed += performance.now() - start;
     assert.equal(report.outcome.kind, "matches");
     assert.equal(report.matched, lines.length);

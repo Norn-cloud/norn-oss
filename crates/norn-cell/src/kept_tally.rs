@@ -772,6 +772,45 @@ impl<E: SqlEngine> HostStore<E> {
     }
 }
 
+#[cfg(all(test, kernel_trace))]
+pub(crate) struct Progress {
+    pub(crate) portions: usize,
+    pub(crate) sum: i128,
+    pub(crate) at: Option<(u64, u64)>,
+}
+
+#[cfg(all(test, kernel_trace))]
+impl<E: SqlEngine> HostStore<E> {
+    pub(crate) fn kept_progress(
+        &self,
+        plan: &TallyPlan,
+        property: &str,
+    ) -> Result<Progress, CellError> {
+        let root = self.read().root_type(&plan.object_type)?.to_owned();
+        let kept = self.kept_tallies.borrow();
+        let root = kept.roots.get(&root);
+        let portions = root.map_or(0, |root| match &root.filled {
+            Filled::Until(None) | Filled::Failed { .. } => 0,
+            Filled::Until(Some(_)) => 1,
+            Filled::All => 2,
+        });
+        let sum = root
+            .and_then(|root| root.tallies.get(plan))
+            .into_iter()
+            .flat_map(|kept| kept.groups.values().flatten())
+            .try_fold(0_i128, |sum, kept| {
+                let every = (0..kept.shown.len()).collect::<Vec<_>>();
+                sum.checked_add(kept.lists.total(Some(property), &every)?.sum?)
+            })
+            .ok_or(CellError::OutOfRange("kept total"))?;
+        let at = kept
+            .at
+            .filter(|_| kept.planned)
+            .and_then(|at| Some((at.commit, kept.external?)));
+        Ok(Progress { portions, sum, at })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
