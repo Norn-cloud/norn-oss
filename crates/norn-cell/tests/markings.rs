@@ -824,6 +824,7 @@ fn check_reveal_policy(number: u16) {
     });
     assert_eq!(res, vec![expected.clone()]);
     assert_eq!(fb.budget_point_reads, 0);
+    s.shrink_memory();
     let (res2, _fb2, st) = norn_cell::test_door::with_batch_budgets_charged(budgets, || {
         reader
             .effective_markings_batch(MAIN_WORLD, &[&record])

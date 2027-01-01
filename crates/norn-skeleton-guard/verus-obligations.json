@@ -1,11 +1,11 @@
 {
   "crates/norn-api/src/auth_lease_core.rs": {
-    "@specification": "097d127099fb80615d37af24397e2ade11c9e192bb35c99bc2d47b414dfb560c",
-    "ended_by": "r => ensures\n    forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|\n        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> iat <= r,\n    previous <= r,\n    previous <= at + 30 && at + 30 <= u64::MAX ==> r <= at + 30,",
+    "@specification": "6acbdd0c104e38b048d6b873fbf24a31244a459429cfb46f5dbf510028bebf9b",
+    "ended_by": "r => ensures\n    forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|\n        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> ended(iat, r),\n    forall|issued: u64| #[trigger] ended(issued, previous) ==> ended(issued, r),\n    forall|issued: u64| #[trigger] ended(issued, r)\n        ==> ended(issued, previous) || issued <= at + 30,",
     "ends_at": "r => ensures\n    forall|now: u64, later: u64|\n        #[trigger] signed.window_spec().admits(now) && now <= later\n            ==> (#[trigger] signed.window_spec().admits(later) <==> later < r),",
     "holds": "r => ensures r == window.admits(now),",
     "issued_at": "r => ensures r == signed.window_spec().issued_spec(),",
-    "outlives": "r => ensures r == (issued > epoch),",
+    "outlives": "r => ensures r == !ended(issued, epoch),",
     "proof:an_ended_sign_in_never_returns": "proof fn an_ended_sign_in_never_returns(exp: u64, iat: u64, nbf: Option<u64>, end: End, earlier: u64, later: u64)\n        requires\n            usable(exp, iat, nbf, end, earlier),\n            earlier <= later,\n            !usable(exp, iat, nbf, end, later),\n        ensures\n            forall|after: u64| later <= after ==> !usable(exp, iat, nbf, end, after),",
     "sign": "r => ensures\n    !window.admits(now) ==> r is None,\n    window.admits(now) ==> r is Some,\n    r matches Some(signed) ==> signed.window_spec() == window && signed.pinned() == pin,",
     "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
@@ -21,9 +21,9 @@
     "proof:a_spent_ticket_weighs_nothing": "proof fn a_spent_ticket_weighs_nothing(ledger: Ledger, ticket: Ticket)\n        requires ledger.adds_up(), ledger.spent(ticket),\n        ensures ledger.weighs(ticket) is None,"
   },
   "crates/norn-api/src/live/frames_core.rs": {
-    "@specification": "6290476b3ca7642c038dcd56f7fd6d00b9d88b0ab4e7db4f52936cd213a5ce8b",
+    "@specification": "05c0ec3736d0123df3902990c563f0764b4b96cf290ca712888655c2227e7954",
     "packing": "r => ensures\n    marked ==> r is Plain,\n    r is Plain ==> marked || head + tail < 256,\n    r is Whole ==> tail < 1_024 || head > 65_535,\n    r is Split ==> head <= 65_535,",
-    "proof:a_head_reads_back": "proof fn a_head_reads_back(head: Seq<u8>, text: Seq<u8>, rest: Seq<u8>)\n        requires\n            head.len() == 5,\n            head[0] == 0,\n            head[1] + 256 * head[2] == text.len(),\n            head[1] + 256 * head[2] + head[3] + 256 * head[4] == 65_535,\n        ensures\n            read_stored_block(head + text + rest) == Some(StoredBlock { last: false, text, rest }),",
+    "proof:heads_read_back": "proof fn heads_read_back()\n        ensures\n            forall|head: Seq<u8>, text: Seq<u8>, rest: Seq<u8>|\n                opens(head, text.len() as int) ==> #[trigger] read_stored_block(head + text + rest)\n                    == Some(StoredBlock { last: false, text, rest }),",
     "stored_head": "r => ensures\n    r is None <==> len > 65_535,\n    r matches Some(head) ==> forall|text: Seq<u8>, rest: Seq<u8>| text.len() == len\n        ==> #[trigger] read_stored_block(head@ + text + rest)\n            == Some(StoredBlock { last: false, text, rest }),"
   },
   "crates/norn-api/src/privacy/projection_core.rs": {
@@ -75,7 +75,7 @@
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
   "crates/norn-api/src/ws_frame_core.rs": {
-    "@specification": "8e7712040ac7fc5920702a6c2ed08bf248e775d62dd20b716d24ce201397c529",
+    "@specification": "a7f7750f51b3235ff072915d435c7da87539ee9d18dd1b7aaa4c80825864a0b6",
     "Written::bytes": "r => ensures r@ == self.text()",
     "gathered": "r => ensures\n    r is None <==> held + more > limit,\n    r matches Some(total) ==> total == held + more,",
     "last_digit": "r => ensures\n    r.0 == value / 256,\n    r.1 == value % 256,",

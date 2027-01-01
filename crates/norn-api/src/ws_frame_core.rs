@@ -264,15 +264,13 @@ verus! {
     }
 
     proof fn two_digits(bytes: Seq<u8>)
-        requires bytes.len() == 2,
-        ensures big_endian(bytes) == bytes[0] * 256 + bytes[1],
+        ensures bytes.len() == 2 ==> big_endian(bytes) == bytes[0] * 256 + bytes[1],
     {
         reveal_with_fuel(big_endian, 3);
     }
 
     proof fn eight_digits(bytes: Seq<u8>)
-        requires bytes.len() == 8,
-        ensures big_endian(bytes) == ((((((bytes[0] * 256 + bytes[1]) * 256 + bytes[2]) * 256
+        ensures bytes.len() == 8 ==> big_endian(bytes) == ((((((bytes[0] * 256 + bytes[1]) * 256 + bytes[2]) * 256
             + bytes[3]) * 256 + bytes[4]) * 256 + bytes[5]) * 256 + bytes[6]) * 256 + bytes[7],
     {
         reveal_with_fuel(big_endian, 9);

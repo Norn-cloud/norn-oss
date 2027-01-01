@@ -697,6 +697,54 @@ fn every_writer_of_one_commit_is_caught_up_only_with_their_own_changes(tc: hegel
     }
 }
 
+#[hegel::test(crate::hegel_cases(200))]
+fn a_pulse_ends_whoever_leaves_during_it(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    let reads = LiveReads::default();
+    let mut session = Screen::open(0, &cell).session;
+    for id in 0..tc.draw(crate::ints(1_u8, 5)) {
+        let path = format!("/v1/objects/demo.Row?limit={}", id + 1);
+        let ask = json!({ "type": "subscribe", "id": id.to_string(), "path": path });
+        session.receive(&reads, &cell, &ask.to_string());
+    }
+    let mut out = session.begin_pulse(&reads, &cell);
+    while !says(out.last(), "current") {
+        for _ in 0..tc.draw(crate::ints(0_u8, 3)) {
+            let leaves = tc.draw(crate::ints(0_u8, 4));
+            let leave = json!({ "type": "unsubscribe", "id": leaves.to_string() });
+            session.receive(&reads, &cell, &leave.to_string());
+        }
+        out = session.next_due(&reads, &cell).unwrap();
+    }
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_page_is_called_current_as_of_its_read(tc: hegel::TestCase) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(0),
+        late: RefCell::default(),
+        waited: RefCell::default(),
+    };
+    let reads = LiveReads::default();
+    let mut screens = [0, 0].map(|who| Screen::open(who, &busy));
+    for screen in &mut screens {
+        screen.subscribe(&busy.cell, &reads, false);
+    }
+    let mut read_at = busy.now_ms();
+    for _ in 0..tc.draw(crate::ints(1_usize, 12)) {
+        *busy.waited.borrow_mut() += tc.draw(crate::ints(0_u64, 400));
+        let asked = *busy.cell.1.borrow();
+        let screen = &mut screens[tc.draw(crate::ints(0_usize, 1))];
+        let out = screen.session.pulse(&reads, &busy);
+        screen.take(&busy.cell, out);
+        if *busy.cell.1.borrow() != asked {
+            read_at = busy.now_ms();
+        }
+        assert_eq!(screen.at, read_at);
+    }
+}
+
 #[hegel::test(crate::hegel_cases(100))]
 fn a_screen_that_returns_during_a_moving_read_is_not_told_its_answer_is_current(
     tc: hegel::TestCase,

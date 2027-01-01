@@ -75,6 +75,10 @@ impl Inbox {
         }
     }
 
+    pub(super) fn is_full(&self) -> bool {
+        self.arrived().messages.len() >= MAX_WAITING_MESSAGES
+    }
+
     pub(super) fn take(&self, keeps_up: bool) -> Option<String> {
         let mut arrived = self.arrived();
         let place = if keeps_up {

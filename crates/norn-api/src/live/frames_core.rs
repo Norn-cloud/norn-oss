@@ -33,18 +33,26 @@ verus! {
         }
     }
 
-    proof fn a_head_reads_back(head: Seq<u8>, text: Seq<u8>, rest: Seq<u8>)
-        requires
-            head.len() == 5,
-            head[0] == 0,
-            head[1] + 256 * head[2] == text.len(),
-            head[1] + 256 * head[2] + head[3] + 256 * head[4] == 65_535,
+    spec fn opens(head: Seq<u8>, length: int) -> bool {
+        &&& head.len() == 5
+        &&& head[0] == 0
+        &&& head[1] + 256 * head[2] == length
+        &&& head[1] + 256 * head[2] + head[3] + 256 * head[4] == 65_535
+    }
+
+    proof fn heads_read_back()
         ensures
-            read_stored_block(head + text + rest) == Some(StoredBlock { last: false, text, rest }),
+            forall|head: Seq<u8>, text: Seq<u8>, rest: Seq<u8>|
+                opens(head, text.len() as int) ==> #[trigger] read_stored_block(head + text + rest)
+                    == Some(StoredBlock { last: false, text, rest }),
     {
-        let bytes = head + text + rest;
-        assert(bytes.subrange(5, 5 + text.len() as int) =~= text);
-        assert(bytes.subrange(5 + text.len() as int, bytes.len() as int) =~= rest);
+        assert forall|head: Seq<u8>, text: Seq<u8>, rest: Seq<u8>|
+            opens(head, text.len() as int) implies #[trigger] read_stored_block(head + text + rest)
+                == Some(StoredBlock { last: false, text, rest }) by {
+            let bytes = head + text + rest;
+            assert(bytes.subrange(5, 5 + text.len() as int) =~= text);
+            assert(bytes.subrange(5 + text.len() as int, bytes.len() as int) =~= rest);
+        }
     }
 }
 
@@ -63,11 +71,7 @@ pub(crate) fn stored_head(len: u32) -> Option<[u8; 5]> {
     let head = Some([0, low, high, not_low, not_high]);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|text: Seq<u8>, rest: Seq<u8>| text.len() == len implies
-            #[trigger] read_stored_block(head.unwrap()@ + text + rest)
-                == Some(StoredBlock { last: false, text, rest }) by {
-            a_head_reads_back(head.unwrap()@, text, rest);
-        }
+        heads_read_back();
     }
     head
 }

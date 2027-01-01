@@ -174,9 +174,12 @@ impl Memory {
             Arc::new(Shared::new(format!(r#""ops":{ops}}}"#), marked))
         });
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        known.changes.retain(|change| {
-            change.before.strong_count() > 0 && change.after.strong_count() > 0 && !same(change)
-        });
+        if let Some(change) = known.changes.iter().find(|change| same(change)) {
+            return change.ops.as_ref().map(Arc::clone);
+        }
+        known
+            .changes
+            .retain(|change| change.before.strong_count() > 0 && change.after.strong_count() > 0);
         known.changes.push_back(Change {
             before: Arc::downgrade(from),
             after: Arc::downgrade(to),

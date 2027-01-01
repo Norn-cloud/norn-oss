@@ -310,21 +310,21 @@ async fn drive(actor: Arc<CellActor>, live: Arc<Live>, scope: CellScope) {
             })
             .await;
         match paused.ok().flatten() {
-            Some(Pause::More) => {}
+            Some(Pause::More) => continue,
             Some(Pause::Until(at)) => {
                 let wakes = live.began.checked_add(Duration::from_millis(at));
                 tokio::select! {
                     () = live.rung.notified() => {}
                     () = sleep_until(wakes.unwrap_or_else(Instant::now)), if wakes.is_some() => {}
                 }
+                continue;
             }
-            Some(Pause::Empty) => {
-                if live.room.may_rest() {
-                    driving.rested = true;
-                    return;
-                }
-            }
+            Some(Pause::Empty) => {}
             None => live.room.close_all(UNAVAILABLE.0, UNAVAILABLE.1),
+        }
+        if live.room.may_rest() {
+            driving.rested = true;
+            return;
         }
     }
 }

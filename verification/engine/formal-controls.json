@@ -2558,9 +2558,9 @@
       "name": "swap-read-length",
       "law": "execution-refinement",
       "module": "crates/norn-api/src/ws_frame_core.rs",
-      "function": "number",
-      "before": "saturating_mul(256).saturating_add(u64::from(*byte))",
-      "after": "saturating_add(u64::from(*byte).saturating_mul(256))"
+      "function": "read_head",
+      "before": "number(bytes, 2, digits)",
+      "after": "number(bytes, 3, 1).saturating_mul(256).saturating_add(number(bytes, 2, 1))"
     },
     {
       "name": "swap-written-length",
