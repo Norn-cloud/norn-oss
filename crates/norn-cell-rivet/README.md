@@ -211,9 +211,9 @@ To change the signing key:
 After you restore the whole engine from a backup:
 
 1. Stop the original engine and its runners for good. A restored cell is the same as its original, so nothing else can tell them apart. Two that both hold certificates both run timers and send work.
-2. Choose a new deployment name. Set it on every runner and in `SETTINGS`. Cells with an older certificate now refuse to act.
+2. Choose a new deployment name. Set it on every runner and in `SETTINGS` before any runner connects to the restored engine. Cells with an older certificate now refuse to act.
 3. Run `norn-homes SETTINGS rehome OLD_DEPLOYMENT`, check the list, then run it again with `--apply`. A list with another old name needs one more run with that name.
-4. Start `watch`.
+4. Start `watch`. It certifies cells that never had a certificate.
 
 `rehome` with the current deployment name also brings back cells whose signing key was dropped too early. `sweep` and `watch` never replace a certificate from another deployment or an unknown key. A certificate that names another actor or namespace, or that can't be read, stays refused, so one cell's store can't be moved into another actor.
 

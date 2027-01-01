@@ -546,10 +546,7 @@ impl Home {
         }
         let facts = stored.facts(trust(), &place, lineage(ctx, &place, &stored), enforced());
         let certified = matches!(facts.paper, Paper::Own(_));
-        let waiting = held.as_deref().is_none_or(|standing| {
-            matches!(standing, Standing::Refused | Standing::Uncertified(_))
-        });
-        if offered.is_some() || (certified && waiting) {
+        if offered.is_some() || (certified && !seated(held.as_deref())) {
             *held = Some(Arc::new(standing(facts)));
         }
         let standing = held.as_deref().map_or("refused", Standing::name).to_owned();
@@ -582,6 +579,13 @@ async fn current_standing<A: Actor>(ctx: &Ctx<A>) -> Result<Standing> {
     let (place, stored) = (place(ctx), stored(ctx).await?);
     let chain = lineage(ctx, &place, &stored);
     Ok(standing(stored.facts(trust(), &place, chain, enforced())))
+}
+
+const fn seated(held: Option<&Standing>) -> bool {
+    match held {
+        Some(Standing::Main(_) | Standing::Preview) => true,
+        Some(Standing::Uncertified(_) | Standing::Refused) | None => false,
+    }
 }
 
 fn standing(facts: Facts) -> Standing {
@@ -703,8 +707,8 @@ mod laws {
     use tokio::sync::Mutex;
 
     use super::{
-        HomeCertificate, HomeMove, HomeTrust, Kind, Lineage, Paper, Place, SCHEMA, Stored,
-        accepted, read_home_row,
+        CertRetry, HomeCertificate, HomeMove, HomeTrust, Kind, Lineage, MainExecution, Paper, Place,
+        SCHEMA, Standing, Stored, accepted, read_home_row, seated,
     };
 
     const DEPLOYMENT: &str = "prod";
@@ -1413,6 +1417,22 @@ mod laws {
         crate::check_oracle(cases, |(kind, existing, flaw, on)| {
             check_move(kind, existing, flaw, on)
         })
+    }
+
+    #[test]
+    fn a_saved_certificate_ends_every_standing_that_waits_for_one() {
+        let main = Standing::Main(MainExecution(()));
+        let waiting = Standing::Uncertified(CertRetry(()));
+        let held = [
+            (Some(&main), true),
+            (Some(&Standing::Preview), true),
+            (Some(&waiting), false),
+            (Some(&Standing::Refused), false),
+            (None, false),
+        ];
+        for (standing, done) in held {
+            assert_eq!(seated(standing), done, "{standing:?}");
+        }
     }
 
     #[derive(Default)]
