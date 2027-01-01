@@ -744,7 +744,7 @@ impl Desk {
         let asked = (&authority, nothing);
         let shown = super::kept_tallies::kept_plans(store, asked)?;
         assert_eq!(shown.iter().any(|shown| *shown), kept);
-        let _rows = super::kept_tallies::same_as_full_scan(store, asked, saved)?;
+        let _rows = super::kept_tallies::same_as_full_scan(store, asked, &[], saved)?;
         Ok(())
     }
 
@@ -791,22 +791,17 @@ impl Desk {
     }
 
     fn same_as_full_count(&mut self) -> Outcome<usize> {
-        let counted = self.beside_as_full_count(0)?;
-        if self.both {
-            assert_eq!(self.beside_as_full_count(1)?, counted);
-        }
-        Ok(counted)
-    }
-
-    fn beside_as_full_count(&mut self, reader: usize) -> Outcome<usize> {
         let markings = MARKS
             .map(|id| serde_json::from_value::<MarkingIr>(marking(id)))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
         let store = self.store.as_ref().ok_or("the store is closed")?;
         let (source, readers) = self.beside.as_mut().ok_or("no reads beside the saves")?;
-        let beside = readers.get_mut(reader).ok_or("reader")?;
-        let _definitions = source.begin(beside, Duration::from_secs(600))?;
+        let asked = if self.both { readers.len() } else { 1 };
+        let beside = readers.get_mut(..asked).ok_or("reader")?;
+        for reader in &mut *beside {
+            let _definitions = source.begin(reader, Duration::from_secs(600))?;
+        }
         let mut saved = Vec::new();
         for object_type in TYPES {
             let rows = store
@@ -834,26 +829,26 @@ impl Desk {
             for scope in READER_SCOPES {
                 let roles =
                     BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.to_owned()]))]);
-                let [authority, authority_beside] = [store, &*beside].map(|store| {
+                let allowed = |store: &HostStore| {
                     store.issue_caller_authority(AuthorityGrants {
                         principal: "reader".to_owned(),
                         clearance: clearance.clone(),
                         roles: roles.clone(),
                         declassifications: BTreeSet::new(),
                     })
-                });
+                };
+                let authority = allowed(store);
+                let asking = beside
+                    .iter()
+                    .map(|reader| (reader, allowed(reader)))
+                    .collect::<Vec<_>>();
                 let mut read = if scope == SCOPE {
-                    let read = super::kept_tallies::same_as_full_scan(
+                    super::kept_tallies::same_as_full_scan(
                         store,
                         (&authority, &reveals),
+                        &asking,
                         &saved,
-                    )?;
-                    let kept = super::kept_tallies::kept_plans(store, (&authority, &reveals))?;
-                    let asked = (&authority_beside, reveals.as_slice());
-                    let shown = super::kept_tallies::kept_plans(beside, asked)?;
-                    assert_eq!(shown, kept, "the kept totals beside the saves");
-                    let _rows = super::kept_tallies::same_as_full_scan(beside, asked, &saved)?;
-                    read
+                    )?
                 } else {
                     BTreeMap::new()
                 };
@@ -863,14 +858,24 @@ impl Desk {
                     for hidden in [None, Some(MEMO), Some(PAPER)] {
                         let reads = |name: &str, _: &str| (hidden != Some(name), true);
                         let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
-                        let read =
-                            beside.kept_total(&authority_beside, &reveals, object_type, reads)?;
-                        if kept == TotalState::Counting && read == TotalState::Counting {
+                        let mut told = vec![kept];
+                        for (reader, authority) in &asking {
+                            told.push(reader.kept_total(
+                                authority,
+                                &reveals,
+                                object_type,
+                                reads,
+                            )?);
+                        }
+                        if told.iter().all(|total| *total == TotalState::Counting) {
                             continue;
                         }
-                        if kept != TotalState::Counting {
+                        if told.first() != Some(&TotalState::Counting) {
                             counted = counted.saturating_add(1);
-                            assert_eq!(read, kept, "beside the saves: {object_type} {scope}");
+                            assert!(
+                                !told.contains(&TotalState::Counting),
+                                "beside the saves: {object_type} {scope}"
+                            );
                         }
                         if classified.is_none() {
                             classified =
@@ -890,12 +895,17 @@ impl Desk {
                             }
                         }
                         let full = TotalState::Counted(full);
-                        assert_eq!(read, full, "{object_type} {scope} {reveals:?} {hidden:?}");
+                        for total in told.iter().filter(|told| **told != TotalState::Counting) {
+                            assert_eq!(
+                                *total, full,
+                                "{object_type} {scope} {reveals:?} {hidden:?}"
+                            );
+                        }
                     }
                 }
             }
         }
-        assert!(beside.end_snapshot());
+        assert!(beside.iter().all(HostStore::end_snapshot));
         Ok(counted)
     }
 }
