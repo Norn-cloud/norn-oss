@@ -11,7 +11,7 @@ import {
   writeErrLine,
   writeLine,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, ensureNextest, prepareInterop, runDocTests, stripCacheCredentials, withNativeCache } from "./task-env.ts"
+import { defaultCargoTargetDir, ensureNextest, prepareInterop, runDocTests, testRunEnv, withNativeCache } from "./task-env.ts"
 
 const CANONICAL_PKGS = ["norn-canonical", "norn-ir", "norn-checker"] as const
 const DATAFUSION_PKGS = ["norn-olap-datafusion", "norn-api", "norn-cell"] as const
@@ -99,7 +99,7 @@ export function runFeatures(argv: readonly string[]): Effect.Effect<number, AppE
               "cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", ...selection,
             ] as const
             yield* runInheritChecked([...nextest, "--no-run"], { cwd, env: runEnv })
-            yield* runInheritChecked([...nextest, "--no-fail-fast"], { cwd, env: stripCacheCredentials(runEnv) })
+            yield* runInheritChecked([...nextest, "--no-fail-fast"], { cwd, env: testRunEnv(runEnv) })
           }
           const docCode = yield* runDocTests(
             ["cargo", "test", "--locked", "--doc", "-p", "norn-ir", "--features", "serde_json/arbitrary_precision"],

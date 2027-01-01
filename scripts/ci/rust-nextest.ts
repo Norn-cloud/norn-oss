@@ -18,7 +18,7 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 import { type CargoFeatureResolver, cargoArgs, shardPackages, workspacePackages } from "./affected.ts"
-import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop, stripCacheCredentials } from "./task-env.ts"
+import { compilerReportEnv, defaultCargoTargetDir, ensureNextest, prepareInterop, testRunEnv } from "./task-env.ts"
 import { recordPath, shardExpectedPath, shardRecordPath } from "./test-report.ts"
 import { buildRustNextestFilter, resolveEffectiveTestTier, scanWorkspaceTests } from "./test-tiers.ts"
 
@@ -284,7 +284,7 @@ export function runRustNextest(argv: readonly string[]): Effect.Effect<number, A
         if (buildCode !== 0) {
           return buildCode
         }
-        const runEnv = stripCacheCredentials(env)
+        const runEnv = testRunEnv(env)
         if (partition !== null) {
           const listRes = yield* runCapture(buildNextestListArgs(shard, plan, tierFilter), { cwd, env: runEnv })
           if (listRes.exitCode !== 0) {

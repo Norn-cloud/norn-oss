@@ -12,7 +12,7 @@ import {
   runMain,
   withTempDir,
 } from "./lib/runtime.ts"
-import { checksCacheEnv, defaultCargoTargetDir, ensureTool, stripCacheCredentials } from "./task-env.ts"
+import { checksCacheEnv, defaultCargoTargetDir, ensureTool, testRunEnv } from "./task-env.ts"
 
 function buildThenTest(
   lane: string,
@@ -24,7 +24,7 @@ function buildThenTest(
     const env = yield* checksCacheEnv(lane, opts)
     const built = yield* runInherit([...cargo, "--no-run"], { cwd: opts.cwd, env })
     if (built !== 0) return built
-    return yield* runInherit([...cargo, ...testArgs], { cwd: opts.cwd, env: stripCacheCredentials(env) })
+    return yield* runInherit([...cargo, ...testArgs], { cwd: opts.cwd, env: testRunEnv(env) })
   })
 }
 
@@ -96,7 +96,7 @@ export function runWasmParity(argv: readonly string[]): Effect.Effect<number, Ap
         if (mode === "all" || mode === "--compare-checker") {
           const code = yield* runInherit(
             ["node", "crates/norn-checker-wasm/tests/parity/parity.mjs", checkerPkg, checkerOut],
-            { cwd, env: runEnv },
+            { cwd, env: testRunEnv(runEnv) },
           )
           if (code !== 0) return code
         }
@@ -110,7 +110,7 @@ export function runWasmParity(argv: readonly string[]): Effect.Effect<number, Ap
               cellOut,
               join(cwd, "target/moon/wasm/cell-conformance"),
             ],
-            { cwd, env: runEnv },
+            { cwd, env: testRunEnv(runEnv) },
           )
           if (code !== 0) return code
         }

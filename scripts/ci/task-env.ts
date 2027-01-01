@@ -51,12 +51,18 @@ export function stripCacheCredentials(env: EnvMap): EnvMap {
   return cleaned
 }
 
+export function testRunEnv(env: EnvMap): EnvMap {
+  const cleaned: EnvMap = { ...stripCacheCredentials(env) }
+  delete cleaned.MBX_STATS_REPORT
+  return cleaned
+}
+
 export function docTestWrapper(rustdoc: string, log: string): string {
   const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
   return [
     "#!/bin/sh",
     `case " $* " in *" --test "*) echo run >> ${quote(log)} ;; esac`,
-    `exec env ${CACHE_CREDENTIAL_KEYS.map(key => `-u ${key}`).join(" ")} ${quote(rustdoc)} "$@"`,
+    `exec env ${[...CACHE_CREDENTIAL_KEYS, "MBX_SOCKET"].map(key => `-u ${key}`).join(" ")} ${quote(rustdoc)} "$@"`,
     "",
   ].join("\n")
 }
@@ -78,7 +84,7 @@ export function runDocTests(
         env: { ...env, RUSTDOC: wrapper },
       })
       const runs = (yield* readFileText(log)).split("\n").filter(line => line !== "").length
-      yield* writeLine(`Doc tests of ${runs} crates ran in a separate environment`)
+      yield* writeLine(`rustdoc --test calls in a separate environment: ${runs}`)
       return code
     }),
   )
