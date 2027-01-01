@@ -965,6 +965,11 @@ fn a_failed_fill_starts_from_nothing(tc: &TestCase) -> Outcome<()> {
     desk.save_record(draw(tc, SEEDED..RECORDS), "seed", &[])?;
     let _counted = desk.same_as_full_count()?;
     super::kept_tallies::fill_some(desk.store()?, draw(tc, 0..4_usize))?;
+    for _ in 0..draw(tc, 1..4_usize) {
+        let end = draw(tc, 1..5_usize).saturating_mul(50);
+        let record = end.saturating_sub(draw(tc, 0..2_usize));
+        desk.save_record(record, &draw(tc, "[a-z]{1,4}"), &[])?;
+    }
     desk.write(tc)?;
     let _counted = desk.same_as_full_count()?;
     super::kept_tallies::fill(desk.store()?)?;

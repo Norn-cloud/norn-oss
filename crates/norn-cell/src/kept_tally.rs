@@ -12,7 +12,7 @@ use crate::read::{ClassifiedRecord, HostReader};
 use crate::store::CommitBatch;
 use crate::{HostStore, MAIN_WORLD, ObjectRecord};
 
-const FILL_WINDOW: usize = if cfg!(test) { 3 } else { 128 };
+const FILL_WINDOW: usize = if cfg!(test) { 50 } else { 128 };
 const BUCKETS_PER_GROUP: usize = if cfg!(test) { 64 } else { 512 };
 const BUCKETS: usize = 65_536;
 const TALLIES_PER_TYPE: usize = 16;
