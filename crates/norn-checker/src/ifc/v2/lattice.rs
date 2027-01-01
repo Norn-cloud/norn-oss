@@ -109,6 +109,17 @@ impl LabelCatalog {
         Ok(self.normalize(&label))
     }
 
+    pub fn reading_label<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a MarkingId>,
+    ) -> Result<LabelSet, UnknownMarking> {
+        let ids: BTreeSet<&MarkingId> = ids.into_iter().collect();
+        let mut label = self.label(ids.iter().copied())?;
+        let untrusted = ids.into_iter().filter(|id| self.untrusted(id));
+        label.overflow.extend(untrusted.cloned());
+        Ok(self.normalize(&label))
+    }
+
     #[must_use]
     pub fn closed_label<'a>(&self, ids: impl IntoIterator<Item = &'a MarkingId>) -> LabelSet {
         let (known, unknown): (Vec<_>, Vec<_>) = ids
@@ -136,10 +147,21 @@ impl LabelCatalog {
             && (!from.local_only || to.local_only)
             && integrity_flows_to(from.integrity, to.integrity)
             && super::coverage_core::covers_bits(from.bits, to.bits, &self.closure)
-            && from.overflow.iter().all(|child| {
-                self.ids(to)
-                    .any(|grant| flow_core::covers(grant.as_str(), child.as_str()))
-            })
+            && from
+                .overflow
+                .iter()
+                .all(|child| self.ids(to).any(|grant| self.covers(grant, child)))
+    }
+
+    fn untrusted(&self, id: &MarkingId) -> bool {
+        self.entries
+            .get(id)
+            .is_some_and(|entry| matches!(entry.integrity, IntegrityLevel::Untrusted))
+    }
+
+    fn covers(&self, grant: &MarkingId, child: &MarkingId) -> bool {
+        flow_core::covers(grant.as_str(), child.as_str())
+            && (self.untrusted(child) || !self.untrusted(grant))
     }
 
     #[must_use]
@@ -177,9 +199,8 @@ impl LabelCatalog {
         }
         let ids: BTreeSet<&MarkingId> = self.ids(label).collect();
         let strictly_covered = |child: &MarkingId| {
-            ids.iter().any(|parent| {
-                *parent != child && flow_core::covers(parent.as_str(), child.as_str())
-            })
+            ids.iter()
+                .any(|parent| *parent != child && self.covers(parent, child))
         };
         let bits = set_bits(label.bits).fold(0, |mask, bit| {
             let covered = usize::try_from(bit)
@@ -283,6 +304,69 @@ mod tests {
             );
             assert_eq!(label.level, 4);
             assert!(label.overflow.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_reading_label_follows_name_severity_trust_and_place() {
+        let declared = [
+            ("pii", "desk", MarkingSeverity::Critical, false, false),
+            ("pii.phone", "local_only", MarkingSeverity::Low, false, true),
+            ("pii.raw", "untrusted", MarkingSeverity::Low, true, false),
+            ("local_only.note", "desk", MarkingSeverity::Low, false, true),
+            ("untrusted.a", "desk", MarkingSeverity::Low, true, false),
+            ("untrusted.a.x", "desk", MarkingSeverity::High, true, false),
+            ("yard", "untrusted", MarkingSeverity::High, true, false),
+            ("yard.c", "desk", MarkingSeverity::Low, false, false),
+        ];
+        let named = declared.map(|(id, category, severity, _, _)| MarkingIr {
+            category: category.to_owned(),
+            ..marking(id, severity)
+        });
+        let filler = (0..64).map(|n| marking(&format!("a{n:02}"), MarkingSeverity::Low));
+        let wide: Vec<_> = filler.chain(named.clone()).collect();
+        let catalogs = [LabelCatalog::new(&named), LabelCatalog::new(&wide)];
+        let chosen = |selected: u8| {
+            declared
+                .into_iter()
+                .enumerate()
+                .filter(move |(index, _)| selected & (1_u8 << index) != 0)
+                .map(|(_, entry)| entry)
+        };
+        let under = |parent: &str, child: &str| {
+            child
+                .strip_prefix(parent)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('.'))
+        };
+        let opens = |needed: u8, held: u8| {
+            chosen(needed).all(|(id, _, severity, untrusted, local)| {
+                chosen(held)
+                    .any(|(grant, _, _, other, _)| under(grant, id) && (untrusted || !other))
+                    && chosen(held).any(|(_, _, most, _, _)| most >= severity)
+                    && (!untrusted || chosen(held).any(|(_, _, _, other, _)| other))
+                    && (!local || chosen(held).any(|(_, _, _, _, other)| other))
+            })
+        };
+        norn_testkit::finite::check_property(0_u8..=255, |needed| {
+            for catalog in &catalogs {
+                let read = |selected: u8| {
+                    let ids: Vec<_> = chosen(selected)
+                        .map(|(id, ..)| MarkingId(id.to_owned()))
+                        .collect();
+                    catalog.reading_label(&ids).expect("declared")
+                };
+                let field = read(needed);
+                assert_eq!(catalog.normalize(&field), field);
+                for held in 0_u8..=255 {
+                    let rights = read(held);
+                    assert_eq!(
+                        catalog.flows_to(&field, &rights),
+                        opens(needed, held),
+                        "{needed:08b} {held:08b}"
+                    );
+                    assert_eq!(catalog.join(&field, &rights), read(needed | held));
+                }
+            }
         });
     }
 

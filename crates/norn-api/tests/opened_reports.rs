@@ -686,3 +686,144 @@ fn a_marking_on_one_field_closes_what_it_decides_and_tells_no_value(tc: hegel::T
     let checked = check_fields(&items, sources).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{sources} {items:?}");
 }
+
+const FIELD_MARKINGS: [(&str, &str, &str); 3] = [
+    ("treasury.first", "untrusted", "low"),
+    ("treasury.second", "untrusted", "high"),
+    ("treasury.third", "treasury", "critical"),
+];
+
+fn held_markings(chosen: usize) -> Vec<&'static str> {
+    FIELD_MARKINGS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| chosen & (1_usize << index) != 0)
+        .map(|(_, (id, _, _))| *id)
+        .collect()
+}
+
+fn marked_columns() -> Result<Vec<Value>, Failure> {
+    let mut documents: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
+    let declared = documents[0]["payload"]["markings"]
+        .as_array_mut()
+        .ok_or("no markings")?;
+    declared.extend(FIELD_MARKINGS.map(|(id, category, severity)| {
+        json!({
+            "id": id, "label": id, "severity": severity, "category": category,
+            "mask": {"kind": "null"}
+        })
+    }));
+    let columns: Vec<String> = (1..8).map(|chosen| format!("field_{chosen}")).collect();
+    let vault = &mut documents[2]["payload"];
+    for (chosen, column) in (1_usize..).zip(&columns) {
+        let marks = json!(held_markings(chosen));
+        vault["objectType"]["properties"]
+            .as_array_mut()
+            .ok_or("no properties")?
+            .push(json!({"id": column, "type": {"kind": "integer"}, "markings": marks}));
+        vault["extensions"][EXTENSION]["object"]["properties"][column] =
+            json!({"type": {"kind": "int", "lo": 0, "hi": 1000}, "markings": marks});
+    }
+    vault["objectType"]["properties"]
+        .as_array_mut()
+        .ok_or("no properties")?
+        .push(json!({"id": "copied", "type": {"kind": "integer"}}));
+    vault["extensions"][EXTENSION]["object"]["properties"]["copied"] =
+        json!({"type": {"kind": "int", "lo": 0, "hi": 1000}});
+    vault["extensions"][EXTENSION]["views"] = columns
+        .iter()
+        .map(String::as_str)
+        .chain(["copied"])
+        .map(|column| view(&format!("treasury.{column}"), &["label", column]))
+        .collect();
+    let access = &mut documents[4]["payload"];
+    for chosen in 0..8 {
+        let role = json!(format!("reader_{chosen}"));
+        access["extensions"][EXTENSION]["access"]["roles"]
+            .as_array_mut()
+            .ok_or("no roles")?
+            .push(role.clone());
+        let rules = access["rules"].as_array_mut().ok_or("no rules")?;
+        rules
+            .iter_mut()
+            .find(|rule| rule["ruleId"] == json!("read_Vault"))
+            .and_then(|rule| rule.pointer_mut("/allOf/0/role/anyOf"))
+            .and_then(Value::as_array_mut)
+            .ok_or("no read rule")?
+            .push(role.clone());
+        let marks = held_markings(chosen);
+        if marks.is_empty() {
+            continue;
+        }
+        rules.push(json!({
+            "ruleId": format!("reveal_{chosen}"), "actions": ["norn.reveal"],
+            "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]},
+            "allOf": [{"role": {"anyOf": [role]}}, {"marking": {"anyOf": marks}}]
+        }));
+        access["extensions"][EXTENSION]["access"]["reveal"][format!("reader_{chosen}")] =
+            json!(marks);
+    }
+    Ok(documents)
+}
+
+fn opened_columns(path: &Path, field: usize) -> Result<CellRuntime<NativeEngine>, Failure> {
+    drop(opened(path, &marked_columns()?)?);
+    let row = |copied: i64| {
+        let values = [
+            ("label", "main".into()),
+            ("balance", 7_i64.into()),
+            ("copied", copied.into()),
+            ("field_1", 1_i64.into()),
+            ("field_2", 2_i64.into()),
+            ("field_3", 3_i64.into()),
+            ("field_4", 4_i64.into()),
+            ("field_5", 5_i64.into()),
+            ("field_6", 6_i64.into()),
+            ("field_7", 7_i64.into()),
+        ];
+        put_row(VAULT, "main", values)
+    };
+    for (tick, copied) in [(1, 0), (2, i64::try_from(field)?)] {
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
+        let mut batch = writes(demo_scope().key(), time, vec![row(copied)]);
+        if copied > 0 {
+            let read = FactExpectation {
+                key: FactKey::new(VAULT, "main"),
+                expected: FactVersion(1),
+            };
+            batch.marking_property_reads = vec![(read, vec![format!("field_{field}")])];
+        }
+        drop(commit_owned(kept(path)?, &batch)?);
+    }
+    opened(path, &[])
+}
+
+#[test]
+fn an_opened_report_needs_every_marking_of_its_fields() -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    norn_testkit::finite::check_oracle(1_usize..8, |field| -> Result<(), Failure> {
+        let own = format!("field_{field}");
+        let runtime = opened_columns(&directory.path().join(&own), field)?;
+        for (held, column) in (0_usize..8).flat_map(|held| [(held, own.as_str()), (held, "copied")])
+        {
+            let body = json!({
+                "views": [{"viewId": format!("treasury.{column}")}],
+                "purpose": "audit", "idempotencyKey": column
+            });
+            let (status, answer) = told(&runtime, &format!("reader_{held}"), REVEAL, Some(&body));
+            if field & !held == 0 {
+                let mut row = json!({"label": "main"});
+                row[column] = json!(field);
+                assert_eq!((status, &answer["views"][0]["rows"]), (200, &json!([row])));
+            } else {
+                assert_eq!(
+                    (status, &answer["code"]),
+                    (403, &json!("view.withheld")),
+                    "{column} {held:03b} {field:03b}"
+                );
+            }
+        }
+        Ok(())
+    })
+}
