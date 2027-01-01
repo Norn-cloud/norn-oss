@@ -738,7 +738,6 @@
       "decision_actions_load_but_cannot_run_locally",
       "dotted_hierarchy_query_ifc_and_unknown_markings_fail_closed",
       "link_hops_and_unbound_slice_links_fail_closed",
-      "local_preflight_equals_the_server_and_its_preview_equals_the_commit",
       "named_writes_need_the_server_catalog_before_preview_or_commit",
       "preflight_never_reuses_an_unreadable_or_deleted_replay_slot",
       "registry_targets_without_a_core_declaration_defer_to_the_live_contract",

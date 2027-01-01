@@ -1,6 +1,9 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
+import { ISO_4217, ISO_4217_CODE_SET } from "../../core/src/currencies.ts"
 import { Agent, AgentRole, Resource, EconomicEvent, Commitment, LedgerEffect } from "../rea/rea.ts"
+
+export { ISO_4217, ISO_4217_CODE_SET }
 
 export const Catalog = Norn.interfaceType({
   name: "canon.Catalog", title: "Catalog metadata, never stock", version: "0.1.0",
@@ -23,59 +26,6 @@ export const PartyRole = Norn.type({
     { id: "counterparty", target: Party, cardinality: { to: "one", from: "many" } },
   ],
 })
-export const ISO_4217 = [
-  "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BHD", "BIF",
-  "BMD", "BND", "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHE", "CHF",
-  "CHW", "CLF", "CLP", "CNY", "COP", "COU", "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD",
-  "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD",
-  "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES",
-  "KGS", "KHR", "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD", "LSL", "LYD",
-  "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MXV", "MYR",
-  "MZN", "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN",
-  "PYG", "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE",
-  "SOS", "SRD", "SSP", "STN", "SVC", "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD",
-  "TWD", "TZS", "UAH", "UGX", "USD", "USN", "UYI", "UYU", "UYW", "UZS", "VED", "VES", "VND", "VUV",
-  "WST", "XAD", "XAF", "XAG", "XAU", "XBA", "XBB", "XBC", "XBD", "XCD", "XCG", "XDR", "XOF", "XPD",
-  "XPF", "XPT", "XSU", "XUA", "YER", "ZAR", "ZMW", "ZWG",
-] as const
-export const ISO_4217_CODE_SET = [
-  { value: "AED" }, { value: "AFN" }, { value: "ALL" }, { value: "AMD" }, { value: "AOA" },
-  { value: "ARS" }, { value: "AUD" }, { value: "AWG" }, { value: "AZN" }, { value: "BAM" },
-  { value: "BBD" }, { value: "BDT" }, { value: "BHD" }, { value: "BIF" }, { value: "BMD" },
-  { value: "BND" }, { value: "BOB" }, { value: "BOV" }, { value: "BRL" }, { value: "BSD" },
-  { value: "BTN" }, { value: "BWP" }, { value: "BYN" }, { value: "BZD" }, { value: "CAD" },
-  { value: "CDF" }, { value: "CHE" }, { value: "CHF" }, { value: "CHW" }, { value: "CLF" },
-  { value: "CLP" }, { value: "CNY" }, { value: "COP" }, { value: "COU" }, { value: "CRC" },
-  { value: "CUP" }, { value: "CVE" }, { value: "CZK" }, { value: "DJF" }, { value: "DKK" },
-  { value: "DOP" }, { value: "DZD" }, { value: "EGP" }, { value: "ERN" }, { value: "ETB" },
-  { value: "EUR" }, { value: "FJD" }, { value: "FKP" }, { value: "GBP" }, { value: "GEL" },
-  { value: "GHS" }, { value: "GIP" }, { value: "GMD" }, { value: "GNF" }, { value: "GTQ" },
-  { value: "GYD" }, { value: "HKD" }, { value: "HNL" }, { value: "HTG" }, { value: "HUF" },
-  { value: "IDR" }, { value: "ILS" }, { value: "INR" }, { value: "IQD" }, { value: "IRR" },
-  { value: "ISK" }, { value: "JMD" }, { value: "JOD" }, { value: "JPY" }, { value: "KES" },
-  { value: "KGS" }, { value: "KHR" }, { value: "KMF" }, { value: "KPW" }, { value: "KRW" },
-  { value: "KWD" }, { value: "KYD" }, { value: "KZT" }, { value: "LAK" }, { value: "LBP" },
-  { value: "LKR" }, { value: "LRD" }, { value: "LSL" }, { value: "LYD" }, { value: "MAD" },
-  { value: "MDL" }, { value: "MGA" }, { value: "MKD" }, { value: "MMK" }, { value: "MNT" },
-  { value: "MOP" }, { value: "MRU" }, { value: "MUR" }, { value: "MVR" }, { value: "MWK" },
-  { value: "MXN" }, { value: "MXV" }, { value: "MYR" }, { value: "MZN" }, { value: "NAD" },
-  { value: "NGN" }, { value: "NIO" }, { value: "NOK" }, { value: "NPR" }, { value: "NZD" },
-  { value: "OMR" }, { value: "PAB" }, { value: "PEN" }, { value: "PGK" }, { value: "PHP" },
-  { value: "PKR" }, { value: "PLN" }, { value: "PYG" }, { value: "QAR" }, { value: "RON" },
-  { value: "RSD" }, { value: "RUB" }, { value: "RWF" }, { value: "SAR" }, { value: "SBD" },
-  { value: "SCR" }, { value: "SDG" }, { value: "SEK" }, { value: "SGD" }, { value: "SHP" },
-  { value: "SLE" }, { value: "SOS" }, { value: "SRD" }, { value: "SSP" }, { value: "STN" },
-  { value: "SVC" }, { value: "SYP" }, { value: "SZL" }, { value: "THB" }, { value: "TJS" },
-  { value: "TMT" }, { value: "TND" }, { value: "TOP" }, { value: "TRY" }, { value: "TTD" },
-  { value: "TWD" }, { value: "TZS" }, { value: "UAH" }, { value: "UGX" }, { value: "USD" },
-  { value: "USN" }, { value: "UYI" }, { value: "UYU" }, { value: "UYW" }, { value: "UZS" },
-  { value: "VED" }, { value: "VES" }, { value: "VND" }, { value: "VUV" }, { value: "WST" },
-  { value: "XAD" }, { value: "XAF" }, { value: "XAG" }, { value: "XAU" }, { value: "XBA" },
-  { value: "XBB" }, { value: "XBC" }, { value: "XBD" }, { value: "XCD" }, { value: "XCG" },
-  { value: "XDR" }, { value: "XOF" }, { value: "XPD" }, { value: "XPF" }, { value: "XPT" },
-  { value: "XSU" }, { value: "XUA" }, { value: "YER" }, { value: "ZAR" }, { value: "ZMW" },
-  { value: "ZWG" },
-] as const
 
 const CANON_STOCK_COST_PROGRAM = {
   params: [],
@@ -134,7 +84,7 @@ export const OrderLine = Norn.type({
   properties: Schema.Struct({
     status: Schema.Literals(["requested", "promised", "fulfilled", "cancelled", "breached"]),
     due_at: Norn.ref("iso8601.timestamp"), quantity: Norn.ref("core.quantity", { additivity: { kind: "additive" }, unitSource: ["unit", "currency"] }),
-    unit: Schema.NullOr(Norn.ref("ucum.unit_code")), currency: Schema.NullOr(Norn.ref("core.code")),
+    unit: Schema.NullOr(Norn.ref("ucum.unit_code")), currency: Schema.NullOr(Norn.ref("iso4217.currency_code")),
   }),
   links: [
     { id: "provider", target: Party, cardinality: { to: "one", from: "many", required: true } },

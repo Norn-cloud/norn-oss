@@ -154,7 +154,7 @@ export const LedgerLine = Norn.type({
 
 const InvoiceFields = Schema.Struct({
   id: Schema.String, invoice_no: Norn.ref("core.code"), invoice_kind: Norn.ref("accounting.invoice_kind"),
-  amount: Norn.ref("core.money_amount"), currency: Currency, currency_code: ConfiguredCurrency, due_date: Norn.ref("iso8601.date"),
+  amount: Norn.decimal(6, { currency: "currency" }), currency: ConfiguredCurrency, currency_code: ConfiguredCurrency, due_date: Norn.ref("iso8601.date"),
   invoice_date: Norn.ref("iso8601.date"), status: Schema.Literals(["draft", "issued", "partially_settled", "settled", "voided"]),
   creditor_id: Schema.String, debtor_id: Schema.String, tax_category: Norn.ref("accounting.tax_category"),
   prepared_by: Schema.String, approved_by: Schema.NullOr(Schema.String), allocated_amount: Money, remaining_amount: Money,

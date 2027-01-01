@@ -205,7 +205,7 @@ pub fn serve<E: SqlEngine>(
     serve_http_json(host, actor, access, route, now_ms).map(response::as_value)
 }
 
-pub(crate) fn serve_http_json<E: SqlEngine>(
+pub fn serve_http_json<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
     access: &dyn ObjectAccess,
@@ -842,7 +842,7 @@ impl HostedCell {
             },
         )
         .map_err(Refusal::host)?;
-        snapshot.unpredictable = !self.has_every_input(&snapshot.rows, msg);
+        snapshot.unpredictable |= !self.has_every_input(&snapshot.rows, msg);
         Ok(Some(snapshot))
     }
 
