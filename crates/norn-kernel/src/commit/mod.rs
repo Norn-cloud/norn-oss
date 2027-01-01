@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::EffectiveProperty;
 use norn_ir::{
-    DataQualityOutcome, InterfaceDef, Invariant, InvariantOwner, Multiplicity, ObjectTypeName,
+    DataQualityOutcome, InterfaceDef, InterfaceName, Invariant, InvariantOwner, Multiplicity,
+    ObjectTypeName,
 };
 use serde::Serialize;
 
@@ -111,6 +112,22 @@ impl<'m, 'a> CommitModel<'m, 'a> {
             .find_map(|def| def.links.iter().find(|entry| entry.id.as_str() == link))
     }
 
+    fn link_limits(
+        &self,
+        object_type: &ObjectTypeName,
+        declared: &norn_ir::Link,
+    ) -> Result<(Multiplicity, Multiplicity), InterfaceName> {
+        let interfaces = self.catalog.required_interfaces(object_type)?.into_iter();
+        let stated = interfaces
+            .flat_map(|interface| &interface.links)
+            .filter(|link| link.id == declared.id)
+            .map(|link| link.cardinality);
+        let own = (declared.cardinality.to, declared.cardinality.from);
+        Ok(stated.fold(own, |(to, from), limit| {
+            (narrower(to, limit.to), narrower(from, limit.from))
+        }))
+    }
+
     #[must_use]
     pub fn link_owner(&self, object_type: &ObjectTypeName, link: &str) -> Option<ObjectTypeName> {
         self.catalog
@@ -119,6 +136,13 @@ impl<'m, 'a> CommitModel<'m, 'a> {
             .rev()
             .find(|def| def.links.iter().any(|entry| entry.id.as_str() == link))
             .map(|def| def.name.clone())
+    }
+}
+
+const fn narrower(own: Multiplicity, stated: Multiplicity) -> Multiplicity {
+    match (own, stated) {
+        (Multiplicity::Many, Multiplicity::Many) => Multiplicity::Many,
+        (Multiplicity::One, _) | (Multiplicity::Many, Multiplicity::One) => Multiplicity::One,
     }
 }
 
@@ -596,7 +620,13 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
         let Some(owner) = model.link_owner(&source_type, &key.link) else {
             continue;
         };
-        if decl.cardinality.to == Multiplicity::One {
+        let (to, from) = model.link_limits(&source_type, decl).map_err(|interface| {
+            CommitError::InvariantModel {
+                key: key.source.clone(),
+                interface: interface.0,
+            }
+        })?;
+        if to == Multiplicity::One {
             let mut added = false;
             let mut excluded = BTreeSet::new();
             for (edge, add) in &post_changes {
@@ -622,7 +652,7 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
                 });
             }
         }
-        if decl.cardinality.from == Multiplicity::One {
+        if from == Multiplicity::One {
             let mut added = false;
             let mut excluded = BTreeSet::new();
             for (edge, add) in &post_changes {
