@@ -110,7 +110,14 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
     }
     record.batch.world.clone_from(&body.world);
     kept_entries::sealed(&mut record.receipt, &mut record.entries)?;
-    kept_entries::replace_record(&file, &record)?;
+    if commit == store.read().head_commit_seq()? {
+        kept_entries::replace_record(&file, &record)?;
+    } else {
+        kept_entries::replace(&file, commit, |kept| {
+            kept.receipt = record.receipt;
+            kept.entries = record.entries;
+        })?;
+    }
     drop(file);
     let refusal = copy
         .read()

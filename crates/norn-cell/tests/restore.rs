@@ -513,7 +513,7 @@ fn assert_changed_install_refused(
         &source,
         &target,
         &dir.join("changed-staging"),
-        None,
+        Some(3),
         StoreOptions::default(),
         None,
     );

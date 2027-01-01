@@ -439,7 +439,7 @@ const PROJECTION_DAMAGE: &[(&str, &str)] = &[
     ("reversal wrong link", r#"UPDATE "_norn_quantity_posting" SET reverses='b' WHERE id='u'"#),
 ];
 
-const SNAP_TABLES: &str = "meta|clock|quantity_ledger|quantity_balance|quantity_history|quantity_reservation|quantity_posting|ledger|receipt|export_journal";
+const SNAP_TABLES: &str = "meta|clock|quantity_ledger|quantity_balance|quantity_history|quantity_reservation|quantity_posting|ledger|commit_log|receipt_key|receipt_quantity";
 
 #[hegel::test(cases(3))]
 fn projection_damage_refuses_without_repairing_the_file(tc: TestCase) {

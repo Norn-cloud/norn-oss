@@ -1,4 +1,7 @@
+use crate::codec::canonical_json_and_hash;
 use crate::hegel_support::{TestCase, assert_hegel, draw};
+use crate::read::HostReader;
+use crate::saved_versions::at_version;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +27,9 @@ const SAVED: [&str; 3] = [
     r#"SELECT ddl_sql FROM "_norn_export_context""#,
     r#"SELECT rest FROM "_norn_saved_row" WHERE rest IS NOT NULL"#,
 ];
+
+const EACH_VERSION: &str = r#"SELECT v."world", v."root_type", v."id", r."version"
+    FROM "_norn_saved_row" AS r JOIN "_norn_version" AS v ON v."subject" = r."subject""#;
 
 #[derive(Debug, Clone)]
 struct Edition {
@@ -183,6 +189,16 @@ impl Desk {
             texts.sort_unstable();
             found.push(texts);
         }
+        let model = model(&self.edition)?;
+        let reader = HostReader::new(&engine, &model);
+        let mut snapshots = Vec::new();
+        for version in engine.query(EACH_VERSION, &[])? {
+            let saved = engine
+                .query_optional(&at_version(), &version, |row| reader.saved_version(row))?
+                .ok_or("a saved version")?;
+            snapshots.push(canonical_json_and_hash(&saved.snapshot)?.0);
+        }
+        found.push(snapshots);
         Ok(found)
     }
 

@@ -568,7 +568,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             });
         }
         crate::commit_log::check_end(self.conn, expected_commit)?;
-        if base == 0 {
+        if checkpoint.commits == 0 {
             indexed.check(self.conn)?;
         }
         crate::quantity::validate_boundary(self.conn, boundary)?;

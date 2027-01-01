@@ -137,18 +137,20 @@ fn raw_db_state(eng: &NativeEngine) -> BTreeMap<String, Vec<Vec<SqlValue>>> {
     )]);
     for vals in eng
         .query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+            "SELECT name, wr FROM pragma_table_list WHERE schema = 'main' AND type = 'table' ORDER BY name",
             &[],
         )
         .expect("t")
     {
-        let name: String = SqlRow(vals).get(0).expect("name");
+        let row = SqlRow(vals);
+        let name: String = row.get(0).expect("name");
         let q = norn_projections::sqlite_ddl::quote_identifier(&name);
-        out.insert(
-            name,
-            eng.query(&format!("SELECT rowid, * FROM {q} ORDER BY rowid"), &[])
-                .expect("r"),
-        );
+        let read = if row.get::<i64>(1).expect("rowid") == 0 {
+            format!("SELECT rowid, * FROM {q} ORDER BY rowid")
+        } else {
+            format!("SELECT * FROM {q}")
+        };
+        out.insert(name, eng.query(&read, &[]).expect("r"));
     }
     out
 }

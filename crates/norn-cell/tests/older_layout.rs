@@ -101,6 +101,24 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
     Ok(told)
 }
 
+fn same(told: &[String], expected: &[String], stop: ConversionStep) -> Outcome<()> {
+    for (place, (told, expected)) in told.iter().zip(expected).enumerate() {
+        let differs = |(told, expected): (char, char)| told != expected;
+        let Some(at) = told.chars().zip(expected.chars()).position(differs) else {
+            continue;
+        };
+        let around = |text: &str| {
+            let text = text.chars().skip(at.saturating_sub(300));
+            text.take(600).collect::<String>()
+        };
+        let (told, expected) = (around(told), around(expected));
+        return Err(format!("{stop:?}, answer {place}:\n{told}\n\n{expected}").into());
+    }
+    let lengths = |answers: &[String]| answers.iter().map(String::len).collect::<Vec<_>>();
+    assert_eq!(lengths(told), lengths(expected), "{stop:?}");
+    Ok(())
+}
+
 fn the_newest_commit_is_saved_as_agreed(desk: &mut Desk) -> Outcome<()> {
     let model = model(desk.edition)?;
     let store = desk.store()?;
@@ -361,7 +379,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     assert!(convert_store(&desk.path).is_err());
     assert_eq!(proven(&desk.path)?, history);
     desk.reopen()?;
-    assert_eq!(answers(&mut desk)?, expected, "{stop:?}");
+    same(&answers(&mut desk)?, &expected, stop)?;
     let kept = r#"SELECT "charge" FROM "_norn_saved_row" ORDER BY "row""#;
     assert_eq!(desk.store()?.conn.query(kept, &[])?, charges.versions);
     let heads = crate::commit_log::heads_after(&desk.store()?.conn, 0, u32::MAX)?;

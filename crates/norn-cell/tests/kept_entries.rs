@@ -96,7 +96,7 @@ pub(crate) fn texts(engine: &impl SqlEngine) -> Result<[Vec<String>; 3], CellErr
         let entry =
             entry_at(engine, commit_seq)?.ok_or_else(|| corrupt(commit_seq, "no such commit"))?;
         journals.push(entry.journal().to_owned());
-        receipts.push(part(&entry.text, Part::Receipt).to_owned());
+        receipts.push(crate::codec::canonical_json(&entry.receipt.body)?);
         let written: Vec<RuntimeValue> = serde_json::from_str(part(&entry.text, Part::Events))?;
         for event in written {
             events.push(crate::codec::canonical_json(&event)?);

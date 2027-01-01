@@ -1059,16 +1059,15 @@ fn looked_at_in_steps(step: usize, pause: usize) -> Outcome<usize> {
     assert_eq!(remembered(&store), searched(&store)?, "{step} {pause}");
 
     let last = store.read().head_commit_seq()?;
+    crate::commit_log::kept_entries::replace(&store.conn, last, |kept| {
+        kept.export = "f".repeat(64);
+    })?;
     let last = i64::try_from(last)?;
     for change in [SAME_KIND, AS_KIND] {
         store
             .conn
             .execute(change, &[SqlValue::from(TIN), SqlValue::from(last)])?;
     }
-    store.conn.execute(
-        r#"UPDATE "_norn_commit_log" SET "body" = 'other' WHERE "commit_seq" = ?1"#,
-        &[SqlValue::from(last)],
-    )?;
     let mut goal = look(&store, None, true)?;
     while goal.is_some() {
         goal = look(&store, goal, true)?;
