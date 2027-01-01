@@ -3,6 +3,31 @@ pub use action_report::{ACTION_REPORT_FORMAT, MAX_DEFINITION_REQUEST_BYTES, acti
 mod action_timers;
 mod authority;
 mod confidential_outcome;
+
+pub(crate) const ACTION_KEYS: [&str; 22] = [
+    "acceptReceipt",
+    "access",
+    "authority",
+    "commands",
+    "confidentialOutcome",
+    "contract",
+    "countBinding",
+    "decisionBasis",
+    "distinctFrom",
+    "inputSchema",
+    "linkWrites",
+    "ownedRows",
+    "preconditions",
+    "refusals",
+    "review",
+    "scope",
+    "slice",
+    "systemParams",
+    "timers",
+    "timezone",
+    "transfers",
+    "writes",
+];
 mod connector_binding;
 pub(crate) mod count;
 pub use count::validate_count_contract;
