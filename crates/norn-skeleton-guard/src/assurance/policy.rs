@@ -3,16 +3,16 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::baseline_shrink::base_blob;
+use crate::baseline_shrink::{base_blob, base_registry};
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
 use super::{CORE_LAWS, hash};
 
-const POLICY: &str = "crates/norn-checker/src/proof_policy.json";
-const PAGE: &str = "verification/engine/PROMISES.md";
-const AUDIT: &str = "verification/assurance/Audit.lean";
-const DEFINITIONS: [&str; 6] = [
+pub(super) const POLICY: &str = "crates/norn-checker/src/proof_policy.json";
+pub(super) const PAGE: &str = "verification/engine/PROMISES.md";
+pub(super) const AUDIT: &str = "verification/assurance/Audit.lean";
+pub(super) const DEFINITIONS: [&str; 6] = [
     super::domains::INTERFACES,
     POLICY,
     "verification/assurance/Semantics.lean",
@@ -119,9 +119,7 @@ impl Policy {
         commit: &str,
         findings: &mut Vec<Violation>,
     ) -> Result<(), String> {
-        let Some(previous) = base_blob(root, commit, POLICY)? else {
-            return Ok(());
-        };
+        let previous = base_registry(root, commit, POLICY)?;
         let old: Self = serde_json::from_str(&previous).map_err(|e| e.to_string())?;
         for (id, law) in old.laws {
             if !self.laws.get(&id).is_some_and(|new| {
@@ -134,7 +132,7 @@ impl Policy {
             }
         }
         let page = read(&root.join(PAGE))?;
-        if base_blob(root, commit, PAGE)?.is_some_and(|old| same_words(&old, &page)) {
+        if same_words(&base_registry(root, commit, PAGE)?, &page) {
             for path in DEFINITIONS {
                 let current = read(&root.join(path))?;
                 let changed = base_blob(root, commit, path)?
