@@ -741,6 +741,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.host.open_for((person, operator, reason))
     }
 
+    pub fn end_sign_ins(
+        &self,
+        person: &str,
+        (operator, reason): (&str, &str),
+        at_secs: u64,
+    ) -> Result<norn_cell::SignInsEnded, Refusal> {
+        self.host.end_sign_ins((person, operator, reason), at_secs)
+    }
+
     pub fn admission(&self, actor: Option<&LocalActor>) -> Result<HttpResponse, Refusal> {
         let actor = actor
             .filter(|actor| actor.verified && actor.is_valid())

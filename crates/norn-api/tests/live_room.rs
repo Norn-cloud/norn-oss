@@ -35,9 +35,30 @@ const SIGNED_OUT: u16 = 4401;
 const BROKEN: u16 = 1011;
 const TOO_SLOW: u16 = 4408;
 
+const PAUSE_SECS: u64 = 30;
+
 struct Fragile {
     cell: Cell,
     breaks: Held<Option<usize>>,
+    ends: Held<Option<(usize, u64)>>,
+}
+
+impl Fragile {
+    fn end_sign_ins(&self, (who, at): (usize, u64)) {
+        let mut world = self.cell.0.borrow_mut();
+        world.seq += 1;
+        world.ends = world.seq;
+        let epoch = world.epochs.entry(PEOPLE[who].to_owned()).or_default();
+        *epoch = (*epoch).max(at + PAUSE_SECS);
+        for row in &mut world.rows {
+            row.edits += 1;
+        }
+    }
+
+    fn ended(&self, reader: &Reader) -> bool {
+        let epoch = self.cell.revocation_epoch(PEOPLE[reader.who]);
+        reader.issued <= epoch.unwrap()
+    }
 }
 
 fn is_marked(row: &Row) -> bool {
@@ -45,6 +66,14 @@ fn is_marked(row: &Row) -> bool {
 }
 
 impl LiveCell for Fragile {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal> {
         self.cell.admits(actor)
     }
@@ -67,6 +96,9 @@ impl LiveCell for Fragile {
 
     fn ask(&self, question: &Question) -> Reply {
         let who = person(question);
+        if let Some(end) = self.ends.take() {
+            self.end_sign_ins(end);
+        }
         assert_ne!(self.breaks.get(), Some(who), "a broken answer");
         let world = self.cell.0.borrow();
         let marked = world
@@ -122,13 +154,13 @@ impl Door {
         token.reload().unwrap();
     }
 
-    fn lease(&self, sign_in: &SignIn) -> Option<AuthLease> {
+    fn lease(&self, sign_in: &SignIn, secs: u64) -> Option<AuthLease> {
         let scope = CellScope {
             org_id: "org".to_owned(),
             environment_id: "env".to_owned(),
         };
         self.resolver
-            .lease(sign_in.request(), &scope, (0, LeaseEnd::AtExpiry))
+            .lease(sign_in.request(), &scope, (secs, LeaseEnd::AtExpiry))
             .ok()
     }
 
@@ -149,6 +181,7 @@ struct Reader {
     who: usize,
     screen: Screen,
     seat: u64,
+    issued: u64,
     inbox: Arc<Inbox>,
     outbox: Arc<Outbox>,
     version: u32,
@@ -163,6 +196,7 @@ struct Hall {
     door: Door,
     room: Arc<LiveRoom<Arc<Outbox>>>,
     now: Held<u64>,
+    secs: u64,
     readers: Vec<Reader>,
 }
 
@@ -189,7 +223,7 @@ impl Hall {
 
     fn sit(&mut self, who: usize) {
         let sign_in = self.door.sign_in(who);
-        let lease = Arc::new(self.door.lease(&sign_in).unwrap());
+        let lease = Arc::new(self.door.lease(&sign_in, self.secs).unwrap());
         let session = LiveSession::opening(
             Some(CHANGES_PROTOCOL),
             lease.actor().map(|actor| (**actor).clone()),
@@ -219,6 +253,7 @@ impl Hall {
             who,
             screen: Screen::open(who, &self.fragile.cell),
             seat,
+            issued: self.secs,
             inbox,
             outbox,
             version: self.door.version,
@@ -229,10 +264,44 @@ impl Hall {
         });
     }
 
-    fn renew(&self) {
+    fn renew(&mut self) {
         for renewal in self.room.renewals() {
-            self.room
-                .renewed(renewal.seat, self.door.lease(&renewal.sign_in));
+            let lease = self.door.lease(&renewal.sign_in, self.secs);
+            let mut readers = self.readers.iter_mut();
+            if let Some(reader) = readers.find(|reader| reader.seat == renewal.seat)
+                && lease.is_some()
+            {
+                reader.issued = self.secs;
+            }
+            self.room.renewed(renewal.seat, lease);
+        }
+    }
+
+    fn end_sign_ins(&mut self, who: usize, while_read: bool) {
+        let end = (who, self.secs);
+        if while_read {
+            self.fragile.ends.set(Some(end));
+            self.committed(who);
+            for _ in 0..4 {
+                self.turn();
+                self.hear(true);
+            }
+        }
+        if !while_read || self.fragile.ends.take().is_some() {
+            self.fragile.end_sign_ins(end);
+        }
+        self.room.committed(&self.fragile, None);
+        let resolver = &self.door.resolver;
+        for reader in &mut self.readers {
+            if reader.closed.is_some() || !self.fragile.ended(reader) {
+                continue;
+            }
+            let Some(Next::Close(code, _)) = reader.outbox.next(|lease| resolver.stands(lease, 0))
+            else {
+                panic!("a connection outlives the end of its sign-in");
+            };
+            assert!(code == SIGNED_OUT || reader.left || reader.was_slow);
+            reader.closed = Some(code);
         }
     }
 
@@ -256,8 +325,11 @@ impl Hall {
                             reader.inbox.push(confirmed.to_string()).unwrap();
                             continue;
                         }
+                        let ended = self.fragile.ended(reader);
                         for row in &world.rows {
                             let held = format!("held-{}-", row.id);
+                            let latest = format!("{held}{}-", row.edits);
+                            assert!(!ended || !text.contains(&latest), "sent after the end");
                             assert!(!packed || !is_marked(row) || !text.contains(&held));
                         }
                         if everything {
@@ -358,17 +430,19 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
         fragile: Fragile {
             cell: Cell(RefCell::new(world), RefCell::default()),
             breaks: Held::new(None),
+            ends: Held::new(None),
         },
         door,
         room: Arc::new(room),
         now: Held::new(0),
+        secs: 1,
         readers: Vec::new(),
     };
     let (mut next, mut broken) = (0_u8, BTreeSet::new());
     for _ in 0..tc.draw(crate::ints(1_usize, 24)) {
         let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
         let chosen = tc.draw(crate::ints(0_usize, 5));
-        match tc.draw(crate::ints(0_u8, 15)) {
+        match tc.draw(crate::ints(0_u8, 18)) {
             0..=2 => {
                 hall.listen_again();
                 hall.sit(who);
@@ -384,9 +458,11 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
                 }
             }
             11 => hall.listen_again(),
-            12 => hall
-                .now
-                .set(hall.now.get() + tc.draw(crate::ints(1_u64, 15_000))),
+            12 => {
+                let later = hall.now.get() + tc.draw(crate::ints(1_u64, 15_000));
+                hall.now.set(later);
+                hall.secs += tc.draw(crate::ints(0, PAUSE_SECS * 2));
+            }
             13 => {
                 let token = if tc.draw(gs::booleans()) {
                     secret(hall.door.version)
@@ -411,6 +487,7 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
                 hall.settle();
                 hall.fragile.breaks.set(None);
             }
+            15..=17 => hall.end_sign_ins(who, tc.draw(gs::booleans())),
             _ => {
                 if chosen == 0 {
                     hall.door.change();
@@ -427,7 +504,7 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
     hall.settle();
     let world = hall.fragile.cell.0.borrow();
     for reader in &hall.readers {
-        let signed_out = reader.version != hall.door.version;
+        let signed_out = reader.version != hall.door.version || hall.fragile.ended(reader);
         match reader.closed {
             None => {
                 assert!(
@@ -448,7 +525,7 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
 #[hegel::test(crate::hegel_cases(300))]
 fn an_outbox_sends_in_order_and_only_what_the_current_sign_in_may_see(tc: hegel::TestCase) {
     let door = Door::new();
-    let lease = |who| Arc::new(door.lease(&door.sign_in(who)).unwrap());
+    let lease = |who| Arc::new(door.lease(&door.sign_in(who), 0).unwrap());
     let mut current = lease(0);
     let mut earlier = lease(0);
     let outbox = Outbox::new(Arc::clone(&current));

@@ -133,6 +133,9 @@ pub trait LiveCell {
 
     fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal>;
 
+    fn revocation_epoch(&self, person: &str) -> Option<u64>;
+    fn newest_end_of_sign_ins(&self) -> Option<u64>;
+
     fn position(&self) -> Position {
         Position {
             head: self.head(),
@@ -624,6 +627,14 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
         with_actor(actor, || self.host().admit_request())
     }
 
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.host().revocation_epoch(person).ok()
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.host().newest_end_of_sign_ins().ok()
+    }
+
     fn now_ms(&self) -> u64 {
         self.clock_ms()
     }
@@ -885,8 +896,17 @@ impl LiveSession {
             self.rules = None;
             return closing;
         }
+        let ended = actor
+            .as_ref()
+            .map_or(Some(0), |actor| cell.revocation_epoch(&actor.user_id));
+        let Some(ended) = ended else {
+            self.actor = actor;
+            self.rules = None;
+            let (code, reason) = ACCESS_UNKNOWN;
+            return vec![Outgoing::Close { code, reason }];
+        };
         self.authority = self.authority.saturating_add(1);
-        self.scope = Arc::from(short_digest(&format!("{actor:?}\n{rules:?}")));
+        self.scope = Arc::from(short_digest(&format!("{actor:?}\n{rules:?}\n{ended}")));
         self.actor = actor;
         for subscription in self.subscriptions.values_mut() {
             let question = Question {

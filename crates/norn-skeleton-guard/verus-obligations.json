@@ -1,12 +1,15 @@
 {
   "crates/norn-api/src/auth_lease_core.rs": {
-    "@specification": "a9cb75acf546bf7f1b6030d1b288de47f2ec5462648fd4707e2e8dbb54ffc238",
+    "@specification": "097d127099fb80615d37af24397e2ade11c9e192bb35c99bc2d47b414dfb560c",
+    "ended_by": "r => ensures\n    forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|\n        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> iat <= r,\n    previous <= r,\n    previous <= at + 30 && at + 30 <= u64::MAX ==> r <= at + 30,",
     "ends_at": "r => ensures\n    forall|now: u64, later: u64|\n        #[trigger] signed.window_spec().admits(now) && now <= later\n            ==> (#[trigger] signed.window_spec().admits(later) <==> later < r),",
     "holds": "r => ensures r == window.admits(now),",
+    "issued_at": "r => ensures r == signed.window_spec().issued_spec(),",
+    "outlives": "r => ensures r == (issued > epoch),",
     "proof:an_ended_sign_in_never_returns": "proof fn an_ended_sign_in_never_returns(exp: u64, iat: u64, nbf: Option<u64>, end: End, earlier: u64, later: u64)\n        requires\n            usable(exp, iat, nbf, end, earlier),\n            earlier <= later,\n            !usable(exp, iat, nbf, end, later),\n        ensures\n            forall|after: u64| later <= after ==> !usable(exp, iat, nbf, end, after),",
     "sign": "r => ensures\n    !window.admits(now) ==> r is None,\n    window.admits(now) ==> r is Some,\n    r matches Some(signed) ==> signed.window_spec() == window && signed.pinned() == pin,",
     "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
-    "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),"
+    "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),\n    r matches Some(window) ==> window.issued_spec() == iat,"
   },
   "crates/norn-api/src/live/frames_core.rs": {
     "@specification": "6290476b3ca7642c038dcd56f7fd6d00b9d88b0ab4e7db4f52936cd213a5ce8b",

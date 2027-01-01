@@ -45,6 +45,7 @@ pub(crate) const EVENT_KIND_QTY_TRANSITION: i64 = 1;
 pub(crate) const EVENT_KIND_QTY_REVERSE: i64 = 2;
 pub(crate) const EVENT_KIND_FACT_CREATED: i64 = 3;
 pub(crate) const EVENT_KIND_FACT_DELETED: i64 = 4;
+pub(crate) const EVENT_KIND_SIGN_INS_ENDED: i64 = 5;
 
 #[derive(Debug, Default)]
 pub(crate) struct LedgerEventIndex<'a> {
@@ -56,7 +57,14 @@ pub(crate) struct LedgerEventIndex<'a> {
 }
 
 pub(crate) fn classify_ledger_event(event: &norn_ir::RuntimeValue) -> LedgerEventIndex<'_> {
-    if event.get("type").and_then(norn_ir::RuntimeValue::as_str) == Some("quantity.transition") {
+    let kind = event.get("type").and_then(norn_ir::RuntimeValue::as_str);
+    if kind == Some(crate::store::SIGN_INS_ENDED) {
+        return LedgerEventIndex {
+            event_kind: Some(EVENT_KIND_SIGN_INS_ENDED),
+            ..LedgerEventIndex::default()
+        };
+    }
+    if kind == Some("quantity.transition") {
         let req = event.get("request");
         let ledger = req
             .and_then(|r| r.get("ledgerId"))
@@ -420,6 +428,7 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_latest" ON "_norn_ledger" ("world", "qty_ledger", "seq" DESC) WHERE "event_kind" IN (1, 2)"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_reversal" ON "_norn_ledger" ("world", "qty_ledger", "qty_original_id") WHERE "event_kind" = 2"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/fact_lifecycle" ON "_norn_ledger" ("world", "fact_type", "fact_key", "commit_seq") WHERE "event_kind" IN (3, 4)"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/sign_ins_ended" ON "_norn_ledger" ("seq") WHERE "event_kind" = 5"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_receipt" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "world" TEXT NOT NULL, "idempotency_key" TEXT, "request_hash" TEXT NOT NULL, "receipt" TEXT NOT NULL, "receipt_hash" TEXT NOT NULL, "first_event_seq" INTEGER, "has_quantity" INTEGER NOT NULL DEFAULT 0)"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/quantity_boundary" ON "_norn_receipt" ("first_event_seq") WHERE "has_quantity" = 1"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_receipt/idempotency" ON "_norn_receipt" ("world", "idempotency_key")"#,

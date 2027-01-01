@@ -2259,6 +2259,62 @@
       "after": "    signed.window.until.saturating_add(30)"
     },
     {
+      "name": "end-sign-ins-without-clock-leeway",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ended_by",
+      "before": "at.saturating_add(30);\n",
+      "after": "at;\n"
+    },
+    {
+      "name": "forget-earlier-end-of-sign-ins",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ended_by",
+      "before": "if previous > ended { previous } else { ended }",
+      "after": "ended"
+    },
+    {
+      "name": "wrap-end-of-sign-ins",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ended_by",
+      "before": "let ended = at.saturating_add(30);",
+      "after": "let ended = at.wrapping_add(30);"
+    },
+    {
+      "name": "end-sign-ins-forever",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ended_by",
+      "before": "if previous > ended { previous } else { ended }",
+      "after": "if previous > ended { previous } else { u64::MAX }"
+    },
+    {
+      "name": "outlive-end-in-same-second",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "outlives",
+      "before": "issued > epoch",
+      "after": "issued >= epoch"
+    },
+    {
+      "name": "remember-expiry-as-issue",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "        issued: iat,",
+      "after": "        issued: exp,"
+    },
+    {
+      "name": "remember-start-as-issue",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "        issued: iat,",
+      "after": "        issued: start,"
+    },
+    {
       "name": "swap-stored-length",
       "law": "execution-refinement",
       "module": "crates/norn-api/src/live/frames_core.rs",

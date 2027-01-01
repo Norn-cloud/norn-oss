@@ -7,7 +7,7 @@ use super::{HostReader, decode_receipts, entry_hash, next, receipt_by_key, to_i6
 use crate::codec::hash_json;
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
-use crate::store::Receipt;
+use crate::store::{MAIN_WORLD, Receipt, SignInsEnded};
 use crate::system::{GENESIS_HASH, LEDGER, RECEIPT};
 
 const RECEIPT_COLS: &str = "\"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\"";
@@ -134,6 +134,34 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(Vec::new());
         }
         self.ledger_range_with(after.saturating_add(1), Some(limit), true)
+    }
+
+    pub fn sign_ins_ended_after(&self, after: u64) -> Result<Vec<(u64, SignInsEnded)>, CellError> {
+        self.check_live()?;
+        let rows = self.conn.query(
+            &format!("SELECT \"seq\" FROM \"{LEDGER}\" WHERE \"event_kind\" = 5 AND \"seq\" > ?1 ORDER BY \"seq\""),
+            params![to_i64(after, "seq")?],
+        )?;
+        rows.into_iter()
+            .map(|row| {
+                let seq = to_u64(SqlRow(row).get(0)?, "seq")?;
+                let found = self.ledger_page(seq.saturating_sub(1), 1)?;
+                let ended = found
+                    .first()
+                    .filter(|entry| entry.seq == seq && entry.world == MAIN_WORLD)
+                    .and_then(|entry| SignInsEnded::from_ledger_event(&entry.event));
+                let ended = ended.ok_or_else(|| CellError::LedgerCorrupt {
+                    seq,
+                    reason: "not a record of ended sign-ins".to_owned(),
+                })?;
+                Ok((seq, ended))
+            })
+            .collect()
+    }
+
+    pub fn ledger_head(&self) -> Result<u64, CellError> {
+        self.check_live()?;
+        self.ledger_tail().map(|(seq, _hash)| seq)
     }
 
     fn collect_written_markings(

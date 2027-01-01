@@ -35,6 +35,8 @@ pub(crate) struct World {
     pub(crate) barred: BTreeSet<usize>,
     pub(crate) named: bool,
     pub(crate) model: u64,
+    pub(crate) epochs: BTreeMap<String, u64>,
+    pub(crate) ends: u64,
 }
 
 pub(crate) struct Cell(pub(crate) RefCell<World>, pub(crate) RefCell<u64>);
@@ -87,6 +89,14 @@ pub(crate) fn person(question: &Question) -> usize {
 }
 
 impl LiveCell for Cell {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        Some(self.0.borrow().epochs.get(person).copied().unwrap_or(0))
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        Some(self.0.borrow().ends)
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -490,6 +500,14 @@ struct Busy {
 }
 
 impl LiveCell for Busy {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -776,6 +794,14 @@ struct Refuses {
 }
 
 impl LiveCell for Refuses {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -837,6 +863,14 @@ struct Door {
 }
 
 impl LiveCell for Door {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
     fn now_ms(&self) -> u64 {
         self.cell.now_ms()
     }
