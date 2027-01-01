@@ -915,6 +915,15 @@ fn positive_witnesses_certify_balanced_actions_and_grade_checked_proof() {
         if witness == 2 {
             assert_eq!(cert.covered_actions(), &["acme.post", "acme.split"]);
         } else {
+            let receipts = report.law_receipts(&artifacts);
+            let receipt = receipts.iter().find(|r| {
+                r.artifact_id == BALANCE_LAW_ARTIFACT_ID && r.law_id == EFFECTS_BALANCE_LAW_ID
+            });
+            assert!(receipt.is_some(), "witness {witness} missing law receipt");
+            if let Some(entry) = receipt {
+                assert_eq!(entry.proof, LawProofStatus::CheckedProof);
+                assert!(entry.evidence_digest.is_some());
+            }
             let mut solver = LinearSolver;
             let grading = grade_rules_with_solver(
                 &artifacts,
@@ -1369,5 +1378,158 @@ fn consumed_effect_without_amount_write_does_not_certify() {
             .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
             .is_some();
         assert_eq!(certified, !with_consume, "with_consume={with_consume}");
+    });
+}
+
+#[test]
+fn cyclic_and_diamond_amount_programs_terminate_without_stalling() {
+    norn_testkit::finite::check_property([false, true], |cyclic| {
+        let mut artifacts = valued_interfaces_and_law();
+        artifacts.extend(journal_entities());
+        let p_ty = int_ty(-10, 10);
+        let body = if cyclic {
+            Block {
+                lets: vec![Let {
+                    id: ValueId::from_raw(0),
+                    ty: p_ty.clone(),
+                    op: Op::Un {
+                        fun: UnOp::Neg,
+                        arg: ValueId::from_raw(0),
+                    },
+                }],
+                result: ValueId::from_raw(0),
+            }
+        } else {
+            let mut lets = vec![Let {
+                id: ValueId::from_raw(0),
+                ty: p_ty.clone(),
+                op: Op::Param {
+                    param: ParamId::from_raw(0),
+                },
+            }];
+            for step in 1_u32..=24 {
+                let prev = ValueId::from_raw(step.saturating_sub(1));
+                lets.push(Let {
+                    id: ValueId::from_raw(step),
+                    ty: int_ty(-10_000_000, 10_000_000),
+                    op: Op::Bin {
+                        fun: BinOp::Add,
+                        lhs: prev,
+                        rhs: prev,
+                    },
+                });
+            }
+            Block {
+                lets,
+                result: ValueId::from_raw(24),
+            }
+        };
+        let debit = RulePayloadV3 {
+            rule_id: "acme.dag.d".to_owned(),
+            rule_version: RuleVersionV3::V3,
+            params: params_map(&[("amt", p_ty.clone())]),
+            output: int_ty(-10_000_000, 10_000_000),
+            slice: Vec::new(),
+            program: CoreProgram {
+                params: params_vec(&[("amt", p_ty.clone())]),
+                tables: IdxVec::new(),
+                body,
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+        let credit = neg_param_rule("acme.dag.c", "amt", p_ty, Vec::new());
+        artifacts.push(post_pair_action("dag", &debit, &credit, "USD", "USD"));
+        artifacts.push(access_policy(&["acme.dag"]));
+        let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+        assert!(
+            report
+                .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors() {
+    norn_testkit::finite::check_property([0_u8, 1, 2], |case| {
+        let mut artifacts = valued_interfaces_and_law();
+        artifacts.extend(journal_entities());
+        match case {
+            0 => {
+                if let Some(line) = artifacts
+                    .iter_mut()
+                    .find(|a| a.artifact_id == "acme.LedgerLine.entity")
+                {
+                    let mut p = serde_json::to_value(&line.payload).unwrap_or(Value::Null);
+                    if let Some(link) = p.pointer_mut("/objectType/links/0") {
+                        link["inverse"] = json!("audit");
+                    }
+                    let jp: norn_ir::JsonValue =
+                        serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
+                    line.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Entity, jp)
+                        .unwrap_or_else(|_| {
+                            ArtifactPayload::from_kind_object(
+                                &ArtifactKind::Entity,
+                                BTreeMap::new(),
+                            )
+                        });
+                }
+                let d = param_rule("acme.post.d", "amt", int_ty(-1_000, 1_000), Vec::new());
+                let c = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
+                artifacts.push(post_pair_action("post", &d, &c, "USD", "USD"));
+                artifacts.push(access_policy(&["acme.post"]));
+                let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+                assert!(
+                    report
+                        .balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID)
+                        .is_none()
+                );
+            }
+            1 => {
+                let d = param_rule("acme.zero.d", "amt", int_ty(0, 0), Vec::new());
+                let c = affine_param_rule("acme.zero.c", "amt", 0, 0, Vec::new());
+                let mut act = post_pair_action("zero", &d, &c, "USD", "USD");
+                let mut p = serde_json::to_value(&act.payload).unwrap_or(Value::Null);
+                if let Some(inp) = p.pointer_mut("/extensions/norn.v2~11.0.0/action/inputSchema") {
+                    inp["amt"] = json!({"kind": "int", "lo": 0, "hi": 0});
+                }
+                let jp: norn_ir::JsonValue =
+                    serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
+                act.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
+                    .unwrap_or_else(|_| {
+                        ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
+                    });
+                artifacts.push(act);
+                artifacts.push(access_policy(&["acme.zero"]));
+                let errors = check_diags(&artifacts, &[]);
+                assert!(
+                    !errors.iter().any(|code| code == UNBALANCED_CODE),
+                    "singleton zero should not emit {UNBALANCED_CODE}: {errors:?}"
+                );
+            }
+            _ => {
+                let d = param_rule("acme.guarded.d", "amt", int_ty(-1_000, 1_000), Vec::new());
+                let c = affine_param_rule("acme.guarded.c", "amt", 0, 0, Vec::new());
+                let mut act = post_pair_action("guarded", &d, &c, "USD", "USD");
+                let mut p = serde_json::to_value(&act.payload).unwrap_or(Value::Null);
+                if let Some(action) = p.pointer_mut("/extensions/norn.v2~11.0.0/action") {
+                    action["preconditions"] = json!([{"refusal": "acme.nonzero", "rule": d}]);
+                }
+                let jp: norn_ir::JsonValue =
+                    serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
+                act.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
+                    .unwrap_or_else(|_| {
+                        ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
+                    });
+                artifacts.push(act);
+                artifacts.push(access_policy(&["acme.guarded"]));
+                let errors = check_diags(&artifacts, &[]);
+                assert!(
+                    !errors.iter().any(|code| code == UNBALANCED_CODE),
+                    "guarded action should not emit {UNBALANCED_CODE}: {errors:?}"
+                );
+            }
+        }
     });
 }

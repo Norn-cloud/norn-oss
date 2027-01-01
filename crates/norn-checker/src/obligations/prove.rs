@@ -184,6 +184,26 @@ impl ProofReport {
                     .push_str(". No checked certificate for this predicate and artifact.");
             }
         }
+        for ((artifact_id, law_id), (digest, _)) in &self.balance_certificates {
+            if !set.current(artifact_id, digest)
+                || entries
+                    .iter()
+                    .any(|e| e.artifact_id == *artifact_id && e.law_id == *law_id)
+            {
+                continue;
+            }
+            entries.push(crate::law_honesty::LawReceiptEntry {
+                artifact_id: artifact_id.clone(),
+                law_id: law_id.clone(),
+                enforcement: crate::law_honesty::LawEnforcementStatus::DeclaredOnly,
+                proof: LawProofStatus::CheckedProof,
+                evidence_digest: Some(digest.clone()),
+                reason: Some(
+                    "Every declared action writing signed ledger effects balances to zero per event and currency."
+                        .to_owned(),
+                ),
+            });
+        }
         entries
     }
 

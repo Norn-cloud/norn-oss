@@ -7,6 +7,7 @@ use norn_ir::v2::core::{
 };
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::row::RowComparison;
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::Value as Json;
 
@@ -156,6 +157,7 @@ struct ExtractedLeg {
     is_produced: bool,
     alias_group: String,
     affine: Affine,
+    atom_bounds: BTreeMap<Atom, (Dec, Dec)>,
 }
 
 enum ActionEval {
@@ -243,46 +245,134 @@ impl Affine {
     }
 }
 
-fn op_of(block: &Block, id: ValueId) -> Option<&Op> {
-    block
-        .lets
-        .iter()
-        .find(|binding| binding.id == id)
-        .map(|binding| &binding.op)
+fn let_of(block: &Block, id: ValueId) -> Option<&norn_ir::v2::core::Let> {
+    block.lets.iter().find(|binding| binding.id == id)
 }
 
-fn extract_affine(core: &CoreProgram, id: ValueId) -> Option<Affine> {
-    match op_of(&core.body, id)? {
+fn op_of(block: &Block, id: ValueId) -> Option<&Op> {
+    let_of(block, id).map(|binding| &binding.op)
+}
+
+fn core_type_bounds(ty: &CoreType) -> Option<(Dec, Dec)> {
+    match ty {
+        CoreType::Int(range) => Some((
+            Dec::new(i128::from(range.lo), 0)?,
+            Dec::new(i128::from(range.hi), 0)?,
+        )),
+        CoreType::Decimal(dec) => {
+            Some((Dec::parse(dec.lo.as_str())?, Dec::parse(dec.hi.as_str())?))
+        }
+        CoreType::Bool
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Date
+        | CoreType::Instant
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => None,
+    }
+}
+
+fn record_bound(bounds: &mut BTreeMap<Atom, (Dec, Dec)>, atom: Atom, ty: &CoreType) {
+    let Some((lo, hi)) = core_type_bounds(ty) else {
+        return;
+    };
+    bounds
+        .entry(atom)
+        .and_modify(|(cur_lo, cur_hi)| {
+            let scale = cur_lo
+                .scale()
+                .max(cur_hi.scale())
+                .max(lo.scale())
+                .max(hi.scale());
+            if let (Some(cl), Some(ch), Some(nl), Some(nh)) = (
+                rescale(cur_lo.mantissa(), cur_lo.scale(), scale),
+                rescale(cur_hi.mantissa(), cur_hi.scale(), scale),
+                rescale(lo.mantissa(), lo.scale(), scale),
+                rescale(hi.mantissa(), hi.scale(), scale),
+            ) && let (Some(ml), Some(mh)) =
+                (Dec::new(cl.max(nl), scale), Dec::new(ch.min(nh), scale))
+            {
+                *cur_lo = ml;
+                *cur_hi = mh;
+            }
+        })
+        .or_insert((lo, hi));
+}
+
+fn extract_affine_with_bounds(
+    core: &CoreProgram,
+    id: ValueId,
+    bounds: &mut BTreeMap<Atom, (Dec, Dec)>,
+) -> Option<Affine> {
+    let mut memo: BTreeMap<ValueId, Option<Affine>> = BTreeMap::new();
+    let mut visiting: BTreeSet<ValueId> = BTreeSet::new();
+    extract_affine_inner(core, id, &mut memo, &mut visiting, bounds)
+}
+
+fn extract_affine_inner(
+    core: &CoreProgram,
+    id: ValueId,
+    memo: &mut BTreeMap<ValueId, Option<Affine>>,
+    visiting: &mut BTreeSet<ValueId>,
+    bounds: &mut BTreeMap<Atom, (Dec, Dec)>,
+) -> Option<Affine> {
+    if let Some(cached) = memo.get(&id) {
+        return cached.clone();
+    }
+    if !visiting.insert(id) {
+        return None;
+    }
+    let binding = let_of(&core.body, id);
+    let computed = binding.and_then(|binding| match &binding.op {
         Op::Const {
             value: Literal::Int(value),
         } => Dec::new(i128::from(*value), 0).map(Affine::constant),
         Op::Const {
             value: Literal::Decimal(value),
         } => Dec::parse(value.as_str()).map(Affine::constant),
-        Op::Param { param } => Some(Affine::atom(Atom::Param(
-            core.params.get(*param)?.name.clone(),
-        ))),
-        Op::Read { path } => Some(Affine::atom(Atom::Read(path.clone()))),
-        Op::Declassify { value, .. } | Op::Endorse { value, .. } => extract_affine(core, *value),
+        Op::Param { param } => {
+            let decl = core.params.get(*param)?;
+            let atom = Atom::Param(decl.name.clone());
+            record_bound(bounds, atom.clone(), &decl.ty);
+            Some(Affine::atom(atom))
+        }
+        Op::Read { path } => {
+            let atom = Atom::Read(path.clone());
+            record_bound(bounds, atom.clone(), &binding.ty);
+            Some(Affine::atom(atom))
+        }
+        Op::Declassify { value, .. } | Op::Endorse { value, .. } => {
+            extract_affine_inner(core, *value, memo, visiting, bounds)
+        }
         Op::Un {
             fun: UnOp::Neg,
             arg,
-        } => Affine::default().add_scaled(&extract_affine(core, *arg)?, -1),
+        } => Affine::default().add_scaled(
+            &extract_affine_inner(core, *arg, memo, visiting, bounds)?,
+            -1,
+        ),
         Op::Bin {
             fun: fun @ (BinOp::Add | BinOp::Sub),
             lhs,
             rhs,
         } => {
             let sign = if *fun == BinOp::Add { 1 } else { -1 };
-            extract_affine(core, *lhs)?.add_scaled(&extract_affine(core, *rhs)?, sign)
+            let left = extract_affine_inner(core, *lhs, memo, visiting, bounds)?;
+            let right = extract_affine_inner(core, *rhs, memo, visiting, bounds)?;
+            left.add_scaled(&right, sign)
         }
         Op::Bin {
             fun: BinOp::Mul,
             lhs,
             rhs,
         } => {
-            let left = extract_affine(core, *lhs)?;
-            let right = extract_affine(core, *rhs)?;
+            let left = extract_affine_inner(core, *lhs, memo, visiting, bounds)?;
+            let right = extract_affine_inner(core, *rhs, memo, visiting, bounds)?;
             if left.terms.is_empty() {
                 right.mul_const(left.constant, left.scale)
             } else if right.terms.is_empty() {
@@ -319,7 +409,10 @@ fn extract_affine(core: &CoreProgram, id: ValueId) -> Option<Affine> {
         | Op::List { .. }
         | Op::Field { .. }
         | Op::ReadSetting { .. } => None,
-    }
+    });
+    visiting.remove(&id);
+    memo.insert(id, computed.clone());
+    computed
 }
 
 fn extract_currency_key(
@@ -329,7 +422,29 @@ fn extract_currency_key(
     event_binding: &str,
     effect_binding: &str,
 ) -> Option<CurrencyKey> {
-    match op_of(&core.body, id)? {
+    let mut visiting = BTreeSet::new();
+    extract_currency_key_inner(
+        core,
+        id,
+        event_link,
+        event_binding,
+        effect_binding,
+        &mut visiting,
+    )
+}
+
+fn extract_currency_key_inner(
+    core: &CoreProgram,
+    id: ValueId,
+    event_link: &str,
+    event_binding: &str,
+    effect_binding: &str,
+    visiting: &mut BTreeSet<ValueId>,
+) -> Option<CurrencyKey> {
+    if !visiting.insert(id) {
+        return None;
+    }
+    let result = match op_of(&core.body, id)? {
         Op::Const {
             value: Literal::Text(s) | Literal::Enum(s),
         } => Some(CurrencyKey::Literal(s.clone())),
@@ -348,9 +463,14 @@ fn extract_currency_key(
                 Some(CurrencyKey::Read(path.clone()))
             }
         }
-        Op::Declassify { value, .. } | Op::Endorse { value, .. } => {
-            extract_currency_key(core, *value, event_link, event_binding, effect_binding)
-        }
+        Op::Declassify { value, .. } | Op::Endorse { value, .. } => extract_currency_key_inner(
+            core,
+            *value,
+            event_link,
+            event_binding,
+            effect_binding,
+            visiting,
+        ),
         Op::Const { .. }
         | Op::Exists { .. }
         | Op::Un { .. }
@@ -379,7 +499,9 @@ fn extract_currency_key(
         | Op::List { .. }
         | Op::Field { .. }
         | Op::ReadSetting { .. } => None,
-    }
+    };
+    visiting.remove(&id);
+    result
 }
 
 const fn is_passive(kind: &ArtifactKind) -> bool {
@@ -616,7 +738,7 @@ fn find_inherited_event_link(
         }
         if let Some(links) = links_by_type.get(ty) {
             for (id, target, inv) in links {
-                if (inv.as_deref() == Some("effects") || id == "event")
+                if inv.as_deref() == Some("effects")
                     && (event_types.contains(target) || target == VALUED_EVENT_INTERFACE)
                     && !matches.iter().any(|(existing, _)| existing == id)
                 {
@@ -817,7 +939,12 @@ fn extract_pinned_leg(
     ) else {
         return PinnedLeg::Unsupported;
     };
-    let Some(after) = extract_affine(&amount_rule.program, amount_rule.program.body.result) else {
+    let mut atom_bounds = BTreeMap::new();
+    let Some(after) = extract_affine_with_bounds(
+        &amount_rule.program,
+        amount_rule.program.body.result,
+        &mut atom_bounds,
+    ) else {
         return PinnedLeg::Unsupported;
     };
     let before = Affine::atom(Atom::Read(ReadPath {
@@ -843,6 +970,7 @@ fn extract_pinned_leg(
         is_produced: false,
         alias_group,
         affine: delta,
+        atom_bounds,
     }))
 }
 
@@ -915,7 +1043,12 @@ fn extract_action_legs(
             &tables.bindings,
             &assembly.event_types,
         )?;
-        let affine = extract_affine(&amount_rule.program, amount_rule.program.body.result)?;
+        let mut atom_bounds = BTreeMap::new();
+        let affine = extract_affine_with_bounds(
+            &amount_rule.program,
+            amount_rule.program.body.result,
+            &mut atom_bounds,
+        )?;
         let currency = extract_currency_key(
             &currency_rule.program,
             currency_rule.program.body.result,
@@ -933,6 +1066,7 @@ fn extract_action_legs(
             is_produced: true,
             alias_group,
             affine,
+            atom_bounds,
         });
     }
 
@@ -996,6 +1130,85 @@ fn lower_to_core_legs(
     Some((core_legs, n_vars, partition_names))
 }
 
+fn residual_has_feasible_nonzero(
+    action: &Json,
+    extracted: &[ExtractedLeg],
+    partition: &PartitionKey,
+) -> bool {
+    if !array(at(action, "/preconditions")).is_empty() {
+        return false;
+    }
+    let mut residual = Affine::default();
+    let mut bounds: BTreeMap<Atom, (Dec, Dec)> = BTreeMap::new();
+    for leg in extracted {
+        for (atom, (lo, hi)) in &leg.atom_bounds {
+            bounds
+                .entry(atom.clone())
+                .and_modify(|(cur_lo, cur_hi)| {
+                    let scale = cur_lo
+                        .scale()
+                        .max(cur_hi.scale())
+                        .max(lo.scale())
+                        .max(hi.scale());
+                    if let (Some(cl), Some(ch), Some(nl), Some(nh)) = (
+                        rescale(cur_lo.mantissa(), cur_lo.scale(), scale),
+                        rescale(cur_hi.mantissa(), cur_hi.scale(), scale),
+                        rescale(lo.mantissa(), lo.scale(), scale),
+                        rescale(hi.mantissa(), hi.scale(), scale),
+                    ) && let (Some(ml), Some(mh)) =
+                        (Dec::new(cl.max(nl), scale), Dec::new(ch.min(nh), scale))
+                    {
+                        *cur_lo = ml;
+                        *cur_hi = mh;
+                    }
+                })
+                .or_insert((*lo, *hi));
+        }
+        if leg.partition == *partition {
+            let Some(next) = residual.add_scaled(&leg.affine, 1) else {
+                return false;
+            };
+            residual = next;
+        }
+    }
+    let mut var_scale = 0_u8;
+    for atom in residual.terms.keys() {
+        let Some((lo, hi)) = bounds.get(atom) else {
+            return false;
+        };
+        var_scale = var_scale.max(lo.scale()).max(hi.scale());
+    }
+    let Some(mut eval_at_lo) = rescale(residual.constant, 0, var_scale) else {
+        return false;
+    };
+    let mut has_variable = false;
+    for (atom, &coeff) in &residual.terms {
+        let Some((lo, hi)) = bounds.get(atom) else {
+            return false;
+        };
+        let (Some(lo_s), Some(hi_s)) = (
+            rescale(lo.mantissa(), lo.scale(), var_scale),
+            rescale(hi.mantissa(), hi.scale(), var_scale),
+        ) else {
+            return false;
+        };
+        if lo_s > hi_s {
+            return false;
+        }
+        if lo_s < hi_s && coeff != 0 {
+            has_variable = true;
+        }
+        let Some(term) = coeff.checked_mul(lo_s) else {
+            return false;
+        };
+        let Some(next_eval) = eval_at_lo.checked_add(term) else {
+            return false;
+        };
+        eval_at_lo = next_eval;
+    }
+    has_variable || eval_at_lo != 0
+}
+
 fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
     let mentions_effect = mentions_any(payload, &assembly.effect_types);
     let action = at(at(payload, EXT), "/action");
@@ -1043,8 +1256,12 @@ fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
             partition_names
                 .get(idx)
                 .cloned()
-                .map_or(ActionEval::Unknown, |p| ActionEval::Unbalanced {
-                    partition: p,
+                .map_or(ActionEval::Unknown, |p| {
+                    if residual_has_feasible_nonzero(action, &extracted, &p) {
+                        ActionEval::Unbalanced { partition: p }
+                    } else {
+                        ActionEval::Unknown
+                    }
                 })
         }
         BalanceVerdict::Aliased {
