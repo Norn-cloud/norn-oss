@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
+          - runner: xcode-27
             target: aarch64-apple-ios-sim
             platform: ios
           - runner: ubuntu-24.04
@@ -69,6 +69,9 @@ jobs:
         working-directory: exact
         run: |
           xcodebuild -version
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          echo "Simulator SDK $sdk"
+          python3 -c 'import sys; sys.exit(0 if tuple(map(int, sys.argv[1].split(".")[:2])) >= (27, 1) else "Exact requires iOS simulator SDK 27.1 or later")' "$sdk"
           xcrun simctl list runtimes
           time cargo build --locked --profile host-dev -p exact-apple-tool -p exact-cli --bin exact-apple-tool --bin exact
           time target/host-dev/exact-apple-tool pack-dev-sim "$RUNNER_TEMP/host" --commit "$EXACT_REV"
