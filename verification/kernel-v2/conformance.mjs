@@ -143,7 +143,8 @@ for (const model of targets) {
   const args = ["--model", driven ?? model, "--json"];
   const generated = generate(spec, args);
   assert.equal(generated.covered_actions.length, generated.total_leaf_actions);
-  const tests = generated.traces.map(({ events }) => {
+  const mixed = driven ? JSON.parse(run(spock, ["trace", "gen", spec, ...args, "--strategy", "random", "--count", "24", "--steps", "14", "--seed", "1"])).traces : [];
+  const tests = [...generated.traces, ...mixed].map(({ events }) => {
     assert.ok(events.length >= 2);
     return events.slice(1).map(s => step(s.action.split("::").at(-1), ...(s.args ?? [])));
   });
