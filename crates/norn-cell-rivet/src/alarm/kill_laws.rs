@@ -505,6 +505,23 @@ struct Plan {
     restarts: bool,
 }
 
+impl Plan {
+    fn prepare(self, world: &World) {
+        let mut facts = world.facts();
+        facts.late = self.late;
+        if self.retried {
+            let (saved, at) = (EPOCH_MS, EPOCH_MS.saturating_add(5 * SECOND));
+            facts.orders.push(Order { due: at, saved });
+            facts.saved = 1;
+            facts.row = Some(Row {
+                at,
+                retries: 9,
+                generation: 1,
+            });
+        }
+    }
+}
+
 fn around_a_wake(plain: Plan, late: i64, due_in: i64) -> Vec<Plan> {
     let mut plans = Vec::new();
     for failing_turns in 0..=2 {
@@ -526,6 +543,36 @@ fn around_a_wake(plain: Plan, late: i64, due_in: i64) -> Vec<Plan> {
                 late,
                 ..plain
             });
+        }
+    }
+    plans
+}
+
+fn starts(plain: Plan) -> Vec<Plan> {
+    let mut plans = Vec::new();
+    for earlier in [0, 3 * SECOND, 30 * SECOND, 10 * MINUTE] {
+        for begins in (1..=61).step_by(4).chain([
+            2_990,
+            3 * SECOND,
+            3_010,
+            3_060,
+            20 * SECOND,
+            30 * SECOND,
+            30_060,
+            MINUTE,
+            61 * SECOND,
+            91 * SECOND,
+        ]) {
+            for first in [None, Some((5, 0))] {
+                plans.push(Plan {
+                    earlier: Some(earlier),
+                    begins,
+                    requests: [first, None],
+                    refusals: false,
+                    restarts: true,
+                    ..plain
+                });
+            }
         }
     }
     plans
@@ -560,31 +607,7 @@ fn plans() -> Vec<Plan> {
             ..plain
         })
         .collect();
-    for earlier in [0, 3 * SECOND, 30 * SECOND, 10 * MINUTE] {
-        for begins in (1..=61).step_by(4).chain([
-            2_990,
-            3 * SECOND,
-            3_010,
-            3_060,
-            20 * SECOND,
-            30 * SECOND,
-            30_060,
-            MINUTE,
-            61 * SECOND,
-            91 * SECOND,
-        ]) {
-            for first in [None, Some((5, 0))] {
-                plans.push(Plan {
-                    earlier: Some(earlier),
-                    begins,
-                    requests: [first, None],
-                    refusals: false,
-                    restarts: true,
-                    ..plain
-                });
-            }
-        }
-    }
+    plans.extend(starts(plain));
     for late in [0, 100] {
         for due_in in [0, 3 * SECOND, 10 * MINUTE] {
             if late > 0 && due_in != 3 * SECOND {
@@ -712,20 +735,7 @@ async fn one_life(
 ) -> Result<bool> {
     let mut world = Arc::new(World::new());
     let mut tasks = JoinSet::new();
-    {
-        let mut facts = world.facts();
-        facts.late = plan.late;
-        if plan.retried {
-            let (saved, at) = (EPOCH_MS, EPOCH_MS.saturating_add(5 * SECOND));
-            facts.orders.push(Order { due: at, saved });
-            facts.saved = 1;
-            facts.row = Some(Row {
-                at,
-                retries: 9,
-                generation: 1,
-            });
-        }
-    }
+    plan.prepare(&world);
     let mut alarm = begin(&world, &mut tasks, plan.pause).await?;
     let born = world.time();
     if let Some(due_in) = plan.earlier {
