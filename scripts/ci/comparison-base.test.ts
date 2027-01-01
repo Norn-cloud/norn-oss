@@ -278,50 +278,31 @@ test("pull requests use HEAD^1, warn when the base moved on, and fail when it wa
 
         const summaryPath = join(root, "summary.md")
         const scriptPath = join(import.meta.dir, "comparison-base.ts")
-        const cliDraft = yield* runCapture(["bun", scriptPath], {
-          cwd: root,
-          env: {
-            ...process.env,
-            EVENT_NAME: "pull_request",
-            REF_NAME: "refs/pull/1/merge",
-            BASE_REF: "main",
-            PR_DRAFT: "true",
-            GIVEN_BASE: main1!,
-            GITHUB_STEP_SUMMARY: summaryPath,
-          },
-        })
+        const cli = (draft: boolean) =>
+          runCapture(["bun", scriptPath], {
+            cwd: root,
+            env: {
+              ...process.env,
+              EVENT_NAME: "pull_request",
+              REF_NAME: "refs/pull/1/merge",
+              BASE_REF: "main",
+              PR_DRAFT: String(draft),
+              GIVEN_BASE: main1!,
+              GITHUB_STEP_SUMMARY: summaryPath,
+            },
+          })
+        const cliDraft = yield* cli(true)
         assert.equal(cliDraft.exitCode, 0, cliDraft.stderr)
         assert.equal(cliDraft.stdout.trim(), main2)
         assert.match(cliDraft.stderr, /::warning title=Outdated base branch::/)
         assert.match(readFileSync(summaryPath, "utf8"), /was rewritten and no longer contains/)
 
-        const cliReady = yield* runCapture(["bun", scriptPath], {
-          cwd: root,
-          env: {
-            ...process.env,
-            EVENT_NAME: "pull_request",
-            REF_NAME: "refs/pull/1/merge",
-            BASE_REF: "main",
-            PR_DRAFT: "false",
-            GIVEN_BASE: main1!,
-          },
-        })
+        const cliReady = yield* cli(false)
         assert.equal(cliReady.exitCode, 1)
         assert.match(cliReady.stderr, /Close and reopen the pull request, or merge main into the branch/)
 
         yield* runChecked(["git", "update-ref", "refs/remotes/origin/main", main3!], { cwd: root })
-        const cliMoved = yield* runCapture(["bun", scriptPath], {
-          cwd: root,
-          env: {
-            ...process.env,
-            EVENT_NAME: "pull_request",
-            REF_NAME: "refs/pull/1/merge",
-            BASE_REF: "main",
-            PR_DRAFT: "false",
-            GIVEN_BASE: main1!,
-            GITHUB_STEP_SUMMARY: summaryPath,
-          },
-        })
+        const cliMoved = yield* cli(false)
         assert.equal(cliMoved.exitCode, 0, cliMoved.stderr)
         assert.equal(cliMoved.stdout.trim(), main2)
         assert.match(readFileSync(summaryPath, "utf8"), /main moved from/)
