@@ -588,17 +588,12 @@ fn check_named(
         };
         let lookup = |id: &str| defs.types.get(&(name.clone(), id.to_owned()));
         if (declared.is_none() && !catalog.contains(name))
-            || !catalog.named_fields_in_range(
-                name,
-                (values, &kept),
-                declared,
-                declared.map(|_| &lookup),
-            )
+            || !catalog.fields_in_range(name, (values, &kept), declared, declared.map(|_| &lookup))
         {
             return Err(Box::new(fail(
                 "core.out_of_range",
                 RefusalCategory::Precondition,
-                "a named property is outside its contract",
+                "a field is outside its stated limits",
             )));
         }
     }

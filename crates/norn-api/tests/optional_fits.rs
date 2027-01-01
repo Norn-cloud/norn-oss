@@ -75,13 +75,13 @@ impl Part {
 
     const fn refuses(self, end: usize, is_high: bool) -> bool {
         match self {
-            Self::Length | Self::Read | Self::Guard | Self::Later => is_high,
+            Self::Form | Self::Limit | Self::Length | Self::Read | Self::Guard | Self::Later => {
+                is_high
+            }
             Self::Missing => end == 1,
             Self::Copied
             | Self::Linked
             | Self::Held
-            | Self::Form
-            | Self::Limit
             | Self::Narrower
             | Self::Judged
             | Self::Unique

@@ -88,7 +88,8 @@ fn held_values<'a>(program: &CoreProgram, fields: impl Fn(&ReadPath) -> Held<'a>
         .then_some(held)
 }
 
-fn holds_json(ty: &CoreType) -> bool {
+#[must_use]
+pub fn holds_json(ty: &CoreType) -> bool {
     match ty {
         CoreType::JsonExt => true,
         CoreType::Option { inner } => holds_json(inner),
