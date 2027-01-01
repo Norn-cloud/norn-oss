@@ -111,6 +111,9 @@ impl<'a> Reader<'a> {
         if width > size_of::<u64>() {
             return Err(invalid("column too wide"));
         }
+        if count == 0 && base != 0 {
+            return Err(invalid("empty column has a base"));
+        }
         if width == 0 {
             return Ok(vec![base; count]);
         }

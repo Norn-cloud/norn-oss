@@ -259,10 +259,6 @@ impl PackedHeader {
         self.body_start()..self.section(Section::VectorPlaces).end
     }
 
-    pub(crate) fn body_range(&self) -> Range<usize> {
-        self.body_start()..self.total_len()
-    }
-
     pub(crate) fn section(&self, section: Section) -> Range<usize> {
         ORDER
             .iter()

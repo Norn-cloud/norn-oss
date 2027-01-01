@@ -2353,8 +2353,8 @@ mod tests {
             resolves_latest_authorized,
             &[
                 (
-                    "use super::visibility_core::{Access, DocumentBinding, include_bound_document};",
-                    "use super::visibility_core::{Access, DocumentBinding, include_document as include_bound_document};",
+                    "use super::visibility_core::{Access, DocumentBinding, include_bound_document, scan_complete};",
+                    "use super::visibility_core::{Access, DocumentBinding, include_document as include_bound_document, scan_complete};",
                 ),
                 (
                     "use super::revision_core::{LiveDocRef, selects_live_revision};",

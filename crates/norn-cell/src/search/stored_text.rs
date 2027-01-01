@@ -116,10 +116,15 @@ impl StoredIndex {
     }
 
     pub(crate) fn size(&self) -> usize {
+        let blocks = self
+            .blocks
+            .capacity()
+            .saturating_mul(size_of::<StoredBlock>());
+        let names = self.names.capacity().saturating_mul(size_of::<String>());
         self.names
             .iter()
             .map(String::capacity)
-            .fold(size_of_val(self.blocks.as_slice()), usize::saturating_add)
+            .fold(blocks.saturating_add(names), usize::saturating_add)
     }
 
     pub(crate) fn blocks(&self) -> &[StoredBlock] {

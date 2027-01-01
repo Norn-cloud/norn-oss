@@ -432,7 +432,8 @@ struct PageReader<'a, H> {
 
 impl<H: SegmentHost> PageReader<'_, H> {
     fn keep(&self, pages: &mut Pages, start: usize, bytes: &[u8]) -> Result<(), SearchError> {
-        for page in self.header.pages_for(&self.header.body_range()) {
+        let supplied = start..start.saturating_add(bytes.len());
+        for page in self.header.pages_for(&supplied) {
             let range = self.header.page_range(page);
             let inside = range
                 .start

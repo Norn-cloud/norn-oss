@@ -50,10 +50,12 @@ pub struct ReadableRecords<V> {
 impl<V> ReadableRecords<V> {
     #[must_use]
     pub fn size(&self) -> usize {
+        let rows = self.allowed.capacity().saturating_mul(size_of::<DocBits>());
         self.allowed
             .iter()
             .map(DocBits::size)
-            .fold(self.manifest_sha256.capacity(), usize::saturating_add)
+            .fold(rows, usize::saturating_add)
+            .saturating_add(self.manifest_sha256.capacity())
     }
 }
 

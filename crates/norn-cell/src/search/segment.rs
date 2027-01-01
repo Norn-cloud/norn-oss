@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::canonical::nfc_cow;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use transparency_sha2::{Digest as _, Sha256};
@@ -384,7 +385,7 @@ pub(super) fn index_doc_text(
     let mut doc_len: u32 = 0;
 
     for text in doc.text_fields.values() {
-        for token in tokenize(text) {
+        for token in tokenize(&nfc_cow(text)) {
             let count = tf_map.entry(token).or_insert(0);
             *count = count.saturating_add(1);
             doc_len = doc_len.saturating_add(1);

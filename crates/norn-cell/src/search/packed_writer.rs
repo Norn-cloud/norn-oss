@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use norn_ir::canonical::{is_nfc_str, nfc};
+use norn_ir::canonical::{is_nfc_str, nfc, nfc_cow};
 
 use super::dictionary::DictionaryWriter;
 use super::documents::{DocumentRow, encode_documents};
@@ -17,36 +17,18 @@ fn invalid(what: &str) -> SearchError {
 }
 
 pub(crate) fn filter_key(field: &str, value: &str) -> String {
-    format!("{}:{field}{value}", field.len())
+    format!("{}:{field}{}", field.len(), nfc_cow(value))
 }
 
-fn composed(doc: &SearchDocument) -> Result<Cow<'_, SearchDocument>, SearchError> {
-    let fields = doc.text_fields.iter().chain(&doc.filter_fields);
-    let mut texts = fields.flat_map(|(name, text)| [name, text]);
-    if is_nfc_str(&doc.object_type)
-        && is_nfc_str(&doc.object_id)
-        && texts.all(|text| is_nfc_str(text))
-    {
-        return Ok(Cow::Borrowed(doc));
+fn with_composed_id(doc: &SearchDocument) -> Cow<'_, SearchDocument> {
+    if is_nfc_str(&doc.object_type) && is_nfc_str(&doc.object_id) {
+        return Cow::Borrowed(doc);
     }
-    let compose = |fields: &BTreeMap<String, String>| {
-        let out: BTreeMap<String, String> = fields
-            .iter()
-            .map(|(name, text)| (nfc(name), nfc(text)))
-            .collect();
-        if out.len() == fields.len() {
-            Ok(out)
-        } else {
-            Err(invalid("two field names are the same text"))
-        }
-    };
-    Ok(Cow::Owned(SearchDocument {
+    Cow::Owned(SearchDocument {
         object_type: nfc(&doc.object_type),
         object_id: nfc(&doc.object_id),
-        text_fields: compose(&doc.text_fields)?,
-        filter_fields: compose(&doc.filter_fields)?,
         ..doc.clone()
-    }))
+    })
 }
 
 pub(crate) fn encode_packed(
@@ -62,7 +44,7 @@ pub(crate) fn encode_packed(
     if embedding.is_some_and(|pin| pin.dims == 0) {
         return Err(SearchError::ZeroDimension);
     }
-    let docs = docs.iter().map(composed).collect::<Result<Vec<_>, _>>()?;
+    let docs = docs.iter().map(with_composed_id).collect::<Vec<_>>();
     let mut docs: Vec<&SearchDocument> = docs.iter().map(Cow::as_ref).collect();
     docs.sort_by_key(|doc| (&doc.object_type, &doc.object_id, doc.doc_id));
 

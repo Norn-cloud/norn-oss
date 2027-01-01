@@ -1844,6 +1844,11 @@ impl Shelf {
 #[hegel::test(cases(12))]
 fn a_deletion_finds_its_record_however_its_id_is_composed(tc: TestCase) {
     let forms = ["caf\u{e9}", "cafe\u{301}"];
+    let pins = forms.map(|model_id| EmbeddingPin {
+        model_id: model_id.to_owned(),
+        ..default_embedding_pin()
+    });
+    assert_eq!(pins[0], pins[1]);
     let [written, deleted, asked] = [0, 1, 2].map(|_| forms[draw(&tc, 0..2_usize)]);
     run_async(async {
         let mut shelf = Shelf::open().await;
@@ -1855,32 +1860,37 @@ fn a_deletion_finds_its_record_however_its_id_is_composed(tc: TestCase) {
             commit_seq: 1,
             title: written,
             secret_note: "",
-            status: "live",
+            status: written,
             embedding: vec![1.0, 0.0, 0.0, 0.0],
         });
         shelf.write(&doc).await;
         doc.object_id = forms[0].to_owned();
-        for text in doc.text_fields.values_mut() {
-            *text = text.replace(forms[1], forms[0]);
-        }
         let mut visibility = VisibilitySet::empty();
         bind_doc(&mut visibility, 0, &doc, &BTreeSet::new());
-        let query = SearchQuery {
-            mode: SearchMode::Bm25Wand,
+        let queries = [SearchMode::Bm25Wand, SearchMode::Trigram].map(|mode| SearchQuery {
+            mode,
             text: Some(asked.to_owned()),
             vector: None,
-            substring: None,
-            filters: vec![],
+            substring: Some(asked.to_owned()),
+            filters: vec![FilterPredicate::Eq {
+                field: "status".to_owned(),
+                value: asked.to_owned(),
+            }],
             top_k: 5,
-            include_snippets: false,
-        };
+            include_snippets: true,
+        });
         for total in [1, 0] {
-            let found = shelf
-                .store
-                .query_hybrid(shelf.loaded.manifest(), &visibility, &query)
-                .await
-                .expect("search");
-            assert_eq!(found.total_hits, total);
+            for query in &queries {
+                let found = shelf
+                    .store
+                    .query_hybrid(shelf.loaded.manifest(), &visibility, query)
+                    .await
+                    .expect("search");
+                assert_eq!(found.total_hits, total);
+                for hit in found.hits {
+                    assert_eq!(hit.snippet, Some(format!("title: {written}")));
+                }
+            }
             shelf
                 .advance(|next| next.record_tombstone("Doc", deleted, 1))
                 .await;
