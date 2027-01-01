@@ -213,13 +213,11 @@ impl<E: SqlEngine> DevHost<E> {
         let plans = match (&identity, kept) {
             (Some((_, receipt)), Some(installed)) => {
                 crate::view_routes::ViewIndex::from_canonical_set(receipt, &installed.canonical_set)
-                    .map(|index| index.tally_plans())
-                    .unwrap_or_default()
+                    .map_or_else(|_| Vec::new(), |index| index.tally_plans())
             }
             (Some((_, receipt)), None) => self
                 .compiled_pack_for_receipt(receipt)
-                .map(|pack| pack.views().tally_plans())
-                .unwrap_or_default(),
+                .map_or_else(Vec::new, |pack| pack.views().tally_plans()),
             (None, _) => Vec::new(),
         };
         self.cell()?
