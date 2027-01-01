@@ -164,13 +164,17 @@ fn a_call_saved_with_earlier_claims_is_recognised() -> Res {
             .iter_mut()
             .find(|def| def["binding"] == name)
             .ok_or(name)?;
-        let root = format!("Any{name}");
-        let mut parent = kind.clone();
-        parent["binding"] = json!(root);
-        parent["payload"]["name"] = json!(format!("treasury.{root}"));
-        parent["payload"]["invariants"] = json!([]);
-        kind["payload"]["extends"] = json!(format!("treasury.{root}"));
-        types.push(parent);
+        let parent = |prefix: &str| {
+            let mut parent = kind.clone();
+            parent["binding"] = json!(format!("{prefix}{name}"));
+            parent["payload"]["name"] = json!(format!("treasury.{prefix}{name}"));
+            parent["payload"]["invariants"] = json!([]);
+            parent
+        };
+        let (root, mut middle) = (parent("Any"), parent("Some"));
+        middle["payload"]["extends"] = json!(format!("treasury.Any{name}"));
+        kind["payload"]["extends"] = json!(format!("treasury.Some{name}"));
+        types.extend([root, middle]);
     }
     let definitions = bundle.to_string();
     let defs = Definitions::from_json(&definitions)?;
@@ -196,6 +200,7 @@ fn a_call_saved_with_earlier_claims_is_recognised() -> Res {
     let kept = [
         (["Any", "Any", "Any"], "d1", false, known),
         (["", "", ""], "d1", false, known),
+        (["Some", "Some", "Some"], "d1", false, other),
         (["Any", "", ""], "d1", false, other),
         (["", "Any", ""], "d1", false, other),
         (["", "", "Any"], "d1", false, other),
