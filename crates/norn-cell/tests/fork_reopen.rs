@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use crate::commit_log::kept_entries;
-use norn_cell::engine::NativeEngine;
+use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_cell::{
     CellError, HostStore, LedgerHead, MAIN_WORLD, Model, SqliteCell, StoreOptions, adopt_fork,
+    adopt_hosted_fork,
 };
 use norn_ir::RuntimeValue;
 use norn_kernel::cell_host::{FactKey, FactMutation, FactVersion, FactWrite};
@@ -179,6 +180,40 @@ fn adopts_only_its_own_starting_point(store: &HostStore) -> Run<()> {
     Ok(())
 }
 
+fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
+    let dir = tempfile::tempdir()?;
+    for (part, damage) in [
+        (
+            "added",
+            r#"INSERT INTO "_norn_ledger" ("seq","commit_seq","world") SELECT "seq"+1,"commit_seq"+1,"world" FROM "_norn_ledger" ORDER BY "seq" DESC LIMIT 1"#,
+        ),
+        (
+            "missing",
+            r#"DELETE FROM "_norn_ledger" WHERE "seq"=(SELECT MAX("seq") FROM "_norn_ledger")"#,
+        ),
+    ] {
+        let path = dir.path().join(part);
+        store.backup_to_file(&path)?;
+        let engine = NativeEngine::open(&path, StoreOptions::default())?;
+        engine.execute_batch(damage)?;
+        let refused = adopt_hosted_fork(&engine, "hosted");
+        assert!(
+            matches!(&refused, Err(CellError::LedgerCorrupt { reason, .. }) if reason == "the fork copy's ledger does not end at its newest receipt"),
+            "{part}: {refused:?}"
+        );
+    }
+    let path = dir.path().join("hosted.sqlite");
+    store.backup_to_file(&path)?;
+    let engine = NativeEngine::open(&path, StoreOptions::default())?;
+    let pin = adopt_hosted_fork(&engine, "hosted")?;
+    assert_eq!((&pin.base, pin.main_horizon), (head, head.commits));
+    assert!(adopt_hosted_fork(&engine, "hosted").is_err());
+    drop(engine);
+    let adopted = HostStore::open(&path, model()?, StoreOptions::default())?;
+    assert_eq!(&adopted.verified_head()?, head);
+    Ok(())
+}
+
 fn forks_answer_and_reopen(tc: &TestCase) -> Run<()> {
     let changes = || VecOf((0..4_u8, 0..1000_u16), 1..4_usize);
     let mut rows = Rows::new();
@@ -208,6 +243,7 @@ fn forks_answer_and_reopen(tc: &TestCase) -> Run<()> {
         assert_eq!(reopens(&store.fork("untouched", &head)?, rows)?, head);
         adopts_only_its_own_starting_point(store)?;
     }
+    adopts_the_copied_head(live.owner(), &live.owner().verified_head()?)?;
     for (store, rows) in [(fork.owner(), &fork_rows), (nested.owner(), &nested_rows)] {
         let head = reopens(store, rows)?;
         let refused = |commit: u64, part: &str, reason: &str| -> Run<()> {

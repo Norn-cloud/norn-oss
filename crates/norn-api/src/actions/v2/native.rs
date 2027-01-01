@@ -355,7 +355,14 @@ fn execute<E: SqlEngine>(
     };
     let call = ActionCall {
         seen,
-        ..build_call(host, artifact, action, msg, subject, now)
+        ..build_call(
+            host,
+            artifact,
+            action,
+            msg,
+            (subject, cell.owner().world()),
+            now,
+        )
     };
     if matches!(mode, Execution::Commit) {
         cell.advance_to(call.turn.now);
@@ -532,13 +539,13 @@ fn build_call<'a, E: SqlEngine>(
     artifact: &'a RetainedAction,
     action: &'a norn_ir::ActionRoot,
     msg: ActionMsg,
-    actor: String,
+    (actor, world): (String, World),
     now: u64,
 ) -> ActionCall<'a> {
     let turn = DecisionTurn {
         id: format!("{}/{}", action.action_id, msg.idempotency_key),
         now: LogicalTime::from_millis(now),
-        world: World::Main,
+        world,
         consumes: None,
     };
     ActionCall {
