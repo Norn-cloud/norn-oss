@@ -26,6 +26,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::access::{Disclosed, Disclosures, SearchPass};
+use crate::disclosure_cache::DisclosureCache;
+use crate::disclosure_reuse::Stamp;
+
 use crate::blob_store::{
     BlobError, BlockKey, DisaggregatedBlobStore, DisposableByteCache, ObjectVersion, blob_store,
     json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key, validate_blob_key,
@@ -38,6 +42,7 @@ pub const SEARCH_ACTOR: &str = "search";
 pub const SEARCH_DEFAULT_CACHE_BYTES: u64 = 67_108_864;
 #[doc = "`pub const SEARCH_MAX_BODY_BYTES: usize`"]
 pub const SEARCH_MAX_BODY_BYTES: usize = 33_554_432;
+const DISCLOSURE_CACHE_BYTES: usize = 33_554_432;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[doc = "`pub struct SearchTombstone`"]
@@ -175,6 +180,7 @@ pub struct SearchActorService {
     prefix: String,
     coordination: Arc<crate::blob_store::StorageScope>,
     cache: DisposableByteCache,
+    disclosures: DisclosureCache<Disclosures>,
     stats: Mutex<SearchServiceStats>,
 }
 
@@ -203,6 +209,7 @@ impl SearchActorService {
             store,
             scope,
             prefix,
+            disclosures: DisclosureCache::new(DISCLOSURE_CACHE_BYTES),
             stats: Mutex::new(SearchServiceStats::default()),
         })
     }
@@ -500,11 +507,12 @@ impl SearchActorService {
         })
     }
 
-    #[doc = "`pub async fn governed_query(&self, query: &SearchQuery, headers: &http::HeaderMap) -> Result<SearchResponse, SearchError>`\n\n# Errors\n\n`Result<SearchResponse, SearchError>`"]
+    #[doc = "`pub async fn governed_query(&self, query: &SearchQuery, headers: &http::HeaderMap, pass: SearchPass) -> Result<SearchResponse, SearchError>`\n\n# Errors\n\n`Result<SearchResponse, SearchError>`"]
     pub async fn governed_query(
         &self,
         query: &SearchQuery,
         headers: &http::HeaderMap,
+        pass: SearchPass,
     ) -> Result<SearchResponse, SearchError> {
         let _reader = self.coordination.gate.read().await;
         if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)
@@ -526,23 +534,43 @@ impl SearchActorService {
                 "unsupported search world".to_owned(),
             ));
         }
+        let stamp = pass
+            .stamp(&self.scope, &loaded.sha256)
+            .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
+        let disclosures = match self.disclosures.get(stamp) {
+            Some(held) => held,
+            None => self.disclose(manifest, headers, stamp).await?,
+        };
+        self.query_against_manifest(manifest, &disclosures.visible(query), query)
+            .await
+    }
+
+    async fn disclose(
+        &self,
+        manifest: &SearchManifest,
+        headers: &http::HeaderMap,
+        asked: Stamp,
+    ) -> Result<Arc<Disclosures>, SearchError> {
         let segments = self.load_segment_headers(manifest).await?;
         let latest = resolve_live_doc_refs(&segments, manifest);
-        let readable =
-            crate::access::search_disclosures(&self.scope, headers, latest, query).await?;
+        let Disclosed {
+            readable,
+            authority,
+        } = crate::access::search_disclosures(&self.scope, headers, latest).await?;
         let locations: Vec<_> = readable.keys().copied().collect();
         let docs = self
             .load_doc_store_for_locations(&segments, &locations)
             .await?;
-        let mut visibility = VisibilitySet::empty();
-        for disclosure in readable.into_values() {
-            disclosure.bind(&docs, &mut visibility);
-        }
-        self.query_against_manifest(manifest, &visibility, query)
-            .await
+        let disclosures = Arc::new(Disclosures::gather(readable, &docs));
+        self.disclosures.insert(
+            Stamp { authority, ..asked },
+            disclosures.weight(),
+            &disclosures,
+        );
+        Ok(disclosures)
     }
 
-    async fn handle_http(&self, request: Request) -> Response {
+    async fn handle_http(&self, request: Request, pass: SearchPass) -> Response {
         let path = request.uri().path();
         let body = request.body();
         match (request.method().as_str(), path) {
@@ -573,7 +601,10 @@ impl SearchActorService {
                         );
                     }
                 };
-                match self.governed_query(&req.query, request.headers()).await {
+                match self
+                    .governed_query(&req.query, request.headers(), pass)
+                    .await
+                {
                     Ok(resp) => json_ok(&resp),
                     Err(err) => search_error_response(&err),
                 }
@@ -1463,11 +1494,12 @@ impl Actor for SearchActor {
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
         let target = crate::router::RouteTarget::Search(self.service.scope.clone());
-        let _actor = match crate::access::admit(&target, &mut req, SEARCH_MAX_BODY_BYTES).await {
-            Ok(actor) => actor,
+        let pass = match crate::access::admit_search(&target, &mut req, SEARCH_MAX_BODY_BYTES).await
+        {
+            Ok((_actor, pass)) => pass,
             Err(refused) => return Ok((*refused).into()),
         };
-        Ok(self.service.handle_http(req).await.into())
+        Ok(self.service.handle_http(req, pass).await.into())
     }
 }
 

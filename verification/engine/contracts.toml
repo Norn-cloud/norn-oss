@@ -216,11 +216,12 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 [layers.derived]
 requires = ["durable"]
 laws = ["provenance", "quarantine", "incremental-equivalence", "authorized-snapshot", "hidden-counts-and-rank", "cache-invalidation", "export-confinement"]
-sources = ["crates/norn-datalog/src/lib.rs", "crates/norn-projections/src/lib.rs", "crates/norn-olap-datafusion/src/lib.rs", "crates/norn-olap-datafusion/src/v2_view.rs", "crates/norn-olap-datafusion/src/v2_view/grouped.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-cell/src/search/scoring.rs", "crates/norn-cell/src/search/types.rs", "crates/norn-cell/src/search/store.rs", "crates/norn-cell-rivet/src/search_actor.rs", "crates/norn-cell/src/export.rs", "crates/norn-cell/src/lake_store/manifest.rs"]
-units = ["crates/norn-cell/src/search/revision_core.rs", "crates/norn-cell/src/search/visibility_core.rs", "spock:projection"]
+sources = ["crates/norn-datalog/src/lib.rs", "crates/norn-projections/src/lib.rs", "crates/norn-olap-datafusion/src/lib.rs", "crates/norn-olap-datafusion/src/v2_view.rs", "crates/norn-olap-datafusion/src/v2_view/grouped.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-cell/src/search/scoring.rs", "crates/norn-cell/src/search/types.rs", "crates/norn-cell/src/search/store.rs", "crates/norn-cell-rivet/src/search_actor.rs", "crates/norn-cell-rivet/src/disclosure_cache.rs", "crates/norn-cell/src/export.rs", "crates/norn-cell/src/lake_store/manifest.rs"]
+units = ["crates/norn-cell-rivet/src/disclosure_reuse.rs", "crates/norn-cell/src/search/revision_core.rs", "crates/norn-cell/src/search/visibility_core.rs", "spock:projection"]
 gap = "Index, incremental maintenance, top-k, aggregate and mirror observations at the authorized revision"
 
 [layers.derived.callers]
+"crates/norn-cell-rivet/src/disclosure_reuse.rs#reusable" = ["crates/norn-cell-rivet/src/disclosure_cache.rs::DisclosureCache::get", "crates/norn-cell-rivet/src/disclosure_cache.rs::DisclosureCache::insert"]
 "crates/norn-cell/src/search/revision_core.rs#selects_live_revision" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
 "crates/norn-cell/src/search/visibility_core.rs#include_bound_document" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
 "crates/norn-cell/src/search/visibility_core.rs#scan_complete" = ["crates/norn-cell/src/search/scoring.rs::Bm25WandPlanner::can_prune"]

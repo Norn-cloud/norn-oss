@@ -71,6 +71,13 @@
     "proof:upload_and_blob_temps_are_never_admitted_as_keys": "proof fn upload_and_blob_temps_are_never_admitted_as_keys(name: Seq<char>)\n        requires\n            (byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-upload-\"@))\n                || byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-blob-\"@))),\n            ascii_tmp_suffix(vstd::utf8::encode_utf8(name)),\n        ensures\n            reserved_temp(name),\n            !key_segment_admissible(name),",
     "starts_with_bytes": "result => ensures\n    result == byte_prefix(bytes@, prefix@),"
   },
+  "crates/norn-cell-rivet/src/disclosure_reuse.rs": {
+    "@specification": "3be683408b62d2ebe542b84dc25ce4cc3dbed3a5b360b44023c833e514098b05",
+    "proof:an_unknown_authority_reuses_nothing": "proof fn an_unknown_authority_reuses_nothing(held: Stamp, now: Stamp)\n        requires held.authority is None || now.authority is None,\n        ensures !reuses(held, now),",
+    "proof:one_entry_answers_one_stamp": "proof fn one_entry_answers_one_stamp(held: Stamp, a: Stamp, b: Stamp)\n        requires reuses(held, a), reuses(held, b),\n        ensures a == b, a.authority is Some,",
+    "reusable": "result => ensures\n    result == reuses(held, now),",
+    "same": "result => ensures\n    result == (held == now),"
+  },
   "crates/norn-cell-rivet/src/ignored_rule.rs": {
     "@specification": "9b9004ab174bd7a8291761e76c5144fbe9420c56620527d061ebf1c5aba8ded4",
     "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",

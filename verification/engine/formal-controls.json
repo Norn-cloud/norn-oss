@@ -1923,6 +1923,46 @@
       "after": "\n    true"
     },
     {
+      "name": "reuse-unknown-authority",
+      "law": "cache-invalidation",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "_ => false",
+      "after": "_ => true"
+    },
+    {
+      "name": "reuse-after-authority-change",
+      "law": "cache-invalidation",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(before, current)",
+      "after": "same(before, before)"
+    },
+    {
+      "name": "reuse-across-cells",
+      "law": "cache-invalidation",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(held.scope, now.scope)",
+      "after": "same(held.scope, held.scope)"
+    },
+    {
+      "name": "reuse-across-manifests",
+      "law": "cache-invalidation",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(held.manifest, now.manifest)",
+      "after": "same(held.manifest, held.manifest)"
+    },
+    {
+      "name": "compare-half-a-digest",
+      "law": "cache-invalidation",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "same",
+      "before": "held.high == now.high && held.low == now.low",
+      "after": "held.high == now.high"
+    },
+    {
       "name": "revive-deleted-version",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/search/revision_core.rs",

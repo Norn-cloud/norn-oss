@@ -15,6 +15,8 @@ pub mod blob_store;
 mod blob_upload_core;
 #[doc = "`pub mod config`"]
 pub mod config;
+mod disclosure_cache;
+mod disclosure_reuse;
 #[doc = "`pub mod engine`"]
 pub mod engine;
 mod ignored_rule;
