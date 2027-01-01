@@ -586,9 +586,7 @@ fn skipped_actions_and_laws_report_explicit_bounded_incomplete_reasons() {
             skipped_act.exact = None;
             skipped_act.skip = Some(skip);
             let mut model = domain(&["safe"], vec![skipped_act]);
-            if !governed {
-                model.laws.clear();
-            } else {
+            if governed {
                 model.skipped_laws.push(SkippedLaw {
                     artifact: "candidate".into(),
                     pointer: "/laws/0".into(),
@@ -596,6 +594,8 @@ fn skipped_actions_and_laws_report_explicit_bounded_incomplete_reasons() {
                     object_type: Some(name()),
                     reason: SkipReason::LinkedRead,
                 });
+            } else {
+                model.laws.clear();
             }
             let mut findings = Vec::new();
             model.report_skips(&BTreeSet::from(["candidate"]), &mut findings);
