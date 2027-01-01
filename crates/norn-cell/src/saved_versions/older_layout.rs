@@ -385,7 +385,7 @@ impl Moving {
             let entry = crate::commit_log::entry_at(&to, commit_seq)?
                 .ok_or_else(|| stopped("the new file lost a commit"))?;
             let record = crate::export_journal::record_of_entry(&to, &entry, &mut moved)?;
-            crate::commit_log::check_indexes(&to, &entry, &record.entries)?;
+            crate::commit_log::check_indexes(&to, &[(&entry, &record.entries)])?;
             let sight = crate::commit_log::sight_at(&to, commit_seq)?;
             if record != old.record
                 || entry.head.charge != old.charge

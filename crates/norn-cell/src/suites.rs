@@ -16,6 +16,8 @@ mod companion;
 mod declared_members;
 #[path = "../tests/exact_values.rs"]
 mod exact_values;
+#[path = "../tests/fork_reopen.rs"]
+mod fork_reopen;
 #[path = "../tests/held_texts.rs"]
 mod held_texts;
 #[path = "../tests/kept_counts.rs"]

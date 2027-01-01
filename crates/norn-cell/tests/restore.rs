@@ -8,7 +8,9 @@
 
 use super::builders::{add_link, delete_row, install_input, links_batch, put_row, writes_batch};
 use super::common::{export_all, with_gap};
+use crate::commit_log::kept_entries;
 use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
+use norn_cell::engine::NativeEngine;
 use norn_cell::engine_release;
 use norn_cell::test_door::{
     TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
@@ -163,7 +165,7 @@ async fn check_legacy_restore(
     assert_eq!(legacy_report.manifest, legacy_head);
     let mut actual = legacy_restored.read().dump().expect("legacy state");
     for image in [&mut expected, &mut actual] {
-        let journal = image.remove("_norn_export_journal").expect("journal");
+        let journal = image.remove("_norn_commit_log").expect("commits");
         assert_eq!(journal.len(), records.len());
     }
     for record in records {
@@ -502,13 +504,10 @@ fn assert_changed_install_refused(
     );
     assert!(!target.exists());
     let source = dir.join("source.sqlite");
-    let raw = rusqlite::Connection::open(&source)?;
-    let changed = raw.execute(
-        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = 3",
-        rusqlite::params![String::from_utf8(record.bytes()?)?, record.hash()?],
-    )?;
-    drop(raw);
-    assert_eq!(changed, 1);
+    let engine = NativeEngine::open(&source, StoreOptions::default())?;
+    assert_eq!(record.receipt.body.commit_seq, 3);
+    kept_entries::replace_record(&engine, &record)?;
+    drop(engine);
     let target = dir.join("changed-cell");
     let restored = HostStore::restore_proven_prefix_sync(
         &source,
@@ -1392,7 +1391,7 @@ fn check_partly_proven(commits: u64, lost: u64) -> Result<(), Box<dyn std::error
     let proven = commits.saturating_sub(lost);
     let raw = rusqlite::Connection::open(at("source"))?;
     raw.execute(
-        "DELETE FROM _norn_export_journal WHERE commit_seq > ?1",
+        "DELETE FROM _norn_commit_log WHERE commit_seq > ?1",
         [i64::try_from(proven)?],
     )?;
     drop(raw);
@@ -1835,17 +1834,9 @@ fn check_newer_record(commits: u64, above: u32) -> Result<(), Box<dyn std::error
     drop(store);
     let newer = engine_release::EXPORTS.reads_through.saturating_add(above);
     record.storage_version = norn_cell::export::ExportStorageVersion::from_option(Some(newer));
-    let raw = rusqlite::Connection::open(&source)?;
-    let changed = raw.execute(
-        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = ?3",
-        rusqlite::params![
-            String::from_utf8(record.bytes()?)?,
-            record.hash()?,
-            i64::try_from(commits)?
-        ],
-    )?;
-    drop(raw);
-    assert_eq!(changed, 1);
+    let engine = NativeEngine::open(&source, StoreOptions::default())?;
+    kept_entries::replace_record(&engine, &record)?;
+    drop(engine);
     let restored = HostStore::restore_proven_prefix_sync(
         &source,
         &target,

@@ -188,7 +188,7 @@ pub(crate) fn validate_boundary<S: SqlEngine>(
     let held = quantity_entry(engine, boundary.commit_seq)?;
     let receipt = &held.receipt.body;
     let entry = held
-        .ledger_entries(engine)?
+        .ledger_entries()?
         .into_iter()
         .find(|entry| entry.seq == boundary.seq)
         .ok_or_else(corrupt)?;
@@ -1026,7 +1026,7 @@ fn transition_requests<S: SqlEngine>(
     commit_seq: i64,
 ) -> Result<Vec<QuantityRequest>, CellError> {
     let held = quantity_entry(engine, to_u64(commit_seq, "quantity commit seq")?)?;
-    let entries = held.ledger_entries(engine)?;
+    let entries = held.ledger_entries()?;
     let receipt = held.receipt.body;
     if receipt.world != world {
         return Err(corrupt());

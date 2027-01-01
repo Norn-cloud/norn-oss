@@ -5,14 +5,13 @@ use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_ir::ResourceLimitProfile;
 use norn_kernel::LogicalTime;
 
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 6] = [
     "_norn_saved_row",
     "_norn_saved_kind",
     "_norn_saved_root",
     VERSIONS,
-    "_norn_export_journal",
+    "_norn_commit_log",
     "_norn_export_context",
-    "_norn_receipt",
 ];
 const KEY: [&str; 4] = ["world", "root_type", "id", "version"];
 

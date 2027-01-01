@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
+use crate::commit_log::kept_entries;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{
     CellError, HostStore, LedgerHead, MAIN_WORLD, Model, SqliteCell, StoreOptions, adopt_fork,
@@ -86,11 +87,10 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
     let path = dir.path().join("forged.sqlite");
     store.backup_to_file(&path)?;
     let copy = HostStore::open(&path, model()?, StoreOptions::default())?;
-    let mut receipt = store
-        .read()
-        .receipt_at(commit)?
-        .ok_or("the fork receipt is missing")?;
-    let body = &mut receipt.body;
+    let file = NativeEngine::open(&path, StoreOptions::default())?;
+    let mut record =
+        crate::export_journal::read_record(&file, commit)?.ok_or("the fork record is missing")?;
+    let body = &mut record.receipt.body;
     match (part, body.fork_pin.as_mut()) {
         ("world", _) => "simulation".clone_into(&mut body.world),
         ("pin", Some(pin)) => "elsewhere".clone_into(&mut pin.world),
@@ -108,25 +108,9 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
         }
         _ => return Err(format!("nothing to forge in {part}").into()),
     }
-    let bytes = norn_ir::canonical::canonical_json_of(&receipt.body)?;
-    receipt.hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
-    let mut journal = store.export_record(1)?.ok_or("no main export record")?;
-    journal.receipt = receipt.clone();
-    let seq = i64::try_from(commit)?;
-    let file = rusqlite::Connection::open(&path)?;
-    file.execute(
-        "UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2, world = ?3 WHERE commit_seq = ?4",
-        rusqlite::params![
-            String::from_utf8(bytes)?,
-            receipt.hash,
-            receipt.body.world,
-            seq
-        ],
-    )?;
-    file.execute(
-        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = ?3",
-        rusqlite::params![String::from_utf8(journal.bytes()?)?, journal.hash()?, seq],
-    )?;
+    record.batch.world.clone_from(&body.world);
+    kept_entries::sealed(&mut record.receipt, &mut record.entries)?;
+    kept_entries::replace_record(&file, &record)?;
     drop(file);
     let refusal = copy
         .read()

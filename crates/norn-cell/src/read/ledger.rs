@@ -91,7 +91,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
 
     pub fn ledger(&self, from: u64) -> Result<Vec<LedgerEntry>, CellError> {
         self.check_ledger(from.saturating_sub(1))?;
-        self.ledger_range_with(from, None, true)
+        self.ledger_range_with(from, None)
     }
 
     pub fn ledger_page(&self, after: u64, limit: usize) -> Result<Vec<LedgerEntry>, CellError> {
@@ -99,7 +99,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if !matches!(i64::try_from(after), Ok(v) if v < MAX_SAFE_INTEGER) {
             return Ok(Vec::new());
         }
-        self.ledger_range_with(after.saturating_add(1), Some(limit), true)
+        self.ledger_range_with(after.saturating_add(1), Some(limit))
     }
 
     fn collect_written_markings(
@@ -202,7 +202,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 
     fn proven_entries(&self, entry: &Entry) -> Result<Vec<LedgerEntry>, CellError> {
-        let entries = entry.ledger_entries(self.conn)?;
+        let entries = entry.ledger_entries()?;
         for entry in &entries {
             self.verify_durable_event(&entry.world, entry.commit_seq, &entry.event)
                 .map_err(|error| unproven_at(entry, error))?;
@@ -229,7 +229,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             )?;
         }
         let entries = self.proven_entries(&entry)?;
-        crate::commit_log::check_indexes(self.conn, &entry, &entries)?;
+        crate::commit_log::check_indexes(self.conn, &[(&entry, &entries)])?;
         Ok(entry.receipt == record.receipt && entries == record.entries)
     }
 
@@ -260,7 +260,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         from: u64,
         limit: Option<usize>,
-        verify: bool,
     ) -> Result<Vec<LedgerEntry>, CellError> {
         let rows = self.ledger_rows(from, limit)?;
         let store_pin = (!rows.is_empty())
@@ -282,16 +281,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 {
                     return Err(corrupt(entry.commit_seq, "entry hash does not verify"));
                 }
-                let mut events = entry.ledger_entries(self.conn)?.into_iter();
+                let mut events = entry.ledger_entries()?.into_iter();
                 while let Some(row) = rows.next_if(|row| row.commit == commit) {
                     let event = events
                         .by_ref()
                         .find(|event| event.seq == row.seq && event.world == row.world)
                         .ok_or_else(|| corrupt(row.seq, "the commit has no event here"))?;
-                    if verify {
-                        self.verify_durable_event(&event.world, event.commit_seq, &event.event)
-                            .map_err(|e| unproven_at(&event, e))?;
-                    }
+                    self.verify_durable_event(&event.world, event.commit_seq, &event.event)
+                        .map_err(|e| unproven_at(&event, e))?;
                     out.push(event);
                 }
             }
@@ -300,34 +297,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Err(corrupt(row.seq, "ledger events without a receipt"));
         }
         Ok(out)
-    }
-
-    #[cfg(feature = "native")]
-    pub(crate) fn first_unproven_entry(
-        &self,
-    ) -> Result<Option<(LedgerEntry, CellError)>, CellError> {
-        let mut from = 1_u64;
-        loop {
-            let page = self.ledger_range_with(from, Some(512), false)?;
-            let Some(last) = page.last().map(|e| e.seq) else {
-                return Ok(None);
-            };
-            for entry in page {
-                if let Err(err) =
-                    self.verify_durable_event(&entry.world, entry.commit_seq, &entry.event)
-                {
-                    return if matches!(
-                        err,
-                        CellError::HistoricalValueUnproven(_) | CellError::LedgerCorrupt { .. }
-                    ) {
-                        Ok(Some((entry, err)))
-                    } else {
-                        Err(err)
-                    };
-                }
-            }
-            from = last.saturating_add(1);
-        }
     }
 
     pub fn receipts(&self) -> Result<Vec<Receipt>, CellError> {
@@ -369,28 +338,18 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(receipts)
     }
 
-    fn entry_stream_from(
+    fn entry_pages_from(
         &self,
         checkpoint: u64,
-    ) -> impl Iterator<Item = Result<Entry, CellError>> + '_ {
-        let (mut page, mut after, mut done) =
-            (std::collections::VecDeque::new(), checkpoint, false);
+    ) -> impl Iterator<Item = Result<Vec<Entry>, CellError>> + '_ {
+        let mut after = Some(checkpoint);
         std::iter::from_fn(move || {
-            if page.is_empty() && !done {
-                match crate::commit_log::entries_after(self.conn, after, COMMITS_AHEAD) {
-                    Ok(entries) => {
-                        done = entries.is_empty();
-                        page = entries.into();
-                    }
-                    Err(error) => {
-                        done = true;
-                        return Some(Err(error));
-                    }
-                }
-            }
-            let entry: Entry = page.pop_front()?;
-            after = entry.commit_seq;
-            Some(Ok(entry))
+            let page = crate::commit_log::entries_after(self.conn, after?, COMMITS_AHEAD);
+            after = match &page {
+                Ok(entries) => Some(entries.last()?.commit_seq),
+                Err(_) => None,
+            };
+            Some(page)
         })
     }
 
@@ -440,7 +399,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 return Err(anchor_corrupt());
             }
         } else if !self
-            .ledger_range_with(base, Some(1), true)?
+            .ledger_range_with(base, Some(1))?
             .first()
             .is_some_and(|e| e.seq == base && e.hash == checkpoint.hash)
         {
@@ -477,117 +436,124 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let mut qty_replay = (base == 0).then(crate::quantity::QuantityReplay::default);
         let (mut expected_seq, mut expected_commit, mut prev) =
             (base, checkpoint.commits, checkpoint.hash.clone());
-        for entry in self.entry_stream_from(checkpoint.commits) {
-            let entry = entry?;
-            let receipt = &entry.receipt;
-            let body = &receipt.body;
-            expected_commit = next(expected_commit, "commit_seq")?;
-            let corrupt = |reason: &str| CellError::LedgerCorrupt {
-                seq: body.commit_seq,
-                reason: reason.to_owned(),
-            };
-            if body.commit_seq != expected_commit {
-                return Err(corrupt("commit sequence gap"));
-            }
-            crate::fork_evidence::verify_receipt_fork_binding(store_pin.as_ref(), body)?;
-            crate::fork_evidence::verify_receipt_fork_lineage(
-                fork_pin.as_ref(),
-                (expected_seq, prev.as_str()),
-                body,
-            )?;
-            if fork_pin != body.fork_pin {
-                fork_pin.clone_from(&body.fork_pin);
-            }
-            if body.logical_time < time_floor {
-                return Err(corrupt("receipt logical time goes back"));
-            }
-            time_floor = body.logical_time;
-            if body.quantity.is_some() != body.quantity_result.is_some()
-                || (body.quantity_intent.is_some() && body.quantity.is_none())
-                || body.quantity.as_ref().is_some_and(|reqs| {
-                    reqs.is_empty()
-                        || reqs.len() > 100
-                        || body
-                            .quantity_result
-                            .as_ref()
-                            .is_none_or(|res| res.len() != reqs.len())
-                })
-            {
-                return Err(corrupt("quantity receipt provenance is incomplete"));
-            }
-            if body.first_event_seq != next(expected_seq, "seq")? {
-                return Err(corrupt("receipt span does not continue the ledger"));
-            }
-            let end = body
-                .first_event_seq
-                .checked_add(body.event_count)
-                .ok_or_else(|| corrupt("event span out of range"))?;
-            let batch_entries = self.proven_entries(&entry)?;
-            crate::commit_log::check_indexes(self.conn, &entry, &batch_entries)?;
-            indexed.count(body);
-            for entry in batch_entries {
-                let seq = entry.seq;
-                if entry.prev_hash != prev {
-                    return Err(CellError::LedgerCorrupt {
-                        seq,
-                        reason: "previous hash does not chain".to_owned(),
-                    });
+        for page in self.entry_pages_from(checkpoint.commits) {
+            let mut checked = Vec::new();
+            for entry in page? {
+                let receipt = &entry.receipt;
+                let body = &receipt.body;
+                expected_commit = next(expected_commit, "commit_seq")?;
+                let corrupt = |reason: &str| CellError::LedgerCorrupt {
+                    seq: body.commit_seq,
+                    reason: reason.to_owned(),
+                };
+                if body.commit_seq != expected_commit {
+                    return Err(corrupt("commit sequence gap"));
                 }
-                if let Some(requests) = body.quantity.as_ref() {
-                    let q_corrupt =
-                        || CellError::from(norn_kernel::quantity::QuantityError::Corrupt);
-                    if let Some(marker) = crate::quantity::boundary_marker(&entry, body)?
-                        && boundary.replace(marker).is_some()
-                    {
-                        return Err(q_corrupt());
+                crate::fork_evidence::verify_receipt_fork_binding(store_pin.as_ref(), body)?;
+                crate::fork_evidence::verify_receipt_fork_lineage(
+                    fork_pin.as_ref(),
+                    (expected_seq, prev.as_str()),
+                    body,
+                )?;
+                if fork_pin != body.fork_pin {
+                    fork_pin.clone_from(&body.fork_pin);
+                }
+                if body.logical_time < time_floor {
+                    return Err(corrupt("receipt logical time goes back"));
+                }
+                time_floor = body.logical_time;
+                if body.quantity.is_some() != body.quantity_result.is_some()
+                    || (body.quantity_intent.is_some() && body.quantity.is_none())
+                    || body.quantity.as_ref().is_some_and(|reqs| {
+                        reqs.is_empty()
+                            || reqs.len() > 100
+                            || body
+                                .quantity_result
+                                .as_ref()
+                                .is_none_or(|res| res.len() != reqs.len())
+                    })
+                {
+                    return Err(corrupt("quantity receipt provenance is incomplete"));
+                }
+                if body.first_event_seq != next(expected_seq, "seq")? {
+                    return Err(corrupt("receipt span does not continue the ledger"));
+                }
+                let end = body
+                    .first_event_seq
+                    .checked_add(body.event_count)
+                    .ok_or_else(|| corrupt("event span out of range"))?;
+                let batch_entries = self.proven_entries(&entry)?;
+                indexed.count(body);
+                for entry in &batch_entries {
+                    let seq = entry.seq;
+                    if entry.prev_hash != prev {
+                        return Err(CellError::LedgerCorrupt {
+                            seq,
+                            reason: "previous hash does not chain".to_owned(),
+                        });
                     }
-                    let count = u64::try_from(requests.len()).map_err(|_r| q_corrupt())?;
-                    let start = end.checked_sub(count).ok_or_else(q_corrupt)?;
-                    if seq >= start {
-                        let idx =
-                            usize::try_from(seq.saturating_sub(start)).map_err(|_r| q_corrupt())?;
-                        let request = requests.get(idx).ok_or_else(q_corrupt)?;
-                        if boundary.is_none_or(|b| body.first_event_seq < b.seq)
-                            || entry.event != crate::quantity::transition_event(request)?
+                    if let Some(requests) = body.quantity.as_ref() {
+                        let q_corrupt =
+                            || CellError::from(norn_kernel::quantity::QuantityError::Corrupt);
+                        if let Some(marker) = crate::quantity::boundary_marker(entry, body)?
+                            && boundary.replace(marker).is_some()
                         {
                             return Err(q_corrupt());
                         }
-                    } else if entry.event.get("type").and_then(Value::as_str)
-                        == Some("quantity.transition")
+                        let count = u64::try_from(requests.len()).map_err(|_r| q_corrupt())?;
+                        let start = end.checked_sub(count).ok_or_else(q_corrupt)?;
+                        if seq >= start {
+                            let idx = usize::try_from(seq.saturating_sub(start))
+                                .map_err(|_r| q_corrupt())?;
+                            let request = requests.get(idx).ok_or_else(q_corrupt)?;
+                            if boundary.is_none_or(|b| body.first_event_seq < b.seq)
+                                || entry.event != crate::quantity::transition_event(request)?
+                            {
+                                return Err(q_corrupt());
+                            }
+                        } else if entry.event.get("type").and_then(Value::as_str)
+                            == Some("quantity.transition")
+                        {
+                            return Err(q_corrupt());
+                        }
+                    }
+                    prev.clone_from(&entry.hash);
+                    expected_seq = seq;
+                }
+                if body.ledger_head != prev {
+                    return Err(corrupt("receipt head does not match the ledger"));
+                }
+                if let Some(requests) = body.quantity.as_ref() {
+                    if body.event_count
+                        < u64::try_from(requests.len())
+                            .map_err(|_r| norn_kernel::quantity::QuantityError::Corrupt)?
                     {
-                        return Err(q_corrupt());
+                        return Err(norn_kernel::quantity::QuantityError::Corrupt.into());
+                    }
+                    if base > 0 {
+                        for request in requests.iter() {
+                            crate::quantity::verify_transition_projection(
+                                self.conn,
+                                &body.world,
+                                body.commit_seq,
+                                request,
+                            )?;
+                        }
                     }
                 }
-                prev = entry.hash;
-                expected_seq = seq;
-            }
-            if body.ledger_head != prev {
-                return Err(corrupt("receipt head does not match the ledger"));
-            }
-            if let Some(requests) = body.quantity.as_ref() {
-                if body.event_count
-                    < u64::try_from(requests.len())
-                        .map_err(|_r| norn_kernel::quantity::QuantityError::Corrupt)?
-                {
-                    return Err(norn_kernel::quantity::QuantityError::Corrupt.into());
+                if let Some(replay) = qty_replay.as_mut() {
+                    replay.step_receipt(receipt)?;
                 }
-                if base > 0 {
-                    for request in requests.iter() {
-                        crate::quantity::verify_transition_projection(
-                            self.conn,
-                            &body.world,
-                            body.commit_seq,
-                            request,
-                        )?;
-                    }
+                if let Some(log) = transparency.as_deref_mut() {
+                    log.push(&receipt.hash);
                 }
+                checked.push((entry, batch_entries));
             }
-            if let Some(replay) = qty_replay.as_mut() {
-                replay.step_receipt(receipt)?;
-            }
-            if let Some(log) = transparency.as_deref_mut() {
-                log.push(&receipt.hash);
-            }
+            let checked: Vec<_> = checked
+                .iter()
+                .map(|(entry, entries)| (entry, entries.as_slice()))
+                .collect();
+            crate::commit_log::check_indexes(self.conn, &checked)?;
         }
         let trailing_from = if expected_seq == 0 {
             0

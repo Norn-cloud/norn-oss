@@ -238,7 +238,7 @@ pub(crate) fn check_entry(engine: &impl SqlEngine, entry: &Entry) -> Result<(), 
     if env.definition_install.is_some() || env.initial_model.is_some() {
         return record_of_entry(engine, entry, &mut Contexts::new()).map(|_record| ());
     }
-    let batch = batch_of(env.batch, &entry.receipt, &entry.ledger_entries(engine)?);
+    let batch = batch_of(env.batch, &entry.receipt, &entry.ledger_entries()?);
     if hash_json(&batch)? != entry.receipt.body.request_hash {
         return Err(unverified(entry.commit_seq));
     }
@@ -326,8 +326,8 @@ pub(crate) fn record_of_entry(
 ) -> Result<ExportRecord, CellError> {
     let around = Around {
         receipt: entry.receipt.clone(),
-        entries: entry.ledger_entries(engine)?,
-        previous: crate::commit_log::hashes_before(engine, entry.commit_seq)?.0,
+        entries: entry.ledger_entries()?,
+        previous: entry.previous_hashes()?.0,
     };
     let record = record_of_journal(engine, entry.journal(), around, contexts)?;
     if record.format != EXPORT_FORMAT || record.hash()? != entry.head.export {

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::action_sight::puts;
+use crate::action_sight::{Sight, puts};
 use crate::codec::canonical_json;
 use crate::engine::SqlEngine;
 use crate::error::CellError;
@@ -33,8 +33,6 @@ struct StoredSight {
 pub struct StoredSights {
     gaps: Vec<SightGap>,
     rows: Vec<StoredSight>,
-    #[serde(skip)]
-    unread_at: Option<u64>,
 }
 
 impl StoredSights {
@@ -42,7 +40,6 @@ impl StoredSights {
         Self {
             gaps: vec![gap],
             rows: Vec::new(),
-            unread_at: None,
         }
     }
 
@@ -65,12 +62,7 @@ impl StoredSights {
                 .into_iter()
                 .filter(|row| row.commit_seq <= cut)
                 .collect(),
-            unread_at: self.unread_at.filter(|at| *at <= cut),
         }
-    }
-
-    pub(crate) const fn unread_at(&self) -> Option<u64> {
-        self.unread_at
     }
 
     pub(crate) fn by_commit(&self) -> BTreeMap<u64, (String, String)> {
@@ -99,14 +91,11 @@ pub(crate) fn read_gaps<E: SqlEngine>(conn: &E) -> Result<Vec<SightGap>, CellErr
 }
 
 pub(crate) fn read_sights<E: SqlEngine>(conn: &E, through: u64) -> Result<StoredSights, CellError> {
-    let (mut rows, mut unread_at) = (Vec::new(), None);
+    let mut rows = Vec::new();
     let last = through.min(crate::commit_log::newest_commit(conn)?);
     for commit_seq in 1..=last {
-        let Ok(Some(sight)) = crate::commit_log::sight_at(conn, commit_seq) else {
-            unread_at = Some(commit_seq);
-            break;
-        };
-        if let Some((call, body)) = sight.into_texts()? {
+        let sight = crate::commit_log::sight_at(conn, commit_seq)?;
+        if let Some((call, body)) = sight.map(Sight::into_texts).transpose()?.flatten() {
             rows.push(StoredSight {
                 commit_seq,
                 call,
@@ -127,8 +116,16 @@ pub(crate) fn read_sights<E: SqlEngine>(conn: &E, through: u64) -> Result<Stored
             })
             .collect(),
         rows,
-        unread_at,
     })
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub fn recorded_sights<E: SqlEngine>(conn: &E) -> Result<Vec<(u64, String, String)>, CellError> {
+    let found = read_sights(conn, crate::commit_log::newest_commit(conn)?)?;
+    let texts = found.rows.into_iter();
+    Ok(texts
+        .map(|row| (row.commit_seq, row.call, row.body))
+        .collect())
 }
 
 pub(crate) fn keep_gaps<E: SqlEngine>(

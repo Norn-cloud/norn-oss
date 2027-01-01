@@ -849,7 +849,8 @@ fn returned_after(change: Option<&str>, ahead: Ahead) -> Outcome<()> {
     for refused in [found.err(), planned.err()] {
         assert!(
             matches!(&refused, Some(CellError::LedgerCorrupt { seq, reason })
-                if *seq == damaged.commit_seq && reason == "export journal record does not verify"),
+                if *seq == damaged.commit_seq && (reason == "export journal record does not verify"
+                    || reason == "the commit's text does not verify")),
             "{refused:?}"
         );
     }
@@ -866,7 +867,7 @@ fn a_type_returns_only_when_every_earlier_version_verifies() {
                 WHERE "version" = ?1"#,
         ),
         Some(
-            r#"UPDATE "_norn_export_journal" SET "hash" = 'other' WHERE "commit_seq" =
+            r#"UPDATE "_norn_commit_log" SET "body" = 'other' WHERE "commit_seq" =
                 (SELECT "commit_seq" FROM "_norn_definition_version" WHERE "version" = ?1)"#,
         ),
     ] {
@@ -911,14 +912,11 @@ fn returned_after_the_first(first: First, ahead: Ahead) -> Outcome<()> {
             let mut record = store.export_record(1)?.ok_or("no first record")?;
             assert!(!record.initial_model.is_none());
             record.initial_model = ExportInitialModel::None;
-            raw.execute(
-                r#"UPDATE "_norn_export_journal" SET "record" = ?1, "hash" = ?2
-                    WHERE "commit_seq" = 1"#,
-                [String::from_utf8(record.bytes()?)?, record.hash()?],
-            )?
+            crate::commit_log::kept_entries::replace_record(&store.conn, &record)?;
+            1
         }
         First::Missing => raw.execute(
-            r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq" = 1"#,
+            r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq" = 1"#,
             [],
         )?,
     };
@@ -1068,7 +1066,7 @@ fn looked_at_in_steps(step: usize, pause: usize) -> Outcome<usize> {
             .execute(change, &[SqlValue::from(TIN), SqlValue::from(last)])?;
     }
     store.conn.execute(
-        r#"UPDATE "_norn_export_journal" SET "hash" = 'other' WHERE "commit_seq" = ?1"#,
+        r#"UPDATE "_norn_commit_log" SET "body" = 'other' WHERE "commit_seq" = ?1"#,
         &[SqlValue::from(last)],
     )?;
     let mut goal = look(&store, None, true)?;

@@ -82,6 +82,8 @@ mod shown_seal;
 mod sight_core;
 #[cfg(feature = "native")]
 mod sight_restore;
+#[cfg(all(feature = "native", any(test, feature = "fault-injection")))]
+pub use sight_restore::recorded_sights;
 #[cfg(feature = "native")]
 pub use sight_restore::{SightGap, StoredSights};
 pub(crate) mod snapshot;

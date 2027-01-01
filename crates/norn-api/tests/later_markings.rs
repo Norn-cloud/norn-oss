@@ -509,8 +509,8 @@ fn a_plan_names_the_fields_that_may_hold_marked_values(tc: hegel::TestCase) {
 #[cfg(feature = "native")]
 fn forget(stored: &Path, lost: i64) -> Result<(), Failure> {
     NativeEngine::open_unsynced(stored, StoreOptions::default())?.execute(
-        r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq" IN (SELECT "commit_seq"
-            FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT ?1)"#,
+        r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq" IN (SELECT "commit_seq"
+            FROM "_norn_commit_log" ORDER BY "commit_seq" DESC LIMIT ?1)"#,
         &[lost.into()],
     )?;
     Ok(())

@@ -1,8 +1,8 @@
 use rusqlite::config::DbConfig;
 
 use super::*;
+use crate::commit_log::kept_entries;
 use crate::compression::{decode_payload, encode_payload};
-use crate::engine::params_ref;
 use crate::engine_release::{
     EngineStamp, LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, STORAGE_VERSION, StoredVersion,
     stored_version,
@@ -28,6 +28,19 @@ DROP TABLE "_norn_version";
 CREATE TABLE "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "root_type", "id"));
 INSERT INTO "_norn_version" SELECT * FROM "kept";
 DROP TABLE "_norn_saved_row"; DROP TABLE "_norn_saved_kind"; DROP TABLE "_norn_saved_root";"#;
+const OLDER_COMMITS: &str = r#"CREATE TEMP TABLE "events" AS SELECT * FROM "_norn_ledger" ORDER BY "seq";
+DROP TABLE "_norn_ledger";
+CREATE TABLE "_norn_ledger" ("seq" INTEGER NOT NULL PRIMARY KEY, "commit_seq" INTEGER NOT NULL, "world" TEXT NOT NULL, "event" TEXT NOT NULL, "prev_hash" TEXT NOT NULL, "hash" TEXT NOT NULL, "event_kind" INTEGER, "qty_ledger" TEXT, "qty_original_id" TEXT, "fact_type" TEXT, "fact_key" TEXT);
+CREATE INDEX "_norn_ledger/commit" ON "_norn_ledger" ("commit_seq");
+CREATE INDEX "_norn_ledger/quantity_latest" ON "_norn_ledger" ("world", "qty_ledger", "seq" DESC) WHERE "event_kind" IN (1, 2);
+CREATE INDEX "_norn_ledger/quantity_reversal" ON "_norn_ledger" ("world", "qty_ledger", "qty_original_id") WHERE "event_kind" = 2;
+CREATE INDEX "_norn_ledger/fact_lifecycle" ON "_norn_ledger" ("world", "fact_type", "fact_key", "commit_seq") WHERE "event_kind" IN (3, 4);
+CREATE TABLE "_norn_receipt" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "world" TEXT NOT NULL, "idempotency_key" TEXT, "request_hash" TEXT NOT NULL, "receipt" TEXT NOT NULL, "receipt_hash" TEXT NOT NULL, "first_event_seq" INTEGER, "has_quantity" INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX "_norn_receipt/quantity_boundary" ON "_norn_receipt" ("first_event_seq") WHERE "has_quantity" = 1;
+CREATE UNIQUE INDEX "_norn_receipt/idempotency" ON "_norn_receipt" ("world", "idempotency_key");
+CREATE TABLE "_norn_export_journal" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "hash" TEXT NOT NULL, "record" TEXT NOT NULL);
+CREATE TABLE "_norn_action_sight" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "call" TEXT NOT NULL, "body" TEXT NOT NULL);"#;
+const WITHOUT_THE_LOG: &str = r#"DROP TABLE "_norn_commit_log"; DROP TABLE "_norn_receipt_key"; DROP TABLE "_norn_receipt_quantity";"#;
 const A_SAVE: &str = r#"INSERT INTO "_norn_meta" ("key", "value") VALUES ('late', '1');
 DELETE FROM "_norn_meta" WHERE "key" = 'late';"#;
 const EACH_VERSION: &str = r#"SELECT v."world", v."root_type", v."id", r."version", k."object_type"
@@ -49,12 +62,22 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
     let store = desk.store()?;
     let reader = store.read();
     let mut dump = reader.dump()?;
-    assert!(dump.remove("_norn_saved_row").is_some());
+    for table in ["_norn_saved_row", "_norn_commit_log"] {
+        assert!(dump.remove(table).is_some());
+    }
     let mut told = vec![
         format!("{dump:?}"),
         format!("{:?}", store.verified_head()?),
         format!("{:?}", reader.receipts()?),
+        format!("{:?}", kept_entries::texts(&store.conn)?),
+        format!("{:?}", crate::sight_restore::recorded_sights(&store.conn)?),
     ];
+    for commit in 1..=reader.receipts()?.len() {
+        told.push(format!(
+            "{:?}",
+            store.export_record(u64::try_from(commit)?)?
+        ));
+    }
     for row in store.conn.query(EACH_VERSION, &[])? {
         let [world, _, id, _, object_type] = [0, 1, 2, 3, 4].map(|at| row.get(at));
         let (world, id, object_type) = (text(world)?, text(id)?, text(object_type)?);
@@ -82,15 +105,8 @@ fn the_newest_commit_is_saved_as_agreed(desk: &mut Desk) -> Outcome<()> {
     let model = model(desk.edition)?;
     let store = desk.store()?;
     let reader = store.read();
-    let newest = store
-        .conn
-        .query_optional_ref(
-            r#"SELECT "commit_seq", "record" FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT 1"#,
-            params_ref![],
-            |row| Ok((row.get::<i64>(0)?, decode_payload(&store.conn, row.get_ref(1)?)?)),
-        )?
-        .ok_or("a commit")?;
-    let (commit, written) = newest;
+    let newest = crate::commit_log::newest(&store.conn)?.ok_or("a commit")?;
+    let (commit, written) = (i64::try_from(newest.commit_seq)?, newest.journal());
     let rows = store.conn.query(
         r#"SELECT v."world", v."root_type", v."id", r."version", r."charge", r."place"
         FROM "_norn_saved_row" AS r JOIN "_norn_version" AS v ON v."subject" = r."subject"
@@ -140,11 +156,83 @@ fn keeps_its_log(path: &Path) -> Outcome<rusqlite::Connection> {
     Ok(conn)
 }
 
-fn as_before(desk: &mut Desk, storage: u32) -> Outcome<Vec<Vec<SqlValue>>> {
+fn older_commit(engine: &NativeEngine, commit: u64, whole: bool) -> Outcome<i64> {
+    let entry = crate::commit_log::entry_at(engine, commit)?.ok_or("a commit")?;
+    let record = crate::export_journal::read_record(engine, commit)?.ok_or("a record")?;
+    let (seq, body) = (i64::try_from(commit)?, &entry.receipt.body);
+    let encoded = |text: &str| encode_payload(text, None, engine.payload_limit());
+    let receipt = encoded(&canonical_json_and_hash(body)?.0)?;
+    let first = i64::try_from(body.first_event_seq)?;
+    engine.execute(
+        r#"INSERT INTO "_norn_receipt" VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+        &[
+            seq.into(),
+            body.world.as_str().into(),
+            body.idempotency_key
+                .as_deref()
+                .map_or(SqlValue::Null, SqlValue::from),
+            body.request_hash.as_str().into(),
+            receipt,
+            entry.receipt.hash.as_str().into(),
+            first.into(),
+            i64::from(body.quantity.is_some()).into(),
+        ],
+    )?;
+    for event in &record.entries {
+        engine.execute(
+            r#"INSERT INTO "_norn_ledger" SELECT "seq", "commit_seq", "world", ?2, ?3, ?4, "event_kind", "qty_ledger", "qty_original_id", "fact_type", "fact_key" FROM "events" WHERE "seq" = ?1"#,
+            &[
+                i64::try_from(event.seq)?.into(),
+                encoded(&canonical_json_and_hash(&event.event)?.0)?,
+                event.prev_hash.as_str().into(),
+                event.hash.as_str().into(),
+            ],
+        )?;
+    }
+    let text = if whole {
+        String::from_utf8(record.bytes()?)?
+    } else {
+        let mut journal: Json = serde_json::from_str(entry.journal())?;
+        if commit > 1 {
+            journal["previous"] = json!(record.previous);
+        }
+        journal.to_string()
+    };
+    engine.execute(
+        r#"INSERT INTO "_norn_export_journal" VALUES (?1, ?2, ?3)"#,
+        &[
+            seq.into(),
+            entry.head.export.as_str().into(),
+            encoded(&text)?,
+        ],
+    )?;
+    for (_, call, body) in crate::sight_restore::recorded_sights(engine)?
+        .into_iter()
+        .filter(|(at, ..)| *at == commit)
+    {
+        engine.execute(
+            r#"INSERT INTO "_norn_action_sight" VALUES (?1, ?2, ?3)"#,
+            &[seq.into(), call.into(), body.into()],
+        )?;
+    }
+    let size = r#"SELECT octet_length("receipt") + octet_length("receipt_hash") FROM "_norn_receipt" WHERE "commit_seq" = ?1"#;
+    Ok(engine.query_row(size, &[seq.into()], |row| row.get(0))?)
+}
+
+struct Charges {
+    versions: Vec<Vec<SqlValue>>,
+    receipts: Vec<i64>,
+}
+
+fn as_before(desk: &mut Desk, storage: u32, whole: u64) -> Outcome<Charges> {
     drop(desk.store.take());
     let model = model(desk.edition)?;
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let reader = HostReader::new(&engine, &model);
+    engine.conn.execute_batch(OLDER_COMMITS)?;
+    let receipts = (1..=crate::commit_log::newest_commit(&engine)?)
+        .map(|commit| older_commit(&engine, commit, commit.is_multiple_of(whole)))
+        .collect::<Outcome<Vec<_>>>()?;
     engine.conn.execute_batch(OLDER_TABLES)?;
     for row in engine.query(EACH_VERSION, &[])? {
         let place = row.get(..4).ok_or("a version")?;
@@ -166,6 +254,7 @@ fn as_before(desk: &mut Desk, storage: u32) -> Outcome<Vec<Vec<SqlValue>>> {
         )?;
     }
     engine.conn.execute_batch(OLDER_VERSIONS)?;
+    engine.conn.execute_batch(WITHOUT_THE_LOG)?;
     engine.execute(
         "UPDATE _norn_meta SET value = ?2 WHERE key = ?1",
         &[
@@ -173,11 +262,11 @@ fn as_before(desk: &mut Desk, storage: u32) -> Outcome<Vec<Vec<SqlValue>>> {
             serde_json::to_string(&EngineStamp::of(storage))?.into(),
         ],
     )?;
-    let charges = engine.query(
+    let versions = engine.query(
         r#"SELECT octet_length("snapshot") + octet_length("hash") FROM "_norn_fact_values" ORDER BY "commit_seq", rowid"#,
         &[],
     )?;
-    Ok(charges)
+    Ok(Charges { versions, receipts })
 }
 
 fn is_older(path: &Path, storage: u32) -> Outcome<bool> {
@@ -228,7 +317,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let history = proven(&desk.path)?;
     let storage = draw(tc, STORAGE_VERSION..LAYOUT_VERSION);
     let full_log = draw(tc, 0..2_u8) == 0;
-    let charges = as_before(&mut desk, storage)?;
+    let charges = as_before(&mut desk, storage, draw(tc, 1..4_u64))?;
     assert!(is_older(&desk.path, storage)?);
     assert!(refusal(&desk)?.contains("norn cell convert"));
 
@@ -261,7 +350,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     assert_eq!(log.is_ok_and(|log| log.len() > 0), full_log);
     if !moved {
         let done = convert_store(&desk.path)?;
-        assert_eq!(usize::try_from(done.versions)?, charges.len());
+        assert_eq!(usize::try_from(done.versions)?, charges.versions.len());
         assert!(is_older(&done.backup, storage)?, "{stop:?}");
         assert_eq!(convert_store(&done.backup)?.versions, done.versions);
         assert_eq!(proven(&done.backup)?, history);
@@ -271,7 +360,10 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     desk.reopen()?;
     assert_eq!(answers(&mut desk)?, expected, "{stop:?}");
     let kept = r#"SELECT "charge" FROM "_norn_saved_row" ORDER BY "row""#;
-    assert_eq!(desk.store()?.conn.query(kept, &[])?, charges);
+    assert_eq!(desk.store()?.conn.query(kept, &[])?, charges.versions);
+    let heads = crate::commit_log::heads_after(&desk.store()?.conn, 0, u32::MAX)?;
+    let held = heads.iter().map(|(_, head)| i64::from(head.charge));
+    assert_eq!(held.collect::<Vec<_>>(), charges.receipts);
     desk.write(tc)?;
     Ok(())
 }

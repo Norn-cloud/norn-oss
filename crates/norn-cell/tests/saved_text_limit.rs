@@ -19,13 +19,10 @@ const SCOPE: &str = "example/a";
 const ENOUGH: usize = 60_000;
 const LONGEST_FIELD: usize = 1 << 16;
 const PRODUCTION_BYTES: usize = 32 << 20;
-const SAVED: [&str; 6] = [
+const SAVED: [&str; 3] = [
     r#"SELECT canonical_set FROM "_norn_definition_version""#,
     r#"SELECT ddl_sql FROM "_norn_export_context""#,
-    r#"SELECT record FROM "_norn_export_journal""#,
     r#"SELECT rest FROM "_norn_saved_row" WHERE rest IS NOT NULL"#,
-    r#"SELECT event FROM "_norn_ledger""#,
-    r#"SELECT receipt FROM "_norn_receipt""#,
 ];
 
 #[derive(Debug, Clone)]
@@ -176,7 +173,7 @@ impl Desk {
 
     fn texts(&self) -> Outcome<Vec<Vec<String>>> {
         let engine = NativeEngine::open_read_only(&self.path)?;
-        let mut found = Vec::new();
+        let mut found = Vec::from(crate::commit_log::kept_entries::texts(&engine)?);
         for query in SAVED {
             let mut texts = Vec::new();
             for row in engine.query(query, &[])? {

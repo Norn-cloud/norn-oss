@@ -8,6 +8,7 @@
 )]
 
 use super::common::{self, delegate_sql_engine};
+use crate::commit_log::kept_entries::{self, Kept};
 use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 
 use norn_cell::test_door::TestCommit as _;
@@ -95,12 +96,15 @@ fn batch(round: u64, size: u64) -> CommitBatch {
     }
 }
 
+fn edit_rows(engine: &NativeEngine, sql: &str) {
+    assert_eq!(engine.conn.execute(sql, []).expect("edit"), 1, "{sql}");
+}
+
 #[expect(clippy::unwrap_in_result, reason = "fixture setup")]
 fn reopen_after(
-    sql: &str,
+    edit: impl FnOnce(&NativeEngine),
     first: u64,
     second: u64,
-    inline: bool,
     saved: StoreOptions,
 ) -> Result<HostStore, CellError> {
     let dir = tempfile::tempdir().expect("tmp");
@@ -108,28 +112,10 @@ fn reopen_after(
     let mut store = HostStore::open(&path, model(), saved).expect("open");
     store.commit(&batch(1, first)).expect("c1");
     store.commit(&batch(2, second)).expect("c2");
-    let records = inline.then(|| {
-        [1_u32, 2].map(|seq| {
-            let record = store
-                .export_record(u64::from(seq))
-                .expect("export")
-                .expect("record");
-            (seq, serde_json::to_string(&record).expect("serialize"))
-        })
-    });
     drop(store);
-    let raw = rusqlite::Connection::open(&path).expect("raw");
-    for (seq, record) in records.into_iter().flatten() {
-        assert_eq!(
-            raw.execute(
-                "UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = ?2",
-                rusqlite::params![record, seq],
-            )
-            .expect("inline export"),
-            1
-        );
-    }
+    let raw = NativeEngine::open(&path, StoreOptions::default()).expect("raw");
     let covers_history: bool = raw
+        .conn
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM _norn_meta WHERE key = 'open:checkpoint' AND json_extract(value, '$.payload.headCommitSeq') = 2)",
             [],
@@ -137,7 +123,7 @@ fn reopen_after(
         )
         .expect("saved checkpoint");
     assert_eq!(covers_history, saved.checkpoint_key.is_some());
-    assert_eq!(raw.execute(sql, []).expect("tamper"), 1);
+    edit(&raw);
     drop(raw);
     HostStore::open(&path, model(), StoreOptions::default())
 }
@@ -162,33 +148,59 @@ fn either_commit_rejects_a_forged_event_at_both_validation_layers() {
 }
 
 fn check_history_edits(first: u64, second: u64, forged: u32, event: u64, saved: StoreOptions) {
-    let tamper = |sql: &str| reopen_after(sql, first, second, false, saved);
-    let delete = "DELETE FROM _norn_receipt WHERE commit_seq = 2";
-    assert!(
-        matches!(tamper(delete), Err(CellError::LedgerCorrupt { seq: 2, reason }) if reason.contains("receipt row is missing"))
+    let refused = |edit: &dyn Fn(&NativeEngine)| match reopen_after(edit, first, second, saved) {
+        Err(CellError::LedgerCorrupt { seq, reason }) => (seq, reason),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("an edited store opened"),
+    };
+    let tamper = |sql: &str| refused(&|engine| edit_rows(engine, sql));
+    let told = |seq: u64, reason: &str| (seq, reason.to_owned());
+    let delete = "DELETE FROM _norn_commit_log WHERE commit_seq = 2";
+    assert_eq!(
+        tamper(delete),
+        told(first + 1, "ledger events without a receipt")
     );
-    assert!(
-        matches!(reopen_after(delete, first, second, true, saved), Err(CellError::LedgerCorrupt { seq, reason }) if seq == first + 1 && reason == "ledger events without a receipt")
+    let without_rows = |engine: &NativeEngine| {
+        edit_rows(engine, delete);
+        let rows = "DELETE FROM _norn_ledger WHERE commit_seq = 2";
+        let gone = engine.conn.execute(rows, []).expect("edit");
+        assert_eq!(u64::try_from(gone).expect("rows"), second);
+    };
+    assert_eq!(
+        refused(&without_rows),
+        told(1, "the commit after this one is missing")
     );
     let target = 1 + event % (first + second);
     let commit = if target <= first { 1 } else { 2 };
     let wrong = 3 - commit;
-    let replace =
-        format!(r#"UPDATE _norn_ledger SET event = '{{"type":"forged"}}' WHERE seq = {target}"#);
-    assert!(
-        matches!(reopen_after(&replace, first, second, true, saved), Err(CellError::LedgerCorrupt { seq, reason }) if seq == target && reason == "entry hash does not verify")
-    );
-    assert!(
-        matches!(tamper(&replace), Err(CellError::LedgerCorrupt { seq, reason })
-            if seq == commit && reason == "export journal record does not verify")
-    );
+    for (chained, reason) in [
+        (false, "receipt head does not match the ledger"),
+        (true, "export journal record does not verify"),
+    ] {
+        let replace = |engine: &NativeEngine| {
+            let change = |kept: &mut Kept| {
+                let found = kept.entries.iter_mut().find(|entry| entry.seq == target);
+                found.expect("event").event = rv(json!({"type": "forged"}));
+                if chained {
+                    kept_entries::sealed(&mut kept.receipt, &mut kept.entries).expect("sealed");
+                }
+            };
+            kept_entries::replace(engine, commit, change).expect("replace");
+        };
+        assert_eq!(refused(&replace), told(commit, reason));
+    }
     for sql in [
         format!("UPDATE _norn_ledger SET commit_seq = {wrong} WHERE seq = {target}"),
-        format!("UPDATE _norn_receipt SET idempotency_key = NULL WHERE commit_seq = {wrong}"),
-        format!("UPDATE _norn_receipt SET commit_seq = {forged} WHERE commit_seq = 2"),
-        r#"INSERT INTO _norn_ledger (seq,commit_seq,world,event,prev_hash,hash) VALUES (0,1,'main','{"type":"orphan"}','unused','unused')"#.to_owned(),
+        format!("UPDATE _norn_ledger SET fact_key = 'other' WHERE seq = {target}"),
+        format!("UPDATE _norn_receipt_key SET idempotency_key = 'other' WHERE commit_seq = {wrong}"),
+        format!("UPDATE _norn_receipt_key SET commit_seq = {commit} WHERE commit_seq = {wrong}"),
+        format!("DELETE FROM _norn_receipt_key WHERE commit_seq = {wrong}"),
+        "INSERT INTO _norn_receipt_key (world,idempotency_key,commit_seq) VALUES ('main','other',1)".to_owned(),
+        "INSERT INTO _norn_receipt_quantity (commit_seq,first_event_seq) VALUES (1,1)".to_owned(),
+        format!("UPDATE _norn_commit_log SET commit_seq = {forged} WHERE commit_seq = 2"),
+        "INSERT INTO _norn_ledger (seq,commit_seq,world) VALUES (0,1,'main')".to_owned(),
     ] {
-        assert!(matches!(tamper(&sql), Err(CellError::LedgerCorrupt { .. })), "{sql}");
+        let _told = tamper(&sql);
     }
 }
 
@@ -326,26 +338,13 @@ fn checkpoint_resume_handles_empty_receipts_and_rejects_zero_first_event_seq() {
         after_empty
     );
 
-    let mut forged = store
-        .read()
-        .receipt_at(1)
-        .expect("receipt-1")
-        .expect("some-1")
-        .body;
-    forged.first_event_seq = 0;
-    forged.event_count = 1;
-    let raw_bytes = norn_ir::canonical::canonical_json_of(&forged).expect("canon");
-    let forged_hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&raw_bytes);
-    let forged_json = String::from_utf8(raw_bytes).expect("utf8");
-    let raw = rusqlite::Connection::open(&path).expect("raw");
-    assert_eq!(
-        raw.execute(
-            "UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2, first_event_seq = 0 WHERE commit_seq = 1",
-            [forged_json, forged_hash],
-        )
-        .expect("tamper"),
-        1
-    );
+    let raw = NativeEngine::open(&path, StoreOptions::default()).expect("raw");
+    let change = |kept: &mut Kept| {
+        kept.receipt.body.first_event_seq = 0;
+        kept.receipt.body.event_count = 1;
+        kept_entries::sealed(&mut kept.receipt, &mut []).expect("sealed");
+    };
+    kept_entries::replace(&raw, 1, change).expect("tamper");
     drop(raw);
 
     assert!(matches!(
@@ -479,17 +478,6 @@ fn a_kept_history_opens_like_a_full_check(tc: TestCase) {
     assert_eq!(fork.checked_history().expect("history"), None);
 }
 
-fn write_whole_records(path: &Path, store: &HostStore, saves: std::ops::RangeInclusive<u64>) {
-    let raw = rusqlite::Connection::open(path).expect("raw");
-    for seq in saves {
-        let record = store.export_record(seq).expect("export").expect("record");
-        let record = serde_json::to_string(&record).expect("text");
-        let edit = "UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = ?2";
-        let seq = i64::try_from(seq).expect("seq");
-        assert_eq!(raw.execute(edit, (record, seq)).expect("edit"), 1);
-    }
-}
-
 fn told(round: u64, size: u64) -> CommitBatch {
     let mut batch = batch(round, size);
     batch.events = batch
@@ -510,7 +498,7 @@ fn told(round: u64, size: u64) -> CommitBatch {
 #[hegel::test(cases(24))]
 fn a_kept_history_is_used_when_nothing_was_saved_since(tc: TestCase) {
     let (first, later, size) = draw(&tc, (1u64..5, 0u64..2, 2u64..4));
-    let (at, whole) = draw(&tc, (0u64..8, 0u8..2));
+    let at = draw(&tc, 0u64..8);
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
@@ -521,18 +509,15 @@ fn a_kept_history_is_used_when_nothing_was_saved_since(tc: TestCase) {
     for round in first + 1..=first + later {
         store.commit(&told(round, size)).expect("save");
     }
-    if whole == 1 {
-        write_whole_records(&path, &store, 1..=first + later);
-    }
     drop(store);
     let at = 1 + at.min(first + later - 1);
     let last_event = at * size;
     let edits = [
-        format!("UPDATE _norn_receipt SET receipt_hash = 'other' WHERE commit_seq = {at}"),
-        format!("UPDATE _norn_export_journal SET hash = 'other' WHERE commit_seq = {at}"),
-        format!("UPDATE _norn_export_journal SET record = 'other' WHERE commit_seq = {at}"),
-        format!("UPDATE _norn_ledger SET hash = 'other' WHERE seq = {last_event}"),
-        format!(r#"UPDATE _norn_ledger SET event = '{{"type":"other"}}' WHERE seq = {last_event}"#),
+        format!("UPDATE _norn_commit_log SET head = zeroblob(173) WHERE commit_seq = {at}"),
+        format!("UPDATE _norn_commit_log SET hashes = x'00' WHERE commit_seq = {at}"),
+        format!("UPDATE _norn_commit_log SET body = 'other' WHERE commit_seq = {at}"),
+        format!("UPDATE _norn_ledger SET world = 'other' WHERE seq = {last_event}"),
+        format!("DELETE FROM _norn_receipt_key WHERE commit_seq = {at}"),
         format!(
             "DELETE FROM _norn_saved_row WHERE commit_seq = {at} AND subject = (SELECT subject FROM _norn_version WHERE id = 'E{}')",
             at * 1_000
@@ -542,7 +527,7 @@ fn a_kept_history_is_used_when_nothing_was_saved_since(tc: TestCase) {
             at * 1_000 + size - 1
         ),
         format!(
-            "INSERT INTO _norn_export_journal (commit_seq, hash, record) VALUES ({}, 'other', 'other')",
+            "INSERT INTO _norn_commit_log (commit_seq, head, hashes, body) VALUES ({}, x'00', x'00', 'other')",
             first + later + 1
         ),
         format!(
@@ -560,7 +545,8 @@ fn a_kept_history_is_used_when_nothing_was_saved_since(tc: TestCase) {
         let full = seen(&edited, None);
         assert!(full.is_err(), "{at} {kind}");
         let resumed = woken(&edited, Some(kept.clone())).map(|_store| ());
-        if later == 0 && at < first && kind != 7 {
+        let read_with_the_last = kind == 7 || (kind == 0 && at + 1 == first);
+        if later == 0 && at < first && !read_with_the_last {
             assert!(resumed.is_ok(), "{at} {kind} {resumed:?}");
         } else {
             let refused = resumed.map_err(|error| error.to_string());
@@ -647,7 +633,7 @@ fn a_history_of_another_store_or_an_older_copy_is_not_used(tc: TestCase) {
     let kept = saved(&path, first + 1..first + later + 1, size);
     for given in [&copy, &apart] {
         let raw = rusqlite::Connection::open(given).expect("raw");
-        let edit = "UPDATE _norn_receipt SET receipt_hash = 'other' WHERE commit_seq = 1";
+        let edit = "UPDATE _norn_commit_log SET head = zeroblob(173) WHERE commit_seq = 1";
         let whole = seen(given, None);
         assert!(whole.is_ok(), "{whole:?}");
         assert_eq!(seen(given, Some(kept.clone())), whole);
@@ -706,7 +692,6 @@ fn a_full_check_reads_many_saves_at_a_time(tc: TestCase) {
 #[hegel::test(cases(4))]
 fn damage_is_noticed_wherever_it_lies(tc: TestCase) {
     let near = draw(&tc, 31u64..36) + 32 * draw(&tc, 0u64..2);
-    let (whole_from, whole_for) = draw(&tc, (1u64..70, 0u64..50));
     let dir = tempfile::tempdir().expect("tmp");
     let path = dir.path().join("cell.sqlite");
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
@@ -716,17 +701,15 @@ fn damage_is_noticed_wherever_it_lies(tc: TestCase) {
     let checked = || seen(&path, None).map(|(head, _rows, receipts)| (head, receipts));
     let normal = checked();
     assert!(normal.is_ok(), "{normal:?}");
-    let whole_to = 70.min(whole_from + whole_for);
-    write_whole_records(&path, &store, whole_from..=whole_to);
     drop(store);
-    assert_eq!(checked(), normal, "{whole_from} {whole_to}");
     let at = near + u64::from(near.is_multiple_of(4));
     let event = format!("(SELECT MAX(seq) FROM _norn_ledger WHERE commit_seq = {at})");
     let edits = [
-        format!("UPDATE _norn_receipt SET receipt_hash = 'other' WHERE commit_seq = {near}"),
-        format!("UPDATE _norn_receipt SET commit_seq = 900 WHERE commit_seq = {near}"),
-        format!("DELETE FROM _norn_receipt WHERE commit_seq = {near}"),
-        format!(r#"UPDATE _norn_ledger SET event = '{{"type":"other"}}' WHERE seq = {event}"#),
+        format!("UPDATE _norn_commit_log SET head = zeroblob(173) WHERE commit_seq = {near}"),
+        format!("UPDATE _norn_commit_log SET commit_seq = 900 WHERE commit_seq = {near}"),
+        format!("DELETE FROM _norn_commit_log WHERE commit_seq = {near}"),
+        format!("DELETE FROM _norn_receipt_key WHERE commit_seq = {near}"),
+        format!("UPDATE _norn_ledger SET event_kind = 3 WHERE seq = {event}"),
         format!(
             "UPDATE _norn_ledger SET commit_seq = {} WHERE seq = {event}",
             at + 1
@@ -741,6 +724,72 @@ fn damage_is_noticed_wherever_it_lies(tc: TestCase) {
         assert_eq!(raw.execute(edit, []).expect("edit"), 1);
         drop(raw);
         assert!(woken(&edited, None).is_err(), "{near} {kind}");
+    }
+}
+
+#[hegel::test(cases(8))]
+fn one_changed_bit_of_a_commit_is_noticed_or_changes_nothing(tc: TestCase) {
+    const SAVES: u64 = 3;
+    let size = draw(&tc, 0u64..4);
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let _kept = saved(&path, 1..SAVES + 1, size);
+    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    let told = |commit: u64| {
+        let read = [
+            format!(
+                "{:?}",
+                crate::export_journal::read_record(&engine, commit).ok()
+            ),
+            format!("{:?}", crate::commit_log::sight_at(&engine, commit).ok()),
+            format!("{:?}", crate::commit_log::head_at(&engine, commit).ok()),
+        ];
+        read.map(|answer| (answer != "None").then_some(answer))
+    };
+    let before = [1, 2, 3].map(told);
+    assert!(before.iter().flatten().all(Option::is_some), "{before:?}");
+    for _ in 0..64 {
+        let commit = draw(&tc, 1..SAVES + 1);
+        let column = ["head", "hashes", "body"][draw(&tc, 0_usize..3)];
+        let value = format!("SELECT {column} FROM _norn_commit_log WHERE commit_seq = {commit}");
+        let value = engine
+            .query(&value, &[])
+            .expect("value")
+            .remove(0)
+            .remove(0);
+        let (mut bytes, text) = match &value {
+            SqlValue::Text(text) => (text.clone().into_bytes(), true),
+            SqlValue::Blob(bytes) => (bytes.clone(), false),
+            other => panic!("{other:?}"),
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let at = draw(&tc, 0..bytes.len());
+        bytes[at] ^= 1 << draw(&tc, 0_u8..8);
+        let kind = if text { "TEXT" } else { "BLOB" };
+        let change = format!(
+            "UPDATE _norn_commit_log SET {column} = CAST(?1 AS {kind}) WHERE commit_seq = {commit}"
+        );
+        engine
+            .execute(&change, &[SqlValue::Blob(bytes)])
+            .expect("change");
+        for (after, before) in [1, 2, 3]
+            .map(told)
+            .iter()
+            .flatten()
+            .zip(before.iter().flatten())
+        {
+            assert!(after.is_none() || after == before, "{commit} {column} {at}");
+        }
+        engine
+            .execute(
+                &change
+                    .replace("CAST(?1 AS TEXT)", "?1")
+                    .replace("CAST(?1 AS BLOB)", "?1"),
+                &[value],
+            )
+            .expect("back");
     }
 }
 
@@ -788,7 +837,7 @@ fn unlike_text(seed: u64, words: u64) -> String {
         .collect()
 }
 
-fn holds_little_at_a_time(path: &Path, reads: &[(&str, usize)]) -> bool {
+fn holds_little_at_a_time(path: &Path) -> bool {
     const MOST: usize = 4 * 1_024 * 1_024;
     let answers: Rc<RefCell<Answers>> = Rc::default();
     let engine = Waking {
@@ -799,21 +848,16 @@ fn holds_little_at_a_time(path: &Path, reads: &[(&str, usize)]) -> bool {
         save_before: Rc::default(),
     };
     let opened = HostStore::from_engine(engine, model()).is_ok();
-    for (from, by) in reads {
-        let mut all = 0;
-        for (sql, rows) in answers.borrow().iter() {
-            let read = sql.split_once(" FROM ").map(|(_columns, rest)| rest);
-            if !read.is_some_and(|read| read.starts_with(from)) {
-                continue;
-            }
-            let bytes: usize = rows.iter().map(|(_numbers, bytes)| bytes + 512).sum();
-            let first = rows.first().map(|(numbers, _bytes)| numbers[*by]);
-            let one = rows.iter().all(|(numbers, _)| Some(numbers[*by]) == first);
-            assert!(one || bytes <= MOST, "{from}: {bytes}");
-            all += bytes;
+    let mut all = 0;
+    for (sql, rows) in answers.borrow().iter() {
+        if !sql.contains(r#"FROM "_norn_commit_log" WHERE "commit_seq" > ?1 AND "#) {
+            continue;
         }
-        assert!(all > MOST, "{from}: {all}");
+        let bytes: usize = rows.iter().map(|(_numbers, bytes)| bytes + 512).sum();
+        assert!(rows.len() <= 1 || bytes <= MOST, "{bytes}");
+        all += bytes;
     }
+    assert!(all > MOST, "{all}");
     opened
 }
 
@@ -835,20 +879,11 @@ fn a_full_check_holds_few_large_events_at_a_time(tc: TestCase) {
             .collect();
         store.commit(&save).expect("save");
     }
-    let ledger = [
-        (r#""_norn_ledger" WHERE "seq" > ?1"#, 0),
-        (r#""_norn_ledger" WHERE "commit_seq" >= ?1"#, 1),
-        (r#""_norn_receipt" WHERE "commit_seq" >= ?1"#, 0),
-        (r#""_norn_receipt" WHERE "commit_seq" > ?1"#, 0),
-    ];
-    assert!(holds_little_at_a_time(&path, &ledger));
-    write_whole_records(&path, &store, 1..=saves);
     drop(store);
-    let journal = (r#""_norn_export_journal" WHERE "commit_seq" > ?1"#, 0);
-    assert!(holds_little_at_a_time(&path, &[journal]));
+    assert!(holds_little_at_a_time(&path));
     let raw = rusqlite::Connection::open(&path).expect("raw");
-    let edit = "UPDATE _norn_ledger SET commit_seq = zeroblob(5000000) WHERE seq <= 2";
+    let edit = "UPDATE _norn_commit_log SET head = zeroblob(5000000) WHERE commit_seq <= 2";
     assert_eq!(raw.execute(edit, []).expect("edit"), 2);
     drop(raw);
-    assert!(!holds_little_at_a_time(&path, &ledger[..1]));
+    assert!(!holds_little_at_a_time(&path));
 }
