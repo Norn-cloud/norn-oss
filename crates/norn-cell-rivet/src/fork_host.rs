@@ -228,6 +228,8 @@ pub struct Rehomed {
     pub moved: Vec<String>,
     #[doc = "`pub standing: Vec<String>`"]
     pub standing: Vec<String>,
+    #[doc = "`pub elsewhere: Vec<String>`"]
+    pub elsewhere: Vec<String>,
     #[doc = "`pub skipped: Vec<String>`"]
     pub skipped: Vec<String>,
     #[doc = "`pub failed: Vec<String>`"]
@@ -236,6 +238,7 @@ pub struct Rehomed {
 
 enum Rehome {
     Standing,
+    Elsewhere(String),
     Skip(String),
     Move(HomeCertificate),
 }
@@ -255,7 +258,7 @@ fn rehome(probe: HomeProbe, from: &str, wanted: &HomeCertificate) -> Rehome {
     if old != named {
         Rehome::Skip("its certificate names another cell".to_owned())
     } else if old.deployment != from {
-        Rehome::Skip(format!("its certificate is from {}", old.deployment))
+        Rehome::Elsewhere(format!("its certificate is from {}", old.deployment))
     } else if wanted.world.is_some() && !probe.adopted {
         Rehome::Skip("it never became a fork".to_owned())
     } else {
@@ -543,24 +546,22 @@ impl RivetForkHost {
         }
     }
 
-    async fn certify(
+    async fn seat(
         &self,
-        name: &str,
-        actor_id: &str,
-        scope: &CellScope,
-        world: Option<&str>,
+        actor: (&str, &str),
+        wanted: &HomeCertificate,
+        offer: String,
     ) -> Result<()> {
-        let paper = self
-            .signer
-            .certificate(&self.namespace, actor_id, scope, world);
-        self.seat((name, actor_id), world, written(&paper)?).await
-    }
-
-    async fn seat(&self, actor: (&str, &str), world: Option<&str>, paper: String) -> Result<()> {
-        let after: HomeProbe = self.ask(actor, HOME_PATH, Some(paper)).await?;
-        let due = if world.is_some() { "preview" } else { "main" };
+        let after: HomeProbe = self.ask(actor, HOME_PATH, Some(offer)).await?;
+        let due = if wanted.world.is_some() {
+            "preview"
+        } else {
+            "main"
+        };
         ensure!(
-            after.certified && after.standing == due,
+            after.certified
+                && after.standing == due
+                && after.paper.is_none_or(|held| held == *wanted),
             "the cell took its certificate but stands as {}",
             after.standing
         );
@@ -662,6 +663,9 @@ impl RivetForkHost {
         world: Option<&str>,
     ) -> Result<bool> {
         let probe = self.probe(name, actor_id).await?;
+        let wanted = self
+            .signer
+            .certificate(&self.namespace, actor_id, scope, world);
         let due = match (
             probe.standing.as_str(),
             probe.certified,
@@ -669,16 +673,21 @@ impl RivetForkHost {
             probe.adopted,
             world,
         ) {
-            ("main", true, _, false, None) | ("preview", true, _, true, Some(_)) => !probe
-                .current
-                .context("its runner is too old to say which key signed its certificate")?,
+            ("main", true, _, false, None) | ("preview", true, _, true, Some(_)) => {
+                let held = probe
+                    .paper
+                    .context("its runner is too old to show its certificate")?;
+                held != wanted
+            }
+            ("refused", false, true, true, Some(_)) if probe.paper.is_none() => true,
             ("uncertified", false, _, false, None) | ("main", false, false, false, None) => true,
             (standing, _, _, _, _) => {
                 bail!("the cell stands as {standing} and cannot be certified")
             }
         };
         if due {
-            self.certify(name, actor_id, scope, world).await?;
+            self.seat((name, actor_id), &wanted, written(&wanted)?)
+                .await?;
         }
         Ok(due)
     }
@@ -717,6 +726,9 @@ impl RivetForkHost {
                 .unwrap_or_else(|_late| Err(anyhow!("the cell did not answer in time")))
             {
                 Ok(Rehome::Standing) => told.standing.push(actor.key),
+                Ok(Rehome::Elsewhere(why)) => {
+                    told.elsewhere.push(format!("{}: {why}", actor.key));
+                }
                 Ok(Rehome::Skip(why)) => told.skipped.push(format!("{}: {why}", actor.key)),
                 Ok(Rehome::Move(_)) if apply => told.moved.push(actor.key),
                 Ok(Rehome::Move(_)) => told.planned.push(actor.key),
@@ -737,14 +749,13 @@ impl RivetForkHost {
         if let Rehome::Move(old) = &found
             && apply
         {
-            let world = wanted.world.clone();
             let mut order = HomeMove {
                 replaces: old.clone(),
-                certificate: wanted,
+                certificate: wanted.clone(),
                 signature: String::new(),
             };
             order.signature = self.signer.sign(&order.message());
-            self.seat((name, actor_id), world.as_deref(), written(&order)?)
+            self.seat((name, actor_id), &wanted, written(&order)?)
                 .await?;
         }
         Ok(found)
@@ -866,15 +877,13 @@ impl RivetForkHost {
                 "the copy could not become this fork and was removed"
             ));
         }
-        if !probe.certified || probe.standing != "preview" {
-            self.certify(
-                CELL_ACTOR,
-                &fork.actor_id,
-                &request.scope,
-                Some(&request.world),
-            )
-            .await?;
-        }
+        self.keep_certified(
+            CELL_ACTOR,
+            &fork.actor_id,
+            &request.scope,
+            Some(&request.world),
+        )
+        .await?;
         self.order(&main, Step::Ready, request, Some(&fork)).await
     }
 }
@@ -1118,8 +1127,10 @@ mod laws {
             .find(|actor| actor.actor_id == actor_id)
             .filter(|_| parsed.is_ok())
             .map(|actor| {
+                let fork = parsed.as_ref().is_ok_and(|paper| paper.world.is_some());
                 actor.probe.certified = true;
-                actor.probe.standing = "main".to_owned();
+                actor.probe.standing = if fork { "preview" } else { "main" }.to_owned();
+                actor.probe.paper = parsed.ok();
                 actor.probe.clone()
             });
         drop(cells);
@@ -1247,6 +1258,15 @@ mod laws {
         HomeSigner::new(DEPLOYMENT.to_owned(), &STANDARD.encode([7_u8; 32]))
     }
 
+    fn paper(seed: u8, actor_id: &str, world: Option<&str>) -> Result<HomeCertificate> {
+        let signer = HomeSigner::new(DEPLOYMENT.to_owned(), &STANDARD.encode([seed; 32]))?;
+        let scope = CellScope {
+            org_id: "org_demo".to_owned(),
+            environment_id: "prod".to_owned(),
+        };
+        Ok(signer.certificate(NAMESPACE, actor_id, &scope, world))
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Outcome {
         SkipAlreadyCertified,
@@ -1259,6 +1279,7 @@ mod laws {
         certified: bool,
         enforced: bool,
         adopted: bool,
+        key: u8,
         expected: Outcome,
     ) -> Result<()> {
         let main_key = slash::serialize(&["org_demo/prod"]);
@@ -1276,8 +1297,7 @@ mod laws {
                 adopted,
                 enforced,
                 commits: Some(1),
-                paper: None,
-                current: Some(true),
+                paper: certified.then(|| paper(key, "cell-1", None)).transpose()?,
             },
         };
         let stray_actor = MockActor {
@@ -1294,7 +1314,6 @@ mod laws {
                 enforced: true,
                 commits: Some(1),
                 paper: None,
-                current: Some(true),
             },
         };
         let engine = MockEngine::new(vec![main_actor, stray_actor])?;
@@ -1351,29 +1370,31 @@ mod laws {
             .enable_all()
             .build()?;
         let cases = [
-            ("refused", false, true, false, Outcome::Refuse),
-            ("refused", false, false, false, Outcome::Refuse),
-            ("refused", true, true, false, Outcome::Refuse),
-            ("preview", true, true, true, Outcome::Refuse),
-            ("preview", false, true, false, Outcome::Refuse),
-            ("quarantined", false, true, false, Outcome::Refuse),
-            ("unknown", false, true, false, Outcome::Refuse),
-            ("main", false, true, false, Outcome::Refuse),
-            ("uncertified", true, true, false, Outcome::Refuse),
-            ("uncertified", false, true, true, Outcome::Refuse),
-            ("main", true, true, true, Outcome::Refuse),
-            ("main", false, false, true, Outcome::Refuse),
-            ("main", true, true, false, Outcome::SkipAlreadyCertified),
-            ("main", true, false, false, Outcome::SkipAlreadyCertified),
-            ("uncertified", false, true, false, Outcome::Certify),
-            ("uncertified", false, false, false, Outcome::Certify),
-            ("main", false, false, false, Outcome::Certify),
+            ("refused", false, true, false, 7, Outcome::Refuse),
+            ("refused", false, false, false, 7, Outcome::Refuse),
+            ("refused", true, true, false, 7, Outcome::Refuse),
+            ("preview", true, true, true, 7, Outcome::Refuse),
+            ("preview", false, true, false, 7, Outcome::Refuse),
+            ("quarantined", false, true, false, 7, Outcome::Refuse),
+            ("unknown", false, true, false, 7, Outcome::Refuse),
+            ("main", false, true, false, 7, Outcome::Refuse),
+            ("uncertified", true, true, false, 7, Outcome::Refuse),
+            ("uncertified", false, true, true, 7, Outcome::Refuse),
+            ("main", true, true, true, 7, Outcome::Refuse),
+            ("main", false, false, true, 7, Outcome::Refuse),
+            ("main", true, true, false, 7, Outcome::SkipAlreadyCertified),
+            ("main", true, false, false, 7, Outcome::SkipAlreadyCertified),
+            ("main", true, true, false, 8, Outcome::Certify),
+            ("main", true, false, false, 8, Outcome::Certify),
+            ("uncertified", false, true, false, 7, Outcome::Certify),
+            ("uncertified", false, false, false, 7, Outcome::Certify),
+            ("main", false, false, false, 7, Outcome::Certify),
         ];
         crate::check_oracle(
             cases,
-            |(standing, certified, enforced, adopted, expected)| {
+            |(standing, certified, enforced, adopted, key, expected)| {
                 runtime.block_on(run_sweep_case(
-                    standing, certified, enforced, adopted, expected,
+                    standing, certified, enforced, adopted, key, expected,
                 ))
             },
         )
@@ -1444,8 +1465,7 @@ mod laws {
                 adopted: false,
                 enforced: true,
                 commits: Some(1),
-                paper: None,
-                current: Some(true),
+                paper: Some(paper(7, "cell-1", None)?),
             },
         };
         let fork_actor = MockActor {
@@ -1461,8 +1481,7 @@ mod laws {
                 adopted: true,
                 enforced: true,
                 commits: Some(1),
-                paper: None,
-                current: Some(true),
+                paper: Some(paper(8, "cell-fork-1", Some(WORLD))?),
             },
         };
         let stored_fork = ForkRecord {
@@ -1485,6 +1504,7 @@ mod laws {
         let mut known = Known::default();
         let swept = host.sweep(&mut known).await?;
         ensure!(swept.failed.is_empty());
+        ensure!(*engine.certify_calls.lock().await == vec!["cell-fork-1".to_owned()]);
         ensure!(swept.finished == vec![format!("org_demo/prod#{WORLD}")]);
         let discarded = host.discard(&scope, WORLD).await?.context("discarded")?;
         ensure!(discarded.stage == Stage::Discarded);

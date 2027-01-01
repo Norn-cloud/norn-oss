@@ -45,6 +45,7 @@ fn report_rehomed(told: &Rehomed) -> Result<()> {
         ("would rehome", &told.planned),
         ("rehomed", &told.moved),
         ("already certified", &told.standing),
+        ("another name", &told.elsewhere),
         ("skipped", &told.skipped),
         ("failed", &told.failed),
     ] {
@@ -55,7 +56,8 @@ fn report_rehomed(told: &Rehomed) -> Result<()> {
     if !told.failed.is_empty() {
         bail!("{} cells or forks failed", told.failed.len())
     }
-    if told.planned.is_empty() && told.moved.is_empty() && told.standing.is_empty() {
+    let matched = !told.planned.is_empty() || !told.moved.is_empty();
+    if !matched && (told.standing.is_empty() || !told.elsewhere.is_empty()) {
         bail!("nothing here holds a certificate from that deployment")
     }
     Ok(())

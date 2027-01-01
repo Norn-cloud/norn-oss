@@ -206,7 +206,7 @@ To change the signing key:
 1. Update `norn-homes` first, then every runner.
 2. Stop `watch`. Set `NORN_HOME_KEYS=NEW,OLD` on every runner and restart them.
 3. Put the new key in `SETTINGS` and start `watch`. It signs every cell, agent and fork again.
-4. When `norn-homes SETTINGS sweep` reports nothing certified and nothing failed, set `NORN_HOME_KEYS=NEW`.
+4. Run `norn-homes SETTINGS sweep` until it reports nothing certified, finished or failed. Then set `NORN_HOME_KEYS=NEW`.
 
 After you restore the whole engine from a backup:
 

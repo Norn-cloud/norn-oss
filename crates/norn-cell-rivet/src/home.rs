@@ -516,9 +516,6 @@ pub struct HomeProbe {
     #[serde(default)]
     #[doc = "`pub paper: Option<HomeCertificate>`"]
     pub paper: Option<HomeCertificate>,
-    #[serde(default)]
-    #[doc = "`pub current: Option<bool>`"]
-    pub current: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -549,15 +546,14 @@ impl Home {
         }
         let facts = stored.facts(trust(), &place, lineage(ctx, &place, &stored), enforced());
         let certified = matches!(facts.paper, Paper::Own(_));
-        let refused = held
-            .as_deref()
-            .is_none_or(|standing| matches!(standing, Standing::Refused));
-        if offered.is_some() || (certified && refused) {
+        let waiting = held.as_deref().is_none_or(|standing| {
+            matches!(standing, Standing::Refused | Standing::Uncertified(_))
+        });
+        if offered.is_some() || (certified && waiting) {
             *held = Some(Arc::new(standing(facts)));
         }
         let standing = held.as_deref().map_or("refused", Standing::name).to_owned();
         drop(held);
-        let paper = stored.held();
         Ok(Some(HomeProbe {
             format: "norn/home@1".to_owned(),
             actor_id: place.actor_id.clone(),
@@ -569,14 +565,7 @@ impl Home {
                 && matches!(facts.pin, Pin::Named),
             enforced: enforced(),
             commits: commits(ctx).await?,
-            current: Some(
-                certified
-                    && paper
-                        .as_ref()
-                        .zip(trust())
-                        .is_some_and(|(paper, trust)| paper.signer(trust) == Some(Signer::Current)),
-            ),
-            paper,
+            paper: stored.held(),
         }))
     }
 

@@ -45,7 +45,7 @@ const Home = Schema.Struct({
   certified: Schema.Boolean,
   adopted: Schema.Boolean,
   commits: Schema.NullOr(Schema.Finite),
-  current: Schema.NullOr(Schema.Boolean),
+  paper: Schema.NullOr(Schema.Struct({ signature: Schema.String })),
 })
 const Fork = Schema.Struct({
   world: Schema.String,
@@ -522,9 +522,11 @@ function changesKey(d: Desk, running: Child, env: EnvMap, { source, fork, name }
     const quiet = yield* d.told("sweep")
     yield* d.ok("the next sweep has nothing left to sign", !quiet.includes("certified: "), quiet)
     yield* d.signsAs("conformance", d.seed)
-    yield* d.told("sweep")
-    const current = yield* d.probe(source)
-    yield* d.ok("a sweep with the old key changes nothing", current.current === true, current)
+    const before = yield* d.probe(source)
+    const stale = yield* d.homes("sweep")
+    const after = yield* d.probe(source)
+    const kept = after.certified && after.paper?.signature === before.paper?.signature
+    yield* d.ok("a sweep with the old key fails and changes nothing", stale.exitCode !== 0 && kept, stale)
     yield* d.signsAs("conformance", next)
     const alone = { ...env, NORN_HOME_KEYS: key }
     const last = yield* restarts(d, both, alone)
