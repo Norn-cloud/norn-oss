@@ -189,16 +189,18 @@ impl<E: SqlEngine> Gathering<'_, E> {
             }
             for (place, row) in rows.iter().enumerate() {
                 let document = documents.remove(&place);
-                let removed = (document.is_none()
-                    && self.reader.model().has_type(&row.object_type))
-                .then(|| self.removed(row, records.get(&place)))
-                .transpose()?;
-                let bytes = match (&document, &removed) {
-                    (Some((_, bytes)), _) => *bytes,
-                    (None, Some(removed)) => serde_json::to_string(removed)?.len(),
-                    (None, None) => 0,
-                }
-                .saturating_add(1);
+                let record = records.get(&place);
+                let listed = row.version == 0;
+                let same = record.filter(|record| record.object_type == row.object_type);
+                let gone = document.is_none() || (same.is_none() && !listed);
+                let removed = (gone && self.reader.model().has_type(&row.object_type))
+                    .then(|| self.removed(row, same))
+                    .transpose()?;
+                let removal = removed.as_ref().map(serde_json::to_string).transpose()?;
+                let bytes = removal
+                    .map_or(0, |removal| removal.len().saturating_add(1))
+                    .saturating_add(document.as_ref().map_or(0, |(_, bytes)| *bytes))
+                    .saturating_add(1);
                 if !self.has_room(bytes) {
                     return Ok(taken);
                 }

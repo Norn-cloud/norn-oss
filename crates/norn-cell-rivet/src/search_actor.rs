@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Result, anyhow};
@@ -32,6 +32,7 @@ use crate::blob_store::{
     json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key, validate_blob_key,
     validate_safe_segment,
 };
+use crate::search_follow::{Behind, Turns, whole};
 
 #[doc = "`pub const SEARCH_ACTOR: &str`"]
 pub const SEARCH_ACTOR: &str = "search";
@@ -178,6 +179,7 @@ pub struct SearchActorService {
     cache: DisposableByteCache,
     stats: Mutex<SearchServiceStats>,
     pub(crate) recovered: AtomicBool,
+    pub(crate) damaged: AtomicBool,
 }
 
 impl SearchActorService {
@@ -207,6 +209,7 @@ impl SearchActorService {
             prefix,
             stats: Mutex::new(SearchServiceStats::default()),
             recovered: AtomicBool::new(false),
+            damaged: AtomicBool::new(false),
         })
     }
 
@@ -529,7 +532,7 @@ impl SearchActorService {
         };
         let manifest = &loaded.manifest;
         manifest.check_analyzer()?;
-        crate::search_follow::whole(manifest)?;
+        whole(manifest)?;
         if manifest.world != norn_cell::MAIN_WORLD {
             return Err(SearchError::InvalidSegment(
                 "unsupported search world".to_owned(),
@@ -1427,6 +1430,7 @@ impl SearchActorService {
     }
 
     fn record_corrupt_rejection(&self) {
+        self.damaged.store(true, Ordering::Release);
         let mut stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
         stats.corrupt_rejections = stats.corrupt_rejections.saturating_add(1);
     }
@@ -1436,7 +1440,7 @@ impl SearchActorService {
 #[doc = "`pub struct SearchActor`"]
 pub struct SearchActor {
     service: Arc<SearchActorService>,
-    turns: crate::search_follow::Turns,
+    turns: Turns,
 }
 
 #[async_trait::async_trait]
@@ -1456,7 +1460,7 @@ impl Actor for SearchActor {
             .map_err(|err| anyhow!("init search actor service: {err}"))?;
         Ok(Self {
             service: Arc::new(service),
-            turns: crate::search_follow::Turns::default(),
+            turns: Turns::default(),
         })
     }
 
@@ -1471,16 +1475,26 @@ impl Actor for SearchActor {
             Err(refused) => return Ok((*refused).into()),
         };
         if req.uri().path() != "/v2/search/query" {
-            let _following = self.turns.follow.lock().await;
+            let compacts = req.uri().path() == "/v2/search/compact";
+            let _following = if compacts {
+                Some(self.turns.follow.lock().await)
+            } else {
+                None
+            };
             return Ok(self.service.handle_http(req).await.into());
         }
-        if !self.turns.caught_up(&self.service).await {
-            return Ok(json_refusal_rivet_response(
-                503,
-                "search.catching_up",
-                "the search index is catching up with the latest saves; send the search again",
-            )
-            .into());
+        if let Err(behind) = self.turns.caught_up(&self.service).await {
+            let (code, message) = match behind {
+                Behind::StillCatchingUp => (
+                    "search.catching_up",
+                    "the search index is catching up with the latest saves; send the search again",
+                ),
+                Behind::Failed => (
+                    "search.index_unavailable",
+                    "the search index can't be brought up to date; an operator finds the reason in the log",
+                ),
+            };
+            return Ok(json_refusal_rivet_response(503, code, message).into());
         }
         let answer = self.service.handle_http(req).await;
         self.turns.merge_later(&self.service);

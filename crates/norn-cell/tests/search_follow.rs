@@ -120,7 +120,19 @@ fn kind(record: usize) -> &'static str {
         .unwrap_or("shelf.Tag")
 }
 
-fn fields(tc: &TestCase, record: usize) -> Texts {
+fn kind_now(tc: &TestCase, record: usize, held: &Held) -> &'static str {
+    let holds = |kind: &str| held.contains_key(&(kind.to_owned(), key(record)));
+    let notes = KINDS.iter().copied().take(2);
+    match kind(record) {
+        "shelf.Note" => notes.clone().find(|kind| holds(kind)).unwrap_or_else(|| {
+            let skipped = draw(tc, 0..2_usize);
+            notes.clone().nth(skipped).unwrap_or("shelf.Note")
+        }),
+        other => other,
+    }
+}
+
+fn fields(tc: &TestCase, record: usize, kind: &str) -> Texts {
     let mut fields = BTreeMap::from([("title".to_owned(), draw(tc, "[abc]{1,6}"))]);
     if record % KINDS.len() < 2 {
         fields.insert("pay".to_owned(), draw(tc, "[xyz]{1,6}"));
@@ -131,7 +143,7 @@ fn fields(tc: &TestCase, record: usize) -> Texts {
         };
         fields.insert("state".to_owned(), state.to_owned());
     }
-    if record % KINDS.len() == 1 {
+    if kind == "shelf.Memo" {
         fields.insert("body".to_owned(), draw(tc, "[abc]{1,40}"));
     }
     fields
@@ -145,18 +157,19 @@ fn write(tc: &TestCase, world: &mut World, history: usize) -> Outcome<()> {
         if rows.contains_key(&record) {
             continue;
         }
-        let place = (kind(record).to_owned(), key(record));
+        let kind = kind_now(tc, record, &held);
+        let place = (kind.to_owned(), key(record));
         let row = if held.contains_key(&place) && draw(tc, 0..3_u8) == 0 {
             held.remove(&place);
-            delete_row(kind(record), key(record))
+            delete_row(kind, key(record))
         } else {
-            let fields = fields(tc, record);
+            let fields = fields(tc, record, kind);
             let values = fields
                 .iter()
                 .map(|(name, value)| (name.clone(), RuntimeValue::from(value.as_str())))
                 .collect();
             held.insert(place, fields);
-            put_row(kind(record), key(record), values)
+            put_row(kind, key(record), values)
         };
         rows.insert(record, row);
     }

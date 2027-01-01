@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use crate::search_actor::{LoadedSearchManifest, SearchActorService};
 const QUERY_WAITS: Duration = Duration::from_secs(2);
 const SEGMENTS_TOGETHER: usize = 8;
 const MOST_DELETIONS: usize = 4_096;
+const MOST_MERGED_BYTES: u64 = 33_554_432;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ReadSearchChanges {
@@ -40,6 +42,12 @@ impl Handler<ReadSearchChanges> for CellActor {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Behind {
+    StillCatchingUp,
+    Failed,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Turns {
     pub(crate) follow: Arc<Mutex<()>>,
@@ -47,7 +55,7 @@ pub(crate) struct Turns {
 }
 
 impl Turns {
-    pub(crate) async fn caught_up(&self, service: &Arc<SearchActorService>) -> bool {
+    pub(crate) async fn caught_up(&self, service: &Arc<SearchActorService>) -> Result<(), Behind> {
         let follow = async {
             let turn = Arc::clone(&self.follow).lock_owned().await;
             let service = Arc::clone(service);
@@ -55,16 +63,15 @@ impl Turns {
                 let _turn = turn;
                 let ask = |followed| ask_cell(&service, followed);
                 let followed = service.follow(ask).await;
-                followed
-                    .inspect_err(|error| tracing::warn!(%error, "the search index is behind"))
-                    .is_ok()
+                followed.inspect_err(|error| tracing::warn!(%error, "the search index is behind"))
             })
             .await
         };
-        matches!(
-            tokio::time::timeout(QUERY_WAITS, follow).await,
-            Ok(Ok(true))
-        )
+        match tokio::time::timeout(QUERY_WAITS, follow).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Err(_) | Ok(Ok(Err(SearchError::SnapshotMoved))) => Err(Behind::StillCatchingUp),
+            Ok(Ok(Err(_)) | Err(_)) => Err(Behind::Failed),
+        }
     }
 
     pub(crate) fn merge_later(&self, service: &Arc<SearchActorService>) {
@@ -104,16 +111,21 @@ fn segment_name(kind: &str, generation: u64, parent: Option<&str>) -> String {
     format!("{kind}-g{generation:08}-{parent}")
 }
 
-fn small_tail(segments: &[SegmentManifestEntry]) -> Option<usize> {
-    let (mut from, mut docs) = (segments.len(), 0_u64);
-    for (place, entry) in segments.iter().enumerate().rev() {
-        let size = u64::from(entry.doc_count);
-        if docs > 0 && size > docs.saturating_mul(2) {
-            break;
+fn merged_next(sizes: &[u64]) -> Option<Range<usize>> {
+    let (mut run, mut bytes) = (sizes.len()..sizes.len(), 0_u64);
+    for (place, size) in sizes.iter().enumerate().rev() {
+        let with = bytes.saturating_add(*size);
+        let larger = *size > bytes.saturating_mul(2) || with > MOST_MERGED_BYTES;
+        if !run.is_empty() && larger {
+            if run.len() >= SEGMENTS_TOGETHER {
+                break;
+            }
+            (run, bytes) = (place..place.saturating_add(1), *size);
+        } else {
+            (run.start, bytes) = (place, with);
         }
-        (from, docs) = (place, docs.saturating_add(size));
     }
-    (segments.len().saturating_sub(from) >= SEGMENTS_TOGETHER).then_some(from)
+    (run.len() >= SEGMENTS_TOGETHER).then_some(run)
 }
 
 async fn ask_cell(
@@ -140,13 +152,14 @@ impl SearchActorService {
     where
         Asked: Future<Output = Result<SearchChanges, SearchError>>,
     {
-        let mut start_over = false;
+        let mut start_over = self.damaged.swap(false, Ordering::AcqRel);
         if !self.recovered.load(Ordering::Acquire) {
             let _writer = self.coordination.gate.write().await;
             let current = self.load_manifest().await?;
             self.recover_segments(current.as_ref()).await?;
             if let Some(current) = &current {
-                start_over = self.load_segment_headers(&current.manifest).await.is_err();
+                let headers = self.load_segment_headers(&current.manifest).await;
+                start_over = start_over || headers.is_err();
             }
             self.recovered.store(!start_over, Ordering::Release);
         }
@@ -183,11 +196,12 @@ impl SearchActorService {
             return Ok(());
         };
         let followed = seen.manifest.followed.is_some() && whole(&seen.manifest).is_ok();
-        let Some(from) = small_tail(&seen.manifest.segments).filter(|_| followed) else {
+        let mut part = seen.manifest;
+        let sizes: Vec<u64> = part.segments.iter().map(|it| it.total_bytes).collect();
+        let Some(run) = merged_next(&sizes).filter(|_| followed) else {
             return Ok(());
         };
-        let mut part = seen.manifest;
-        let small = part.segments.split_off(from);
+        let small: Vec<SegmentManifestEntry> = part.segments.drain(run).collect();
         part.segments.clone_from(&small);
         let documents = self.collect_live_documents(&part).await?;
         let merged = if documents.is_empty() {

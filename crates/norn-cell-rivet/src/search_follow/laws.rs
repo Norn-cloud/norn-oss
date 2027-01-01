@@ -306,7 +306,7 @@ async fn holds_exactly(store: &Arc<Dying>, cell: &ModelCell) -> Result<()> {
     Ok(())
 }
 
-async fn every_stop(before: &[Save], after: &[Save]) -> Result<usize> {
+async fn every_stop(before: &[Save], after: &[Save], later: &[Save]) -> Result<usize> {
     for last in 0_usize.. {
         let (store, mut cell) = (Arc::new(Dying::default()), ModelCell::default());
         for save in before {
@@ -317,7 +317,11 @@ async fn every_stop(before: &[Save], after: &[Save]) -> Result<usize> {
             cell.save(*save);
         }
         let stopped = follow(&store, &cell, last).await.is_err();
-        let place = || format!("{before:?}, then {after:?} stopped after {last} calls");
+        for save in later {
+            cell.save(*save);
+        }
+        let place =
+            || format!("{before:?}, then {after:?} stopped after {last} calls, then {later:?}");
         follow(&store, &cell, usize::MAX)
             .await
             .with_context(place)?;
@@ -367,10 +371,19 @@ fn an_index_stopped_at_any_call_follows_its_cell_again() -> Result<()> {
         ],
     ));
     let mut stops = 0_usize;
-    crate::check_oracle(plans, |(before, after)| {
+    let laters: [&[Save]; 4] = [
+        &[],
+        &[Save::Put(1)],
+        &[Save::NewDefinitions],
+        &[Save::Restore(1), Save::Put(2)],
+    ];
+    let plans = plans
+        .into_iter()
+        .flat_map(|(before, after)| laters.map(|later| (before.clone(), after.clone(), later)));
+    crate::check_oracle(plans, |(before, after, later)| {
         let made = tokio::runtime::Builder::new_current_thread()
             .build()?
-            .block_on(every_stop(&before, &after))?;
+            .block_on(every_stop(&before, &after, later))?;
         stops = stops.saturating_add(made);
         anyhow::Ok(())
     })?;
@@ -393,10 +406,13 @@ fn a_search_waits_for_its_cell_instead_of_answering_early() -> Result<()> {
             if !busy {
                 drop(turn);
             }
-            ensure!(
-                !turns.caught_up(&service).await,
-                "answered without its cell"
-            );
+            let wanted = if busy {
+                Behind::StillCatchingUp
+            } else {
+                Behind::Failed
+            };
+            let found = turns.caught_up(&service).await;
+            ensure!(found == Err(wanted), "{found:?} instead of {wanted:?}");
             anyhow::Ok(())
         })
     })
@@ -554,5 +570,64 @@ fn a_search_catches_up_although_saves_go_on() -> Result<()> {
             service.follow(ask).await?;
             follow(&store, &cell.take(), usize::MAX).await
         })
+    })
+}
+
+#[test]
+fn a_damaged_file_is_replaced_once_a_reader_finds_it() -> Result<()> {
+    now(async {
+        let (store, cell) = (Arc::new(Dying::default()), filled(10..16));
+        follow(&store, &cell, usize::MAX).await?;
+        let service = service(&store)?;
+        let loaded = service.load_manifest().await?.context("no manifest")?;
+        for entry in &loaded.manifest.segments {
+            let (mut bytes, version) = store.store.get(&entry.object_path).await?;
+            let header = usize::try_from(entry.header_len)?.saturating_add(8);
+            for byte in bytes.iter_mut().skip(header) {
+                *byte ^= 1;
+            }
+            let put = store
+                .store
+                .put_cas(&entry.object_path, Some(&version), bytes);
+            let _damaged = put.await?;
+        }
+        let read = service.collect_live_documents(&loaded.manifest).await;
+        ensure!(read.is_err(), "a damaged file was read");
+        let ask = |followed: Option<Followed>| {
+            std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
+        };
+        service.follow(ask).await?;
+        holds_exactly(&store, &cell).await
+    })
+}
+
+#[test]
+fn merges_stay_small_and_leave_few_files() -> Result<()> {
+    let sizes = [1_u64, 1_000, 500_000, 2_000_000, 5_000_000, 40_000_000];
+    let plans = sizes.into_iter().flat_map(|first| {
+        sizes.map(|second| {
+            let many = std::iter::repeat_n(first, 900);
+            many.chain(std::iter::repeat_n(second, 100)).collect()
+        })
+    });
+    crate::check_oracle(plans, |mut held: Vec<u64>| {
+        let total: u64 = held.iter().sum();
+        while let Some(run) = merged_next(&held) {
+            let merged: u64 = held.drain(run.clone()).sum();
+            ensure!(merged <= MOST_MERGED_BYTES, "{merged} bytes at once");
+            held.insert(run.start, merged);
+        }
+        let together = u64::try_from(SEGMENTS_TOGETHER)?;
+        let fair = total
+            .saturating_mul(together)
+            .checked_div(MOST_MERGED_BYTES)
+            .unwrap_or(0);
+        let most = fair.saturating_mul(2).saturating_add(64);
+        ensure!(
+            u64::try_from(held.len())? <= most,
+            "{} files stay",
+            held.len()
+        );
+        anyhow::Ok(())
     })
 }
