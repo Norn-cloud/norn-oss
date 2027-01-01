@@ -32,6 +32,7 @@ use super::{BootFailure, boot_durable_cell, local_scope};
 
 mod keyed_view;
 mod saved_input;
+mod sovereign_identity;
 mod weighted_goal;
 
 const ISSUER: &str = "https://studio.test";

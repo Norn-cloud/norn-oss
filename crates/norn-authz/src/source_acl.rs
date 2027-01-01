@@ -102,6 +102,7 @@ pub struct SourceAclDirectory {
     markings: BTreeMap<String, MarkingId>,
     members: BTreeMap<String, BTreeSet<String>>,
     invalidated: BTreeMap<String, u64>,
+    revoked_principals: BTreeSet<String>,
 }
 
 impl SourceAclDirectory {
@@ -142,17 +143,41 @@ impl SourceAclDirectory {
             markings,
             members: BTreeMap::new(),
             invalidated: BTreeMap::new(),
+            revoked_principals: BTreeSet::new(),
         })
     }
 
     pub fn set_group_members(&mut self, group: &str, members: BTreeSet<String>) {
-        self.members.insert(group.to_owned(), members);
+        let active = members
+            .into_iter()
+            .filter(|principal| !self.revoked_principals.contains(principal))
+            .collect();
+        self.members.insert(group.to_owned(), active);
     }
 
     pub fn revoke_membership(&mut self, group: &str, principal: &str) -> bool {
         self.members
             .get_mut(group)
             .is_some_and(|members| members.remove(principal))
+    }
+
+    pub fn revoke_principal(&mut self, principal: &str) -> bool {
+        let mut changed = self.revoked_principals.insert(principal.to_owned());
+        for members in self.members.values_mut() {
+            if members.remove(principal) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn reinstate_principal(&mut self, principal: &str) -> bool {
+        self.revoked_principals.remove(principal)
+    }
+
+    #[must_use]
+    pub fn is_principal_revoked(&self, principal: &str) -> bool {
+        self.revoked_principals.contains(principal)
     }
 
     pub fn invalidate(&mut self, source_object_id: &str, at_ms: u64) {
@@ -202,6 +227,7 @@ impl SourceAclDirectory {
             .invalidated
             .get(&envelope.source_object_id)
             .is_some_and(|at| *at >= envelope.synced_at_ms)
+            || self.revoked_principals.contains(principal)
         {
             return Err(SourceAclDenyReason::Revoked);
         }
@@ -370,6 +396,99 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+        });
+    }
+
+    fn revocation_fixtures() -> (
+        norn_ir::mapping::source_acl::SourceAclMapping,
+        norn_ir::mapping::source_acl::SourceAclEnvelope,
+        norn_ir::mapping::source_acl::SourceAclEnvelope,
+    ) {
+        let bind = |id: &str, kind: &str, key: &str| json!({"externalId": id, "kind": kind, "nornKey": key, "evidence": "reviewed"});
+        let mapping = serde_json::from_value(json!({
+            "connectorId": "erp", "sourceSystem": "records", "dataset": "docs",
+            "freshnessTtlMs": 1000, "sourceObjectIdField": "id", "aclVersionField": "v",
+            "syncedAtField": "at", "markings": [],
+            "bindings": [
+                bind("u-1", "principal", "user:idp:u-1"),
+                bind("u-2", "principal", "user:idp:u-2"),
+                bind("g-ops", "group", "ops")
+            ]
+        }))
+        .expect("mapping");
+        let direct = serde_json::from_value(json!({
+            "connectorId": "erp", "sourceSystem": "records", "sourceObjectId": "doc-direct",
+            "aclVersion": "1", "syncedAtMs": 1000, "freshnessTtlMs": 1000,
+            "readers": ["u-1", "u-2"], "writers": ["u-1"]
+        }))
+        .expect("direct envelope");
+        let group = serde_json::from_value(json!({
+            "connectorId": "erp", "sourceSystem": "records", "sourceObjectId": "doc-group",
+            "aclVersion": "1", "syncedAtMs": 1000, "freshnessTtlMs": 1000,
+            "readers": ["g-ops"], "groups": ["g-ops"]
+        }))
+        .expect("group envelope");
+        (mapping, direct, group)
+    }
+
+    #[test]
+    fn principal_revocation_immediately_denies_group_and_direct_grants() {
+        let (mapping, direct_env, group_env) = revocation_fixtures();
+        let all_members = || {
+            ["user:idp:u-1", "user:idp:u-2"]
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        };
+        let allow = D::Allow {
+            required_markings: BTreeSet::new(),
+        };
+        crate::check_property(0..16_u8, |mask| {
+            let (revoke_u1, resync, reinstate, readd) =
+                (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0);
+            let mut dir = SourceAclDirectory::from_mapping(&mapping).expect("dir");
+            dir.set_group_members("ops", all_members());
+            if revoke_u1 {
+                assert!(dir.revoke_principal("user:idp:u-1"));
+                assert!(dir.is_principal_revoked("user:idp:u-1"));
+            }
+            if resync {
+                dir.set_group_members("ops", all_members());
+            }
+            let expected_u1 = if revoke_u1 {
+                D::Deny(R::Revoked)
+            } else {
+                allow.clone()
+            };
+            assert_eq!(
+                dir.decide(&direct_env, "user:idp:u-2", A::Read, 1200),
+                allow
+            );
+            assert_eq!(dir.decide(&group_env, "user:idp:u-2", A::Read, 1200), allow);
+            assert_eq!(
+                dir.decide(&direct_env, "user:idp:u-1", A::Read, 1200),
+                expected_u1
+            );
+            assert_eq!(
+                dir.decide(&group_env, "user:idp:u-1", A::Read, 1200),
+                expected_u1
+            );
+            if revoke_u1 && reinstate {
+                assert!(dir.reinstate_principal("user:idp:u-1"));
+                assert!(!dir.is_principal_revoked("user:idp:u-1"));
+                assert_eq!(
+                    dir.decide(&direct_env, "user:idp:u-1", A::Read, 1200),
+                    allow
+                );
+                assert_eq!(
+                    dir.decide(&group_env, "user:idp:u-1", A::Read, 1200),
+                    D::Deny(R::NotGranted)
+                );
+                if readd {
+                    dir.set_group_members("ops", all_members());
+                    assert_eq!(dir.decide(&group_env, "user:idp:u-1", A::Read, 1200), allow);
                 }
             }
         });

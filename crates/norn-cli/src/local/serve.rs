@@ -19,7 +19,7 @@ use super::dev_server::{
 use super::http_wire::{HttpRequest, HttpResponse, method_not_allowed};
 use super::pack::PackInput;
 use super::serve_auth::{
-    HOST_AUDIENCE, HostTokens, PrincipalResolver, ServeAuth, StaticToken, check_auth_config,
+    HOST_AUDIENCE, HostTokens, PrincipalResolver, ServeAuth, StaticToken, check_serve_auth_config,
 };
 use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
@@ -158,6 +158,9 @@ struct ServeAuthArgs {
     #[doc = " Required `aud` of accepted host JWTs."]
     #[arg(long, default_value = HOST_AUDIENCE)]
     audience: String,
+    #[doc = " Sovereign identity, OIDC provider registry, service grants, and SCIM 2.0 JSON config file (or `NORN_IDENTITY_CONFIG`)."]
+    #[arg(long = "identity-config")]
+    identity_config: Option<PathBuf>,
 }
 
 pub(super) struct ServeState {
@@ -172,7 +175,7 @@ pub(super) struct ServeState {
 }
 
 impl ServeState {
-    fn from_resolver(resolver: PrincipalResolver, bound: SocketAddr) -> Self {
+    pub(super) fn from_resolver(resolver: PrincipalResolver, bound: SocketAddr) -> Self {
         let wake = match bound.ip() {
             IpAddr::V4(ip) if ip.is_unspecified() => {
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), bound.port())
@@ -253,16 +256,81 @@ fn wall_clock_secs() -> u64 {
     wall_clock_ms().map_or(u64::MAX, |ms| Duration::from_millis(ms).as_secs())
 }
 
+pub(super) fn load_sovereign_identity_from_path(
+    path: &Path,
+    scope: &norn_api::scope::CellScope,
+    now_ms: u64,
+) -> Result<norn_api::identity::LoadedSovereignIdentity, String> {
+    let opened = crate::cell::open_regular_file_no_follow(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = opened
+            .metadata()
+            .map_err(|err| format!("cannot stat identity config `{}`: {err}", path.display()))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "identity config `{}` must be owner-only (0600), found mode {:o}",
+                path.display(),
+                mode & 0o777
+            ));
+        }
+    }
+    let raw = crate::cell::read_file_bounded(
+        path,
+        opened,
+        norn_api::identity::MAX_IDENTITY_CONFIG_BYTES,
+        "1 MiB identity config limit",
+    )?;
+    let cfg = norn_api::identity::parse_sovereign_identity_config_and_zeroize(raw)
+        .map_err(|err| err.to_string())?;
+    let now_secs = Duration::from_millis(now_ms).as_secs();
+    let loaded =
+        norn_api::identity::LoadedSovereignIdentity::from_config(&cfg, scope, now_secs, now_ms)
+            .map_err(|err| err.to_string())?;
+    if loaded.has_oidc_discovery() {
+        loaded
+            .fetch_discovered_jwks()
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(loaded)
+}
+
+pub(super) fn load_sovereign_identity_for_serve(
+    path: &Path,
+    scope: &norn_api::scope::CellScope,
+) -> Result<norn_api::identity::LoadedSovereignIdentity, String> {
+    load_sovereign_identity_from_path(path, scope, wall_clock_ms().unwrap_or(0))
+}
+
 fn configure_auth(
     args: &ServeAuthArgs,
     scope: &norn_api::scope::CellScope,
-) -> Result<PrincipalResolver, String> {
-    check_auth_config(
+) -> Result<
+    (
+        PrincipalResolver,
+        Option<norn_api::identity::LoadedSovereignIdentity>,
+    ),
+    String,
+> {
+    let identity_path = args
+        .identity_config
+        .clone()
+        .or_else(super::dev_auth::identity_config_from_env);
+    check_serve_auth_config(
+        identity_path.is_some(),
         args.token_file.is_some(),
         args.jwks_url.as_deref(),
         args.issuer.as_deref(),
         args.oidc_issuer.as_deref(),
     )?;
+    if let Some(path) = identity_path {
+        let loaded = load_sovereign_identity_for_serve(&path, scope)?;
+        let resolver = loaded.principal_resolver();
+        return Ok((resolver, Some(loaded)));
+    }
     let token = args
         .token_file
         .as_deref()
@@ -289,7 +357,8 @@ fn configure_auth(
             "warning: this server accepts signed sign-ins and the shared token. Remove --token-file once no script uses that token"
         });
     }
-    (ServeAuth { token, host }).into_resolver()
+    let resolver = (ServeAuth { token, host }).into_resolver()?;
+    Ok((resolver, None))
 }
 
 pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
@@ -315,8 +384,8 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
     let scope = super::local_scope(org, env);
-    let resolver = match configure_auth(&run.auth, &scope) {
-        Ok(resolver) => resolver,
+    let (resolver, sovereign_identity) = match configure_auth(&run.auth, &scope) {
+        Ok(pair) => pair,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
     let db_path = match prepare_data_dir(data_dir) {
@@ -362,6 +431,10 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         "fields masked with a pseudonym stay hidden: no --pseudonym-secret-file is set"
     });
     drop(pseudonyms);
+    let cell = match sovereign_identity {
+        Some(ref identity) => cell.with_sovereign_identity(identity),
+        None => cell,
+    };
     match run.emergency.open(&cell) {
         Ok(opened) => {
             if let Some(line) = opened {
@@ -459,6 +532,9 @@ pub(super) fn dispatch_serve_outcome(
                 json!({ "ready": false, "reason": "shutting_down" }).to_string(),
             ));
         }
+        return RoutedResponse::plain(cell.dispatch(req, None));
+    }
+    if norn_api::route_table::is_scim_path(&req.path) {
         return RoutedResponse::plain(cell.dispatch(req, None));
     }
     match state

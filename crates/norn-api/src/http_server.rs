@@ -218,7 +218,13 @@ impl StaticToken {
 #[derive(Clone)]
 enum JwksSource {
     ExplicitUrl(String),
-    OidcDiscovery { discovery_url: String },
+    OidcDiscovery {
+        discovery_url: String,
+    },
+    SovereignRegistry {
+        registry: Arc<RwLock<crate::principal::registry::IdentityProviderRegistry>>,
+        directory: Arc<RwLock<crate::identity::IdentityDirectory>>,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -275,6 +281,7 @@ pub struct JwksVerifier {
     issuer: String,
     audience: String,
     require_env: bool,
+    service_policy: crate::principal::service::ServiceRolePolicy,
     cached: RwLock<Option<(Instant, Arc<TokenVerifier>)>>,
     sync_refresh: Mutex<()>,
     async_refresh: tokio::sync::Mutex<()>,
@@ -291,6 +298,7 @@ impl JwksVerifier {
             issuer,
             audience,
             require_env: false,
+            service_policy: crate::principal::service::ServiceRolePolicy::DenyAll,
             cached: RwLock::new(None),
             sync_refresh: Mutex::new(()),
             async_refresh: tokio::sync::Mutex::new(()),
@@ -311,6 +319,7 @@ impl JwksVerifier {
             issuer,
             audience,
             require_env: false,
+            service_policy: crate::principal::service::ServiceRolePolicy::DenyAll,
             cached: RwLock::new(None),
             sync_refresh: Mutex::new(()),
             async_refresh: tokio::sync::Mutex::new(()),
@@ -318,8 +327,37 @@ impl JwksVerifier {
     }
 
     #[must_use]
+    pub fn from_sovereign_registry(
+        registry: Arc<RwLock<crate::principal::registry::IdentityProviderRegistry>>,
+        directory: Arc<RwLock<crate::identity::IdentityDirectory>>,
+    ) -> Self {
+        Self {
+            source: JwksSource::SovereignRegistry {
+                registry,
+                directory,
+            },
+            issuer: String::new(),
+            audience: String::new(),
+            require_env: false,
+            service_policy: crate::principal::service::ServiceRolePolicy::DenyAll,
+            cached: RwLock::new(None),
+            sync_refresh: Mutex::new(()),
+            async_refresh: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    #[must_use]
     pub const fn with_environment_scope(mut self) -> Self {
         self.require_env = true;
+        self
+    }
+
+    #[must_use]
+    pub fn with_service_policy(
+        mut self,
+        service_policy: crate::principal::service::ServiceRolePolicy,
+    ) -> Self {
+        self.service_policy = service_policy;
         self
     }
 
@@ -329,8 +367,44 @@ impl JwksVerifier {
         scope: &CellScope,
         now_secs: u64,
     ) -> Result<Principal, Refusal> {
+        if let JwksSource::SovereignRegistry {
+            registry,
+            directory,
+        } = &self.source
+        {
+            let reg = registry.read().map_err(|_err| unauthenticated())?;
+            let dir = directory.read().map_err(|_err| unauthenticated())?;
+            let verified = reg.verify_token(token, scope, now_secs, Some(&dir))?;
+            return Ok(verified.principal().clone());
+        }
         let verifier = self.current_verifier()?;
         verifier.principal(token, scope, now_secs)
+    }
+
+    pub fn verify_actor(
+        &self,
+        token: &str,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<LocalActor, Refusal> {
+        if let JwksSource::SovereignRegistry {
+            registry,
+            directory,
+        } = &self.source
+        {
+            let reg = registry.read().map_err(|_err| unauthenticated())?;
+            let dir = directory.read().map_err(|_err| unauthenticated())?;
+            let verified = reg.verify_token(token, scope, now_secs, Some(&dir))?;
+            if dir
+                .user_by_principal(&verified.principal().subject_id)
+                .is_some()
+            {
+                return dir.authorize_session(&verified);
+            }
+            return Ok(verified.to_local_actor());
+        }
+        let verifier = self.current_verifier()?;
+        verifier.verify_actor(token, scope, now_secs)
     }
 
     pub async fn verify_async(
@@ -339,8 +413,24 @@ impl JwksVerifier {
         scope: &CellScope,
         now_secs: u64,
     ) -> Result<Principal, Refusal> {
+        if matches!(&self.source, JwksSource::SovereignRegistry { .. }) {
+            return self.verify(token, scope, now_secs);
+        }
         let verifier = self.current_verifier_async().await?;
         verifier.principal(token, scope, now_secs)
+    }
+
+    pub async fn verify_actor_async(
+        &self,
+        token: &str,
+        scope: &CellScope,
+        now_secs: u64,
+    ) -> Result<LocalActor, Refusal> {
+        if matches!(&self.source, JwksSource::SovereignRegistry { .. }) {
+            return self.verify_actor(token, scope, now_secs);
+        }
+        let verifier = self.current_verifier_async().await?;
+        verifier.verify_actor(token, scope, now_secs)
     }
 
     fn cached_fresh(&self) -> Option<Arc<TokenVerifier>> {
@@ -354,6 +444,7 @@ impl JwksVerifier {
         issuer: &str,
         audience: &str,
         require_env: bool,
+        service_policy: &crate::principal::service::ServiceRolePolicy,
     ) -> Result<Arc<TokenVerifier>, Refusal> {
         let jwks_url = match source {
             JwksSource::ExplicitUrl(url) => url.clone(),
@@ -362,10 +453,12 @@ impl JwksVerifier {
                     .map_err(|_err| unauthenticated())?;
                 parse_oidc_discovery(issuer, &discovery_body).map_err(|_err| unauthenticated())?
             }
+            JwksSource::SovereignRegistry { .. } => return Err(unauthenticated()),
         };
         let body = fetch_http_text(&jwks_url, JWKS_MAX_BYTES).map_err(|_err| unauthenticated())?;
         let verifier = TokenVerifier::from_jwks(issuer, audience, &body, &STUDIO_ROLES)
             .map(|verifier| {
+                let verifier = verifier.with_service_policy(service_policy.clone());
                 if require_env {
                     verifier.with_environment_scope()
                 } else {
@@ -398,6 +491,7 @@ impl JwksVerifier {
             &self.issuer,
             &self.audience,
             self.require_env,
+            &self.service_policy,
         )?;
         self.store_cached(&verifier);
         Ok(verifier)
@@ -415,8 +509,9 @@ impl JwksVerifier {
         let issuer = self.issuer.clone();
         let audience = self.audience.clone();
         let require_env = self.require_env;
+        let service_policy = self.service_policy.clone();
         let verifier = tokio::task::spawn_blocking(move || {
-            Self::fetch_verifier_sync(&source, &issuer, &audience, require_env)
+            Self::fetch_verifier_sync(&source, &issuer, &audience, require_env, &service_policy)
         })
         .await
         .map_err(|_join| unauthenticated())??;
@@ -462,9 +557,9 @@ pub struct ResolvedCaller {
 }
 
 impl ResolvedCaller {
-    fn signed(principal: &Principal) -> Self {
+    const fn signed_actor(actor: LocalActor) -> Self {
         Self {
-            actor: Some(LocalActor::from_principal(principal)),
+            actor: Some(actor),
             via_jwt: true,
         }
     }
@@ -491,6 +586,18 @@ impl PrincipalResolver {
             dev_token: Some(token),
             static_token: None,
             jwks: None,
+        }
+    }
+
+    #[must_use]
+    pub fn sovereign(
+        registry: Arc<RwLock<crate::principal::registry::IdentityProviderRegistry>>,
+        directory: Arc<RwLock<crate::identity::IdentityDirectory>>,
+    ) -> Self {
+        Self {
+            dev_token: None,
+            static_token: None,
+            jwks: Some(JwksVerifier::from_sovereign_registry(registry, directory)),
         }
     }
 
@@ -543,8 +650,8 @@ impl PrincipalResolver {
                 via_jwt: false,
             }),
             Presented::Signed(jwks, token) => {
-                let principal = jwks.verify_async(token, scope, now_secs).await?;
-                Ok(ResolvedCaller::signed(&principal))
+                let actor = jwks.verify_actor_async(token, scope, now_secs).await?;
+                Ok(ResolvedCaller::signed_actor(actor))
             }
         }
     }
@@ -571,8 +678,8 @@ impl PrincipalResolver {
                 via_jwt: false,
             }),
             Presented::Signed(jwks, token) => {
-                let principal = jwks.verify(token, scope, now_secs)?;
-                Ok(ResolvedCaller::signed(&principal))
+                let actor = jwks.verify_actor(token, scope, now_secs)?;
+                Ok(ResolvedCaller::signed_actor(actor))
             }
         }
     }
@@ -584,8 +691,12 @@ impl PrincipalResolver {
     ) -> Result<Presented<'a>, Refusal> {
         validate_headers(req)?;
         let bearer = req.header("authorization").and_then(|raw| {
-            raw.strip_prefix("Bearer ")
-                .or_else(|| raw.strip_prefix("bearer "))
+            let (scheme, rest) = raw.split_once(' ')?;
+            if !scheme.eq_ignore_ascii_case("bearer") {
+                return None;
+            }
+            let token = rest.trim_start_matches(' ');
+            (!token.is_empty()).then_some(token)
         });
         let presented = bearer.or_else(|| req.header("x-norn-dev-token"));
         if let Some(secret) = &self.dev_token {

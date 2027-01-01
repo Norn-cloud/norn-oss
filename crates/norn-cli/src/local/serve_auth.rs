@@ -15,6 +15,25 @@ impl ServeAuth {
     }
 }
 
+pub(super) fn check_serve_auth_config(
+    has_identity_config: bool,
+    has_token: bool,
+    jwks_url: Option<&str>,
+    issuer: Option<&str>,
+    oidc_issuer: Option<&str>,
+) -> Result<(), String> {
+    if has_identity_config {
+        if has_token || jwks_url.is_some() || issuer.is_some() || oidc_issuer.is_some() {
+            return Err(
+                "--identity-config cannot be combined with --oidc-issuer, --jwks-url, --issuer, or --token-file"
+                    .to_owned(),
+            );
+        }
+        return Ok(());
+    }
+    check_auth_config(has_token, jwks_url, issuer, oidc_issuer)
+}
+
 pub(super) fn check_auth_config(
     has_token: bool,
     jwks_url: Option<&str>,

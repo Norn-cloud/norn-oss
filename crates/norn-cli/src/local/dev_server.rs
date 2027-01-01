@@ -72,6 +72,9 @@ pub(crate) struct DevArgs {
     #[doc = " Optional fixed initial clock timestamp in epoch milliseconds."]
     #[arg(long)]
     pub(crate) clock_ms: Option<u64>,
+    #[doc = " Optional sovereign identity, OIDC provider registry, service grants, and SCIM 2.0 JSON config file (or `NORN_IDENTITY_CONFIG`)."]
+    #[arg(long = "identity-config")]
+    pub(crate) identity_config: Option<PathBuf>,
 }
 
 pub(super) fn parse_bind(bind: &str, allow_non_loopback: bool) -> Result<SocketAddr, String> {
@@ -507,15 +510,46 @@ pub(super) fn observe_dispatch(
     }
 }
 
+fn configure_dev_identity(
+    cell: LocalCell,
+    identity_path: Option<PathBuf>,
+    clock_ms: Option<u64>,
+) -> Result<
+    (
+        LocalCell,
+        norn_api::http_server::PrincipalResolver,
+        String,
+        bool,
+    ),
+    String,
+> {
+    if let Some(path) = identity_path {
+        let now_ms = clock_ms.or_else(wall_clock_ms).unwrap_or(0);
+        let loaded = super::serve::load_sovereign_identity_from_path(&path, cell.scope(), now_ms)?;
+        let resolver = loaded.principal_resolver();
+        let cell = cell.with_sovereign_identity(&loaded);
+        let banner = format!("sovereign identity={}", path.display());
+        return Ok((cell, resolver, banner, false));
+    }
+    let auth = DevAuth::from_env_or_generate()?;
+    let kind = if auth.is_ephemeral() {
+        "ephemeral"
+    } else {
+        "NORN_DEV_TOKEN"
+    };
+    let banner = format!("{kind} token={}", auth.token());
+    Ok((cell, auth.into_resolver(), banner, true))
+}
+
 pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     let addr = match parse_bind(&args.bind, false) {
         Ok(addr) => addr,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
-    let auth = match DevAuth::from_env_or_generate() {
-        Ok(auth) => auth,
-        Err(err) => return CommandOutput::usage_or_io_error(&err),
-    };
+    let identity_path = args
+        .identity_config
+        .clone()
+        .or_else(super::dev_auth::identity_config_from_env);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let app_pack = dev_app_pack(&args.pack, &cwd);
     let base = crate::authoring::base_packs::expand_foundation_base(
@@ -532,6 +566,11 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
+    let (cell, resolver, banner_auth, accepts_unverified) =
+        match configure_dev_identity(cell, identity_path, args.clock_ms) {
+            Ok(configured) => configured,
+            Err(err) => return CommandOutput::usage_or_io_error(&err),
+        };
     let clock = if args.clock_ms.is_some() {
         match cell.refuse_timers() {
             Ok(none) => HostClock::Still(none),
@@ -550,27 +589,22 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     };
     let bound = listener.local_addr().unwrap_or(addr);
     let mut stderr = std::io::stderr().lock();
-    let kind = if auth.is_ephemeral() {
-        "ephemeral"
-    } else {
-        "NORN_DEV_TOKEN"
-    };
     let _written = writeln!(
         stderr,
-        "norn dev listening on http://{bound} (org={}, env={}, {kind} token={})",
-        args.org,
-        args.env,
-        auth.token()
+        "norn dev listening on http://{bound} (org={}, env={}, {banner_auth})",
+        args.org, args.env,
     );
-    let refusals = cell.access_refusals(true);
+    let refusals = cell.access_refusals(accepts_unverified);
     let laws = cell.laws_only_actions_decide();
     for refusal in refusals.into_iter().chain(cell.marked_parts()).chain(laws) {
         let _written = writeln!(stderr, "warning: {refusal}");
     }
     drop(stderr);
-    let resolver = auth.into_resolver();
     let dispatch = |req: &HttpRequest| {
         if req.path == "/healthz" || req.path == "/readyz" {
+            return RoutedResponse::plain(cell.dispatch(req, None));
+        }
+        if norn_api::route_table::is_scim_path(&req.path) {
             return RoutedResponse::plain(cell.dispatch(req, None));
         }
         let now_secs = Duration::from_millis(cell.clock_ms()).as_secs();
@@ -584,9 +618,13 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         let caller = resolver
             .resolve_caller(req, cell.scope(), now_secs)
             .map_err(|refusal| HttpResponse::refusal(&refusal))?;
+        let jwt_authorization = caller
+            .via_jwt
+            .then(|| req.header("authorization").map(str::to_owned))
+            .flatten();
         Ok(LiveCaller {
             actor: caller.actor,
-            jwt_authorization: None,
+            jwt_authorization,
         })
     };
     let hooks = ServeHooks {

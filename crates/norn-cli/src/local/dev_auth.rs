@@ -4,6 +4,16 @@ pub(super) use norn_api::http_server::generate_random_hex_token;
 use norn_api::http_server::generate_random_hex_token;
 use norn_api::http_server::{DEV_TOKEN_ENV, PrincipalResolver};
 
+pub(super) const IDENTITY_CONFIG_ENV: &str = "NORN_IDENTITY_CONFIG";
+
+pub(super) fn identity_config_from_env() -> Option<std::path::PathBuf> {
+    std::env::var(IDENTITY_CONFIG_ENV)
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|trimmed| !trimmed.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 pub(super) struct DevAuth {
     token: String,
     ephemeral: bool,

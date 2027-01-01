@@ -41,6 +41,52 @@ use crate::scope::CellScope;
 pub const LEGACY_STATIC_KEY_AUTH_METHOD: &str = "legacy_static_key";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionBinding {
+    revocation_epoch: u64,
+    token_iat_secs: u64,
+    issuer: Option<String>,
+}
+
+impl SessionBinding {
+    #[must_use]
+    pub(crate) const fn directory(revocation_epoch: u64, token_iat_secs: u64) -> Self {
+        Self {
+            revocation_epoch,
+            token_iat_secs,
+            issuer: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn service(
+        issuer: String,
+        revocation_epoch: u64,
+        token_iat_secs: u64,
+    ) -> Self {
+        Self {
+            revocation_epoch,
+            token_iat_secs,
+            issuer: Some(issuer),
+        }
+    }
+
+    #[must_use]
+    pub const fn revocation_epoch(&self) -> u64 {
+        self.revocation_epoch
+    }
+
+    #[must_use]
+    pub const fn token_iat_secs(&self) -> u64 {
+        self.token_iat_secs
+    }
+
+    #[must_use]
+    pub fn issuer(&self) -> Option<&str> {
+        self.issuer.as_deref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalActor {
     pub user_id: String,
     pub actor_kind: ActorKind,
@@ -50,6 +96,7 @@ pub struct LocalActor {
     pub auth_method: Option<String>,
     pub responsible: Option<String>,
     pub verified: bool,
+    pub session_binding: Option<SessionBinding>,
 }
 
 impl LocalActor {
@@ -64,6 +111,7 @@ impl LocalActor {
             auth_method: None,
             responsible: None,
             verified: false,
+            session_binding: None,
         }
     }
 
@@ -95,6 +143,7 @@ impl LocalActor {
             auth_method: None,
             responsible: None,
             verified: false,
+            session_binding: None,
         }
     }
 
@@ -138,7 +187,19 @@ impl LocalActor {
             auth_method: Some(principal.auth_method.clone()),
             responsible: principal.responsible_person.clone(),
             verified: true,
+            session_binding: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_session_binding(mut self, binding: SessionBinding) -> Self {
+        self.session_binding = Some(binding);
+        self
+    }
+
+    #[must_use]
+    pub const fn session_binding(&self) -> Option<&SessionBinding> {
+        self.session_binding.as_ref()
     }
 
     #[must_use]
@@ -149,8 +210,15 @@ impl LocalActor {
                 ActorKind::User => self.responsible.is_none(),
                 ActorKind::Service => {
                     let method = self.auth_method.as_deref();
-                    (matches!(method, Some("api_key" | LEGACY_STATIC_KEY_AUTH_METHOD))
-                        || (!self.verified && method == Some("local")))
+                    (matches!(
+                        method,
+                        Some(
+                            "api_key"
+                                | "workload_oidc"
+                                | "client_credentials"
+                                | LEGACY_STATIC_KEY_AUTH_METHOD
+                        )
+                    ) || (!self.verified && method == Some("local")))
                         && self.attributes.is_empty()
                         && self.represents.is_none()
                 }
@@ -332,6 +400,10 @@ pub(crate) fn current_actor(expected_subject: &str) -> Option<LocalActor> {
     current_caller(expected_subject)
         .filter(|entry| !entry.internal_timer)
         .map(|entry| entry.actor)
+}
+
+pub(crate) fn is_internal_timer(expected_subject: &str) -> bool {
+    current_caller(expected_subject).is_some_and(|entry| entry.internal_timer)
 }
 
 fn action_read_caller(caller: &ActiveCaller) -> ReadCaller<'_> {
@@ -620,6 +692,7 @@ struct ActivePolicy {
 #[derive(Clone)]
 pub struct PolicyEngine {
     slot: Arc<RwLock<ActivePolicy>>,
+    service_policy: Arc<RwLock<Option<crate::principal::service::ServiceRolePolicy>>>,
 }
 
 impl Default for PolicyEngine {
@@ -633,7 +706,38 @@ impl PolicyEngine {
     pub fn new() -> Self {
         Self {
             slot: Arc::default(),
+            service_policy: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_service_policy(self, policy: crate::principal::service::ServiceRolePolicy) -> Self {
+        self.set_service_policy(Some(policy));
+        self
+    }
+
+    pub fn set_service_policy(&self, policy: Option<crate::principal::service::ServiceRolePolicy>) {
+        if let Ok(mut guard) = self.service_policy.write() {
+            *guard = policy;
+        }
+    }
+
+    fn current_service_policy(&self) -> Option<crate::principal::service::ServiceRolePolicy> {
+        self.service_policy
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    fn permits_service_action(&self, actor: &LocalActor, action_id: &str) -> bool {
+        if actor.actor_kind != ActorKind::Service {
+            return true;
+        }
+        if crate::principal::service::is_forbidden_service_action(action_id) {
+            return false;
+        }
+        self.current_service_policy()
+            .is_none_or(|policy| policy.permits_live_action(actor, action_id))
     }
 
     fn set_snapshot(&self, next: ActivePolicy) -> Result<(), Refusal> {
@@ -882,11 +986,14 @@ impl Authorizer for PolicyEngine {
             | Operation::SyncSource(_)
             | Operation::ManageConnection(_)
             | Operation::RevokeConnectionGrant(_) => actor.has_any(&["admin", "owner"]),
-            Operation::CallAction(_) | Operation::StartRun(_) => {
+            Operation::CallAction(action_id) | Operation::StartRun(action_id) => {
                 actor.has_any(&["member", "admin", "owner"])
+                    && self.permits_service_action(actor, action_id)
             }
             Operation::Decide { roles, .. } => {
-                !actor.is_legacy_static_key() && actor.roles.iter().any(|held| roles.contains(held))
+                actor.actor_kind == ActorKind::User
+                    && !actor.is_legacy_static_key()
+                    && actor.roles.iter().any(|held| roles.contains(held))
             }
         };
         if allowed { Ok(()) } else { Err(read_denied()) }
@@ -958,6 +1065,13 @@ impl Authorizer for PolicyEngine {
                 reason: codes::AUTHZ_DENIED.into(),
             });
         }
+        if !caller.internal_timer
+            && !self.permits_service_action(&caller.actor, &request.action.action_id)
+        {
+            return Err(ActionDenial::Forbidden {
+                reason: codes::AUTHZ_DENIED.into(),
+            });
+        }
         if caller.internal_timer
             && snapshot
                 .declared_reads
@@ -989,6 +1103,11 @@ impl Authorizer for PolicyEngine {
         let Some(caller) = current_caller(request.actor).filter(|_| !snapshot.fail_closed) else {
             return true;
         };
+        if !caller.internal_timer
+            && !self.permits_service_action(&caller.actor, &request.action.action_id)
+        {
+            return true;
+        }
         !snapshot
             .declared_actions
             .admits_caller(&action_read_caller(&caller), request)

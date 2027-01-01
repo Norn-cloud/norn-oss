@@ -1599,6 +1599,15 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority", "execution", "simulation"]
 entries = ["sdk query_view", "sdk lookup_view", "sdk query_decision", "sdk evaluate_goal"]
 
+[features.scim-directory]
+role = "Scoped SCIM provisioning credential holding identity.scim.sync (authenticated by ScimBearerGate prior to CellAuthz JWT admission)"
+when = "CellRuntime is configured with IdentityProviderRegistry, IdentityDirectory, ScimBearerGate, ServiceCapabilityRegistry, and RevocableDirectoryAuthorizer via --identity-config or NORN_IDENTITY_CONFIG in norn serve/dev (unconfigured hosts fail closed with 401), the bearer credential is valid for the target provider, request payload matches RFC 7643/7644 schema, and owner break-glass invariants hold"
+success = "Provision, update, deactivate, or delete provider-scoped directory users and groups while synchronizing revocation epochs and SourceAclDirectory memberships"
+forbid = "Cross-provider mutation, business record reads via SCIM tokens, stale post-revocation access, or deactivating the last active owner without a verified break-glass recovery witness"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority"]
+entries = ["GET /scim/v2/Users CellAuthz Reads", "POST /scim/v2/Users CellAuthz Commits", "GET /scim/v2/Users/{id} CellAuthz Reads", "PUT /scim/v2/Users/{id} CellAuthz Commits", "PATCH /scim/v2/Users/{id} CellAuthz Commits", "DELETE /scim/v2/Users/{id} CellAuthz Commits", "GET /scim/v2/Groups CellAuthz Reads", "POST /scim/v2/Groups CellAuthz Commits", "GET /scim/v2/Groups/{id} CellAuthz Reads", "PUT /scim/v2/Groups/{id} CellAuthz Commits", "PATCH /scim/v2/Groups/{id} CellAuthz Commits", "DELETE /scim/v2/Groups/{id} CellAuthz Commits"]
+
 [retired.git-hosting]
 approval = "#949"
 reason = "Norn no longer hosts Git repositories"

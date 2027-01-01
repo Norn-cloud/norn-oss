@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -149,6 +149,7 @@ pub struct TokenVerifier {
     keys: BTreeMap<String, VerifyingKeyKind>,
     roles: &'static RoleTable,
     require_env: bool,
+    service_policy: service::ServiceRolePolicy,
 }
 
 struct EdDsaStrict;
@@ -292,6 +293,12 @@ struct CustomClaims {
     norn: NornClaims,
 }
 
+struct SignedIdentity {
+    custom: CustomClaims,
+    issued_at: u64,
+    expires_at: u64,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ClaimAttribute {
@@ -433,6 +440,77 @@ fn claim_attributes(
     Some(attributes)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JwksParseError {
+    Malformed,
+    DuplicateKeyId,
+    WeakRsaKey,
+    AlgNone,
+    EmptyKeySet,
+}
+
+pub(crate) fn parse_jwks_keys(
+    jwks_json: &str,
+    strict_entries: bool,
+) -> Result<BTreeMap<String, VerifyingKeyKind>, JwksParseError> {
+    if strict_entries && norn_ir::canonical::parse_json_verbatim(jwks_json.as_bytes()).is_err() {
+        return Err(JwksParseError::Malformed);
+    }
+    let jwks: Jwks = serde_json::from_str(jwks_json).map_err(|_err| JwksParseError::Malformed)?;
+    let mut seen_kids = BTreeSet::new();
+    let mut keys = BTreeMap::new();
+    for key in jwks.keys {
+        if key
+            .alg
+            .as_deref()
+            .is_some_and(|alg| alg.eq_ignore_ascii_case("none"))
+        {
+            if strict_entries {
+                return Err(JwksParseError::AlgNone);
+            }
+            continue;
+        }
+        if let Some(kid) = key.kid.as_deref().filter(|id| !id.trim().is_empty())
+            && !seen_kids.insert(kid.to_owned())
+        {
+            return Err(JwksParseError::DuplicateKeyId);
+        }
+        if strict_entries && key.kty == "RSA" {
+            let n_bytes = key
+                .n
+                .as_deref()
+                .and_then(|n| URL_SAFE_NO_PAD.decode(n).ok())
+                .ok_or(JwksParseError::Malformed)?;
+            let e_bytes = key
+                .e
+                .as_deref()
+                .and_then(|e| URL_SAFE_NO_PAD.decode(e).ok())
+                .ok_or(JwksParseError::Malformed)?;
+            if n_bytes.is_empty() || e_bytes.is_empty() {
+                return Err(JwksParseError::WeakRsaKey);
+            }
+            let n = rsa::BoxedUint::from_be_slice_vartime(&n_bytes);
+            let e = rsa::BoxedUint::from_be_slice_vartime(&e_bytes);
+            if rsa::PublicKey::new_with_size_limits(
+                n,
+                e,
+                RSA_MIN_MODULUS_BITS..=RSA_MAX_MODULUS_BITS,
+            )
+            .is_err()
+            {
+                return Err(JwksParseError::WeakRsaKey);
+            }
+        }
+        if let Some((kid, parsed)) = parse_jwk(key) {
+            keys.insert(kid, parsed);
+        }
+    }
+    if keys.is_empty() {
+        return Err(JwksParseError::EmptyKeySet);
+    }
+    Ok(keys)
+}
+
 impl TokenVerifier {
     pub fn from_jwks(
         issuer: &str,
@@ -440,19 +518,24 @@ impl TokenVerifier {
         jwks_json: &str,
         roles: &'static RoleTable,
     ) -> Result<Self, Refusal> {
-        let jwks: Jwks = serde_json::from_str(jwks_json).map_err(Refusal::host)?;
-        let keys: BTreeMap<_, _> = jwks.keys.into_iter().filter_map(parse_jwk).collect();
-        if keys.is_empty() {
-            return Err(Refusal::host(
+        let keys = parse_jwks_keys(jwks_json, false).map_err(|err| match err {
+            JwksParseError::DuplicateKeyId => {
+                Refusal::host("the issuer JWKS contains duplicate kid values")
+            }
+            JwksParseError::Malformed
+            | JwksParseError::WeakRsaKey
+            | JwksParseError::AlgNone
+            | JwksParseError::EmptyKeySet => Refusal::host(
                 "the issuer publishes no supported signing key (EdDSA, ES256, or RS256)",
-            ));
-        }
+            ),
+        })?;
         Ok(Self {
             issuer: issuer.into(),
             audience: audience.into(),
             keys,
             roles,
             require_env: false,
+            service_policy: service::ServiceRolePolicy::DenyAll,
         })
     }
 
@@ -462,12 +545,37 @@ impl TokenVerifier {
         self
     }
 
-    pub fn principal(&self, token: &str, cell: &CellScope, now: u64) -> Result<Principal, Refusal> {
-        let claims = self.verify(token, cell, now).ok_or_else(denied)?;
-        self.principal_from_claims(&claims).ok_or_else(denied)
+    #[must_use]
+    pub fn with_service_policy(mut self, service_policy: service::ServiceRolePolicy) -> Self {
+        self.service_policy = service_policy;
+        self
     }
 
-    fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<CustomClaims> {
+    pub fn principal(&self, token: &str, cell: &CellScope, now: u64) -> Result<Principal, Refusal> {
+        let signed = self.verify(token, cell, now).ok_or_else(denied)?;
+        self.principal_from_signed(&signed, cell)
+            .map(|(principal, _)| principal)
+            .ok_or_else(denied)
+    }
+
+    pub fn verify_actor(
+        &self,
+        token: &str,
+        cell: &CellScope,
+        now: u64,
+    ) -> Result<crate::policy::LocalActor, Refusal> {
+        let signed = self.verify(token, cell, now).ok_or_else(denied)?;
+        let (principal, binding) = self
+            .principal_from_signed(&signed, cell)
+            .ok_or_else(denied)?;
+        let actor = crate::policy::LocalActor::from_principal(&principal);
+        Ok(match binding {
+            Some(binding) => actor.with_session_binding(binding),
+            None => actor,
+        })
+    }
+
+    fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<SignedIdentity> {
         let untrusted = UntrustedToken::new(token).ok()?;
         let header_alg = untrusted.algorithm();
         if header_alg.eq_ignore_ascii_case("none") {
@@ -526,32 +634,59 @@ impl TokenVerifier {
             None if self.require_env => return None,
             Some(_) | None => {}
         }
-        Some(custom)
+        Some(SignedIdentity {
+            custom,
+            issued_at: iat,
+            expires_at: exp,
+        })
     }
 
-    fn principal_from_claims(&self, custom: &CustomClaims) -> Option<Principal> {
+    fn principal_from_signed(
+        &self,
+        signed: &SignedIdentity,
+        cell: &CellScope,
+    ) -> Option<(Principal, Option<crate::policy::SessionBinding>)> {
+        let custom = &signed.custom;
         let norn = &custom.norn;
         let (actor_kind, prefix) = match norn.kind.as_str() {
             "user" => (ActorKind::User, "user"),
             "service" => (ActorKind::Service, "service"),
             _ => return None,
         };
-        let methods: &[&str] = if actor_kind == ActorKind::Service {
-            &["api_key"]
-        } else {
-            &["password", "magic_link", "oauth"]
-        };
-        if !methods.contains(&norn.amr.as_str()) {
-            return None;
-        }
         let (_, base_roles, service_may_hold) = self
             .roles
             .entries
             .iter()
             .find(|(role, _, _)| *role == norn.role)?;
-        if actor_kind == ActorKind::Service
-            && (!service_may_hold || !norn.domain_roles.is_empty() || !norn.attributes.is_empty())
-        {
+        let mut session_binding = None;
+        if actor_kind == ActorKind::Service {
+            let method = service::ServiceAuthMethod::parse(&norn.amr)?;
+            if !service_may_hold || !norn.attributes.is_empty() {
+                return None;
+            }
+            match self
+                .service_policy
+                .authorize_service_binding(&service::ServiceTokenContext {
+                    issuer: &custom.iss,
+                    subject: &custom.sub,
+                    scope: cell,
+                    method,
+                    domain_roles: &norn.domain_roles,
+                    iat: signed.issued_at,
+                    exp: signed.expires_at,
+                }) {
+                service::ServiceTokenAuth::Denied => return None,
+                service::ServiceTokenAuth::Unbound => {}
+                service::ServiceTokenAuth::Bound(binding) => session_binding = Some(binding),
+            }
+            if norn
+                .domain_roles
+                .iter()
+                .any(|role| service::is_forbidden_service_role(role))
+            {
+                return None;
+            }
+        } else if !["password", "magic_link", "oauth"].contains(&norn.amr.as_str()) {
             return None;
         }
         if norn.domain_roles.len() > MAX_DOMAIN_ROLES
@@ -580,18 +715,21 @@ impl TokenVerifier {
             )),
             None => None,
         };
-        Some(Principal {
-            subject_id,
-            actor_kind,
-            org_id: norn.org.clone(),
-            environment_id: norn.env.clone(),
-            roles,
-            auth_method: norn.amr.clone(),
-            role_table: self.roles.version,
-            accountable_person,
-            responsible_person,
-            attributes,
-        })
+        Some((
+            Principal {
+                subject_id,
+                actor_kind,
+                org_id: norn.org.clone(),
+                environment_id: norn.env.clone(),
+                roles,
+                auth_method: norn.amr.clone(),
+                role_table: self.roles.version,
+                accountable_person,
+                responsible_person,
+                attributes,
+            },
+            session_binding,
+        ))
     }
 
     fn principal_roles(&self, base_roles: &[&str], domain_roles: &[String]) -> Option<Vec<String>> {
@@ -673,6 +811,9 @@ impl TestHostIssuer {
         format!("{head}.{body}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
     }
 }
+
+pub mod registry;
+pub mod service;
 
 #[cfg(test)]
 #[path = "principal_tests.rs"]

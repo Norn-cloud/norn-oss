@@ -1326,6 +1326,17 @@
             "false"
           ]
         },
+        "identity_config": {
+          "long": "identity-config",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "org": {
           "long": "org",
           "short": null,
@@ -2565,6 +2576,17 @@
           "takes_value": true,
           "multiple": false,
           "required": true,
+          "default": [],
+          "values": []
+        },
+        "identity_config": {
+          "long": "identity-config",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
           "default": [],
           "values": []
         },

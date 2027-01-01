@@ -239,7 +239,9 @@ fn routes() -> Vec<(&'static str, String)> {
     ROUTE_TABLE
         .iter()
         .filter(|route| {
-            route.template != "/v1/openapi.json" && !is_public_health(route.method, route.template)
+            route.template != "/v1/openapi.json"
+                && !is_public_health(route.method, route.template)
+                && !norn_api::route_table::is_scim_path(route.template)
         })
         .map(|route| {
             let path = [

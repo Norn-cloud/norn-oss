@@ -154,12 +154,19 @@ impl HttpResponse {
     }
 }
 
+struct ScimEndpoint {
+    directory: Arc<RwLock<crate::identity::IdentityDirectory>>,
+    gate: Arc<RwLock<crate::identity::ScimBearerGate>>,
+    provider_id: String,
+}
+
 pub struct CellRuntime<E: SqlEngine> {
     host: DevHost<E>,
     clock: Arc<ManualClock>,
     policy: PolicyEngine,
     trusted_base: Option<TrustedBase>,
     changes: ChangeLock,
+    scim_endpoint: Option<ScimEndpoint>,
     definitions_epoch: RwLock<()>,
     installs: std::sync::atomic::AtomicU64,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
@@ -486,6 +493,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             policy,
             trusted_base: None,
             changes: ChangeLock::default(),
+            scim_endpoint: None,
             definitions_epoch: RwLock::new(()),
             installs: std::sync::atomic::AtomicU64::default(),
             marked_parts: None,
@@ -519,6 +527,95 @@ impl<E: SqlEngine> CellRuntime<E> {
             self.host.use_pseudonym_secret(secret);
         }
         self
+    }
+
+    #[must_use]
+    pub fn with_service_policy(
+        self,
+        service_policy: crate::principal::service::ServiceRolePolicy,
+    ) -> Self {
+        self.policy.set_service_policy(Some(service_policy));
+        self
+    }
+
+    #[must_use]
+    pub fn with_identity_directory(
+        mut self,
+        directory: Arc<RwLock<crate::identity::IdentityDirectory>>,
+        strict_directory_users: bool,
+    ) -> Self {
+        let revocable = crate::identity::RevocableDirectoryAuthorizer::new(
+            self.policy.clone(),
+            directory,
+            strict_directory_users,
+        );
+        self.host = self.host.with_authorizer(revocable);
+        self
+    }
+
+    #[must_use]
+    pub fn with_scim_endpoint(
+        mut self,
+        directory: Arc<RwLock<crate::identity::IdentityDirectory>>,
+        gate: Arc<RwLock<crate::identity::ScimBearerGate>>,
+        provider_id: impl Into<String>,
+        strict_directory_users: bool,
+    ) -> Self {
+        let revocable = crate::identity::RevocableDirectoryAuthorizer::new(
+            self.policy.clone(),
+            Arc::clone(&directory),
+            strict_directory_users,
+        );
+        self.host = self.host.with_authorizer(revocable);
+        self.scim_endpoint = Some(ScimEndpoint {
+            directory,
+            gate,
+            provider_id: provider_id.into(),
+        });
+        self
+    }
+
+    #[must_use]
+    pub fn with_sovereign_identity(
+        mut self,
+        identity: &crate::identity::LoadedSovereignIdentity,
+    ) -> Self {
+        let service_policy = identity.service_policy();
+        self.policy.set_service_policy(Some(service_policy.clone()));
+        let revocable = crate::identity::RevocableDirectoryAuthorizer::new(
+            self.policy.clone(),
+            identity.directory(),
+            identity.strict_directory_users(),
+        )
+        .with_service_policy(service_policy);
+        self.host = self.host.with_authorizer(revocable);
+        self.scim_endpoint = identity.scim().map(|scim| ScimEndpoint {
+            directory: identity.directory(),
+            gate: scim.gate(),
+            provider_id: scim.provider_id().to_owned(),
+        });
+        self
+    }
+
+    fn dispatch_scim_route(&self, req: &HttpRequest) -> HttpResponse {
+        let Some(scim) = &self.scim_endpoint else {
+            return crate::identity::dispatch_scim_unconfigured(req);
+        };
+        let Ok(mut directory) = scim.directory.write() else {
+            return HttpResponse::refusal(&Refusal::host("identity directory lock poisoned"));
+        };
+        let Ok(gate) = scim.gate.read() else {
+            return HttpResponse::refusal(&Refusal::host("SCIM bearer gate lock poisoned"));
+        };
+        let now_ms = self.clock_ms();
+        crate::identity::dispatch_scim(
+            &mut directory,
+            &gate,
+            &scim.provider_id,
+            req,
+            now_ms / 1000,
+            now_ms,
+        )
     }
 
     #[must_use]
@@ -1081,6 +1178,13 @@ impl<E: SqlEngine> CellRuntime<E> {
                 }
             } else {
                 HttpResponse::method_not_allowed("GET")
+            };
+        }
+        if crate::route_table::is_scim_path(path) {
+            return if self.scim_endpoint.is_some() {
+                self.dispatch_scim_route(req)
+            } else {
+                crate::identity::dispatch_scim_unconfigured(req)
             };
         }
         let reads = path == "/v1/mcp"
