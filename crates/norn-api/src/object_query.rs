@@ -984,7 +984,9 @@ mod cursor_laws {
         let mut text = one.encode().into_bytes();
         let at = tc.draw(gs::integers::<usize>().max_value(text.len().saturating_sub(1)));
         let letters = gs::vecs(gs::sampled_from(b"AZaz09-_.".to_vec())).max_size(3);
-        let end = text.len().min(at.saturating_add(tc.draw(gs::integers::<usize>().max_value(3))));
+        let end = text
+            .len()
+            .min(at.saturating_add(tc.draw(gs::integers::<usize>().max_value(3))));
         text.splice(at..end, tc.draw(letters));
         let changed = String::from_utf8(text).unwrap_or_default();
         let bytes = URL_SAFE_NO_PAD.decode(one.encode()).unwrap_or_default();

@@ -79,7 +79,11 @@ fn label_bytes<'l>(labels: impl Iterator<Item = &'l String>) -> usize {
 }
 
 fn class_bytes(row: &ClassifiedRecord<'_>) -> usize {
-    let key = row.record.object_type.len().saturating_add(row.record.id.len());
+    let key = row
+        .record
+        .object_type
+        .len()
+        .saturating_add(row.record.id.len());
     row.markings.iter().flatten().fold(
         key.saturating_add(record_bytes(row.record))
             .saturating_add(label_bytes(row.occurrence.iter())),

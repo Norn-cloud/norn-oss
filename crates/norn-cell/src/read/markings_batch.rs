@@ -40,9 +40,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if records.is_empty() {
                 return Ok(Vec::new());
             }
-            self.shared_classes(world, records, |records| {
-                self.read_classes(world, records)
-            })
+            self.shared_classes(world, records, |records| self.read_classes(world, records))
         })
     }
 

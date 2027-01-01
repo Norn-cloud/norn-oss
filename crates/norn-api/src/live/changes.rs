@@ -81,7 +81,10 @@ impl<'a> Scan<'a> {
     }
 
     fn deeper(&mut self, read: impl FnOnce(&mut Self) -> Option<Document>) -> Option<Document> {
-        self.depth = self.depth.checked_add(1).filter(|depth| *depth <= MAX_DEPTH)?;
+        self.depth = self
+            .depth
+            .checked_add(1)
+            .filter(|depth| *depth <= MAX_DEPTH)?;
         let document = read(self)?;
         self.depth = self.depth.saturating_sub(1);
         Some(document)
