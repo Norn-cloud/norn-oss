@@ -458,12 +458,8 @@ fn a_local_save_checks_the_limits_of_the_values_it_gives() -> Res {
             assert_eq!(result.preflight.optimistic_preview.is_some(), ok, "{case}");
             assert_eq!(result.commit.is_some(), ok, "{case}");
             let refused = result.preflight.refusal.map(|refusal| refusal.code);
-            let code = if shared {
-                "core.out_of_range"
-            } else {
-                "decision.invalid_output"
-            };
-            assert_eq!(refused.as_deref(), (!ok).then_some(code), "{case}");
+            let code = (!ok).then_some("core.out_of_range");
+            assert_eq!(refused.as_deref(), code, "{case}");
         }
     }
     Ok(())
