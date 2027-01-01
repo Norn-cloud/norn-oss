@@ -344,16 +344,24 @@ fn check_or_apply_columns(
                 )));
             }
             if let ColumnPass::Preflight(previous) = pass {
-                let before = previous
-                    .query_contract(ty)?
-                    .property(name)
-                    .ok_or_else(|| missing_required(ty, name))?;
-                let property = props
-                    .iter()
-                    .find(|p| p.id == next.property)
-                    .ok_or_else(|| missing_required(ty, name))?;
-                if (prev.nullable && !next.nullable) || !property.same_contract(before) {
+                if prev.nullable && !next.nullable {
+                    let before = previous
+                        .query_contract(ty)?
+                        .property(name)
+                        .ok_or_else(|| missing_required(ty, name))?;
+                    let property = props
+                        .iter()
+                        .find(|p| p.id == next.property)
+                        .ok_or_else(|| missing_required(ty, name))?;
                     tightened.push((before, property));
+                } else if let Some(property) = props.iter().find(|p| p.id == next.property) {
+                    let before = previous
+                        .query_contract(ty)?
+                        .property(name)
+                        .ok_or_else(|| missing_required(ty, name))?;
+                    if !property.same_contract(before) {
+                        tightened.push((before, property));
+                    }
                 }
             }
             continue;
