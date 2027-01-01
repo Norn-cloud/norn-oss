@@ -1,21 +1,16 @@
 use std::collections::BTreeSet;
 
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub mod agreement;
-pub mod conservation;
 pub mod evidence;
 pub mod explicit;
-pub mod finite;
 pub(crate) mod frame_core;
 pub mod layers;
 pub mod prove;
-pub mod quint;
 pub mod solver;
-pub mod transition;
-pub mod translation;
 pub(crate) mod translation_text_core;
 
 #[must_use]
@@ -62,37 +57,17 @@ impl std::fmt::Display for ChallengeError {
 
 impl std::error::Error for ChallengeError {}
 
-#[derive(Debug, Clone)]
-pub struct DefinitionSource {
-    pub(crate) artifacts: Vec<ArtifactEnvelope>,
-    pub(crate) base: Vec<ArtifactEnvelope>,
-}
-
-impl DefinitionSource {
-    pub fn parse(artifacts: &str, base: &str) -> Result<Self, ChallengeError> {
-        if artifacts.len().saturating_add(base.len()) > 8_388_608 {
-            return Err(ChallengeError::Limit);
-        }
-        let decode = |text: &str| -> Result<Vec<ArtifactEnvelope>, ChallengeError> {
-            let value: Value =
-                serde_json::from_str(text).map_err(|_err| ChallengeError::LossyInput)?;
-            let arr = value.as_array().ok_or(ChallengeError::LossyInput)?;
-            arr.iter()
-                .map(|item| {
-                    crate::decode_artifact_json(item).map_err(|_err| ChallengeError::NotAdmitted)
-                })
-                .collect()
-        };
-        Ok(Self {
-            artifacts: decode(artifacts)?,
-            base: decode(base)?,
-        })
+pub fn check_source(artifacts: &str, base: &str) -> Result<(), ChallengeError> {
+    if artifacts.len().saturating_add(base.len()) > 8_388_608 {
+        return Err(ChallengeError::Limit);
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct ApprovedContract {
-    body: Value,
+    for text in [artifacts, base] {
+        let value: Value = serde_json::from_str(text).map_err(|_err| ChallengeError::LossyInput)?;
+        for item in value.as_array().ok_or(ChallengeError::LossyInput)? {
+            crate::decode_artifact_json(item).map_err(|_err| ChallengeError::NotAdmitted)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -110,55 +85,6 @@ impl Challenge {
     #[must_use]
     pub fn sha256(&self) -> &str {
         &self.sha256
-    }
-}
-
-impl ApprovedContract {
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "public compatibility signature"
-    )]
-    pub fn approve(
-        _source: &DefinitionSource,
-        _registry: &BTreeSet<PropertyTypeName>,
-        semantics: Value,
-        assumptions: Value,
-        assurance: Value,
-    ) -> Result<Self, ChallengeError> {
-        if semantics.is_null() || assumptions.is_null() || assurance.is_null() {
-            return Err(ChallengeError::MissingProfile);
-        }
-        Ok(Self {
-            body: json!({
-                "generatorProfile": GENERATOR_PROFILE,
-                "lawStatements": [],
-                "writerStatements": [],
-                "openBoundaries": [],
-                "obligations": [],
-            }),
-        })
-    }
-
-    pub fn challenge(
-        &self,
-        _source: &DefinitionSource,
-        _registry: &BTreeSet<PropertyTypeName>,
-    ) -> Result<Challenge, ChallengeError> {
-        let bytes = norn_canonical::canonical_json_exact_of(&self.body)
-            .map_err(|_err| ChallengeError::LossyInput)?;
-        Ok(Challenge {
-            body: self.body.clone(),
-            sha256: format!("sha256:{:x}", Sha256::digest(bytes)),
-        })
-    }
-
-    pub fn quint(
-        &self,
-        _source: &DefinitionSource,
-        _registry: &BTreeSet<PropertyTypeName>,
-        _bounds: &quint::Bounds,
-    ) -> Result<quint::Batch, ChallengeError> {
-        Err(ChallengeError::Closure)
     }
 }
 
