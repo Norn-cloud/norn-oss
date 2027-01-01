@@ -16,7 +16,7 @@ pub const DEFAULT_GLOBAL_INGRESS_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CONCURRENT_CELL_OPS: usize = 256;
 
 #[doc = "`pub const MAX_PENDING_PER_ACTOR: usize`"]
-pub const MAX_PENDING_PER_ACTOR: usize = 64;
+pub const MAX_PENDING_PER_ACTOR: usize = 112;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[doc = "`pub struct RivetkitRelease`"]

@@ -190,11 +190,17 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 [layers.external]
 requires = ["durable"]
 laws = ["fencing", "eventual-discharge", "outbox-order", "timers", "cancellation", "deduplication", "lost-ack-reconciliation"]
-sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell-rivet/src/alarm/known.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts", "crates/norn-cell/src/due_retry.rs", "crates/norn-cell/src/timer_hold.rs", "crates/norn-api/src/timer_service.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-api/src/actions/timers.rs"]
-units = ["crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox", "crates/norn-cell/src/timer_hold_core.rs"]
+sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell-rivet/src/alarm/known.rs", "crates/norn-cell-rivet/src/blob_store.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts", "crates/norn-cell/src/due_retry.rs", "crates/norn-cell/src/timer_hold.rs", "crates/norn-api/src/timer_service.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-api/src/actions/timers.rs"]
+units = ["crates/norn-cell-rivet/src/blob_upload_core.rs", "crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox", "crates/norn-cell/src/timer_hold_core.rs"]
 gap = "Actor first-open state, persistent receipt identity, clock advancement, fairness, real delivery, handoff and provider guarantees"
 
 [layers.external.callers]
+"crates/norn-cell-rivet/src/blob_upload_core.rs#is_reserved_temp_name" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobStore::resolve_path", "crates/norn-cell-rivet/src/blob_store.rs::sweep_stale_temp_files"]
+"crates/norn-cell-rivet/src/blob_upload_core.rs#may_publish_temp" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload::finish"]
+"crates/norn-cell-rivet/src/blob_upload_core.rs#may_remove_temp" = ["crates/norn-cell-rivet/src/blob_store.rs::remove_staged_temp_file"]
+"crates/norn-cell-rivet/src/blob_upload_core.rs#may_rollback_created" = ["crates/norn-cell-rivet/src/blob_store.rs::rollback_created_blob"]
+"crates/norn-cell-rivet/src/blob_upload_core.rs#may_sync_upload" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload::finish"]
+"crates/norn-cell-rivet/src/blob_upload_core.rs#may_write_chunk" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload::write_chunk"]
 "crates/norn-cell/src/timer_hold_core.rs#may_track" = ["crates/norn-cell/src/timer_hold.rs::change_tracked"]
 "crates/norn-cell/src/timer_hold_core.rs#must_match" = ["crates/norn-cell/src/timer_hold.rs::match_tracked_timers"]
 "crates/norn-cell/src/timer_hold_core.rs#same_firing" = ["crates/norn-cell/src/timer_hold.rs::HostReader::known_wait"]
@@ -278,6 +284,42 @@ gap = "Cross-version compatibility, total resources, timing and shared-resource 
 "crates/norn-kernel/src/limits_core.rs#admit_engine_release" = ["crates/norn-kernel/src/limits.rs::AdmittedEngineRelease::admit"]
 "crates/norn-kernel/src/limits_core.rs#check_envelope_bound" = ["crates/norn-kernel/src/limits.rs::check_envelope_bytes"]
 "crates/norn-kernel/src/limits_core.rs#order_engine_storage" = ["crates/norn-kernel/src/limits.rs::AdmittedEngineRelease::order"]
+
+[mediation."crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload@BlobUpload::finish -> std::fs::rename"]
+layer = "external"
+unit = "crates/norn-cell-rivet/src/blob_upload_core.rs"
+law = "deduplication"
+guard = "crate::blob_upload_core::may_publish_temp"
+
+[mediation."crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload@BlobUpload::finish -> sync_all"]
+layer = "external"
+unit = "crates/norn-cell-rivet/src/blob_upload_core.rs"
+law = "eventual-discharge"
+guard = "crate::blob_upload_core::may_sync_upload"
+
+[mediation."crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload@BlobUpload::write_chunk -> write_all"]
+layer = "external"
+unit = "crates/norn-cell-rivet/src/blob_upload_core.rs"
+law = "fencing"
+guard = "crate::blob_upload_core::may_write_chunk"
+
+[mediation."crates/norn-cell-rivet/src/blob_store.rs::remove_staged_temp_file -> std::fs::remove_file"]
+layer = "external"
+unit = "crates/norn-cell-rivet/src/blob_upload_core.rs"
+law = "cancellation"
+guard = "crate::blob_upload_core::may_remove_temp"
+
+[mediation."crates/norn-cell-rivet/src/blob_store.rs::rollback_created_blob -> std::fs::remove_file"]
+layer = "external"
+unit = "crates/norn-cell-rivet/src/blob_upload_core.rs"
+law = "lost-ack-reconciliation"
+guard = "crate::blob_upload_core::may_rollback_created"
+
+[mediation."crates/norn-cell-rivet/src/blob_store.rs::sweep_stale_temp_files -> std::fs::remove_file"]
+layer = "external"
+unit = "crates/norn-cell-rivet/src/blob_upload_core.rs"
+law = "fencing"
+guard = "crate::blob_upload_core::is_reserved_temp_name"
 
 [mediation."crates/norn-cell-rivet/src/readiness.rs::Readiness@Actor::on_fetch_response -> query"]
 layer = "delivery"
