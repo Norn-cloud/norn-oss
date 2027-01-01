@@ -11,6 +11,9 @@ pub(super) fn deduplicate(program: &mut CoreProgram) {
         remap: BTreeMap::new(),
         tables: &mut tables,
         visited_tables: BTreeSet::new(),
+        deps: BTreeMap::new(),
+        leaves: BTreeSet::new(),
+        cond_links: BTreeMap::new(),
     };
     let mut body = program.body.clone();
     let seen = BTreeMap::new();
@@ -32,6 +35,9 @@ struct State<'a> {
     remap: BTreeMap<ValueId, ValueId>,
     tables: &'a mut [MatchTable],
     visited_tables: BTreeSet<TableId>,
+    deps: BTreeMap<ValueId, BTreeSet<ValueId>>,
+    leaves: BTreeSet<ValueId>,
+    cond_links: BTreeMap<ValueId, Vec<ValueId>>,
 }
 
 impl State<'_> {
@@ -43,6 +49,62 @@ impl State<'_> {
 
     fn resolve(&self, id: ValueId) -> ValueId {
         self.remap.get(&id).copied().unwrap_or(id)
+    }
+
+    fn record_binding(&mut self, id: ValueId, op: &Op) {
+        let direct = direct_operands(op);
+        if matches!(
+            op,
+            Op::Const { .. } | Op::Param { .. } | Op::Read { .. } | Op::Exists { .. }
+        ) {
+            self.leaves.insert(id);
+        }
+        if matches!(op, Op::Bin { .. } | Op::Un { .. }) {
+            self.cond_links.insert(id, direct.clone());
+        }
+        let mut all = BTreeSet::from([id]);
+        for operand in direct {
+            if let Some(sub) = self.deps.get(&operand) {
+                all.extend(sub.iter().copied());
+            } else {
+                all.insert(operand);
+            }
+        }
+        self.deps.insert(id, all);
+    }
+
+    fn narrowed_roots(&self, cond: ValueId) -> BTreeSet<ValueId> {
+        let mut roots = BTreeSet::new();
+        let mut stack = vec![cond];
+        while let Some(id) = stack.pop() {
+            if !roots.insert(id) {
+                continue;
+            }
+            if let Some(children) = self.cond_links.get(&id) {
+                stack.extend(children.iter().copied());
+            }
+        }
+        roots
+    }
+
+    fn branch_local(
+        &self,
+        local: &BTreeMap<Vec<u8>, ValueId>,
+        cond: ValueId,
+    ) -> BTreeMap<Vec<u8>, ValueId> {
+        let narrowed = self.narrowed_roots(cond);
+        local
+            .iter()
+            .filter(|(_, id)| {
+                self.leaves.contains(id)
+                    || narrowed.contains(id)
+                    || self
+                        .deps
+                        .get(id)
+                        .is_none_or(|deps| deps.is_disjoint(&narrowed))
+            })
+            .map(|(k, v)| (k.clone(), *v))
+            .collect()
     }
 
     fn optimize_block(
@@ -65,11 +127,13 @@ impl State<'_> {
                 }
                 let new_id = self.alloc()?;
                 self.remap.insert(old_id, new_id);
+                self.record_binding(new_id, &op);
                 local.insert(key, new_id);
                 kept.push(Let { id: new_id, ty, op });
             } else {
                 let new_id = self.alloc()?;
                 self.remap.insert(old_id, new_id);
+                self.record_binding(new_id, &op);
                 kept.push(Let { id: new_id, ty, op });
             }
         }
@@ -135,8 +199,9 @@ impl State<'_> {
                 mut otherwise,
             } => {
                 let cond = self.resolve(cond);
-                self.optimize_block(&mut then, local)?;
-                self.optimize_block(&mut otherwise, local)?;
+                let branch = self.branch_local(local, cond);
+                self.optimize_block(&mut then, &branch)?;
+                self.optimize_block(&mut otherwise, &branch)?;
                 Some(Op::If {
                     cond,
                     then,
@@ -480,6 +545,85 @@ impl State<'_> {
             | Op::Declassify { .. }
             | Op::Endorse { .. } => op,
         }
+    }
+}
+
+fn direct_operands(op: &Op) -> Vec<ValueId> {
+    match op {
+        Op::Const { .. } | Op::Param { .. } | Op::Read { .. } | Op::Exists { .. } => Vec::new(),
+        Op::Un { arg, .. }
+        | Op::Take { text: arg, .. }
+        | Op::Tokens { text: arg, .. }
+        | Op::Unwrap { value: arg }
+        | Op::Field { record: arg, .. }
+        | Op::Declassify { value: arg, .. }
+        | Op::Endorse { value: arg, .. } => vec![*arg],
+        Op::Bin { lhs, rhs, .. }
+        | Op::Div {
+            num: lhs, den: rhs, ..
+        }
+        | Op::DateAddMonths {
+            date: lhs,
+            months: rhs,
+            ..
+        }
+        | Op::StartsWith {
+            text: lhs,
+            prefix: rhs,
+        }
+        | Op::DaysBetween { from: lhs, to: rhs }
+        | Op::SecondsBetween { from: lhs, to: rhs }
+        | Op::AddDays {
+            date: lhs,
+            days: rhs,
+        }
+        | Op::AddSeconds {
+            instant: lhs,
+            seconds: rhs,
+        }
+        | Op::ListConcat { lhs, rhs }
+        | Op::ScaledBinary { lhs, rhs, .. } => vec![*lhs, *rhs],
+        Op::IntervalsOverlap {
+            a_start,
+            a_end,
+            b_start,
+            b_end,
+        } => vec![*a_start, *a_end, *b_start, *b_end],
+        Op::ResolveLocalTimestamp {
+            local,
+            zone,
+            policy,
+        } => vec![*local, *zone, *policy],
+        Op::ListQuery { list, query } => {
+            let mut ids = vec![*list];
+            if let Some(arg) = query.operand() {
+                ids.push(arg);
+            }
+            ids
+        }
+        Op::Tally {
+            list,
+            filter,
+            measure,
+        } => {
+            let mut ids = vec![*list];
+            if let Some(f) = filter {
+                ids.push(f.rhs);
+            }
+            if let TallyMeasure::SumCompare { rhs, .. } = measure {
+                ids.push(*rhs);
+            }
+            ids
+        }
+        Op::Record { fields } => fields.values().copied().collect(),
+        Op::List { items }
+        | Op::Match {
+            scrutinees: items, ..
+        } => items.clone(),
+        Op::ReadSetting { as_of, .. } => as_of.iter().copied().collect(),
+        Op::If { cond, .. } => vec![*cond],
+        Op::Fold { list, init, .. } => vec![*list, *init],
+        Op::AgreeBy { list, .. } => vec![*list],
     }
 }
 

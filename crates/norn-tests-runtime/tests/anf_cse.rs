@@ -232,3 +232,87 @@ export const ops = Norn.access(calc, { id: "ops", grants: { clerk: [compute] } }
         assert!(outcome.is_ok(), "{outcome:?}");
     });
 }
+
+fn verify_branch_refined_record(marked: bool) -> ResultOf<()> {
+    let x_ty = if marked {
+        r#"T.protected("calc.private", T.int({ lo: -10, hi: 10 }))"#
+    } else {
+        r#"T.int({ lo: -10, hi: 10 })"#
+    };
+    let out_ty = if marked {
+        r#"T.protected("calc.private", T.record({ prior: T.int({ lo: -9, hi: 11 }), clipped: T.int({ lo: 0, hi: 11 }) }))"#
+    } else {
+        r#"T.record({ prior: T.int({ lo: -9, hi: 11 }), clipped: T.int({ lo: 0, hi: 11 }) })"#
+    };
+    let src = format!(
+        r#"import {{ E, Norn, T }} from "@norn/authoring/v2"
+export const calc = Norn.domain({{ namespace: "calc", version: "1.0.0", scope: ["org", "environment"], access: "calc.ops" }})
+export const Meter = Norn.object(calc, {{
+  name: "Meter",
+  implements: ["core.Document"],
+  properties: {{
+    x: {x_ty},
+    pair: {out_ty},
+  }},
+}})
+const PairTy = T.record({{ prior: T.int({{ lo: -9, hi: 11 }}), clipped: T.int({{ lo: 0, hi: 11 }}) }})
+export const record = Norn.action(calc, {{
+  id: "record",
+  pins: {{ m: Meter }},
+  decide: (ctx) => ({{
+    write: {{
+      m: {{
+        pair: E.record(PairTy, {{
+          prior: ctx.m.x + 1,
+          clipped: ctx.m.x >= 0 ? ctx.m.x + 1 : 0,
+        }}),
+      }},
+    }},
+  }}),
+}})
+export const ops = Norn.access(calc, {{
+  id: "ops",
+  grants: {{ clerk: [record] }},
+  reveal: {{ clerk: ["calc.private"] }},
+}})"#
+    );
+    let (_, diags) = compile_and_check(&src)?;
+    let errors: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
+    assert!(
+        errors.is_empty(),
+        "expected total branch-refined record admission (marked={marked}): {errors:#?}"
+    );
+    let docs = documents(&src)?;
+    let rule_val = docs
+        .iter()
+        .find_map(|doc| doc.pointer(ACTION_WRITES).and_then(Value::as_array))
+        .and_then(|writes| writes.first())
+        .and_then(|w| w.get("rule"))
+        .ok_or("missing write rule")?;
+    let rule: RulePayloadV3 = from_value(rule_val.clone())?;
+    let aliases = rule
+        .slice
+        .iter()
+        .map(|entry| (entry.name.clone(), ReadSource::Snapshot))
+        .collect();
+    let facts = ProgramFacts::admit_rule(
+        &rule,
+        &CoreEnv {
+            aliases,
+            budget: V2_RULE_FUEL,
+        },
+    )?;
+    assert!(
+        facts.total(),
+        "expected branch-refined record rule to stay total"
+    );
+    Ok(())
+}
+
+#[test]
+fn cse_preserves_branch_sensitive_range_refinement_and_totality() {
+    check_property([false, true], |marked| {
+        let outcome = verify_branch_refined_record(marked);
+        assert!(outcome.is_ok(), "{outcome:?}");
+    });
+}
