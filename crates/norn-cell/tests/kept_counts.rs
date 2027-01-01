@@ -376,10 +376,20 @@ impl Desk {
         Ok(())
     }
 
+    fn was_deleted(&mut self, record: usize) -> Outcome<bool> {
+        let key = self.id(record);
+        let reader = self.store()?.read();
+        Ok(reader.version(MAIN_WORLD, PAPER, &key)? == 0
+            && reader.high_water(MAIN_WORLD, PAPER, &key)? > 0)
+    }
+
     fn drawn_write(&mut self, tc: &TestCase) -> Outcome<CommitBatch> {
         let mut rows = BTreeMap::new();
         for _ in 0..draw(tc, 1..5_usize) {
-            let record = draw(tc, 0..RECORDS);
+            let mut record = draw(tc, 0..RECORDS);
+            while self.scope == ALIKE_SCOPE && self.was_deleted(record)? {
+                record = record.saturating_add(1).checked_rem(RECORDS).ok_or("one")?;
+            }
             let key = self.id(record);
             let live = self.store()?.read().version(MAIN_WORLD, PAPER, &key)? > 0;
             let row = if live && draw(tc, 0..3_u8) == 0 {

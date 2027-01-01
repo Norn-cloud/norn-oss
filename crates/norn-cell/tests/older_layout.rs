@@ -410,6 +410,14 @@ fn a_scope(tc: &TestCase) -> Outcome<&'static str> {
     Ok(scope.ok_or("a scope")?)
 }
 
+fn in_one_spelling(answer: &str) -> String {
+    ["\u{301}", r"\u{301}", r"\\u{301}"]
+        .iter()
+        .fold(answer.to_owned(), |answer, accent| {
+            answer.replace(&format!("example/e{accent}"), SCOPE)
+        })
+}
+
 fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
@@ -448,7 +456,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     }
     let sights = crate::sight_restore::recorded_sights(&store.conn)?;
     assert_ne!(sights, Vec::new());
-    let expected = answers(&mut desk)?;
+    let mut expected = answers(&mut desk)?;
     let expected_tables = tables(&mut desk)?;
     drop(desk.store.take());
     let history = proven(&desk.path)?;
@@ -535,7 +543,13 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     assert_eq!(proven(&desk.path)?, history);
     desk.reopen()?;
     assert_eq!(tables(&mut desk)?, expected_tables);
-    same(&answers(&mut desk)?, &expected, stop)?;
+    let mut told = answers(&mut desk)?;
+    if storage < FIRST_LAYOUT_VERSION {
+        for answer in told.iter_mut().chain(&mut expected) {
+            *answer = in_one_spelling(answer);
+        }
+    }
+    same(&told, &expected, stop)?;
     assert_eq!(
         crate::sight_restore::recorded_sights(&desk.store()?.conn)?,
         sights
