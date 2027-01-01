@@ -824,7 +824,7 @@
             "id": "currency",
             "type": {
               "kind": "ref",
-              "name": "core.code"
+              "name": "iso4217.currency_code"
             }
           },
           {
@@ -1753,18 +1753,19 @@
               "additivity": {
                 "kind": "additive"
               },
-              "kind": "ref",
-              "name": "core.money_amount",
-              "unitSource": [
-                "currency"
-              ]
+              "currencySource": {
+                "links": [],
+                "property": "currency"
+              },
+              "kind": "decimal",
+              "scale": 6
             }
           },
           {
             "id": "currency",
             "type": {
               "kind": "ref",
-              "name": "core.code"
+              "name": "iso4217.currency_code"
             }
           },
           {

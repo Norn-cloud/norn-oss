@@ -1157,7 +1157,7 @@
             "immutableAfterCreate": true,
             "type": {
               "kind": "ref",
-              "name": "core.code"
+              "name": "iso4217.currency_code"
             }
           },
           {

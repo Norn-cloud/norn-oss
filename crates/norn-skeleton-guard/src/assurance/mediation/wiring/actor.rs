@@ -37,6 +37,7 @@ fn binds_projection_batch(file: &syn::File) -> bool {
         let actor = actor
             .filter(|a| a.verified && a.is_valid())
             .ok_or_else(read_denied)?;
+        let _one_time = self.clock.hold();
         let scope = self.scope();
         if request.query
             != format!(

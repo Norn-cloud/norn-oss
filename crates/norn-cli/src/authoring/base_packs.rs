@@ -40,7 +40,7 @@ pub(crate) fn foundation_artifacts_json() -> &'static str {
     })
 }
 
-const FOUNDATION_SHA256: &str = "01f67ceb244eaf548264fb5e08d80e7d4c02565f7bc101f56721755d5fec314b";
+const FOUNDATION_SHA256: &str = "144021db03b20b113dc53f9eca9e0d01b2e21fead1ddd36938987cf4f76f844d";
 
 pub(crate) struct FoundationIndex {
     context: String,
@@ -1191,6 +1191,79 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn claim_and_commitment_compose_with_itemized_document() {
+        use norn_testkit::hegel::generators as gs;
+        crate::test_support::assert_hegel(2, |tc| {
+            let valid_code = tc.draw(gs::sampled_from(vec!["EGP", "USD", "EUR", "SAR", "AED"]));
+            let bad_code = tc.draw(gs::sampled_from(vec!["ZZZ", "QQQ", "AAA"]));
+            let scratch = TempWorkspace::new("multi-anchor")?;
+            let source = include_str!("../../tests/fixtures/multi_anchor.ts.txt");
+            let narrow = source.replace("T.currency()", &format!(r#"T.enum(["{valid_code}"])"#));
+            let named = source.replace(
+                "T.currency()",
+                r#"T.named("iso4217.currency_code", T.currency())"#,
+            );
+            for text in [source, &narrow, &named] {
+                let report = strict_source(&scratch, text)?;
+                assert_eq!(report["admitted"], true, "{report}");
+            }
+            let mismatch = "object_type.validation.interface_property_type_mismatch";
+            let widens = "object_type.validation.interface_property_widens_nullability";
+            for (text, code) in [
+                (
+                    source.replace("T.currency()", &format!(r#"T.enum(["{bad_code}"])"#)),
+                    mismatch,
+                ),
+                (
+                    source.replace(
+                        "T.currency()",
+                        r#"T.named("core.code", T.text({ maxBytes: 16 }))"#,
+                    ),
+                    mismatch,
+                ),
+                (
+                    source.replacen(
+                        "currency: T.currency(),",
+                        "currency: T.option(T.currency()),",
+                        2,
+                    ),
+                    widens,
+                ),
+                (
+                    source.replace(
+                        r#"  currencySource: { links: [], property: "currency" },
+  additivity: { kind: "additive" },
+})
+const commitmentQty"#,
+                        r#"  additivity: { kind: "additive" },
+})
+const commitmentQty"#,
+                    ),
+                    mismatch,
+                ),
+                (
+                    source.replace(
+                        "scale: 6,\n  lo: \"0.000001\",\n  hi: \"10000.000000\",",
+                        "scale: 2,\n  lo: \"0.01\",\n  hi: \"10000.00\",",
+                    ),
+                    mismatch,
+                ),
+            ] {
+                let report = strict_source(&scratch, &text)?;
+                assert_eq!(report["admitted"], false, "{report}");
+                let diagnostics = report
+                    .pointer("/diagnostics/diagnostics")
+                    .and_then(Value::as_array);
+                assert!(
+                    diagnostics.is_some_and(|ds| ds.iter().any(|d| d["code"] == code)),
+                    "{code}: {report}"
+                );
+            }
+            Ok(())
+        });
     }
 
     #[test]
