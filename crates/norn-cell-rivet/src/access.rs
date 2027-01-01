@@ -407,6 +407,10 @@ impl Disclosures {
         }
     }
 
+    pub(crate) fn whole(&self) -> &VisibilitySet {
+        &self.whole
+    }
+
     pub(crate) fn visible(&self, query: &SearchQuery) -> Arc<VisibilitySet> {
         if query.mode != SearchMode::Trigram {
             return Arc::clone(&self.whole);

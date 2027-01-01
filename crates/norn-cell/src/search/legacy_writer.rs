@@ -179,16 +179,7 @@ fn validate_build_inputs(
             "segment_id `{segment_id}` must be a safe non-empty single path segment"
         )));
     }
-    if config.posting_block_size == 0
-        || config.doc_store_block_size == 0
-        || config.vector_block_size == 0
-        || config.term_buckets == 0
-        || config.trigram_buckets == 0
-    {
-        return Err(SearchError::InvalidSegment(
-            "segment build block sizes and bucket counts must be > 0".to_owned(),
-        ));
-    }
+    config.validate()?;
     if let Some(pin) = embedding
         && pin.dims == 0
     {

@@ -34,6 +34,22 @@ impl Default for SegmentBuildConfig {
     }
 }
 
+impl SegmentBuildConfig {
+    pub fn validate(self) -> Result<(), SearchError> {
+        if self.posting_block_size == 0
+            || self.doc_store_block_size == 0
+            || self.vector_block_size == 0
+            || self.term_buckets == 0
+            || self.trigram_buckets == 0
+        {
+            return Err(SearchError::InvalidSegment(
+                "segment build block sizes and bucket counts must be > 0".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockKind {
