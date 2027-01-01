@@ -190,7 +190,7 @@ impl AlarmHost for Model {
 }
 
 async fn turn(world: &World) -> Result<Option<i64>> {
-    let _slot = world.slot.lock().await;
+    let slot = world.slot.lock().await;
     let now = world.time();
     world.facts().tried = now;
     let fails = {
@@ -211,7 +211,10 @@ async fn turn(world: &World) -> Result<Option<i64>> {
             facts.done = facts.done.saturating_add(delivered);
         })
         .await?;
-    Ok(world.facts().orders.iter().map(|order| order.due).min())
+    let next = world.facts().orders.iter().map(|order| order.due).min();
+    drop(slot);
+    sleep(Duration::from_millis(1)).await;
+    Ok(next)
 }
 
 async fn ring(world: Arc<World>, alarm: Arc<Alarm>) {
