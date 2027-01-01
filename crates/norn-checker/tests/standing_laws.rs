@@ -197,7 +197,22 @@ enum Kept {
     SeveralWithInverse,
     OnOwner,
     OnBoth,
+    Unfilled,
+    DeclaredWithInverse,
+    DeclaredWithoutInverse,
 }
+
+const KEPT: [Kept; 9] = [
+    Kept::Nowhere,
+    Kept::OneWithInverse,
+    Kept::OneWithoutInverse,
+    Kept::SeveralWithInverse,
+    Kept::OnOwner,
+    Kept::OnBoth,
+    Kept::Unfilled,
+    Kept::DeclaredWithInverse,
+    Kept::DeclaredWithoutInverse,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
@@ -209,18 +224,11 @@ enum Form {
     NoSuchOwnerField,
     NoSuchMemberField,
     TwoLists,
+    ProtectedMember,
+    TextMember,
 }
 
-const KEPT: [Kept; 6] = [
-    Kept::Nowhere,
-    Kept::OneWithInverse,
-    Kept::OneWithoutInverse,
-    Kept::SeveralWithInverse,
-    Kept::OnOwner,
-    Kept::OnBoth,
-];
-
-const FORMS: [Form; 8] = [
+const FORMS: [Form; 10] = [
     Form::Plain,
     Form::UnlessEmpty,
     Form::OtherCondition,
@@ -229,10 +237,34 @@ const FORMS: [Form; 8] = [
     Form::NoSuchOwnerField,
     Form::NoSuchMemberField,
     Form::TwoLists,
+    Form::ProtectedMember,
+    Form::TextMember,
 ];
 
-fn kept_types(kept: Kept) -> Vec<ArtifactEnvelope> {
+impl Kept {
+    const fn declared(self) -> bool {
+        matches!(
+            self,
+            Self::Unfilled | Self::DeclaredWithInverse | Self::DeclaredWithoutInverse
+        )
+    }
+}
+
+fn kept_types(kept: Kept, form: Form) -> Vec<ArtifactEnvelope> {
     let count = json!({"id": "count", "type": {"kind": "integer"}});
+    let part_count = match form {
+        Form::ProtectedMember => json!({"id": "count", "type": {"kind": "integer"},
+            "markings": ["sample.restricted"]}),
+        Form::TextMember => json!({"id": "count", "type": {"kind": "text"}}),
+        Form::Plain
+        | Form::UnlessEmpty
+        | Form::OtherCondition
+        | Form::Never
+        | Form::Timed
+        | Form::NoSuchOwnerField
+        | Form::NoSuchMemberField
+        | Form::TwoLists => count.clone(),
+    };
     let to = |many: bool| json!({"from": "many", "to": if many { "many" } else { "one" }});
     let up = |many: bool, inverse: Option<&str>| {
         let inverse = inverse.map(|name| ("inverse", json!(name)));
@@ -246,25 +278,34 @@ fn kept_types(kept: Kept) -> Vec<ArtifactEnvelope> {
     };
     let down = vec![json!({"id": "parts", "target": PART, "cardinality": to(true)})];
     let (own, part) = match kept {
-        Kept::Nowhere => (vec![], vec![]),
-        Kept::OneWithInverse => (vec![], up(false, Some("parts"))),
-        Kept::OneWithoutInverse => (vec![], up(false, None)),
+        Kept::Nowhere | Kept::Unfilled => (vec![], vec![]),
+        Kept::OneWithInverse | Kept::DeclaredWithInverse => (vec![], up(false, Some("parts"))),
+        Kept::OneWithoutInverse | Kept::DeclaredWithoutInverse => (vec![], up(false, None)),
         Kept::SeveralWithInverse => (vec![], up(true, Some("parts"))),
         Kept::OnOwner => (down, vec![]),
         Kept::OnBoth => (down, up(false, Some("parts"))),
     };
     let item = json!({"entityVersion": "2.0", "objectType": {
-        "name": ITEM, "properties": [count], "links": own
+        "name": ITEM, "properties": [count], "links": own,
+        "implements": if kept.declared() { json!([NAMED]) } else { json!([]) }
+    }});
+    let parts = json!({"id": "parts", "target": PART, "cardinality": to(true)});
+    let named = json!({"entityVersion": "2.0", "interface": {
+        "name": NAMED, "properties": [count], "links": [parts]
     }});
     let part = json!({"entityVersion": "2.0", "objectType": {
-        "name": PART, "properties": [count], "links": part
+        "name": PART, "properties": [part_count], "links": part
     }});
-    [("sample.item", item), ("sample.part", part)]
-        .map(|(id, payload)| envelope(id, "entity", &payload))
-        .to_vec()
+    [
+        ("sample.item", item),
+        ("sample.part", part),
+        ("sample.named", named),
+    ]
+    .map(|(id, payload)| envelope(id, "entity", &payload))
+    .to_vec()
 }
 
-fn list_law(form: Form) -> ArtifactEnvelope {
+fn list_law(kept: Kept, form: Form) -> ArtifactEnvelope {
     let whole = json!({"kind": "int", "lo": 0, "hi": 9});
     let truth = json!({"kind": "bool"});
     let list = |field: &str| {
@@ -294,7 +335,7 @@ fn list_law(form: Form) -> ArtifactEnvelope {
     let expression = json!({"params": [], "body": {"result": 2, "lets": lets}});
     let mut law = json!({
         "id": "sample.law", "lawVersion": "0.1", "owner": "sample", "severity": "error",
-        "subject": ITEM,
+        "subject": if kept.declared() { NAMED } else { ITEM },
         "modality": {"kind": if form == Form::Never { "never" } else { "always" }},
         "response": {"kind": "predicate", "expression": expression}
     });
@@ -315,7 +356,9 @@ fn list_law(form: Form) -> ArtifactEnvelope {
         | Form::Never
         | Form::NoSuchOwnerField
         | Form::NoSuchMemberField
-        | Form::TwoLists => None,
+        | Form::TwoLists
+        | Form::ProtectedMember
+        | Form::TextMember => None,
     };
     if let Some((part, value)) = added
         && let Some(stated) = law.as_object_mut()
@@ -332,17 +375,27 @@ fn a_law_over_linked_records_is_applied_or_refused() {
         .flat_map(|kept| FORMS.map(|form| (kept, form)));
     norn_testkit::finite::check_property(domain, |(kept, form)| {
         let sound = matches!(form, Form::Plain | Form::UnlessEmpty);
-        let missing = matches!(form, Form::NoSuchOwnerField | Form::NoSuchMemberField);
+        let about_fields = matches!(
+            form,
+            Form::NoSuchOwnerField
+                | Form::NoSuchMemberField
+                | Form::ProtectedMember
+                | Form::TextMember
+        );
         let refuses = match kept {
-            Kept::Nowhere => !sound && !missing,
-            Kept::OneWithInverse | Kept::OnOwner => !sound,
-            Kept::OneWithoutInverse | Kept::SeveralWithInverse | Kept::OnBoth => true,
+            Kept::Unfilled => !sound && !about_fields,
+            Kept::OneWithInverse | Kept::OnOwner | Kept::DeclaredWithInverse => !sound,
+            Kept::Nowhere
+            | Kept::OneWithoutInverse
+            | Kept::SeveralWithInverse
+            | Kept::OnBoth
+            | Kept::DeclaredWithoutInverse => true,
         };
-        let mut every = kept_types(kept);
-        every.push(list_law(form));
+        let mut every = kept_types(kept, form);
+        every.push(list_law(kept, form));
         let told = standing_laws(&every, &[]);
         let case = format!("{kept:?} {form:?} {told:?}");
-        let reached = if kept == Kept::Nowhere {
+        let reached = if kept == Kept::Unfilled {
             LawReach::Unused
         } else {
             LawReach::EveryAction

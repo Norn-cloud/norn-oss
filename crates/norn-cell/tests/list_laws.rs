@@ -2,16 +2,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{HostStore, LinkChange, SqliteCell};
+use norn_cell::{CellError, HostStore, LinkChange, SqliteCell};
+use norn_ir::quantity_ledger::QuantityRequest;
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ActionRoot, ArtifactEnvelope, ObjectTypeName, RuntimeObject, RuntimeValue};
-use norn_kernel::action_commit::v2_exec::V2Policy;
-use norn_kernel::cell_host::JsonObject;
+use norn_kernel::action_commit::v2_commit::V2Admitted;
+use norn_kernel::action_commit::{ActionReferenceReads, v2_exec::V2Policy};
+use norn_kernel::cell_host::{JsonObject, LinkMarkingsLookup};
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionReadAuthzRequest,
-    ActionReadTypeAuthzRequest, CellCommit, CellHost as _, DecisionTurn, FactEvent, FactKey,
-    FactVersion, LinkKey, LinkMutation, LinkReadExpectation, LinkReadTarget, LinkWrite,
-    LogicalTime, World, commit_action,
+    ActionReadTypeAuthzRequest, BoundedFact, CellCommit, CellHost, CommitError, CommitReceipt,
+    CreatorStampProof, DecisionTurn, DueTimer, FactEvent, FactKey, FactState, FactVersion, LinkKey,
+    LinkMutation, LinkReadExpectation, LinkReadTarget, LinkState, LinkWrite, LogicalTime, Observed,
+    Performed, QuantityFenceMode, TypeCatalog, World, commit_action,
 };
 use norn_testkit::finite::check_oracle;
 use serde_json::{Value, from_value, json};
@@ -25,6 +28,7 @@ type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 const PLACE: &str = "stock.Place";
 const BIN: &str = "stock.Bin";
 const CRATE: &str = "stock.Crate";
+const BOX: &str = "stock.Box";
 const RESTRICTED: &str = "stock.restricted";
 const SCOPE: &str = "org_demo/dev";
 const NOW_MS: u64 = 10_000;
@@ -49,6 +53,13 @@ enum Step {
     Note(i64),
     Status(bool),
     Move,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stored {
+    OnMember,
+    Restated,
+    OnOwner,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +218,16 @@ impl Stock {
         })
     }
 
-    fn stocked(&self, definitions: &[Value]) -> TestResult<Cell> {
+    fn stocked(&self, definitions: &[Value], stored: Stored) -> TestResult<Cell> {
+        self.stocked_with(definitions, stored, (0, open(0)))
+    }
+
+    fn stocked_with(
+        &self,
+        definitions: &[Value],
+        stored: Stored,
+        (count, more): (usize, Held),
+    ) -> TestResult<Cell> {
         let (model, install) = installing(definitions, 1)?;
         let mut store = HostStore::open_in_memory(model.clone())?;
         store.bind("scope", SCOPE)?;
@@ -216,18 +236,26 @@ impl Stock {
             let values = BTreeMap::from([("note".to_owned(), RuntimeValue::from(*total))]);
             put_row(BIN, *key, values)
         });
-        let crates = self.crates.iter().map(|(key, (_, held))| {
+        let more = (0..count).map(|at| (format!("x{at}"), ("bin", more)));
+        let crates = self
+            .crates
+            .iter()
+            .map(|(key, held)| ((*key).to_owned(), *held));
+        let crates: Vec<_> = crates.chain(more).collect();
+        let links: Vec<LinkChange> = crates
+            .iter()
+            .map(|(key, (bin, _))| match stored {
+                Stored::OnMember | Stored::Restated => add_link(CRATE, "bin", key, *bin),
+                Stored::OnOwner => add_link(BIN, "crates", *bin, key),
+            })
+            .collect();
+        let crates = crates.iter().map(|(key, (_, held))| {
             let values = BTreeMap::from([
                 ("note".to_owned(), RuntimeValue::from(held.note)),
                 ("held".to_owned(), status(held.open).into()),
             ]);
-            put_row(CRATE, *key, values)
+            put_row(CRATE, key, values)
         });
-        let links: Vec<LinkChange> = self
-            .crates
-            .iter()
-            .map(|(key, (bin, _))| add_link(CRATE, "bin", *key, *bin))
-            .collect();
         store.commit(&writes_links_batch(
             SCOPE,
             2,
@@ -252,8 +280,11 @@ impl Stock {
                 continue;
             };
             let edges = reader.links_touching("main", CRATE, key)?;
-            let edge = edges.iter().find(|edge| edge.link == "bin");
-            let bin = edge.map(|edge| edge.target.as_str());
+            let bin = edges.iter().find_map(|edge| match edge.link.as_str() {
+                "bin" => Some(edge.target.as_str()),
+                "crates" => Some(edge.source.as_str()),
+                _ => None,
+            });
             let bin = ["bin", "other"].into_iter().find(|at| Some(*at) == bin);
             let open = held.values.get("held").and_then(RuntimeValue::as_str) == Some("open");
             let note = note(&held.values).ok_or("no note")?;
@@ -263,21 +294,31 @@ impl Stock {
     }
 }
 
-fn definitions(hidden: bool) -> Vec<Value> {
+fn definitions(hidden: bool, stored: Stored) -> Vec<Value> {
     let whole = json!({"kind": "integer"});
     let marks = if hidden {
         json!([RESTRICTED])
     } else {
         json!([])
     };
+    let up = json!({"from": "many", "to": "one"});
+    let plain = json!({"id": "bin", "target": BIN, "cardinality": up});
+    let named = json!({"id": "bin", "target": BIN, "inverse": "crates", "cardinality": up});
+    let down = json!({"id": "crates", "target": CRATE,
+        "cardinality": {"from": "many", "to": "many"}});
+    let (boxes, crates, bins) = match stored {
+        Stored::OnMember => (json!([]), json!([named]), json!([])),
+        Stored::Restated => (json!([plain]), json!([named]), json!([])),
+        Stored::OnOwner => (json!([]), json!([]), json!([down])),
+    };
     documents(vec![
         object(&json!({"name": PLACE, "properties": [{"id": "note", "type": whole}]})),
-        object(&json!({"name": BIN, "extends": PLACE, "properties": []})),
-        object(&json!({"name": CRATE,
+        object(&json!({"name": BIN, "extends": PLACE, "properties": [], "links": bins})),
+        object(&json!({"name": BOX, "properties": [], "links": boxes})),
+        object(&json!({"name": CRATE, "extends": BOX,
             "properties": [{"id": "note", "type": whole, "markings": marks},
                 {"id": "held", "type": {"kind": "text"}}],
-            "links": [{"id": "bin", "target": BIN, "inverse": "crates",
-                "cardinality": {"from": "many", "to": "one"}}]})),
+            "links": crates})),
         json!({"entityVersion": "2.0", "markings": [{"id": RESTRICTED, "label": "Restricted",
             "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}]}),
     ])
@@ -403,8 +444,22 @@ impl ActionAuthorizer for Allow<'_> {
 
 fn commit(cell: &mut Cell, policy: &V2Policy, step: Step) -> TestResult<Result<(), String>> {
     let (action, ids) = saving(step)?;
-    let action: ActionRoot = from_value(action)?;
+    let input = json!({"ids": ids, "input": {"qty": 1}});
     let model = cell.owner().model().clone();
+    let given = (&model.action_catalog(), input);
+    commit_given(cell, policy, ("pick", action), given)
+}
+
+fn commit_given<H>(
+    cell: &mut H,
+    policy: &V2Policy,
+    (key, action): (&str, Value),
+    (catalog, input): (&TypeCatalog<'_>, Value),
+) -> TestResult<Result<(), String>>
+where
+    H: CellHost<Event = FactEvent, Command = JsonObject, Input = JsonObject>,
+{
+    let action: ActionRoot = from_value(action)?;
     let call = ActionCall {
         action: &action,
         action_artifact_id: "stock.pick.action",
@@ -415,19 +470,19 @@ fn commit(cell: &mut Cell, policy: &V2Policy, step: Step) -> TestResult<Result<(
         ]),
         actor: "user:picker".to_owned(),
         approved_intent: None,
-        input: from_value(json!({"ids": ids, "input": {"qty": 1}}))?,
-        idempotency_key: "pick".to_owned(),
+        input: from_value(input)?,
+        idempotency_key: key.to_owned(),
         object_type: None,
         trace: None,
         turn: DecisionTurn {
-            id: "turn".to_owned(),
+            id: format!("turn-{key}"),
             now: LogicalTime::from_millis(NOW_MS),
             world: World::Main,
             consumes: None,
         },
         seen: norn_kernel::SeenRecords::NotGiven,
     };
-    let saved = commit_action(cell, &model.action_catalog(), &call, &Allow(policy));
+    let saved = commit_action(cell, catalog, &call, &Allow(policy));
     Ok(saved.map(|_| ()).map_err(|refused| format!("{refused:?}")))
 }
 
@@ -449,14 +504,23 @@ fn cases() -> impl Iterator<Item = (Sum, &'static str, i64, &'static [Held], Ste
 
 #[test]
 fn a_save_keeps_the_law_over_every_list_it_changes() -> TestResult {
-    let definitions = definitions(false);
-    check_oracle(cases(), |(sum, subject, total, crates, step)| {
-        let policy = policy_of(&definitions, sum.law(subject)?)?;
+    let stored = [Stored::OnMember, Stored::Restated, Stored::OnOwner];
+    let every = stored.map(|stored| (stored, definitions(false, stored)));
+    let domain = every.iter().flat_map(|(stored, definitions)| {
+        let changes_lists =
+            |step: Step| matches!(step, Step::New(_) | Step::NewPair(_) | Step::Move);
+        cases()
+            .filter(move |(.., step)| *stored != Stored::OnOwner || !changes_lists(*step))
+            .map(move |case| (*stored, definitions, case))
+    });
+    check_oracle(domain, |(stored, definitions, case)| {
+        let (sum, subject, total, crates, step) = case;
+        let policy = policy_of(definitions, sum.law(subject)?)?;
         let before = Stock::of(total, crates);
         let after = before.after(step);
-        let mut cell = before.stocked(&definitions)?;
+        let mut cell = before.stocked(definitions, stored)?;
         let saved = commit(&mut cell, &policy, step)?;
-        let case = format!("{sum:?} {subject} {before:?} {step:?} {saved:?}");
+        let case = format!("{stored:?} {sum:?} {subject} {before:?} {step:?} {saved:?}");
         let keeps = before.keeps(&after, sum);
         assert_eq!(saved.is_ok(), keeps, "{case}");
         let expected = if keeps { after } else { before };
@@ -467,7 +531,7 @@ fn a_save_keeps_the_law_over_every_list_it_changes() -> TestResult {
 
 #[test]
 fn a_hidden_field_in_a_list_does_not_change_the_answer() -> TestResult {
-    let definitions = definitions(true);
+    let definitions = definitions(true, Stored::OnMember);
     let steps = STEPS
         .into_iter()
         .filter(|step| matches!(step, Step::Total(_) | Step::Status(_) | Step::Move));
@@ -476,8 +540,10 @@ fn a_hidden_field_in_a_list_does_not_change_the_answer() -> TestResult {
     check_oracle(domain, |(step, sum)| {
         let policy = policy_of(&definitions, sum.law(BIN)?)?;
         let mut answers = BTreeSet::new();
-        for note in [0, 1, 2, 9] {
-            let mut cell = Stock::of(1, &[open(note)]).stocked(&definitions)?;
+        let held = [0, 1, 2, 9].map(|note| vec![open(note)]);
+        let empty = matches!(step, Step::Total(_)).then(Vec::new);
+        for crates in held.into_iter().chain(empty) {
+            let mut cell = Stock::of(1, &crates).stocked(&definitions, Stored::OnMember)?;
             answers.insert(commit(&mut cell, &policy, step)?);
         }
         assert_eq!(answers.len(), 1, "{step:?} {sum:?} {answers:?}");
@@ -496,18 +562,43 @@ fn sources(cell: &Cell) -> TestResult<Vec<LinkReadTarget>> {
     Ok(found.ok_or("the records can't be read")?)
 }
 
+const fn keys_in(set: usize) -> usize {
+    match set {
+        0 => 0,
+        1 | 2 => 1,
+        _ => 2,
+    }
+}
+
+#[test]
+fn only_records_the_law_adds_up_count_towards_its_limit() -> TestResult {
+    let definitions = definitions(false, Stored::OnMember);
+    let domain = [98, 99, 100, 150]
+        .into_iter()
+        .flat_map(|count| [open(0), gone(9)].map(|more| (count, more)));
+    check_oracle(domain, |(count, more)| {
+        let policy = policy_of(&definitions, Sum::OpenWithin.law(BIN)?)?;
+        let stock = Stock::of(2, &[open(1)]);
+        let mut cell = stock.stocked_with(&definitions, Stored::OnMember, (count, more))?;
+        let saved = commit(&mut cell, &policy, Step::Note(2))?;
+        let fits = !more.open || count < 100;
+        assert_eq!(saved.is_ok(), fits, "{count} {more:?} {saved:?}");
+        Ok(())
+    })
+}
+
 #[test]
 fn a_list_that_changed_after_it_was_read_stops_the_save() -> TestResult {
     let domain = (0_usize..4).flat_map(|before| (0_usize..4).map(move |after| (before, after)));
-    let definitions = definitions(false);
+    let definitions = definitions(false, Stored::OnMember);
     let keys = ["c0", "c1"];
     check_oracle(domain, |(before, after)| {
-        let mut cell = Stock::of(1, &[open(1), open(1)]).stocked(&definitions)?;
-        let mut set = |cell: &mut Cell, wanted: usize| -> TestResult {
+        let mut cell = Stock::of(1, &[open(1), open(1)]).stocked(&definitions, Stored::OnMember)?;
+        let set = |cell: &mut Cell, wanted: usize| -> TestResult {
             let held = sources(cell)?;
             for (at, key) in keys.into_iter().enumerate() {
                 let edge = held.iter().find(|held| held.key.source.key == key);
-                let mutation = match (edge.is_some(), wanted & (1 << at) != 0) {
+                let mutation = match (edge.is_some(), (wanted >> at) % 2 == 1) {
                     (true, false) => LinkMutation::Remove,
                     (false, true) => LinkMutation::Add {
                         values: JsonObject::new(),
@@ -533,7 +624,7 @@ fn a_list_that_changed_after_it_was_read_stops_the_save() -> TestResult {
         };
         set(&mut cell, before)?;
         let read = sources(&cell)?;
-        assert_eq!(read.len(), before.count_ones() as usize, "{before}");
+        assert_eq!(read.len(), keys_in(before), "{before}");
         assert!(read.iter().all(|edge| edge.version != FactVersion::ABSENT));
         set(&mut cell, after)?;
         let checked = cell.commit(CellCommit {
@@ -552,6 +643,232 @@ fn a_list_that_changed_after_it_was_read_stops_the_save() -> TestResult {
             Err("commit.link_read_conflict")
         };
         assert_eq!(told, expected, "{before} {after}");
+        Ok(())
+    })
+}
+
+fn owning(definitions: &mut [Value]) -> TestResult {
+    let link = |id: &str, target: &str, from: &str, to: &str| {
+        json!({"id": id, "target": target,
+            "cardinality": {"from": from, "to": to, "required": to == "one"}})
+    };
+    let bin = &mut definitions.get_mut(1).ok_or("no bin")?["payload"]["objectType"];
+    bin["links"] = json!([link("crates", CRATE, "one", "many")]);
+    bin["ownedCollections"] = json!([{"id": "crates", "childType": CRATE,
+        "rowIdProperty": "row_id", "orderingKey": "position",
+        "cascadeOnParentDelete": true, "maxRows": 3}]);
+    let row = &mut definitions.get_mut(3).ok_or("no crate")?["payload"]["objectType"];
+    row["links"] = json!([link("bin", BIN, "many", "one")]);
+    row["properties"] = json!([
+        {"id": "note", "type": {"kind": "integer"}},
+        {"id": "row_id", "type": {"kind": "text"}},
+        {"id": "position", "type": {"kind": "integer"}}
+    ]);
+    Ok(())
+}
+
+#[test]
+fn rows_a_record_owns_are_added_up_after_they_are_replaced() -> TestResult {
+    let mut definitions = definitions(false, Stored::OnMember);
+    owning(&mut definitions)?;
+    let lists: [&[i64]; 6] = [&[], &[1], &[2], &[1, 1], &[1, 2], &[0, 0, 2]];
+    let domain = [false, true].into_iter().flat_map(|held| {
+        [1, 2]
+            .into_iter()
+            .flat_map(move |total| lists.map(move |notes| (held, total, notes)))
+    });
+    check_oracle(domain, |(held, total, notes)| {
+        let policy = policy_of(&definitions, Sum::EqualsAll.law(PLACE)?)?;
+        let mut cell = Stock::of(1, &[]).stocked(&definitions, Stored::OnMember)?;
+        if held {
+            let first = save_rows(&mut cell, &policy, ("first", 1), &[1])?;
+            assert_eq!(first, Ok(()), "{total} {notes:?}");
+        }
+        let saved = save_rows(&mut cell, &policy, ("then", total), notes)?;
+        let keeps = notes.is_empty() || notes.iter().sum::<i64>() == total;
+        assert_eq!(saved.is_ok(), keeps, "{held} {total} {notes:?} {saved:?}");
+        Ok(())
+    })
+}
+
+fn save_rows(
+    cell: &mut Cell,
+    policy: &V2Policy,
+    (key, total): (&str, i64),
+    notes: &[i64],
+) -> TestResult<Result<(), String>> {
+    let (mut action, ids) = saving(Step::Total(total))?;
+    let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+    stated["inputSchema"]["crates"] = json!({"kind": "list", "maxLen": 3,
+        "elem": {"kind": "record", "members": {"note": {"kind": "int", "lo": 0, "hi": 9}}}});
+    stated["ownedRows"] = json!([{"binding": "bin", "collection": "crates",
+        "parentLink": "bin", "childType": CRATE, "input": "crates"}]);
+    let crates: Vec<Value> = notes.iter().map(|note| json!({"note": note})).collect();
+    let input = json!({"ids": ids, "input": {"qty": 1, "crates": crates}});
+    let model = cell.owner().model().clone();
+    let given = (&model.action_catalog(), input);
+    commit_given(cell, policy, (key, action), given)
+}
+
+struct Raced {
+    cell: Cell,
+    before_commit: Vec<LinkWrite>,
+}
+
+type Commit = CellCommit<FactEvent, JsonObject, JsonObject>;
+type Quantity<'a> = Option<(&'a QuantityRequest, &'a str, QuantityFenceMode)>;
+
+impl Raced {
+    fn others_save(&mut self) -> Result<(), CommitError<CellError>> {
+        let links = std::mem::take(&mut self.before_commit);
+        if links.is_empty() {
+            return Ok(());
+        }
+        let commit = CellCommit {
+            links,
+            ..CellCommit::empty()
+        };
+        self.cell.commit(commit).map(|_| ())
+    }
+}
+
+impl CellHost for Raced {
+    type Event = FactEvent;
+    type Command = JsonObject;
+    type Input = JsonObject;
+    type Error = CellError;
+
+    fn load(&self, key: &FactKey) -> Result<FactState, CellError> {
+        self.cell.load(key)
+    }
+
+    fn load_reference(&self, key: &FactKey, max: u64) -> Result<Option<BoundedFact>, CellError> {
+        self.cell.load_reference(key, max)
+    }
+
+    fn load_link(&self, key: &LinkKey) -> Result<LinkState, CellError> {
+        self.cell.load_link(key)
+    }
+
+    fn read_link_targets(
+        &self,
+        source: &FactKey,
+        link: &str,
+        max_targets: usize,
+        max_key_bytes: u64,
+    ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+        self.cell
+            .read_link_targets(source, link, max_targets, max_key_bytes)
+    }
+
+    fn read_link_sources(
+        &self,
+        target: &FactKey,
+        held: (&ObjectTypeName, &str),
+        max_sources: usize,
+        max_key_bytes: u64,
+    ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+        self.cell
+            .read_link_sources(target, held, max_sources, max_key_bytes)
+    }
+
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<BTreeSet<String>>, CellError> {
+        self.cell.fact_property_markings(key, version, properties)
+    }
+
+    fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, CellError> {
+        self.cell.link_markings(key)
+    }
+
+    fn stores_link_markings(&self, key: &LinkKey) -> Result<bool, CellError> {
+        self.cell.stores_link_markings(key)
+    }
+
+    fn supports_v2_commit(&self) -> bool {
+        self.cell.supports_v2_commit()
+    }
+
+    fn commit(&mut self, commit: Commit) -> Result<CommitReceipt, CommitError<CellError>> {
+        self.others_save()?;
+        self.cell.commit(commit)
+    }
+
+    fn commit_v2(
+        &mut self,
+        commit: Commit,
+        admitted: &V2Admitted,
+        stamp: Option<CreatorStampProof>,
+        references: Option<ActionReferenceReads>,
+        quantity: Quantity<'_>,
+    ) -> Result<CommitReceipt, CommitError<CellError>> {
+        self.others_save()?;
+        self.cell
+            .commit_v2(commit, admitted, stamp, references, quantity)
+    }
+
+    fn perform(&mut self) -> Result<Option<Performed<JsonObject>>, CellError> {
+        self.cell.perform()
+    }
+
+    fn observe(&mut self) -> Result<Option<Observed<JsonObject>>, CellError> {
+        self.cell.observe()
+    }
+
+    fn clock(&mut self) -> Result<Option<DueTimer<JsonObject>>, CellError> {
+        self.cell.clock()
+    }
+
+    fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), CellError> {
+        self.cell.publish(receipt)
+    }
+}
+
+#[test]
+fn a_crate_that_arrives_before_the_save_ends_stops_it() -> TestResult {
+    let definitions = definitions(false, Stored::OnMember);
+    let domain = [(false, false), (true, false), (true, true)];
+    check_oracle(domain, |(leaves, arrives)| {
+        let policy = policy_of(&definitions, Sum::EqualsAll.law(BIN)?)?;
+        let mut stock = Stock::of(2, &[open(1), open(1)]);
+        stock.crates.insert("c1", ("other", open(1)));
+        let cell = stock.stocked(&definitions, Stored::OnMember)?;
+        let link =
+            |bin: &str| LinkKey::new(FactKey::new(CRATE, "c1"), "bin", FactKey::new(BIN, bin));
+        let mut before_commit = Vec::new();
+        if leaves {
+            before_commit.push(LinkWrite {
+                expected: cell.load_link(&link("other"))?.version,
+                key: link("other"),
+                mutation: LinkMutation::Remove,
+            });
+        }
+        if arrives {
+            before_commit.push(LinkWrite {
+                expected: cell.load_link(&link("bin"))?.version,
+                key: link("bin"),
+                mutation: LinkMutation::Add {
+                    values: JsonObject::new(),
+                },
+            });
+        }
+        let model = cell.owner().model().clone();
+        let mut raced = Raced {
+            cell,
+            before_commit,
+        };
+        let (action, ids) = saving(Step::Total(1))?;
+        let input = json!({"ids": ids, "input": {"qty": 1}});
+        let given = (&model.action_catalog(), input);
+        let saved = commit_given(&mut raced, &policy, ("pick", action), given)?;
+        assert_eq!(saved.is_ok(), !arrives, "{leaves} {arrives} {saved:?}");
+        if let Err(refused) = saved {
+            assert!(refused.contains("LinkRead"), "{refused}");
+        }
         Ok(())
     })
 }

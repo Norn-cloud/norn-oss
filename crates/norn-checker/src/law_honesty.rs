@@ -176,9 +176,9 @@ pub fn standing_law_receipts(
 
 const EVERY_SAVE: &str =
     "it names a rule of its own type, which every save of such a record applies; not proved";
-const EVERY_ACTION: &str = "it names a rule that reads linked records, which every action that saves such a record applies and an import doesn't; not proved";
+const EVERY_ACTION: &str = "it reads linked records, and every action that saves one of them applies it, which an import doesn't; not proved";
 const UNUSED: &str =
-    "no type of this set keeps the list it adds up, so there is nothing to apply it to";
+    "no type of this set fills the list it adds up, so there is nothing to apply it to";
 
 pub(crate) const V2_ENFORCED: &str = "v2 core program admitted by norn-core; runtime-enforced over the post-state of every v2 action commit writing its object, not proved";
 pub(crate) const V2_UNREACHED: &str = "v2 core program admitted by norn-core, but it is not an entity law with a trigger-object slice, so no v2 commit evaluates it";

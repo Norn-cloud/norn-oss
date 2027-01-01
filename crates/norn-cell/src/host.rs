@@ -753,7 +753,14 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
         else {
             return Ok(Some(Vec::new()));
         };
-        let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
+        let slice = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
+        let limits = SliceLimits {
+            max_records: slice
+                .max_records
+                .max(u32::try_from(MAX_LIST_EDGES).unwrap_or(u32::MAX)),
+            max_canonical_bytes: slice.max_canonical_bytes.max(MAX_LIST_KEY_BYTES),
+            ..slice
+        };
         load_link_targets(self.0, source, &src_ty, link, limits)
     }
     fn link_sources(

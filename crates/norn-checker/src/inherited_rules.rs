@@ -71,7 +71,15 @@ pub struct StatedRole {
 struct StatedShape {
     roles: Vec<StatedRole>,
     children: BTreeMap<String, String>,
-    fields: BTreeMap<String, bool>,
+    fields: BTreeMap<String, StatedField>,
+    marked: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StatedField {
+    stored: bool,
+    kind: Option<String>,
+    marked: bool,
 }
 
 impl StatedShape {
@@ -97,10 +105,17 @@ impl StatedShape {
         self.children.extend(
             children.filter_map(|held| Some((text(held, "id")?, text(held, "childType")?))),
         );
+        let marked = |held: &JsonValue| matches!(member(held, "markings"), Some(JsonValue::Array(marks)) if !marks.is_empty());
+        self.marked |= marked(object);
         let fields = items("properties").iter();
-        self.fields.extend(
-            fields.filter_map(|held| Some((text(held, "id")?, member(held, "computed").is_none()))),
-        );
+        self.fields.extend(fields.filter_map(|held| {
+            let field = StatedField {
+                stored: member(held, "computed").is_none(),
+                kind: member(held, "type").and_then(|stated| text(stated, "kind")),
+                marked: marked(held),
+            };
+            Some((text(held, "id")?, field))
+        }));
     }
 }
 
@@ -414,12 +429,21 @@ impl RuleContracts {
 
     #[must_use]
     pub fn roles_of(&self, name: &ObjectTypeName) -> Vec<(ObjectTypeName, StatedRole)> {
-        let mut known = BTreeSet::new();
-        self.lineage(name)
-            .flat_map(|(owner, shape)| shape.roles.iter().map(move |role| (owner, role)))
-            .filter(|(_, role)| known.insert(role.id.as_str()))
-            .map(|(owner, role)| (owner.clone(), role.clone()))
-            .collect()
+        let mut found = Vec::<(ObjectTypeName, StatedRole)>::new();
+        for (owner, shape) in self.lineage(name) {
+            for role in &shape.roles {
+                if let Some((holder, held)) = found.iter_mut().find(|(_, held)| held.id == role.id)
+                {
+                    holder.clone_from(owner);
+                    if held.inverse.is_none() {
+                        held.inverse.clone_from(&role.inverse);
+                    }
+                } else {
+                    found.push((owner.clone(), role.clone()));
+                }
+            }
+        }
+        found
     }
 
     #[must_use]
@@ -432,8 +456,29 @@ impl RuleContracts {
     pub fn stores_field(&self, name: &ObjectTypeName, field: &str) -> bool {
         let mut lineage = self.lineage(name);
         lineage
-            .find_map(|(_, shape)| shape.fields.get(field).copied())
-            .unwrap_or(false)
+            .find_map(|(_, shape)| shape.fields.get(field))
+            .is_some_and(|held| held.stored)
+    }
+
+    #[must_use]
+    pub fn field_kind(&self, name: &ObjectTypeName, field: &str) -> Option<&str> {
+        let mut lineage = self.lineage(name);
+        lineage
+            .find_map(|(_, shape)| shape.fields.get(field))
+            .and_then(|held| held.kind.as_deref())
+    }
+
+    #[must_use]
+    pub fn is_marked(&self, name: &ObjectTypeName, fields: &BTreeSet<String>) -> bool {
+        let named = |id: &str| fields.contains(id);
+        self.lineage(name).any(|(_, shape)| {
+            let mut stated = shape.fields.iter();
+            shape.marked || stated.any(|(id, held)| held.marked && named(id))
+        }) || self.contracts_of(name.as_str()).into_iter().any(|held| {
+            let mut stated = held.properties.iter();
+            !held.markings.is_empty()
+                || stated.any(|field| !field.markings.is_empty() && named(field.id.as_str()))
+        })
     }
 
     #[must_use]

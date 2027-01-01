@@ -851,7 +851,7 @@ where
     owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
     let touched = governed.iter().copied().chain(owned.others());
     let touched = touched.map(|row| &row.key.object_type);
-    if let Some(label) = policy.lists_touched(labels, touched) {
+    if let Some(label) = policy.lists_touched(labels, touched)? {
         if outcome_label.is_some() {
             return Err(unwired(
                 "a confidential outcome can't be decided by a law over linked records",
@@ -1205,7 +1205,7 @@ where
     commit.events = events.into_iter().map(H::Event::from).collect();
     commit.writes = fact_writes;
     commit.links = link_writes;
-    lineage::fence(&mut commit, &snapshot, &bound, &log);
+    lineage::fence(&mut commit, &commit_model, &snapshot, &bound, &log);
     commit.link_reads.extend(edges);
     let mut held: BTreeSet<FactKey> = commit
         .writes
