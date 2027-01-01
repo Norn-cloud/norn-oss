@@ -302,6 +302,10 @@ impl<'m> PreparedModel<'m> {
         run_compiled(&self.compiled, initial, config, safety_before_stuck)
     }
 
+    pub(crate) const fn compiled(&self) -> &Compiled<'m> {
+        &self.compiled
+    }
+
     pub fn replay_trace(&self, trace: &CounterexampleTrace) -> Result<(), McError> {
         let objects = trace.initial.objects.iter().flat_map(|(ty, instances)| {
             instances.keys().map(move |id| ClaimRef {
@@ -586,7 +590,7 @@ struct Successor {
     existing: Option<usize>,
 }
 
-struct Search<'c, 'm> {
+struct Search<'c, 'm, 'memo> {
     compiled: &'c Compiled<'m>,
     initial: McState,
     config: McConfig,
@@ -596,7 +600,7 @@ struct Search<'c, 'm> {
     depth_truncated: bool,
     graph: Graph,
     index: StateIndex,
-    memo: MemoState,
+    memo: &'memo mut MemoState,
     scratch_current: Vec<u64>,
     scratch_next: Vec<u64>,
     scratch_write_codes: Vec<Option<u64>>,
@@ -645,7 +649,7 @@ fn build_violation(
     Ok(Explored::Violation(Box::new(trace)))
 }
 
-impl Search<'_, '_> {
+impl Search<'_, '_, '_> {
     fn track_enabled(&self) -> bool {
         self.config.fairness != FairnessMode::None
     }
@@ -655,7 +659,7 @@ impl Search<'_, '_> {
         if !self
             .compiled
             .packed
-            .enabled(step, &self.scratch_current, &mut self.memo)
+            .enabled(step, &self.scratch_current, self.memo)
             .map_err(refused)?
         {
             return Ok(None);
@@ -667,7 +671,7 @@ impl Search<'_, '_> {
                 &self.scratch_current,
                 &mut self.scratch_next,
                 &mut self.scratch_write_codes,
-                &mut self.memo,
+                self.memo,
             )
             .map_err(refused)?;
         let affected = self
@@ -681,7 +685,7 @@ impl Search<'_, '_> {
                 .copied()
                 .filter(|&i| !self.compiled.constraint_laws.has(i)),
             &self.scratch_next,
-            &mut self.memo,
+            self.memo,
         );
         if violation.is_none() && !self.compiled.constraint_laws.is_empty() {
             violation = self.compiled.packed.law_violation_subset(
@@ -690,7 +694,7 @@ impl Search<'_, '_> {
                     .copied()
                     .filter(|&i| self.compiled.constraint_laws.has(i)),
                 &self.scratch_next,
-                &mut self.memo,
+                self.memo,
             );
             if matches!(violation, Some(Property::Law { .. })) {
                 return Ok(None);
@@ -928,11 +932,12 @@ impl Search<'_, '_> {
     }
 }
 
-fn run_compiled(
+pub(crate) fn run_compiled_with_memo(
     compiled: &Compiled<'_>,
     initial: McState,
     config: &McConfig,
     safety_before_stuck: bool,
+    memo: &mut MemoState,
 ) -> Result<McReport, McError> {
     let por = config.enable_por && config.fairness == FairnessMode::None;
     let track_edges = !compiled.linear.is_empty();
@@ -947,7 +952,7 @@ fn run_compiled(
         depth_truncated: false,
         graph: Graph::new(words_per_state, track_edges),
         index: StateIndex::new(),
-        memo: MemoState::for_pool(&compiled.packed.pool),
+        memo,
         scratch_current: vec![0_u64; words_per_state],
         scratch_next: vec![0_u64; words_per_state],
         scratch_write_codes: Vec::new(),
@@ -992,6 +997,16 @@ fn run_compiled(
         }
     };
     Ok(McReport { outcome, stats })
+}
+
+fn run_compiled(
+    compiled: &Compiled<'_>,
+    initial: McState,
+    config: &McConfig,
+    safety_before_stuck: bool,
+) -> Result<McReport, McError> {
+    let mut memo = MemoState::for_pool(&compiled.packed.pool);
+    run_compiled_with_memo(compiled, initial, config, safety_before_stuck, &mut memo)
 }
 
 pub fn check(model: &McModel, config: &McConfig) -> Result<McReport, McError> {

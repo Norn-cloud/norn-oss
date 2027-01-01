@@ -10,6 +10,7 @@ mod memo;
 mod model;
 mod packed;
 mod por;
+pub mod radar;
 mod state;
 mod trace;
 
@@ -20,6 +21,7 @@ pub use model::{
     TransitionModel, Update, Write,
 };
 pub use por::independent;
+pub use radar::{NearMissAlert, OperationalSnapshot, RadarReport};
 pub use state::{ClaimStatus, Instance, McState};
 pub use trace::{
     ClaimFault, CounterexampleTrace, Property, StepLabel, TraceStep, ViolationKind, replay,

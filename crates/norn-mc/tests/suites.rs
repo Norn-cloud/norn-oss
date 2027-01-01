@@ -10,7 +10,8 @@ use self::fixtures::{Escrow, Order, Payout, config, escrow, orders, payout, swit
 use norn_ir::Lifecycle;
 use norn_mc::{
     ClaimFault, FairnessMode, FieldDomain, FieldValue, LawSpec, LifecycleModel, McConfig, McError,
-    McModel, McOutcome, PreparedModel, Property, Update, ViolationKind, check, replay,
+    McModel, McOutcome, OperationalSnapshot, PreparedModel, Property, Update, ViolationKind, check,
+    replay,
 };
 use serde_json::json;
 
@@ -357,4 +358,46 @@ fn lifecycle_timer_matches_integer_ceiling() {
             assert_eq!(got.ok(), expected.map(Some));
         }
     });
+}
+
+#[test]
+fn near_miss_radar_deduplicates_live_rows_and_reports_replayable_traces()
+-> Result<(), Box<dyn std::error::Error>> {
+    let model = orders(&[("o1", Order::DoublePack)]);
+    let prepared = PreparedModel::new(&model)?;
+    let order_ref = model
+        .initial
+        .keys()
+        .find(|claim| claim.object_id == "o1")
+        .cloned()
+        .unwrap();
+
+    let mk = |id: &str, units: i64| {
+        let mut state = model.initial.clone();
+        state.entry(order_ref.clone()).or_default().insert(
+            norn_ir::PropertyId("units".to_owned()),
+            FieldValue::Int(units),
+        );
+        OperationalSnapshot {
+            record_id: id.to_owned(),
+            state,
+        }
+    };
+
+    let snapshots = vec![
+        mk("ord-1", 0),
+        mk("ord-2", 0),
+        mk("ord-3", 0),
+        mk("ord-4", 1),
+        mk("ord-5", 1),
+    ];
+    let report = prepared.scan_near_misses(&snapshots, 6, 256)?;
+    assert_eq!(report.total_records, 5);
+    assert_eq!(report.unique_classes, 2);
+    assert_eq!(report.truncated_classes, 0);
+    assert!(!report.alerts.is_empty());
+    for alert in &report.alerts {
+        prepared.replay_trace(&alert.trace)?;
+    }
+    Ok(())
 }
