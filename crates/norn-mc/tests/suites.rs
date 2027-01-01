@@ -471,3 +471,19 @@ fn live_trace_conformance_and_leads_to_three_way_verdicts()
     ));
     Ok(())
 }
+
+#[test]
+fn symbolic_emitter_produces_valid_chc_horn_and_spock_specs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let model = orders(&[("o1", Order::Sound)]);
+    let chc = norn_mc::symbolic::emit_chc_horn(&model)?;
+    assert!(chc.contains("(set-logic HORN)"));
+    assert!(chc.contains("(declare-fun Inv"));
+    assert!(chc.contains("(check-sat)"));
+
+    let spock = norn_mc::symbolic::emit_spock_spec(&model, "order_model")?;
+    assert!(spock.contains("struct State"));
+    assert!(spock.contains("action init() -> State"));
+    assert!(spock.contains("model order_model"));
+    Ok(())
+}
