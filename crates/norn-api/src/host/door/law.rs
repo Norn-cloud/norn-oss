@@ -41,17 +41,20 @@ fn the_clock_follows_the_workspace_and_a_read_keeps_its_time(tc: TestCase) {
         let moves = gs::sampled_from(vec![Moves::Clock, Moves::Workspace, Moves::Observed]);
         let (moves, to) = (tc.draw(moves), tc.draw(ints(0, 90_u64)));
         let at = LogicalTime::from_millis(to);
+        time = time.max(to);
+        let wanted = held.as_ref().map_or(time, |(_held, began)| *began);
         match moves {
             Moves::Clock => clock.advance_to(to),
             Moves::Workspace => {
-                let moved = host.cell().map(|mut cell| cell.advance_to(at));
-                assert!(moved.is_ok());
+                let moved = host.cell().map(|mut cell| {
+                    cell.advance_to(at);
+                    host.door.now(&cell)
+                });
+                assert_eq!(moved.ok(), Some(wanted), "{to}");
             }
             Moves::Observed => assert!(host.observing_raw(|cell| cell.advance_to(at)).is_ok()),
         }
-        time = time.max(to);
         assert_eq!(clock.present().as_millis(), time, "{moves:?} {to}");
-        let wanted = held.as_ref().map_or(time, |(_held, began)| *began);
         let today = host.cell().map(|cell| host.door.now(&cell));
         assert_eq!(today.ok(), Some(wanted), "{moves:?} {to}");
         assert_eq!(clock.now().as_millis(), wanted, "{moves:?} {to}");

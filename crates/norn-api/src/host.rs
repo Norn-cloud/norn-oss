@@ -95,7 +95,6 @@ impl<E: SqlEngine> DerefMut for CellGuard<'_, E> {
 
 pub(crate) struct CellToPin<'a, E: SqlEngine> {
     cell: CellGuard<'a, E>,
-    door: &'a door::Door,
 }
 
 impl<E: SqlEngine> CellToPin<'_, E> {
@@ -104,7 +103,7 @@ impl<E: SqlEngine> CellToPin<'_, E> {
     }
 
     pub(crate) fn admit_at(&self, state: StoreState) -> Result<(), Refusal> {
-        self.door.admit_at(&self.cell, || Ok(state))
+        self.cell.door.admit_at(&self.cell, || Ok(state))
     }
 }
 
@@ -383,7 +382,6 @@ impl<E: SqlEngine> DevHost<E> {
     pub(crate) fn cell_to_pin(&self) -> Result<CellToPin<'_, E>, Refusal> {
         Ok(CellToPin {
             cell: self.locked_cell()?,
-            door: &self.door,
         })
     }
 
