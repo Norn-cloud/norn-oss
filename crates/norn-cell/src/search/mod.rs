@@ -1,10 +1,12 @@
 mod dictionary;
+mod doc_bits;
 mod documents;
 pub mod manifest;
 mod packed;
 mod packed_writer;
 mod posting_list;
 mod postings;
+mod ranking;
 mod revision_core;
 pub mod scoring;
 pub mod segment;

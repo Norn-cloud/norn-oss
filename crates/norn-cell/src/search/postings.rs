@@ -1,7 +1,6 @@
 use super::types::SearchError;
 
 pub(crate) const BLOCK_LEN: usize = 128;
-pub(crate) const MAX_TF: u32 = 1 << 24;
 
 const MAX_WIDTH: u8 = 32;
 const WORD: usize = size_of::<u64>();
@@ -149,7 +148,7 @@ pub(crate) fn encode_frequencies(
     }
     let stored = frequencies
         .iter()
-        .map(|tf| tf.checked_sub(1).filter(|_| *tf <= MAX_TF))
+        .map(|tf| tf.checked_sub(1))
         .collect::<Option<Vec<u32>>>()
         .ok_or_else(|| invalid("term frequency out of range"))?;
     push_packed(&stored, out);
@@ -162,10 +161,12 @@ pub(crate) fn decode_frequencies<'a>(
     out: &'a mut Block,
 ) -> Result<&'a [u32], SearchError> {
     let frequencies = slots(out, count)?;
-    let (width, packed) = split_width(bytes, width_of(MAX_TF.saturating_sub(1)))?;
+    let (width, packed) = split_width(bytes, MAX_WIDTH)?;
     unpack(packed, width, frequencies)?;
     for slot in frequencies.iter_mut() {
-        *slot = slot.saturating_add(1);
+        *slot = slot
+            .checked_add(1)
+            .ok_or_else(|| invalid("term frequency out of range"))?;
     }
     Ok(frequencies)
 }
@@ -175,7 +176,7 @@ mod tests {
     use hegel::generators as gs;
 
     use super::{
-        BLOCK_LEN, MAX_TF, decode_frequencies, decode_ordinals, encode_frequencies, encode_ordinals,
+        BLOCK_LEN, decode_frequencies, decode_ordinals, encode_frequencies, encode_ordinals,
     };
     use crate::hegel_support::{TestCase, cases};
 
@@ -196,7 +197,7 @@ mod tests {
     fn a_posting_block_has_one_encoding(tc: TestCase) {
         let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(BLOCK_LEN));
         let ordinals = ordinals(&tc, count);
-        let largest = tc.draw(gs::sampled_from(vec![1, 2, 9, MAX_TF]));
+        let largest = tc.draw(gs::sampled_from(vec![1, 2, 9, u32::MAX]));
         let frequencies: Vec<u32> = (0..count)
             .map(|_| tc.draw(gs::integers::<u32>().min_value(1).max_value(largest)))
             .collect();
@@ -234,7 +235,6 @@ mod tests {
         }
         let changed = flip(&counts);
         if let Ok(read) = decode_frequencies(&changed, count, &mut out) {
-            assert!(read.iter().all(|tf| (1..=MAX_TF).contains(tf)));
             let mut again = Vec::new();
             encode_frequencies(read, &mut again).unwrap();
             assert_eq!(again, changed);
@@ -247,7 +247,7 @@ mod tests {
             );
             assert!(decode_frequencies(&longer, count, &mut out).is_err() || bytes == &places);
         }
-        for refused in [vec![], vec![0], vec![MAX_TF.saturating_add(1)]] {
+        for refused in [vec![], vec![0]] {
             assert!(encode_frequencies(&refused, &mut Vec::new()).is_err());
         }
         for refused in [vec![], vec![3, 3], vec![4, 3]] {

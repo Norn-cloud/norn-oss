@@ -6,6 +6,8 @@ use super::dictionary::DictionaryIndex;
 use super::documents::DocumentTable;
 use super::packed_writer::{encode_packed, filter_key};
 use super::posting_list::PostingList;
+#[cfg(test)]
+use super::ranking::LoadedList;
 use super::segment::is_valid_segment_id;
 use super::stored_text::StoredIndex;
 use super::types::{AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, VectorMetric};
@@ -333,6 +335,23 @@ impl PackedSegment {
             self.header.doc_count,
         )?;
         Ok(Some((list, bytes)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn terms(&self, term: &str) -> Result<Option<LoadedList>, SearchError> {
+        let Some((list, bytes)) = self.list(Keyed::Terms, term)? else {
+            return Ok(None);
+        };
+        let count = list.spans().iter().map(|span| span.count).sum::<usize>();
+        let count = u32::try_from(count).map_err(|_err| invalid("too many documents"))?;
+        LoadedList::load(
+            bytes.into(),
+            0..bytes.len(),
+            count,
+            true,
+            self.header.doc_count,
+        )
+        .map(Some)
     }
 
     pub(crate) fn filter(
