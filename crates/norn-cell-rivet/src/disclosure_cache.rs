@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::disclosure_reuse::{Stamp, reusable};
@@ -11,6 +12,14 @@ struct Held<T> {
 pub(crate) struct DisclosureCache<T> {
     held: Mutex<Vec<Held<T>>>,
     max_bytes: usize,
+}
+
+impl<T> fmt::Debug for DisclosureCache<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DisclosureCache")
+            .field("max_bytes", &self.max_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> DisclosureCache<T> {
