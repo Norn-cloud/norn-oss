@@ -171,9 +171,9 @@ pub struct LoadedSearchManifest {
 #[doc = "`pub struct SearchActorService`"]
 pub struct SearchActorService {
     store: Arc<dyn DisaggregatedBlobStore>,
-    scope: CellScope,
+    pub(crate) scope: CellScope,
     prefix: String,
-    coordination: Arc<crate::blob_store::StorageScope>,
+    pub(crate) coordination: Arc<crate::blob_store::StorageScope>,
     cache: DisposableByteCache,
     stats: Mutex<SearchServiceStats>,
 }
@@ -271,7 +271,7 @@ impl SearchActorService {
         }))
     }
 
-    async fn recover_segments(
+    pub(crate) async fn recover_segments(
         &self,
         current: Option<&LoadedSearchManifest>,
     ) -> Result<(), SearchError> {
@@ -285,7 +285,7 @@ impl SearchActorService {
             .map_err(|err| SearchError::Storage(err.to_string()))
     }
 
-    async fn stage_segments(&self, paths: &[String]) -> Result<(), SearchError> {
+    pub(crate) async fn stage_segments(&self, paths: &[String]) -> Result<(), SearchError> {
         crate::blob_store::plan_cleanup(self.store.as_ref(), &self.manifest_key(), paths)
             .await
             .map_err(|err| SearchError::Storage(err.to_string()))
@@ -350,6 +350,7 @@ impl SearchActorService {
                 embedding,
                 segments: vec![entry.clone()],
                 tombstones: BTreeMap::new(),
+                followed: None,
             }
         };
         for tomb in &req.tombstones {
@@ -545,7 +546,7 @@ impl SearchActorService {
             .await
     }
 
-    async fn handle_http(&self, request: Request) -> Response {
+    async fn handle_http(&self, request: Request, complete: bool) -> Response {
         let path = request.uri().path();
         let body = request.body();
         match (request.method().as_str(), path) {
@@ -577,7 +578,7 @@ impl SearchActorService {
                     }
                 };
                 match self.governed_query(&req.query, request.headers()).await {
-                    Ok(resp) => json_ok(&resp),
+                    Ok(response) => json_ok(&SearchAnswer { response, complete }),
                     Err(err) => search_error_response(&err),
                 }
             }
@@ -644,7 +645,10 @@ impl SearchActorService {
         Ok(())
     }
 
-    fn segment_entry(&self, encoded: &EncodedSegment) -> Result<SegmentManifestEntry, SearchError> {
+    pub(crate) fn segment_entry(
+        &self,
+        encoded: &EncodedSegment,
+    ) -> Result<SegmentManifestEntry, SearchError> {
         validate_safe_segment("segment_id", &encoded.toc.segment_id)
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
         let object_path = self.segment_key(&encoded.toc.segment_id);
@@ -662,7 +666,10 @@ impl SearchActorService {
         })
     }
 
-    async fn publish_segment(&self, encoded: &EncodedSegment) -> Result<(), SearchError> {
+    pub(crate) async fn publish_segment(
+        &self,
+        encoded: &EncodedSegment,
+    ) -> Result<(), SearchError> {
         let object_path = self.segment_key(&encoded.toc.segment_id);
         match self
             .store
@@ -693,7 +700,7 @@ impl SearchActorService {
         Ok(())
     }
 
-    async fn advance_manifest(
+    pub(crate) async fn advance_manifest(
         &self,
         expected: Option<&LoadedSearchManifest>,
         next: &SearchManifest,
@@ -829,7 +836,7 @@ impl SearchActorService {
         serde_json::from_slice(&raw).map_err(|err| SearchError::Codec(err.to_string()))
     }
 
-    async fn load_segment_headers(
+    pub(crate) async fn load_segment_headers(
         &self,
         manifest: &SearchManifest,
     ) -> Result<Vec<LoadedSegmentHeader>, SearchError> {
@@ -1439,7 +1446,8 @@ impl SearchActorService {
 #[derive(Debug)]
 #[doc = "`pub struct SearchActor`"]
 pub struct SearchActor {
-    service: SearchActorService,
+    service: Arc<SearchActorService>,
+    following: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[async_trait::async_trait]
@@ -1457,7 +1465,10 @@ impl Actor for SearchActor {
             .map_err(|err| anyhow!("invalid search actor key: {err}"))?;
         let service = SearchActorService::new(blob_store()?, scope, SEARCH_DEFAULT_CACHE_BYTES)
             .map_err(|err| anyhow!("init search actor service: {err}"))?;
-        Ok(Self { service })
+        Ok(Self {
+            service: Arc::new(service),
+            following: Arc::default(),
+        })
     }
 
     async fn on_fetch_response(
@@ -1470,14 +1481,16 @@ impl Actor for SearchActor {
             Ok(actor) => actor,
             Err(refused) => return Ok((*refused).into()),
         };
-        Ok(self.service.handle_http(req).await.into())
+        let complete = req.uri().path() == "/v2/search/query"
+            && crate::search_follow::caught_up(&self.service, &self.following).await;
+        Ok(self.service.handle_http(req, complete).await.into())
     }
 }
 
-struct LoadedSegmentHeader {
+pub(crate) struct LoadedSegmentHeader {
     object_path: String,
     toc: SegmentToc,
-    doc_meta: DocMetaBlock,
+    pub(crate) doc_meta: DocMetaBlock,
 }
 
 fn resolve_pins(
@@ -1587,6 +1600,13 @@ fn collect_term_summaries(
 fn encode_trigram_hex(tri: [u8; 3]) -> String {
     let [b0, b1, b2] = tri;
     format!("{b0:02x}{b1:02x}{b2:02x}")
+}
+
+#[derive(Serialize)]
+struct SearchAnswer {
+    #[serde(flatten)]
+    response: SearchResponse,
+    complete: bool,
 }
 
 fn json_ok<T: Serialize>(value: &T) -> Response {

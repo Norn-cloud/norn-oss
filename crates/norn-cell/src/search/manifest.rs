@@ -5,6 +5,7 @@ use transparency_sha2::{Digest as _, Sha256};
 
 use crate::codec::canonical_json;
 
+use super::follow::Followed;
 use super::segment::is_valid_segment_id;
 use super::types::{AnalyzerPin, EmbeddingPin, SearchError};
 
@@ -38,6 +39,8 @@ pub struct SearchManifest {
     pub segments: Vec<SegmentManifestEntry>,
     #[serde(default, with = "tombstones_serde")]
     pub tombstones: BTreeMap<(String, String), u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followed: Option<Followed>,
 }
 
 impl SearchManifest {
@@ -161,7 +164,12 @@ impl SearchManifest {
                 "manifest tenant or world scope changed across generations".to_owned(),
             ));
         }
-        if next.frontier_commit_seq < self.frontier_commit_seq {
+        let keeps_a_segment = next.segments.iter().any(|entry| {
+            self.segments
+                .iter()
+                .any(|old| old.object_path == entry.object_path)
+        });
+        if keeps_a_segment && next.frontier_commit_seq < self.frontier_commit_seq {
             return Err(SearchError::InvalidManifest(format!(
                 "manifest frontier_commit_seq regressed from {} to {}",
                 self.frontier_commit_seq, next.frontier_commit_seq
@@ -172,11 +180,6 @@ impl SearchManifest {
                 "embedding pin changed across manifest generations".to_owned(),
             ));
         }
-        let keeps_a_segment = next.segments.iter().any(|entry| {
-            self.segments
-                .iter()
-                .any(|old| old.object_path == entry.object_path)
-        });
         if next.analyzer != self.analyzer && keeps_a_segment {
             return Err(SearchError::PinMismatch(
                 "analyzer pin changed while a segment written with the old one stays".to_owned(),

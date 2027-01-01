@@ -225,7 +225,7 @@ const fn scope_of(target: &RouteTarget) -> &CellScope {
     }
 }
 
-fn cell_handle(scope: &CellScope) -> Result<ActorHandle, ()> {
+pub(crate) fn cell_handle(scope: &CellScope) -> Result<ActorHandle, ()> {
     let (_, client, _) = ACCESS.get().ok_or(())?;
     client
         .get_or_create(

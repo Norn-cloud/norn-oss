@@ -11,6 +11,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
 use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
+use norn_cell::search::{Followed, SearchChanges};
 use norn_kernel::timer_schedule::{agreed_time, jumped_ahead};
 use rivetkit::action::Raw;
 use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
@@ -22,6 +23,7 @@ use crate::alarm::{Alarm, Arming, Covered, WAKE_ACTION, next_known};
 use crate::config::parse_scope_pair;
 use crate::cover::{Ready, ready};
 use crate::live::{Live, follow};
+use crate::search_follow::ReadSearchChanges;
 use crate::thread::{CellThread, global_ingress_budget};
 
 #[doc = "`pub const CELL_ACTOR: &str`"]
@@ -105,7 +107,7 @@ pub struct CellActor {
 #[async_trait::async_trait]
 impl Actor for CellActor {
     type Input = ();
-    type Actions = (WakeNow,);
+    type Actions = (WakeNow, ReadSearchChanges);
     type Events = ();
     type ConnParams = ();
     type Action = Raw;
@@ -244,6 +246,24 @@ impl CellActor {
             }
         }
         Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
+    }
+
+    pub(crate) async fn search_changes(
+        &self,
+        ctx: &Ctx<Self>,
+        followed: Option<Followed>,
+    ) -> Result<SearchChanges> {
+        let Some(scope) = scope_from_actor_key(ctx.key()) else {
+            anyhow::bail!("the cell has no readable key");
+        };
+        self.cell
+            .call(move |slot| -> Result<SearchChanges, String> {
+                runtime_on_slot(slot, scope, now_ms())
+                    .and_then(|runtime| runtime.search_changes(followed.as_ref()))
+                    .map_err(|refusal| refusal.code)
+            })
+            .await?
+            .map_err(anyhow::Error::msg)
     }
 
     async fn run_timer_turn(&self, scope: CellScope, now: u64) -> Result<Option<u64>> {

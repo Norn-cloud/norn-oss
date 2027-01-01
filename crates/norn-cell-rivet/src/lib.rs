@@ -30,6 +30,7 @@ pub mod readiness;
 pub mod router;
 #[doc = "`pub mod search_actor`"]
 pub mod search_actor;
+pub(crate) mod search_follow;
 #[doc = "`pub mod services`"]
 pub mod services;
 #[doc = "`pub mod thread`"]
