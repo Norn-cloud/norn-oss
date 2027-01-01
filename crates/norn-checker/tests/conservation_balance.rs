@@ -1277,6 +1277,16 @@ fn bogus_predicate_with_balance_law_id_never_grades_checked_proof() {
     });
 }
 
+fn mutate_payload(artifact: &mut ArtifactEnvelope, f: impl FnOnce(&mut Value)) {
+    let kind = artifact.kind();
+    let mut payload = serde_json::to_value(artifact.payload.to_json_value()).unwrap_or(Value::Null);
+    f(&mut payload);
+    let jp: norn_ir::JsonValue =
+        serde_json::from_value(payload).unwrap_or(norn_ir::JsonValue::Null);
+    artifact.payload = ArtifactPayload::from_kind_json(&kind, jp)
+        .unwrap_or_else(|_| ArtifactPayload::from_kind_object(&kind, BTreeMap::new()));
+}
+
 #[test]
 fn subtype_and_base_pinned_effects_detected_as_aliased() {
     norn_testkit::finite::check_property([0_u8, 1], |order| {
@@ -1289,37 +1299,54 @@ fn subtype_and_base_pinned_effects_detected_as_aliased() {
             ("acme.SubLedgerLine", "acme.LedgerLine")
         };
         let mut action = aliased_pinned_action();
-        let mut payload = serde_json::to_value(&action.payload).unwrap_or(Value::Null);
-        if let Some(b0) =
-            payload.pointer_mut("/extensions/norn.v2~11.0.0/action/contract/bindings/0")
-        {
-            b0["objectType"] = json!(first_ty);
-        }
-        if let Some(b1) =
-            payload.pointer_mut("/extensions/norn.v2~11.0.0/action/contract/bindings/1")
-        {
-            b1["objectType"] = json!(second_ty);
-        }
-        if let Some(s0) = payload.pointer_mut("/extensions/norn.v2~11.0.0/action/slice/0") {
-            s0["objectType"] = json!(first_ty);
-        }
-        if let Some(s1) = payload.pointer_mut("/extensions/norn.v2~11.0.0/action/slice/1") {
-            s1["objectType"] = json!(second_ty);
-        }
-        if let Some(w0) = payload.pointer_mut("/extensions/norn.v2~11.0.0/action/writes/0") {
-            w0["objectType"] = json!(first_ty);
-        }
-        if let Some(w1) = payload.pointer_mut("/extensions/norn.v2~11.0.0/action/writes/1") {
-            w1["objectType"] = json!(second_ty);
-        }
-        let json_payload: norn_ir::JsonValue =
-            serde_json::from_value(payload).unwrap_or(norn_ir::JsonValue::Null);
-        action.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, json_payload)
-            .unwrap_or_else(|_| {
-                ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
-            });
+        mutate_payload(&mut action, |payload| {
+            payload["writes"] = json!([
+                {"change": "modified", "entityKind": "acme.LedgerLine"},
+                {"change": "modified", "entityKind": "acme.SubLedgerLine"}
+            ]);
+            for (ptr, ty) in [
+                (
+                    "/extensions/norn.v2~11.0.0/action/contract/bindings/0",
+                    first_ty,
+                ),
+                (
+                    "/extensions/norn.v2~11.0.0/action/contract/bindings/1",
+                    second_ty,
+                ),
+                ("/extensions/norn.v2~11.0.0/action/slice/0", first_ty),
+                ("/extensions/norn.v2~11.0.0/action/slice/1", second_ty),
+                ("/extensions/norn.v2~11.0.0/action/writes/0", first_ty),
+                ("/extensions/norn.v2~11.0.0/action/writes/1", second_ty),
+                (
+                    "/extensions/norn.v2~11.0.0/action/writes/0/rule/slice/0",
+                    first_ty,
+                ),
+                (
+                    "/extensions/norn.v2~11.0.0/action/writes/1/rule/slice/0",
+                    second_ty,
+                ),
+            ] {
+                let slot = payload.pointer_mut(ptr);
+                assert!(slot.is_some(), "missing {ptr}");
+                if let Some(obj) = slot {
+                    obj["objectType"] = json!(ty);
+                }
+            }
+        });
         artifacts.push(action);
-        artifacts.push(access_policy(&["acme.alias_edit"]));
+        let mut policy = access_policy(&["acme.alias_edit"]);
+        mutate_payload(&mut policy, |pp| {
+            if let Some(rules) = pp["rules"].as_array_mut() {
+                rules.push(json!({
+                    "ruleId": "read_SubLedgerLine",
+                    "resourceType": "acme.SubLedgerLine",
+                    "actions": ["norn.read"],
+                    "allOf": [{"role": {"anyOf": ["operator"]}}],
+                    "scope": {"dimensions": ["org", "environment"]}
+                }));
+            }
+        });
+        artifacts.push(policy);
 
         let errors = check_diags(&artifacts, &[]);
         assert!(
@@ -1344,31 +1371,30 @@ fn consumed_effect_without_amount_write_does_not_certify() {
         let credit = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
         let mut action = post_pair_action("post", &debit, &credit, "USD", "USD");
         if with_consume {
-            let mut payload = serde_json::to_value(&action.payload).unwrap_or(Value::Null);
-            if let Some(bindings) =
-                payload.pointer_mut("/extensions/norn.v2~11.0.0/action/contract/bindings")
-                && let Some(arr) = bindings.as_array_mut()
-            {
-                arr.push(
-                    json!({"name": "old_leg", "objectType": "acme.LedgerLine", "mode": "consume"}),
-                );
-            }
-            if let Some(props) = payload.pointer_mut("/inputSchema/properties/ids/properties")
-                && let Some(map) = props.as_object_mut()
-            {
-                map.insert("old_leg".to_owned(), json!({"type": "string"}));
-            }
-            if let Some(req) = payload.pointer_mut("/inputSchema/properties/ids/required")
-                && let Some(arr) = req.as_array_mut()
-            {
-                arr.push(json!("old_leg"));
-            }
-            let json_payload: norn_ir::JsonValue =
-                serde_json::from_value(payload).unwrap_or(norn_ir::JsonValue::Null);
-            action.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, json_payload)
-                .unwrap_or_else(|_| {
-                    ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
-                });
+            mutate_payload(&mut action, |payload| {
+                let bindings =
+                    payload.pointer_mut("/extensions/norn.v2~11.0.0/action/contract/bindings");
+                assert!(bindings.is_some());
+                if let Some(arr) = bindings.and_then(Value::as_array_mut) {
+                    arr.push(json!({
+                        "name": "old_leg",
+                        "objectType": "acme.LedgerLine",
+                        "mode": "consume"
+                    }));
+                }
+                if let Some(map) = payload
+                    .pointer_mut("/inputSchema/properties/ids/properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    map.insert("old_leg".to_owned(), json!({"type": "string"}));
+                }
+                if let Some(arr) = payload
+                    .pointer_mut("/inputSchema/properties/ids/required")
+                    .and_then(Value::as_array_mut)
+                {
+                    arr.push(json!("old_leg"));
+                }
+            });
         }
         artifacts.push(action);
         artifacts.push(access_policy(&["acme.post"]));
@@ -1461,19 +1487,13 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
                     .iter_mut()
                     .find(|a| a.artifact_id == "acme.LedgerLine.entity")
                 {
-                    let mut p = serde_json::to_value(&line.payload).unwrap_or(Value::Null);
-                    if let Some(link) = p.pointer_mut("/objectType/links/0") {
-                        link["inverse"] = json!("audit");
-                    }
-                    let jp: norn_ir::JsonValue =
-                        serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
-                    line.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Entity, jp)
-                        .unwrap_or_else(|_| {
-                            ArtifactPayload::from_kind_object(
-                                &ArtifactKind::Entity,
-                                BTreeMap::new(),
-                            )
-                        });
+                    mutate_payload(line, |p| {
+                        let link = p.pointer_mut("/objectType/links/0");
+                        assert!(link.is_some());
+                        if let Some(link) = link {
+                            link["inverse"] = json!("audit");
+                        }
+                    });
                 }
                 let d = param_rule("acme.post.d", "amt", int_ty(-1_000, 1_000), Vec::new());
                 let c = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
@@ -1491,16 +1511,13 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
                 let d = param_rule("acme.zero.d", "amt", int_ty(0, 0), Vec::new());
                 let c = affine_param_rule("acme.zero.c", "amt", 0, 0, Vec::new());
                 let mut act = post_pair_action("zero", &d, &c, "USD", "USD");
-                let mut p = serde_json::to_value(&act.payload).unwrap_or(Value::Null);
-                if let Some(inp) = p.pointer_mut("/extensions/norn.v2~11.0.0/action/inputSchema") {
-                    inp["amt"] = json!({"kind": "int", "lo": 0, "hi": 0});
-                }
-                let jp: norn_ir::JsonValue =
-                    serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
-                act.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
-                    .unwrap_or_else(|_| {
-                        ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
-                    });
+                mutate_payload(&mut act, |p| {
+                    let inp = p.pointer_mut("/extensions/norn.v2~11.0.0/action/inputSchema");
+                    assert!(inp.is_some());
+                    if let Some(inp) = inp {
+                        inp["amt"] = json!({"kind": "int", "lo": 0, "hi": 0});
+                    }
+                });
                 artifacts.push(act);
                 artifacts.push(access_policy(&["acme.zero"]));
                 let errors = check_diags(&artifacts, &[]);
@@ -1555,44 +1572,38 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
                 let d = param_rule("acme.guarded.d", "debit", p_ty.clone(), Vec::new());
                 let c = neg_param_rule("acme.guarded.c", "credit", p_ty, Vec::new());
                 let mut act = post_pair_action("guarded", &d, &c, "USD", "USD");
-                let mut p = serde_json::to_value(&act.payload).unwrap_or(Value::Null);
-                p["inputSchema"]["properties"]["input"] = json!({
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["debit", "credit"],
-                    "properties": {
-                        "debit": {"type": "integer"},
-                        "credit": {"type": "integer"}
+                mutate_payload(&mut act, |p| {
+                    p["inputSchema"]["properties"]["input"] = json!({
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["debit", "credit"],
+                        "properties": {
+                            "debit": {"type": "integer"},
+                            "credit": {"type": "integer"}
+                        }
+                    });
+                    let action = p.pointer_mut("/extensions/norn.v2~11.0.0/action");
+                    assert!(action.is_some());
+                    if let Some(action) = action {
+                        action["inputSchema"] = json!({
+                            "debit": {"kind": "int", "lo": -1000, "hi": 1000},
+                            "credit": {"kind": "int", "lo": -1000, "hi": 1000}
+                        });
+                        action["preconditions"] =
+                            json!([{"refusal": "acme.unbalanced", "rule": eq_guard, "payload": {}}]);
+                        action["refusals"] = json!(["acme.unbalanced"]);
                     }
                 });
-                if let Some(action) = p.pointer_mut("/extensions/norn.v2~11.0.0/action") {
-                    action["inputSchema"] = json!({
-                        "debit": {"kind": "int", "lo": -1000, "hi": 1000},
-                        "credit": {"kind": "int", "lo": -1000, "hi": 1000}
-                    });
-                    action["preconditions"] =
-                        json!([{"refusal": "acme.unbalanced", "rule": eq_guard, "payload": {}}]);
-                    action["refusals"] = json!(["acme.unbalanced"]);
-                }
-                let jp: norn_ir::JsonValue =
-                    serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
-                act.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
-                    .unwrap_or_else(|_| {
-                        ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
-                    });
                 artifacts.push(act);
                 let mut policy = access_policy(&["acme.guarded"]);
-                let mut pp = serde_json::to_value(&policy.payload).unwrap_or(Value::Null);
-                if let Some(ext) = pp.pointer_mut("/extensions/norn.v2~11.0.0") {
-                    ext["refusals"] =
-                        json!([{"category": "precondition", "code": "acme.unbalanced"}]);
-                }
-                let pjp: norn_ir::JsonValue =
-                    serde_json::from_value(pp).unwrap_or(norn_ir::JsonValue::Null);
-                policy.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Policy, pjp)
-                    .unwrap_or_else(|_| {
-                        ArtifactPayload::from_kind_object(&ArtifactKind::Policy, BTreeMap::new())
-                    });
+                mutate_payload(&mut policy, |pp| {
+                    let ext = pp.pointer_mut("/extensions/norn.v2~11.0.0");
+                    assert!(ext.is_some());
+                    if let Some(ext) = ext {
+                        ext["refusals"] =
+                            json!([{"category": "precondition", "code": "acme.unbalanced"}]);
+                    }
+                });
                 artifacts.push(policy);
                 let errors = check_diags(&artifacts, &[]);
                 assert!(
@@ -1612,28 +1623,103 @@ fn non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors
 
 #[test]
 fn guarded_aliased_pinned_action_is_unknown_not_refused() {
-    norn_testkit::finite::check_property([false, true], |with_distinct| {
+    norn_testkit::finite::check_property([false, true], |with_guard| {
         let mut artifacts = valued_interfaces_and_law();
         artifacts.extend(journal_entities());
         let mut act = aliased_pinned_action();
-        if with_distinct {
-            let mut p = serde_json::to_value(&act.payload).unwrap_or(Value::Null);
-            if let Some(action) = p.pointer_mut("/extensions/norn.v2~11.0.0/action") {
-                action["distinctFrom"] =
-                    json!([{"target": "a", "reason": "separate debit and credit rows"}]);
-            }
-            let jp: norn_ir::JsonValue =
-                serde_json::from_value(p).unwrap_or(norn_ir::JsonValue::Null);
-            act.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
-                .unwrap_or_else(|_| {
-                    ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
-                });
+        let mut policy = access_policy(&["acme.alias_edit"]);
+        if with_guard {
+            let guard_rule = RulePayloadV3 {
+                rule_id: "acme.alias_edit.guard".to_owned(),
+                rule_version: RuleVersionV3::V3,
+                params: BTreeMap::new(),
+                output: CoreType::Bool,
+                slice: vec![
+                    SliceDeclaration {
+                        name: "a".to_owned(),
+                        object_type: ObjectTypeName("acme.LedgerLine".to_owned()),
+                        key: SliceKey::TriggerObject,
+                        optional: false,
+                    },
+                    SliceDeclaration {
+                        name: "b".to_owned(),
+                        object_type: ObjectTypeName("acme.LedgerLine".to_owned()),
+                        key: SliceKey::TriggerObject,
+                        optional: false,
+                    },
+                ],
+                program: CoreProgram {
+                    params: IdxVec::new(),
+                    tables: IdxVec::new(),
+                    body: Block {
+                        lets: vec![
+                            Let {
+                                id: ValueId::from_raw(0),
+                                ty: int_ty(-10_000, 10_000),
+                                op: Op::Read {
+                                    path: ReadPath {
+                                        alias: "a".to_owned(),
+                                        hops: Vec::new(),
+                                        property: PropertyId("amount".to_owned()),
+                                    },
+                                },
+                            },
+                            Let {
+                                id: ValueId::from_raw(1),
+                                ty: int_ty(-10_000, 10_000),
+                                op: Op::Read {
+                                    path: ReadPath {
+                                        alias: "b".to_owned(),
+                                        hops: Vec::new(),
+                                        property: PropertyId("amount".to_owned()),
+                                    },
+                                },
+                            },
+                            Let {
+                                id: ValueId::from_raw(2),
+                                ty: CoreType::Bool,
+                                op: Op::Bin {
+                                    fun: BinOp::Eq,
+                                    lhs: ValueId::from_raw(0),
+                                    rhs: ValueId::from_raw(1),
+                                },
+                            },
+                        ],
+                        result: ValueId::from_raw(2),
+                    },
+                },
+                bound: None,
+                on_unknown: LawPolicy::default(),
+            };
+            mutate_payload(&mut act, |p| {
+                let action = p.pointer_mut("/extensions/norn.v2~11.0.0/action");
+                assert!(action.is_some());
+                if let Some(action) = action {
+                    action["preconditions"] =
+                        json!([{"refusal": "acme.same_row", "rule": guard_rule, "payload": {}}]);
+                    action["refusals"] = json!(["acme.same_row"]);
+                }
+            });
+            mutate_payload(&mut policy, |pp| {
+                let ext = pp.pointer_mut("/extensions/norn.v2~11.0.0");
+                assert!(ext.is_some());
+                if let Some(ext) = ext {
+                    ext["refusals"] =
+                        json!([{"category": "precondition", "code": "acme.same_row"}]);
+                }
+            });
         }
         artifacts.push(act);
-        artifacts.push(access_policy(&["acme.alias_edit"]));
+        artifacts.push(policy);
         let errors = check_diags(&artifacts, &[]);
         let has_alias_err = errors.iter().any(|code| code == KEY_ALIAS_CODE);
-        assert_eq!(has_alias_err, !with_distinct, "with_distinct={with_distinct}: {errors:?}");
+        assert_eq!(has_alias_err, !with_guard, "with_guard={with_guard}: {errors:?}");
+        if with_guard {
+            assert!(
+                errors.is_empty(),
+                "guarded pinned pair must admit cleanly: {errors:?}"
+            );
+        }
     });
 }
 
