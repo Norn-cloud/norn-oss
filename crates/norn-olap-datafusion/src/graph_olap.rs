@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use arrow_array::{Array, StringArray};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_datalog::kernel::csr::CsrGraph;
 use norn_datalog::kernel::leapfrog::{find_directed_triangles, find_triangles_wcoj};
@@ -53,6 +54,46 @@ pub struct VisibleGraph {
 }
 
 impl VisibleGraph {
+    pub fn from_arrow_columns(
+        src_col: &StringArray,
+        dst_col: &StringArray,
+        col_label: &LabelSet,
+        row_labels: &[LabelSet],
+        clearance: &LabelSet,
+        catalog: Option<&LabelCatalog>,
+    ) -> Result<Self, GraphOlapError> {
+        let row_count = src_col.len();
+        if dst_col.len() != row_count || (!row_labels.is_empty() && row_labels.len() != row_count) {
+            return Err(GraphOlapError::RowLengthMismatch);
+        }
+        let mut nodes = Vec::new();
+        let mut node_ids = BTreeMap::new();
+        let mut edges = Vec::new();
+        let mut joined = LabelSet::default();
+        for idx in 0..row_count {
+            if src_col.is_null(idx) || dst_col.is_null(idx) {
+                continue;
+            }
+            let row_label = row_labels
+                .get(idx)
+                .map_or_else(|| col_label.clone(), |rl| label_join(rl, col_label));
+            if !label_flows_to_in_catalog(catalog, &row_label, clearance) {
+                continue;
+            }
+            joined = label_join(&joined, &row_label);
+            let u = intern_node(&mut nodes, &mut node_ids, src_col.value(idx))?;
+            let v = intern_node(&mut nodes, &mut node_ids, dst_col.value(idx))?;
+            edges.push((u, v));
+        }
+        let csr = CsrGraph::from_edges(nodes.len(), &edges).ok_or(GraphOlapError::NodeOverflow)?;
+        Ok(Self {
+            nodes,
+            node_ids,
+            csr,
+            label: joined,
+        })
+    }
+
     #[must_use]
     pub fn node_count(&self) -> usize {
         self.nodes.len()
