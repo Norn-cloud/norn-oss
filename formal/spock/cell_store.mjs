@@ -6,7 +6,7 @@ export function runStore(spock, driver, archive = () => {}) {
   const spec = fileURLToPath(new URL("cell_store.spock", import.meta.url));
   const run = (bin, args, input) => execFileSync(bin, args, { encoding: "utf8", input, maxBuffer: 32 << 20 });
   const generated = JSON.parse(run(spock, ["trace", "gen", spec, "--strategy", "bfs", "--count", "32", "--json"]));
-  assert.equal(generated.covered_actions.length + 1, generated.total_leaf_actions);
+  assert.equal(generated.covered_actions.length, generated.total_leaf_actions);
   const replays = [
     ...generated.traces.map(({ events }) => ({
       expected: "allowed",
