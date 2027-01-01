@@ -11,7 +11,7 @@ use super::sign_in::{Asserted, SignIn};
 use super::text::Purpose;
 use super::{
     ACCESS_UNKNOWN, Inbox, LiveCell, LiveReads, LiveSession, Outgoing, PULSE_MS, Position,
-    QUIET_MS, SIGNED_OUT, TOO_SLOW, TOO_SLOW_MS, UNKNOWN,
+    QUIET_MS, SIGNED_OUT, TOO_SLOW, TOO_SLOW_MS,
 };
 use crate::auth_lease::AuthLease;
 use crate::http_server::PrincipalResolver;
@@ -363,7 +363,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     }
 
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
-        self.committed_together(cell, &[(writer, cell.head().unwrap_or(UNKNOWN))]);
+        self.committed_together(cell, &[(writer, cell.head())]);
     }
 
     pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {

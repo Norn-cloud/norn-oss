@@ -83,7 +83,7 @@ impl LiveCell for Fragile {
         self.cell.now_ms()
     }
 
-    fn head(&self) -> Option<u64> {
+    fn head(&self) -> u64 {
         self.cell.head()
     }
 
@@ -91,7 +91,7 @@ impl LiveCell for Fragile {
         self.cell.rules()
     }
 
-    fn written_after(&self, seq: u64) -> Option<Vec<(u64, Written)>> {
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
         self.cell.written_after(seq)
     }
 

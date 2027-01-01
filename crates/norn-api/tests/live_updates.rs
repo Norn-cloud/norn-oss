@@ -105,8 +105,8 @@ impl LiveCell for Cell {
         self.0.borrow().seq
     }
 
-    fn head(&self) -> Option<u64> {
-        Some(self.0.borrow().seq)
+    fn head(&self) -> u64 {
+        self.0.borrow().seq
     }
 
     fn rules(&self) -> Rules {
@@ -117,19 +117,20 @@ impl LiveCell for Cell {
         }
     }
 
-    fn written_after(&self, seq: u64) -> Option<Vec<(u64, Written)>> {
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
         let world = self.0.borrow();
         let row = |kind: &str| Written {
             kinds: [kind.to_owned()].into(),
             key: "r0".to_owned(),
         };
-        let rows = (seq..world.seq).map(|at| {
-            (
-                at + 1,
-                row(["demo.Row", "demo.Other"][usize::from(at % 3 == 0)]),
-            )
-        });
-        Some(rows.collect())
+        (seq..world.seq)
+            .map(|at| {
+                (
+                    at + 1,
+                    row(["demo.Row", "demo.Other"][usize::from(at % 3 == 0)]),
+                )
+            })
+            .collect()
     }
 
     fn ask(&self, question: &Question) -> Reply {
@@ -494,9 +495,8 @@ fn a_finished_count_reaches_every_screen_without_a_commit(tc: hegel::TestCase) {
 struct Busy {
     cell: Cell,
     moves: RefCell<u32>,
-    late: RefCell<Option<Option<u64>>>,
+    late: RefCell<Option<u64>>,
     waited: RefCell<u64>,
-    lost: RefCell<bool>,
 }
 
 impl LiveCell for Busy {
@@ -516,7 +516,7 @@ impl LiveCell for Busy {
         self.cell.now_ms() + *self.waited.borrow()
     }
 
-    fn head(&self) -> Option<u64> {
+    fn head(&self) -> u64 {
         self.late.borrow().unwrap_or_else(|| self.cell.head())
     }
 
@@ -524,9 +524,8 @@ impl LiveCell for Busy {
         self.cell.rules()
     }
 
-    fn written_after(&self, seq: u64) -> Option<Vec<(u64, Written)>> {
-        let rows = self.cell.written_after(seq);
-        rows.filter(|_| !*self.lost.borrow())
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        self.cell.written_after(seq)
     }
 
     fn ask(&self, question: &Question) -> Reply {
@@ -580,7 +579,6 @@ fn a_read_that_keeps_moving_sends_nothing_and_loses_no_change(tc: hegel::TestCas
         moves: RefCell::new(tc.draw(crate::ints(0_u32, 20))),
         late: RefCell::default(),
         waited: RefCell::default(),
-        lost: RefCell::default(),
     };
     for person in 0..2 {
         busy.cell.0.borrow_mut().rows.push(Row {
@@ -622,7 +620,6 @@ fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
         moves: RefCell::new(0),
         late: RefCell::default(),
         waited: RefCell::default(),
-        lost: RefCell::default(),
     };
     busy.cell.0.borrow_mut().rows.push(Row {
         id: 0,
@@ -633,17 +630,15 @@ fn a_writer_is_caught_up_only_with_every_own_change_shown(tc: hegel::TestCase) {
     let mut screen = Screen::open(0, &busy);
     screen.subscribe(&busy.cell, &reads, false);
     for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
-        let before = busy.cell.0.borrow().seq;
+        let before = busy.cell.head();
         for _ in 0..tc.draw(crate::ints(1_u8, 4)) {
             let mut world = busy.cell.0.borrow_mut();
             world.rows[0].edits += 1;
             world.seq += 1;
         }
-        let now = busy.cell.0.borrow().seq;
-        let known = |head| (!tc.draw(gs::booleans())).then_some(head);
-        let mut told = vec![known(now)];
+        let mut told = vec![busy.cell.head()];
         for _ in 0..tc.draw(crate::ints(0_usize, 3)) {
-            told.push(known(tc.draw(crate::ints(before, now))));
+            told.push(tc.draw(crate::ints(before, busy.cell.head())));
         }
         if tc.draw(gs::booleans()) {
             told.reverse();
@@ -724,39 +719,6 @@ fn a_pulse_ends_whoever_leaves_during_it(tc: hegel::TestCase) {
 }
 
 #[hegel::test(crate::hegel_cases(100))]
-fn a_lost_look_at_the_saves_has_every_page_read_again(tc: hegel::TestCase) {
-    let busy = Busy {
-        cell: Cell(RefCell::default(), RefCell::default()),
-        moves: RefCell::new(0),
-        late: RefCell::default(),
-        waited: RefCell::default(),
-        lost: RefCell::default(),
-    };
-    busy.cell.0.borrow_mut().rows.push(Row {
-        id: 0,
-        edits: 1,
-        readers: [0].into(),
-    });
-    let reads = LiveReads::default();
-    let mut screen = Screen::open(0, &busy);
-    screen.subscribe(&busy.cell, &reads, false);
-    for _ in 0..tc.draw(crate::ints(1_usize, 9)) {
-        let mut world = busy.cell.0.borrow_mut();
-        world.rows[0].edits += 1;
-        world.seq += tc.draw(crate::ints(1_u64, 3));
-        drop(world);
-        let lost = tc.draw(gs::booleans());
-        *busy.lost.borrow_mut() = lost;
-        reads.committed(&busy, Some(PEOPLE[1]));
-        let out = screen.session.refresh_likely(&reads, &busy);
-        screen.take(&busy.cell, out);
-        let shown = screen.held.as_ref().unwrap();
-        let now = busy.cell.0.borrow().body(0);
-        assert!(!lost || (shown.1, shown.2.clone()) == now);
-    }
-}
-
-#[hegel::test(crate::hegel_cases(100))]
 fn pulses_that_start_over_still_read_every_page(tc: hegel::TestCase) {
     let cell = Cell(RefCell::default(), RefCell::default());
     cell.0.borrow_mut().rows.push(Row {
@@ -793,7 +755,6 @@ fn a_page_is_called_current_as_of_its_read(tc: hegel::TestCase) {
         moves: RefCell::new(0),
         late: RefCell::default(),
         waited: RefCell::default(),
-        lost: RefCell::default(),
     };
     let reads = LiveReads::default();
     let mut screens = [0, 0].map(|who| Screen::open(who, &busy));
@@ -823,7 +784,6 @@ fn a_screen_that_returns_during_a_moving_read_is_not_told_its_answer_is_current(
         moves: RefCell::new(0),
         late: RefCell::default(),
         waited: RefCell::default(),
-        lost: RefCell::default(),
     };
     busy.cell.0.borrow_mut().rows.push(Row {
         id: 0,
@@ -859,7 +819,6 @@ fn a_waiting_page_hears_so_at_every_pulse_and_again_when_it_is_current(tc: hegel
         moves: RefCell::new(0),
         late: RefCell::default(),
         waited: RefCell::default(),
-        lost: RefCell::default(),
     };
     busy.cell.0.borrow_mut().rows.push(Row {
         id: 0,
@@ -922,7 +881,6 @@ fn a_waiting_page_reads_less_the_longer_it_waits(tc: hegel::TestCase) {
         moves: RefCell::new(u32::MAX),
         late: RefCell::default(),
         waited: RefCell::default(),
-        lost: RefCell::default(),
     };
     let reads = LiveReads::default();
     let mut screens = (0..tc.draw(crate::ints(1_usize, 4)))
@@ -972,7 +930,7 @@ impl LiveCell for Refuses {
         self.cell.now_ms()
     }
 
-    fn head(&self) -> Option<u64> {
+    fn head(&self) -> u64 {
         self.cell.head()
     }
 
@@ -980,7 +938,7 @@ impl LiveCell for Refuses {
         self.cell.rules()
     }
 
-    fn written_after(&self, seq: u64) -> Option<Vec<(u64, Written)>> {
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
         self.cell.written_after(seq)
     }
 
@@ -1037,7 +995,7 @@ impl LiveCell for Door {
         self.cell.now_ms()
     }
 
-    fn head(&self) -> Option<u64> {
+    fn head(&self) -> u64 {
         self.cell.head()
     }
 
@@ -1045,7 +1003,7 @@ impl LiveCell for Door {
         self.cell.rules()
     }
 
-    fn written_after(&self, seq: u64) -> Option<Vec<(u64, Written)>> {
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
         self.cell.written_after(seq)
     }
 
