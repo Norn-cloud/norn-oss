@@ -81,18 +81,23 @@ verus! {
             ==> !differs(changes[i])
     }
 
-    spec fn permitted(append_only: bool, deleted: bool, changes: Seq<FieldChange>) -> bool {
-        &&& append_only ==> !deleted && !any_differs(changes)
-        &&& any_frozen(changes) ==> !deleted && only_transitions(changes)
+    spec fn permitted(
+        append_only: bool, deleted: bool, relinked: bool, changes: Seq<FieldChange>,
+    ) -> bool {
+        &&& append_only ==> !deleted && !relinked && !any_differs(changes)
+        &&& any_frozen(changes) ==> !deleted && !relinked && only_transitions(changes)
         &&& !deleted ==> create_only_kept(changes)
     }
 
-    proof fn append_only_never_changes(deleted: bool, changes: Seq<FieldChange>, i: int)
+    proof fn append_only_never_changes(
+        deleted: bool, relinked: bool, changes: Seq<FieldChange>, i: int,
+    )
         requires
-            permitted(true, deleted, changes),
+            permitted(true, deleted, relinked, changes),
             0 <= i < changes.len(),
         ensures
             !deleted,
+            !relinked,
             changes[i].before == changes[i].after,
     {
         if differs(changes[i]) {
@@ -101,16 +106,18 @@ verus! {
     }
 
     proof fn frozen_state_keeps_plain_fields(
-        append_only: bool, deleted: bool, changes: Seq<FieldChange>, state: int, i: int,
+        append_only: bool, deleted: bool, relinked: bool, changes: Seq<FieldChange>, state: int,
+        i: int,
     )
         requires
-            permitted(append_only, deleted, changes),
+            permitted(append_only, deleted, relinked, changes),
             0 <= state < changes.len(),
             rests_frozen(changes[state]),
             0 <= i < changes.len(),
             changes[i].machine is None,
         ensures
             !deleted,
+            !relinked,
             changes[i].before == changes[i].after,
     {
         assert(any_frozen(changes));
@@ -119,8 +126,22 @@ verus! {
 
     proof fn untouched_record_is_permitted(append_only: bool, changes: Seq<FieldChange>)
         requires forall|i: int| 0 <= i < changes.len() ==> !differs(#[trigger] changes[i]),
-        ensures permitted(append_only, false, changes),
+        ensures permitted(append_only, false, false, changes),
     {}
+
+    proof fn a_frozen_record_keeps_its_links(
+        append_only: bool, deleted: bool, changes: Seq<FieldChange>, state: int,
+    )
+        requires
+            0 <= state < changes.len(),
+            append_only || rests_frozen(changes[state]),
+        ensures
+            !permitted(append_only, deleted, true, changes),
+    {
+        if !append_only {
+            assert(any_frozen(changes));
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -212,16 +233,18 @@ fn is_transition(change: &FieldChange) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     #![verifier::proof_note("decide_change")]
-    result == ChangeVerdict::Allowed <==> permitted(append_only, deleted, changes@),
-    result == ChangeVerdict::AppendOnly ==> append_only && (deleted || any_differs(changes@)),
+    result == ChangeVerdict::Allowed <==> permitted(append_only, deleted, relinked, changes@),
+    result == ChangeVerdict::AppendOnly ==> append_only
+        && (deleted || relinked || any_differs(changes@)),
     result == ChangeVerdict::FrozenState ==> any_frozen(changes@)
-        && (deleted || !only_transitions(changes@)),
+        && (deleted || relinked || !only_transitions(changes@)),
     result matches ChangeVerdict::CreateOnly { field } ==> !deleted && field < changes@.len()
         && changes@[field as int].create_only && differs(changes@[field as int]),
 ))]
 pub(crate) fn decide_change(
     append_only: bool,
     deleted: bool,
+    relinked: bool,
     changes: &[FieldChange],
 ) -> ChangeVerdict {
     let mut index: usize = 0;
@@ -257,10 +280,10 @@ pub(crate) fn decide_change(
         }
         index = index.saturating_add(1);
     }
-    if append_only && (deleted || altered) {
+    if append_only && (deleted || relinked || altered) {
         return ChangeVerdict::AppendOnly;
     }
-    if frozen && (deleted || !moves_only) {
+    if frozen && (deleted || relinked || !moves_only) {
         return ChangeVerdict::FrozenState;
     }
     match rewritten {

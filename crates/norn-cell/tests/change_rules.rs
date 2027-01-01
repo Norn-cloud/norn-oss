@@ -10,7 +10,8 @@ use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionReadAuthzRequest,
     ActionReadTypeAuthzRequest, CellCommit, CellHost as _, DecisionTurn, FactEvent, FactKey,
-    FactMutation, FactWrite, LogicalTime, Refusable as _, World, commit_action,
+    FactMutation, FactVersion, FactWrite, LinkKey, LinkMutation, LinkWrite, LogicalTime,
+    Refusable as _, World, commit_action,
 };
 use norn_testkit::finite::check_oracle;
 use serde_json::{Value, from_value, json};
@@ -447,6 +448,14 @@ fn ask(
     let caller = Allow { policy, cleared };
     let model = cell.owner().model().clone();
     let catalog = model.action_catalog();
+    let mut ids = json!({"bin": bin});
+    if action
+        .extensions
+        .values()
+        .any(|form| json!(form).pointer("/action/linkWrites/0").is_some())
+    {
+        ids["shelf"] = json!("new");
+    }
     let request = |turn: &str| -> TestResult<ActionCall<'_>> {
         Ok(ActionCall {
             action: &action,
@@ -458,7 +467,7 @@ fn ask(
             ]),
             actor: "user:picker".to_owned(),
             approved_intent: None,
-            input: from_value(json!({"ids": {"bin": bin}, "input": given}))?,
+            input: from_value(json!({"ids": ids, "input": given}))?,
             idempotency_key: format!("pick-{bin}"),
             object_type: None,
             trace: None,
@@ -911,6 +920,269 @@ fn a_value_written_in_another_form_is_not_a_change() -> TestResult {
             let expected = if unchanged { Ok(()) } else { Err(APPEND_ONLY) };
             assert_eq!(told, expected, "{case}");
         }
+        Ok(())
+    })
+}
+
+const SHELF: &str = "stock.Shelf";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Created,
+    Added,
+    Removed,
+    Repointed,
+    AddedWhileMoving,
+}
+
+const STEPS: [Step; 5] = [
+    Step::Created,
+    Step::Added,
+    Step::Removed,
+    Step::Repointed,
+    Step::AddedWhileMoving,
+];
+
+fn broken_by_link(rule: Rule, phase: &str, step: Step) -> Option<&'static str> {
+    match rule {
+        _ if step == Step::Created => None,
+        Rule::AppendOnly => Some(APPEND_ONLY),
+        Rule::Frozen if phase == "closed" => Some(FROZEN),
+        Rule::Open | Rule::CreateOnly | Rule::Frozen => None,
+    }
+}
+
+fn shelved(rule: Rule, declared: Declared, marked: Marked) -> TestResult<Vec<Value>> {
+    let mut entities = ruled(BIN, (rule, declared), marked, &[]);
+    let bin = entities
+        .iter_mut()
+        .find(|entity| entity.pointer("/objectType/name") == Some(&json!(BIN)))
+        .ok_or("no bin")?;
+    bin["objectType"]["links"] = json!([{"id": "shelf", "target": SHELF,
+        "cardinality": {"from": "many", "to": "one"}}]);
+    entities.push(object(&json!({"name": SHELF,
+        "properties": [{"id": "note", "type": {"kind": "integer"}}]})));
+    Ok(with_markings(entities))
+}
+
+fn beside_shelves(
+    bins: Vec<(String, String, RuntimeObject)>,
+) -> Vec<(String, String, RuntimeObject)> {
+    let note = || BTreeMap::from([("note".to_owned(), RuntimeValue::from(1_i64))]);
+    let shelves = ["old", "new"].map(|key| (SHELF.to_owned(), key.to_owned(), note()));
+    bins.into_iter().chain(shelves).collect()
+}
+
+fn shelves_of(cell: &Cell, bin: &str) -> TestResult<Vec<String>> {
+    let edges = cell.owner().read().links_touching("main", BIN, bin)?;
+    Ok(edges.into_iter().map(|edge| edge.target).collect())
+}
+
+#[test]
+fn a_fixed_record_keeps_its_links() -> TestResult {
+    check_oracle(rules_and_places(), |(rule, declared)| {
+        let definitions = shelved(rule, declared, Marked::default())?;
+        let cases: Vec<(String, &'static str, Step)> = PHASES
+            .into_iter()
+            .flat_map(|phase| STEPS.map(move |step| (phase, step)))
+            .filter(|(phase, step)| *step != Step::AddedWhileMoving || *phase != "voided")
+            .enumerate()
+            .map(|(at, (phase, step))| (format!("bin-{at}"), phase, step))
+            .collect();
+        let row = |phase| Row {
+            note: 1,
+            held: "first",
+            phase,
+        };
+        let held = |step: Step| matches!(step, Step::Removed | Step::Repointed);
+        let bins = cases.iter().filter(|(.., step)| *step != Step::Created);
+        let bins = bins
+            .map(|(key, phase, _)| (BIN.to_owned(), key.clone(), row(phase).values()))
+            .collect();
+        let links = cases.iter().filter(|(.., step)| held(*step));
+        let links = links
+            .map(|(key, ..)| add_link(BIN, "shelf", key, "old"))
+            .collect();
+        let mut cell = stocked(&definitions, &beside_shelves(bins), links)?;
+        for (key, phase, step) in cases {
+            let bin = FactKey::new(BIN, key.as_str());
+            let link = |shelf: &str| LinkKey::new(bin.clone(), "shelf", FactKey::new(SHELF, shelf));
+            let mut links = Vec::new();
+            if held(step) {
+                links.push(LinkWrite {
+                    expected: cell.load_link(&link("old"))?.version,
+                    key: link("old"),
+                    mutation: LinkMutation::Remove,
+                });
+            }
+            if step != Step::Removed {
+                links.push(LinkWrite {
+                    key: link("new"),
+                    expected: FactVersion::ABSENT,
+                    mutation: LinkMutation::Add {
+                        values: JsonObject::new(),
+                    },
+                });
+            }
+            let next = MOVES.iter().find(|(_, from, _)| *from == phase);
+            let after = match step {
+                Step::Created => Some("open"),
+                Step::AddedWhileMoving => next.map(|(.., to)| *to),
+                Step::Added | Step::Removed | Step::Repointed => None,
+            };
+            let expected = cell.load(&bin)?.version;
+            let writes = after.map(|phase| FactWrite {
+                key: bin.clone(),
+                expected,
+                mutation: FactMutation::Put {
+                    values: row(phase).values(),
+                },
+            });
+            let saved = cell.commit(CellCommit {
+                writes: writes.into_iter().collect(),
+                links,
+                ..CellCommit::empty()
+            });
+            let told = saved.map(|_| ()).map_err(|error| error.code());
+            let broken = broken_by_link(rule, phase, step);
+            let case = format!("{rule:?} {declared:?} {phase} {step:?}");
+            assert_eq!(told.err(), broken, "{case}");
+            let expected: &[&str] = match (broken.is_some(), step) {
+                (false, Step::Removed)
+                | (true, Step::Added | Step::AddedWhileMoving | Step::Created) => &[],
+                (true, Step::Removed | Step::Repointed) => &["old"],
+                (false, _) => &["new"],
+            };
+            assert_eq!(shelves_of(&cell, &key)?, expected, "{case}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_deleted_record_with_a_fixed_field_is_not_created_again() -> TestResult {
+    check_oracle(RULES, |rule| {
+        let definitions = with_markings(ruled(BIN, (rule, Declared::Own), Marked::default(), &[]));
+        let [first, second] = HELD.map(|held| Row {
+            note: 1,
+            held,
+            phase: "open",
+        });
+        let rows = [(BIN.to_owned(), "bin".to_owned(), first.values())];
+        let mut cell = stocked(&definitions, &rows, Vec::new())?;
+        let deleted = change(&mut cell, (BIN, "bin"), None)?;
+        assert_eq!(deleted.is_ok(), rule != Rule::AppendOnly, "{rule:?}");
+        let again = change(&mut cell, (BIN, "bin"), Some(second.values()))?;
+        assert_eq!(again.is_ok(), rule == Rule::Open, "{rule:?} {again:?}");
+        Ok(())
+    })
+}
+
+fn relinking() -> TestResult<Value> {
+    let named = Named {
+        note: None,
+        held: None,
+        phase: None,
+    };
+    let mut action = saving(named, false)?;
+    let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+    stated["contract"]["bindings"] = json!([
+        {"mode": "pin", "name": "bin", "objectType": BIN},
+        {"mode": "pin", "name": "shelf", "objectType": SHELF}
+    ]);
+    stated["linkWrites"] = json!([{"alias": "bin", "link": "shelf", "objectType": BIN,
+        "targetType": SHELF, "targetBinding": "shelf"}]);
+    action["inputSchema"]["properties"]["ids"] = json!({"type": "object",
+        "additionalProperties": false, "required": ["bin", "shelf"],
+        "properties": {"bin": {"type": "string"}, "shelf": {"type": "string"}}});
+    Ok(action)
+}
+
+#[test]
+fn an_action_leaves_the_links_of_a_fixed_record() -> TestResult {
+    let domain = RULES
+        .into_iter()
+        .flat_map(|rule| [false, true].map(|hidden| (rule, hidden)));
+    check_oracle(domain, |(rule, hidden)| {
+        let marked = Marked {
+            note: false,
+            held: false,
+            phase: hidden,
+        };
+        let definitions = shelved(rule, Declared::Own, marked)?;
+        let policy = policy_of(&definitions)?;
+        let mut answers = Vec::new();
+        for phase in PHASES {
+            let row = Row {
+                note: 1,
+                held: "first",
+                phase,
+            };
+            let rows = beside_shelves(vec![(BIN.to_owned(), "bin".to_owned(), row.values())]);
+            let links = vec![add_link(BIN, "shelf", "bin", "old")];
+            let mut cell = stocked(&definitions, &rows, links)?;
+            let action = relinking()?;
+            let given = json!({"qty": 1});
+            let asked = ask(&mut cell, &policy, (&action, false), ("bin", &given))?;
+            let [checked, saved] = asked.first;
+            let case = format!("{rule:?} {hidden} {phase} {saved:?}");
+            assert_eq!(checked, saved, "{case}");
+            let code = saved.as_ref().err().map(|(code, _)| code.as_str());
+            if hidden && rule == Rule::Frozen {
+                assert!(code.is_some(), "{case}");
+            } else {
+                assert_eq!(code, broken_by_link(rule, phase, Step::Repointed), "{case}");
+            }
+            let expected = if saved.is_ok() { "new" } else { "old" };
+            assert_eq!(shelves_of(&cell, "bin")?, [expected], "{case}");
+            answers.push((saved, asked.again));
+        }
+        if hidden {
+            answers.dedup();
+            assert_eq!(answers.len(), 1, "{rule:?} {answers:?}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_fixed_record_takes_no_more_rows() -> TestResult {
+    let domain = RULES
+        .into_iter()
+        .flat_map(|rule| PHASES.map(|phase| (rule, phase)));
+    check_oracle(domain, |(rule, phase)| {
+        let mut entities = ruled(BIN, (rule, Declared::Own), Marked::default(), &[]);
+        let bin = entities.first_mut().ok_or("no bin")?;
+        bin["objectType"]["links"] = json!([{"id": "crates", "target": CRATE,
+            "cardinality": {"from": "one", "to": "many"}}]);
+        bin["objectType"]["ownedCollections"] = json!([{"id": "crates", "childType": CRATE,
+            "rowIdProperty": "row_id", "orderingKey": "position",
+            "cascadeOnParentDelete": true, "maxRows": 3}]);
+        entities.push(object(&json!({"name": CRATE, "properties": [
+            {"id": "note", "type": {"kind": "integer"}},
+            {"id": "held", "type": {"kind": "text"}},
+            {"id": "row_id", "type": {"kind": "text"}},
+            {"id": "position", "type": {"kind": "integer"}}
+        ]})));
+        let definitions = with_markings(entities);
+        let row = Row {
+            note: 1,
+            held: "first",
+            phase,
+        };
+        let rows = [(BIN.to_owned(), "bin".to_owned(), row.values())];
+        let mut cell = stocked(&definitions, &rows, Vec::new())?;
+        let mut action = saving_rows()?;
+        action["extensions"][V2_EXTENSION_SLOT]["action"]["writes"] = json!([]);
+        let given = json!({"qty": 1, "crates": [{"note": 1, "held": "first"}]});
+        let policy = policy_of(&definitions)?;
+        let asked = ask(&mut cell, &policy, (&action, false), ("bin", &given))?;
+        let [_, saved] = asked.first;
+        let code = saved.as_ref().err().map(|(code, _)| code.as_str());
+        let broken = broken_by_link(rule, phase, Step::Added);
+        assert_eq!(code, broken, "{rule:?} {phase} {saved:?}");
+        let held = cell.owner().read().links_touching("main", BIN, "bin")?;
+        assert_eq!(held.is_empty(), broken.is_some(), "{rule:?} {phase}");
         Ok(())
     })
 }

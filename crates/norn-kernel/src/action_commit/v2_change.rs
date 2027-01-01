@@ -129,6 +129,33 @@ pub(super) fn check_named<X>(
         })
 }
 
+pub(super) fn read_by_links<X>(
+    catalog: &TypeCatalog<'_>,
+    row: &Bound,
+) -> Result<Vec<ReadPath>, Refused<X>> {
+    let freezing = rules_of(catalog, &row.key.object_type)?.freezing();
+    Ok(freezing
+        .map(|lifecycle| ReadPath {
+            alias: row.name.clone(),
+            hops: Vec::new(),
+            property: lifecycle.property.clone(),
+        })
+        .collect())
+}
+
+pub(super) fn check_relinked<X>(catalog: &TypeCatalog<'_>, row: &Bound) -> Result<(), Refused<X>> {
+    let rules = rules_of(catalog, &row.key.object_type)?;
+    if rules.append_only() {
+        return Err(refused(&ChangeRefusal::AppendOnly));
+    }
+    for lifecycle in rules.freezing() {
+        if rests_frozen(catalog, row, lifecycle) {
+            return Err(refused(&ChangeRefusal::FrozenState));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_replaced<X>(
     catalog: &TypeCatalog<'_>,
     row: &Bound,
@@ -137,7 +164,7 @@ pub(super) fn check_replaced<X>(
     let Some(before) = row.state.carried() else {
         return Ok(());
     };
-    check_stored_change(catalog, &row.key, (before, after))
+    check_stored_change(catalog, &row.key, (before, after), false)
         .map_err(|reason| {
             ActionRefusal::Decision(DecisionRefusal::from_commit(CommitError::EffectiveValues {
                 key: row.key.clone(),
