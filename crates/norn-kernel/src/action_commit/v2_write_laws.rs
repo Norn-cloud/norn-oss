@@ -106,14 +106,14 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Ok(())
     }
 
-    pub(in crate::action_commit::v2_exec) fn laws(
+    pub(in crate::action_commit::v2_exec) fn laws<'b>(
         &self,
-        bound: &[Bound],
+        bound: impl IntoIterator<Item = &'b Bound>,
         framed: &Framed,
         now_ms: u64,
     ) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
         let sources: BTreeSet<_> = self.links.iter().map(|link| &link.key.source).collect();
-        let written = bound.iter().filter(|row| {
+        let written = bound.into_iter().filter(|row| {
             self.pending.contains_key(&row.key) || BTreeSet::contains(&sources, &row.key)
         });
         let mut laws = Vec::new();

@@ -706,3 +706,59 @@ fn replaced_rows_do_not_tell_what_a_law_reaches_from_them_or_their_owner() -> Te
         Ok(())
     })
 }
+
+#[test]
+fn a_named_row_that_is_removed_or_replaced_does_not_tell_what_its_law_reads() -> TestResult {
+    let limits = [(false, None), (true, None), (false, Some(SAFE))];
+    let domain = [false, true]
+        .into_iter()
+        .flat_map(|kept| limits.map(|(hidden, unread)| (kept, hidden, unread)));
+    check_oracle(domain, |(kept, hidden, unread)| {
+        let definitions = with_items(CRATE, hidden);
+        let policy = policy_of(&definitions)?;
+        let mut action = saving(1, true)?;
+        action["sliceReadPolicy"] = json!("explicit_grant");
+        action["inputSchema"]["properties"]["ids"] = json!({"type": "object",
+            "additionalProperties": false, "required": ["bin", "crate"],
+            "properties": {"bin": {"type": "string"}, "crate": {"type": "string"}}});
+        let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+        stated["writes"] = json!([]);
+        stated["contract"]["bindings"] = json!([
+            {"mode": "pin", "name": "bin", "objectType": BIN},
+            {"mode": "pin", "name": "crate", "objectType": CRATE}
+        ]);
+        let rows = if kept {
+            json!([{"note": 1}])
+        } else {
+            json!([])
+        };
+        let given = json!({"ids": {"bin": "bin", "crate": "crate"},
+            "input": {"qty": 1, "crates": rows}});
+        let caller = Allow {
+            policy: &policy,
+            unread,
+        };
+        let mut answers = Vec::new();
+        for (kind, note) in [(PLACE, 1_i64), (PLACE, 2), (SAFE, 1), (SAFE, 2)] {
+            let values = BTreeMap::from([("note".to_owned(), RuntimeValue::from(note))]);
+            let more = (
+                vec![put_row(kind, "item", values)],
+                vec![add_link(CRATE, "item", "crate", "item")],
+            );
+            let mut cell = stocked_with(&definitions, true, more)?;
+            answers.push(commit_as(&mut cell, &caller, &action, &given)?);
+        }
+        let case = format!("{kept} {hidden} {unread:?} {answers:?}");
+        if !kept {
+            assert!(answers.iter().all(Result::is_ok), "{case}");
+        } else if hidden || unread.is_some() {
+            answers.dedup();
+            assert_eq!(answers.len(), 1, "{case}");
+            assert!(answers.iter().all(Result::is_err), "{case}");
+        } else {
+            let told: Vec<_> = answers.iter().map(Result::is_ok).collect();
+            assert_eq!(told, [true, false, true, false], "{case}");
+        }
+        Ok(())
+    })
+}

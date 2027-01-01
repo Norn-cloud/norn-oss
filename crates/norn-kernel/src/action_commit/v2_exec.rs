@@ -1177,7 +1177,12 @@ where
             plan(&[], &snapshot, &summaries.main)?;
         }
         let (listed, edges) = after.list_laws(lists, now_ms)?;
-        let mut laws = after.laws(&bound, &framed, now_ms)?;
+        let others = owned.others();
+        let judged = bound.iter().filter(|row| {
+            governed.iter().any(|held| held.name == row.name)
+                || !others.iter().any(|other| other.key == row.key)
+        });
+        let mut laws = after.laws(judged, &framed, now_ms)?;
         laws.extend(listed);
         laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
         let admitted = plan(&laws, &snapshot, &summaries.main)?;
