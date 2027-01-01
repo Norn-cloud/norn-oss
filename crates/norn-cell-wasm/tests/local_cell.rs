@@ -1806,3 +1806,91 @@ fn a_local_query_answers_from_the_fields_its_caller_may_see() -> Res {
         Ok(())
     })
 }
+
+#[test]
+fn a_local_reader_sees_what_both_the_caller_and_the_token_hold() -> Res {
+    const MARKS: [(&str, &str, &str); 3] = [
+        ("untrusted.a", "untrusted", "low"),
+        ("yard.b", "untrusted", "high"),
+        ("yard.c", "yard", "critical"),
+    ];
+    let key = SigningKey::from_bytes(&[23; 32]);
+    let (definitions, policies) = fixture(&key);
+    let mut bundle: Value = from_str(&definitions)?;
+    let declared = bundle["markings"].as_array_mut().ok_or("markings")?;
+    declared.extend(MARKS.map(|(id, category, severity)| {
+        json!({
+            "id": id, "label": id, "severity": severity, "category": category,
+            "mask": {"kind": "redacted"}
+        })
+    }));
+    bundle["authoring"]["definitions"][3]["payload"]["properties"]["variance"]["markings"] =
+        json!(MARKS.map(|(id, _, _)| id));
+    let bundle = bundle.to_string();
+    let defs = Definitions::from_json(&bundle)?;
+    let ids = |chosen: usize| -> BTreeSet<String> {
+        let marks = MARKS.iter().enumerate();
+        let marks = marks.filter(|(index, _)| chosen & (1_usize << index) != 0);
+        marks.map(|(_, (id, _, _))| (*id).to_owned()).collect()
+    };
+    let holding = |chosen: usize| ids(chosen).into_iter().map(norn_ir::MarkingId).collect();
+    let fields: BTreeMap<String, RuntimeValue> = (0..8)
+        .map(|field| (format!("field_{field}"), RuntimeValue::from("kept")))
+        .collect();
+    let row = wasm::Row {
+        object_type: norn_ir::ObjectTypeName("treasury.CashDrawer".into()),
+        key: "d-marks".into(),
+        version: 1,
+        values: Some(fields),
+        markings: (0..8)
+            .map(|field| (format!("field_{field}"), ids(field)))
+            .chain([(String::new(), BTreeSet::new())])
+            .collect(),
+    };
+    let query: wasm::Query = serde_json::from_value(json!({
+        "objectType": "treasury.CashDrawer", "keys": ["d-marks"]
+    }))?;
+    let request = msg("reconcile_count", "marks");
+    let pairs = (0_usize..8).flat_map(|held| (0_usize..8).map(move |signed| (held, signed)));
+    norn_testkit::finite::check_oracle(pairs, |(held, signed)| -> Res {
+        let [mut caller, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+        caller.clearance = holding(signed);
+        let grant = Grant {
+            now_ms: 10,
+            ttl_ms: 20,
+            nonce: "both-hold".into(),
+            key: &key,
+        };
+        let token = policies.issue(&defs, &caller, &request, grant)?;
+        caller.clearance = holding(held);
+        let snapshot = wasm::Snapshot {
+            principal: caller,
+            rows: vec![row.clone()],
+            consumed: BTreeSet::new(),
+            now_ms: 10,
+            scope_key: SCOPE.into(),
+            version: 1,
+            unpredictable: false,
+        };
+        let local = LocalCell::load(&bundle, &serde_json::to_string(&snapshot)?)?;
+        let both = held & signed;
+        let answer = local.query_with_token(&query, Some(&token), 10);
+        let shown: BTreeSet<String> = answer
+            .rows
+            .into_iter()
+            .flat_map(|row| row.values.into_keys())
+            .collect();
+        let open = (0_usize..8).filter(|field| field & !both == 0);
+        let open: BTreeSet<String> = open.map(|field| format!("field_{field}")).collect();
+        assert_eq!(shown, open, "{held:03b} {signed:03b}");
+        let preflight = local.preflight(&request, Some(&token), 10);
+        let masked: BTreeSet<String> = preflight
+            .masked_fields
+            .into_iter()
+            .filter(|field| field.pointer == "/count/variance")
+            .map(|field| field.marking.0)
+            .collect();
+        assert_eq!(masked, ids(7 & !both), "{held:03b} {signed:03b}");
+        Ok(())
+    })
+}

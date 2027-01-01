@@ -14,6 +14,7 @@ export interface StudioSessionGrant {
 export interface StudioBuilderHandlerConfig {
   readonly basePath?: string
   readonly maxBodyBytes?: number
+  readonly allowedOrigins?: readonly string[]
   readonly authenticate: (request: Request) => Promise<StudioSessionGrant | null>
   readonly resolveSession: (
     grant: StudioSessionGrant,
@@ -137,8 +138,38 @@ function jsonResponse(status: number, body: unknown): Response {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
     },
   })
+}
+
+function isJsonContentType(request: Request): boolean {
+  const raw = request.headers.get("content-type")
+  if (raw === null) return false
+  const mediaType = raw.split(";", 1)[0]?.trim().toLowerCase()
+  return mediaType === "application/json"
+}
+
+function validateOrigin(request: Request, url: URL, allowedOrigins: ReadonlySet<string> | null): Response | null {
+  const origin = request.headers.get("origin")
+  if (allowedOrigins !== null) {
+    if (origin === null || !allowedOrigins.has(origin)) {
+      return jsonResponse(403, {
+        ok: false,
+        code: "NORN-STUDIO-ORIGIN-FORBIDDEN",
+        message: "request origin is not permitted",
+      })
+    }
+    return null
+  }
+  if (origin !== null && origin !== url.origin) {
+    return jsonResponse(403, {
+      ok: false,
+      code: "NORN-STUDIO-ORIGIN-FORBIDDEN",
+      message: "cross-origin request rejected",
+    })
+  }
+  return null
 }
 
 async function readBoundedBytes(
@@ -257,6 +288,7 @@ function parseOptionalExpectedRevision(
 export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): (request: Request) => Promise<Response> {
   const basePath = (config.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, "")
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  const allowedOrigins = config.allowedOrigins !== undefined ? new Set(config.allowedOrigins) : null
 
   const handleInner = async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
@@ -273,6 +305,18 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
         code: "NORN-STUDIO-UNAUTHENTICATED",
         message: "authenticated Studio session required",
       })
+    }
+
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      const originFailure = validateOrigin(request, url, allowedOrigins)
+      if (originFailure !== null) return originFailure
+      if (request.method === "POST" && !isJsonContentType(request)) {
+        return jsonResponse(415, {
+          ok: false,
+          code: "NORN-STUDIO-UNSUPPORTED-MEDIA-TYPE",
+          message: "content-type must be application/json",
+        })
+      }
     }
 
     if (request.method === "GET" && rel === "/inventory") {
@@ -470,20 +514,40 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
         ...result,
       })
     } catch (err) {
-      if (err instanceof NornLangError && err.diagnostics.some((d) => d.code === "NORN-BRIDGE-STALE-REVISION")) {
-        return jsonResponse(409, {
-          ok: false,
-          sessionId,
-          code: "NORN-BRIDGE-STALE-REVISION",
-          message: err.diagnostics[0]!.message,
-          currentRevision: session.getSnapshot().revision,
-        })
+      if (err instanceof NornLangError) {
+        if (err.diagnostics.some((d) => d.code === "NORN-BRIDGE-STALE-REVISION")) {
+          return jsonResponse(409, {
+            ok: false,
+            sessionId,
+            code: "NORN-BRIDGE-STALE-REVISION",
+            message: err.diagnostics[0]!.message,
+            currentRevision: session.getSnapshot().revision,
+          })
+        }
+        if (err.diagnostics.some((d) => d.code === "NORN-LANG-TIMEOUT")) {
+          return jsonResponse(504, {
+            ok: false,
+            sessionId,
+            code: "NORN-STUDIO-TIMEOUT",
+            message: "scenario execution timed out",
+            currentRevision: session.getSnapshot().revision,
+          })
+        }
+        if (err.diagnostics.some((d) => d.code === "NORN-BRIDGE-SCENARIO-UNAVAILABLE")) {
+          return jsonResponse(400, {
+            ok: false,
+            sessionId,
+            code: "NORN-STUDIO-SCENARIO-ERROR",
+            message: err.diagnostics[0]!.message,
+            currentRevision: session.getSnapshot().revision,
+          })
+        }
       }
       return jsonResponse(400, {
         ok: false,
         sessionId,
         code: "NORN-STUDIO-SCENARIO-ERROR",
-        message: err instanceof Error ? err.message : String(err),
+        message: "scenario execution failed",
         currentRevision: session.getSnapshot().revision,
       })
     }
