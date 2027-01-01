@@ -837,6 +837,12 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "classification-version"
 guard = "crate::history_selection::decode_high_water"
 
+[mediation."crates/norn-cell/src/read/ledger.rs::HostReader::saved_at -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "strict-serializability"
+guard = "crate::history_selection::decode_high_water"
+
 [mediation."crates/norn-cell/src/read/late_markings.rs::HostReader::find_released -> query"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"

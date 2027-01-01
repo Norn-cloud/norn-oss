@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use super::types::SearchError;
 use super::wire::{Reader, put_column, put_shared, put_size};
 
@@ -186,34 +184,6 @@ impl DocumentTable {
     pub(crate) fn rows(&self) -> impl Iterator<Item = DocumentRow<'_>> {
         (0..self.len()).map_while(|ordinal| self.row(ordinal))
     }
-
-    pub(crate) fn find(&self, object_type: &str, object_id: &str) -> Range<usize> {
-        let Ok(run) = self
-            .types
-            .binary_search_by(|run| (*run.object_type).cmp(object_type))
-        else {
-            return 0..0;
-        };
-        let start = run
-            .checked_sub(1)
-            .and_then(|before| self.types.get(before))
-            .map_or(0, |before| before.end);
-        let end = self.types.get(run).map_or(start, |run| run.end);
-        let edge = |past: bool| {
-            let (mut low, mut high) = (start, end);
-            while low < high {
-                let middle = low.midpoint(high);
-                let here = self.object_id(middle).unwrap_or_default();
-                if here < object_id || (past && here == object_id) {
-                    low = middle.saturating_add(1);
-                } else {
-                    high = middle;
-                }
-            }
-            low
-        };
-        edge(false)..edge(true)
-    }
 }
 
 fn read_types(reader: &mut Reader<'_>) -> Result<(Vec<TypeRun>, usize), SearchError> {
@@ -325,24 +295,6 @@ mod tests {
             assert_eq!(table.ordinal_of(row.doc_id), Some(ordinal));
         }
         assert_eq!(table.ordinal_of(u32::MAX), None);
-        let (object_type, object_id) = key();
-        for (object_type, object_id) in places
-            .keys()
-            .map(|(object_type, object_id, _)| (object_type, object_id))
-            .chain([(&object_type, &object_id)])
-        {
-            let wanted: Vec<_> = rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.object_type == object_type && row.object_id == object_id)
-                .map(|(at, _)| at)
-                .collect();
-            assert_eq!(
-                table.find(object_type, object_id).collect::<Vec<_>>(),
-                wanted
-            );
-        }
-
         let at = tc.draw(
             gs::integers::<usize>()
                 .min_value(0)
