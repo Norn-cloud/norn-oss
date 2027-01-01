@@ -5,7 +5,7 @@ use norn_ir::v2::core::{CoreProgram, Literal, Op, ReadPath};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
     ISO_4217, InterfaceName, ObjectTypeName, PropertyConstraints, PropertyType,
-    ResourceLimitProfile, RuntimeValue,
+    ResourceLimitProfile, RuntimeValue, TextFormat,
 };
 
 use super::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
@@ -88,7 +88,8 @@ fn held_values<'a>(program: &CoreProgram, fields: impl Fn(&ReadPath) -> Held<'a>
         .then_some(held)
 }
 
-fn holds_json(ty: &CoreType) -> bool {
+#[must_use]
+pub fn holds_json(ty: &CoreType) -> bool {
     match ty {
         CoreType::JsonExt => true,
         CoreType::Option { inner } => holds_json(inner),
@@ -104,6 +105,24 @@ fn holds_json(ty: &CoreType) -> bool {
         | CoreType::Date
         | CoreType::Instant
         | CoreType::Duration => false,
+    }
+}
+
+fn holds_time(ty: &CoreType) -> bool {
+    match ty {
+        CoreType::Instant | CoreType::Duration => true,
+        CoreType::Option { inner } => holds_time(inner),
+        CoreType::List { elem, .. } => holds_time(elem),
+        CoreType::Record { members } => members.values().any(holds_time),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Date
+        | CoreType::JsonExt => false,
     }
 }
 
@@ -265,6 +284,31 @@ impl EffectiveProperty {
             && takes_others
     }
 
+    fn states_only_a_length(&self) -> bool {
+        let EffectiveKind::Base(kind) = &self.kind else {
+            return false;
+        };
+        let is_open = match kind {
+            PropertyType::Text { format } => *format != Some(TextFormat::Uuid),
+            PropertyType::Boolean {}
+            | PropertyType::Integer { .. }
+            | PropertyType::Date {}
+            | PropertyType::Timestamp { .. }
+            | PropertyType::JsonExt { .. } => true,
+            PropertyType::Enum { .. }
+            | PropertyType::Duration { .. }
+            | PropertyType::Record { .. }
+            | PropertyType::Decimal { .. }
+            | PropertyType::DecimalBinding { .. }
+            | PropertyType::Ref { .. } => false,
+        };
+        is_open
+            && self.patterns.is_empty()
+            && self.constraints.iter().all(|limit| {
+                limit.min.is_none() && limit.max.is_none() && limit.min_length.is_none()
+            })
+    }
+
     fn keeps(&self, held: &[&Self]) -> bool {
         let limits = |field: &Self| {
             let each = field.constraints.iter().cloned();
@@ -276,7 +320,8 @@ impl EffectiveProperty {
             each.collect::<Vec<_>>()
         };
         let own = limits(self);
-        !held.is_empty()
+        (self.named_type.is_some() || self.states_only_a_length())
+            && !held.is_empty()
             && held.iter().all(|field| {
                 field.kind == self.kind
                     && field.named_type == self.named_type
@@ -315,9 +360,8 @@ impl EffectiveProperty {
             CoreType::Record { .. }
             | CoreType::List { .. }
             | CoreType::JsonExt
-            | CoreType::Duration
             | CoreType::Text { .. }
-                if held.is_some_and(|held| self.keeps(held)) =>
+                if !holds_time(written) && held.is_some_and(|held| self.keeps(held)) =>
             {
                 true
             }

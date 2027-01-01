@@ -1,6 +1,7 @@
 import { projectConfirmation, type Confirmation } from "../exact/studio-stream-blocks.ts"
-import { projectExecutor, record, refuse, schema, type Data } from "./studio-executor-catalog.ts"
+import { OutcomeChoiceRequired, projectExecutor, record, refuse, schema, type Data, type Outcome } from "./studio-executor-catalog.ts"
 import { bounded, program } from "./studio-executor-code.ts"
+import type { McpFirewall } from "./mcp-firewall.ts"
 
 const string = {type:"string",minLength:1}
 const count = (maximum:number) => ({type:"integer",minimum:1,maximum})
@@ -19,7 +20,7 @@ export const executorTools = [
     schema({pauseId:string,decision:{enum:["approve","decline"]},approvalReceipt:string},["pauseId","decision"])),
 ]
 
-type Call = {path:string;input:Data}
+type Call = {path:string;input:Data;outcome?:Outcome}
 type Proposal = {proposalId:string;prompt:string;pendingCall:Call;catalogDigest:string}
 export type ExecutorOptions = {
   principal:(request:Request)=>string
@@ -29,10 +30,15 @@ export type ExecutorOptions = {
     lookup:(request:Request,proposalId:string)=>Promise<Confirmation>
     cancel:(request:Request,proposalId:string)=>Promise<void>
   }
+  firewall?:McpFirewall
+  quotaPrincipal?:(request:Request)=>string
 }
 type Journal = {call:Call;value:unknown}[]
 type Job = {name:"call"|"execute";args:Data;journal:Journal}
-type Pause = {job:Job;proposal:Proposal;expires:number}
+type Pause = {job:Job;proposal:Proposal;expires:number;owner:string;quotaKey:string}
+const maxGlobalPauses = 64
+const maxPausesPerPrincipal = 8
+const openingReason = "Open the confidential result of this approved action"
 type Projection = Awaited<ReturnType<typeof projectExecutor>>
 type Entries = Projection["entries"]
 
@@ -87,11 +93,13 @@ async function digest(binding:unknown) {
 
 export class StudioExecutor {
   private pauses = new Map<string,Pause>()
+  private reserved = new Map<string,string>()
   constructor(readonly options:ExecutorOptions) {}
 
   async open(request:Request,binding:unknown,project:()=>Promise<Projection>,confirm:()=>Promise<void>,abort:AbortController) {
     const actor = this.options.principal(request)
     if (!actor) refuse()
+    const quotaKey = this.options.quotaPrincipal?.(request) || actor
     const identify = ({entries,bindings}:Projection) => digest([binding,actor,[...entries.values()],bindings])
     const projection = await project()
     const catalogDigest = await identify(projection)
@@ -112,7 +120,7 @@ export class StudioExecutor {
       bounded(args)
       if (name !== "call" && name !== "execute" && name !== "resume")
         return JSON.parse(bounded(discovery(projection.entries,name,args)))
-      const resume = name === "resume" ? await this.resume(request,args,catalogDigest) : undefined
+      const resume = name === "resume" ? await this.resume(request,args,catalogDigest,actor) : undefined
       if (resume === null) return {status:"declined"}
       const job:Job = resume?.job ?? {name:name === "execute" ? "execute" : "call",args,journal:[]}
       const timeout = job.name === "execute" ? integer(job.args.timeoutMs ?? 5000,10000) : 15000
@@ -126,7 +134,7 @@ export class StudioExecutor {
       })
       const timer = setTimeout(()=>abort.abort(),timeout)
       try {
-        const run = this.run(request,job,projection.entries,catalogDigest,current,check,resume?.proposal)
+        const run = this.run(request,job,projection.entries,catalogDigest,current,check,actor,quotaKey,resume?.proposal)
         const result = await Promise.race([run,expired])
         check()
         const output = JSON.parse(bounded(result))
@@ -139,13 +147,14 @@ export class StudioExecutor {
     }}
   }
 
-  private async resume(request:Request,args:Data,catalogDigest:string):Promise<Pause|null> {
+  private async resume(request:Request,args:Data,catalogDigest:string,actor:string):Promise<Pause|null> {
     fields(args,["pauseId","decision","approvalReceipt"])
     const {pauseId,decision,approvalReceipt} = args
     const {inbox} = this.options
     if (!inbox || typeof pauseId !== "string") refuse()
+    this.expire()
     const pause = this.pauses.get(pauseId)
-    if (!pause || pause.proposal.catalogDigest !== catalogDigest || pause.expires <= Date.now()) refuse()
+    if (!pause || pause.owner !== actor || pause.proposal.catalogDigest !== catalogDigest || pause.expires <= Date.now()) refuse()
     const {proposalId} = pause.proposal
     if (decision === "approve") {
       const block = await inbox.lookup(request,proposalId)
@@ -160,8 +169,23 @@ export class StudioExecutor {
     return null
   }
 
+  private expire() {
+    for (const [key,pause] of this.pauses) if (pause.expires <= Date.now()) this.pauses.delete(key)
+  }
+
+  private held(quotaKey:string) {
+    let count = 0
+    for (const pause of this.pauses.values()) if (pause.quotaKey === quotaKey) count++
+    for (const key of this.reserved.values()) if (key === quotaKey) count++
+    return count
+  }
+
+  private occupied() {
+    return this.pauses.size + this.reserved.size
+  }
+
   private async run(request:Request,job:Job,entries:Entries,catalogDigest:string,
-    current:()=>Promise<void>,check:()=>void,approved?:Proposal) {
+    current:()=>Promise<void>,check:()=>void,actor:string,quotaKey:string,approved?:Proposal) {
     const {args,journal} = job
     const cap = job.name === "execute" ? integer(args.maxCalls ?? 16,32) : 16
     let index = 0
@@ -187,10 +211,17 @@ export class StudioExecutor {
         throw pending
       }
       const proposal = position === saved ? approved : undefined
-      if (proposal && bounded(proposal.pendingCall) !== bounded(call)) refuse()
-      const value = await tool.run(input,proposal?.proposalId ?? crypto.randomUUID())
-      check()
-      return value
+      if (proposal && (proposal.pendingCall.path !== call.path ||
+          bounded(proposal.pendingCall.input) !== bounded(call.input))) refuse()
+      try {
+        const value = await tool.run(input,proposal?.proposalId ?? crypto.randomUUID(),proposal?.pendingCall.outcome)
+        check()
+        return value
+      } catch (error) {
+        if (!(error instanceof OutcomeChoiceRequired) || proposal?.pendingCall.outcome !== undefined) throw error
+        waiting = {path,input,outcome:{open:openingReason}}
+        throw pending
+      }
     }
     try {
       if (job.name === "execute") {
@@ -239,21 +270,29 @@ export class StudioExecutor {
       return {results:journal.map(item=>item.value)}
     } catch (error) {
       if (error !== pending || !waiting || !this.options.inbox) throw error
-      for (const [key,pause] of this.pauses) if (pause.expires <= Date.now()) this.pauses.delete(key)
-      if (this.pauses.size >= 64) refuse()
+      this.expire()
+      if (this.held(quotaKey) >= maxPausesPerPrincipal || this.occupied() >= maxGlobalPauses) refuse()
       bounded(job,2097152)
-      await current()
-      check()
-      const pauseId = crypto.randomUUID(), proposalId = crypto.randomUUID()
-      const prompt = "Confirm "+waiting.path+" · "+resolve(entries,waiting.path).summary
-      const proposal = {proposalId,prompt,pendingCall:waiting,catalogDigest}
-      const result = {status:"paused",pauseId,prompt,pendingCall:waiting,proposalId}
-      bounded(result)
-      await this.options.inbox.publish(request,structuredClone(proposal))
-      check()
-      if (this.pauses.size >= 64) refuse()
-      this.pauses.set(pauseId,{job,proposal,expires:Date.now()+600000})
-      return result
+      const reservation = crypto.randomUUID(), pauseId = crypto.randomUUID(), proposalId = crypto.randomUUID()
+      this.reserved.set(reservation,quotaKey)
+      try {
+        await current()
+        check()
+        const opening = waiting.outcome !== undefined
+        const prompt = (opening ? "Confirm opening " : "Confirm ")+waiting.path+" · "+resolve(entries,waiting.path).summary
+        const proposal = {proposalId,prompt,pendingCall:waiting,catalogDigest}
+        const result = {status:"paused",pauseId,prompt,pendingCall:waiting,proposalId}
+        bounded(result)
+        await this.options.inbox.publish(request,structuredClone(proposal))
+        check()
+        this.pauses.set(pauseId,{job,proposal,expires:Date.now()+600000,owner:actor,quotaKey})
+        return result
+      } catch (pauseError) {
+        await this.options.inbox.cancel(request,proposalId).catch(()=>undefined)
+        throw pauseError
+      } finally {
+        this.reserved.delete(reservation)
+      }
     }
   }
 }
