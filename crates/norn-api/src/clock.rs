@@ -29,7 +29,9 @@ pub(crate) struct HeldTime {
 
 impl Drop for HeldTime {
     fn drop(&mut self) {
-        HELD.set(self.before);
+        let held = HELD.get();
+        let goes_on = held.map(|held| held.place) == self.before.map(|before| before.place);
+        HELD.set(if goes_on { held } else { self.before });
     }
 }
 
@@ -95,3 +97,6 @@ impl<T: Clock + ?Sized> Clock for std::sync::Arc<T> {
         (**self).now()
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod laws;

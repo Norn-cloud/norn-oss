@@ -24,7 +24,7 @@ use norn_api::route_table::{ROUTE_TABLE, RouteEffect, effect, is_public_health};
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
 use norn_api::scope::CellScope;
 use norn_cell::engine::{
-    CallbackEngine, CallbackStorageEmulator, NativeEngine, ReadIsolation, SqlEngine, SqlValue,
+    CallbackEngine, CallbackStorageEmulator, NativeEngine, SqlEngine, SqlValue,
 };
 use norn_cell::engine_release::{EngineStamp, MEMBERSHIP_VERSION, StoredVersion, stored_version};
 use norn_cell::{
@@ -2321,7 +2321,7 @@ struct NextDay {
 }
 
 struct Passing {
-    engine: CallbackEngine,
+    inner: CallbackEngine,
     next_day: Rc<NextDay>,
 }
 
@@ -2342,33 +2342,16 @@ impl Passing {
 impl SqlEngine for Passing {
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
         self.asked();
-        self.engine.execute(sql, params)
+        self.inner.execute(sql, params)
     }
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         self.asked();
-        self.engine.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.engine.execute_batch(sql)
+        self.inner.query(sql, params)
     }
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.engine.transaction(f)
+        self.inner.transaction(f)
     }
-    fn platform_table_globs(&self) -> &'static [&'static str] {
-        self.engine.platform_table_globs()
-    }
-    fn read_isolation(&self) -> ReadIsolation {
-        self.engine.read_isolation()
-    }
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.engine.definition_writes(f)
-    }
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-        self.engine.read_cache_revision()
-    }
+    forward_engine_metadata!();
 }
 
 fn whole_answer(
@@ -2446,7 +2429,7 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
     let native = NativeEngine::open_unsynced(&stored, StoreOptions::default())?;
     let next_day = Rc::new(NextDay::default());
     let engine = Passing {
-        engine: CallbackEngine::new(CallbackStorageEmulator::new(native)),
+        inner: CallbackEngine::new(CallbackStorageEmulator::new(native)),
         next_day: Rc::clone(&next_day),
     };
     let packs = LocalCellPacks::default();
