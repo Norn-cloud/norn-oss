@@ -75,6 +75,7 @@ thread_local! {
     static EARLIER_DELETION_TYPES: Cell<bool> = const { Cell::new(false) };
     static EARLIER_COLUMN_DEFAULTS: Cell<bool> = const { Cell::new(false) };
     static UNREADABLE_INSTALL: Cell<u64> = const { Cell::new(0) };
+    static FAILED_FILL: Cell<bool> = const { Cell::new(false) };
     static EARLIER_LINK_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLIER_LINK_MARKINGS: Cell<bool> = const { Cell::new(false) };
     static EARLIER_GUEST_RECORDS: Cell<bool> = const { Cell::new(false) };
@@ -136,6 +137,18 @@ pub(crate) fn with_unreadable_install<T>(version: u64, restore: impl FnOnce() ->
     let restored = restore();
     UNREADABLE_INSTALL.set(before);
     restored
+}
+
+pub(crate) fn fail_the_fill() -> Result<(), CellError> {
+    if FAILED_FILL.with(Cell::get) {
+        return Err(CellError::StorageBusy);
+    }
+    Ok(())
+}
+
+pub(crate) fn with_failed_fill<T>(fill: impl FnOnce() -> T) -> T {
+    let _switched = Switched::to(&FAILED_FILL, true);
+    fill()
 }
 
 pub(crate) fn earlier_link_order() -> bool {

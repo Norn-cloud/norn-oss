@@ -100,7 +100,7 @@ pub(crate) fn declarations(
 }
 
 impl Declaration {
-    pub(super) fn rule(&self) -> Option<RulePayloadV3> {
+    pub(crate) fn rule(&self) -> Option<RulePayloadV3> {
         if !self.standalone {
             return decode(&self.source).ok();
         }
@@ -157,7 +157,7 @@ impl Declaration {
         Some(rule)
     }
 
-    pub(super) fn certify(&self, id: &str, solver: &mut dyn Solver) -> Option<LawCertificate> {
+    pub(crate) fn certify(&self, id: &str, solver: &mut dyn Solver) -> Option<LawCertificate> {
         let rule = self.rule()?;
         if id.is_empty() || id != rule.rule_id {
             return None;
@@ -167,13 +167,32 @@ impl Declaration {
         certify_core(&core, site, solver)
     }
 
-    pub(super) fn attached(&self, id: &str) -> Option<(RulePayloadV3, LawSite)> {
+    pub(crate) fn attached(&self, id: &str) -> Option<(RulePayloadV3, LawSite)> {
         let rule = self
             .rule()
             .filter(|rule| !self.standalone && !id.is_empty() && id == rule.rule_id)?;
         let (core, _) = predicate(&rule, None)?;
         let site = site(id, &core)?;
         Some((rule, site))
+    }
+
+    pub(crate) fn is_standalone(&self) -> bool {
+        self.standalone
+    }
+
+    pub(crate) fn site_for_rule(rule: &RulePayloadV3) -> Option<LawSite> {
+        let (core, _) = predicate(rule, None)?;
+        site(&rule.rule_id, &core)
+    }
+
+    pub(crate) fn certify_rule(rule: &RulePayloadV3, solver: &mut dyn Solver) -> bool {
+        let Some((core, _)) = predicate(rule, None) else {
+            return false;
+        };
+        let Some(site) = site(&rule.rule_id, &core) else {
+            return false;
+        };
+        certify_core(&core, site, solver).is_some()
     }
 
     fn scope(&self) -> Option<Json> {

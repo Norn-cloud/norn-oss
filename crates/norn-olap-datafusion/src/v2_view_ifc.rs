@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_checker::ifc::v2::summary::{CoreOpFlow, core_op_flow, match_table_can_trap};
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{Block, CoreProgram, Footprint, Op, RulePayloadV3};
 use norn_ir::v2::idx::{TableId, ValueId};
 use norn_ir::v2::integrity::integrity_join;
 use norn_ir::v2::label::LabelSet;
-use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
+use norn_ir::v2::matching::MatchReport;
 use norn_ir::v2::view::{ViewIrV2, ViewValue};
 
 use crate::snapshot_bus::{
@@ -141,10 +142,6 @@ impl ProgramIfc<'_> {
             .ok_or_else(|| ViewError::Withheld(self.fallback.clone()))
     }
 
-    fn join2(&self, lhs: ValueId, rhs: ValueId) -> Result<DualLabel, ViewError> {
-        Ok(self.label_of(lhs)?.join(&self.label_of(rhs)?))
-    }
-
     fn eval_block(&mut self, block: &Block, pc: &DualLabel) -> Result<DualLabel, ViewError> {
         for binding in &block.lets {
             let label = self.eval_op(&binding.op, pc)?.join(pc);
@@ -157,119 +154,44 @@ impl ProgramIfc<'_> {
     }
 
     fn eval_op(&mut self, op: &Op, pc: &DualLabel) -> Result<DualLabel, ViewError> {
-        match op {
-            Op::Const { .. } | Op::Param { .. } => Ok(DualLabel::default()),
-            Op::ReadSetting { as_of, .. } => {
-                as_of.map_or_else(|| Ok(DualLabel::default()), |id| self.label_of(id))
+        match core_op_flow(op) {
+            CoreOpFlow::Operands(ids) => {
+                ids.into_iter().try_fold(DualLabel::default(), |label, id| {
+                    Ok(label.join(&self.label_of(id)?))
+                })
             }
-            Op::Un { arg: value, .. }
-            | Op::Unwrap { value }
-            | Op::Endorse { value, .. }
-            | Op::Field { record: value, .. }
-            | Op::Take { text: value, .. }
-            | Op::Tokens { text: value, .. } => self.label_of(*value),
-            Op::Record { fields } => fields.values().try_fold(DualLabel::default(), |label, id| {
-                Ok(label.join(&self.label_of(*id)?))
-            }),
-            Op::List { items } => items.iter().try_fold(DualLabel::default(), |label, id| {
-                Ok(label.join(&self.label_of(*id)?))
-            }),
-            Op::Read { path } | Op::Exists { path } => self
+            CoreOpFlow::Read(path) => self
                 .col_labels
                 .get(&path.property)
                 .cloned()
                 .map(DualLabel::from_same)
                 .ok_or_else(|| ViewError::Withheld(path.property.clone())),
-            Op::Bin { lhs, rhs, .. }
-            | Op::Div {
-                num: lhs, den: rhs, ..
-            }
-            | Op::DateAddMonths {
-                date: lhs,
-                months: rhs,
-                ..
-            }
-            | Op::StartsWith {
-                text: lhs,
-                prefix: rhs,
-            }
-            | Op::DaysBetween { from: lhs, to: rhs }
-            | Op::SecondsBetween { from: lhs, to: rhs }
-            | Op::AddDays {
-                date: lhs,
-                days: rhs,
-            }
-            | Op::AddSeconds {
-                instant: lhs,
-                seconds: rhs,
-            }
-            | Op::ListConcat { lhs, rhs }
-            | Op::ScaledBinary { lhs, rhs, .. } => self.join2(*lhs, *rhs),
-            Op::IntervalsOverlap {
-                a_start,
-                a_end,
-                b_start,
-                b_end,
-            } => Ok(self
-                .join2(*a_start, *a_end)?
-                .join(&self.join2(*b_start, *b_end)?)),
-            Op::ResolveLocalTimestamp {
-                local,
-                zone,
-                policy,
-            } => Ok(self.join2(*local, *zone)?.join(&self.label_of(*policy)?)),
-            Op::ListQuery { list, query } => match query.operand() {
-                Some(operand) => self.join2(*list, operand),
-                None => self.label_of(*list),
-            },
-            Op::AgreeBy {
-                list, elem, step, ..
-            } => {
-                let step_pc = pc.join(&self.label_of(*list)?);
-                self.values.insert(*elem, step_pc.clone());
+            CoreOpFlow::AgreeBy { list, elem, step } => {
+                let step_pc = pc.join(&self.label_of(list)?);
+                self.values.insert(elem, step_pc.clone());
                 Ok(step_pc.join(&self.eval_block(step, &step_pc)?))
             }
-            Op::Tally {
-                list,
-                filter,
-                measure,
-            } => self.eval_tally(*list, filter.as_ref(), measure),
-            Op::If {
+            CoreOpFlow::Branch {
                 cond,
                 then,
                 otherwise,
             } => {
-                let branch_pc = pc.join(&self.label_of(*cond)?);
+                let branch_pc = pc.join(&self.label_of(cond)?);
                 let then_label = self.eval_block(then, &branch_pc)?;
                 let else_label = self.eval_block(otherwise, &branch_pc)?;
                 Ok(branch_pc.join(&then_label.join(&else_label)))
             }
-            Op::Match { table, scrutinees } => self.eval_match(*table, scrutinees, pc),
-            Op::Fold {
+            CoreOpFlow::Match { table, scrutinees } => self.eval_match(table, scrutinees, pc),
+            CoreOpFlow::Fold {
                 list,
                 init,
                 acc,
                 elem,
                 step,
-            } => self.eval_fold([*list, *init, *acc, *elem], step, pc),
-            Op::Declassify { value, rule } => self.eval_declassify(*value, rule),
+            } => self.eval_fold([list, init, acc, elem], step, pc),
+            CoreOpFlow::Declassify { value, rule } => self.eval_declassify(value, rule),
+            CoreOpFlow::Endorse { value, .. } => self.label_of(value),
         }
-    }
-
-    fn eval_tally(
-        &self,
-        list: ValueId,
-        filter: Option<&norn_ir::v2::core::TallyFilter>,
-        measure: &norn_ir::v2::core::TallyMeasure,
-    ) -> Result<DualLabel, ViewError> {
-        let mut label = self.label_of(list)?;
-        if let Some(filter) = filter {
-            label = label.join(&self.label_of(filter.rhs)?);
-        }
-        if let norn_ir::v2::core::TallyMeasure::SumCompare { rhs, .. } = measure {
-            label = label.join(&self.label_of(*rhs)?);
-        }
-        Ok(label)
     }
 
     fn eval_declassify(&self, value: ValueId, rule: &str) -> Result<DualLabel, ViewError> {
@@ -321,11 +243,7 @@ impl ProgramIfc<'_> {
             let arm_label = self.eval_block(&arm.body, &running)?;
             result = result.join(&running.join(&arm_label));
         }
-        let may_miss = self.matches.get(&table).is_none_or(|report| {
-            !matches!(report.exhaustiveness, Exhaustiveness::Exhaustive)
-                || (spec.hit_policy == HitPolicyV3::Unique && !report.overlaps.is_empty())
-        });
-        if may_miss && spec.hit_policy != HitPolicyV3::Collect {
+        if match_table_can_trap(spec, self.matches.get(&table)) {
             self.side_channel = label_join(&self.side_channel, &running.raw);
         }
         Ok(result)

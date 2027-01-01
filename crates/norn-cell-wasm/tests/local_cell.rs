@@ -1651,3 +1651,158 @@ fn wasm_refusal_message_propagates_plain_copy_protects_visibility_and_fails_clos
     }
     Ok(())
 }
+
+type MarkedField = (RuntimeValue, Option<BTreeSet<String>>);
+
+fn marked_fields(wide: &[String], present: RuntimeValue) -> Vec<Option<MarkedField>> {
+    let sets = [
+        Some(Vec::new()),
+        Some(wide.iter().take(1).cloned().collect()),
+        Some(wide.iter().rev().take(1).cloned().collect()),
+        Some(wide.to_vec()),
+        Some(vec!["undeclared".to_owned()]),
+        None,
+    ]
+    .map(|ids| ids.map(|ids| ids.into_iter().collect::<BTreeSet<_>>()));
+    let values = [RuntimeValue::Null, present];
+    let marked = values
+        .iter()
+        .flat_map(|value| sets.iter().map(|ids| Some((value.clone(), ids.clone()))));
+    marked.chain([None]).collect()
+}
+
+fn marked_rows(wide: &[String]) -> Vec<wasm::Row> {
+    let balances = marked_fields(wide, RuntimeValue::from(1_i64));
+    let notes = marked_fields(wide, RuntimeValue::from("1.00"));
+    let row_marks = [
+        Some(BTreeSet::new()),
+        Some(wide.iter().take(1).cloned().collect()),
+        None,
+    ];
+    let mut rows = Vec::new();
+    for balance in &balances {
+        for note in &notes {
+            for row_mark in &row_marks {
+                let mut values = BTreeMap::new();
+                let mut markings: BTreeMap<String, BTreeSet<String>> = row_mark
+                    .iter()
+                    .map(|ids| (String::new(), ids.clone()))
+                    .collect();
+                for (name, field) in [("expected_balance", balance), ("note", note)] {
+                    if let Some((value, ids)) = field {
+                        values.insert(name.to_owned(), value.clone());
+                        markings.extend(ids.iter().map(|ids| (name.to_owned(), ids.clone())));
+                    }
+                }
+                rows.push(wasm::Row {
+                    object_type: norn_ir::ObjectTypeName("treasury.CashDrawer".into()),
+                    key: format!("d{}", rows.len()),
+                    version: 1,
+                    values: Some(values),
+                    markings,
+                });
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+fn a_local_query_answers_from_the_fields_its_caller_may_see() -> Res {
+    let key = SigningKey::from_bytes(&[19; 32]);
+    let (definitions, policies) = fixture(&key);
+    let mut bundle: Value = from_str(&definitions)?;
+    let wide: Vec<String> = (0..70_u32).map(|slot| format!("wide.{slot:02}")).collect();
+    let declared = bundle["markings"].as_array_mut().ok_or("markings")?;
+    declared.extend(wide.iter().map(|id| {
+        json!({
+            "id": id, "label": id, "severity": "low", "category": "wide",
+            "mask": {"kind": "redacted"}
+        })
+    }));
+    let bundle = bundle.to_string();
+    let defs = Definitions::from_json(&bundle)?;
+    let rows = marked_rows(&wide);
+    let blind = "treasury.blind_count".to_owned();
+    let last = wide.last().ok_or("wide")?.clone();
+    let everything: BTreeSet<String> = wide.iter().cloned().chain([blind.clone()]).collect();
+    let text = RuntimeValue::String("1.00".into());
+    let filters = [
+        BTreeMap::new(),
+        BTreeMap::from([("note".to_owned(), RuntimeValue::Null)]),
+        BTreeMap::from([("note".to_owned(), text.clone())]),
+        BTreeMap::from([("note".to_owned(), RuntimeValue::String("2.00".into()))]),
+        BTreeMap::from([("expected_balance".to_owned(), RuntimeValue::Null)]),
+        BTreeMap::from([
+            ("expected_balance".to_owned(), text),
+            ("note".to_owned(), RuntimeValue::Null),
+        ]),
+        BTreeMap::from([("undeclared".to_owned(), RuntimeValue::Null)]),
+    ];
+    let clearances = [
+        BTreeSet::new(),
+        BTreeSet::from([last.clone()]),
+        BTreeSet::from([blind.clone(), last]),
+        wide.iter().cloned().collect(),
+        everything,
+    ];
+    norn_testkit::finite::check_oracle(clearances, |cleared| -> Res {
+        let [mut supervisor, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+        supervisor.clearance = cleared.iter().cloned().map(norn_ir::MarkingId).collect();
+        let grant = Grant {
+            now_ms: 10,
+            ttl_ms: 20,
+            nonce: "marked-rows".into(),
+            key: &key,
+        };
+        let token = policies.issue(&defs, &supervisor, &msg("begin_count", "q1"), grant)?;
+        let snapshot = wasm::Snapshot {
+            principal: supervisor,
+            rows: rows.clone(),
+            consumed: BTreeSet::new(),
+            now_ms: 10,
+            scope_key: SCOPE.into(),
+            version: 1,
+            unpredictable: false,
+        };
+        let local = LocalCell::load(&bundle, &serde_json::to_string(&snapshot)?)?;
+        for (filter, select) in filters.iter().flat_map(|filter| {
+            [None, Some(BTreeSet::from(["note".to_owned()]))].map(|select| (filter, select))
+        }) {
+            let query: wasm::Query = serde_json::from_value(json!({
+                "objectType": "treasury.CashDrawer", "where": filter, "select": select
+            }))?;
+            let answer = local.query_with_token(&query, Some(&token), 10);
+            let got: BTreeMap<_, _> = answer
+                .rows
+                .into_iter()
+                .map(|row| (row.key, row.values))
+                .collect();
+            let mut want = BTreeMap::new();
+            for row in &rows {
+                let may_see = |name: &str| {
+                    (name != "expected_balance" || cleared.contains(&blind))
+                        && row
+                            .markings
+                            .get(name)
+                            .is_some_and(|ids| ids.is_subset(&cleared))
+                };
+                let mut shown = row.values.clone().ok_or("values")?;
+                shown.retain(|name, _| may_see(name));
+                if let Some(balance @ RuntimeValue::Number(_)) = shown.get_mut("expected_balance") {
+                    *balance = RuntimeValue::from("1.00");
+                }
+                if may_see("")
+                    && filter
+                        .iter()
+                        .all(|term| shown.iter().any(|seen| seen == term))
+                {
+                    shown.retain(|name, _| select.as_ref().is_none_or(|kept| kept.contains(name)));
+                    want.insert(row.key.clone(), shown);
+                }
+            }
+            assert_eq!(got, want, "{cleared:?} {filter:?} {select:?}");
+        }
+        Ok(())
+    })
+}

@@ -23,6 +23,8 @@ mod exact_values;
 mod held_texts;
 #[path = "../tests/kept_counts.rs"]
 mod kept_counts;
+#[path = "../tests/kept_tallies.rs"]
+mod kept_tallies;
 #[path = "../tests/ledger_export.rs"]
 mod ledger_export;
 #[cfg(feature = "native")]

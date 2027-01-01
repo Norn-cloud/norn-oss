@@ -242,6 +242,7 @@ SUITES = {
     "packed": (("-p", "norn-tests-core", "--test", "suites"), "norn_mc::", "crates/norn-mc/tests/suites.rs"),
     "search": (("-p", "norn-cell", "--lib"), "search::tests::", "crates/norn-cell/src/search/tests.rs"),
     "repeats": (("-p", "norn-kernel", "--test", "suites"), "repeat_answers::", "crates/norn-kernel/tests/repeat_answers.rs"),
+    "change_rules": (("-p", "norn-cell", "--lib"), "suites::change_rules::", "crates/norn-cell/tests/change_rules.rs"),
     "call_plan": (("-p", "norn-kernel", "--lib"), "action_commit::v2_commit::tests::", "crates/norn-kernel/src/action_commit/v2_commit.rs"),
 }
 EVOLUTION_ENGINE_SUITES = {
@@ -257,6 +258,8 @@ CELL_ENGINE_RELEASE = "crates/norn-cell/src/engine_release.rs"
 KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 RESOLVE = "crates/norn-kernel/src/action_commit/resolve.rs"
 BIND = "crates/norn-kernel/src/action_commit/v2_bind.rs"
+COMMIT = "crates/norn-kernel/src/commit/mod.rs"
+CHANGES = "crates/norn-kernel/src/commit/immutable.rs"
 EXECUTOR = "crates/norn-kernel/src/action_commit/v2_exec.rs"
 CONFIDENTIAL = "crates/norn-kernel/src/action_commit/v2_confidential.rs"
 AUTHORITY = "crates/norn-kernel/src/action_commit/v2_authority.rs"
@@ -615,6 +618,17 @@ ENGINE_RUNTIME = {
         "call_plan", "a_call_is_published_only_in_its_own_slot_and_with_an_exact_text", "a used slot at 1",
         ((PUBLICATION, "if call.expected != FactVersion::ABSENT\n                || call.mutation",
           "if call.mutation"),)),
+    "store-skips-the-change-rules": (
+        "change_rules", "a_saved_record_changes_only_as_its_type_allows", "AppendOnly Own Row",
+        ((COMMIT, "    immutable::check_changes(commit, model, view)?;\n",
+          "    let _ = immutable::check_changes(commit, model, view);\n"),)),
+    "store-skips-a-link-without-a-save": (
+        "change_rules", "a_fixed_record_keeps_its_links", "AppendOnly Own open Added",
+        ((CHANGES, "for (stored_as, key) in relinked {", "for (stored_as, key) in relinked.into_iter().take(0) {"),)),
+    "action-skips-the-links-of-a-fixed-record": (
+        "change_rules", "an_action_leaves_the_links_of_a_fixed_record", "AppendOnly false open",
+        ((EXECUTOR, "                change::check_relinked(catalog, row)?;",
+          "                change::check_relinked(catalog, row).or_else(|error| if row.name.is_empty() { Err(error) } else { Ok(()) })?;"),)),
 }
 
 def _keep_a_slot(outside, inside):

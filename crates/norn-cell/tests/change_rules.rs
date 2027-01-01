@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
+use norn_cell::engine::NativeEngine;
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{HostStore, LinkChange, SqliteCell};
+use norn_cell::{
+    HostStore, LinkChange, Model, RestoreSights, SqliteCell, StoreOptions, WithoutSights,
+};
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::{preflight_action, v2_exec::V2Policy};
@@ -750,6 +753,167 @@ fn a_changed_state_rule_gives_the_model_another_hash() -> TestResult {
         };
         assert_eq!(hash(Rule::Open)?, hash(Rule::Open)?, "{declared:?}");
         assert_ne!(hash(Rule::Open)?, hash(Rule::Frozen)?, "{declared:?}");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_cell_recorded_without_interface_states_opens_and_restores() -> TestResult {
+    check_oracle(rules_and_places(), |(rule, declared)| {
+        let case = format!("{rule:?} {declared:?}");
+        let definitions = with_markings(ruled(BIN, (rule, declared), Marked::default(), &[]));
+        let (model, install) = installing(&definitions, 1)?;
+        let earlier = model.hash_without_interface_lifecycles().map(str::to_owned);
+        assert_eq!(earlier.is_some(), declared == Declared::Interface, "{case}");
+        let Some(earlier) = earlier else {
+            return Ok(());
+        };
+        let recorded = model.clone().recorded_as(&earlier)?;
+        assert_eq!(recorded.model_hash(), earlier, "{case}");
+        let directory = tempfile::tempdir()?;
+        let at = |name: &str| directory.path().join(name);
+        let mut store = HostStore::open(&at("cell"), recorded.clone(), StoreOptions::default())?;
+        store.bind("scope", SCOPE)?;
+        store.install_definitions(recorded, install, Some(0), SCOPE)?;
+        let row = |phase| Row {
+            note: 1,
+            held: "first",
+            phase,
+        };
+        let write = |key: &str, phase| put_row(BIN, key, row(phase).values());
+        store.commit(&writes_links_batch(
+            SCOPE,
+            2,
+            vec![write("before", "closed")],
+            Vec::new(),
+        ))?;
+        drop(store);
+        let mut store = HostStore::open(&at("cell"), model.clone(), StoreOptions::default())?;
+        assert_eq!(store.model().model_hash(), earlier, "{case}");
+        store.commit(&writes_links_batch(
+            SCOPE,
+            3,
+            vec![write("after", "open")],
+            Vec::new(),
+        ))?;
+        drop(store);
+        HostStore::backup_proven_prefix_sync(&at("cell"), &at("export"), None, |_| Ok(()), None)?;
+        let without = RestoreSights::Without(WithoutSights { restored_at: None });
+        HostStore::restore_export_sync(
+            &at("export"),
+            &at("restored"),
+            None,
+            StoreOptions::default(),
+            Some(without),
+        )?;
+        for file in ["cell", "restored"] {
+            let store = HostStore::open(&at(file), model.clone(), StoreOptions::default())?;
+            assert_eq!(store.model().model_hash(), earlier, "{case} {file}");
+            let mut cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+            for (key, phase) in [("before", "closed"), ("after", "open")] {
+                assert_eq!(
+                    kept(&cell, BIN, key, &FIELDS)?,
+                    Some(row(phase).values()),
+                    "{case} {file}"
+                );
+            }
+            let mut moved = row("closed");
+            moved.note = 2;
+            let told = change(&mut cell, (BIN, "before"), Some(moved.values()))?;
+            let broken = broken_by_change(rule, row("closed"), Some(moved));
+            assert_eq!(told.err(), broken.first().copied(), "{case} {file}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_repeated_provisioning_answers_under_the_earlier_hash() -> TestResult {
+    check_oracle(RULES, |rule| {
+        let defined = |extra: &[Value], at| {
+            let declared = (rule, Declared::Interface);
+            let entities = ruled(BIN, declared, Marked::default(), extra);
+            installing(&with_markings(entities), at)
+        };
+        let (model, input) = defined(&[], 1)?;
+        let earlier = model
+            .hash_without_interface_lifecycles()
+            .ok_or("no earlier hash")?
+            .to_owned();
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("cell");
+        let provision = |model: Model| -> TestResult<HostStore> {
+            let engine = NativeEngine::open(&path, StoreOptions::default())?;
+            Ok(HostStore::provision_definitions(
+                engine, model, &input, SCOPE,
+            )?)
+        };
+        let first = provision(model.clone().recorded_as(&earlier)?)?;
+        assert_eq!(first.model().model_hash(), earlier, "{rule:?}");
+        drop(first);
+        let mut again = provision(model.clone())?;
+        assert_eq!(again.model().model_hash(), earlier, "{rule:?}");
+        let more = json!({"id": "more", "type": {"kind": "text"},
+            "constraints": {"nullable": true}});
+        let (next, next_input) = defined(&[more], 2)?;
+        let changed = next.model_hash().to_owned();
+        again.install_definitions(next, next_input, Some(1), SCOPE)?;
+        drop(again);
+        let last = provision(model)?;
+        assert_eq!(last.model().model_hash(), changed, "{rule:?}");
+        assert_eq!(last.read().active_definitions_version()?, Some(2));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_record_whose_states_cannot_be_resolved_is_not_created() -> TestResult {
+    let domain = [false, true]
+        .into_iter()
+        .flat_map(|stated| [false, true].map(|readable| (stated, readable)));
+    check_oracle(domain, |(stated, readable)| {
+        let declared = if stated {
+            Declared::Interface
+        } else {
+            Declared::Own
+        };
+        let mut entities = ruled(BIN, (Rule::Frozen, declared), Marked::default(), &[]);
+        let text = json!({"kind": "text"});
+        if stated {
+            let states = entities
+                .iter()
+                .find_map(|entity| entity.pointer("/interface/lifecycles").cloned())
+                .ok_or("no states")?;
+            for entity in &mut entities {
+                if let Some(own) = entity.pointer_mut("/objectType/lifecycles") {
+                    *own = states.clone();
+                }
+                if let Some(phase) = entity.pointer_mut("/interface/properties/0/type")
+                    && !readable
+                {
+                    *phase = text.clone();
+                }
+            }
+        } else if !readable {
+            *entities
+                .iter_mut()
+                .find_map(|entity| entity.pointer_mut("/objectType/properties/2/type"))
+                .ok_or("no phase")? = text;
+        }
+        let (model, _) = installing(&with_markings(entities), 1)?;
+        let mut store = HostStore::open_in_memory(model)?;
+        store.bind("scope", SCOPE)?;
+        let mut cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+        let row = Row {
+            note: 1,
+            held: "first",
+            phase: "open",
+        };
+        let told = change(&mut cell, (BIN, "bin"), Some(row.values()))?;
+        let case = format!("{stated} {readable} {told:?}");
+        assert_eq!(told.is_ok(), readable, "{case}");
+        let saved = readable.then(|| row.values());
+        assert_eq!(kept(&cell, BIN, "bin", &FIELDS)?, saved, "{case}");
         Ok(())
     })
 }

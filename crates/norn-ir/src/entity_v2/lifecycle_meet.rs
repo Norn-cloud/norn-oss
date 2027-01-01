@@ -27,6 +27,7 @@ pub(super) fn merge_inherited_lifecycles(
             continue;
         }
         let Some(prop_states) = states(&property) else {
+            inherited.insert(property, None);
             continue;
         };
         let restricted = lifecycle.restricted(&prop_states);
@@ -112,14 +113,13 @@ fn compute_interface_enum_states<'a>(
             };
             for (prop, parent_vals) in parent_props {
                 match (props.get_mut(prop), parent_vals) {
-                    (None, vals) => {
+                    (None | Some(None), vals) => {
                         props.insert(prop.clone(), vals.clone());
                     }
-                    (Some(slot), None) => *slot = None,
+                    (Some(Some(_)), None) => {}
                     (Some(Some(existing)), Some(incoming)) => {
                         existing.retain(|state| incoming.contains(state));
                     }
-                    (Some(None), Some(_)) => {}
                 }
             }
         }
@@ -129,7 +129,6 @@ fn compute_interface_enum_states<'a>(
                 (_, None) => {
                     props.insert(member.id.clone(), None);
                 }
-                (Some(None), Some(_)) => {}
                 (Some(Some(parent_vals)), Some(own)) => {
                     let narrowed: Vec<String> = own
                         .into_iter()
@@ -137,7 +136,7 @@ fn compute_interface_enum_states<'a>(
                         .collect();
                     props.insert(member.id.clone(), Some(narrowed));
                 }
-                (None, Some(own)) => {
+                (None | Some(None), Some(own)) => {
                     props.insert(member.id.clone(), Some(own));
                 }
             }
@@ -187,6 +186,11 @@ pub(super) fn interface_effective_lifecycles<'a>(
         }
         let mut machines = inherited.clone();
         apply_declared_lifecycles(&owner.lifecycles, &states, &inherited, &mut machines);
+        for lifecycle in &owner.lifecycles {
+            if states(&lifecycle.property).is_none() {
+                machines.insert(lifecycle.property.clone(), None);
+            }
+        }
         let mut resolved = BTreeMap::new();
         let mut conflicts = BTreeSet::new();
         for (property, lifecycle) in machines {

@@ -170,6 +170,13 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
         let stored_as = model.canonical_key(&write.key);
         let relinked = relinked.remove(&stored_as).is_some();
         if write.expected == FactVersion::ABSENT {
+            model
+                .catalog
+                .change_rules(&write.key.object_type)
+                .map_err(|error| CommitError::EffectiveValues {
+                    key: write.key.clone(),
+                    reason: error.to_string(),
+                })?;
             continue;
         }
         let after = match &write.mutation {

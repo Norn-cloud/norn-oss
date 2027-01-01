@@ -894,6 +894,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
     pub(crate) shared_reads: RefCell<crate::read::SharedReads>,
     pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
+    pub(crate) kept_tallies: RefCell<crate::kept_tally::KeptTallies>,
     pub(crate) earlier_markings: RefCell<EarlierMarkings>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
@@ -1123,7 +1124,8 @@ impl<E: SqlEngine> HostStore<E> {
         let model = Model::from_snapshot(
             &self.model.definitions_snapshot(),
             self.model.stated_markings(),
-        )?;
+        )?
+        .recorded_as(self.model.model_hash())?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
         *self.disclosure_catalog.borrow_mut() = None;
@@ -1152,6 +1154,13 @@ impl<E: SqlEngine> HostStore<E> {
         scope: &str,
         mut source: impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
     ) -> Result<Self, CellError> {
+        let model = match Self::read_active_definitions(&conn)? {
+            Some(_) => match definition_by_version(&conn, 1)? {
+                Some(provisioned) => model.recorded_as(&provisioned.model_hash)?,
+                None => model,
+            },
+            None => model,
+        };
         let identity = hash_json(&(scope, model.model_hash(), model.ddl_hash(), input))?;
         let mut store = Self::unverified(conn, model);
         validate_store_format(&store.conn)?;
@@ -1164,7 +1173,8 @@ impl<E: SqlEngine> HostStore<E> {
                 .and_then(|r| r.definition_install)
                 .ok_or_else(|| CellError::Engine("missing active definition model".to_owned()))?;
             let stated = crate::model::StatedMarkings::of_installed(&install.installed)?;
-            store.model = Model::from_snapshot(&install.model, &stated)?;
+            store.model = Model::from_snapshot(&install.model, &stated)?
+                .recorded_as(&install.installed.model_hash)?;
             store
                 .transparency
                 .replace(crate::transparency::load(&store.conn)?);
@@ -1285,6 +1295,7 @@ impl<E: SqlEngine> HostStore<E> {
             record_proofs: RefCell::default(),
             shared_reads: RefCell::default(),
             kept_counts: RefCell::default(),
+            kept_tallies: RefCell::default(),
             earlier_markings: RefCell::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
@@ -1309,7 +1320,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.check_writable()?;
         self.conn.transaction(|| {
             crate::open_checkpoint::check_fence(&self.conn)?;
-            self.refuse_closed_fork()?;
+            self.refuse_fork_write()?;
             f()
         })
     }
@@ -1536,6 +1547,16 @@ impl<E: SqlEngine> HostStore<E> {
         Self::open_admitted(conn, model, &mut source, None)
     }
 
+    fn as_recorded(conn: &E, model: Model) -> Result<Model, CellError> {
+        if model.hash_without_interface_lifecycles().is_none() {
+            return Ok(model);
+        }
+        match Self::read_active_definitions(conn)? {
+            Some(active) => model.recorded_as(&active.model_hash),
+            None => Ok(model),
+        }
+    }
+
     pub(crate) fn open_admitted(
         conn: E,
         model: Model,
@@ -1544,6 +1565,7 @@ impl<E: SqlEngine> HostStore<E> {
     ) -> Result<Self, CellError> {
         model.validate_identity_profile()?;
         validate_store_format(&conn)?;
+        let model = Self::as_recorded(&conn, model)?;
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
         let (verified, fork, installed) = store.conn.transaction(|| {
@@ -1637,9 +1659,11 @@ impl<E: SqlEngine> HostStore<E> {
             .with_quantity_boundary(self.quantity_boundary.get())
     }
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
+        self.unshared_reader().with_shared_reads(&self.shared_reads)
+    }
+    pub(crate) fn unshared_reader(&self) -> HostReader<'_, E> {
         self.verifier()
             .with_record_proofs(&self.record_proofs)
-            .with_shared_reads(&self.shared_reads)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
     }
     #[must_use]
@@ -1858,6 +1882,7 @@ impl<E: SqlEngine> HostStore<E> {
             logical_time: input.installed_at,
             ..CommitBatch::default()
         };
+        let candidate_model = self.readmitted(candidate_model, input)?;
         let deferred_law_check = matches!(origin, CommitOrigin::Retained(_));
         #[cfg(any(test, feature = "fault-injection"))]
         let deferred_law_check =
@@ -1894,6 +1919,18 @@ impl<E: SqlEngine> HostStore<E> {
         }
     }
 
+    fn readmitted(
+        &self,
+        candidate: Model,
+        input: &InstalledDefinitionInput,
+    ) -> Result<Model, CellError> {
+        if input.readmission.is_some() {
+            Self::as_recorded(&self.conn, candidate)
+        } else {
+            Ok(candidate)
+        }
+    }
+
     pub(crate) fn check_definitions_inner(
         &self,
         candidate_model: &Model,
@@ -1902,6 +1939,7 @@ impl<E: SqlEngine> HostStore<E> {
         scope: Option<&str>,
     ) -> Result<InstalledDefinitionSet, CellError> {
         self.read().check_live()?;
+        let candidate_model = &self.readmitted(candidate_model.clone(), input)?;
         let install = DefinitionInstallContext {
             candidate_model,
             input,
@@ -2028,6 +2066,7 @@ impl<E: SqlEngine> HostStore<E> {
         let provisioned_history = RefCell::new(None);
         let committed_install = RefCell::new(None);
         let moved_counts = RefCell::new(None);
+        let moved_tallies = RefCell::new(None);
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
             probe(CommitPoint::Begun)?;
             if let CommitOrigin::Provisioning(identity, fresh_identity) = origin
@@ -2260,6 +2299,10 @@ impl<E: SqlEngine> HostStore<E> {
                 .is_none()
                 .then(|| self.groups_before_write(&reader, effective_batch, old_commits))
                 .flatten();
+            let tallied = installation
+                .is_none()
+                .then(|| self.tallied_before_write(&reader, effective_batch, old_commits))
+                .flatten();
             let saving_model = match origin {
                 CommitOrigin::Retained(record)
                     if record.storage_version.effective() < JOINED_MARKINGS_VERSION =>
@@ -2412,6 +2455,10 @@ impl<E: SqlEngine> HostStore<E> {
                     let written = writer.counting_reader(commit_model);
                     self.groups_after_write(&written, before)
                 }));
+                moved_tallies.replace(tallied.and_then(|before| {
+                    let written = writer.counting_reader(commit_model);
+                    self.tallied_after_write(&written, before)
+                }));
                 if let Some(key) = self.conn.checkpoint_key() {
                     let mut next_log = self.transparency.borrow().clone();
                     if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
@@ -2466,6 +2513,7 @@ impl<E: SqlEngine> HostStore<E> {
             }
             (admitted, CommitOutcome::Committed(receipt)) => {
                 self.keep_counts(moved_counts.into_inner());
+                self.keep_tallies(moved_tallies.into_inner());
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);

@@ -427,6 +427,70 @@
       "after": "None"
     },
     {
+      "name": "delete-an-append-only-record",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if append_only && (deleted || relinked || altered)",
+      "after": "if append_only && (relinked || altered)"
+    },
+    {
+      "name": "delete-a-record-in-an-immutable-state",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if frozen && (deleted || relinked || !moves_only)",
+      "after": "if frozen && (relinked || !moves_only)"
+    },
+    {
+      "name": "relink-an-append-only-record",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if append_only && (deleted || relinked || altered)",
+      "after": "if append_only && (deleted || altered)"
+    },
+    {
+      "name": "relink-a-record-in-an-immutable-state",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if frozen && (deleted || relinked || !moves_only)",
+      "after": "if frozen && (deleted || !moves_only)"
+    },
+    {
+      "name": "change-a-create-only-field",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "Some(field) if !deleted => ChangeVerdict::CreateOnly { field },",
+      "after": "Some(field) if deleted => ChangeVerdict::CreateOnly { field },"
+    },
+    {
+      "name": "judge-the-new-state-instead-of-the-saved-one",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "is_frozen",
+      "before": "match (&change.machine, change.before)",
+      "after": "match (&change.machine, change.after)"
+    },
+    {
+      "name": "leave-an-immutable-state-backwards",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "is_transition",
+      "before": "is_joined(machine.edges.as_slice(), from, to)",
+      "after": "is_joined(machine.edges.as_slice(), to, from)"
+    },
+    {
+      "name": "treat-a-removed-value-as-the-same",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "same",
+      "before": "(Some(_), None) | (None, Some(_)) => false,",
+      "after": "(Some(_), None) | (None, Some(_)) => true,"
+    },
+    {
       "name": "reuse-other-source-version",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
@@ -1041,6 +1105,30 @@
       "function": "covers_bits",
       "before": "required & !covered == 0",
       "after": "false"
+    },
+    {
+      "name": "show-a-field-with-a-withheld-marking",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "permits_all",
+      "before": "assert(!permitted(*permits, markings@[index as int]));\n            }\n            return false;",
+      "after": "assert(!permitted(*permits, markings@[index as int]));\n            }\n            return true;"
+    },
+    {
+      "name": "show-a-field-without-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "is_shown",
+      "before": "return false;",
+      "after": "return true;"
+    },
+    {
+      "name": "withhold-every-field",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "project_row",
+      "before": "=~= fields@);\n    }\n    shown",
+      "after": "=~= fields@);\n    }\n    Vec::new()"
     },
     {
       "name": "equate-null-and-redacted-mask-strength",
@@ -2035,6 +2123,134 @@
       "after": "true"
     },
     {
+      "name": "keep-the-value-of-a-record-that-left",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "without",
+      "before": "self.sum.minus(Wide {\n            high: 0,\n            low: value,\n        })?",
+      "after": "Some(self.sum)?"
+    },
+    {
+      "name": "miss-the-value-of-a-record-that-came",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "with",
+      "before": "self.sum.plus(Wide {\n            high: 0,\n            low: value,\n        })?",
+      "after": "Some(self.sum)?"
+    },
+    {
+      "name": "carry-a-sum-the-wrong-way",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "plus",
+      "before": "if more.low < 0 {",
+      "after": "if more.low >= 0 {"
+    },
+    {
+      "name": "tell-a-sum-out-of-range",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "totals",
+      "before": "if self.sum.high == 0 {",
+      "after": "if true {"
+    },
+    {
+      "name": "leave-the-sum-of-the-second-group-out",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "joined",
+      "before": "self.sum.plus(more.sum)?",
+      "after": "Some(self.sum)?"
+    },
+    {
+      "name": "tell-a-total-of-a-group-named-twice",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "joined_buckets",
+      "before": "if bucket < next || bucket >= size {\n            return None;\n        }",
+      "after": "if bucket < next {\n            return Some(all);\n        }\n        if bucket >= size {\n            return None;\n        }"
+    },
+    {
+      "name": "tell-a-total-without-a-missing-group",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "joined_buckets",
+      "before": "if bucket < next || bucket >= size {\n            return None;\n        }",
+      "after": "if bucket >= size {\n            return Some(all);\n        }\n        if bucket < next {\n            return None;\n        }"
+    },
+    {
+      "name": "tell-no-total-of-many-groups",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "joined_buckets",
+      "before": "    Some(all)",
+      "after": "    if size > 1 {\n        return None;\n    }\n    Some(all)"
+    },
+    {
+      "name": "take-a-missing-group-as-written",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "            None => return false,\n            Some(bucket) => match bucket.without",
+      "after": "            None => return true,\n            Some(bucket) => match bucket.without"
+    },
+    {
+      "name": "take-a-record-that-was-not-there-as-moved",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "                None => return false,\n                Some(rest)",
+      "after": "                None => return true,\n                Some(rest)"
+    },
+    {
+      "name": "lose-a-record-sent-to-a-missing-group",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "                (_, None) => return false,",
+      "after": "                (_, None) => return true,"
+    },
+    {
+      "name": "lose-a-record-that-does-not-fit",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "                None => return false,\n                Some(all)",
+      "after": "                None => return true,\n                Some(all)"
+    },
+    {
+      "name": "keep-the-old-numbers-of-a-group",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "replace",
+      "before": "*bucket = next;",
+      "after": "let _ = (bucket, next);"
+    },
+    {
+      "name": "open-a-group-at-the-wrong-place",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "new_bucket",
+      "before": "    }\n    at",
+      "after": "    }\n    kept.len()"
+    },
+    {
+      "name": "start-again-from-the-old-sum",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "if at == new.bucket => rest,",
+      "after": "if at == new.bucket && at == usize::MAX => rest,"
+    },
+    {
+      "name": "take-a-missing-group-as-no-record",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "            None => return false,\n            Some(bucket) => match bucket.without",
+      "after": "            None => None,\n            Some(bucket) => match bucket.without"
+    },
+    {
       "name": "count-a-hidden-group",
       "law": "information-flow",
       "module": "crates/norn-cell/src/count_groups.rs",
@@ -2153,6 +2369,46 @@
       "function": "projected_fields_valid",
       "before": "\n    has_visible_text",
       "after": "\n    true"
+    },
+    {
+      "name": "accept-lost-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "None => false",
+      "after": "None => true"
+    },
+    {
+      "name": "accept-lowered-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "kept >= prior",
+      "after": "kept <= prior"
+    },
+    {
+      "name": "refuse-unchanged-deletion",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "kept >= prior",
+      "after": "kept > prior"
+    },
+    {
+      "name": "keep-last-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "advance_deletion",
+      "before": "kept > deleted",
+      "after": "false"
+    },
+    {
+      "name": "keep-lowest-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "advance_deletion",
+      "before": "kept > deleted",
+      "after": "kept < deleted"
     },
     {
       "name": "revive-deleted-version",
@@ -2611,68 +2867,156 @@
       "after": "if false {"
     },
     {
-      "name": "delete-an-append-only-record",
+      "name": "seat-quarantined-store",
       "law": "execution-refinement",
-      "module": "crates/norn-kernel/src/commit/change_core.rs",
-      "function": "decide_change",
-      "before": "if append_only && (deleted || relinked || altered)",
-      "after": "if append_only && (relinked || altered)"
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "if facts.quarantined {",
+      "after": "if false {"
     },
     {
-      "name": "delete-a-record-in-an-immutable-state",
+      "name": "act-on-foreign-certificate",
       "law": "execution-refinement",
-      "module": "crates/norn-kernel/src/commit/change_core.rs",
-      "function": "decide_change",
-      "before": "if frozen && (deleted || relinked || !moves_only)",
-      "after": "if frozen && (relinked || !moves_only)"
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Paper::Own(Kind::Main), Pin::Absent",
+      "after": "Paper::Own(Kind::Main) | Paper::Foreign, Pin::Absent"
     },
     {
-      "name": "relink-an-append-only-record",
+      "name": "act-with-fork-pin",
       "law": "execution-refinement",
-      "module": "crates/norn-kernel/src/commit/change_core.rs",
-      "function": "decide_change",
-      "before": "if append_only && (deleted || relinked || altered)",
-      "after": "if append_only && (deleted || altered)"
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Paper::Own(Kind::Main), Pin::Absent",
+      "after": "Paper::Own(Kind::Main), _"
     },
     {
-      "name": "relink-a-record-in-an-immutable-state",
+      "name": "act-with-copied-lineage",
       "law": "execution-refinement",
-      "module": "crates/norn-kernel/src/commit/change_core.rs",
-      "function": "decide_change",
-      "before": "if frozen && (deleted || relinked || !moves_only)",
-      "after": "if frozen && (deleted || !moves_only)"
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Pin::Absent, Lineage::Origin) => Seat::Main",
+      "after": "Pin::Absent, _) => Seat::Main"
     },
     {
-      "name": "change-a-create-only-field",
+      "name": "act-without-certificate-when-enforced",
       "law": "execution-refinement",
-      "module": "crates/norn-kernel/src/commit/change_core.rs",
-      "function": "decide_change",
-      "before": "Some(field) if !deleted => ChangeVerdict::CreateOnly { field },",
-      "after": "Some(field) if deleted => ChangeVerdict::CreateOnly { field },"
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "if facts.enforced {",
+      "after": "if false {"
     },
     {
-      "name": "judge-the-new-state-instead-of-the-saved-one",
+      "name": "open-fork-under-another-pin",
       "law": "execution-refinement",
-      "module": "crates/norn-kernel/src/commit/change_core.rs",
-      "function": "is_frozen",
-      "before": "match (&change.machine, change.before)",
-      "after": "match (&change.machine, change.after)"
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Pin::Named, Lineage::Source",
+      "after": "_, Lineage::Source"
     },
     {
-      "name": "leave-an-immutable-state-backwards",
+      "name": "open-fork-of-another-source",
       "law": "execution-refinement",
-      "module": "crates/norn-kernel/src/commit/change_core.rs",
-      "function": "is_transition",
-      "before": "is_joined(machine.edges.as_slice(), from, to)",
-      "after": "is_joined(machine.edges.as_slice(), to, from)"
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "seat",
+      "before": "Pin::Named, Lineage::Source",
+      "after": "Pin::Named, _"
     },
     {
-      "name": "treat-a-removed-value-as-the-same",
+      "name": "revive-discarded-fork",
       "law": "execution-refinement",
-      "module": "crates/norn-kernel/src/commit/change_core.rs",
-      "function": "same",
-      "before": "(Some(_), None) | (None, Some(_)) => false,",
-      "after": "(Some(_), None) | (None, Some(_)) => true,"
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "advance",
+      "before": "(None | Some(Stage::Requested), Step::Request)",
+      "after": "(None | Some(Stage::Requested | Stage::Discarded), Step::Request)"
+    },
+    {
+      "name": "ready-without-request",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "advance",
+      "before": "(Some(Stage::Requested | Stage::Ready), Step::Ready)",
+      "after": "(None | Some(Stage::Requested | Stage::Ready), Step::Ready)"
+    },
+    {
+      "name": "keep-late-copy",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "tidy",
+      "before": "(Stage::Discarded, true, _) => Tidy::Destroy",
+      "after": "(Stage::Discarded, true, _) => Tidy::Keep"
+    },
+    {
+      "name": "destroy-kept-fork",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "tidy",
+      "before": "(Stage::Ready, true, false) | (Stage::Discarded, false, _) => Tidy::Keep",
+      "after": "(Stage::Ready, true, false) => Tidy::Destroy, (Stage::Discarded, false, _) => Tidy::Keep"
+    },
+    {
+      "name": "abandon-requested-fork",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "tidy",
+      "before": "(Stage::Requested, _, false) => Tidy::Resume",
+      "after": "(Stage::Requested, _, false) => Tidy::Keep"
+    },
+    {
+      "name": "never-ask-again",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_rest",
+      "before": "age < asked.every",
+      "after": "true"
+    },
+    {
+      "name": "rest-after-change",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_rest",
+      "before": "same && unexpired",
+      "after": "unexpired"
+    },
+    {
+      "name": "rest-past-keeping-time",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_rest",
+      "before": "same && unexpired",
+      "after": "same"
+    },
+    {
+      "name": "home-destroyed",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_touch",
+      "before": "Touch::Destroy => copied",
+      "after": "Touch::Destroy => true"
+    },
+    {
+      "name": "fork-copied-again",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "may_touch",
+      "before": "Touch::Copy => !copied",
+      "after": "Touch::Copy => true"
+    },
+    {
+      "name": "discarded-stage-reads-ready",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/fork_core.rs",
+      "function": "stage_of",
+      "before": "4 => Some(Stage::Discarded)",
+      "after": "4 => Some(Stage::Ready)"
+    },
+    {
+      "name": "host-read-limit-ignored",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell-rivet/src/seat_core.rs",
+      "function": "fits",
+      "before": "count <= most",
+      "after": "true"
     }
   ],
   "bridges": {

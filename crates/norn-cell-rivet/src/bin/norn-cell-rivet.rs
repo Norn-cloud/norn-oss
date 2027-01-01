@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use norn_api::http_server::install_post_quantum_tls_provider;
-use norn_cell_rivet::actor::{install_live_updates, install_resolver};
+use norn_cell_rivet::actor::{install_live_updates, install_pseudonym_secret, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
+use norn_cell_rivet::home::{HomeTrust, install_home_trust};
 use norn_cell_rivet::readiness::Probe;
 use norn_cell_rivet::router::{Router, app};
 use norn_cell_rivet::services::{StorageServices, switch};
@@ -51,6 +52,16 @@ async fn shutdown_signal() {
     }
 }
 
+fn read_pseudonym_secret() -> Result<bool> {
+    let Some(path) = std::env::var_os("NORN_PSEUDONYM_SECRET_FILE") else {
+        return Ok(false);
+    };
+    let secret = norn_api::pseudonym_secret::PseudonymSecret::read(path.as_ref())
+        .map_err(anyhow::Error::msg)?;
+    install_pseudonym_secret(secret);
+    Ok(true)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -84,6 +95,9 @@ async fn main() -> Result<()> {
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let resolver = Arc::new(principal_resolver);
     install_resolver(Arc::clone(&resolver));
+    if let Some(trust) = HomeTrust::from_lookup(|key| std::env::var(key).ok())? {
+        install_home_trust(trust);
+    }
     let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY")
         .map(|_set| "NORN_CHECKPOINT_KEY has no effect on hosted cells");
     let unused_git = std::env::var_os("NORN_GIT_HOSTING_ENABLED").map(
@@ -101,6 +115,7 @@ async fn main() -> Result<()> {
     )
     .map_err(anyhow::Error::msg)?;
     install_live_updates(live_updates);
+    let pseudonym_masks = read_pseudonym_secret()?;
     let shutdown = CancellationToken::new();
     let (probe, status) = tokio::sync::watch::channel(None);
     let router = Arc::new(
@@ -118,7 +133,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, live_updates, warning, unused_key, unused_git, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, pseudonym_masks, warning, unused_key, unused_git, "norn-cell-rivet serving");
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }

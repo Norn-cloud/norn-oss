@@ -20,7 +20,8 @@ Statuses were reviewed at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/c
 | Markings carried through types and extensions | Live & Proven | Runtime enforced, sampled | `crates/norn-api/tests/carried_markings.rs` (#771). `norn check` names a marking on a link, or on a field of a link, that has no effect (#779, #791) |
 | Protected report openings | Wired / Needs Polish | Runtime enforced, sampled | `POST /v1/views/reveal` (#793). Up to eight views at one snapshot with a recorded reason. The first opening raises storage to version 17. Studio opens one view at a time |
 | Project time zone | Live & Proven | Runtime enforced, sampled | `timezone` in `norn.json` (#765). A definition can declare its own zone. `norn check` refuses an action that uses today's date when neither supplies one, or when an installed pack's zone differs from the project's (#766). Yearly numbering, next-day timers and dated settings still use UTC when no zone is set |
-| What-if forks | Live & Proven | Sampled. The protocol is also modelled in Spock | `crates/norn-cell/src/fork.rs` |
+| What-if forks, local engine | Live & Proven | Sampled. The protocol is also modelled in Spock | `crates/norn-cell/src/fork.rs` |
+| What-if forks, hosted | Partial / Gap | Checked proofs of who may act and of a fork's stages, exhaustive bounded model of adoption, sampled against a real engine | `crates/norn-cell-rivet/src/{home,seat_core,fork_core,fork_host}.rs`, `formal/spock/fork_adopt.spock`, `scripts/ci/hosted-forks.ts`. An operator can make, list and discard forks. Nobody can read or write one yet, and promotion is not built |
 | Backup and restore with tamper refusal | Live & Proven | Sampled | `crates/norn-cell/src/restore.rs` |
 | Full history check when a hosted cell opens | Live & Proven | Runtime enforced, sampled | `crates/norn-cell-rivet` (#796). The local engine keeps an optional checkpoint |
 | Duplicate-concept refusal | Live & Proven | Runtime enforced, sampled | `norn check --forbid-structural-duplicates`, and one owner per declared `conceptId` (#760) |
@@ -31,8 +32,8 @@ Statuses were reviewed at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/c
 
 | Feature | Status | Evidence | Where, and what is missing |
 |---|---|---|---|
-| Verus proofs on shipped Rust | Live & Proven | Checked proof, per function | 58 modules listed in `crates/norn-skeleton-guard/verus-obligations.json` |
-| Protocol models | Live & Proven | Exhaustive finite or bounded, of the model only | 14 specs in `formal/spock`, now with agent actor recovery, hosted approval, hosted timers (#758) and the live change feed |
+| Verus proofs on shipped Rust | Live & Proven | Checked proof, per function | 62 modules listed in `crates/norn-skeleton-guard/verus-obligations.json` |
+| Protocol models | Live & Proven | Exhaustive finite or bounded, of the model only | 16 specs in `formal/spock`, now with hosted fork adoption, agent actor recovery, hosted approval, hosted timers (#758), the wake stored before a hosted save and the live change feed |
 | Laws proved from the actions that write them | Wired / Needs Polish | Checked certificates for the supported fragment | `crates/norn-checker/tests/law_preservation.rs` (#757, #776). Text, lists, products, rounding and linked reads stay `Unknown`. The commit check stays on |
 | Lean assurance core | Live & Proven | Checked proof of the promise definitions | `verification/assurance`. It does not prove the Rust code |
 | Engine gate and boundary guards | Live & Proven | Runtime enforced in CI | `crates/norn-skeleton-guard` |

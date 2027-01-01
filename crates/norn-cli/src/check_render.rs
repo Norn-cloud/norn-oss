@@ -36,6 +36,22 @@ impl From<crate::authoring::CommandOutput> for CheckRun {
 }
 
 pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring::CommandOutput {
+    render_run_inner(run, format, None)
+}
+
+pub(crate) fn render_run_with_law_gaps(
+    run: CheckRun,
+    format: CheckFormat,
+    limit: usize,
+) -> crate::authoring::CommandOutput {
+    render_run_inner(run, format, Some(limit))
+}
+
+fn render_run_inner(
+    run: CheckRun,
+    format: CheckFormat,
+    law_gaps_limit: Option<usize>,
+) -> crate::authoring::CommandOutput {
     let CheckRun {
         mut output,
         artifacts_json,
@@ -49,6 +65,11 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
     let context = context_json.as_deref().unwrap_or("null");
     let grades = artifacts_json.as_deref().and_then(|artifacts| {
         crate::check_grades::load_with_context(artifacts, context, &output.stdout)
+    });
+    let law_gaps = law_gaps_limit.and_then(|limit| {
+        artifacts_json
+            .as_deref()
+            .map(|artifacts| crate::check_law_gaps::load_with_context(artifacts, context, limit))
     });
     let law_honesty = (format != CheckFormat::Json)
         .then(|| {
@@ -64,22 +85,37 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
         if let Some(sidecar) = &grades {
             output.stdout = crate::check_grades::with_member(&output.stdout, sidecar);
         }
+        if let Some(sidecar) = &law_gaps {
+            output.stdout = crate::check_law_gaps::with_member(&output.stdout, sidecar);
+        }
         return output;
     }
-    output.stdout = render_with(
+    output.stdout = render_with_law_gaps(
         &output.stdout,
         format,
         law_honesty.as_deref(),
         grades.as_ref(),
+        law_gaps.as_ref(),
     );
     output
 }
 
+#[cfg(test)]
 fn render_with(
     raw: &str,
     format: CheckFormat,
     law_honesty: Option<&[LawHonestyEntry]>,
     grades: Option<&Value>,
+) -> String {
+    render_with_law_gaps(raw, format, law_honesty, grades, None)
+}
+
+fn render_with_law_gaps(
+    raw: &str,
+    format: CheckFormat,
+    law_honesty: Option<&[LawHonestyEntry]>,
+    grades: Option<&Value>,
+    law_gaps: Option<&Value>,
 ) -> String {
     if format == CheckFormat::Json {
         return raw.to_owned();
@@ -101,8 +137,26 @@ fn render_with(
     let admitted = admitted && !grades.is_some_and(crate::check_grades::refused);
     let summaries = Summaries::of(&report, law_honesty, grades);
     match format {
-        CheckFormat::Compact => compact(&report, admitted, &findings, &summaries).to_string(),
-        CheckFormat::Text | CheckFormat::Json => text(&report, admitted, &findings, &summaries),
+        CheckFormat::Compact => {
+            let mut value = compact(&report, admitted, &findings, &summaries);
+            if let (Some(map), Some(sidecar)) = (value.as_object_mut(), law_gaps) {
+                map.insert(
+                    "lawGapsSummary".to_owned(),
+                    crate::check_law_gaps::summary(sidecar),
+                );
+            }
+            value.to_string()
+        }
+        CheckFormat::Text | CheckFormat::Json => {
+            let mut rendered = text(&report, admitted, &findings, &summaries);
+            if let Some(sidecar) = law_gaps {
+                for line in crate::check_law_gaps::lines(sidecar) {
+                    rendered.push('\n');
+                    rendered.push_str(&line);
+                }
+            }
+            rendered
+        }
     }
 }
 
@@ -1168,6 +1222,84 @@ mod tests {
                     .map_or(0, Vec::len),
                 usize::from(untied)
             );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn law_gaps_sidecar_rendering_and_default_invariance() {
+        crate::test_support::assert_hegel(16, |tc| {
+            let survived_count = tc.draw(gs::integers::<u64>().max_value(3));
+            let caught_count = tc.draw(gs::integers::<u64>().max_value(4));
+            let total = survived_count.saturating_add(caught_count);
+            let digest = tc.draw(gs::from_regex("[0-9a-f]{64}").fullmatch(true));
+            let report = json!({
+                "format": "norn-checker-abi/check@1",
+                "admitted": true,
+                "diagnostics": {"format": "norn-checker/diagnostics@1", "diagnostics": []},
+                "receipt": {"artifactSet": {"artifacts": []}},
+                "receiptSha256": digest,
+            });
+            let mut mutants = Vec::new();
+            for i in 0..survived_count {
+                mutants.push(json!({
+                    "actionId": format!("acme.act_{i}"),
+                    "kind": "drop_precondition",
+                    "target": format!("preconditions[{i}]:guard"),
+                    "outcome": "survived",
+                    "reason": "no_law_reads_written_field",
+                }));
+            }
+            let sidecar = json!({
+                "format": norn_checker_wasm::LAW_GAPS_FORMAT,
+                "status": "complete",
+                "summary": {
+                    "totalMutants": total,
+                    "evaluatedMutants": total,
+                    "truncated": false,
+                    "skippedActions": 0,
+                    "unmutatedWrites": 0,
+                    "caughtByLaw": caught_count,
+                    "rejectedElsewhere": 0,
+                    "survived": survived_count,
+                    "invalidMutant": 0,
+                    "unknown": 0,
+                },
+                "mutants": mutants,
+            });
+            let raw = report.to_string();
+            assert_eq!(
+                super::render_with(&raw, CheckFormat::Text, None, None),
+                super::render_with_law_gaps(&raw, CheckFormat::Text, None, None, None)
+            );
+            assert_eq!(
+                super::render_with(&raw, CheckFormat::Compact, None, None),
+                super::render_with_law_gaps(&raw, CheckFormat::Compact, None, None, None)
+            );
+            let text_out =
+                super::render_with_law_gaps(&raw, CheckFormat::Text, None, None, Some(&sidecar));
+            assert!(text_out.contains("lawGaps: complete"), "{text_out}");
+            assert_eq!(
+                text_out.contains("  survived: acme.act_0"),
+                survived_count > 0
+            );
+            let compact_out =
+                super::render_with_law_gaps(&raw, CheckFormat::Compact, None, None, Some(&sidecar));
+            let compact_val: Value = serde_json::from_str(&compact_out)?;
+            assert_eq!(
+                compact_val["lawGapsSummary"]["format"],
+                json!(norn_checker_wasm::LAW_GAPS_FORMAT)
+            );
+            assert_eq!(
+                compact_val["lawGapsSummary"]["survivedMutants"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(usize::try_from(survived_count).unwrap_or(usize::MAX))
+            );
+            let json_out = crate::check_law_gaps::with_member(&raw, &sidecar);
+            let json_val: Value = serde_json::from_str(&json_out)?;
+            assert_eq!(json_val["lawGaps"], sidecar);
+            assert_eq!(json_val["receiptSha256"], report["receiptSha256"]);
             Ok(())
         });
     }

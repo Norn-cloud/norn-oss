@@ -34,6 +34,10 @@ export function checkProtocols() {
     ["overlay", "abort_leak", "step_property", 0],
     ["outbox", "outbox_paths", "ok", 4],
     ["outbox", "fence_bypass", "step_property", 0],
+    ["search-deletions", "deletion_paths", "ok", 3],
+    ["search-deletions", "cleared_marker", "invariant", 0],
+    ["search-deletions", "lowered_marker", "invariant", 0],
+    ["search-deletions", "raised_marker", "invariant", 0],
   ];
   for (const [file, model, outcome, witnesses] of checks) {
     const spec = fileURLToPath(new URL("models/" + file + ".spock", import.meta.url));

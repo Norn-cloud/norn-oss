@@ -11,6 +11,7 @@ pub mod classification;
 mod codec;
 mod compression;
 pub use compression::PayloadLimit;
+mod bucket_sums;
 pub mod compute;
 mod count_groups;
 mod definition_scope;
@@ -42,6 +43,9 @@ mod identity;
 pub mod install_backfill;
 pub mod invariant;
 mod kept_count;
+mod kept_tally;
+pub use bucket_sums::Totals;
+pub use kept_tally::{AMOUNT_BYTES, TallyPlan};
 pub mod lake_store;
 mod link_guard;
 mod link_lineage;
@@ -114,7 +118,7 @@ pub use definition_scope::{
     observed_tombstone_record_type,
 };
 pub use error::CellError;
-pub use fork::{ForkEngine, ForkPin, ForkState, StoreImage, adopt_fork};
+pub use fork::{ForkEngine, ForkPin, ForkState, StoreImage, adopt_fork, adopt_hosted_fork};
 pub use fork_evidence::{verify_main_export_record, verify_main_receipt};
 pub use function_receipt::ResultAuthority;
 pub use history::{
