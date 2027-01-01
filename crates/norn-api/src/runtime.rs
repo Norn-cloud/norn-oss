@@ -164,6 +164,7 @@ pub struct CellRuntime<E: SqlEngine> {
     installs: std::sync::atomic::AtomicU64,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
+    pub(crate) fork_mentions: std::sync::Mutex<Option<Arc<crate::fork_plan::Mentions>>>,
 }
 
 fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
@@ -471,9 +472,14 @@ impl<E: SqlEngine> CellRuntime<E> {
             policy.refresh(&store)?;
         }
         let clock = Arc::new(ManualClock::at(clock_ms));
-        let mut host = DevHost::from_store(store, scope, echo_payload)?
-            .with_authorizer(policy.clone())
-            .with_clock(Arc::clone(&clock));
+        let in_fork = store.fork_pin().is_some();
+        let host = DevHost::from_store(store, scope, echo_payload)?;
+        let host = if in_fork {
+            host.with_authorizer(crate::fork_gate::InFork(policy.clone()))
+        } else {
+            host.with_authorizer(policy.clone())
+        };
+        let mut host = host.with_clock(Arc::clone(&clock));
         if let Some(pack) = compiled_pack {
             host = host.with_compiled_pack(pack);
         }
@@ -490,6 +496,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             installs: std::sync::atomic::AtomicU64::default(),
             marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
+            fork_mentions: std::sync::Mutex::default(),
         })
     }
 
