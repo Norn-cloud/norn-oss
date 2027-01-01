@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceLink, ObjectTypeName, ScopeRef,
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceLink, Multiplicity, ObjectTypeName,
+    ScopeRef,
 };
 use serde_json::Value;
 
@@ -30,7 +31,6 @@ struct Link<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ends {
     to_one: bool,
-    from_one: bool,
     required: bool,
 }
 
@@ -40,10 +40,6 @@ impl Ends {
             (
                 asked.to_one && !self.to_one,
                 "can lead to several records instead of one",
-            ),
-            (
-                asked.from_one && !self.from_one,
-                "can come from several records instead of one",
             ),
             (
                 asked.required && !self.required,
@@ -57,26 +53,22 @@ impl Ends {
 
 impl<'a> Link<'a> {
     fn stated(link: &'a Value) -> Option<Self> {
-        let one = |end: &str| at(link, end).as_str() == Some("one");
         Some(Self {
             id: at(link, "/id").as_str()?,
             target: at(link, "/target").as_str()?,
             ends: Ends {
-                to_one: one("/cardinality/to"),
-                from_one: one("/cardinality/from"),
+                to_one: at(link, "/cardinality/to").as_str() == Some("one"),
                 required: at(link, "/cardinality/required") == &Value::Bool(true),
             },
         })
     }
 
     fn asked(link: &'a InterfaceLink) -> Self {
-        let one = |end| end == norn_ir::Multiplicity::One;
         Self {
             id: link.id.as_str(),
             target: link.target.as_str(),
             ends: Ends {
-                to_one: one(link.cardinality.to),
-                from_one: one(link.cardinality.from),
+                to_one: link.cardinality.to == Multiplicity::One,
                 required: link.cardinality.required,
             },
         }

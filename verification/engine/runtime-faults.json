@@ -1859,7 +1859,7 @@
             {
               "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
               "before": "asked.to_one && !self.to_one,",
-              "after": "asked.to_one && !self.to_one && asked.from_one,"
+              "after": "asked.to_one && !self.to_one && asked.required,"
             }
           ]
         },
@@ -1902,7 +1902,7 @@
         "interface-findings-are-merged": {
           "suite": "interface_links",
           "test": "a_change_answers_only_for_what_it_breaks",
-          "failure": "only what is new: 0 3 0",
+          "failure": "only what is new: 0 5 0",
           "edits": [
             {
               "path": "crates/norn-checker/src/entity_artifacts.rs",

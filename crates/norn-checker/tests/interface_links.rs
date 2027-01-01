@@ -11,6 +11,7 @@ const DISJOINT: &str = "interface.validation.disjoint_violation";
 const TARGET: &str = "object_type.validation.interface_link_target_mismatch";
 const WIDENS: &str = "object_type.validation.interface_link_widens_cardinality";
 const MISSING: &str = "object_type.validation.missing_interface_link";
+const STATED: usize = 0b101;
 const ASKED: &str = "sample.Asked";
 const HOLDER: &str = "sample.Holder";
 const ABOVE: &str = "sample.Above";
@@ -142,7 +143,7 @@ fn told(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSet<(
             continue;
         }
         let named = finding.artifact_id.unwrap_or_default();
-        let at = finding.span.map(|span| span.pointer).unwrap_or_default();
+        let at = finding.span.map_or_default(|span| span.pointer);
         let mut every = artifacts.iter().chain(base);
         let place = every
             .find(|artifact| artifact.artifact_id == named)
@@ -194,7 +195,7 @@ fn a_link_stays_within_the_link_its_interface_asks_for() {
                 expected.extend((asks & 4 != 0).then_some(MISSING));
             } else {
                 expected.extend((kind != wanted).then_some(TARGET));
-                expected.extend((asks & !has != 0).then_some(WIDENS));
+                expected.extend((asks & !has & STATED != 0).then_some(WIDENS));
             }
             let case = format!("{route:?} {place:?} {target} {wanted} {asks} {has}");
             let types = holder(&[(ASKED, route)], place.map(|place| (place, &own)));
@@ -319,7 +320,7 @@ fn a_change_answers_only_for_what_it_breaks() {
             "links": [{"id": "more__other", "target": "sample.Other", "cardinality": cardinality(0)}]
         }});
         let harmless = envelope("sample.a_harmless_one", "entity", &added);
-        let broken = (after & !has & !before).count_ones();
+        let broken = (after & !has & !before & STATED).count_ones();
         let found = (count(&[asked(after)]), count(&[harmless]));
         let expected = (usize::try_from(broken).unwrap_or(usize::MAX), 0);
         assert_eq!(found, expected, "only what is new: {before} {after} {has}");
