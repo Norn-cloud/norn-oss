@@ -191,6 +191,7 @@
     "scripts/ci/fixtures.ts",
     "scripts/ci/foundation-check.ts",
     "scripts/ci/guard-suite.ts",
+    "scripts/ci/hosted-forks.ts",
     "scripts/ci/install-githooks.ts",
     "scripts/ci/install-mbx.ts",
     "scripts/ci/install-moon.ts",

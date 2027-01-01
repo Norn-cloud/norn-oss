@@ -750,8 +750,12 @@ fn dispatch<E: SqlEngine>(
     let fired = if permitted.is_err() {
         Err(Unfired::NotPermitted)
     } else {
-        let kernel_call =
-            build_timer_call(host, (target, action, &contract), (delivery, due), now)?;
+        let kernel_call = build_timer_call(
+            host,
+            (target, action, &contract),
+            (delivery, due),
+            (now, cell.owner().world()),
+        )?;
         commit_timer_delivery(
             host,
             cell,
@@ -864,7 +868,7 @@ fn build_timer_call<'a, E: SqlEngine>(
     host: &DevHost<E>,
     (retained, action, contract): (&'a RetainedAction, &'a ActionRoot, &ActionContractV2),
     (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
-    now: LogicalTime,
+    (now, world): (LogicalTime, World),
 ) -> Result<ActionCall<'a>, Refusal> {
     let linked = link_derived_bindings(action);
     let bound_ids = contract
@@ -905,7 +909,7 @@ fn build_timer_call<'a, E: SqlEngine>(
         turn: DecisionTurn {
             id: key,
             now,
-            world: World::Main,
+            world,
             consumes: Some(due.consumed()),
         },
         trace: None,
