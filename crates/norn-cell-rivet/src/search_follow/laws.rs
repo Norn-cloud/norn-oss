@@ -612,6 +612,32 @@ fn following_ends_although_saves_go_on_and_catches_up_with_slower_ones() -> Resu
 }
 
 #[test]
+fn following_ends_although_every_answer_starts_a_rebuild() -> Result<()> {
+    crate::check_oracle([Save::NewDefinitions, Save::Restore(1)], |change| {
+        now(async {
+            let store = Arc::new(Dying::default());
+            store.live(usize::MAX);
+            let service = service(&store)?;
+            let cell = std::cell::RefCell::new(filled(10..30));
+            let answers = std::cell::Cell::new(0_usize);
+            let ask = |followed: Option<Followed>| {
+                answers.set(answers.get().saturating_add(1));
+                let changes = cell.borrow().changes(followed.as_ref());
+                cell.borrow_mut().save(change);
+                let endless = SearchError::Storage("the cell is asked for ever".to_owned());
+                std::future::ready((answers.get() < 10).then_some(changes).ok_or(endless))
+            };
+            service.follow(ask).await?;
+            let stored = service.load_manifest().await?.context("no manifest")?;
+            ensure!(whole(&stored.manifest).is_err(), "the index is finished");
+            let cell = cell.take();
+            follow(&store, &cell, usize::MAX).await?;
+            holds_exactly(&store, &cell).await
+        })
+    })
+}
+
+#[test]
 fn a_file_that_a_rebuild_replaced_is_no_damage() -> Result<()> {
     crate::check_oracle([Save::NewDefinitions, Save::Restore(3)], |change| {
         now(async {

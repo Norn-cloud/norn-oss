@@ -163,7 +163,7 @@ impl SearchActorService {
             }
             self.recovered.store(!start_over, Ordering::Release);
         }
-        let mut goal = None;
+        let (mut goal, mut rebuilt) = (None, false);
         loop {
             let current = self.load_manifest().await?;
             let followed = current
@@ -176,6 +176,7 @@ impl SearchActorService {
             let fixed = goal.filter(|_| !listing && !changes.from_start);
             let reached = fixed.unwrap_or(now.head);
             goal = Some(reached);
+            let rebuilt_again = changes.from_start && std::mem::replace(&mut rebuilt, true);
             let moved = followed.as_ref() != Some(&now);
             if moved {
                 self.apply(current, changes).await?;
@@ -185,7 +186,7 @@ impl SearchActorService {
                 start_over = false;
                 self.recovered.store(true, Ordering::Release);
             }
-            if now.listed_to.is_none() && now.through >= reached {
+            if rebuilt_again || (now.listed_to.is_none() && now.through >= reached) {
                 return Ok(());
             }
             if !moved {
