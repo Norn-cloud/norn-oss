@@ -221,10 +221,11 @@ mod tests {
         STILL_STARTS, UNREAD_KEEPS_RUNNING, UNREAD_STAYS_IN_BASE, WITHOUT_EFFECT,
     };
     use crate::authz::Authorizer;
+    use crate::live::LiveCell as _;
     use crate::object_query::ObjectQueryParams;
     use crate::policy::{LocalActor, with_actor};
     use crate::principal::AttrValue;
-    use crate::route_table::{ROUTE_TABLE, installing};
+    use crate::route_table::{ROUTE_TABLE, RouteEffect, installing};
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
@@ -1841,7 +1842,7 @@ mod tests {
                 })
                 .collect::<String>();
             let version = said(runtime.active_definitions_version())?;
-            let installs = runtime.installs();
+            let (installs, position) = (runtime.installs(), runtime.position());
             let _answer = runtime.dispatch(
                 &HttpRequest {
                     method: route.method.to_owned(),
@@ -1863,6 +1864,10 @@ mod tests {
             assert!(
                 !counted || installing(route.method, &path).is_some(),
                 "{path}"
+            );
+            assert!(
+                route.effect != RouteEffect::Reads || runtime.position() == position,
+                "{path} is listed as a read and saved something"
             );
             installed |= counted;
         }

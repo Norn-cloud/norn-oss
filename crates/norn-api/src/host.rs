@@ -291,19 +291,12 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn serving(&self) -> Result<Serving, Refusal> {
         Ok(Serving::of(self.cell()?.owner().model()))
     }
-    #[must_use]
-    pub fn with_pseudonym_secret(mut self, secret: Option<&[u8]>) -> Self {
-        self.pseudonyms =
-            secret.and_then(|secret| crate::privacy::PseudonymKey::derive(secret, &self.scope));
-        self
-    }
-    pub fn set_pseudonym_secret(&mut self, secret: Option<&[u8]>) {
-        self.pseudonyms =
-            secret.and_then(|secret| crate::privacy::PseudonymKey::derive(secret, &self.scope));
-    }
-    #[must_use]
-    pub const fn has_pseudonym_key(&self) -> bool {
-        self.pseudonyms.is_some()
+    #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+    pub(crate) fn use_pseudonym_secret(
+        &mut self,
+        secret: &crate::pseudonym_secret::PseudonymSecret,
+    ) {
+        self.pseudonyms = Some(crate::privacy::PseudonymKey::derive(secret, &self.scope));
     }
     pub(crate) const fn pseudonym_key(&self) -> Option<&crate::privacy::PseudonymKey> {
         self.pseudonyms.as_ref()

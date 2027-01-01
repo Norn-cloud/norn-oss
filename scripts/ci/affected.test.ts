@@ -2578,6 +2578,11 @@ describe("GraphDrift", () => {
             rootGlobs: ["/scripts/ci/reconcile-tests.ts", "src/**/*.ts", "test/**/*.ts"],
           },
           {
+            projectDir: "packages/norn-lang",
+            taskId: "lang:test",
+            rootGlobs: ["/scripts/ci/lang-tests.ts", "src/**/*.ts", "test/**/*.ts"],
+          },
+          {
             projectDir: "apps/studio",
             taskId: "studio:ui-gates",
             rootGlobs: ["scripts/check-studio-ui.ts", "scripts/check-studio-surfaces.ts", "test/studio-ui-gates.test.ts"],

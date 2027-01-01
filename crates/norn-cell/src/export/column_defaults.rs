@@ -47,7 +47,7 @@ impl ColumnDefaults {
         if HashProfile::Norn1.hash_canonical_bytes(bytes) != hash {
             return refused("isn't the one its manifest names");
         }
-        let Ok(read) = serde_json::from_slice::<Self>(bytes) else {
+        let Ok(read) = crate::codec::from_json_bytes::<Self>(bytes) else {
             return refused("can't be read");
         };
         if read.format != FORMAT || canonical_json(&read)?.as_bytes() != bytes {

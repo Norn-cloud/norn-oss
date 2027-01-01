@@ -3,6 +3,7 @@ use norn_ir::canonical::HashProfile;
 use norn_ir::{PropertyKind, RuntimeValue as Value};
 use norn_projections::{PropertyColumn, ValueEncoding};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::engine::{MAX_SAFE_INTEGER, SqlValue};
 use crate::error::CellError;
@@ -110,6 +111,11 @@ pub(crate) fn canonical_json<T: Serialize + ?Sized>(value: &T) -> Result<String,
     let bytes = norn_ir::canonical::canonical_json_of(value)?;
     Ok(String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+}
+
+pub(crate) fn from_json_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    let text = str::from_utf8(bytes).map_err(serde::de::Error::custom)?;
+    serde_json::from_str(text)
 }
 
 pub(crate) fn canonical_json_and_hash<T: Serialize + ?Sized>(

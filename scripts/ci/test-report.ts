@@ -18,13 +18,14 @@ import {
 import { SHARD_1_CRATES } from "./affected.ts"
 import { REPO, type RustTestCase, type TsPackage, type WorkspaceTestInventory, scanWorkspaceTests } from "./test-tiers.ts"
 
-export const SUITES = ["rust:tests-1", "rust:tests-2", "authoring:suite", "sdk:test", "reconcile:test"] as const
+export const SUITES = ["rust:tests-1", "rust:tests-2", "authoring:suite", "sdk:test", "reconcile:test", "lang:test"] as const
 export type Suite = (typeof SUITES)[number]
 
 const TS_SUITES: Readonly<Record<TsPackage, Suite>> = {
   authoring: "authoring:suite",
   sdk: "sdk:test",
   reconcile: "reconcile:test",
+  lang: "lang:test",
 }
 
 export const GATED: Readonly<Record<string, string>> = {
