@@ -41,6 +41,16 @@ pub struct SearchManifest {
     pub tombstones: BTreeMap<(String, String), u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followed: Option<Followed>,
+    #[serde(default, skip_serializing_if = "unbuilt")]
+    pub rebuilds: u64,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+const fn unbuilt(rebuilds: &u64) -> bool {
+    *rebuilds == 0
 }
 
 impl SearchManifest {
@@ -169,7 +179,13 @@ impl SearchManifest {
                 .iter()
                 .any(|old| old.object_path == entry.object_path)
         });
-        if keeps_a_segment && next.frontier_commit_seq < self.frontier_commit_seq {
+        let rebuilt = next.rebuilds == self.rebuilds.saturating_add(1);
+        if next.rebuilds != self.rebuilds && (!rebuilt || keeps_a_segment) {
+            return Err(SearchError::InvalidManifest(
+                "a rebuild counts up by one and keeps no segment".to_owned(),
+            ));
+        }
+        if !rebuilt && next.frontier_commit_seq < self.frontier_commit_seq {
             return Err(SearchError::InvalidManifest(format!(
                 "manifest frontier_commit_seq regressed from {} to {}",
                 self.frontier_commit_seq, next.frontier_commit_seq

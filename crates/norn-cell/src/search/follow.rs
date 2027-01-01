@@ -17,6 +17,7 @@ const FILTER_BYTES: usize = 256;
 #[serde(deny_unknown_fields)]
 pub struct Followed {
     pub through: u64,
+    pub head: u64,
     pub receipt: String,
     pub definitions: String,
     #[serde(default)]
@@ -45,6 +46,7 @@ pub struct SearchChanges {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnswerLimits {
+    pub receipts: usize,
     pub records: usize,
     pub bytes: usize,
 }
@@ -52,6 +54,7 @@ pub struct AnswerLimits {
 impl Default for AnswerLimits {
     fn default() -> Self {
         Self {
+            receipts: 1_024,
             records: 1_024,
             bytes: 524_288,
         }
@@ -176,10 +179,16 @@ impl<E: SqlEngine> Gathering<'_, E> {
             }
             for (place, row) in rows.iter().enumerate() {
                 let document = documents.remove(&place);
-                let bytes = document.as_ref().map_or_else(
-                    || row.object_type.len().saturating_add(row.object_id.len()),
-                    |(_, bytes)| *bytes,
-                );
+                let removed = (document.is_none()
+                    && self.reader.model().has_type(&row.object_type))
+                .then(|| self.removed(row, records.get(&place)))
+                .transpose()?;
+                let bytes = match (&document, &removed) {
+                    (Some((_, bytes)), _) => *bytes,
+                    (None, Some(removed)) => serde_json::to_string(removed)?.len(),
+                    (None, None) => 0,
+                }
+                .saturating_add(1);
                 if !self.has_room(bytes) {
                     return Ok(taken);
                 }
@@ -189,24 +198,27 @@ impl<E: SqlEngine> Gathering<'_, E> {
                     document.doc_id = u32::try_from(self.documents.len())
                         .map_err(|_err| CellError::OutOfRange("doc_id"))?;
                     self.documents.push(document);
-                } else if self.reader.model().has_type(&row.object_type) {
-                    self.removed.push(Removed {
-                        object_type: row.object_type.clone(),
-                        object_id: row.object_id.clone(),
-                        version: match records.get(&place) {
-                            Some(record) => record.version,
-                            None => row.version.max(self.reader.version(
-                                MAIN_WORLD,
-                                &row.object_type,
-                                &row.object_id,
-                            )?),
-                        },
-                    });
                 }
+                self.removed.extend(removed);
                 taken = taken.saturating_add(1);
             }
         }
         Ok(taken)
+    }
+
+    fn removed(&self, row: &Row, record: Option<&ObjectRecord>) -> Result<Removed, CellError> {
+        let last = |row: &Row| {
+            self.reader
+                .version(MAIN_WORLD, &row.object_type, &row.object_id)
+        };
+        Ok(Removed {
+            object_type: row.object_type.clone(),
+            object_id: row.object_id.clone(),
+            version: match record {
+                Some(record) => record.version,
+                None => row.version.max(last(row)?),
+            },
+        })
     }
 
     fn written_since(
@@ -214,6 +226,7 @@ impl<E: SqlEngine> Gathering<'_, E> {
         (mut through, mut skipped): (u64, usize),
         head: u64,
     ) -> Result<(u64, usize), CellError> {
+        let mut read = 0_usize;
         while through < head {
             let receipts = self.reader.receipts_after(through, RECEIPTS_TOGETHER)?;
             if receipts.is_empty() {
@@ -223,6 +236,10 @@ impl<E: SqlEngine> Gathering<'_, E> {
                 });
             }
             for receipt in receipts {
+                if read >= self.limits.receipts.max(1) {
+                    return Ok((through, skipped));
+                }
+                read = read.saturating_add(1);
                 if receipt.body.world == MAIN_WORLD {
                     let rows: Vec<Row> = receipt
                         .body
@@ -307,11 +324,9 @@ impl<E: SqlEngine> HostStore<E> {
                 .map_or_else(String::new, |(version, hash)| format!("{version}:{hash}"));
             let head = reader.head_commit_seq()?;
             let known =
-                followed.filter(|known| known.definitions == definitions && known.through <= head);
+                followed.filter(|known| known.definitions == definitions && known.head <= head);
             let known = match known {
-                Some(known) if receipt_hash(&reader, known.through)? == known.receipt => {
-                    Some(known)
-                }
+                Some(known) if receipt_hash(&reader, known.head)? == known.receipt => Some(known),
                 Some(_) | None => None,
             };
             let mut gathering = Gathering {
@@ -342,7 +357,8 @@ impl<E: SqlEngine> HostStore<E> {
                 complete: through == head && listed_to.is_none(),
                 now: Followed {
                     through,
-                    receipt: receipt_hash(&gathering.reader, through)?,
+                    head,
+                    receipt: receipt_hash(&gathering.reader, head)?,
                     definitions,
                     rows_of_next,
                     listed_to,

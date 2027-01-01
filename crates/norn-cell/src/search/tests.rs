@@ -85,6 +85,7 @@ fn base_manifest(
 ) -> SearchManifest {
     SearchManifest {
         followed: None,
+        rebuilds: 0,
         format: MANIFEST_FORMAT.to_owned(),
         generation: 1,
         parent_manifest_sha256: None,

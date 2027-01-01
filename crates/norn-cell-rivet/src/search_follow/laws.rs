@@ -8,7 +8,7 @@ use super::*;
 use crate::blob_store::{
     BlobError, DisaggregatedBlobStore, InMemoryBlobStore, ObjectVersion, StorageScope,
 };
-use crate::search_actor::{SEARCH_DEFAULT_CACHE_BYTES, resolve_live_doc_refs};
+use crate::search_actor::SEARCH_DEFAULT_CACHE_BYTES;
 
 const KIND: &str = "shelf.Note";
 const PAGE: usize = 2;
@@ -97,12 +97,14 @@ enum Save {
     Put(u8),
     Delete(u8),
     NewDefinitions,
+    Restore(usize),
 }
 
 #[derive(Clone, Default)]
 struct ModelCell {
-    written: Vec<(u8, u64, bool)>,
+    written: Vec<(u8, u64, bool, u64)>,
     definitions: u64,
+    made: u64,
 }
 
 impl ModelCell {
@@ -111,18 +113,24 @@ impl ModelCell {
             let earlier = self.written.iter().filter(|(of, ..)| *of == record);
             u64::try_from(earlier.count()).map_or(u64::MAX, |count| count.saturating_add(1))
         };
+        self.made = self.made.saturating_add(1);
+        let made = self.made;
         match save {
-            Save::Put(record) => self.written.push((record, version(record), true)),
-            Save::Delete(record) => self.written.push((record, version(record), false)),
+            Save::Put(record) => self.written.push((record, version(record), true, made)),
+            Save::Delete(record) => self.written.push((record, version(record), false, made)),
             Save::NewDefinitions => self.definitions = self.definitions.saturating_add(1),
+            Save::Restore(lost) => {
+                let kept = self.written.len().saturating_sub(lost);
+                self.written.truncate(kept);
+            }
         }
     }
 
-    fn held(&self) -> BTreeMap<String, u64> {
+    fn held(&self) -> BTreeMap<String, (u64, String)> {
         let mut held = BTreeMap::new();
-        for (record, version, there) in &self.written {
+        for (record, version, there, made) in &self.written {
             if *there {
-                held.insert(format!("n{record}"), *version);
+                held.insert(format!("n{record}"), (*version, format!("text {made}")));
             } else {
                 held.remove(&format!("n{record}"));
             }
@@ -130,10 +138,21 @@ impl ModelCell {
         held
     }
 
+    fn receipt(&self, at: u64) -> String {
+        let place = usize::try_from(at).ok().and_then(|at| at.checked_sub(1));
+        place
+            .and_then(|place| self.written.get(place))
+            .map_or_else(String::new, |(.., made)| made.to_string())
+    }
+
     fn changes(&self, followed: Option<&Followed>) -> SearchChanges {
         let saved = u64::try_from(self.written.len()).unwrap_or(u64::MAX);
         let definitions = self.definitions.to_string();
-        let known = followed.filter(|known| known.definitions == definitions);
+        let known = followed.filter(|known| {
+            known.definitions == definitions
+                && known.head <= saved
+                && self.receipt(known.head) == known.receipt
+        });
         let held = self.held();
         let (through, listed_to, touched): (u64, _, Vec<String>) = match known {
             Some(known) if known.listed_to.is_none() => {
@@ -158,7 +177,8 @@ impl ModelCell {
             complete: through == saved && listed_to.is_none(),
             now: Followed {
                 through,
-                receipt: through.to_string(),
+                head: saved,
+                receipt: self.receipt(saved),
                 definitions,
                 rows_of_next: 0,
                 listed_to,
@@ -167,20 +187,20 @@ impl ModelCell {
             removed: Vec::new(),
         };
         for name in touched {
-            let Some(version) = held.get(&name) else {
+            let Some((version, text)) = held.get(&name) else {
                 let last = self
                     .written
                     .iter()
                     .rfind(|(record, ..)| format!("n{record}") == name);
                 changes.removed.push(Removed {
                     object_type: KIND.to_owned(),
-                    version: last.map_or(0, |(_, version, _)| *version),
+                    version: last.map_or(0, |(_, version, ..)| *version),
                     object_id: name,
                 });
                 continue;
             };
             let doc_id = u32::try_from(changes.documents.len()).unwrap_or(u32::MAX);
-            let fields = BTreeMap::from([("title".to_owned(), format!("{name} {version}"))]);
+            let fields = BTreeMap::from([("title".to_owned(), text.clone())]);
             changes.documents.push(SearchDocument {
                 doc_id,
                 object_type: KIND.to_owned(),
@@ -214,17 +234,28 @@ async fn follow(store: &Arc<Dying>, cell: &ModelCell, last: usize) -> Result<()>
     let ask = |followed: Option<Followed>| {
         std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
     };
-    Ok(service(store)?.follow(ask).await?)
+    let service = service(store)?;
+    service.follow(ask).await?;
+    Ok(service.merge_small(&Mutex::default()).await?)
 }
 
 async fn holds_exactly(store: &Arc<Dying>, cell: &ModelCell) -> Result<()> {
     store.live(usize::MAX);
     let service = service(store)?;
     let stored = service.load_manifest().await?.context("no manifest")?;
-    let segments = service.load_segment_headers(&stored.manifest).await?;
-    let found: BTreeMap<String, u64> = resolve_live_doc_refs(&segments, &stored.manifest)
+    let held = stored.manifest.segments.len();
+    ensure!(
+        held < SEGMENTS_TOGETHER.saturating_mul(2),
+        "{held} segments stay"
+    );
+    let found: BTreeMap<String, (u64, String)> = service
+        .collect_live_documents(&stored.manifest)
+        .await?
         .into_iter()
-        .map(|((_, id), live)| (id, live.version))
+        .map(|document| {
+            let text = document.text_fields.into_values().collect();
+            (document.object_id, (document.version, text))
+        })
         .collect();
     ensure!(
         found == cell.held(),
@@ -274,6 +305,7 @@ fn an_index_stopped_at_any_call_follows_its_cell_again() -> Result<()> {
         Save::Put(2),
         Save::Delete(0),
         Save::NewDefinitions,
+        Save::Restore(1),
     ];
     let mut plans: Vec<(Vec<Save>, Vec<Save>)> = Vec::new();
     for first in saves {
@@ -286,6 +318,17 @@ fn an_index_stopped_at_any_call_follows_its_cell_again() -> Result<()> {
     plans.push((many(0, 20).collect(), many(20, 40).collect()));
     let remade = many(20, 24).chain([Save::NewDefinitions]);
     plans.push((many(0, 20).collect(), remade.collect()));
+    let restored = [Save::Restore(6)].into_iter().chain(many(1, 9));
+    plans.push((many(0, 20).collect(), restored.collect()));
+    plans.push((
+        many(0, 4).collect(),
+        vec![
+            Save::Delete(0),
+            Save::Restore(3),
+            Save::Put(1),
+            Save::Put(2),
+        ],
+    ));
     let mut stops = 0_usize;
     crate::check_oracle(plans, |(before, after)| {
         let made = tokio::runtime::Builder::new_current_thread()
@@ -297,5 +340,27 @@ fn an_index_stopped_at_any_call_follows_its_cell_again() -> Result<()> {
     crate::check_oracle([stops], |stops| {
         ensure!(stops > 500, "only {stops} stops");
         anyhow::Ok(())
+    })
+}
+
+#[test]
+fn a_search_waits_for_its_cell_instead_of_answering_early() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    crate::check_oracle([false, true], |busy| {
+        runtime.block_on(async {
+            let service = Arc::new(service(&Arc::default())?);
+            let turns = Turns::default();
+            let turn = Arc::clone(&turns.follow).lock_owned().await;
+            if !busy {
+                drop(turn);
+            }
+            ensure!(
+                !turns.caught_up(&service).await,
+                "answered without its cell"
+            );
+            anyhow::Ok(())
+        })
     })
 }

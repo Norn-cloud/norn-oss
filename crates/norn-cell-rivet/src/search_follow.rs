@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use norn_cell::MAIN_WORLD;
-use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest};
+use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 use norn_cell::search::segment::{SegmentBuildConfig, SegmentBuilder};
 use norn_cell::search::{AnalyzerPin, Followed, Removed, SearchChanges, SearchError};
 use rivetkit::{Action, Ctx, Handler};
@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::actor::CellActor;
-use crate::search_actor::{LoadedSearchManifest, SearchActorService, SearchCompactRequest};
+use crate::search_actor::{LoadedSearchManifest, SearchActorService};
 
 const QUERY_WAITS: Duration = Duration::from_secs(2);
-const MOST_SEGMENTS: usize = 16;
+const SEGMENTS_TOGETHER: usize = 8;
+const MOST_DELETIONS: usize = 4_096;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ReadSearchChanges {
@@ -39,24 +40,67 @@ impl Handler<ReadSearchChanges> for CellActor {
     }
 }
 
-pub(crate) async fn caught_up(
-    service: &Arc<SearchActorService>,
-    following: &Arc<Mutex<()>>,
-) -> bool {
-    let (service, following) = (Arc::clone(service), Arc::clone(following));
-    let follow = tokio::spawn(async move {
-        let _one = following.lock().await;
-        let ask = |followed| ask_cell(&service, followed);
-        service
-            .follow(ask)
+#[derive(Debug, Default)]
+pub(crate) struct Turns {
+    pub(crate) follow: Arc<Mutex<()>>,
+    merge: Arc<Mutex<()>>,
+}
+
+impl Turns {
+    pub(crate) async fn caught_up(&self, service: &Arc<SearchActorService>) -> bool {
+        let follow = async {
+            let turn = Arc::clone(&self.follow).lock_owned().await;
+            let service = Arc::clone(service);
+            tokio::spawn(async move {
+                let _turn = turn;
+                let ask = |followed| ask_cell(&service, followed);
+                let followed = service.follow(ask).await;
+                followed
+                    .inspect_err(|error| tracing::warn!(%error, "the search index is behind"))
+                    .is_ok()
+            })
             .await
-            .inspect_err(|error| tracing::warn!(%error, "the search index is behind its cell"))
-            .is_ok()
+        };
+        matches!(
+            tokio::time::timeout(QUERY_WAITS, follow).await,
+            Ok(Ok(true))
+        )
+    }
+
+    pub(crate) fn merge_later(&self, service: &Arc<SearchActorService>) {
+        let Ok(turn) = Arc::clone(&self.merge).try_lock_owned() else {
+            return;
+        };
+        let (service, follow) = (Arc::clone(service), Arc::clone(&self.follow));
+        tokio::spawn(async move {
+            let _turn = turn;
+            if let Err(error) = service.merge_small(&follow).await {
+                tracing::warn!(%error, "small search segments stay unmerged");
+            }
+        });
+    }
+}
+
+fn position(manifest: &SearchManifest) -> Option<Followed> {
+    let held = manifest.segments.iter().fold(0_usize, |held, entry| {
+        held.saturating_add(usize::try_from(entry.doc_count).unwrap_or(usize::MAX))
     });
-    matches!(
-        tokio::time::timeout(QUERY_WAITS, follow).await,
-        Ok(Ok(true))
-    )
+    let deletions = manifest.tombstones.len();
+    let crowded = deletions > MOST_DELETIONS && deletions > held;
+    let usable = manifest.check_analyzer().is_ok() && !crowded;
+    manifest.followed.clone().filter(|_| usable)
+}
+
+fn small_tail(segments: &[SegmentManifestEntry]) -> Option<usize> {
+    let (mut from, mut docs) = (segments.len(), 0_u64);
+    for (place, entry) in segments.iter().enumerate().rev() {
+        let size = u64::from(entry.doc_count);
+        if docs > 0 && size > docs.saturating_mul(2) {
+            break;
+        }
+        (from, docs) = (place, docs.saturating_add(size));
+    }
+    (segments.len().saturating_sub(from) >= SEGMENTS_TOGETHER).then_some(from)
 }
 
 async fn ask_cell(
@@ -83,37 +127,102 @@ impl SearchActorService {
     where
         Asked: Future<Output = Result<SearchChanges, SearchError>>,
     {
+        let mut start_over = false;
         if !self.recovered.load(Ordering::Acquire) {
             let _writer = self.coordination.gate.write().await;
-            self.recover_segments(self.load_manifest().await?.as_ref())
-                .await?;
-            self.recovered.store(true, Ordering::Release);
+            let current = self.load_manifest().await?;
+            self.recover_segments(current.as_ref()).await?;
+            if let Some(current) = &current {
+                start_over = self.load_segment_headers(&current.manifest).await.is_err();
+            }
+            self.recovered.store(!start_over, Ordering::Release);
         }
+        let mut goal = None;
         loop {
             let current = self.load_manifest().await?;
             let followed = current
                 .as_ref()
-                .filter(|current| current.manifest.check_analyzer().is_ok())
-                .and_then(|current| current.manifest.followed.clone());
+                .filter(|_| !start_over)
+                .and_then(|current| position(&current.manifest));
             let changes = ask(followed.clone()).await?;
-            let complete = changes.complete;
-            if !complete && followed.as_ref() == Some(&changes.now) {
+            let now = changes.now.clone();
+            let goal = *goal.get_or_insert(now.head);
+            let moved = followed.as_ref() != Some(&now);
+            if moved {
+                self.apply(current, changes).await?;
+                start_over = false;
+                self.recovered.store(true, Ordering::Release);
+            }
+            if now.listed_to.is_none() && now.through >= goal {
+                return Ok(());
+            }
+            if !moved {
                 return Err(SearchError::Storage(
                     "the cell's changes: no progress".to_owned(),
                 ));
             }
-            if followed.as_ref() != Some(&changes.now) {
-                self.apply(current, changes).await?;
-            }
-            if complete {
-                break;
-            }
         }
-        let many = |loaded: LoadedSearchManifest| loaded.manifest.segments.len() > MOST_SEGMENTS;
-        if self.load_manifest().await?.is_some_and(many) {
-            self.compact(&SearchCompactRequest::default()).await?;
+    }
+
+    pub(crate) async fn merge_small(&self, follow: &Mutex<()>) -> Result<(), SearchError> {
+        let Some(LoadedSearchManifest { manifest: seen, .. }) = self.load_manifest().await? else {
+            return Ok(());
+        };
+        let listing = |followed: &Followed| followed.listed_to.is_some();
+        let (Some(from), false) = (
+            small_tail(&seen.segments),
+            seen.followed.as_ref().is_none_or(listing),
+        ) else {
+            return Ok(());
+        };
+        let mut part = seen;
+        let small = part.segments.split_off(from);
+        part.segments.clone_from(&small);
+        let documents = self.collect_live_documents(&part).await?;
+        let merged = if documents.is_empty() {
+            None
+        } else {
+            Some(SegmentBuilder::rebuild_prepared(
+                format!("merge-g{:08}", part.generation),
+                part.analyzer.clone(),
+                part.embedding.clone(),
+                &documents,
+                SegmentBuildConfig::default(),
+            )?)
+        };
+        let _following = follow.lock().await;
+        let _writer = self.coordination.gate.write().await;
+        let Some(current) = self.load_manifest().await? else {
+            return Ok(());
+        };
+        let mut next = current
+            .manifest
+            .next_generation(current.manifest.frontier_commit_seq)?;
+        let Some(from) = next
+            .segments
+            .windows(small.len())
+            .position(|segments| segments == small)
+        else {
+            return Ok(());
+        };
+        let entry = merged
+            .as_ref()
+            .map(|merged| self.segment_entry(merged))
+            .transpose()?;
+        let replaced: Vec<String> = small
+            .iter()
+            .chain(&entry)
+            .map(|entry| entry.object_path.clone())
+            .collect();
+        next.segments
+            .splice(from..from.saturating_add(small.len()), entry);
+        self.recover_segments(Some(&current)).await?;
+        self.stage_segments(&replaced).await?;
+        if let Some(merged) = &merged {
+            self.publish_segment(merged).await?;
         }
-        Ok(())
+        let stored = self.advance_manifest(Some(&current), &next).await?;
+        self.recover_segments(Some(&stored)).await
     }
 
     async fn apply(
@@ -122,6 +231,11 @@ impl SearchActorService {
         changes: SearchChanges,
     ) -> Result<(), SearchError> {
         let _writer = self.coordination.gate.write().await;
+        let read =
+            |loaded: &Option<LoadedSearchManifest>| loaded.as_ref().map(|it| it.sha256.clone());
+        if read(&self.load_manifest().await?) != read(&current) {
+            return Err(SearchError::SnapshotMoved);
+        }
         let mut next = match &current {
             Some(current) => current.manifest.next_generation(changes.now.through)?,
             None => self.first_manifest(changes.now.through),
@@ -131,6 +245,9 @@ impl SearchActorService {
             replaced.extend(next.segments.drain(..).map(|entry| entry.object_path));
             next.tombstones.clear();
             next.analyzer = AnalyzerPin::default();
+            if current.is_some() {
+                next.rebuilds = next.rebuilds.saturating_add(1);
+            }
         }
         next.policy_hash.clone_from(&changes.now.definitions);
         next.followed = Some(changes.now);
@@ -176,6 +293,7 @@ impl SearchActorService {
             segments: Vec::new(),
             tombstones: BTreeMap::new(),
             followed: None,
+            rebuilds: 0,
         }
     }
 

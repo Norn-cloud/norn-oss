@@ -48,13 +48,23 @@ or withheld field is still found by its open text. If the index holds that
 field, only a substring search finds the record.
 
 The search index follows its workspace. Each `POST /v2/search/query` first
-fetches what was saved since the last one. It waits at most two seconds for
-that, and answers `"complete": false` while the index is still behind. Text and
-choice fields are indexed. Marked fields, and records that only some people may
-know about, stay out of the index. New definitions, or an index from an older
-version of the word rules, lead to a full rebuild. `POST /v2/search/index` is
-gone, because nothing else writes to the index. Words match in any letter case
-and with or without Latin accents and Arabic vowel marks.
+fetches what was saved since the last one. If that isn't done within two
+seconds, the query gets a 503 with `search.catching_up`. Send it again: the
+index goes on in the background. A first search, new definitions, a restored
+workspace or a new version of the word rules starts a full rebuild, and large
+workspaces answer 503 until it is done. A query can take longer while small
+parts of the index are being merged or an admin runs `POST /v2/search/compact`.
+
+Text fields are searched, and choice fields can be used in filters. Marked
+fields, and records that only some people may know about, stay out of the index.
+One record adds at most 256 KB of text; fields beyond that are not found.
+Filters match values up to 256 bytes. Text that is changed, deleted or marked
+later is no longer found, but its old copy stays in `NORN_LAKE_DIR` until that
+part of the index is rewritten. Words match in any letter case and with or
+without Latin accents and Arabic vowel marks.
+
+`POST /v2/search/index` is gone, because nothing else writes to the index.
+`GET /v2/search/manifest` no longer names records.
 
 Agent requests require explicit `orgId` and `environmentId` and the rooms
 model. Members can register personal agents under their own JWT subject.

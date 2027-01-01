@@ -354,6 +354,7 @@ impl SearchActorService {
                 segments: vec![entry.clone()],
                 tombstones: BTreeMap::new(),
                 followed: None,
+                rebuilds: 0,
             }
         };
         for tomb in &req.tombstones {
@@ -549,7 +550,7 @@ impl SearchActorService {
             .await
     }
 
-    async fn handle_http(&self, request: Request, complete: bool) -> Response {
+    async fn handle_http(&self, request: Request) -> Response {
         let path = request.uri().path();
         let body = request.body();
         match (request.method().as_str(), path) {
@@ -565,7 +566,7 @@ impl SearchActorService {
                     }
                 };
                 match self.governed_query(&req.query, request.headers()).await {
-                    Ok(response) => json_ok(&SearchAnswer { response, complete }),
+                    Ok(response) => json_ok(&response),
                     Err(err) => search_error_response(&err),
                 }
             }
@@ -593,7 +594,7 @@ impl SearchActorService {
                 Ok(Some(loaded)) => json_rivet_response(
                     200,
                     json!({
-                        "manifest": loaded.manifest,
+                        "manifest": without_records(loaded.manifest),
                         "sha256": loaded.sha256,
                         "eTag": loaded.version.e_tag,
                     })
@@ -1334,7 +1335,7 @@ impl SearchActorService {
         Ok(out)
     }
 
-    async fn collect_live_documents(
+    pub(crate) async fn collect_live_documents(
         &self,
         manifest: &SearchManifest,
     ) -> Result<Vec<SearchDocument>, SearchError> {
@@ -1434,7 +1435,7 @@ impl SearchActorService {
 #[doc = "`pub struct SearchActor`"]
 pub struct SearchActor {
     service: Arc<SearchActorService>,
-    following: Arc<tokio::sync::Mutex<()>>,
+    turns: crate::search_follow::Turns,
 }
 
 #[async_trait::async_trait]
@@ -1454,7 +1455,7 @@ impl Actor for SearchActor {
             .map_err(|err| anyhow!("init search actor service: {err}"))?;
         Ok(Self {
             service: Arc::new(service),
-            following: Arc::default(),
+            turns: crate::search_follow::Turns::default(),
         })
     }
 
@@ -1468,9 +1469,21 @@ impl Actor for SearchActor {
             Ok(actor) => actor,
             Err(refused) => return Ok((*refused).into()),
         };
-        let complete = req.uri().path() == "/v2/search/query"
-            && crate::search_follow::caught_up(&self.service, &self.following).await;
-        Ok(self.service.handle_http(req, complete).await.into())
+        if req.uri().path() != "/v2/search/query" {
+            let _following = self.turns.follow.lock().await;
+            return Ok(self.service.handle_http(req).await.into());
+        }
+        if !self.turns.caught_up(&self.service).await {
+            return Ok(json_refusal_rivet_response(
+                503,
+                "search.catching_up",
+                "the search index is catching up with the latest saves; send the search again",
+            )
+            .into());
+        }
+        let answer = self.service.handle_http(req).await;
+        self.turns.merge_later(&self.service);
+        Ok(answer.into())
     }
 }
 
@@ -1589,11 +1602,10 @@ fn encode_trigram_hex(tri: [u8; 3]) -> String {
     format!("{b0:02x}{b1:02x}{b2:02x}")
 }
 
-#[derive(Serialize)]
-struct SearchAnswer {
-    #[serde(flatten)]
-    response: SearchResponse,
-    complete: bool,
+fn without_records(mut manifest: SearchManifest) -> SearchManifest {
+    manifest.followed = None;
+    manifest.tombstones.clear();
+    manifest
 }
 
 fn json_ok<T: Serialize>(value: &T) -> Response {

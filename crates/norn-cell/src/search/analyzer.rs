@@ -24,6 +24,7 @@ const fn silent(symbol: char) -> bool {
 
 const fn one_spelling(symbol: char) -> char {
     match symbol {
+        'ς' => 'σ',
         'ٱ' => 'ا',
         'ى' | 'ی' => 'ي',
         'ة' => 'ه',
@@ -52,7 +53,8 @@ pub fn fold(text: &str) -> String {
         .nfkd()
         .filter(|symbol| !silent(*symbol))
         .map(one_spelling)
-        .collect()
+        .collect::<String>()
+        .replace('ß', "ss")
 }
 
 fn without_article(word: &str) -> &str {
