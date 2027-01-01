@@ -4,7 +4,7 @@ use std::path::Path;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ImplItem, Item, Stmt, Type};
 
-use crate::baseline_shrink::base_blob;
+use crate::baseline_shrink::required_base_file;
 use crate::production_ast::{ModuleGraph, imports, name};
 use crate::proofs::Scope;
 use crate::soundness_guards::VERUS_MANIFEST_PATH;
@@ -287,16 +287,15 @@ pub(super) fn check(
     Ok(index)
 }
 
-fn require_new_callers(root: &Path, base: &str, index: &Index) -> Result<(), String> {
+pub(super) fn require_new_callers(root: &Path, base: &str, index: &Index) -> Result<(), String> {
     #[derive(serde::Deserialize)]
     struct Inventory {
         modules: Names,
     }
-    let previous = base_blob(root, base, VERUS_MANIFEST_PATH)?
-        .map(|raw| serde_json::from_str::<Inventory>(&raw).map(|manifest| manifest.modules))
-        .transpose()
+    let raw = required_base_file(root, base, VERUS_MANIFEST_PATH)?;
+    let previous = serde_json::from_str::<Inventory>(&raw)
         .map_err(|e| format!("{VERUS_MANIFEST_PATH}: {e}"))?
-        .unwrap_or_default();
+        .modules;
     for (unit, functions) in index {
         if functions.is_empty() && !previous.contains(unit) {
             return Err(format!(
