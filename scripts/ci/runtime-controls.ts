@@ -54,10 +54,6 @@ const CELL_FIXTURES: readonly string[] = [
   "tools/norn-ts/generated/diagnostics.json",
   "verification/kernel-v2/drivers",
 ]
-const API_FIXTURES: readonly string[] = [
-  "fixtures/demo",
-  "verification/assurance/treasury-release.json",
-]
 
 interface SuiteSpec {
   readonly report: string
@@ -71,7 +67,12 @@ export const CONTROL_SUITES = {
     report: "runtime-controls.json",
     section: "runtime",
     roots: ["norn-api", "norn-cell", "norn-tests-core"],
-    extra: [...CELL_FIXTURES, ...API_FIXTURES],
+    extra: [
+      ...CELL_FIXTURES,
+      "fixtures/demo/explorer/three-systems.definitions.json",
+      "fixtures/demo/scrap-yield-k1.csv",
+      "verification/assurance/treasury-release.json",
+    ],
   },
   "match-runtime": {
     report: "match-runtime-controls.json",

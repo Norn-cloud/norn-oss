@@ -280,38 +280,6 @@ fn prepare_base(
     Ok((model, input))
 }
 
-fn sql_text(value: Option<&norn_cell::engine::SqlValue>) -> Option<String> {
-    match value {
-        Some(norn_cell::engine::SqlValue::Text(s)) => Some(s.clone()),
-        Some(
-            norn_cell::engine::SqlValue::Null
-            | norn_cell::engine::SqlValue::Integer(_)
-            | norn_cell::engine::SqlValue::Real(_)
-            | norn_cell::engine::SqlValue::Blob(_),
-        )
-        | None => None,
-    }
-}
-
-fn read_active_pack_metadata<E: SqlEngine>(engine: &E) -> Option<(String, String, String)> {
-    let rows = engine
-        .query(
-            "SELECT v.\"receipt_sha256\", v.\"model_hash\", v.\"ddl_hash\" \
-             FROM \"_norn_definition_active\" a \
-             JOIN \"_norn_definition_version\" v ON v.\"version\" = a.\"version\" \
-             JOIN \"_norn_definition_admission_receipt\" r ON r.\"version\" = v.\"version\" \
-             WHERE a.\"id\" = 1",
-            &[],
-        )
-        .ok()?;
-    let row = rows.first()?;
-    Some((
-        sql_text(row.first())?,
-        sql_text(row.get(1))?,
-        sql_text(row.get(2))?,
-    ))
-}
-
 fn require_ordinary_cell<E: SqlEngine>(engine: &E) -> Result<(), Refusal> {
     if HostStore::read_binding(engine, HostStore::<E>::SOURCE_BINDING)
         .map_err(Refusal::host)?
@@ -332,37 +300,50 @@ fn open_or_provision_store<E: SqlEngine>(
     definitions: (&[ArtifactEnvelope], &[Box<RawValue>]),
     clock_ms: u64,
 ) -> Result<(HostStore<E>, Option<Arc<CompiledPack>>), Refusal> {
-    if seal.is_none()
-        && matches!(HostStore::read_binding(&engine, "packSealPolicy"), Ok(None))
-        && let Some((receipt_sha256, model_hash, ddl_hash)) = read_active_pack_metadata(&engine)
-        && let Some(pack) =
-            global_pack_registry().get_by_hashes(&receipt_sha256, &model_hash, &ddl_hash)
-    {
-        require_ordinary_cell(&engine)?;
-        let store = HostStore::from_engine(engine, pack.model().clone()).map_err(Refusal::host)?;
-        return Ok((store, Some(pack)));
-    }
     if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
         require_ordinary_cell(&engine)?;
-        let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
-        PackSeal::check_reopen(seal, pin.as_deref())?;
-        if active.admission_receipt.is_some()
-            && let Some(pack) = global_pack_registry().get_by_hashes(
-                &active.receipt_sha256,
-                &active.model_hash,
-                &active.ddl_hash,
-            )
+        if seal.is_some()
+            || HostStore::read_binding(&engine, "packSealPolicy")
+                .map_err(Refusal::host)?
+                .is_some()
         {
-            let store =
-                HostStore::from_engine(engine, pack.model().clone()).map_err(Refusal::host)?;
+            let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
+            PackSeal::check_reopen(seal, pin.as_deref())?;
+        }
+        let registry = global_pack_registry();
+        let held = registry.installed(&active);
+        let mut retained = None;
+        let model = if let Some(pack) = &held {
+            pack.model().clone()
+        } else if let Some(model) = registry.projection(&active) {
+            model
+        } else {
+            let artifacts =
+                kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+            let model = kernel_set::serving_model_installed(&artifacts, &active.model_hash)
+                .map_err(Refusal::host)?;
+            retained = Some(artifacts);
+            model
+        };
+        let store =
+            HostStore::from_engine_for_install(engine, model, &active).map_err(|error| {
+                if matches!(
+                    error,
+                    norn_cell::CellError::ComputeRefused("object.snapshot_moved")
+                ) {
+                    crate::object_routes::snapshot_moved()
+                } else {
+                    Refusal::host(error)
+                }
+            })?;
+        if let Some(pack) = held.filter(|pack| pack.is_of(&active, store.model())) {
             return Ok((store, Some(pack)));
         }
-        let retained =
-            kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
-        let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
-            .map_err(Refusal::host)?;
-        let store = HostStore::from_engine(engine, model.clone()).map_err(Refusal::host)?;
-        let pack = global_pack_registry().get_or_compile(model, &active, &retained);
+        let artifacts = match retained {
+            Some(artifacts) => artifacts,
+            None => kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?,
+        };
+        let pack = registry.get_or_compile(store.model().clone(), &active, &artifacts);
         return Ok((store, Some(pack)));
     }
     let store = provision_fresh_store(turn, engine, seal, scope, definitions, clock_ms)?;
@@ -377,16 +358,12 @@ fn intern_active_pack<E: SqlEngine>(
     let active = store.read().installed_definitions(None).ok()??;
     let model = store.model();
     if active.admission_receipt.is_some()
-        && let Some(pack) = ahead.filter(|pack| pack.is_of(&active.receipt_sha256, model))
+        && let Some(pack) = ahead.filter(|pack| pack.is_of(&active, model))
     {
         return Some(global_pack_registry().intern(pack));
     }
-    if active.admission_receipt.is_some()
-        && let Some(pack) = global_pack_registry().get_by_hashes(
-            &active.receipt_sha256,
-            model.model_hash(),
-            model.ddl_hash(),
-        )
+    if let Some(pack) = global_pack_registry().installed(&active)
+        && pack.is_of(&active, model)
     {
         return Some(pack);
     }
@@ -453,30 +430,35 @@ impl<E: SqlEngine> CellRuntime<E> {
             definitions,
             clock_ms,
         )?;
-        let mut runtime = Self::from_base_store(store, compiled_pack, scope, clock_ms, seal)?;
+        let mut runtime =
+            Self::from_base_store(store, compiled_pack.as_ref(), scope, clock_ms, seal)?;
         runtime.changes = changes;
         Ok(runtime)
     }
 
     fn from_base_store(
-        store: HostStore<E>,
-        compiled_pack: Option<Arc<CompiledPack>>,
+        mut store: HostStore<E>,
+        compiled_pack: Option<&Arc<CompiledPack>>,
         scope: CellScope,
         clock_ms: u64,
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
         let policy = PolicyEngine::new();
-        if let Some(pack) = &compiled_pack {
-            policy.use_compiled(&store, pack)?;
+        let installed = if let Some(pack) = compiled_pack {
+            let installed = policy.use_compiled(&store, pack)?;
+            store.reuse_compilation(pack.model());
+            Some(installed)
         } else {
             policy.refresh(&store)?;
-        }
+            None
+        };
         let clock = Arc::new(ManualClock::at(clock_ms));
         let mut host = DevHost::from_store(store, scope, echo_payload)?
             .with_authorizer(policy.clone())
             .with_clock(Arc::clone(&clock));
-        if let Some(pack) = compiled_pack {
-            host = host.with_compiled_pack(pack);
+        if let Some(installed) = installed {
+            global_pack_registry().touch(installed.pack());
+            host.set_compiled_pack(Some(installed));
         }
         if let Some(seal) = seal {
             host = host.with_pack_seal(seal);
@@ -618,13 +600,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         &self,
         select: impl FnOnce(&HostStore<E>) -> Option<Arc<CompiledPack>>,
     ) -> Result<(), Refusal> {
-        let cell = self.host.cell()?;
+        let mut cell = self.host.cell()?;
         if let Some(pack) = select(cell.owner()) {
-            if let Err(refusal) = self.policy.use_compiled(cell.owner(), &pack) {
-                self.host.set_compiled_pack(None);
-                return Err(refusal);
-            }
-            self.host.set_compiled_pack(Some(pack));
+            let installed = self
+                .policy
+                .use_compiled(cell.owner(), &pack)
+                .inspect_err(|_| self.host.set_compiled_pack(None))?;
+            cell.reuse_compilation(pack.model());
+            global_pack_registry().touch(&pack);
+            self.host.set_compiled_pack(Some(installed));
             return Ok(());
         }
         self.host.set_compiled_pack(None);
@@ -749,7 +733,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         if let Some(replaced) = replaced
             && !current.is_some_and(|pack| Arc::ptr_eq(&pack, &replaced))
         {
-            global_pack_registry().retire(&replaced);
+            global_pack_registry().retire(replaced);
         }
         Ok(applied)
     }

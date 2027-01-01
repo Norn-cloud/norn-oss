@@ -69,6 +69,9 @@ const FILES: Readonly<Record<string, string>> = {
     SHARED_INPUTS.filter(path => /^(scripts|tools|verification)\//.test(path)).map(path => [path, "text\n"]),
   ),
   "crates/norn-api/tests/fixtures/v2_confidential_treasury.json": "{}\n",
+  "fixtures/demo/explorer/three-systems.definitions.json": "{}\n",
+  "fixtures/demo/scrap-yield-k1.csv": "{}\n",
+  "verification/assurance/treasury-release.json": "{}\n",
   "fixtures/ir/a.json": "{}\n",
   "fixtures/law-ir/a.json": "{}\n",
   "fixtures/v2_conformance/a.json": "{}\n",
@@ -77,8 +80,6 @@ const FILES: Readonly<Record<string, string>> = {
   "tools/norn-ts/generated/diagnostics.json": "{}\n",
   "verification/kernel-v2/drivers/a.json": "{}\n",
   "docs/unrelated.md": "text\n",
-  "fixtures/demo/a.json": "{}\n",
-  "verification/assurance/treasury-release.json": "{}\n",
   ...Object.fromEntries(
     Object.entries(MANIFESTS).flatMap(([name, dependencies]) => [
       [`crates/${name}/Cargo.toml`, `[package]\nname = "${name}"\n${dependencies}`],
@@ -95,13 +96,12 @@ const CLOSURES: Readonly<Record<ControlSuite, readonly string[]>> = {
   "evolution-engine-runtime": CELL,
   "evolution-cli-runtime": ["norn-pack-lock"],
 }
-const API_ONLY = new Set(["fixtures/demo/a.json", "verification/assurance/treasury-release.json"])
 const SHARED = new Set([".cargo/config.toml", CONTROLS_WORKFLOW, ...SHARED_INPUTS])
 
 function affects(path: string, suite: ControlSuite): boolean {
   if (path === "docs/unrelated.md") return false
+  if (path.startsWith("fixtures/demo/") || path.startsWith("verification/assurance/")) return suite === "engine-runtime"
   if (SHARED.has(path) || path.endsWith("/Cargo.toml")) return true
-  if (API_ONLY.has(path)) return suite === "engine-runtime"
   const crate = /^crates\/([\w-]+)\/src\//.exec(path)?.[1]
   return crate === undefined ? suite !== "match-runtime" && suite !== "evolution-cli-runtime" : CLOSURES[suite].includes(crate)
 }
