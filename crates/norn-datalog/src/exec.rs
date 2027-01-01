@@ -753,6 +753,12 @@ fn saturate(
             }
         }
         if !absorb(&mut pending, full, &mut delta, meter)? {
+            for table in full.iter_mut() {
+                let moved = table.compact();
+                if moved > 0 {
+                    meter.work(moved, None)?;
+                }
+            }
             return Ok(());
         }
         initial = false;
