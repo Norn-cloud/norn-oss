@@ -2438,6 +2438,9 @@ impl<E: SqlEngine> HostStore<E> {
                     )?;
                     crate::open_checkpoint::persist(&self.conn, key, checked)?;
                 }
+                if self.fork.is_some() {
+                    crate::fork_reads::keep_edges(&self.conn, &touches)?;
+                }
                 Ok(receipt)
             })?;
             probe(CommitPoint::ReceiptWritten)?;

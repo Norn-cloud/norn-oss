@@ -244,6 +244,12 @@ function desk(lab: Lab) {
       headers: person,
       body: body ? JSON.stringify(body) : null,
     })
+  const within = (fork: string, path: string, body?: unknown, roles = "clerk,member,admin") =>
+    call(web, `${path}?${QUERY}`, {
+      method: body ? "POST" : "GET",
+      headers: { ...person, "x-norn-roles": roles, "x-norn-world": fork },
+      body: body ? JSON.stringify(body) : null,
+    })
   const act = (action: string, order: string, input: unknown = {}) =>
     main(`/v2/actions/bench.${action}`, { ids: { order }, input, idempotencyKey: `${action}-${order}` })
   const order = (name: string) =>
@@ -285,7 +291,7 @@ function desk(lab: Lab) {
   const runnerBin = join(lab.bin, "norn-cell-rivet")
   return {
     web, person, settings, watching, homesBin, prepare, engineEnv, runnerEnv, ok, homes, told, toldFork, list,
-    rivet, actors, copy, main, act, order, inside, probe, standsAs, requested,
+    rivet, actors, copy, main, within, act, order, inside, probe, standsAs, requested,
     runner: (env: EnvMap) => start(lab, "runner", runnerBin, env),
     refusedRunner: (env: EnvMap) => bounded(runAsyncCapture([runnerBin], { env }), 10),
     passed: () => checks,
@@ -353,10 +359,8 @@ function forksOnce(d: Desk): Effect.Effect<Made, AppError> {
     const seen = yield* d.probe(actor)
     const atHead = seen.standing === "preview" && seen.commits === atFork
     yield* d.ok("the fork stands as a preview at main's head", atHead, seen)
-    const entered = yield* d.inside(actor, `/v1/objects/bench.Order/o1?${QUERY}`, {
-      headers: { ...d.person, "x-norn-cell": CELL },
-    })
-    yield* d.ok("nobody enters a fork yet", entered.status === 403, entered)
+    const stranger = yield* d.within(first, "/v1/objects/bench.Order/o1", undefined, "visitor")
+    yield* d.ok("a person main refuses cannot enter the fork", stranger.status === 403, stranger)
     return { source, first, actor, atFork }
   })
 }
@@ -391,6 +395,36 @@ function forksMany(d: Desk) {
     }
     yield* d.ok("seven more forks are ready", many.every(fork => fork.stage === "ready"), many)
     return { many, times }
+  })
+}
+
+function worksInside(d: Desk, fork: string, other: string): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const path = "/v1/objects/bench.Order"
+    const seen = yield* d.within(fork, `${path}/o2`)
+    yield* d.ok("a person with access in main reads the fork", seen.status === 200, seen)
+    const saved = yield* d.within(fork, "/v2/actions/bench.open", {
+      ids: { order: "f1" }, input: { note: "only here" }, idempotencyKey: "open-f1",
+    })
+    yield* d.ok("they save an order in the fork", saved.status === 200, saved)
+    const kept = yield* d.within(fork, `${path}/f1`)
+    yield* d.ok("the fork shows the saved order", kept.status === 200, kept)
+    const listed = yield* d.within(fork, path)
+    const whole = listed.status === 200 && JSON.stringify(listed.body).includes("only here")
+    yield* d.ok("the fork lists it", whole, listed)
+    const home = [yield* d.main(`${path}/f1`), yield* d.within(other, `${path}/f1`)]
+    yield* d.ok("main and another fork do not have it", home.every(one => one.status !== 200), home)
+    const stranger = yield* d.within(fork, `${path}/f1`, undefined, "visitor")
+    yield* d.ok("a person without access in main cannot read it", stranger.status === 403, stranger)
+    const nobody = world()
+    const unknown = yield* d.within(nobody, `${path}/o2`)
+    yield* d.ok("a fork nobody made cannot be entered", unknown.status >= 400, unknown)
+    const made = (yield* d.actors).some(actor => actor.key === keyOf(nobody))
+    yield* d.ok("asking for it makes no actor", !made)
+    const unclear = yield* d.within("main", `${path}/o2`)
+    yield* d.ok("an unclear fork name is refused", unclear.status === 400, unclear)
+    const asked = yield* d.within(fork, "/v2/cell/fork-access", {})
+    yield* d.ok("an outsider cannot ask main's own question", asked.status === 404, asked)
   })
 }
 
@@ -452,6 +486,8 @@ function discards(d: Desk, { source, first, actor }: Made): Effect.Effect<void, 
     const ended = yield* d.toldFork("discard", CELL, first)
     yield* d.ok("a fork can be discarded", ended.stage === "discarded", ended)
     yield* d.ok("its actor is gone", yield* gone(d, actor))
+    const closed = yield* d.within(first, "/v1/objects/bench.Order/o2")
+    yield* d.ok("a discarded fork cannot be entered", closed.status >= 400, closed)
     const again = yield* d.toldFork("discard", CELL, first)
     yield* d.ok("discarding again changes nothing", again.stage === "discarded")
     const back = yield* d.homes("fork", CELL, first, "operator-1")
@@ -496,6 +532,7 @@ function scenario(lab: Lab): Effect.Effect<void, AppError> {
     const made = yield* forksOnce(d)
     yield* setsStraysAside(d, made)
     const { many, times } = yield* forksMany(d)
+    yield* worksInside(d, many[1]?.world ?? "", many[2]?.world ?? "")
     yield* finishesCutOffForks(d, lab, made.source)
     yield* timersStayHome(d, made, due)
 

@@ -246,12 +246,17 @@ fn project<E: SqlEngine>(
     row: &mut ObjectRecord,
 ) -> Projected {
     let raw_values = std::mem::take(&mut row.values);
+    let mut concealed = Vec::new();
     let mut pending = Vec::with_capacity(raw_values.len());
     for (property, value) in raw_values {
         let ids = markings
             .get(&property)
             .cloned()
             .unwrap_or_else(|| vec!["norn.unknown-lineage".to_owned()]);
+        if !crate::fork_gate::keeps(&row.object_type, &property, !ids.is_empty()) {
+            concealed.push(property);
+            continue;
+        }
         let (resolved, entries) = resolve_markings(catalog, &ids, |id| host.reveals(actor, id));
         let value_is_null = matches!(value, RuntimeValue::Null);
         pending.push(projection_core::PendingField {
@@ -267,7 +272,10 @@ fn project<E: SqlEngine>(
     }
     let key = host.pseudonym_key();
     let projected_fields = projection_core::project_fields(pending, key.is_some());
-    let mut projected = Projected::default();
+    let mut projected = Projected {
+        withheld: concealed,
+        ..Projected::default()
+    };
     for field in projected_fields {
         let FieldContext {
             property,

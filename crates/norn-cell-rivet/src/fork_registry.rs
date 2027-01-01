@@ -184,6 +184,23 @@ impl ForkRegistry {
     }
 }
 
+impl ForkRegistry {
+    pub(crate) async fn is_open<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        _main: &MainExecution,
+        world: &str,
+        fork_actor_id: &str,
+    ) -> Result<bool> {
+        ctx.sql().exec(SCHEMA).await?;
+        Ok(held(ctx, world).await?.is_some_and(|fork| {
+            fork.stage == Stage::Ready
+                && fork.source_actor_id == ctx.actor_id()
+                && fork.fork_actor_id.as_deref() == Some(fork_actor_id)
+        }))
+    }
+}
+
 pub(crate) async fn is_asked<A: Actor>(
     ctx: &Ctx<A>,
     world: &str,
