@@ -184,6 +184,7 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 enum After<'v> {
     Same,
     Saved(&'v RuntimeObject),
