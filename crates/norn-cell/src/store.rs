@@ -894,6 +894,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
     pub(crate) shared_reads: RefCell<crate::read::SharedReads>,
     pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
+    pub(crate) kept_tallies: RefCell<crate::kept_tally::KeptTallies>,
     pub(crate) earlier_markings: RefCell<EarlierMarkings>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
@@ -1284,6 +1285,7 @@ impl<E: SqlEngine> HostStore<E> {
             record_proofs: RefCell::default(),
             shared_reads: RefCell::default(),
             kept_counts: RefCell::default(),
+            kept_tallies: RefCell::default(),
             earlier_markings: RefCell::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
@@ -1659,9 +1661,11 @@ impl<E: SqlEngine> HostStore<E> {
             .with_quantity_boundary(self.quantity_boundary.get())
     }
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
+        self.unshared_reader().with_shared_reads(&self.shared_reads)
+    }
+    pub(crate) fn unshared_reader(&self) -> HostReader<'_, E> {
         self.verifier()
             .with_record_proofs(&self.record_proofs)
-            .with_shared_reads(&self.shared_reads)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
     }
     #[must_use]
@@ -2049,6 +2053,7 @@ impl<E: SqlEngine> HostStore<E> {
         let provisioned_history = RefCell::new(None);
         let committed_install = RefCell::new(None);
         let moved_counts = RefCell::new(None);
+        let moved_tallies = RefCell::new(None);
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
             probe(CommitPoint::Begun)?;
             if let CommitOrigin::Provisioning(identity, fresh_identity) = origin
@@ -2281,6 +2286,10 @@ impl<E: SqlEngine> HostStore<E> {
                 .is_none()
                 .then(|| self.groups_before_write(&reader, effective_batch, old_commits))
                 .flatten();
+            let tallied = installation
+                .is_none()
+                .then(|| self.tallied_before_write(&reader, effective_batch, old_commits))
+                .flatten();
             let saving_model = match origin {
                 CommitOrigin::Retained(record)
                     if record.storage_version.effective() < JOINED_MARKINGS_VERSION =>
@@ -2433,6 +2442,10 @@ impl<E: SqlEngine> HostStore<E> {
                     let written = writer.counting_reader(commit_model);
                     self.groups_after_write(&written, before)
                 }));
+                moved_tallies.replace(tallied.and_then(|before| {
+                    let written = writer.counting_reader(commit_model);
+                    self.tallied_after_write(&written, before)
+                }));
                 if let Some(key) = self.conn.checkpoint_key() {
                     let mut next_log = self.transparency.borrow().clone();
                     if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
@@ -2487,6 +2500,7 @@ impl<E: SqlEngine> HostStore<E> {
             }
             (admitted, CommitOutcome::Committed(receipt)) => {
                 self.keep_counts(moved_counts.into_inner());
+                self.keep_tallies(moved_tallies.into_inner());
                 if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
                 {
                     self.transparency.borrow_mut().push(&receipt.hash);
