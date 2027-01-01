@@ -282,8 +282,11 @@ impl Law {
         }
         let ty = fields.get(timer.property)?;
         let before_state = weave.slot(&Slot::Before(timer.property.clone()), ty)?;
-        if let Some(in_from) = member(&mut weave, before_state, timer.from.iter().map(String::as_str))
-        {
+        if let Some(in_from) = member(
+            &mut weave,
+            before_state,
+            timer.from.iter().map(String::as_str),
+        ) {
             result = weave.implies(in_from, result)?;
         }
         let after_state = weave.slot(&Slot::After(timer.property.clone()), ty)?;
@@ -467,7 +470,9 @@ impl Law {
             for &idx in &active {
                 if let Some((_, fields)) = candidates.get(idx) {
                     for (k, v) in fields {
-                        combined_fields.entry(k.clone()).or_insert_with(|| v.clone());
+                        combined_fields
+                            .entry(k.clone())
+                            .or_insert_with(|| v.clone());
                     }
                 }
             }

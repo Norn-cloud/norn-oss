@@ -91,16 +91,8 @@ impl Lowering<'_> {
     ) -> Result<Vec<Path>, String> {
         self.forks = self.forks.checked_sub(1).ok_or(EXHAUSTED)?;
         self.charge(path.values.len())?;
-        let left = path
-            .values
-            .get(&lhs)
-            .ok_or("unbound min/max lhs")?
-            .clone();
-        let right = path
-            .values
-            .get(&rhs)
-            .ok_or("unbound min/max rhs")?
-            .clone();
+        let left = path.values.get(&lhs).ok_or("unbound min/max lhs")?.clone();
+        let right = path.values.get(&rhs).ok_or("unbound min/max rhs")?.clone();
         let (diff, left_val, right_val) = match (&left, &right) {
             (LinearVal::Num(l), LinearVal::Num(r)) | (LinearVal::Date(l), LinearVal::Date(r)) => {
                 (l.add_scaled(r, -1)?, left, right)
@@ -185,8 +177,7 @@ impl Lowering<'_> {
                 paths = next;
             } else {
                 for path in &mut paths {
-                    let value =
-                        lower_core_op_dag(&binding.op, &path.values, self.dag, self.scope)?;
+                    let value = lower_core_op_dag(&binding.op, &path.values, self.dag, self.scope)?;
                     path.bind(binding, value)?;
                 }
             }

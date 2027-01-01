@@ -930,13 +930,25 @@ fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unb
         &[
             vault_write("balance", &nonneg_int(), |code| {
                 let init = code.input("init", &json!({"kind":"int","lo":0,"hi":500000}));
-                let two = code.push(&json!({"kind":"int","lo":2,"hi":2}), &json!({"kind":"const","value":{"kind":"int","value":2}}));
-                code.push(&nonneg_int(), &json!({"kind":"bin","fun":"mul","lhs":init,"rhs":two}))
+                let two = code.push(
+                    &json!({"kind":"int","lo":2,"hi":2}),
+                    &json!({"kind":"const","value":{"kind":"int","value":2}}),
+                );
+                code.push(
+                    &nonneg_int(),
+                    &json!({"kind":"bin","fun":"mul","lhs":init,"rhs":two}),
+                )
             }),
             vault_write("escrow", &nonneg_int(), |code| {
                 let raw = code.input("escrow", &int_ty());
-                let zero = code.push(&int_ty(), &json!({"kind":"const","value":{"kind":"int","value":0}}));
-                code.push(&nonneg_int(), &json!({"kind":"bin","fun":"max","lhs":raw,"rhs":zero}))
+                let zero = code.push(
+                    &int_ty(),
+                    &json!({"kind":"const","value":{"kind":"int","value":0}}),
+                );
+                code.push(
+                    &nonneg_int(),
+                    &json!({"kind":"bin","fun":"max","lhs":raw,"rhs":zero}),
+                )
             }),
         ],
     );
@@ -947,10 +959,16 @@ fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unb
             vault_write("balance", &int_ty(), |code| {
                 let bal = code.read("balance", &int_ty());
                 let esc = code.read("escrow", &int_ty());
-                code.push(&int_ty(), &json!({"kind":"bin","fun":"add","lhs":bal,"rhs":esc}))
+                code.push(
+                    &int_ty(),
+                    &json!({"kind":"bin","fun":"add","lhs":bal,"rhs":esc}),
+                )
             }),
             vault_write("escrow", &nonneg_int(), |code| {
-                code.push(&nonneg_int(), &json!({"kind":"const","value":{"kind":"int","value":0}}))
+                code.push(
+                    &nonneg_int(),
+                    &json!({"kind":"const","value":{"kind":"int","value":0}}),
+                )
             }),
         ],
     );
