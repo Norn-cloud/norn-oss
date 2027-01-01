@@ -438,7 +438,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
         const report = res.exitCode > 1 ? undefined : yield* parseReport(res.stdout)
         const violations = (report?.guards?.checks ?? report?.checks ?? []).flatMap(check => check.violations)
         const found = violations.map(entry => (entry.rule === "proof-control-regression" ? entry.message.split(" ")[1] : entry.rule))
-        if (res.exitCode !== (expected.length > 0 ? 1 : 0) || JSON.stringify(found) !== JSON.stringify(expected)) {
+        if (res.exitCode !== (expected.length > 0 ? 1 : 0) || JSON.stringify(found.toSorted()) !== JSON.stringify(expected.toSorted())) {
           return yield* Effect.fail(new ScriptError({ message: `${label}: ${res.stdout}${res.stderr}`, exitCode: 1 }))
         }
       })
@@ -475,7 +475,8 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     for (const [label, text, expected] of cases) yield* checkControls(label, text, expected)
 
     yield* writeFileText(join(replayRoot, control.module), source.replaceAll(control.before, "another_expression()"))
-    yield* checkControls("edit for changed source", weaker, [])
+    yield* checkControls("edit for changed source", changed(manifest => { first(manifest).before = "another_expression()" }), [])
+    yield* checkControls("edit that does not apply", weaker, [control.name])
     yield* writeFileText(join(replayRoot, control.module), source)
 
     const engineContracts = join(replayRoot, "verification/engine/contracts.toml")

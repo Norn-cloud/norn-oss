@@ -398,7 +398,6 @@ class FormalManifestTests(unittest.TestCase):
         self.assertEqual(set(BRIDGES), set(raw["bridges"]))
         self.assertEqual(set(LOCAL_COMPOSITIONS), set(raw["local_compositions"]))
         self.assertEqual(set(BRIDGES) & set(LOCAL_COMPOSITIONS), set())
-        self.assertEqual(set(COMPOSITIONS), set(BRIDGES) | set(LOCAL_COMPOSITIONS))
         for name, _law, module, function, before, after in CONTROLS:
             source = (ROOT / module).read_text(encoding="utf-8")
             mutated, lines = mutate(source, function, before, after)

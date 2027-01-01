@@ -3,6 +3,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -292,7 +293,7 @@ fn next_char_boundary(source: &str, start: usize) -> usize {
     cursor
 }
 
-fn fn_decls(source: &str, name: &str) -> Result<Vec<(usize, usize)>, String> {
+fn find_fn_decl(source: &str, name: &str) -> Result<(usize, usize), String> {
     let needle = format!("fn {name}");
     let mut hits = Vec::new();
     let mut search_from = 0_usize;
@@ -350,11 +351,6 @@ fn fn_decls(source: &str, name: &str) -> Result<Vec<(usize, usize)>, String> {
             }
         }
     }
-    Ok(hits)
-}
-
-fn find_fn_decl(source: &str, name: &str) -> Result<(usize, usize), String> {
-    let hits = fn_decls(source, name)?;
     match hits.as_slice() {
         [single] => Ok(*single),
         _ => Err(format!(
@@ -365,7 +361,26 @@ fn find_fn_decl(source: &str, name: &str) -> Result<(usize, usize), String> {
 }
 
 pub(super) fn declares(source: &str, function: &str) -> Result<bool, String> {
-    Ok(!fn_decls(source, function)?.is_empty())
+    let tokens: TokenStream = source
+        .parse()
+        .map_err(|error| format!("{function}: {error}"))?;
+    Ok(declared(tokens, function))
+}
+
+fn declared(tokens: TokenStream, function: &str) -> bool {
+    let mut keyword = false;
+    for token in tokens {
+        let found = match &token {
+            TokenTree::Ident(ident) => keyword && crate::production_ast::name(ident) == function,
+            TokenTree::Group(group) => declared(group.stream(), function),
+            TokenTree::Punct(_) | TokenTree::Literal(_) => false,
+        };
+        if found {
+            return true;
+        }
+        keyword = matches!(&token, TokenTree::Ident(ident) if ident == "fn");
+    }
+    false
 }
 
 fn mutate_body(
@@ -1095,8 +1110,8 @@ mod tests {
     struct Written {
         modules: BTreeSet<String>,
         controls: BTreeSet<String>,
-        handoffs: BTreeSet<String>,
-        compositions: BTreeSet<String>,
+        handoffs: BTreeMap<String, [BTreeSet<String>; 2]>,
+        compositions: BTreeMap<String, [BTreeSet<String>; 2]>,
     }
 
     impl Written {
@@ -1110,14 +1125,26 @@ mod tests {
                     .map(|case| case[field].as_str().unwrap().to_owned())
                     .collect()
             };
-            let keys = |field: &str| -> BTreeSet<String> {
-                raw[field].as_object().unwrap().keys().cloned().collect()
+            let bridges = |field: &str| {
+                let named = |spec: &serde_json::Value| {
+                    let queries = spec["queries"].as_object().unwrap();
+                    let faults = queries
+                        .values()
+                        .filter_map(|query| query.get("faults"))
+                        .flat_map(|faults| faults.as_object().unwrap().keys().cloned());
+                    [queries.keys().cloned().collect(), faults.collect()]
+                };
+                let specs = raw[field].as_object().unwrap();
+                specs
+                    .iter()
+                    .map(|(name, spec)| (name.clone(), named(spec)))
+                    .collect()
             };
             let written = Self {
                 modules: column("module"),
                 controls: column("name"),
-                handoffs: keys("bridges"),
-                compositions: keys("local_compositions"),
+                handoffs: bridges("bridges"),
+                compositions: bridges("local_compositions"),
             };
             assert_eq!(written.controls.len(), listed.len());
             written
@@ -1126,15 +1153,24 @@ mod tests {
         fn check(&self, report: &ControlsReport) {
             assert!(report.modules.keys().eq(&self.modules));
             assert!(report.controls.keys().eq(&self.controls));
-            assert!(report.handoffs.keys().eq(&self.handoffs));
-            assert!(report.local_compositions.keys().eq(&self.compositions));
+            for (reported, written) in [
+                (&report.handoffs, &self.handoffs),
+                (&report.local_compositions, &self.compositions),
+            ] {
+                assert!(reported.keys().eq(written.keys()));
+                for (name, record) in reported {
+                    let [queries, faults] = &written[name];
+                    assert!(record.queries.keys().eq(queries), "{name}");
+                    assert!(record.rejected_mutants.keys().eq(faults), "{name}");
+                }
+            }
         }
 
         fn units(&self) -> usize {
             self.modules
                 .iter()
-                .chain(&self.handoffs)
-                .chain(&self.compositions)
+                .chain(self.handoffs.keys())
+                .chain(self.compositions.keys())
                 .count()
         }
     }
@@ -1232,28 +1268,6 @@ mod tests {
         let report = assemble_report(loaded.policy_sha256, &payloads).unwrap();
         assert_eq!(report.scope, REPORT_SCOPE);
         Written::read(&root).check(&report);
-        assert_eq!(
-            report.local_compositions["noninterference"].queries.len(),
-            7
-        );
-        assert_eq!(
-            report.local_compositions["noninterference"]
-                .rejected_mutants
-                .len(),
-            2
-        );
-        assert_eq!(report.handoffs["evolution_source"].queries.len(), 10);
-        assert_eq!(
-            report.handoffs["evolution_source"].rejected_mutants.len(),
-            9
-        );
-        assert_eq!(report.handoffs["evolution_execution"].queries.len(), 9);
-        assert_eq!(
-            report.handoffs["evolution_execution"]
-                .rejected_mutants
-                .len(),
-            14
-        );
         let value = serde_json::to_value(&report).unwrap();
         let top_keys: BTreeSet<&str> = value
             .as_object()
