@@ -20,6 +20,7 @@ use tokio::runtime::Handle;
 
 use crate::alarm::{Alarm, Arming, Covered, WAKE_ACTION, next_known};
 use crate::config::parse_scope_pair;
+use crate::cover::{Ready, ready};
 use crate::live::{Live, follow};
 use crate::thread::{CellThread, global_ingress_budget};
 
@@ -173,7 +174,7 @@ impl Actor for CellActor {
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
-        let wake = self.alarm.enter();
+        let wake = self.alarm.enter(&ctx);
         let now = self.wake_time(&ctx).await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
@@ -299,6 +300,15 @@ impl CellActor {
         worked
     }
 
+    fn guard(
+        &self,
+        ctx: &Ctx<Self>,
+        scope: &CellScope,
+    ) -> impl FnOnce(&Handle) -> Result<Covered> + Send + 'static {
+        let (alarm, ctx, scope) = (Arc::clone(&self.alarm), ctx.clone(), scope.clone());
+        move |handle| handle.block_on(alarm.guard(&ctx, &stored_scope(&scope)))
+    }
+
     async fn serve_http(&self, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
         let method = req.method().as_str().to_owned();
         let raw_path = req.uri().path().to_owned();
@@ -367,11 +377,7 @@ impl CellActor {
         let installing =
             norn_api::route_table::installing(&http_req.method, &http_req.path).is_some();
         let announced = installing.then(|| self.cell.announce());
-        let (alarm, guard_ctx, guard_scope) =
-            (Arc::clone(&self.alarm), ctx.clone(), stored_scope(&scope));
-        let guard = may_commit.then_some(move |handle: &Handle| {
-            handle.block_on(alarm.guard(&guard_ctx, &guard_scope))
-        });
+        let guard = self.guard(ctx, &scope);
         let save = self.cell.call_as(
             announced,
             place.until_served(move |slot: &mut crate::thread::Slot| {
@@ -382,8 +388,7 @@ impl CellActor {
                     actor.as_ref(),
                     now,
                     is_mutating,
-                    live.as_deref(),
-                    (installing, guard),
+                    (live.as_deref(), guard),
                 )
             }),
         );
@@ -475,10 +480,10 @@ fn next_timer_on(runtime: &CellRuntime<crate::engine::RivetEngine>, now: u64) ->
 
 fn answer(
     runtime: &CellRuntime<crate::engine::RivetEngine>,
-    http_req: &HttpRequest,
+    ready: &Ready<'_>,
     actor: Option<&norn_api::LocalActor>,
-    _covered: Covered,
 ) -> HttpResponse {
+    let http_req = ready.request();
     if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
         runtime
             .project_batch(http_req, actor)
@@ -499,8 +504,7 @@ fn dispatch_on_slot(
     actor: Option<&norn_api::LocalActor>,
     now: u64,
     is_mutating: bool,
-    live: Option<&Live>,
-    (installing, guard): (bool, Option<impl FnOnce(&Handle) -> Result<Covered>>),
+    (live, guard): (Option<&Live>, impl FnOnce(&Handle) -> Result<Covered>),
 ) -> (HttpResponse, Option<u64>) {
     let handle = slot.handle.clone();
     if let Err(refusal) = runtime_on_slot(slot, scope, now) {
@@ -514,20 +518,16 @@ fn dispatch_on_slot(
         runtime.timers().resume(failed_wakes);
         let _looked = runtime.next_timer_wake();
     }
-    let covered = match guard {
-        Some(guard) if installing || runtime.needs_timers().unwrap_or(true) => guard(&handle),
-        Some(_) | None => Ok(Covered::without_timers()),
-    };
-    let covered = match covered {
-        Ok(covered) => covered,
+    let ready = match ready(http_req, || runtime.needs_timers().ok(), || guard(&handle)) {
+        Ok(ready) => ready,
         Err(error) => {
-            tracing::warn!(%error, "refused a save: the wake that covers its timers isn't stored");
+            tracing::warn!(%error, "did not start a request: the wake that covers its timers isn't stored");
             return (unarmed_response(), None);
         }
     };
     let writer = actor.map(|actor| actor.user_id.as_str());
     let resp = waking(live, runtime, writer, |runtime| {
-        answer(runtime, http_req, actor, covered)
+        answer(runtime, &ready, actor)
     });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
         next_timer_on(runtime, now)
@@ -582,7 +582,7 @@ fn unarmed_response() -> HttpResponse {
             "format": "norn/refusal@2",
             "code": "host.unavailable",
             "message": "the wake for this cell's timers could not be stored",
-            "explanation": "nothing was saved; send the same request again",
+            "explanation": "this request was not started; send it again",
             "retryable": true,
         })
         .to_string(),

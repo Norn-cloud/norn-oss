@@ -23,6 +23,9 @@ const RETRY_FIRST_MS: i64 = 2_000;
 const RETRY_MAX_MS: i64 = 60_000;
 const LATE_MS: i64 = 5_000;
 const GUARD_MS: i64 = 60_000;
+const BACKUP_MS: i64 = 30_000;
+const BACKUP_LEFT_MS: i64 = 10_000;
+const AHEAD_MS: i64 = 100;
 const WATCH_WAIT: Duration = Duration::from_secs(3);
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_alarm (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL, retries INTEGER NOT NULL, generation INTEGER NOT NULL);
@@ -46,7 +49,14 @@ struct Row {
 struct Armed {
     at: i64,
     generation: i64,
+    backup: i64,
     kept: bool,
+}
+
+impl Armed {
+    const fn lasts(self, now: i64) -> bool {
+        self.backup >= now.saturating_add(BACKUP_LEFT_MS)
+    }
 }
 
 const fn can_skip_resync(armed: Option<Armed>, row: Row, now: i64) -> bool {
@@ -57,8 +67,14 @@ const fn can_skip_resync(armed: Option<Armed>, row: Row, now: i64) -> bool {
 }
 
 #[async_trait::async_trait]
+trait WakeEvents: Sync {
+    async fn insert(&self, at: i64) -> Result<String>;
+    async fn cancel_except(&self, kept: &[String]) -> Result<()>;
+}
+
+#[async_trait::async_trait]
 trait AlarmSchedule: Sync {
-    async fn arm_trigger(&self, at: i64) -> Result<()>;
+    async fn arm_trigger(&self, at: i64) -> Result<i64>;
 }
 
 #[async_trait::async_trait]
@@ -93,9 +109,29 @@ struct RivetHost<A: Actor> {
 }
 
 #[async_trait::async_trait]
+impl<A: Actor> WakeEvents for RivetHost<A> {
+    async fn insert(&self, at: i64) -> Result<String> {
+        self.ctx
+            .schedule()
+            .at(at, WAKE_ACTION, &[])
+            .await
+            .context("arm the alarm trigger")
+    }
+
+    async fn cancel_except(&self, kept: &[String]) -> Result<()> {
+        for event in self.ctx.schedule().list().await? {
+            if event.action == WAKE_ACTION && !kept.contains(&event.id) {
+                self.ctx.schedule().cancel(&event.id).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
 impl<A: Actor> AlarmSchedule for RivetHost<A> {
-    async fn arm_trigger(&self, at: i64) -> Result<()> {
-        arm(&self.ctx, at).await
+    async fn arm_trigger(&self, at: i64) -> Result<i64> {
+        arm(self, at, self.now()).await
     }
 }
 
@@ -126,7 +162,7 @@ impl<A: Actor> AlarmHost for RivetHost<A> {
     }
 
     async fn disarm(&self) -> Result<()> {
-        disarm(&self.ctx, None).await
+        self.cancel_except(&[]).await
     }
 
     async fn keep_scope(&self, scope: &str) -> Result<()> {
@@ -167,12 +203,6 @@ impl Drop for Alarm {
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct Covered(());
-
-impl Covered {
-    pub(crate) const fn without_timers() -> Self {
-        Self(())
-    }
-}
 
 #[derive(Debug)]
 #[must_use]
@@ -337,7 +367,12 @@ impl Alarm {
         }
     }
 
-    pub(crate) fn enter(&self) -> Wake {
+    pub(crate) fn enter<A: Actor>(&self, ctx: &Ctx<A>) -> Wake {
+        self.enter_on(&self.host(ctx))
+    }
+
+    fn enter_on(&self, host: &impl AlarmHost) -> Wake {
+        ask_again(host);
         Wake::enter(&self.known)
     }
 
@@ -482,10 +517,11 @@ impl Alarm {
         sched: &impl AlarmSchedule,
     ) -> Result<()> {
         *armed = None;
-        sched.arm_trigger(row.at).await?;
+        let backup = sched.arm_trigger(row.at).await?;
         *armed = Some(Armed {
             at: row.at,
             generation: row.generation,
+            backup,
             kept: false,
         });
         Ok(())
@@ -515,11 +551,9 @@ impl Alarm {
         if let Some(now) = now
             && can_skip_resync(*armed, row, now)
         {
-            *armed = Some(Armed {
-                at: row.at,
-                generation: row.generation,
-                kept: armed.is_some_and(|cur| cur.kept),
-            });
+            if let Some(cur) = armed.as_mut() {
+                cur.generation = row.generation;
+            }
             return Ok(());
         }
         Self::arm_row(armed, row, sched).await
@@ -566,7 +600,7 @@ impl Alarm {
         let mut armed = self.lock.lock().await;
         let now = host.now();
         let latest = now.saturating_add(GUARD_MS);
-        let covers = |cur: &Armed| cur.kept && cur.at > now && cur.at <= latest;
+        let covers = |cur: &Armed| cur.kept && cur.at <= latest && cur.lasts(now);
         if !armed.as_ref().is_some_and(covers) {
             let row = match host.row().await? {
                 Some(row) if row.at <= latest => row,
@@ -580,9 +614,7 @@ impl Alarm {
                 }
             };
             self.known.set_due(Some(row.at));
-            if row.at > now || self.known.waking() {
-                Self::maybe_skip_earliest(&mut armed, row, host).await?;
-            } else {
+            if !armed.is_some_and(|cur| cur.generation == row.generation && cur.lasts(now)) {
                 Self::arm_row(&mut armed, row, host).await?;
             }
             host.keep_scope(scope).await?;
@@ -851,22 +883,16 @@ impl Alarm {
     }
 }
 
-async fn arm<A: Actor>(ctx: &Ctx<A>, at: i64) -> Result<()> {
-    let id = ctx
-        .schedule()
-        .at(at, WAKE_ACTION, &[])
-        .await
-        .context("arm the alarm trigger")?;
-    disarm(ctx, Some(&id)).await
+fn ask_again(host: &impl AlarmHost) {
+    let _asked = host.wake_at(host.now().saturating_add(BACKUP_MS));
 }
 
-async fn disarm<A: Actor>(ctx: &Ctx<A>, keep: Option<&str>) -> Result<()> {
-    for event in ctx.schedule().list().await? {
-        if event.action == WAKE_ACTION && Some(event.id.as_str()) != keep {
-            ctx.schedule().cancel(&event.id).await?;
-        }
-    }
-    Ok(())
+async fn arm(events: &impl WakeEvents, at: i64, now: i64) -> Result<i64> {
+    let at = at.max(now.saturating_add(AHEAD_MS));
+    let backup = at.saturating_add(BACKUP_MS);
+    let kept = [events.insert(backup).await?, events.insert(at).await?];
+    events.cancel_except(&kept).await?;
+    Ok(backup)
 }
 
 #[cfg(test)]
@@ -924,7 +950,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl AlarmSchedule for FakeSchedule {
-        async fn arm_trigger(&self, at: i64) -> Result<()> {
+        async fn arm_trigger(&self, at: i64) -> Result<i64> {
             if self.fail_next.swap(false, Ordering::AcqRel) {
                 *self.live.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 return Err(anyhow!("injected arm failure"));
@@ -934,7 +960,7 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(at);
             *self.live.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
-            Ok(())
+            Ok(at.saturating_add(BACKUP_MS))
         }
     }
 
@@ -1043,16 +1069,19 @@ mod tests {
             Some(Armed {
                 at: 100,
                 generation: 1,
+                backup: 0,
                 kept: false,
             }),
             Some(Armed {
                 at: 200,
                 generation: 1,
+                backup: 0,
                 kept: false,
             }),
             Some(Armed {
                 at: 300,
                 generation: 1,
+                backup: 0,
                 kept: false,
             }),
         ];

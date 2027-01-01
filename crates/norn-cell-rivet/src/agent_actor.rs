@@ -2135,7 +2135,7 @@ impl Actor for AgentActor {
 
 impl Handler<WakeNow> for AgentActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
-        let wake = self.alarm.enter();
+        let wake = self.alarm.enter(&ctx);
         let _held = self.lock.lock().await;
         let now = now_ms();
         let actor = self.as_ref();

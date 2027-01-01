@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::MutexGuard;
 
 use anyhow::{anyhow, ensure};
@@ -19,14 +20,54 @@ struct Order {
     saved: i64,
 }
 
+#[derive(Clone, Copy)]
+enum Told {
+    Set(Option<i64>),
+    Done(i64),
+}
+
+#[derive(Default)]
+struct Engine {
+    timer: Option<i64>,
+    fired: Option<i64>,
+}
+
+impl Engine {
+    fn until(&mut self, now: i64, late: i64) {
+        if let Some(at) = self.timer.take_if(|at| at.saturating_add(late) <= now) {
+            self.fired = Some(at);
+        }
+    }
+
+    fn hear(&mut self, told: Told) {
+        match told {
+            Told::Set(at) => self.timer = at,
+            Told::Done(through) => {
+                let _done = self.fired.take_if(|at| *at <= through);
+            }
+        }
+    }
+
+    fn wakes(&self, now: i64) -> Option<i64> {
+        self.fired.map(|_at| now).or(self.timer)
+    }
+}
+
 #[derive(Default)]
 struct Facts {
     row: Option<Row>,
     generation: i64,
-    event: Option<i64>,
-    queued: Option<(i64, Option<i64>)>,
-    engine: Option<i64>,
+    events: BTreeMap<String, i64>,
+    named: u64,
+    synced: bool,
+    pushed: Option<i64>,
+    line: VecDeque<(i64, Told)>,
+    spoken: usize,
+    heard: usize,
+    engine: Engine,
+    late: i64,
     orders: Vec<Order>,
+    again: Option<i64>,
     saved: usize,
     done: usize,
     tried: i64,
@@ -35,13 +76,39 @@ struct Facts {
     steps: usize,
     kill_at: usize,
     refuse_at: usize,
+    outage: i64,
+    refuses_until: i64,
     dead: bool,
 }
 
 impl Facts {
-    fn receive(&mut self) {
-        if let Some((_, at)) = self.queued.take() {
-            self.engine = at;
+    fn hear(&mut self, now: i64, through: usize) {
+        while self.heard < through {
+            let Some((said, told)) = self.line.pop_front() else {
+                break;
+            };
+            self.heard = self.heard.saturating_add(1);
+            let at = now.min(said.saturating_add(PUSH_MS));
+            self.engine.until(at, self.late);
+            self.engine.hear(told);
+        }
+        self.engine.until(now, self.late);
+    }
+
+    fn say(&mut self, now: i64, told: Told) {
+        self.spoken = self.spoken.saturating_add(1);
+        self.line.push_back((now, told));
+    }
+
+    fn push(&mut self, now: i64, at: Option<i64>) {
+        (self.synced, self.pushed) = (true, at);
+        self.say(now, Told::Set(at));
+    }
+
+    fn sync(&mut self, now: i64) {
+        let next = self.events.values().min().copied();
+        if !self.synced || self.pushed != next {
+            self.push(now, next);
         }
     }
 }
@@ -66,9 +133,13 @@ impl World {
     }
 
     fn restarted(&self) -> Self {
+        let mut facts = std::mem::take(&mut *self.facts());
+        facts.synced = false;
+        facts.line.clear();
+        facts.heard = facts.spoken;
         Self {
             start: self.start,
-            facts: std::sync::Mutex::new(std::mem::take(&mut *self.facts())),
+            facts: std::sync::Mutex::new(facts),
             ..Self::new()
         }
     }
@@ -90,7 +161,11 @@ impl World {
                 facts.steps = facts.steps.saturating_add(1);
                 facts.dead |= facts.steps == facts.kill_at;
             }
-            (facts.dead, facts.counting && facts.steps == facts.refuse_at)
+            let now = self.time();
+            if facts.counting && facts.steps == facts.refuse_at {
+                facts.refuses_until = now.saturating_add(facts.outage).saturating_add(1);
+            }
+            (facts.dead, now < facts.refuses_until)
         };
         if dead {
             self.killed.notify_one();
@@ -99,12 +174,13 @@ impl World {
         sleep(Duration::from_millis(1)).await;
         let now = self.time();
         let mut facts = self.facts();
-        if facts
-            .queued
-            .is_some_and(|(pushed, _)| now >= pushed.saturating_add(PUSH_MS))
-        {
-            facts.receive();
-        }
+        let old = facts
+            .line
+            .iter()
+            .take_while(|(said, _)| now >= said.saturating_add(PUSH_MS))
+            .count();
+        let through = facts.heard.saturating_add(old);
+        facts.hear(now, through);
         drop(facts);
         ensure!(!refused, "the database refuses");
         Ok(())
@@ -112,33 +188,61 @@ impl World {
 
     async fn write<T>(&self, change: impl FnOnce(&mut Facts) -> T) -> Result<T> {
         self.step().await?;
-        let (pushed, changed) = {
+        let (spoken, changed) = {
             let mut facts = self.facts();
-            (facts.queued, change(&mut facts))
+            (facts.spoken, change(&mut facts))
         };
         self.step().await?;
-        let mut facts = self.facts();
-        if pushed.is_some() && facts.queued == pushed {
-            facts.receive();
-        }
+        self.facts().hear(self.time(), spoken);
         Ok(changed)
     }
 
-    fn push(&self, at: Option<i64>) {
-        let now = self.time();
-        self.facts().queued = Some((now, at));
+    async fn insert(&self, at: i64) -> Result<String> {
+        let named = self
+            .write(|facts| {
+                facts.named = facts.named.saturating_add(1);
+                let name = facts.named.to_string();
+                facts.events.insert(name.clone(), at);
+                name
+            })
+            .await?;
+        self.facts().sync(self.time());
+        self.rearmed.notify_one();
+        Ok(named)
+    }
+
+    async fn cancel_except(&self, kept: &[String]) -> Result<()> {
+        self.step().await?;
+        let named: Vec<String> = self.facts().events.keys().cloned().collect();
+        for name in named {
+            if kept.contains(&name) {
+                continue;
+            }
+            self.write(|facts| facts.events.remove(&name)).await?;
+            self.facts().sync(self.time());
+            self.rearmed.notify_one();
+        }
+        Ok(())
     }
 }
 
 struct Model(Arc<World>);
 
 #[async_trait::async_trait]
+impl WakeEvents for Model {
+    async fn insert(&self, at: i64) -> Result<String> {
+        self.0.insert(at).await
+    }
+
+    async fn cancel_except(&self, kept: &[String]) -> Result<()> {
+        self.0.cancel_except(kept).await
+    }
+}
+
+#[async_trait::async_trait]
 impl AlarmSchedule for Model {
-    async fn arm_trigger(&self, at: i64) -> Result<()> {
-        self.0.write(|facts| facts.event = Some(at)).await?;
-        self.0.push(Some(at));
-        self.0.rearmed.notify_one();
-        Ok(())
+    async fn arm_trigger(&self, at: i64) -> Result<i64> {
+        arm(self, at, self.0.time()).await
     }
 }
 
@@ -173,9 +277,7 @@ impl AlarmHost for Model {
     }
 
     async fn disarm(&self) -> Result<()> {
-        self.0.write(|facts| facts.event = None).await?;
-        self.0.push(None);
-        Ok(())
+        self.0.cancel_except(&[]).await
     }
 
     async fn keep_scope(&self, scope: &str) -> Result<()> {
@@ -184,12 +286,12 @@ impl AlarmHost for Model {
     }
 
     fn wake_at(&self, at: i64) -> Result<()> {
-        self.0.push(Some(at));
+        self.0.facts().push(self.0.time(), Some(at));
         Ok(())
     }
 }
 
-async fn turn(world: &World) -> Result<Option<i64>> {
+async fn turn(world: &World, pause: i64) -> Result<Option<i64>> {
     let slot = world.slot.lock().await;
     let now = world.time();
     world.facts().tried = now;
@@ -209,18 +311,40 @@ async fn turn(world: &World) -> Result<Option<i64>> {
             facts.orders.retain(|order| order.due > now);
             let delivered = before.saturating_sub(facts.orders.len());
             facts.done = facts.done.saturating_add(delivered);
+            if delivered > 0
+                && let Some(due_in) = facts.again.take()
+            {
+                let due = now.saturating_add(due_in);
+                facts.orders.push(Order { due, saved: now });
+                facts.saved = facts.saved.saturating_add(1);
+            }
         })
         .await?;
+    drop(slot);
+    sleep(Duration::from_millis(u64::try_from(pause).unwrap_or(0))).await;
+    let slot = world.slot.lock().await;
     let next = world.facts().orders.iter().map(|order| order.due).min();
     drop(slot);
     sleep(Duration::from_millis(1)).await;
     Ok(next)
 }
 
-async fn ring(world: Arc<World>, alarm: Arc<Alarm>) {
+async fn pass(world: Arc<World>, alarm: Arc<Alarm>, pause: i64, due: usize, now: i64) {
     let host = Model(Arc::clone(&world));
+    for _event in 0..due {
+        let wake = alarm.enter_on(&host);
+        let _fired = alarm
+            .fire_on(&host, wake, world.time(), |_delivery| turn(&world, pause))
+            .await;
+    }
+    let mut facts = world.facts();
+    facts.say(world.time(), Told::Done(now));
+}
+
+async fn ring(world: Arc<World>, alarm: Arc<Alarm>, pause: i64) {
+    let mut passes = JoinSet::new();
     loop {
-        let event = world.facts().event;
+        let event = world.facts().events.values().min().copied();
         let now = world.time();
         let wait = async {
             match event {
@@ -237,18 +361,31 @@ async fn ring(world: Arc<World>, alarm: Arc<Alarm>) {
             () = wait => {}
         }
         let now = world.time();
-        if world.facts().event.is_none_or(|at| at > now) {
+        let taken = world
+            .write(|facts| {
+                let before = facts.events.len();
+                facts.events.retain(|_, at| *at > now);
+                before.saturating_sub(facts.events.len())
+            })
+            .await;
+        let Ok(due) = taken else {
+            sleep(Duration::from_secs(1)).await;
             continue;
-        }
+        };
         {
             let mut facts = world.facts();
-            facts.event = None;
-            facts.tried = now;
+            facts.sync(world.time());
+            if due > 0 {
+                facts.tried = now;
+            }
         }
-        let wake = alarm.enter();
-        let _fired = alarm
-            .fire_on(&host, wake, now, |_delivery| turn(&world))
-            .await;
+        passes.spawn(pass(
+            Arc::clone(&world),
+            Arc::clone(&alarm),
+            pause,
+            due,
+            now,
+        ));
     }
 }
 
@@ -283,7 +420,7 @@ async fn request(world: Arc<World>, alarm: Arc<Alarm>, after: i64, due_in: i64) 
     let _answer = alarm.saving(save, |_error| false, arm).await;
 }
 
-async fn begin(world: &Arc<World>, tasks: &mut JoinSet<()>) -> Result<Arc<Alarm>> {
+async fn begin(world: &Arc<World>, tasks: &mut JoinSet<()>, pause: i64) -> Result<Arc<Alarm>> {
     let alarm = Arc::<Alarm>::default();
     let store = Arc::clone(world);
     let wanted = move || {
@@ -295,7 +432,7 @@ async fn begin(world: &Arc<World>, tasks: &mut JoinSet<()>) -> Result<Arc<Alarm>
         }
     };
     alarm.start_on(Model(Arc::clone(world)), wanted).await?;
-    tasks.spawn(ring(Arc::clone(world), Arc::clone(&alarm)));
+    tasks.spawn(ring(Arc::clone(world), Arc::clone(&alarm), pause));
     Ok(alarm)
 }
 
@@ -306,50 +443,105 @@ struct Plan {
     begins: i64,
     requests: [Option<(i64, i64)>; 2],
     asleep_after: Option<i64>,
+    pause: i64,
+    again: Option<i64>,
+    late: i64,
+    outage: Option<(usize, i64)>,
 }
 
 fn plans() -> Vec<Plan> {
+    let plain = Plan {
+        earlier: None,
+        failing_turns: 0,
+        begins: SECOND,
+        requests: [None; 2],
+        asleep_after: None,
+        pause: 0,
+        again: None,
+        late: 0,
+        outage: None,
+    };
     let mut plans = Vec::new();
-    for due_in in [0, 3 * SECOND, 10 * MINUTE] {
-        for earlier in [None, Some(30 * SECOND), Some(60 * MINUTE)] {
-            for second in [None, Some((2, 2 * SECOND)), Some((70 * SECOND, MINUTE))] {
-                for asleep_after in [None, Some(20), Some(5 * SECOND)] {
+    for late in [0, 100] {
+        for due_in in [0, 3 * SECOND, 10 * MINUTE] {
+            let first = Some((0, due_in));
+            for earlier in [None, Some(30 * SECOND), Some(60 * MINUTE)] {
+                for second in [None, Some((2, 2 * SECOND)), Some((70 * SECOND, MINUTE))] {
+                    for asleep_after in [None, Some(20), Some(5 * SECOND)] {
+                        if late > 0 {
+                            continue;
+                        }
+                        plans.push(Plan {
+                            earlier,
+                            requests: [first, second],
+                            asleep_after,
+                            late,
+                            ..plain
+                        });
+                    }
+                }
+            }
+            for failing_turns in 0..=2 {
+                for around in -6..=40 {
+                    if failing_turns > 0 && (late > 0 || due_in != 3 * SECOND) {
+                        continue;
+                    }
                     plans.push(Plan {
-                        earlier,
-                        failing_turns: 0,
-                        begins: SECOND,
-                        requests: [Some((0, due_in)), second],
-                        asleep_after,
+                        earlier: Some(5 * SECOND),
+                        failing_turns,
+                        begins: (5 * SECOND).saturating_add(around),
+                        requests: [first, None],
+                        late,
+                        ..plain
                     });
                 }
             }
-        }
-        for failing_turns in 0..=2 {
-            for around in -6..=14 {
-                plans.push(Plan {
-                    earlier: Some(5 * SECOND),
-                    failing_turns,
-                    begins: (5 * SECOND).saturating_add(around),
-                    requests: [Some((0, due_in)), None],
-                    asleep_after: None,
-                });
+            for after in (30_010..=30_050).step_by(4) {
+                for (begun, at) in [(None, 4), (first, 12)] {
+                    plans.push(Plan {
+                        earlier: Some(5 * SECOND),
+                        begins: (5 * SECOND).saturating_sub(20),
+                        requests: [begun, Some((after, due_in))],
+                        late,
+                        outage: Some((at, 25 * SECOND)),
+                        ..plain
+                    });
+                }
+            }
+            for pause in [2_500, 35 * SECOND, 70 * SECOND] {
+                for after in [500, 2_005, 2_020, 2_400, 29_000, 32_010, 34_990] {
+                    for again in [None, Some(3 * SECOND)] {
+                        plans.push(Plan {
+                            earlier: Some(5 * SECOND),
+                            begins: (5 * SECOND).saturating_sub(20),
+                            requests: [Some((after, due_in)), None],
+                            pause,
+                            again,
+                            late,
+                            ..plain
+                        });
+                    }
+                }
             }
         }
     }
     plans
 }
 
-fn latest(facts: &Facts, order: &Order) -> i64 {
+fn latest(facts: &Facts, order: &Order, killed: i64) -> i64 {
     order
         .due
+        .max(killed)
         .max(order.saved.saturating_add(MINUTE))
         .max(facts.tried.saturating_add(MINUTE))
+        .saturating_add(30 * SECOND)
 }
 
 async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize, bool)> {
     let world = Arc::new(World::new());
     let mut tasks = JoinSet::new();
-    let alarm = begin(&world, &mut tasks).await?;
+    world.facts().late = plan.late;
+    let alarm = begin(&world, &mut tasks, plan.pause).await?;
     let born = world.time();
     if let Some(due_in) = plan.earlier {
         request(Arc::clone(&world), Arc::clone(&alarm), 0, due_in).await;
@@ -361,8 +553,9 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
     {
         let mut facts = world.facts();
         facts.failing_turns = plan.failing_turns;
+        facts.again = plan.again;
         facts.kill_at = kill_at;
-        facts.refuse_at = refuse_at;
+        (facts.refuse_at, facts.outage) = plan.outage.unwrap_or((refuse_at, 0));
         facts.counting = true;
     }
     for (after, due_in) in plan.requests.into_iter().flatten() {
@@ -394,29 +587,32 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
     let (steps, killed, engine, end) = {
         let now = world.time();
         let mut facts = world.facts();
-        if !facts.dead {
-            facts.receive();
-        }
+        let through = if facts.dead {
+            facts.heard
+        } else {
+            facts.spoken
+        };
+        facts.hear(now, through);
+        let engine = facts.engine.wakes(now);
         for order in &facts.orders {
-            let limit = latest(&facts, order);
+            let limit = latest(&facts, order, now);
             ensure!(
-                facts.engine.is_some_and(|at| at <= limit),
-                "the engine holds {:?} for a timer due {} saved {}, now {now}",
-                facts.engine,
+                engine.is_some_and(|at| at <= limit),
+                "the engine wakes at {engine:?} for a timer due {} saved {}, now {now}",
                 order.due,
                 order.saved
             );
         }
-        let end = facts.orders.iter().map(|order| latest(&facts, order)).max();
+        let end = facts
+            .orders
+            .iter()
+            .map(|order| latest(&facts, order, now))
+            .max();
         facts.counting = false;
-        facts.queued = None;
+        facts.again = None;
+        facts.refuses_until = 0;
         facts.failing_turns = 0;
-        (
-            facts.steps,
-            std::mem::take(&mut facts.dead),
-            facts.engine,
-            end,
-        )
+        (facts.steps, std::mem::take(&mut facts.dead), engine, end)
     };
     let (Some(engine), Some(end)) = (engine, end) else {
         return Ok((steps, killed));
@@ -425,7 +621,7 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
     sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
     let world = Arc::new(world.restarted());
     let mut tasks = JoinSet::new();
-    let _alarm = begin(&world, &mut tasks).await?;
+    let _alarm = begin(&world, &mut tasks, 0).await?;
     let wait = end.saturating_sub(world.time()).saturating_add(5 * SECOND);
     sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
     tasks.shutdown().await;

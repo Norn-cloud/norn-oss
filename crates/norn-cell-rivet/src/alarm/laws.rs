@@ -259,7 +259,7 @@ struct Model(Arc<World>);
 
 #[async_trait::async_trait]
 impl AlarmSchedule for Model {
-    async fn arm_trigger(&self, at: i64) -> Result<()> {
+    async fn arm_trigger(&self, at: i64) -> Result<i64> {
         self.0.check_arm();
         self.0.facts().armed_generation = None;
         self.0.database().await?;
@@ -272,7 +272,7 @@ impl AlarmSchedule for Model {
         facts.armed_generation = facts.row.map(|row| row.generation);
         drop(facts);
         self.0.rearmed.notify_one();
-        Ok(())
+        Ok(at.max(self.0.time()).saturating_add(BACKUP_MS))
     }
 }
 
@@ -511,7 +511,8 @@ async fn run_wake(world: Arc<World>, alarm: Arc<Alarm>, turn: Turn, mut entered:
     }
     entered.arrive();
     let work = async {
-        let wake = alarm.enter();
+        let wake = alarm.enter_on(&Model(Arc::clone(&world)));
+        let _asked_on_arrival = world.facts().told.pop();
         let slot = match world.kind {
             Kind::Agent => Some(world.slot.lock().await),
             Kind::Cell => None,
