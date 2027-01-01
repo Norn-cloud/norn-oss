@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::entity_instance::EffectiveObjectType;
 use norn_checker::ifc::v2::{
     admission::{ActionFlows, ProgramFacts},
     lattice::LabelCatalog,
@@ -85,16 +86,26 @@ fn named_writes_intersect_registry_constraints_with_core_refinements()
         {"name":"demo.code","type":{"kind":"text"},"constraints":{"minLength":1,"pattern":"^[A-Z]+$"}},
         {"name":"demo.amount","type":{"kind":"decimal","scale":2},"constraints":{"min":"0.00","max":"5.00"}}
     ]))?;
-    let item: ObjectTypeDef = serde_json::from_value(json!({"name":"demo.Item","properties":[
-        {"id":"code","type":{"kind":"ref","name":"demo.code"}},
-        {"id":"amount","type":{"kind":"ref","name":"demo.amount"},"constraints":{"nullable":true}}
-    ]}))?;
-    let catalog = TypeCatalog::new([&item]).with_property_types(&types);
+    let items: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+        {"name":"demo.Item","properties":[
+            {"id":"code","type":{"kind":"ref","name":"demo.code"}},
+            {"id":"amount","type":{"kind":"ref","name":"demo.amount"},"constraints":{"nullable":true}}
+        ]},
+        {"name":"demo.Plain","properties":[
+            {"id":"code","type":{"kind":"text"},"constraints":{"minLength":1,"pattern":"^[A-Z]+$"}},
+            {"id":"amount","type":{"kind":"decimal","scale":2},
+             "constraints":{"nullable":true,"min":"0.00","max":"5.00"}}
+        ]},
+        {"name":"demo.Child","extends":"demo.Plain","properties":[]}
+    ]))?;
+    let catalog = TypeCatalog::new(&items).with_property_types(&types);
     let mut policy = V2Policy::default();
-    policy.object_policy(&item.name, serde_json::from_value(json!({"properties":{
-        "code":{"type":{"kind":"text","maxBytes":3}},
-        "amount":{"type":{"kind":"option","inner":{"kind":"decimal","scale":2,"lo":"0.00","hi":"4.00"}}}
-    }}))?);
+    for item in items.iter().filter(|item| item.extends.is_none()) {
+        policy.object_policy(&item.name, serde_json::from_value(json!({"properties":{
+            "code":{"type":{"kind":"text","maxBytes":3}},
+            "amount":{"type":{"kind":"option","inner":{"kind":"decimal","scale":2,"lo":"0.00","hi":"4.00"}}}
+        }}))?);
+    }
     for (code, amount, ok) in [
         ("USD", None, true),
         ("A", Some("4.00"), true),
@@ -112,14 +123,12 @@ fn named_writes_intersect_registry_constraints_with_core_refinements()
             ),
         ]
         .into();
-        let pending = [(FactKey::new("demo.Item", "sample"), row)].into();
-        assert_eq!(
-            policy
-                .check_named::<()>(&catalog, &pending, |_, _, _| false)
-                .is_ok(),
-            ok,
-            "{code} {amount:?}"
-        );
+        for item in &items {
+            let name = item.name.as_str();
+            let pending = [(FactKey::new(name, "sample"), row.clone())].into();
+            let checked = policy.check_fields::<()>(&catalog, &pending, |_, _, _| false);
+            assert_eq!(checked.is_ok(), ok, "{name} {code} {amount:?}");
+        }
     }
     Ok(())
 }
@@ -407,7 +416,7 @@ impl V2Policy {
         self.laws.get(object_type).into_iter().flatten()
     }
 
-    pub(super) fn check_named<X>(
+    pub(super) fn check_fields<X>(
         &self,
         catalog: &crate::decision_commit::TypeCatalog<'_>,
         pending: &BTreeMap<FactKey, JsonObject>,
@@ -415,20 +424,22 @@ impl V2Policy {
     ) -> Result<(), Refused<X>> {
         for (key, values) in pending {
             let kept = |id: &str| kept(key, id, values.get(id));
-            let refinement = self
-                .field_types
-                .get(&key.object_type)
-                .map(|types| move |id: &str| types.get(id));
-            if !catalog.named_fields_in_range(
+            let object = catalog.effective_type(&key.object_type);
+            let owners = || object.into_iter().flat_map(EffectiveObjectType::owners);
+            let forms = || {
+                owners().filter_map(|owner| self.field_types.get(&ObjectTypeName(owner.to_owned())))
+            };
+            let form = |id: &str| forms().find_map(|held| held.get(id));
+            if !catalog.fields_in_range(
                 &key.object_type,
                 (values, &kept),
                 None,
-                refinement.as_ref(),
+                forms().next().is_some().then_some(&form),
             ) {
                 return Err(typed(
                     "core.out_of_range",
                     RefusalCategory::Precondition,
-                    "a named property is outside its contract",
+                    "a field is outside its stated limits",
                 ));
             }
         }
@@ -1037,18 +1048,16 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         key: &FactKey,
         property: &str,
     ) -> Result<Option<RuntimeValue>, Refused<H::Error>> {
-        let values = match self.pending.get(key) {
-            Some(values) => Some(values.clone()),
-            None => {
-                self.host
-                    .load(key)
-                    .map_err(super::super::host_failure)?
-                    .values
-            }
+        let value = match self.pending.get(key) {
+            Some(values) => values.get(property).cloned(),
+            None => self
+                .host
+                .load(key)
+                .map_err(super::super::host_failure)?
+                .values
+                .and_then(|mut values| values.remove(property)),
         };
-        Ok(values
-            .and_then(|mut values| values.remove(property))
-            .filter(|value| *value != RuntimeValue::Null))
+        Ok(value.filter(|value| *value != RuntimeValue::Null))
     }
 
     pub(super) fn evaluate(
@@ -1076,7 +1085,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             .map(|param| inputs.get(&param.name).cloned())
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| invalid("$input"))?;
-        let mut reads = BTreeMap::new();
+        let mut reads = Vec::with_capacity(rule.reads.len());
         for (path, ty) in &rule.reads {
             let Some(start) = aliases.get(path.alias.as_str()) else {
                 continue;
@@ -1102,11 +1111,11 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 }
                 None => Value::Bool(true),
             };
-            reads.insert(path.clone(), value);
+            reads.push((path, value));
         }
         let settings = super::effects::settings(self.policy, admitted, today)
             .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
-        let validated = ValidatedInputs::new(admitted, params, reads)
+        let validated = ValidatedInputs::from_ordered_reads(admitted, params, reads)
             .and_then(|validated| validated.with_settings(admitted, settings))
             .map_err(|_contract| rule_refusal(rule, "core.contract"))?;
         let report =
