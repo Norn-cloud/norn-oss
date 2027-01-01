@@ -164,6 +164,7 @@ struct Family {
     first: &'static str,
     second: Option<&'static str>,
     saved: Saved,
+    letters: usize,
 }
 
 fn families() -> impl Iterator<Item = Family> {
@@ -181,13 +182,19 @@ fn families() -> impl Iterator<Item = Family> {
     stated.flat_map(move |(paper, memo)| {
         let ends = ends.clone().into_iter();
         ends.flat_map(move |(first, second)| {
-            [Saved::Together, Saved::InTurn, Saved::Replaced].map(|saved| Family {
-                paper,
-                memo,
-                first,
-                second,
-                saved,
-            })
+            let letters = if paper == Limit::Many { 3 } else { 1 };
+            [Saved::Together, Saved::InTurn, Saved::Replaced]
+                .into_iter()
+                .flat_map(move |saved| {
+                    (0..letters).map(move |letters| Family {
+                        paper,
+                        memo,
+                        first,
+                        second,
+                        saved,
+                        letters,
+                    })
+                })
         })
     })
 }
@@ -237,6 +244,8 @@ fn a_limit_covers_every_type_below_the_one_that_states_it() -> TestResult {
             (second.unwrap_or(PAPER), "b"),
             (PAPER, "x"),
             (PAPER, "y"),
+            (LETTER, "l0"),
+            (LETTER, "l1"),
         ];
         let rows = rows.map(|(kind, key)| put_row(kind, key, text()));
         store.commit(&writes_batch(SCOPE, 1, rows.into()))?;
@@ -262,6 +271,10 @@ fn a_limit_covers_every_type_below_the_one_that_states_it() -> TestResult {
             let version = cell.load_link(&held.key).map(|link| link.version);
             (saved.map(|_| ()), version)
         };
+        for letter in ["l0", "l1"].into_iter().take(family.letters) {
+            let saved = save(vec![add(LETTER, letter, "x")]).0;
+            saved.map_err(|refused| format!("{family:?} {refused}"))?;
+        }
         let last = if family.saved == Saved::Together {
             save(vec![held.clone(), then]).0
         } else {
