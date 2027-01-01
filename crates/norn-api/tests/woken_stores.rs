@@ -106,6 +106,62 @@ fn slept(applied: bool, changed_elsewhere: bool) -> Result<(), Failure> {
 }
 
 #[test]
+fn warm_opens_recheck_receipt_scope_seal_and_selected_version() -> Result<(), Failure> {
+    let changes = [
+        r#"UPDATE "_norn_definition_admission_receipt" SET "receipt" = '{}' "#,
+        r#"INSERT OR REPLACE INTO "_norn_meta" ("key","value") VALUES ('binding:scope','another/env')"#,
+        r#"INSERT OR REPLACE INTO "_norn_meta" ("key","value") VALUES ('binding:packSealPolicy','invalid')"#,
+    ];
+    norn_testkit::finite::check_oracle(changes, |change| -> Result<(), Failure> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("warm.sqlite");
+        let history = opened(&path, &documents()?)?
+            .checked_history()
+            .ok_or("history")?;
+        drop(woken(&path, Some(history.clone()))?);
+        let open = || NativeEngine::open(&path, StoreOptions::default());
+        let store = kept(&path)?;
+        let model = store.model().clone();
+        let mut selected = store
+            .read()
+            .installed_definitions(None)?
+            .ok_or("installation")?;
+        drop(store);
+        selected.version = selected.version.saturating_add(1);
+        assert!(
+            matches!(
+                norn_cell::HostStore::from_engine_for_install(open()?, model.clone(), &selected),
+                Err(CellError::ComputeRefused("object.snapshot_moved"))
+            ),
+            "accepted stale selection"
+        );
+        selected.version = selected.version.checked_sub(1).ok_or("version")?;
+        drop(norn_cell::HostStore::from_engine_for_install(
+            open()?,
+            model.clone(),
+            &selected,
+        )?);
+        let engine = open()?;
+        engine.definition_writes(|| engine.execute(change, &[]))?;
+        drop(engine);
+        let attempt = norn_cell::HostStore::from_engine_for_install(open()?, model, &selected);
+        if change.contains("binding:scope") {
+            assert!(
+                matches!(attempt, Err(CellError::DefinitionMigrationRefused(ref detail))
+                if detail.contains("scoped outside the cell scope")),
+                "wrong scope accepted"
+            );
+        } else {
+            assert!(attempt.is_err(), "{change}");
+        }
+        drop(attempt);
+        assert!(woken(&path, Some(history)).is_err(), "{change}");
+        assert!(woken(&path, None).is_err(), "{change}");
+        Ok(())
+    })
+}
+
+#[test]
 fn a_woken_store_goes_on_from_its_kept_history() -> Result<(), Failure> {
     norn_testkit::finite::check_oracle(
         [(false, false), (true, false), (false, true), (true, true)],

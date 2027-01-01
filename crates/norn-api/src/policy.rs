@@ -660,34 +660,33 @@ impl PolicyEngine {
     pub(crate) fn use_compiled<E: SqlEngine>(
         &self,
         store: &HostStore<E>,
-        pack: &crate::pack_registry::CompiledPack,
-    ) -> Result<(), Refusal> {
-        let selected = store.read().active_definitions_identity();
-        let identity = match selected {
-            Ok(Some(identity))
-                if identity.1 == pack.receipt_sha256()
-                    && pack.model().model_hash() == store.model().model_hash()
-                    && pack.model().ddl_hash() == store.model().ddl_hash() =>
-            {
-                identity
-            }
-            other => {
-                self.set_snapshot(ActivePolicy {
-                    rules: Arc::new(PolicySnapshot::failed(
-                        "compiled policy differs from active definitions",
-                    )),
-                    identity: None,
-                })?;
-                return Err(match other {
-                    Err(error) => Refusal::host(error),
-                    Ok(_) => Refusal::host("compiled policy differs from active definitions"),
-                });
-            }
+        pack: &Arc<crate::pack_registry::CompiledPack>,
+    ) -> Result<crate::pack_registry::InstalledPack, Refusal> {
+        let selected = store.read().installed_definitions(None);
+        let Some(installed) = selected
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .and_then(|active| {
+                crate::pack_registry::InstalledPack::bind(pack, active, store.model())
+            })
+        else {
+            self.set_snapshot(ActivePolicy {
+                rules: Arc::new(PolicySnapshot::failed(
+                    "compiled policy differs from active definitions",
+                )),
+                identity: None,
+            })?;
+            return Err(match selected {
+                Err(error) => Refusal::host(error),
+                Ok(_) => Refusal::host("compiled policy differs from active definitions"),
+            });
         };
         self.set_snapshot(ActivePolicy {
             rules: pack.policy_snapshot(),
-            identity: Some(identity),
-        })
+            identity: Some(installed.identity()),
+        })?;
+        Ok(installed)
     }
 
     pub fn refresh<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {

@@ -1271,7 +1271,7 @@ impl<E: SqlEngine> HostStore<E> {
             conn,
             transparency: RefCell::new(crate::transparency::ReceiptLog::new()),
             instance_identity: Arc::new(()),
-            model,
+            model: model.for_store(),
             action_definitions_version: Arc::default(),
             action_sight: Arc::default(),
             #[cfg(feature = "native")]
@@ -1532,7 +1532,21 @@ impl<E: SqlEngine> HostStore<E> {
         model: Model,
         mut source: impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
     ) -> Result<Self, CellError> {
-        Self::open_admitted(conn, model, &mut source, None)
+        Self::open_admitted(conn, model, &mut source, None, None)
+    }
+
+    pub fn from_engine_for_install(
+        conn: E,
+        model: Model,
+        selected: &InstalledDefinitionSet,
+    ) -> Result<Self, CellError> {
+        Self::open_admitted(
+            conn,
+            model,
+            &mut crate::cell_identity::generate,
+            None,
+            Some(selected),
+        )
     }
 
     pub(crate) fn open_admitted(
@@ -1540,6 +1554,7 @@ impl<E: SqlEngine> HostStore<E> {
         model: Model,
         source: &mut impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
         expected: Option<&norn_ir::cell_id::CellId>,
+        selected: Option<&InstalledDefinitionSet>,
     ) -> Result<Self, CellError> {
         model.validate_identity_profile()?;
         validate_store_format(&conn)?;
@@ -1554,10 +1569,13 @@ impl<E: SqlEngine> HostStore<E> {
                 Some(resumed) => resumed,
                 None => store.verify_history(&pass)?,
             };
-            let installed = match Self::read_active_definitions(&store.conn)? {
+            let active = Self::read_active_definitions(&store.conn)?;
+            if selected.is_some() && selected != active.as_ref() {
+                return Err(CellError::ComputeRefused("object.snapshot_moved"));
+            }
+            let installed = match active {
                 Some(active) => {
-                    crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
-                    store.model.marked_as_installed(&active)?
+                    crate::definition_scope::open_active(&store.conn, &store.model, &active)?
                 }
                 None => None,
             };
@@ -1626,6 +1644,11 @@ impl<E: SqlEngine> HostStore<E> {
     pub const fn model(&self) -> &Model {
         &self.model
     }
+
+    pub fn reuse_compilation(&mut self, shared: &Model) {
+        self.model.reuse_compilation(shared);
+    }
+
     #[must_use]
     pub fn read(&self) -> HostReader<'_, E> {
         self.served_reader()
@@ -1875,7 +1898,7 @@ impl<E: SqlEngine> HostStore<E> {
             Ok(())
         }) {
             Ok(((), CommitOutcome::Committed(receipt))) => {
-                self.model = candidate_model;
+                self.model = candidate_model.for_store();
                 *self.disclosure_catalog.borrow_mut() = None;
                 self.conn.shrink_memory();
                 committed

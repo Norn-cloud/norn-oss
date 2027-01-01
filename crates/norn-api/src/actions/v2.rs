@@ -163,7 +163,7 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, Refusal> 
     {
         return hosted.clone().map_err(|reason| unmounted(&reason));
     }
-    if let Some(pack) = host.compiled_pack_for_receipt(&receipt_sha256) {
+    if let Some(pack) = host.compiled_pack_at(version, &receipt_sha256) {
         let hosted = match pack.v2_pack() {
             Some(shared) => Ok(Arc::new(HostedCell::from_shared_pack(
                 shared,
