@@ -178,7 +178,7 @@ impl SearchManifest {
                 .iter()
                 .any(|old| old.object_path == entry.object_path)
         });
-        let rebuilt = next.rebuilds == self.rebuilds.saturating_add(1);
+        let rebuilt = self.rebuilds.checked_add(1) == Some(next.rebuilds);
         if next.rebuilds != self.rebuilds && (!rebuilt || keeps_a_segment) {
             return Err(SearchError::InvalidManifest(
                 "a rebuild counts up by one and keeps no segment".to_owned(),

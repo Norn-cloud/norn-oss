@@ -1509,6 +1509,16 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
             );
             next.segments.clear();
             assert_eq!(base.validate_advance(&next), Ok(()), "{key:?} rebuilt");
+            let counted_out = SearchManifest {
+                rebuilds: u64::MAX,
+                ..base.clone()
+            };
+            let mut next = counted_out.next_generation(5).expect("successor");
+            next.tombstones.clear();
+            assert!(
+                counted_out.validate_advance(&next).is_err(),
+                "a counter at its end is no rebuild"
+            );
         }
 
         let mut repeated = serde_json::to_value(&base).expect("manifest json");

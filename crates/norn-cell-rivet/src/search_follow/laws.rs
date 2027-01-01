@@ -112,7 +112,7 @@ struct ModelCell {
     written: Vec<(u8, u64, bool, u64)>,
     definitions: u64,
     made: u64,
-    halves: bool,
+    together: usize,
 }
 
 impl ModelCell {
@@ -163,13 +163,12 @@ impl ModelCell {
         });
         let held = self.held();
         let (through, listed_to, touched): (u64, _, Vec<String>) = match known {
-            Some(known) if self.halves && !unfinished(known) && known.through < saved => {
-                (known.through, None, Vec::new())
-            }
             Some(known) if known.listed_to.is_none() => {
-                let next = known.through.saturating_add(1).min(saved);
+                let together = self.together.max(1);
+                let most = u64::try_from(together).unwrap_or(u64::MAX);
+                let next = known.through.saturating_add(most).min(saved);
                 let skipped = usize::try_from(known.through).unwrap_or(usize::MAX);
-                let touched = self.written.iter().skip(skipped).take(1);
+                let touched = self.written.iter().skip(skipped).take(together);
                 let touched = touched.map(|(record, ..)| format!("n{record}"));
                 (next, None, touched.collect())
             }
@@ -190,8 +189,6 @@ impl ModelCell {
                 (known.map_or(saved, |known| known.through), listed_to, page)
             }
         };
-        let half =
-            self.halves && known.is_some_and(|known| !unfinished(known) && known.through < saved);
         let mut changes = SearchChanges {
             from_start: known.is_none(),
             complete: through == saved && listed_to.is_none(),
@@ -200,7 +197,7 @@ impl ModelCell {
                 head: saved,
                 receipt: self.receipt(saved),
                 definitions,
-                rows_of_next: usize::from(half),
+                rows_of_next: 0,
                 listed_to,
             },
             documents: Vec::new(),
@@ -533,22 +530,18 @@ fn a_merge_never_undoes_a_rebuild() -> Result<()> {
 
 #[test]
 fn a_search_reads_nothing_unfinished_and_the_manifest_names_no_record() -> Result<()> {
-    let cases = (2..9_usize).flat_map(|pages| [(pages, false), (2, true)]);
-    crate::check_oracle(cases, |(pages, halves)| {
+    crate::check_oracle(2..16_usize, |pages| {
         now(async {
             let store = Arc::new(Dying::default());
             store.live(usize::MAX);
-            let (service, mut cell) = (service(&store)?, filled(10..30));
-            if halves {
-                follow(&store, &cell, usize::MAX).await?;
-                cell.halves = true;
-                cell.save(Save::Put(10));
-            }
+            let service = service(&store)?;
+            let cell = std::cell::RefCell::new(filled(10..30));
             let answers = std::cell::Cell::new(0_usize);
             let ask = |followed: Option<Followed>| {
                 answers.set(answers.get().saturating_add(1));
                 let gone = SearchError::Storage("the cell is gone".to_owned());
-                let changes = cell.changes(followed.as_ref());
+                let changes = cell.borrow().changes(followed.as_ref());
+                cell.borrow_mut().save(Save::Put(10));
                 std::future::ready((answers.get() < pages).then_some(changes).ok_or(gone))
             };
             ensure!(service.follow(ask).await.is_err(), "the index is finished");
@@ -586,7 +579,10 @@ fn a_search_catches_up_although_saves_go_on() -> Result<()> {
             let store = Arc::new(Dying::default());
             store.live(usize::MAX);
             let service = service(&store)?;
-            let cell = std::cell::RefCell::new(filled(10..10 + held));
+            let cell = std::cell::RefCell::new(ModelCell {
+                together: 2 * PAGE + 1,
+                ..filled(10..10 + held)
+            });
             let next = std::cell::Cell::new(50_u8);
             let ask = |followed: Option<Followed>| {
                 let changes = cell.borrow().changes(followed.as_ref());
@@ -595,10 +591,38 @@ fn a_search_catches_up_although_saves_go_on() -> Result<()> {
                     next.set(next.get().saturating_add(1));
                 }
                 let endless = SearchError::Storage("the cell is asked for ever".to_owned());
-                std::future::ready((next.get() < 90).then_some(changes).ok_or(endless))
+                std::future::ready((next.get() < 200).then_some(changes).ok_or(endless))
             };
             service.follow(ask).await?;
             follow(&store, &cell.take(), usize::MAX).await
+        })
+    })
+}
+
+#[test]
+fn a_file_that_a_rebuild_replaced_is_no_damage() -> Result<()> {
+    crate::check_oracle([Save::NewDefinitions, Save::Restore(3)], |change| {
+        now(async {
+            let (store, mut cell) = (Arc::new(Dying::default()), filled(10..16));
+            follow(&store, &cell, usize::MAX).await?;
+            let service = service(&store)?;
+            let asks = |cell: ModelCell| {
+                move |followed: Option<Followed>| {
+                    std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
+                }
+            };
+            service.follow(asks(cell.clone())).await?;
+            let old = service.load_manifest().await?.context("no manifest")?;
+            cell.save(change);
+            cell.save(Save::Put(20));
+            service.follow(asks(cell.clone())).await?;
+            let read = service.collect_live_documents(&old.manifest).await;
+            ensure!(read.is_err(), "the replaced files are still there");
+            let before = service.load_manifest().await?.map(|loaded| loaded.sha256);
+            service.follow(asks(cell.clone())).await?;
+            let after = service.load_manifest().await?.map(|loaded| loaded.sha256);
+            ensure!(before == after, "the index was rebuilt for a replaced file");
+            holds_exactly(&store, &cell).await
         })
     })
 }

@@ -243,6 +243,16 @@ impl SearchActorService {
         format!("{}/segments/{segment_id}.nsg2", self.prefix)
     }
 
+    async fn is_named(&self, object_path: &str) -> bool {
+        let names = |loaded: LoadedSearchManifest| {
+            let mut segments = loaded.manifest.segments.iter();
+            segments.any(|entry| entry.object_path == object_path)
+        };
+        self.load_manifest()
+            .await
+            .is_ok_and(|now| now.is_some_and(names))
+    }
+
     #[doc = "`pub async fn load_manifest(&self) -> Result<Option<LoadedSearchManifest>, SearchError>`\n\n# Errors\n\n`Result<Option<LoadedSearchManifest>, SearchError>`"]
     pub async fn load_manifest(&self) -> Result<Option<LoadedSearchManifest>, SearchError> {
         let key = self.manifest_key();
@@ -756,8 +766,9 @@ impl SearchActorService {
             Ok(bytes) => bytes,
             Err(err) => {
                 let held = self.store.len(object_path).await;
-                if matches!(held, Err(BlobError::NotFound(_))) || held.is_ok_and(|held| held < end)
-                {
+                let lost = matches!(held, Err(BlobError::NotFound(_)))
+                    || held.is_ok_and(|held| held < end);
+                if lost && self.is_named(object_path).await {
                     self.damaged.store(true, Ordering::Release);
                 }
                 return Err(SearchError::Storage(err.to_string()));

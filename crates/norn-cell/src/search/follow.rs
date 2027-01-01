@@ -34,6 +34,13 @@ pub struct Followed {
     pub listed_to: Option<Listed>,
 }
 
+impl Followed {
+    #[must_use]
+    pub const fn is_finished(&self) -> bool {
+        self.listed_to.is_none() && self.through >= self.head
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Removed {
@@ -240,7 +247,7 @@ impl<E: SqlEngine> Gathering<'_, E> {
         (mut through, mut skipped): (u64, usize),
         head: u64,
     ) -> Result<(u64, usize), CellError> {
-        let (start, mut read) = (through, 0_usize);
+        let mut read = 0_usize;
         while through < head {
             let receipts = self.reader.receipts_after(through, RECEIPTS_TOGETHER)?;
             if receipts.is_empty() {
@@ -266,13 +273,7 @@ impl<E: SqlEngine> Gathering<'_, E> {
                             version: row.version,
                         })
                         .collect();
-                    let before = (self.documents.len(), self.removed.len());
                     let taken = self.take(&rows, receipt.body.commit_seq)?;
-                    if taken < rows.len() && through > start {
-                        self.documents.truncate(before.0);
-                        self.removed.truncate(before.1);
-                        return Ok((through, 0));
-                    }
                     if taken < rows.len() {
                         return Ok((through, skipped.saturating_add(taken)));
                     }
@@ -383,17 +384,18 @@ impl<E: SqlEngine> HostStore<E> {
                     (through, 0, gathering.listed(from, through)?)
                 }
             };
+            let now = Followed {
+                through,
+                head,
+                receipt: receipt_hash(&gathering.reader, head)?,
+                definitions,
+                rows_of_next,
+                listed_to,
+            };
             Ok(SearchChanges {
                 from_start: known.is_none(),
-                complete: through == head && listed_to.is_none(),
-                now: Followed {
-                    through,
-                    head,
-                    receipt: receipt_hash(&gathering.reader, head)?,
-                    definitions,
-                    rows_of_next,
-                    listed_to,
-                },
+                complete: now.is_finished(),
+                now,
                 documents: gathering.documents,
                 removed: gathering.removed,
             })

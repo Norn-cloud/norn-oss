@@ -52,11 +52,13 @@ fetches what was saved since the last one. If that isn't done within two
 seconds, the query gets a 503 with `search.catching_up`. Send it again: the
 index goes on in the background. If the index can't be updated, for example
 because the disk is full, the code is `search.index_unavailable` and the log
-names the reason. `search.snapshot_moved` means that records changed during the
-search; send it again. A first search, new definitions, a restored workspace, a
-new version of the word rules, damaged index files or many deletions start a
-full rebuild, and large workspaces answer 503 until it is done. A query that
-finds a damaged file gets a 500, and the next one starts the rebuild. A query
+names the reason. `search.snapshot_moved` means that records or the index
+changed during the search; send it again. A first search, new definitions, a
+restored workspace, a new version of the word rules, damaged index files or
+many deletions start a full rebuild, and large workspaces answer 503 until it
+is done. A query that finds a damaged, cut or lost file can get a 500 or 503,
+and the next one starts the rebuild. If `manifest.json` itself is damaged,
+every query gets `search.index_unavailable` until that file is removed. A query
 can take longer while small parts of the index are being merged or an admin
 runs `POST /v2/search/compact`.
 

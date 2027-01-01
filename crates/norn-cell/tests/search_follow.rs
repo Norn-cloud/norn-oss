@@ -214,7 +214,6 @@ impl Index {
         let known = self.followed.as_ref().filter(|_| !changes.from_start);
         let read = known.map_or(0, |known| changes.now.through.saturating_sub(known.through));
         assert!(usize::try_from(read).is_ok_and(|read| read <= limits.receipts));
-        assert!(changes.now.rows_of_next == 0 || (known.is_some() && read == 0));
         if changes.from_start {
             self.documents.clear();
             self.removed.clear();
