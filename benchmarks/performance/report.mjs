@@ -22,6 +22,7 @@ const metrics = {
   "List body (B)": "live.payloadBytes.list",
   "WS page change (B)": "live.payloadBytes.wsChange",
   "WS row change (B)": "live.payloadBytes.wsSingle",
+  "WS new row (B)": "live.payloadBytes.wsInsert",
   "Write to page snapshot (ms)": "live.wsWriteToUpdateMs",
   "Cold check median (ms)": "cli.cold.wallMs.p50",
   "Admission median (ms)": "cli.cold.phasesMs.checker_admission.p50",
@@ -189,6 +190,7 @@ if (mode === "collect") {
     list: 8000,
     wsChange: 8100,
     wsSingle: 256,
+    wsInsert: 400,
     post: 192,
     get: 160,
   })) {
@@ -198,8 +200,8 @@ if (mode === "collect") {
     )
   }
   for (const level of [fanout, crowd ?? {}].flatMap((run) => Object.values(run)).flat())
-    assert.ok(level.frameBytes > 0 && level.frameBytes < 1024, "one record change exceeds 1 KB for " + level.subscriptions + " subscribers")
-  assert.ok(slowLink.bytesPerWrite > 0 && slowLink.bytesPerWrite < 1024, "one write exceeds 1 KB on the slow link")
+    assert.ok(level.frameBytes > 0 && level.frameBytes <= 400, "one record change exceeds 400 B for " + level.subscriptions + " subscribers")
+  assert.ok(slowLink.bytesPerWrite > 0 && slowLink.bytesPerWrite <= 400, "one write exceeds 400 B on the slow link")
   assert.equal(publish.publications, 10)
   const limits = { peakPrivateKiB: 160 * 1024, settledPrivateKiB: 48 * 1024, settledRssKiB: 100 * 1024 }
   const heavy = Object.entries(limits)

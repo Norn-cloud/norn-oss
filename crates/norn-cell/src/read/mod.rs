@@ -29,6 +29,7 @@ mod markings_batch;
 mod objects;
 mod queue;
 mod saved_input;
+mod shared;
 
 #[cfg(test)]
 pub(crate) use batch::RECORD_READ_EVIDENCE_BYTES;
@@ -46,6 +47,7 @@ pub use objects::ObjectRecord;
 pub(crate) use objects::{HEADER_COLUMNS, marking_header};
 pub use queue::{PendingCommand, PendingObservation, PendingTimer, RunRecord, classify};
 pub use saved_input::ReportedMarkings;
+pub(crate) use shared::SharedReads;
 
 #[derive(Debug, Clone)]
 pub struct ClassifiedRecord<'r, M = BTreeMap<String, Vec<String>>> {
@@ -473,6 +475,7 @@ pub struct HostReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) quantity_boundary: Option<crate::quantity::FormatBoundary>,
     pub(crate) liveness: ReaderLiveness<'a>,
     joined_markings: Option<&'a std::cell::Cell<bool>>,
+    shared_reads: Option<&'a std::cell::RefCell<SharedReads>>,
 }
 
 impl<'a, E: SqlEngine> HostReader<'a, E> {
@@ -489,6 +492,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                 fork_state: None,
             },
             joined_markings: None,
+            shared_reads: None,
         }
     }
     pub fn in_snapshot<T>(
@@ -521,6 +525,13 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         proofs: &'a std::cell::RefCell<crate::record_proof::RecordProofs>,
     ) -> Self {
         self.record_proofs = Some(proofs);
+        self
+    }
+    pub(crate) const fn with_shared_reads(
+        mut self,
+        shared: &'a std::cell::RefCell<SharedReads>,
+    ) -> Self {
+        self.shared_reads = Some(shared);
         self
     }
     pub(crate) const fn with_transaction_verified_receipts(

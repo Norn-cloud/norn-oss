@@ -363,13 +363,8 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
             {
                 return false;
             }
-            let owner = self
-                .core
-                .concrete
-                .get(&k.source)
-                .and_then(|c| model.link_owner(c, link))
-                .or_else(|| model.link_owner(&k.source.object_type, link));
-            owner.as_ref() == Some(source_type)
+            let held = self.core.concrete.get(&k.source);
+            model.is_a(held.unwrap_or(&k.source.object_type), source_type)
         })))
     }
     fn links_of(&self, k: &FactKey) -> Result<Vec<LinkKey>, Infallible> {

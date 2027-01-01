@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
-import { gzipSync } from "node:zlib"
+import { gzipSync, inflateRawSync } from "node:zlib"
 import { randomBytes, createHash } from "node:crypto"
 
 const exe = resolve(process.argv[2])
@@ -172,7 +172,7 @@ async function live(n) {
       request(
         "/v2/actions/inventory.receive" + query,
         JSON.stringify({
-          ids: { bin: id === n ? "a-new" : "b" + id },
+          ids: { bin: id < n ? "b" + id : id === n ? "a-new" : "a-" + (900 + n - id) },
           input: { qty: id + 1 },
           idempotencyKey: "receive-" + id,
         }),
@@ -242,15 +242,38 @@ async function live(n) {
       JSON.stringify({ type: "subscribe", id: "bin", path: "/v1/objects/inventory.Bin/a-new" + query }),
     )
     assert.equal((await missing).body.status, 404)
-    const changed = Promise.all([next("inventory"), next("bin")]),
+    let inserted = Promise.withResolvers()
+    const opened = Promise.withResolvers()
+    const changes = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, {
+      headers,
+      protocols: ["norn.live.v2"],
+    })
+    changes.binaryType = "nodebuffer"
+    changes.onclose = ({ code }) => [opened, inserted].forEach(({ reject }) => reject(new Error("Changes closed with " + code)))
+    changes.onopen = () => changes.send(JSON.stringify({ type: "subscribe", id: "inventory", path: listPath }))
+    changes.onmessage = ({ data }) => {
+      const text = typeof data === "string" ? data : inflateRawSync(data).toString()
+      if (text.includes('"type":"snapshot"')) opened.resolve()
+      if (text.includes('"op":"insert"')) inserted.resolve(Buffer.byteLength(data))
+    }
+    await opened.promise
+    const changed = Promise.all([next("inventory"), next("bin"), inserted.promise]),
       changeStart = now()
     const final = await commit(n)
     assert.equal(final.value.ok, true)
-    const [update, single] = await changed
+    const [update, single, firstInsert] = await changed
     assert.equal(single.body.status, 200)
     assert.equal(update.body.status, 200)
     assert.notEqual(update.body.digest, snapshot.body.digest)
     socket.close()
+    const inserts = [firstInsert]
+    for (let more = 1; more < 15; more++) {
+      inserted = Promise.withResolvers()
+      await commit(n + more)
+      inserts.push(await inserted.promise)
+    }
+    changes.onclose = null
+    changes.close()
     child.kill("SIGTERM")
     assert.equal(await child.exited, 0)
     await drain
@@ -297,6 +320,7 @@ async function live(n) {
         wsInitial: snapshot.bytes,
         wsChange: update.bytes,
         wsSingle: single.bytes,
+        wsInsert: summary(inserts).p50,
       },
       wsFirstSnapshotMs: round(snapshot.at - wsStart),
       wsWriteToUpdateMs: round(update.at - changeStart),
