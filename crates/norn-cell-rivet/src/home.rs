@@ -239,6 +239,26 @@ async fn has_table<A: Actor>(ctx: &Ctx<A>, name: &str) -> Result<bool> {
     Ok(!found.rows.is_empty())
 }
 
+async fn commits<A: Actor>(ctx: &Ctx<A>) -> Result<Option<u64>> {
+    if !has_table(ctx, "_norn_ledger").await? {
+        return Ok(None);
+    }
+    let found = ctx
+        .sql()
+        .query(
+            "SELECT COALESCE(MAX(\"commit_seq\"), 0) FROM \"_norn_ledger\"",
+            None,
+        )
+        .await?;
+    Ok(match found.rows.first().and_then(|row| row.first()) {
+        Some(ColumnValue::Integer(count)) => u64::try_from(*count).ok(),
+        Some(
+            ColumnValue::Null | ColumnValue::Float(_) | ColumnValue::Text(_) | ColumnValue::Blob(_),
+        )
+        | None => None,
+    })
+}
+
 async fn stored<A: Actor>(ctx: &Ctx<A>) -> Result<Stored> {
     let mut stored = Stored::default();
     if has_table(ctx, "_norn_host_home").await? {
@@ -329,6 +349,8 @@ pub struct HomeProbe {
     pub adopted: bool,
     #[doc = "`pub quarantined: bool`"]
     pub quarantined: bool,
+    #[doc = "`pub commits: Option<u64>`"]
+    pub commits: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -363,6 +385,7 @@ impl Home {
             certified: matches!(stored.paper(&place), Paper::Own(_)),
             adopted: stored.source.is_some() && stored.pinned == place.world,
             quarantined: stored.quarantined,
+            commits: commits(ctx).await?,
         }))
     }
 

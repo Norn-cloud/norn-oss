@@ -229,13 +229,25 @@ impl RivetForkHost {
     }
 
     async fn page(&self, query: &[(&str, &str)]) -> Result<Listed> {
-        let answered = self.call(Method::GET, "/actors", query).send().await?;
-        ensure!(
-            answered.status().is_success(),
-            "the engine refused to list actors: {}",
-            answered.status()
-        );
-        Ok(answered.json().await?)
+        let until = patience()?;
+        loop {
+            match self.call(Method::GET, "/actors", query).send().await {
+                Ok(answered) if answered.status().is_success() => {
+                    return Ok(answered.json().await?);
+                }
+                Ok(refused) if !refused.status().is_server_error() => {
+                    bail!("the engine refused to list actors: {}", refused.status())
+                }
+                Ok(busy) if Instant::now() >= until => {
+                    bail!(
+                        "the engine stayed too busy to list actors: {}",
+                        busy.status()
+                    )
+                }
+                Err(error) if Instant::now() >= until => return Err(error.into()),
+                Ok(_) | Err(_) => tokio::time::sleep(PAUSE).await,
+            }
+        }
     }
 
     async fn find(&self, parts: &[&str]) -> Result<Option<Found>> {
@@ -417,10 +429,10 @@ impl RivetForkHost {
                 .call(Method::DELETE, &format!("/actors/{}", found.actor_id), &[])
                 .send()
                 .await?;
+            let status = answered.status();
             ensure!(
-                answered.status().is_success() || answered.status() == StatusCode::NOT_FOUND,
-                "the engine refused to destroy the fork: {}",
-                answered.status()
+                status.is_success() || status == StatusCode::NOT_FOUND || status.is_server_error(),
+                "the engine refused to destroy the fork: {status}"
             );
             ensure!(Instant::now() < until, "the fork was not destroyed in time");
             tokio::time::sleep(PAUSE).await;
