@@ -224,7 +224,6 @@ function walkType(ty: TypeNode, hit: Set<string>): void {
       walkType(ty.inner, hit)
       return
     case "link":
-      hit.add("type.link")
       hit.add(`link.cardinality.${ty.cardinality}`)
       return
   }

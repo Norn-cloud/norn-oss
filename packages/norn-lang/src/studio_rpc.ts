@@ -42,24 +42,78 @@ function jsonResponse(status: number, body: unknown): Response {
   })
 }
 
+async function readBoundedBytes(
+  request: Request,
+  maxBytes: number,
+): Promise<{ readonly ok: true; readonly bytes: Uint8Array } | { readonly ok: false; readonly response: Response }> {
+  const contentLength = request.headers.get("content-length")
+  if (contentLength !== null) {
+    const declared = Number(contentLength)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await request.body?.cancel()
+      } catch {
+      }
+      return {
+        ok: false,
+        response: jsonResponse(413, {
+          ok: false,
+          code: "NORN-STUDIO-PAYLOAD-TOO-LARGE",
+          message: `request body exceeds ${maxBytes} bytes`,
+        }),
+      }
+    }
+  }
+
+  if (request.body === null) {
+    return { ok: true, bytes: new Uint8Array(0) }
+  }
+
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value === undefined) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel()
+        return {
+          ok: false,
+          response: jsonResponse(413, {
+            ok: false,
+            code: "NORN-STUDIO-PAYLOAD-TOO-LARGE",
+            message: `request body exceeds ${maxBytes} bytes`,
+          }),
+        }
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return { ok: true, bytes: merged }
+}
+
 async function readBoundedJson(
   request: Request,
   maxBytes: number,
 ): Promise<{ readonly ok: true; readonly data: Record<string, unknown> } | { readonly ok: false; readonly response: Response }> {
-  const bytes = new Uint8Array(await request.arrayBuffer())
-  if (bytes.byteLength > maxBytes) {
-    return {
-      ok: false,
-      response: jsonResponse(413, {
-        ok: false,
-        code: "NORN-STUDIO-PAYLOAD-TOO-LARGE",
-        message: `request body exceeds ${maxBytes} bytes`,
-      }),
-    }
-  }
+  const read = await readBoundedBytes(request, maxBytes)
+  if (!read.ok) return read
+
   let parsed: unknown
   try {
-    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(read.bytes))
   } catch {
     return {
       ok: false,
@@ -105,10 +159,10 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
   const basePath = (config.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, "")
   const maxBodyBytes = config.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
 
-  return async (request: Request): Promise<Response> => {
+  const handleInner = async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
     const pathname = url.pathname.replace(/\/+$/, "")
-    if (!pathname.startsWith(basePath)) {
+    if (pathname !== basePath && !pathname.startsWith(`${basePath}/`)) {
       return jsonResponse(404, { ok: false, code: "NORN-STUDIO-NOT-FOUND", message: "route not found" })
     }
     const rel = pathname.slice(basePath.length)
@@ -141,7 +195,16 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
       return jsonResponse(404, { ok: false, code: "NORN-STUDIO-NOT-FOUND", message: "builder endpoint not found" })
     }
 
-    const sessionId = decodeURIComponent(match[1]!)
+    let sessionId: string
+    try {
+      sessionId = decodeURIComponent(match[1]!)
+    } catch {
+      return jsonResponse(400, {
+        ok: false,
+        code: "NORN-STUDIO-INVALID-SESSION-ID",
+        message: "malformed percent-encoding in session identifier",
+      })
+    }
     const action = match[2]!
     if (!SESSION_ID_RE.test(sessionId)) {
       return jsonResponse(400, {
@@ -224,9 +287,14 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
         commandId,
         op: op as BridgeCommand["op"],
       }
-      const res = await session.applyCommand(cmd)
+      const res = await session.applyCommand(cmd, { org: grant.orgId, env: grant.envId })
       if (!res.ok) {
-        const status = res.code === "NORN-BRIDGE-STALE-REVISION" ? 409 : 400
+        const status =
+          res.code === "NORN-BRIDGE-STALE-REVISION" ||
+          res.code === "NORN-BRIDGE-COMMAND-ID-REUSED" ||
+          res.code === "NORN-BRIDGE-INVALID-RAW-SOURCE"
+            ? 409
+            : 400
         return jsonResponse(status, { sessionId, ...res })
       }
       return jsonResponse(200, { sessionId, ...res })
@@ -261,8 +329,26 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
         currentRevision: session.getSnapshot().revision,
       })
     }
+    const scenarioObj = scenario as Record<string, unknown>
+    if (
+      (scenarioObj["org"] !== undefined && scenarioObj["org"] !== grant.orgId) ||
+      (scenarioObj["env"] !== undefined && scenarioObj["env"] !== grant.envId)
+    ) {
+      return jsonResponse(403, {
+        ok: false,
+        sessionId,
+        code: "NORN-STUDIO-SCOPE-MISMATCH",
+        message: `scenario scope must match granted scope ${grant.orgId}/${grant.envId}`,
+        currentRevision: session.getSnapshot().revision,
+      })
+    }
+    const scopedScenario: Record<string, unknown> = {
+      ...scenarioObj,
+      org: grant.orgId,
+      env: grant.envId,
+    }
     try {
-      const result = await session.runScenario(scenario as Record<string, unknown>, {
+      const result = await session.runScenario(scopedScenario, {
         org: grant.orgId,
         env: grant.envId,
         target,
@@ -288,6 +374,18 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
         code: "NORN-STUDIO-SCENARIO-ERROR",
         message: err instanceof Error ? err.message : String(err),
         currentRevision: session.getSnapshot().revision,
+      })
+    }
+  }
+
+  return async (request: Request): Promise<Response> => {
+    try {
+      return await handleInner(request)
+    } catch {
+      return jsonResponse(500, {
+        ok: false,
+        code: "NORN-STUDIO-INTERNAL-ERROR",
+        message: "internal builder error",
       })
     }
   }

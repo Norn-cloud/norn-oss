@@ -38,15 +38,19 @@ import type {
 } from "./ast.ts"
 import { emitTs, type EmittedTs } from "./emit_ts.ts"
 import { formatAst } from "./fmt.ts"
+import { canonicalJson, sha256Hex } from "./hash.ts"
 import { parseNorn } from "./parser.ts"
 import { printIrToNorn } from "./print_ir.ts"
 import { checkNorn, compileNorn, compileTsFile, testNorn, type RunOptions, type ScenarioTestResult } from "./runner.ts"
 import { NornLangError, type Diagnostic, type Span } from "./span.ts"
-
-const ZERO_SPAN: Span = { file: "<visual>", start: 0, end: 0, line: 1, col: 1, endLine: 1, endCol: 1 }
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+
+const ZERO_SPAN: Span = { file: "<visual>", start: 0, end: 0, line: 1, col: 1, endLine: 1, endCol: 1 }
+const MAX_COMMAND_ID_LEN = 128
+const MAX_COMMAND_LOG = 256
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype", "nodeId", "kind", "span"])
 
 export type VisualNodeId = string
 
@@ -321,6 +325,9 @@ export type BridgeCommandOp =
       readonly dsl: "norn" | "ts"
       readonly source: string
     }
+  | {
+      readonly kind: "discardInvalidSource"
+    }
 
 export interface BridgeCommand {
   readonly expectedRevision: number
@@ -378,6 +385,93 @@ export interface VisualSessionSnapshot {
   readonly admittedSnapshot: AdmittedSnapshot | null
 }
 
+interface CompactCommandRecord {
+  readonly fingerprint: string
+  readonly revision: number
+  readonly changedNodeIds: readonly VisualNodeId[]
+  readonly insertedNodeId?: VisualNodeId
+}
+
+const ALLOWED_FIELDS_BY_NODE_KIND: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["domain", new Set(["namespace", "version", "scope", "access", "timezone"])],
+  ["refusalEntry", new Set(["code", "category"])],
+  ["object", new Set(["name", "implements", "extends", "consumption", "markings"])],
+  ["property", new Set(["name", "ty", "markings", "protectedBy"])],
+  ["link", new Set(["name", "target", "cardinality"])],
+  ["ownedRow", new Set(["name", "of", "max", "cascade"])],
+  ["uniqueKey", new Set(["fields"])],
+  ["lifecycle", new Set(["initial", "states"])],
+  ["transition", new Set(["from", "to", "by"])],
+  ["ledger", new Set(["id", "property", "unit", "negative"])],
+  ["noOverlap", new Set(["id", "start", "end", "groupBy"])],
+  ["objectLaw", new Set(["name", "alias", "condition", "body"])],
+  ["action", new Set(["name", "access", "confidentialOutcome"])],
+  ["actionBinding", new Set(["mode", "name", "objectType"])],
+  ["actionOwnedRow", new Set(["binding", "collection", "inputKey"])],
+  ["actionInput", new Set(["name", "ty"])],
+  ["guard", new Set(["condition", "refusal"])],
+  ["write", new Set(["binding", "property", "value"])],
+  ["transfer", new Set(["ledger", "from", "to", "amount"])],
+  ["timer", new Set(["id", "after", "action"])],
+  ["command", new Set(["connector", "operation", "doctype", "fields"])],
+  ["receipt", new Set(["referenceField", "manifestDigest", "digestProperty", "resultBindings"])],
+  ["view", new Set(["name", "from", "access", "only", "groupBy", "limitDefault", "limitMax"])],
+  ["viewSelect", new Set(["alias", "expr"])],
+  ["viewOrder", new Set(["column", "direction"])],
+  ["goal", new Set(["id", "constraints"])],
+  ["goalObjective", new Set(["name", "view", "column", "unit", "per", "direction", "weight", "minWeight", "maxWeight"])],
+  ["permissions", new Set(["id"])],
+  ["roleGrant", new Set(["role", "run", "reveal", "declassify"])],
+  ["labels", new Set(["id", "layer", "requiredLocales"])],
+  ["labelEntry", new Set(["targetKind", "target", "translations"])],
+])
+
+const VALID_COLLECTIONS: ReadonlySet<string> = new Set([
+  "declarations",
+  "entries",
+  "properties",
+  "links",
+  "ownedRows",
+  "unique",
+  "transitions",
+  "ledgers",
+  "noOverlaps",
+  "laws",
+  "bindings",
+  "inputs",
+  "requires",
+  "sets",
+  "transfers",
+  "timers",
+  "commands",
+  "show",
+  "sortBy",
+  "objectives",
+  "roles",
+])
+
+const CHILD_COLLECTIONS: readonly VisualCollectionName[] = [
+  "entries",
+  "properties",
+  "links",
+  "ownedRows",
+  "unique",
+  "ledgers",
+  "noOverlaps",
+  "laws",
+  "bindings",
+  "inputs",
+  "requires",
+  "sets",
+  "transfers",
+  "timers",
+  "commands",
+  "show",
+  "sortBy",
+  "objectives",
+  "roles",
+]
+
 class OpaqueIdGenerator {
   private counter = 0
 
@@ -385,6 +479,69 @@ class OpaqueIdGenerator {
     this.counter += 1
     return `nd_${String(this.counter).padStart(6, "0")}`
   }
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+}
+
+function hasForbiddenKeysDeep(value: unknown, depth = 0): boolean {
+  if (depth > 32 || value === null || typeof value !== "object") return false
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenKeysDeep(item, depth + 1))
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      return true
+    }
+    if (hasForbiddenKeysDeep((value as Record<string, unknown>)[key], depth + 1)) {
+      return true
+    }
+  }
+  return false
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
+    return value
+  }
+  Object.freeze(value)
+  if (Array.isArray(value)) {
+    for (const item of value) deepFreeze(item)
+  } else {
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      deepFreeze((value as Record<string, unknown>)[key])
+    }
+  }
+  return value
+}
+
+function stripAstSpans(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripAstSpans)
+  }
+  if (value !== null && typeof value === "object") {
+    const out = Object.create(null) as Record<string, unknown>
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      if (key === "span") continue
+      Object.defineProperty(out, key, {
+        value: stripAstSpans((value as Record<string, unknown>)[key]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    return out
+  }
+  return value
+}
+
+function publishAdmitted(snap: AdmittedSnapshot | null): AdmittedSnapshot | null {
+  return snap === null ? null : deepFreeze(cloneSafe(snap))
+}
+
+function cloneSafe<T>(value: T): T {
+  return structuredClone(value)
 }
 
 function declMatchKey(decl: TopLevelDecl | VisualDecl): string {
@@ -469,6 +626,70 @@ function indexExistingIds(doc: VisualDocument | undefined): Map<string, VisualNo
     }
   }
   return out
+}
+
+function collectAllNodeIds(doc: VisualDocument): readonly VisualNodeId[] {
+  const ids: VisualNodeId[] = [doc.rootNodeId, doc.domain.nodeId]
+  for (const decl of doc.declarations) {
+    ids.push(decl.nodeId)
+    switch (decl.kind) {
+      case "refusals":
+        for (const e of decl.entries) ids.push(e.nodeId)
+        break
+      case "object":
+        for (const p of decl.properties) ids.push(p.nodeId)
+        for (const l of decl.links) ids.push(l.nodeId)
+        for (const o of decl.ownedRows) ids.push(o.nodeId)
+        for (const u of decl.unique) ids.push(u.nodeId)
+        if (decl.lifecycle !== undefined) {
+          ids.push(decl.lifecycle.nodeId)
+          for (const t of decl.lifecycle.transitions) ids.push(t.nodeId)
+        }
+        for (const led of decl.ledgers) ids.push(led.nodeId)
+        for (const no of decl.noOverlaps) ids.push(no.nodeId)
+        for (const law of decl.laws) ids.push(law.nodeId)
+        break
+      case "action":
+        for (const b of decl.bindings) ids.push(b.nodeId)
+        for (const o of decl.ownedRows) ids.push(o.nodeId)
+        for (const inp of decl.inputs) ids.push(inp.nodeId)
+        for (const g of decl.requires) ids.push(g.nodeId)
+        for (const w of decl.sets) ids.push(w.nodeId)
+        for (const t of decl.transfers) ids.push(t.nodeId)
+        for (const tm of decl.timers) ids.push(tm.nodeId)
+        for (const c of decl.commands) ids.push(c.nodeId)
+        if (decl.acceptReceipt !== undefined) ids.push(decl.acceptReceipt.nodeId)
+        break
+      case "view":
+        for (const s of decl.show) ids.push(s.nodeId)
+        for (const o of decl.sortBy) ids.push(o.nodeId)
+        break
+      case "goal":
+        for (const o of decl.objectives) ids.push(o.nodeId)
+        break
+      case "permissions":
+        for (const r of decl.roles) ids.push(r.nodeId)
+        break
+      case "labels":
+        for (const e of decl.entries) ids.push(e.nodeId)
+        break
+    }
+  }
+  return ids
+}
+
+function assertUniqueNodeIds(doc: VisualDocument): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  const seen = new Set<string>()
+  for (const id of collectAllNodeIds(doc)) {
+    if (typeof id !== "string" || id.length === 0) {
+      return { ok: false, error: "document contains missing or empty nodeId" }
+    }
+    if (seen.has(id)) {
+      return { ok: false, error: `document contains duplicate nodeId '${id}'` }
+    }
+    seen.add(id)
+  }
+  return { ok: true }
 }
 
 function astToVisualDocument(ast: NornFile, gen: OpaqueIdGenerator, previous?: VisualDocument): VisualDocument {
@@ -712,7 +933,7 @@ function buildSelectionMap(doc: VisualDocument, parsed: NornFile | null, emitted
     nornSpan: domainSpan,
     tsLine: tsLineFor(domainSpan),
     artifactId: `${ns}.${doc.domain.access.includes(".") ? doc.domain.access.split(".").pop() : doc.domain.access}.policy`,
-    pointer: "/payload",
+    pointer: "/payload/extensions/norn.v2~11.0.0/domain",
   })
 
   doc.declarations.forEach((decl, di) => {
@@ -892,7 +1113,14 @@ function buildSelectionMap(doc: VisualDocument, parsed: NornFile | null, emitted
       }
       case "permissions": {
         const artifactId = `${ns}.${decl.id}.policy`
-        anchors.push({ nodeId: decl.nodeId, kind: "permissions", nornSpan: dSpan, tsLine: tsLineFor(dSpan), artifactId, pointer: "/payload" })
+        anchors.push({
+          nodeId: decl.nodeId,
+          kind: "permissions",
+          nornSpan: dSpan,
+          tsLine: tsLineFor(dSpan),
+          artifactId,
+          pointer: "/payload/extensions/norn.v2~11.0.0/access",
+        })
         const pPerm = pDecl?.kind === "permissions" ? pDecl : null
         decl.roles.forEach((r, i) => {
           const s = pPerm?.roles[i]?.span ?? null
@@ -916,13 +1144,16 @@ function buildSelectionMap(doc: VisualDocument, parsed: NornFile | null, emitted
   return anchors
 }
 
-function findBestAnchorForSpan(anchors: readonly SelectionAnchor[], span: Span): SelectionAnchor | null {
+function findBestAnchorForSpan(anchors: readonly SelectionAnchor[], span: Span, matchCol = false): SelectionAnchor | null {
   let best: SelectionAnchor | null = null
   let bestSize = Number.POSITIVE_INFINITY
   for (const a of anchors) {
     if (a.nornSpan === null) continue
     const containsLine = span.line >= a.nornSpan.line && span.line <= a.nornSpan.endLine
     if (!containsLine) continue
+    if (matchCol && a.nornSpan.line === a.nornSpan.endLine && span.line === a.nornSpan.line) {
+      if (span.col < a.nornSpan.col || span.col > a.nornSpan.endCol) continue
+    }
     const size = a.nornSpan.end - a.nornSpan.start
     if (size < bestSize) {
       bestSize = size
@@ -930,6 +1161,10 @@ function findBestAnchorForSpan(anchors: readonly SelectionAnchor[], span: Span):
     }
   }
   return best
+}
+
+function pointerPrefixMatches(anchorPointer: string, diagPointer: string): boolean {
+  return diagPointer === anchorPointer || diagPointer.startsWith(`${anchorPointer}/`)
 }
 
 function inferFieldPathFromPointer(pointer: string | null): string | null {
@@ -948,7 +1183,14 @@ function mapDiagnosticToVisual(diag: Diagnostic, anchors: readonly SelectionAnch
   const pointer = diag.pointer ?? null
   let matched: SelectionAnchor | null = null
   if (artifactId !== null && pointer !== null) {
-    matched = anchors.find((a) => a.artifactId === artifactId && a.pointer === pointer) ?? null
+    let bestLen = -1
+    for (const a of anchors) {
+      if (a.artifactId !== artifactId || a.pointer === null) continue
+      if (pointerPrefixMatches(a.pointer, pointer) && a.pointer.length > bestLen) {
+        bestLen = a.pointer.length
+        matched = a
+      }
+    }
   }
   if (matched === null) {
     matched = findBestAnchorForSpan(anchors, diag.span)
@@ -1016,8 +1258,296 @@ function moveInArray<T extends { readonly nodeId: VisualNodeId }>(
   return { next: spliceAt(without, insertIdx, item) }
 }
 
+function isStringArray(v: unknown): v is readonly string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === "string")
+}
+
+function validateInsertNode(
+  collection: VisualCollectionName,
+  parentKind: string,
+  raw: unknown,
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  if (!isPlainRecord(raw)) {
+    return { ok: false, error: "inserted node must be a non-null JSON object" }
+  }
+  if (hasForbiddenKeysDeep(raw)) {
+    return { ok: false, error: "inserted node contains forbidden property name" }
+  }
+
+  if (collection === "declarations") {
+    const kind = raw["kind"]
+    if (kind === "refusals") {
+      if (!Array.isArray(raw["entries"])) return { ok: false, error: "refusals declaration requires entries array" }
+      for (const el of raw["entries"]) {
+        const sub = validateInsertNode("entries", "refusals", el)
+        if (!sub.ok) return sub
+      }
+      return { ok: true }
+    }
+    if (kind === "object") {
+      if (typeof raw["name"] !== "string" || raw["name"].length === 0) {
+        return { ok: false, error: "object declaration requires non-empty string name" }
+      }
+      if (!isStringArray(raw["implements"]) || !isStringArray(raw["markings"])) {
+        return { ok: false, error: "object declaration requires string arrays 'implements' and 'markings'" }
+      }
+      const nestedCollections = ["properties", "links", "ownedRows", "unique", "ledgers", "noOverlaps", "laws"] as const
+      for (const k of nestedCollections) {
+        const arr = raw[k]
+        if (!Array.isArray(arr)) return { ok: false, error: `object declaration requires array '${k}'` }
+        for (const el of arr) {
+          const sub = validateInsertNode(k, "object", el)
+          if (!sub.ok) return sub
+        }
+      }
+      if (raw["lifecycle"] !== undefined) {
+        const lc = raw["lifecycle"]
+        if (
+          !isPlainRecord(lc) ||
+          !isStringArray(lc["states"]) ||
+          typeof lc["initial"] !== "string" ||
+          !Array.isArray(lc["transitions"])
+        ) {
+          return { ok: false, error: "object lifecycle requires states, initial, and transitions" }
+        }
+        for (const tr of lc["transitions"]) {
+          const sub = validateInsertNode("transitions", "lifecycle", tr)
+          if (!sub.ok) return sub
+        }
+      }
+      const cons = raw["consumption"]
+      if (cons !== "unrestricted" && cons !== "affine" && cons !== "linear") {
+        return { ok: false, error: "object declaration requires valid consumption ('unrestricted' | 'affine' | 'linear')" }
+      }
+      return { ok: true }
+    }
+    if (kind === "action") {
+      if (typeof raw["name"] !== "string" || raw["name"].length === 0) {
+        return { ok: false, error: "action declaration requires non-empty string name" }
+      }
+      if (!isStringArray(raw["confidentialOutcome"])) {
+        return { ok: false, error: "action declaration requires string array 'confidentialOutcome'" }
+      }
+      const nestedCollections = ["bindings", "ownedRows", "inputs", "requires", "sets", "transfers", "timers", "commands"] as const
+      for (const k of nestedCollections) {
+        const arr = raw[k]
+        if (!Array.isArray(arr)) return { ok: false, error: `action declaration requires array '${k}'` }
+        for (const el of arr) {
+          const sub = validateInsertNode(k, "action", el)
+          if (!sub.ok) return sub
+        }
+      }
+      if (raw["acceptReceipt"] !== undefined) {
+        const rc = raw["acceptReceipt"]
+        if (!isPlainRecord(rc) || typeof rc["key"] !== "string" || typeof rc["issuer"] !== "string" || typeof rc["maxAge"] !== "string") {
+          return { ok: false, error: "action acceptReceipt requires key, issuer, and maxAge" }
+        }
+      }
+      return { ok: true }
+    }
+    if (kind === "view") {
+      if (typeof raw["name"] !== "string" || typeof raw["from"] !== "string") {
+        return { ok: false, error: "view declaration requires string name and from" }
+      }
+      if (!isStringArray(raw["groupBy"]) || !Array.isArray(raw["show"]) || !Array.isArray(raw["sortBy"])) {
+        return { ok: false, error: "view declaration requires groupBy, show, and sortBy arrays" }
+      }
+      for (const el of raw["show"]) {
+        const sub = validateInsertNode("show", "view", el)
+        if (!sub.ok) return sub
+      }
+      for (const el of raw["sortBy"]) {
+        const sub = validateInsertNode("sortBy", "view", el)
+        if (!sub.ok) return sub
+      }
+      return { ok: true }
+    }
+    if (kind === "goal") {
+      if (typeof raw["id"] !== "string" || !isStringArray(raw["constraints"]) || !Array.isArray(raw["objectives"])) {
+        return { ok: false, error: "goal declaration requires id, constraints, and objectives" }
+      }
+      for (const el of raw["objectives"]) {
+        const sub = validateInsertNode("objectives", "goal", el)
+        if (!sub.ok) return sub
+      }
+      return { ok: true }
+    }
+    if (kind === "permissions") {
+      if (typeof raw["id"] !== "string" || !Array.isArray(raw["roles"])) {
+        return { ok: false, error: "permissions declaration requires string id and roles array" }
+      }
+      for (const el of raw["roles"]) {
+        const sub = validateInsertNode("roles", "permissions", el)
+        if (!sub.ok) return sub
+      }
+      return { ok: true }
+    }
+    if (kind === "labels") {
+      if (
+        typeof raw["id"] !== "string" ||
+        (raw["layer"] !== "base" && raw["layer"] !== "industry" && raw["layer"] !== "tenant") ||
+        !isStringArray(raw["requiredLocales"]) ||
+        !Array.isArray(raw["entries"])
+      ) {
+        return { ok: false, error: "labels declaration requires id, layer, requiredLocales, and entries" }
+      }
+      for (const el of raw["entries"]) {
+        const sub = validateInsertNode("entries", "labels", el)
+        if (!sub.ok) return sub
+      }
+      return { ok: true }
+    }
+    return { ok: false, error: `unsupported declaration kind '${String(kind)}'` }
+  }
+
+  if (collection === "properties") {
+    if (typeof raw["name"] !== "string" || !isPlainRecord(raw["ty"]) || !isStringArray(raw["markings"])) {
+      return { ok: false, error: "property requires string name, ty object, and markings array" }
+    }
+    return { ok: true }
+  }
+  if (collection === "links") {
+    if (typeof raw["name"] !== "string" || typeof raw["target"] !== "string" || typeof raw["cardinality"] !== "string") {
+      return { ok: false, error: "link requires name, target, and cardinality" }
+    }
+    return { ok: true }
+  }
+  if (collection === "ownedRows" && parentKind === "object") {
+    if (typeof raw["name"] !== "string" || typeof raw["of"] !== "string" || typeof raw["max"] !== "number" || typeof raw["cascade"] !== "boolean") {
+      return { ok: false, error: "object ownedRow requires name, of, max, and cascade" }
+    }
+    return { ok: true }
+  }
+  if (collection === "ownedRows" && parentKind === "action") {
+    if (typeof raw["binding"] !== "string" || typeof raw["collection"] !== "string" || typeof raw["inputKey"] !== "string") {
+      return { ok: false, error: "action ownedRow requires binding, collection, and inputKey" }
+    }
+    return { ok: true }
+  }
+  if (collection === "unique") {
+    if (!isStringArray(raw["fields"]) || raw["fields"].length === 0) {
+      return { ok: false, error: "unique key requires non-empty string fields array" }
+    }
+    return { ok: true }
+  }
+  if (collection === "transitions") {
+    if (typeof raw["from"] !== "string" || typeof raw["to"] !== "string" || typeof raw["by"] !== "string") {
+      return { ok: false, error: "transition requires string from, to, and by" }
+    }
+    return { ok: true }
+  }
+  if (collection === "ledgers") {
+    if (typeof raw["id"] !== "string" || typeof raw["property"] !== "string" || typeof raw["negative"] !== "boolean") {
+      return { ok: false, error: "ledger requires id, property, and negative" }
+    }
+    return { ok: true }
+  }
+  if (collection === "noOverlaps") {
+    if (typeof raw["id"] !== "string" || typeof raw["start"] !== "string" || typeof raw["end"] !== "string" || !isStringArray(raw["groupBy"])) {
+      return { ok: false, error: "noOverlap requires id, start, end, and groupBy" }
+    }
+    return { ok: true }
+  }
+  if (collection === "laws") {
+    if (typeof raw["name"] !== "string" || typeof raw["alias"] !== "string" || !isPlainRecord(raw["body"])) {
+      return { ok: false, error: "object law requires name, alias, and body expression" }
+    }
+    return { ok: true }
+  }
+  if (collection === "entries" && parentKind === "refusals") {
+    if (typeof raw["code"] !== "string" || raw["code"].length === 0) {
+      return { ok: false, error: "refusal entry requires non-empty code" }
+    }
+    return { ok: true }
+  }
+  if (collection === "entries" && parentKind === "labels") {
+    if (typeof raw["targetKind"] !== "string" || typeof raw["target"] !== "string" || !Array.isArray(raw["translations"])) {
+      return { ok: false, error: "label entry requires targetKind, target, and translations" }
+    }
+    return { ok: true }
+  }
+  if (collection === "bindings") {
+    if (typeof raw["mode"] !== "string" || typeof raw["name"] !== "string" || typeof raw["objectType"] !== "string") {
+      return { ok: false, error: "action binding requires mode, name, and objectType" }
+    }
+    return { ok: true }
+  }
+  if (collection === "inputs") {
+    if (typeof raw["name"] !== "string" || !isPlainRecord(raw["ty"])) {
+      return { ok: false, error: "action input requires name and ty" }
+    }
+    return { ok: true }
+  }
+  if (collection === "requires") {
+    if (!isPlainRecord(raw["condition"]) || typeof raw["refusal"] !== "string") {
+      return { ok: false, error: "guard requires condition expression and refusal" }
+    }
+    return { ok: true }
+  }
+  if (collection === "sets") {
+    if (typeof raw["binding"] !== "string" || typeof raw["property"] !== "string" || !isPlainRecord(raw["value"])) {
+      return { ok: false, error: "write requires binding, property, and value expression" }
+    }
+    return { ok: true }
+  }
+  if (collection === "transfers") {
+    if (typeof raw["ledger"] !== "string" || typeof raw["from"] !== "string" || typeof raw["to"] !== "string" || !isPlainRecord(raw["amount"])) {
+      return { ok: false, error: "transfer requires ledger, from, to, and amount expression" }
+    }
+    return { ok: true }
+  }
+  if (collection === "timers") {
+    if (typeof raw["id"] !== "string" || typeof raw["after"] !== "string" || typeof raw["action"] !== "string") {
+      return { ok: false, error: "timer requires id, after, and action" }
+    }
+    return { ok: true }
+  }
+  if (collection === "commands") {
+    if (typeof raw["connector"] !== "string" || typeof raw["operation"] !== "string" || typeof raw["doctype"] !== "string" || !Array.isArray(raw["fields"])) {
+      return { ok: false, error: "command requires connector, operation, doctype, and fields" }
+    }
+    return { ok: true }
+  }
+  if (collection === "show") {
+    if (typeof raw["alias"] !== "string" || !isPlainRecord(raw["expr"])) {
+      return { ok: false, error: "view select requires alias and expr" }
+    }
+    return { ok: true }
+  }
+  if (collection === "sortBy") {
+    if (typeof raw["column"] !== "string" || (raw["direction"] !== "asc" && raw["direction"] !== "desc")) {
+      return { ok: false, error: "view sortBy requires column and direction ('asc' | 'desc')" }
+    }
+    return { ok: true }
+  }
+  if (collection === "objectives") {
+    if (
+      typeof raw["name"] !== "string" ||
+      typeof raw["view"] !== "string" ||
+      typeof raw["column"] !== "string" ||
+      typeof raw["unit"] !== "string" ||
+      typeof raw["per"] !== "string" ||
+      (raw["direction"] !== "min" && raw["direction"] !== "max") ||
+      typeof raw["weight"] !== "number" ||
+      typeof raw["minWeight"] !== "number" ||
+      typeof raw["maxWeight"] !== "number"
+    ) {
+      return { ok: false, error: "goal objective requires name, view, column, unit, per, direction, weight, minWeight, and maxWeight" }
+    }
+    return { ok: true }
+  }
+  if (collection === "roles") {
+    if (typeof raw["role"] !== "string" || !isStringArray(raw["run"]) || !isStringArray(raw["reveal"]) || !isStringArray(raw["declassify"])) {
+      return { ok: false, error: "role grant requires role, run, reveal, and declassify arrays" }
+    }
+    return { ok: true }
+  }
+  return { ok: false, error: `unsupported collection '${collection}' for parent '${parentKind}'` }
+}
+
 function withFreshIds<T extends Record<string, unknown>>(raw: T, gen: OpaqueIdGenerator): T & { readonly nodeId: VisualNodeId } {
-  const base = { ...raw, nodeId: gen.next() } as Record<string, unknown>
+  const base = cloneSafe(raw) as Record<string, unknown>
+  base["nodeId"] = gen.next()
   if (base["span"] === undefined) {
     base["span"] = ZERO_SPAN
   }
@@ -1047,51 +1577,229 @@ function withFreshIds<T extends Record<string, unknown>>(raw: T, gen: OpaqueIdGe
     const val = base[key]
     if (Array.isArray(val)) {
       base[key] = val.map((el) =>
-        el !== null && typeof el === "object" && !Array.isArray(el) ? withFreshIds(el as Record<string, unknown>, gen) : el,
+        isPlainRecord(el) ? withFreshIds(el, gen) : el,
       )
     }
   }
-  if (base["lifecycle"] !== null && typeof base["lifecycle"] === "object" && !Array.isArray(base["lifecycle"])) {
-    base["lifecycle"] = withFreshIds(base["lifecycle"] as Record<string, unknown>, gen)
+  if (isPlainRecord(base["lifecycle"])) {
+    base["lifecycle"] = withFreshIds(base["lifecycle"], gen)
   }
-  if (base["acceptReceipt"] !== null && typeof base["acceptReceipt"] === "object" && !Array.isArray(base["acceptReceipt"])) {
-    base["acceptReceipt"] = withFreshIds(base["acceptReceipt"] as Record<string, unknown>, gen)
+  if (isPlainRecord(base["acceptReceipt"])) {
+    base["acceptReceipt"] = withFreshIds(base["acceptReceipt"], gen)
   }
   return base as T & { readonly nodeId: VisualNodeId }
 }
 
 function parseSnippetExpr(exprSource: string): ExprNode {
+  if (/[\r\n]/.test(exprSource)) {
+    throw new Error("expression snippet must be single-line")
+  }
   const wrapped = `domain _tmp version 1.0.0\n  access _tmp.d\nobject _O\n  x as Bool\naction _a\n  pins o as _O\n  set\n    | o.x = ${exprSource}\n`
   const ast = parseNorn(wrapped, "<expr>.norn")
-  const act = ast.declarations.find((d) => d.kind === "action")
-  if (act === undefined || act.kind !== "action" || act.sets[0] === undefined) {
+  if (ast.declarations.length !== 2) {
     throw new Error(`invalid expression '${exprSource}'`)
   }
-  return act.sets[0].value
+  const act = ast.declarations[1]
+  if (
+    act === undefined ||
+    act.kind !== "action" ||
+    act.sets.length !== 1 ||
+    act.requires.length !== 0 ||
+    act.transfers.length !== 0 ||
+    act.timers.length !== 0 ||
+    act.commands.length !== 0 ||
+    act.acceptReceipt !== undefined
+  ) {
+    throw new Error(`invalid expression '${exprSource}'`)
+  }
+  return act.sets[0]!.value
 }
 
 function parseSnippetType(typeSource: string): TypeNode {
+  if (/[\r\n]/.test(typeSource)) {
+    throw new Error("type snippet must be single-line")
+  }
   const wrapped = `domain _tmp version 1.0.0\n  access _tmp.d\nobject _O\n  x as ${typeSource}\n`
   const ast = parseNorn(wrapped, "<type>.norn")
-  const obj = ast.declarations.find((d) => d.kind === "object")
-  if (obj === undefined || obj.kind !== "object" || obj.properties[0] === undefined) {
+  if (ast.declarations.length !== 1) {
     throw new Error(`invalid type '${typeSource}'`)
   }
-  return obj.properties[0].ty
+  const obj = ast.declarations[0]
+  if (
+    obj === undefined ||
+    obj.kind !== "object" ||
+    obj.properties.length !== 1 ||
+    obj.links.length !== 0 ||
+    obj.ownedRows.length !== 0 ||
+    obj.unique.length !== 0 ||
+    obj.ledgers.length !== 0 ||
+    obj.noOverlaps.length !== 0 ||
+    obj.laws.length !== 0 ||
+    obj.lifecycle !== undefined
+  ) {
+    throw new Error(`invalid type '${typeSource}'`)
+  }
+  return obj.properties[0]!.ty
 }
 
-function updateRecordField<T extends Record<string, unknown>>(node: T, fieldPath: string, value: unknown): T {
-  const next = { ...node } as Record<string, unknown>
+function updateRecordField<T extends Record<string, unknown>>(
+  node: T,
+  nodeKind: string,
+  fieldPath: string,
+  value: unknown,
+): { readonly ok: true; readonly next: T } | { readonly ok: false; readonly error: string } {
+  if (FORBIDDEN_KEYS.has(fieldPath)) {
+    return { ok: false, error: `field '${fieldPath}' is forbidden` }
+  }
+  const allowed = ALLOWED_FIELDS_BY_NODE_KIND.get(nodeKind)
+  if (allowed === undefined || !allowed.has(fieldPath)) {
+    return { ok: false, error: `field '${fieldPath}' is not editable on '${nodeKind}'` }
+  }
+  if (hasForbiddenKeysDeep(value)) {
+    return { ok: false, error: `value for '${fieldPath}' contains forbidden property name` }
+  }
+  const next = cloneSafe(node) as Record<string, unknown>
   if (fieldPath === "ty" && typeof value === "string") {
     next[fieldPath] = parseSnippetType(value)
-  } else if ((fieldPath === "value" || fieldPath === "condition" || fieldPath === "body" || fieldPath === "amount" || fieldPath === "only") && typeof value === "string") {
+  } else if (
+    (fieldPath === "value" || fieldPath === "condition" || fieldPath === "body" || fieldPath === "amount" || fieldPath === "only") &&
+    typeof value === "string"
+  ) {
     next[fieldPath] = parseSnippetExpr(value)
   } else if (value === undefined) {
     delete next[fieldPath]
   } else {
-    next[fieldPath] = value
+    next[fieldPath] = cloneSafe(value)
   }
-  return next as T
+  return { ok: true, next: next as T }
+}
+
+function validateOpRuntime(raw: unknown): { readonly ok: true; readonly op: BridgeCommandOp } | { readonly ok: false; readonly error: string } {
+  if (!isPlainRecord(raw) || typeof raw["kind"] !== "string") {
+    return { ok: false, error: "command op must be an object with string kind" }
+  }
+  if (hasForbiddenKeysDeep(raw)) {
+    return { ok: false, error: "command op contains forbidden property name" }
+  }
+  const kind = raw["kind"]
+  switch (kind) {
+    case "updateDomain": {
+      if (!isPlainRecord(raw["patch"])) {
+        return { ok: false, error: "updateDomain requires a patch object" }
+      }
+      const allowedDomain = ALLOWED_FIELDS_BY_NODE_KIND.get("domain")!
+      for (const k of Object.keys(raw["patch"])) {
+        if (!allowedDomain.has(k)) {
+          return { ok: false, error: `unknown domain patch field '${k}'` }
+        }
+      }
+      const p = raw["patch"]
+      if (p["namespace"] !== undefined && typeof p["namespace"] !== "string") return { ok: false, error: "domain.namespace must be a string" }
+      if (p["version"] !== undefined && typeof p["version"] !== "string") return { ok: false, error: "domain.version must be a string" }
+      if (p["access"] !== undefined && typeof p["access"] !== "string") return { ok: false, error: "domain.access must be a string" }
+      if (p["scope"] !== undefined && !isStringArray(p["scope"])) return { ok: false, error: "domain.scope must be a string array" }
+      if (p["timezone"] !== undefined && p["timezone"] !== null && typeof p["timezone"] !== "string") {
+        return { ok: false, error: "domain.timezone must be a string or null" }
+      }
+      return { ok: true, op: cloneSafe(raw) as unknown as BridgeCommandOp }
+    }
+    case "insertNode": {
+      if (typeof raw["parentNodeId"] !== "string" || typeof raw["collection"] !== "string" || !VALID_COLLECTIONS.has(raw["collection"])) {
+        return { ok: false, error: "insertNode requires string parentNodeId and valid collection" }
+      }
+      if (raw["beforeNodeId"] !== undefined && typeof raw["beforeNodeId"] !== "string") {
+        return { ok: false, error: "beforeNodeId must be a string" }
+      }
+      if (raw["afterNodeId"] !== undefined && typeof raw["afterNodeId"] !== "string") {
+        return { ok: false, error: "afterNodeId must be a string" }
+      }
+      if (!isPlainRecord(raw["node"])) {
+        return { ok: false, error: "insertNode requires a non-null node object" }
+      }
+      return { ok: true, op: cloneSafe(raw) as unknown as BridgeCommandOp }
+    }
+    case "moveNode": {
+      if (typeof raw["nodeId"] !== "string") {
+        return { ok: false, error: "moveNode requires string nodeId" }
+      }
+      if (raw["beforeNodeId"] !== undefined && typeof raw["beforeNodeId"] !== "string") {
+        return { ok: false, error: "beforeNodeId must be a string" }
+      }
+      if (raw["afterNodeId"] !== undefined && typeof raw["afterNodeId"] !== "string") {
+        return { ok: false, error: "afterNodeId must be a string" }
+      }
+      return { ok: true, op: cloneSafe(raw) as unknown as BridgeCommandOp }
+    }
+    case "updateNodeField": {
+      if (typeof raw["nodeId"] !== "string" || typeof raw["fieldPath"] !== "string" || raw["fieldPath"].length === 0) {
+        return { ok: false, error: "updateNodeField requires string nodeId and non-empty fieldPath" }
+      }
+      return { ok: true, op: cloneSafe(raw) as unknown as BridgeCommandOp }
+    }
+    case "deleteNode": {
+      if (typeof raw["nodeId"] !== "string") {
+        return { ok: false, error: "deleteNode requires string nodeId" }
+      }
+      return { ok: true, op: cloneSafe(raw) as unknown as BridgeCommandOp }
+    }
+    case "replaceFromSource": {
+      if ((raw["dsl"] !== "norn" && raw["dsl"] !== "ts") || typeof raw["source"] !== "string") {
+        return { ok: false, error: "replaceFromSource requires dsl ('norn' | 'ts') and string source" }
+      }
+      return { ok: true, op: cloneSafe(raw) as unknown as BridgeCommandOp }
+    }
+    case "discardInvalidSource":
+      return { ok: true, op: { kind: "discardInvalidSource" } }
+    default:
+      return { ok: false, error: `unknown command op kind '${kind}'` }
+  }
+}
+
+function childNodeKind(collection: VisualCollectionName, parentKind: string): string {
+  switch (collection) {
+    case "entries":
+      return parentKind === "labels" ? "labelEntry" : "refusalEntry"
+    case "properties":
+      return "property"
+    case "links":
+      return "link"
+    case "ownedRows":
+      return parentKind === "action" ? "actionOwnedRow" : "ownedRow"
+    case "unique":
+      return "uniqueKey"
+    case "transitions":
+      return "transition"
+    case "ledgers":
+      return "ledger"
+    case "noOverlaps":
+      return "noOverlap"
+    case "laws":
+      return "objectLaw"
+    case "bindings":
+      return "actionBinding"
+    case "inputs":
+      return "actionInput"
+    case "requires":
+      return "guard"
+    case "sets":
+      return "write"
+    case "transfers":
+      return "transfer"
+    case "timers":
+      return "timer"
+    case "commands":
+      return "command"
+    case "show":
+      return "viewSelect"
+    case "sortBy":
+      return "viewOrder"
+    case "objectives":
+      return "goalObjective"
+    case "roles":
+      return "roleGrant"
+    case "declarations":
+      return "declaration"
+  }
 }
 
 export class VisualBuilderSession {
@@ -1102,7 +1810,7 @@ export class VisualBuilderSession {
   private diagnostics: readonly VisualDiagnostic[] = []
   private selectionMap: readonly SelectionAnchor[] = []
   private admittedSnapshot: AdmittedSnapshot | null = null
-  private readonly commandLog = new Map<string, CommandResult>()
+  private readonly commandLog = new Map<string, CompactCommandRecord>()
   private readonly runOptions: RunOptions
   private commandQueue: Promise<void> = Promise.resolve()
 
@@ -1159,28 +1867,33 @@ export class VisualBuilderSession {
   getSnapshot(): VisualSessionSnapshot {
     return {
       revision: this.revision,
-      draft: this.draft,
-      draftSource: this.draftSource,
-      diagnostics: this.diagnostics,
-      selectionMap: this.selectionMap,
-      admittedSnapshot: this.admittedSnapshot,
+      draft: cloneSafe(this.draft),
+      draftSource: cloneSafe(this.draftSource),
+      diagnostics: cloneSafe(this.diagnostics),
+      selectionMap: cloneSafe(this.selectionMap),
+      admittedSnapshot: publishAdmitted(this.admittedSnapshot),
     }
   }
 
   getSelectionAnchor(nodeId: VisualNodeId): SelectionAnchor | null {
-    return this.selectionMap.find((a) => a.nodeId === nodeId) ?? null
+    const found = this.selectionMap.find((a) => a.nodeId === nodeId)
+    return found === undefined ? null : cloneSafe(found)
   }
 
-  resolveNodeAtNornLine(line: number): VisualNodeId | null {
-    const anchor = findBestAnchorForSpan(this.selectionMap, {
-      file: this.draft.file,
-      start: 0,
-      end: 0,
-      line,
-      col: 1,
-      endLine: line,
-      endCol: 1,
-    })
+  resolveNodeAtNornLine(line: number, col?: number): VisualNodeId | null {
+    const anchor = findBestAnchorForSpan(
+      this.selectionMap,
+      {
+        file: this.draft.file,
+        start: 0,
+        end: 0,
+        line,
+        col: col ?? 1,
+        endLine: line,
+        endCol: col ?? 1,
+      },
+      col !== undefined,
+    )
     return anchor?.nodeId ?? null
   }
 
@@ -1208,10 +1921,23 @@ export class VisualBuilderSession {
 
     try {
       const ast = visualDocumentToAst(doc)
-      nornText = formatAst(ast)
-      parsed = parseNorn(nornText, doc.file)
-      emitted = emitTs(parsed)
-      tsText = emitted.code
+      const candidateNorn = formatAst(ast)
+      const reparsed = parseNorn(candidateNorn, doc.file)
+      const expectedCanonical = canonicalJson(stripAstSpans(ast))
+      const actualCanonical = canonicalJson(stripAstSpans(reparsed))
+      if (expectedCanonical !== actualCanonical) {
+        rawDiags.push({
+          code: "NORN-BRIDGE-AST-DRIFT",
+          severity: "error",
+          message: "draft field values produced syntax that does not round-trip to the same AST",
+          span: ZERO_SPAN,
+        })
+      } else {
+        parsed = reparsed
+        emitted = emitTs(reparsed)
+        nornText = candidateNorn
+        tsText = emitted.code
+      }
     } catch (err) {
       if (err instanceof NornLangError) {
         rawDiags.push(...err.diagnostics)
@@ -1234,21 +1960,63 @@ export class VisualBuilderSession {
     }
   }
 
-  applyCommand(cmd: BridgeCommand): Promise<CommandResult> {
+  private recordCommand(commandId: string, record: CompactCommandRecord): void {
+    if (this.commandLog.size >= MAX_COMMAND_LOG) {
+      const oldest = this.commandLog.keys().next().value
+      if (oldest !== undefined) {
+        this.commandLog.delete(oldest)
+      }
+    }
+    this.commandLog.set(commandId, record)
+  }
+
+  applyCommand(cmd: BridgeCommand, runOverrides?: Pick<RunOptions, "org" | "env">): Promise<CommandResult> {
     return this.runSerialized(async () => {
-      if (cmd.commandId.trim().length === 0) {
+      if (typeof cmd.commandId !== "string" || cmd.commandId.trim().length === 0 || cmd.commandId.length > MAX_COMMAND_ID_LEN) {
         return {
           ok: false,
           code: "NORN-BRIDGE-COMMAND-ID",
-          message: "commandId must be a non-empty string",
+          message: `commandId must be a non-empty string up to ${MAX_COMMAND_ID_LEN} characters`,
           currentRevision: this.revision,
-          diagnostics: this.diagnostics,
+          diagnostics: cloneSafe(this.diagnostics),
         }
       }
 
+      const validatedOp = validateOpRuntime(cmd.op)
+      if (!validatedOp.ok) {
+        return {
+          ok: false,
+          code: "NORN-BRIDGE-INVALID-OP",
+          message: validatedOp.error,
+          currentRevision: this.revision,
+          diagnostics: cloneSafe(this.diagnostics),
+        }
+      }
+
+      const fingerprint = sha256Hex(canonicalJson({ expectedRevision: cmd.expectedRevision, op: validatedOp.op }))
       const prior = this.commandLog.get(cmd.commandId)
       if (prior !== undefined) {
-        return prior.ok ? { ...prior, idempotentReplay: true } : prior
+        if (prior.fingerprint !== fingerprint) {
+          return {
+            ok: false,
+            code: "NORN-BRIDGE-COMMAND-ID-REUSED",
+            message: `commandId '${cmd.commandId}' was already used with a different request payload`,
+            currentRevision: this.revision,
+            diagnostics: cloneSafe(this.diagnostics),
+          }
+        }
+        return {
+          ok: true,
+          idempotentReplay: true,
+          revision: this.revision,
+          changedNodeIds: [...prior.changedNodeIds],
+          ...(prior.insertedNodeId !== undefined ? { insertedNodeId: prior.insertedNodeId } : {}),
+          diagnostics: cloneSafe(this.diagnostics),
+          draft: cloneSafe(this.draft),
+          draftSource: cloneSafe(this.draftSource),
+          selectionMap: cloneSafe(this.selectionMap),
+          admittedSnapshot: publishAdmitted(this.admittedSnapshot),
+        }
       }
 
       if (cmd.expectedRevision !== this.revision) {
@@ -1257,18 +2025,43 @@ export class VisualBuilderSession {
           code: "NORN-BRIDGE-STALE-REVISION",
           message: `stale expectedRevision ${cmd.expectedRevision}; current revision is ${this.revision}`,
           currentRevision: this.revision,
-          diagnostics: this.diagnostics,
+          diagnostics: cloneSafe(this.diagnostics),
         }
       }
 
-      const applied = await this.executeOp(cmd.op)
+      if (
+        this.draftSource.rawInvalidSource !== null &&
+        validatedOp.op.kind !== "replaceFromSource" &&
+        validatedOp.op.kind !== "discardInvalidSource"
+      ) {
+        return {
+          ok: false,
+          code: "NORN-BRIDGE-INVALID-RAW-SOURCE",
+          message: "current draft has unparsed source edits; repair via replaceFromSource or discard via discardInvalidSource before visual edits",
+          currentRevision: this.revision,
+          diagnostics: cloneSafe(this.diagnostics),
+        }
+      }
+
+      const applied = await this.executeOp(validatedOp.op, runOverrides)
       if (!applied.ok) {
         return {
           ok: false,
           code: applied.code,
           message: applied.message,
           currentRevision: this.revision,
-          diagnostics: this.diagnostics,
+          diagnostics: cloneSafe(this.diagnostics),
+        }
+      }
+
+      const idCheck = assertUniqueNodeIds(applied.nextDraft)
+      if (!idCheck.ok) {
+        return {
+          ok: false,
+          code: "NORN-BRIDGE-DUPLICATE-NODE-ID",
+          message: idCheck.error,
+          currentRevision: this.revision,
+          diagnostics: cloneSafe(this.diagnostics),
         }
       }
 
@@ -1278,25 +2071,31 @@ export class VisualBuilderSession {
       this.diagnostics = applied.diagnostics
       this.selectionMap = applied.selectionMap
 
-      const result: CommandResult = {
-        ok: true,
-        idempotentReplay: false,
+      this.recordCommand(cmd.commandId, {
+        fingerprint,
         revision: this.revision,
         changedNodeIds: applied.changedNodeIds,
         ...(applied.insertedNodeId !== undefined ? { insertedNodeId: applied.insertedNodeId } : {}),
-        diagnostics: this.diagnostics,
-        draft: this.draft,
-        draftSource: this.draftSource,
-        selectionMap: this.selectionMap,
-        admittedSnapshot: this.admittedSnapshot,
+      })
+
+      return {
+        ok: true,
+        idempotentReplay: false,
+        revision: this.revision,
+        changedNodeIds: [...applied.changedNodeIds],
+        ...(applied.insertedNodeId !== undefined ? { insertedNodeId: applied.insertedNodeId } : {}),
+        diagnostics: cloneSafe(this.diagnostics),
+        draft: cloneSafe(this.draft),
+        draftSource: cloneSafe(this.draftSource),
+        selectionMap: cloneSafe(this.selectionMap),
+        admittedSnapshot: publishAdmitted(this.admittedSnapshot),
       }
-      this.commandLog.set(cmd.commandId, result)
-      return result
     })
   }
 
   private async executeOp(
     op: BridgeCommandOp,
+    runOverrides?: Pick<RunOptions, "org" | "env">,
   ): Promise<
     | {
         readonly ok: true
@@ -1310,6 +2109,16 @@ export class VisualBuilderSession {
     | { readonly ok: false; readonly code: string; readonly message: string }
   > {
     switch (op.kind) {
+      case "discardInvalidSource": {
+        const synced = this.syncDraftOutputs(this.draft)
+        return {
+          ok: true,
+          nextDraft: this.draft,
+          changedNodeIds: [this.draft.rootNodeId],
+          ...synced,
+        }
+      }
+
       case "updateDomain": {
         const prev = this.draft.domain
         const nextDomain: VisualDomain = {
@@ -1335,6 +2144,14 @@ export class VisualBuilderSession {
       }
 
       case "insertNode": {
+        const parentKind = this.findParentKind(this.draft, op.parentNodeId)
+        if (parentKind === null) {
+          return { ok: false, code: "NORN-BRIDGE-INSERT-INVALID", message: `parentNodeId '${op.parentNodeId}' not found` }
+        }
+        const shapeCheck = validateInsertNode(op.collection, parentKind, op.node)
+        if (!shapeCheck.ok) {
+          return { ok: false, code: "NORN-BRIDGE-INSERT-INVALID", message: shapeCheck.error }
+        }
         const fresh = withFreshIds(op.node, this.idGen)
         const insertedNodeId = fresh.nodeId
         const res = this.insertIntoCollection(this.draft, op.parentNodeId, op.collection, fresh, op.beforeNodeId, op.afterNodeId)
@@ -1418,7 +2235,16 @@ export class VisualBuilderSession {
           } catch (err) {
             const diags: VisualDiagnostic[] =
               err instanceof NornLangError
-                ? err.diagnostics.map((d) => mapDiagnosticToVisual(d, this.selectionMap))
+                ? err.diagnostics.map((d) => ({
+                    code: d.code,
+                    severity: d.severity,
+                    message: d.message,
+                    nodeId: null,
+                    fieldPath: null,
+                    artifactId: d.artifactId ?? null,
+                    pointer: d.pointer ?? null,
+                    span: d.span,
+                  }))
                 : [
                     {
                       code: "NORN-BRIDGE-PARSE-ERROR",
@@ -1445,7 +2271,12 @@ export class VisualBuilderSession {
         try {
           const tsPath = join(dir, "input.ts")
           writeFileSync(tsPath, op.source, "utf8")
-          const compiled = await compileTsFile(tsPath, this.runOptions)
+          const mergedOpts: RunOptions = {
+            ...this.runOptions,
+            ...(runOverrides?.org !== undefined ? { org: runOverrides.org } : {}),
+            ...(runOverrides?.env !== undefined ? { env: runOverrides.env } : {}),
+          }
+          const compiled = await compileTsFile(tsPath, mergedOpts)
           const printed = printIrToNorn(compiled.artifacts)
           const ast = parseNorn(printed, this.draft.file)
           const nextDraft = astToVisualDocument(ast, this.idGen, this.draft)
@@ -1457,14 +2288,24 @@ export class VisualBuilderSession {
             ...synced,
           }
         } catch (err) {
+          const sanitize = (msg: string): string => msg.replaceAll(dir, "<ts-source>")
           const diags: VisualDiagnostic[] =
             err instanceof NornLangError
-              ? err.diagnostics.map((d) => mapDiagnosticToVisual(d, this.selectionMap))
+              ? err.diagnostics.map((d) => ({
+                  code: d.code,
+                  severity: d.severity,
+                  message: sanitize(d.message),
+                  nodeId: null,
+                  fieldPath: null,
+                  artifactId: d.artifactId ?? null,
+                  pointer: d.pointer ?? null,
+                  span: d.span,
+                }))
               : [
                   {
                     code: "NORN-BRIDGE-TS-REVERSE-ERROR",
                     severity: "error",
-                    message: err instanceof Error ? err.message : String(err),
+                    message: sanitize(err instanceof Error ? err.message : String(err)),
                     nodeId: null,
                     fieldPath: null,
                     artifactId: null,
@@ -1484,6 +2325,17 @@ export class VisualBuilderSession {
         }
       }
     }
+  }
+
+  private findParentKind(doc: VisualDocument, parentNodeId: VisualNodeId): string | null {
+    if (parentNodeId === doc.rootNodeId) return "root"
+    for (const decl of doc.declarations) {
+      if (decl.nodeId === parentNodeId) return decl.kind
+      if (decl.kind === "object" && decl.lifecycle !== undefined && decl.lifecycle.nodeId === parentNodeId) {
+        return "lifecycle"
+      }
+    }
+    return null
   }
 
   private insertIntoCollection(
@@ -1559,28 +2411,6 @@ export class VisualBuilderSession {
       return { nextDraft: { ...doc, declarations: moved.next }, parentNodeId: doc.rootNodeId }
     }
 
-    const childCollections: readonly VisualCollectionName[] = [
-      "entries",
-      "properties",
-      "links",
-      "ownedRows",
-      "unique",
-      "ledgers",
-      "noOverlaps",
-      "laws",
-      "bindings",
-      "inputs",
-      "requires",
-      "sets",
-      "transfers",
-      "timers",
-      "commands",
-      "show",
-      "sortBy",
-      "objectives",
-      "roles",
-    ]
-
     let parentNodeId: VisualNodeId | null = null
     let errorMsg: string | null = null
     const nextDecls = doc.declarations.map((decl): VisualDecl => {
@@ -1594,7 +2424,7 @@ export class VisualBuilderSession {
         return { ...decl, lifecycle: { ...decl.lifecycle, transitions: moved.next } }
       }
       const rec = decl as unknown as Record<string, unknown>
-      for (const col of childCollections) {
+      for (const col of CHILD_COLLECTIONS) {
         const arr = rec[col]
         if (!Array.isArray(arr)) continue
         const typed = arr as readonly { readonly nodeId: VisualNodeId }[]
@@ -1622,90 +2452,81 @@ export class VisualBuilderSession {
     fieldPath: string,
     value: unknown,
   ): { readonly nextDraft: VisualDocument } | { readonly error: string } {
-    if (fieldPath === "nodeId" || fieldPath === "kind") {
-      return { error: `field '${fieldPath}' is immutable` }
-    }
     if (doc.domain.nodeId === nodeId) {
-      const nextDomain = updateRecordField(doc.domain as unknown as Record<string, unknown>, fieldPath, value) as unknown as VisualDomain
-      return { nextDraft: { ...doc, domain: nextDomain } }
+      const updated = updateRecordField(doc.domain as unknown as Record<string, unknown>, "domain", fieldPath, value)
+      if (!updated.ok) return { error: updated.error }
+      return { nextDraft: { ...doc, domain: updated.next as unknown as VisualDomain } }
     }
-
-    const childCollections: readonly VisualCollectionName[] = [
-      "entries",
-      "properties",
-      "links",
-      "ownedRows",
-      "unique",
-      "ledgers",
-      "noOverlaps",
-      "laws",
-      "bindings",
-      "inputs",
-      "requires",
-      "sets",
-      "transfers",
-      "timers",
-      "commands",
-      "show",
-      "sortBy",
-      "objectives",
-      "roles",
-    ]
 
     let found = false
+    let errorMsg: string | null = null
     const nextDecls = doc.declarations.map((decl): VisualDecl => {
       if (decl.nodeId === nodeId) {
         found = true
-        return updateRecordField(decl as unknown as Record<string, unknown>, fieldPath, value) as unknown as VisualDecl
+        const updated = updateRecordField(decl as unknown as Record<string, unknown>, decl.kind, fieldPath, value)
+        if (!updated.ok) {
+          errorMsg = updated.error
+          return decl
+        }
+        return updated.next as unknown as VisualDecl
       }
       if (decl.kind === "object" && decl.lifecycle !== undefined) {
         if (decl.lifecycle.nodeId === nodeId) {
           found = true
-          const nextLc = updateRecordField(decl.lifecycle as unknown as Record<string, unknown>, fieldPath, value) as unknown as VisualLifecycle
-          return { ...decl, lifecycle: nextLc }
+          const updated = updateRecordField(decl.lifecycle as unknown as Record<string, unknown>, "lifecycle", fieldPath, value)
+          if (!updated.ok) {
+            errorMsg = updated.error
+            return decl
+          }
+          return { ...decl, lifecycle: updated.next as unknown as VisualLifecycle }
         }
         if (decl.lifecycle.transitions.some((t) => t.nodeId === nodeId)) {
           found = true
-          return {
-            ...decl,
-            lifecycle: {
-              ...decl.lifecycle,
-              transitions: decl.lifecycle.transitions.map((t) =>
-                t.nodeId === nodeId
-                  ? (updateRecordField(t as unknown as Record<string, unknown>, fieldPath, value) as unknown as VisualTransition)
-                  : t,
-              ),
-            },
-          }
+          const nextTrs = decl.lifecycle.transitions.map((t) => {
+            if (t.nodeId !== nodeId) return t
+            const updated = updateRecordField(t as unknown as Record<string, unknown>, "transition", fieldPath, value)
+            if (!updated.ok) {
+              errorMsg = updated.error
+              return t
+            }
+            return updated.next as unknown as VisualTransition
+          })
+          return { ...decl, lifecycle: { ...decl.lifecycle, transitions: nextTrs } }
         }
       }
       if (decl.kind === "action" && decl.acceptReceipt !== undefined && decl.acceptReceipt.nodeId === nodeId) {
         found = true
-        return {
-          ...decl,
-          acceptReceipt: updateRecordField(
-            decl.acceptReceipt as unknown as Record<string, unknown>,
-            fieldPath,
-            value,
-          ) as unknown as VisualReceipt,
+        const updated = updateRecordField(decl.acceptReceipt as unknown as Record<string, unknown>, "receipt", fieldPath, value)
+        if (!updated.ok) {
+          errorMsg = updated.error
+          return decl
         }
+        return { ...decl, acceptReceipt: updated.next as unknown as VisualReceipt }
       }
       const rec = decl as unknown as Record<string, unknown>
-      for (const col of childCollections) {
+      for (const col of CHILD_COLLECTIONS) {
         const arr = rec[col]
         if (!Array.isArray(arr)) continue
         const typed = arr as readonly (Record<string, unknown> & { readonly nodeId: VisualNodeId })[]
         if (typed.some((item) => item.nodeId === nodeId)) {
           found = true
-          return {
-            ...decl,
-            [col]: typed.map((item) => (item.nodeId === nodeId ? updateRecordField(item, fieldPath, value) : item)),
-          } as VisualDecl
+          const itemKind = childNodeKind(col, decl.kind)
+          const nextItems = typed.map((item) => {
+            if (item.nodeId !== nodeId) return item
+            const updated = updateRecordField(item, itemKind, fieldPath, value)
+            if (!updated.ok) {
+              errorMsg = updated.error
+              return item
+            }
+            return updated.next
+          })
+          return { ...decl, [col]: nextItems } as VisualDecl
         }
       }
       return decl
     })
 
+    if (errorMsg !== null) return { error: errorMsg }
     if (!found) return { error: `node '${nodeId}' not found` }
     return { nextDraft: { ...doc, declarations: nextDecls } }
   }
@@ -1723,28 +2544,6 @@ export class VisualBuilderSession {
         parentNodeId: doc.rootNodeId,
       }
     }
-
-    const childCollections: readonly VisualCollectionName[] = [
-      "entries",
-      "properties",
-      "links",
-      "ownedRows",
-      "unique",
-      "ledgers",
-      "noOverlaps",
-      "laws",
-      "bindings",
-      "inputs",
-      "requires",
-      "sets",
-      "transfers",
-      "timers",
-      "commands",
-      "show",
-      "sortBy",
-      "objectives",
-      "roles",
-    ]
 
     let parentNodeId: VisualNodeId | null = null
     const nextDecls = doc.declarations.map((decl): VisualDecl => {
@@ -1773,7 +2572,7 @@ export class VisualBuilderSession {
         return next
       }
       const rec = decl as unknown as Record<string, unknown>
-      for (const col of childCollections) {
+      for (const col of CHILD_COLLECTIONS) {
         const arr = rec[col]
         if (!Array.isArray(arr)) continue
         const typed = arr as readonly { readonly nodeId: VisualNodeId }[]
@@ -1794,11 +2593,11 @@ export class VisualBuilderSession {
       targetRevision: this.revision,
       targetNorn: this.draftSource.norn,
       targetTs: this.draftSource.ts ?? "",
-      targetDoc: structuredClone(this.draft),
-      targetSelection: this.selectionMap,
+      targetDoc: cloneSafe(this.draft),
+      targetSelection: cloneSafe(this.selectionMap),
       targetFile: this.draft.file,
-      targetDiagnostics: this.diagnostics,
-      targetAdmitted: this.admittedSnapshot,
+      targetDiagnostics: cloneSafe(this.diagnostics),
+      targetAdmitted: publishAdmitted(this.admittedSnapshot),
     }))
 
     if (options.expectedRevision !== undefined && options.expectedRevision !== captured.targetRevision) {
@@ -1825,9 +2624,32 @@ export class VisualBuilderSession {
 
     const nornSource = captured.targetNorn
     const merged: RunOptions = { ...this.runOptions, ...options, file: captured.targetFile }
-    const checked = await checkNorn(nornSource, merged)
-    const mapped = checked.diagnostics.map((d) => mapDiagnosticToVisual(d, captured.targetSelection))
-    const compiled = checked.admitted ? await compileNorn(nornSource, merged) : null
+    let checked
+    let compiled = null
+    let mapped: VisualDiagnostic[] = []
+    try {
+      checked = await checkNorn(nornSource, merged)
+      mapped = checked.diagnostics.map((d) => mapDiagnosticToVisual(d, captured.targetSelection))
+      if (checked.admitted) {
+        compiled = await compileNorn(nornSource, merged)
+      }
+    } catch (err) {
+      checked = { admitted: false, receiptSha256: undefined, diagnostics: [] }
+      mapped =
+        err instanceof NornLangError
+          ? err.diagnostics.map((d) => mapDiagnosticToVisual(d, captured.targetSelection))
+          : [
+              {
+                code: "NORN-BRIDGE-VERIFY-ERROR",
+                severity: "error",
+                message: err instanceof Error ? err.message : String(err),
+                nodeId: null,
+                fieldPath: null,
+                artifactId: null,
+                pointer: null,
+              },
+            ]
+    }
 
     return this.runSerialized(async () => {
       if (this.revision !== captured.targetRevision) {
@@ -1836,8 +2658,8 @@ export class VisualBuilderSession {
           stale: true,
           verifiedRevision: captured.targetRevision,
           revision: this.revision,
-          diagnostics: this.diagnostics,
-          admittedSnapshot: this.admittedSnapshot,
+          diagnostics: cloneSafe(this.diagnostics),
+          admittedSnapshot: publishAdmitted(this.admittedSnapshot),
         }
       }
 
@@ -1848,29 +2670,31 @@ export class VisualBuilderSession {
           stale: false,
           verifiedRevision: captured.targetRevision,
           revision: this.revision,
-          diagnostics: this.diagnostics,
-          admittedSnapshot: this.admittedSnapshot,
+          diagnostics: cloneSafe(this.diagnostics),
+          admittedSnapshot: publishAdmitted(this.admittedSnapshot),
         }
       }
 
-      const snapshot: AdmittedSnapshot = {
+      const verifiedAst = parseNorn(nornSource, captured.targetFile)
+      const verifiedDoc = astToVisualDocument(verifiedAst, this.idGen, captured.targetDoc)
+      const snapshot: AdmittedSnapshot = deepFreeze({
         revision: captured.targetRevision,
         semanticHash: compiled.semanticHash,
         definitionHashes: Object.fromEntries(compiled.definitionHashes),
-        artifacts: compiled.artifacts,
+        artifacts: cloneSafe(compiled.artifacts),
         receiptSha256: checked.receiptSha256 ?? null,
         nornSource,
         tsSource: captured.targetTs,
-        document: captured.targetDoc,
-      }
+        document: verifiedDoc,
+      })
       this.admittedSnapshot = snapshot
       return {
         admitted: true,
         stale: false,
         verifiedRevision: captured.targetRevision,
         revision: this.revision,
-        diagnostics: this.diagnostics,
-        admittedSnapshot: this.admittedSnapshot,
+        diagnostics: cloneSafe(this.diagnostics),
+        admittedSnapshot: publishAdmitted(snapshot),
       }
     })
   }
@@ -1899,7 +2723,7 @@ export class VisualBuilderSession {
     if (captured.source === null || captured.revision === null) {
       throw new Error(target === "admitted" ? "no admitted snapshot exists yet" : "current draft has no valid .norn source")
     }
-    const result = await testNorn(captured.source, scenario, { ...this.runOptions, ...options, file: captured.file })
+    const result = await testNorn(captured.source, cloneSafe(scenario), { ...this.runOptions, ...options, file: captured.file })
     return {
       ...result,
       revision: captured.revision,

@@ -3,7 +3,13 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { Effect, checkContract, checkOracle, checkProperty } from "../../../tools/norn-ts/test/property.ts"
 import { formatNorn } from "../src/fmt.ts"
-import { CONSTRUCT_INVENTORY, exportInventoryManifest, INVENTORY_VERSION, missingInventoryIds } from "../src/inventory.ts"
+import {
+  collectInventoryCoverage,
+  CONSTRUCT_INVENTORY,
+  exportInventoryManifest,
+  INVENTORY_VERSION,
+  missingInventoryIds,
+} from "../src/inventory.ts"
 import { parseNorn } from "../src/parser.ts"
 import { createStudioBuilderHandler, type BuilderGrant, type StudioSessionGrant } from "../src/studio_rpc.ts"
 import { VisualBuilderSession, type VisualObjectDecl } from "../src/visual_bridge.ts"
@@ -31,6 +37,9 @@ describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory co
             expect(manifest.items.length).toBe(manifest.ids.length)
             expect(new Set(manifest.ids).size).toBe(manifest.ids.length)
             expect(missingInventoryIds([ast])).toEqual([])
+            const covered = collectInventoryCoverage(ast)
+            const manifestSet = new Set(manifest.ids)
+            expect([...covered].filter((id) => !manifestSet.has(id))).toEqual([])
             expect(formatNorn(formatted, c.file)).toBe(formatted)
 
             const session = VisualBuilderSession.fromNorn(formatted, { file: c.file })
@@ -70,32 +79,33 @@ describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory co
             }
             expect(session.getSnapshot().revision).toBe(1)
 
+            const addObjOp = {
+              kind: "insertNode" as const,
+              parentNodeId: initial.draft.rootNodeId,
+              collection: "declarations" as const,
+              beforeNodeId: initial.draft.declarations[0]!.nodeId,
+              node: {
+                kind: "object",
+                name: "Item",
+                implements: ["core.Process"],
+                consumption: "unrestricted",
+                markings: [],
+                properties: [
+                  { name: "sku", ty: { kind: "text", maxBytes: 32 }, markings: [] },
+                  { name: "qty", ty: { kind: "int", lo: "0", hi: "1000" }, markings: [] },
+                ],
+                links: [],
+                ownedRows: [],
+                unique: [],
+                ledgers: [],
+                noOverlaps: [],
+                laws: [],
+              },
+            }
             const addObj = await session.applyCommand({
               expectedRevision: 1,
               commandId: "cmd-add-obj",
-              op: {
-                kind: "insertNode",
-                parentNodeId: initial.draft.rootNodeId,
-                collection: "declarations",
-                beforeNodeId: initial.draft.declarations[0]!.nodeId,
-                node: {
-                  kind: "object",
-                  name: "Item",
-                  implements: ["core.Process"],
-                  consumption: "unrestricted",
-                  markings: [],
-                  properties: [
-                    { name: "sku", ty: { kind: "text", maxBytes: 32 }, markings: [] },
-                    { name: "qty", ty: { kind: "int", lo: "0", hi: "1000" }, markings: [] },
-                  ],
-                  links: [],
-                  ownedRows: [],
-                  unique: [],
-                  ledgers: [],
-                  noOverlaps: [],
-                  laws: [],
-                },
-              },
+              op: addObjOp,
             })
             expect(addObj.ok).toBe(true)
             if (!addObj.ok) throw new Error(addObj.message)
@@ -110,6 +120,18 @@ describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory co
             const replay = await session.applyCommand({
               expectedRevision: 1,
               commandId: "cmd-add-obj",
+              op: addObjOp,
+            })
+            expect(replay.ok).toBe(true)
+            if (replay.ok) {
+              expect(replay.idempotentReplay).toBe(true)
+              expect(replay.revision).toBe(2)
+              expect(replay.insertedNodeId).toBe(objNodeId)
+            }
+
+            const mismatchedReuse = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "cmd-add-obj",
               op: {
                 kind: "insertNode",
                 parentNodeId: initial.draft.rootNodeId,
@@ -117,11 +139,9 @@ describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory co
                 node: { kind: "refusals", entries: [] },
               },
             })
-            expect(replay.ok).toBe(true)
-            if (replay.ok) {
-              expect(replay.idempotentReplay).toBe(true)
-              expect(replay.revision).toBe(2)
-              expect(replay.insertedNodeId).toBe(objNodeId)
+            expect(mismatchedReuse.ok).toBe(false)
+            if (!mismatchedReuse.ok) {
+              expect(mismatchedReuse.code).toBe("NORN-BRIDGE-COMMAND-ID-REUSED")
             }
 
             const insertMid = await session.applyCommand({
@@ -240,7 +260,12 @@ describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory co
                 file: "leave_visual.norn",
                 foundation: true,
               })
-              const [r1, r2] = await Promise.all([
+              const [r1, r2, r3] = await Promise.all([
+                session.applyCommand({
+                  expectedRevision: 1,
+                  commandId: "dup-cmd",
+                  op: { kind: "updateDomain", patch: { timezone: "UTC" } },
+                }),
                 session.applyCommand({
                   expectedRevision: 1,
                   commandId: "dup-cmd",
@@ -254,11 +279,15 @@ describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory co
               ])
               expect(r1.ok).toBe(true)
               expect(r2.ok).toBe(true)
+              expect(r3.ok).toBe(false)
               if (r1.ok && r2.ok) {
                 expect(r1.revision).toBe(2)
                 expect(r2.revision).toBe(2)
                 expect(r1.idempotentReplay).toBe(false)
                 expect(r2.idempotentReplay).toBe(true)
+              }
+              if (!r3.ok) {
+                expect(r3.code).toBe("NORN-BRIDGE-COMMAND-ID-REUSED")
               }
               expect(session.getSnapshot().revision).toBe(2)
               expect(session.getSnapshot().draft.domain.timezone).toBe("UTC")
@@ -529,6 +558,315 @@ describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory co
             expect(out.scenarioJson.ok).toBe(true)
             expect(out.scenarioJson.failed).toBe(0)
             expect(out.scenarioJson.revision).toBe(2)
+          }),
+      ),
+    ))
+
+  test("security and soundness guards block AST injection, prototype fields, snapshot aliasing, invalid-source overwrites, and RPC boundary bypasses", () =>
+    Effect.runPromise(
+      checkContract(
+        "bridge and Studio RPC enforce AST round-trip parity, field allowlists, deep isolation, invalid-source locks, scope matching, and streaming body limits",
+        ["hardening_regressions"] as const,
+        () =>
+          Effect.tryPromise(async () => {
+            const session = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+              file: "leave_visual.norn",
+              foundation: true,
+            })
+
+            const verified = await session.verify()
+            expect(verified.admitted).toBe(true)
+            expect(verified.admittedSnapshot).not.toBeNull()
+
+            const snapCopy = session.getSnapshot()
+            ;(snapCopy.draft.domain as { version: string }).version = "9.9.9"
+            ;(snapCopy.draft.declarations as unknown[]).length = 0
+            expect(session.getSnapshot().draft.domain.version).toBe("1.0.0")
+            expect(session.getSnapshot().draft.declarations.length).toBeGreaterThan(0)
+
+            let admittedMutationBlocked = false
+            try {
+              ;(verified.admittedSnapshot!.document.domain as { version: string }).version = "9.9.9"
+            } catch {
+              admittedMutationBlocked = true
+            }
+            expect(admittedMutationBlocked).toBe(true)
+            expect(session.getSnapshot().admittedSnapshot!.document.domain.version).toBe("1.0.0")
+
+            const protoAttempt = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "proto-attempt",
+              op: {
+                kind: "updateNodeField",
+                nodeId: session.getSnapshot().draft.declarations[0]!.nodeId,
+                fieldPath: "__proto__",
+                value: { access: "leave_visual.reader" },
+              },
+            })
+            expect(protoAttempt.ok).toBe(false)
+            if (!protoAttempt.ok) {
+              expect(protoAttempt.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+            }
+
+            const objNode = session.getSnapshot().draft.declarations.find((d) => d.kind === "object")
+            const colAttempt = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "col-attempt",
+              op: {
+                kind: "updateNodeField",
+                nodeId: objNode!.nodeId,
+                fieldPath: "properties",
+                value: [],
+              },
+            })
+            expect(colAttempt.ok).toBe(false)
+            if (!colAttempt.ok) {
+              expect(colAttempt.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+            }
+
+            const actNode = session.getSnapshot().draft.declarations.find((d) => d.kind === "action")
+            const writeNodeId = actNode?.kind === "action" ? actNode.sets[0]!.nodeId : ""
+            const snippetInject = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "snippet-inject",
+              op: {
+                kind: "updateNodeField",
+                nodeId: writeNodeId,
+                fieldPath: "value",
+                value: "true\n\npermissions backdoor\n  role intruder\n    | can run all",
+              },
+            })
+            expect(snippetInject.ok).toBe(false)
+            if (!snippetInject.ok) {
+              expect(snippetInject.code).toBe("NORN-BRIDGE-FIELD-VALUE")
+            }
+
+            const newlineInject = await session.applyCommand({
+              expectedRevision: 1,
+              commandId: "newline-inject",
+              op: {
+                kind: "updateDomain",
+                patch: { access: "leave_visual.reader\n\npermissions backdoor\n  role intruder\n    | can run all" },
+              },
+            })
+            expect(newlineInject.ok).toBe(true)
+            if (newlineInject.ok) {
+              expect(newlineInject.draftSource.norn).toBeNull()
+              expect(newlineInject.draftSource.ts).toBeNull()
+              expect(newlineInject.diagnostics.some((d) => d.code === "NORN-BRIDGE-AST-DRIFT")).toBe(true)
+            }
+            const verifyInjected = await session.verify()
+            expect(verifyInjected.admitted).toBe(false)
+            expect(verifyInjected.diagnostics.some((d) => d.code === "NORN-BRIDGE-AST-DRIFT")).toBe(true)
+
+            const restoreDomain = await session.applyCommand({
+              expectedRevision: 2,
+              commandId: "restore-domain",
+              op: { kind: "updateDomain", patch: { access: "leave_visual.reader" } },
+            })
+            expect(restoreDomain.ok).toBe(true)
+            expect(restoreDomain.diagnostics).toEqual([])
+
+            const brokenSrc = await session.applyCommand({
+              expectedRevision: 3,
+              commandId: "broken-raw-src",
+              op: { kind: "replaceFromSource", dsl: "norn", source: "domain leave_visual version 1.0\n  access leave_visual.reader\n" },
+            })
+            expect(brokenSrc.ok).toBe(true)
+            if (brokenSrc.ok) {
+              expect(brokenSrc.draftSource.rawInvalidSource).not.toBeNull()
+              expect(brokenSrc.diagnostics.length).toBeGreaterThan(0)
+              expect(brokenSrc.diagnostics.every((d) => d.nodeId === null)).toBe(true)
+            }
+
+            const blockedEdit = await session.applyCommand({
+              expectedRevision: 4,
+              commandId: "blocked-visual-edit",
+              op: { kind: "updateDomain", patch: { timezone: "UTC" } },
+            })
+            expect(blockedEdit.ok).toBe(false)
+            if (!blockedEdit.ok) {
+              expect(blockedEdit.code).toBe("NORN-BRIDGE-INVALID-RAW-SOURCE")
+            }
+
+            const discarded = await session.applyCommand({
+              expectedRevision: 4,
+              commandId: "discard-raw",
+              op: { kind: "discardInvalidSource" },
+            })
+            expect(discarded.ok).toBe(true)
+            if (discarded.ok) {
+              expect(discarded.draftSource.rawInvalidSource).toBeNull()
+              expect(discarded.draftSource.norn).not.toBeNull()
+            }
+
+            const longId = await session.applyCommand({
+              expectedRevision: 5,
+              commandId: "x".repeat(129),
+              op: { kind: "updateDomain", patch: { timezone: "UTC" } },
+            })
+            expect(longId.ok).toBe(false)
+            if (!longId.ok) {
+              expect(longId.code).toBe("NORN-BRIDGE-COMMAND-ID")
+            }
+
+            const badInsert = await session.applyCommand({
+              expectedRevision: 5,
+              commandId: "bad-nested-insert",
+              op: {
+                kind: "insertNode",
+                parentNodeId: session.getSnapshot().draft.rootNodeId,
+                collection: "declarations",
+                node: {
+                  kind: "object",
+                  name: "BadObj",
+                  implements: [],
+                  consumption: "unrestricted",
+                  markings: [],
+                  properties: [null],
+                  links: [],
+                  ownedRows: [],
+                  unique: [],
+                  ledgers: [],
+                  noOverlaps: [],
+                  laws: [],
+                },
+              },
+            })
+            expect(badInsert.ok).toBe(false)
+            if (!badInsert.ok) {
+              expect(badInsert.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+            }
+
+            const sessions = new Map<string, VisualBuilderSession>([["org_demo/dev/s1", session]])
+            const handler = createStudioBuilderHandler({
+              maxBodyBytes: 4096,
+              authenticate: async () => ({
+                actorId: "u-edit",
+                orgId: "org_demo",
+                envId: "dev",
+                grants: ["builder.read", "builder.write", "builder.verify", "builder.scenario"] as readonly BuilderGrant[],
+              }),
+              resolveSession: async (grant, sessionId) => sessions.get(`${grant.orgId}/${grant.envId}/${sessionId}`) ?? null,
+            })
+
+            const prefixBypass = await handler(new Request("http://studio.local/api/studio/builder-evil/inventory"))
+            const badPercent = await handler(new Request("http://studio.local/api/studio/builder/sessions/%zz/snapshot"))
+
+            let pulledChunks = 0
+            const bigStream = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                pulledChunks += 1
+                if (pulledChunks > 100) {
+                  controller.close()
+                  return
+                }
+                controller.enqueue(new Uint8Array(1024).fill(97))
+              },
+            })
+            const oversizedRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: bigStream,
+              }),
+            )
+
+            const unknownOpRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ expectedRevision: 5, commandId: "unk-op", op: { kind: "dropTable" } }),
+              }),
+            )
+            const missingPatchRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ expectedRevision: 5, commandId: "no-patch", op: { kind: "updateDomain" } }),
+              }),
+            )
+            const nullNodeRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 5,
+                  commandId: "null-node",
+                  op: {
+                    kind: "insertNode",
+                    parentNodeId: session.getSnapshot().draft.rootNodeId,
+                    collection: "declarations",
+                    node: null,
+                  },
+                }),
+              }),
+            )
+
+            const scopeMismatchRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/scenario", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 5,
+                  target: "admitted",
+                  scenario: { ...LIVE_WORKFLOW_SCENARIO, org: "org_other" },
+                }),
+              }),
+            )
+
+            const badNameEdit = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/command", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 5,
+                  commandId: "bad-obj-name",
+                  op: { kind: "updateNodeField", nodeId: objNode!.nodeId, fieldPath: "name", value: "1 bad" },
+                }),
+              }),
+            )
+            const verifyInvalidRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/verify", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ expectedRevision: 6 }),
+              }),
+            )
+            const verifyInvalidJson = (await verifyInvalidRes.json()) as {
+              readonly admitted: boolean
+              readonly diagnostics: readonly { readonly code: string }[]
+            }
+
+            return {
+              prefixBypassStatus: prefixBypass.status,
+              badPercentStatus: badPercent.status,
+              oversizedStatus: oversizedRes.status,
+              pulledChunks,
+              unknownOpStatus: unknownOpRes.status,
+              missingPatchStatus: missingPatchRes.status,
+              nullNodeStatus: nullNodeRes.status,
+              scopeMismatchStatus: scopeMismatchRes.status,
+              badNameEditStatus: badNameEdit.status,
+              verifyInvalidStatus: verifyInvalidRes.status,
+              verifyInvalidAdmitted: verifyInvalidJson.admitted,
+              verifyInvalidDiagCount: verifyInvalidJson.diagnostics.length,
+            }
+          }),
+        (_tag, out) =>
+          Effect.sync(() => {
+            expect(out.prefixBypassStatus).toBe(404)
+            expect(out.badPercentStatus).toBe(400)
+            expect(out.oversizedStatus).toBe(413)
+            expect(out.pulledChunks).toBeLessThan(15)
+            expect(out.unknownOpStatus).toBe(400)
+            expect(out.missingPatchStatus).toBe(400)
+            expect(out.nullNodeStatus).toBe(400)
+            expect(out.scopeMismatchStatus).toBe(403)
+            expect(out.badNameEditStatus).toBe(200)
+            expect(out.verifyInvalidStatus).toBe(200)
+            expect(out.verifyInvalidAdmitted).toBe(false)
+            expect(out.verifyInvalidDiagCount).toBeGreaterThan(0)
           }),
       ),
     ))

@@ -521,7 +521,8 @@ export async function compileTsFile(
     args.push(tsPath)
     const proc = Bun.spawnSync([bin, ...args], { stdout: "pipe", stderr: "pipe" })
     if (proc.exitCode !== 0) {
-      throw new Error(`norn compile failed for ${tsPath}: ${Buffer.from(proc.stderr).toString("utf8")}`)
+      const detail = Buffer.from(proc.stderr).toString("utf8").trim() || Buffer.from(proc.stdout).toString("utf8").trim()
+      throw new Error(`norn compile failed: ${detail}`)
     }
     const artifacts = (await Bun.file(outPath).json()) as Record<string, unknown>[]
     const result: CompileResult = {
