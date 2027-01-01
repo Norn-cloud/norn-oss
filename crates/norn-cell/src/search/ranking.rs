@@ -626,13 +626,14 @@ mod tests {
         };
         let avgdl = u64_to_f64(next(1 << 20)) / 7.0 + 1.0;
         let doc_len = u32::try_from(next(1 << 32)).unwrap();
+        let slack = tc.draw(gs::sampled_from(vec![1_u64, 3]));
         let mut parts: Vec<(u64, f64, f64)> = (0..count)
             .map(|_| {
                 let df = next(most_docs);
                 let idf = bm25_idf(most_docs, df);
                 let tf = u32::try_from(next(u64::from(most_tf))).unwrap();
                 let query_tf = f64::from(u32::try_from(next(5)).unwrap());
-                let above = u32::try_from(next(3)).unwrap();
+                let above = u32::try_from(next(slack)).unwrap();
                 let shorter = doc_len.saturating_sub(above);
                 let score = query_tf * bm25_term_score(idf, tf, doc_len, avgdl);
                 let most = query_tf
@@ -663,18 +664,20 @@ mod tests {
             tc.draw(gs::integers::<u32>().min_value(0).max_value(most))
         };
         let open = if deep {
-            10
+            vec![5, 10]
         } else {
-            tc.draw(gs::sampled_from(vec![0_u32, 5, 10]))
+            vec![0_u32, 5, 10]
         };
+        let open = tc.draw(gs::sampled_from(open));
         let pool: Vec<String> = (0..11).map(|_| texts(&tc)).collect();
         let text = |at: u32| {
-            if deep {
+            let common = if deep {
                 let at = usize::try_from(at).unwrap();
                 pool[at.checked_rem(pool.len()).unwrap()].clone()
             } else {
                 texts(&tc)
-            }
+            };
+            common + if at.is_multiple_of(61) { "rare" } else { "" }
         };
         let mut segments: Vec<Vec<Shown>> = vec![Vec::new(), Vec::new()];
         for at in 0..count {
@@ -693,7 +696,7 @@ mod tests {
                 usize::from(tc.draw(gs::integers::<u32>().min_value(0).max_value(3)) == 0);
             segments[segment].push((doc, shown));
         }
-        let query = texts(&tc);
+        let query = texts(&tc) + tc.draw(gs::sampled_from(vec!["", "rare"]));
         let top_k = if deep {
             129
         } else {

@@ -771,6 +771,96 @@ fn search_never_matches_a_withheld_field() {
     });
 }
 
+#[hegel::test(cases(24))]
+fn a_filter_answers_as_if_other_records_were_hidden(tc: TestCase) {
+    let draws: Vec<(bool, &str, &str)> = (0..70)
+        .map(|_| {
+            (
+                tc.draw(gs::booleans()),
+                tc.draw(gs::sampled_from(vec!["open", "closed", "held"])),
+                tc.draw(gs::sampled_from(vec!["apollo", "apollo apollo", "gemini"])),
+            )
+        })
+        .collect();
+    let values = tc.draw(gs::sampled_from(vec![
+        vec!["open"],
+        vec!["open", "held"],
+        vec!["lost"],
+    ]));
+    let field = "status".to_owned();
+    let filter = match values.as_slice() {
+        [value] => FilterPredicate::Eq {
+            field,
+            value: (*value).to_owned(),
+        },
+        _ => FilterPredicate::In {
+            field,
+            values: values.iter().map(|value| (*value).to_owned()).collect(),
+        },
+    };
+    run_async(async {
+        let docs: Vec<SearchDocument> = (0..)
+            .zip(&draws)
+            .map(|(doc_id, (_, status, title))| {
+                make_doc(DocSpec {
+                    doc_id,
+                    object_type: "Report",
+                    object_id: &format!("doc-{doc_id:02}"),
+                    version: 1,
+                    commit_seq: 1,
+                    title,
+                    secret_note: "mission",
+                    status,
+                    embedding: vec![
+                        1.0,
+                        f32::from(u8::try_from(doc_id).expect("small")),
+                        0.0,
+                        0.0,
+                    ],
+                })
+            })
+            .collect();
+        let readable = docs.iter().zip(&draws).filter(|(_, (shown, _, _))| *shown);
+        let readable: Vec<SearchDocument> = readable.map(|(doc, _)| doc.clone()).collect();
+        let mut matching = readable.clone();
+        matching.retain(|doc| values.contains(&doc.filter_fields["status"].as_str()));
+        for format in [Format::Packed, Format::Old] {
+            let (_mem, store, loaded) = publish_single_segment_store(&docs, format).await;
+            for mode in [
+                SearchMode::Bm25Wand,
+                SearchMode::Bm25Exhaustive,
+                SearchMode::Trigram,
+                SearchMode::Vector,
+                SearchMode::HybridRrf,
+            ] {
+                let mut query = SearchQuery {
+                    mode,
+                    text: Some("apollo mission".to_owned()),
+                    vector: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                    substring: Some("gemini".to_owned()),
+                    filters: vec![filter.clone()],
+                    top_k: 70,
+                    include_snippets: false,
+                };
+                let filtered = store
+                    .query_hybrid(loaded.manifest(), &bind_segment_docs(0, &readable), &query)
+                    .await
+                    .expect("filtered");
+                query.filters.clear();
+                let hidden = store
+                    .query_hybrid(loaded.manifest(), &bind_segment_docs(0, &matching), &query)
+                    .await
+                    .expect("hidden");
+                assert_responses_bit_identical(&filtered, &hidden, "filter");
+                assert_eq!(
+                    filtered.total_hits,
+                    u64::try_from(filtered.hits.len()).expect("count")
+                );
+            }
+        }
+    });
+}
+
 #[test]
 fn search_scopes_do_not_share_cached_blocks() {
     run_async(async {
