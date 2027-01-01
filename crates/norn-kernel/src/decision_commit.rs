@@ -59,6 +59,7 @@ pub struct TypeCatalog<'a> {
 #[derive(Debug, Default)]
 pub struct DefinitionWork {
     effective_model: OnceLock<Result<EffectiveModel, norn_checker::EffectiveViewRefused>>,
+    interface_holders: OnceLock<Result<BTreeMap<String, Vec<ObjectTypeName>>, InterfaceName>>,
 }
 
 #[derive(Debug, Clone, Default)]

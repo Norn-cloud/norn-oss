@@ -125,19 +125,36 @@ impl<'m, 'a> CommitModel<'m, 'a> {
     ) -> Result<LinkLimits, InterfaceName> {
         let mut limits = LinkLimits::default();
         for def in self.catalog.ancestry(object_type).into_iter().rev() {
-            let own = def.links.iter().map(|held| (&held.id, held.cardinality));
-            let interfaces = self.catalog.required_interfaces(&def.name)?.into_iter();
-            let stated = interfaces
-                .flat_map(|interface| &interface.links)
-                .map(|held| (&held.id, held.cardinality));
-            for (_, limit) in own.chain(stated).filter(|(id, _)| id.as_str() == link) {
-                limits.one_target |= limit.to == Multiplicity::One;
-                if limit.from == Multiplicity::One {
-                    limits.one_source_of.get_or_insert_with(|| def.name.clone());
+            for held in def.links.iter().filter(|held| held.id.as_str() == link) {
+                limits.one_target |= held.cardinality.to == Multiplicity::One;
+                if held.cardinality.from == Multiplicity::One {
+                    self.limit_sources(&mut limits, std::slice::from_ref(&def.name));
+                }
+            }
+        }
+        for interface in self.catalog.required_interfaces(object_type)? {
+            let stated = interface.links.iter();
+            for held in stated.filter(|held| held.id.as_str() == link) {
+                limits.one_target |= held.cardinality.to == Multiplicity::One;
+                if held.cardinality.from == Multiplicity::One {
+                    let holders = self.catalog.interface_holders(&interface.name)?;
+                    self.limit_sources(&mut limits, holders);
                 }
             }
         }
         Ok(limits)
+    }
+
+    fn limit_sources(self, limits: &mut LinkLimits, types: &[ObjectTypeName]) {
+        let covers = |wide: &[ObjectTypeName], narrow: &[ObjectTypeName]| {
+            let mut narrow = narrow.iter();
+            narrow.all(|held| wide.iter().any(|above| self.is_a(held, above)))
+        };
+        let groups = &mut limits.one_source_of;
+        if !groups.iter().any(|held| covers(held, types)) {
+            groups.retain(|held| !covers(types, held));
+            groups.push(types.to_vec());
+        }
     }
 
     #[must_use]
@@ -154,7 +171,7 @@ impl<'m, 'a> CommitModel<'m, 'a> {
 #[derive(Default)]
 struct LinkLimits {
     one_target: bool,
-    one_source_of: Option<ObjectTypeName>,
+    one_source_of: Vec<Vec<ObjectTypeName>>,
 }
 
 fn one_record<E>(
@@ -678,7 +695,7 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
                 .map_err(CommitError::Host)?;
             one_record(taken, (&link.key, &key.source))?;
         }
-        if let Some(limited) = &limits.one_source_of {
+        for limited in &limits.one_source_of {
             let mut added = false;
             let mut excluded = BTreeSet::new();
             for (edge, add) in &post_changes {
@@ -688,7 +705,7 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
                 if *add {
                     let source = resolve_type(&edge.source)?
                         .unwrap_or_else(|| edge.source.object_type.clone());
-                    if !model.is_a(&source, limited) {
+                    if !limited.iter().any(|held| model.is_a(&source, held)) {
                         continue;
                     }
                     if added {
@@ -701,10 +718,12 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
                 }
                 excluded.insert(edge.source.clone());
             }
-            let taken = view
-                .has_link_source(limited, &key.target, &key.link, &excluded)
-                .map_err(CommitError::Host)?;
-            one_record(taken, (&link.key, &key.target))?;
+            for held in limited {
+                let taken = view
+                    .has_link_source(held, &key.target, &key.link, &excluded)
+                    .map_err(CommitError::Host)?;
+                one_record(taken, (&link.key, &key.target))?;
+            }
         }
         if decl.acyclic {
             acyclic.include(owner, key);
