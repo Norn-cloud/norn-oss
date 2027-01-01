@@ -6,6 +6,7 @@ mod exec;
 pub mod graph;
 pub mod overlap;
 mod table;
+pub mod v2;
 mod validate;
 
 pub use exec::{Evaluation, ExecBudget, Facts, Relation, Tuple, Usage, evaluate};
