@@ -25,11 +25,20 @@ pub struct NearMissAlert {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedSnapshot {
+    pub record_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RadarReport {
     pub total_records: usize,
     pub unique_classes: usize,
     pub alerts: Vec<NearMissAlert>,
+    pub verified_classes: usize,
+    pub exhausted_classes: usize,
     pub truncated_classes: usize,
+    pub rejected_records: Vec<RejectedSnapshot>,
     pub total_states_explored: usize,
 }
 
@@ -42,9 +51,28 @@ impl PreparedModel<'_> {
     ) -> Result<RadarReport, McError> {
         let compiled = self.compiled();
         let mut classes: BTreeMap<Vec<u64>, (McState, Vec<String>)> = BTreeMap::new();
+        let mut rejected_records = Vec::new();
         for snap in snapshots {
-            let state = compiled.materialize_initial(&snap.state)?;
-            let key = compiled.layout.encode(&state)?;
+            let state = match compiled.materialize_initial(&snap.state) {
+                Ok(state) => state,
+                Err(err) => {
+                    rejected_records.push(RejectedSnapshot {
+                        record_id: snap.record_id.clone(),
+                        reason: err.to_string(),
+                    });
+                    continue;
+                }
+            };
+            let key = match compiled.layout.encode(&state) {
+                Ok(key) => key,
+                Err(err) => {
+                    rejected_records.push(RejectedSnapshot {
+                        record_id: snap.record_id.clone(),
+                        reason: err.to_string(),
+                    });
+                    continue;
+                }
+            };
             classes
                 .entry(key)
                 .or_insert_with(|| (state, Vec::new()))
@@ -56,11 +84,13 @@ impl PreparedModel<'_> {
         let config = McConfig {
             max_depth: horizon,
             max_states: max_states_per_class,
-            enable_por: true,
+            enable_por: false,
             fairness: FairnessMode::None,
         };
         let mut memo = MemoState::for_pool(&compiled.packed.pool);
         let mut alerts = Vec::new();
+        let mut verified_classes = 0_usize;
+        let mut exhausted_classes = 0_usize;
         let mut truncated_classes = 0_usize;
         let mut total_states_explored = 0_usize;
 
@@ -82,10 +112,15 @@ impl PreparedModel<'_> {
                         trace: *trace,
                     });
                 }
+                McOutcome::VerifiedBounded { .. } => {
+                    verified_classes = verified_classes.saturating_add(1);
+                }
+                McOutcome::BoundedExhausted { .. } => {
+                    exhausted_classes = exhausted_classes.saturating_add(1);
+                }
                 McOutcome::BudgetExceeded { .. } => {
                     truncated_classes = truncated_classes.saturating_add(1);
                 }
-                McOutcome::VerifiedBounded { .. } | McOutcome::BoundedExhausted { .. } => {}
             }
         }
         alerts.sort_by(|a, b| {
@@ -98,7 +133,10 @@ impl PreparedModel<'_> {
             total_records: snapshots.len(),
             unique_classes,
             alerts,
+            verified_classes,
+            exhausted_classes,
             truncated_classes,
+            rejected_records,
             total_states_explored,
         })
     }

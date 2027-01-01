@@ -772,6 +772,41 @@ impl Search<'_, '_, '_> {
     fn expand(&mut self, node: usize) -> Result<Option<Explored>, McError> {
         self.scratch_current.copy_from_slice(self.graph.words(node));
         let depth = self.graph.depth(node);
+        if depth >= self.config.max_depth {
+            let mut any_enabled = false;
+            for step in 0..self.compiled.steps.len() {
+                if self
+                    .compiled
+                    .packed
+                    .enabled(step, &self.scratch_current, self.memo)
+                    .unwrap_or(true)
+                {
+                    any_enabled = true;
+                    break;
+                }
+            }
+            if !any_enabled
+                && let Some((kind, property)) = self.compiled.packed.stuck(&self.scratch_current)
+            {
+                if self.safety_before_stuck {
+                    if self.first_stuck.is_none() {
+                        self.first_stuck = Some((node, kind, property));
+                    }
+                    return Ok(None);
+                }
+                return build_violation(
+                    self.compiled,
+                    &self.initial,
+                    &self.graph,
+                    node,
+                    None,
+                    kind,
+                    property,
+                )
+                .map(Some);
+            }
+            return Ok(any_enabled.then_some(Explored::Done { complete: false }));
+        }
         let use_lazy_por = self.por && depth < self.config.max_depth;
         let collected = if use_lazy_por {
             self.collect_por_successors()

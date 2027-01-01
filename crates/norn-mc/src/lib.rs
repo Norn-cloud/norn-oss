@@ -21,7 +21,7 @@ pub use model::{
     TransitionModel, Update, Write,
 };
 pub use por::independent;
-pub use radar::{NearMissAlert, OperationalSnapshot, RadarReport};
+pub use radar::{NearMissAlert, OperationalSnapshot, RadarReport, RejectedSnapshot};
 pub use state::{ClaimStatus, Instance, McState};
 pub use trace::{
     ClaimFault, CounterexampleTrace, Property, StepLabel, TraceStep, ViolationKind, replay,
