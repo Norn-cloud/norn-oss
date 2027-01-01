@@ -14,7 +14,8 @@ pub(crate) struct Row {
 #[cfg(verus_keep_ghost)]
 verus! {
     closed spec fn victims(rows: Seq<Row>, end: int) -> Set<int> {
-        Set::new(|i: int| 0 <= i < end && i < rows.len() && rows[i].owners == 0)
+        vstd::set_lib::set_int_range(0, rows.len() as int)
+            .filter(|i: int| 0 <= i < rows.len() && i < end && rows[i].owners == 0)
     }
 
     closed spec fn retained(rows: Seq<Row>, removed: Set<int>, n: int) -> nat

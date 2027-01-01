@@ -1,6 +1,6 @@
 {
   "crates/norn-api/src/pack_registry/eviction.rs": {
-    "@specification": "67afdf533c8ee0629058d105c44a831b44431a5484c6bf1cd28d8931c9f78811",
+    "@specification": "97ed64ab4f45a36920b927a72c7699ac47176fee6f804827d93d14144e79c9c6",
     "plan": "result => ensures\n    optimal(rows@, incoming, budget, result),"
   },
   "crates/norn-api/src/privacy/projection_core.rs": {
