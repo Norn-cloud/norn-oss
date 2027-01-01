@@ -1000,10 +1000,12 @@ fn an_entry_is_compared_with_everything_written(tc: TestCase) {
         .expect("entry")
         .expect("kept");
     let hash = record.hash().expect("hash");
+    let model = model();
     let compared = |record: &crate::export::ExportRecord, hash: &str| {
         let written = crate::export_journal::written(record);
-        crate::export_journal::saved_as_written(&engine, &entry, (&written, hash))
+        crate::export_journal::saved_as_written(&engine, &model, &entry, (&written, hash))
     };
+    assert_eq!(model.ddl_sql(), record.ddl_sql);
     assert!(compared(&record, &hash).is_ok());
     assert!(
         compared(&record, &record.receipt.hash).is_err(),
@@ -1025,6 +1027,28 @@ fn an_entry_is_compared_with_everything_written(tc: TestCase) {
         let mut other = record.clone();
         change(&mut other);
         assert!(compared(&other, &hash).is_err(), "{commit} {kind}");
+    }
+    let save = |text: SqlValue| {
+        engine
+            .execute("UPDATE _norn_export_context SET ddl_sql = ?1", &[text])
+            .expect("context");
+    };
+    let encoded = |text: &str| {
+        crate::compression::encode_payload_with_conn(&engine, text, None).expect("encoded")
+    };
+    for other in [encoded("other"), SqlValue::Text("other".into())] {
+        save(other);
+        assert!(
+            compared(&record, &hash).is_err(),
+            "another saved schema was accepted"
+        );
+    }
+    for same in [
+        encoded(&record.ddl_sql),
+        SqlValue::Text(record.ddl_sql.clone()),
+    ] {
+        save(same);
+        assert!(compared(&record, &hash).is_ok());
     }
     assert!(read(commits + 1).expect("record").is_none());
     engine

@@ -637,6 +637,7 @@ struct ModelInner {
     definition_work: Arc<norn_kernel::DefinitionWork>,
     pack_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
     journal_dict: std::sync::OnceLock<crate::compression::PackDictionary>,
+    saved_ddl: crate::compression::KnownText,
     observations: crate::observation_quality::ObservationCache,
     has_normalized_keys: bool,
 }
@@ -763,6 +764,7 @@ impl Model {
                 definition_work,
                 pack_dict: std::sync::OnceLock::new(),
                 journal_dict: std::sync::OnceLock::new(),
+                saved_ddl: crate::compression::KnownText::default(),
                 observations: crate::observation_quality::ObservationCache::default(),
                 has_normalized_keys,
             }),
@@ -820,6 +822,16 @@ impl Model {
         self.inner
             .journal_dict
             .get_or_init(|| crate::compression::build_journal_dictionary(self.pack_dictionary()))
+    }
+
+    pub(crate) fn decode_ddl(
+        &self,
+        engine: &impl crate::engine::SqlEngine,
+        value: &crate::engine::SqlValue,
+    ) -> Result<String, CellError> {
+        self.inner
+            .saved_ddl
+            .decode(engine, value, &self.inner.ddl_sql)
     }
 
     #[must_use]

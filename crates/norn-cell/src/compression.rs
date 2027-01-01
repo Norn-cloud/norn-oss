@@ -444,6 +444,30 @@ pub(crate) fn decode_payload<E: SqlEngine>(
     decode_within(conn, value, PayloadLimit::default())
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct KnownText(std::sync::OnceLock<Box<[u8]>>);
+
+impl KnownText {
+    pub(crate) fn decode<E: SqlEngine>(
+        &self,
+        conn: &E,
+        value: &SqlValue,
+        text: &str,
+    ) -> Result<String, CellError> {
+        let SqlValue::Blob(bytes) = value else {
+            return decode_payload(conn, value);
+        };
+        if self.0.get().is_some_and(|known| **known == **bytes) {
+            return Ok(text.to_owned());
+        }
+        let found = decode_payload(conn, value)?;
+        if found == text && bytes.starts_with(MAGIC_PLAIN) {
+            self.0.get_or_init(|| bytes.clone().into_boxed_slice());
+        }
+        Ok(found)
+    }
+}
+
 pub(crate) fn decode_entry<E: SqlEngine>(conn: &E, value: &SqlValue) -> Result<String, CellError> {
     decode_within(conn, value, PayloadLimit::ENTRY)
 }

@@ -7,7 +7,7 @@ use crate::action_sight::Sight;
 use crate::codec::{canonical_json, hash_json};
 use crate::commit_log::{Entry, NewEntry};
 use crate::compression::PackDictionary;
-use crate::engine::{SqlEngine, SqlRow, params_ref};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, params_ref};
 use crate::error::CellError;
 use crate::export::{
     EXPORT_FORMAT, ExportInitialModel, ExportInitialModelRef, ExportRecord, ExportStorageVersion,
@@ -133,6 +133,7 @@ fn load_context(
     context_id: i64,
     commit_seq: u64,
     contexts: &mut Contexts,
+    decode: impl FnOnce(&SqlValue) -> Result<String, CellError>,
 ) -> Result<ExportContext, CellError> {
     if let Some(cached) = contexts.get(&context_id) {
         return Ok(cached.clone());
@@ -142,7 +143,7 @@ fn load_context(
             r#"SELECT "store_format", "ddl_hash", "model_hash", "ddl_sql", "bindings" FROM "_norn_export_context" WHERE "id" = ?1"#,
             params_ref![context_id],
             |row| {
-                let ddl_sql = crate::compression::decode_payload(engine, row.get_ref(3)?)?;
+                let ddl_sql = decode(row.get_ref(3)?)?;
                 let bindings_raw: String = row.get(4)?;
                 let bindings: BTreeMap<String, String> = serde_json::from_str(&bindings_raw)?;
                 Ok(ExportContext {
@@ -235,6 +236,7 @@ fn batch_of(kept: CompactBatch, receipt: &Receipt, entries: &[LedgerEntry]) -> C
 
 pub(crate) fn saved_as_written(
     engine: &impl SqlEngine,
+    model: &Model,
     entry: &Entry,
     (written, hash): (&ExportRecordRef<'_>, &str),
 ) -> Result<(), CellError> {
@@ -250,6 +252,7 @@ pub(crate) fn saved_as_written(
         env.context_id,
         entry.commit_seq,
         &mut Contexts::new(),
+        |ddl| model.decode_ddl(engine, ddl),
     )?;
     let same = env.norn_export_journal == NORMALIZED_JOURNAL_VERSION
         && env.definition_install.is_none()
@@ -297,7 +300,9 @@ pub(crate) fn record_of_journal(
             reason: "unsupported normalized export journal version".to_owned(),
         });
     }
-    let ctx = load_context(engine, env.context_id, commit_seq, contexts)?;
+    let ctx = load_context(engine, env.context_id, commit_seq, contexts, |ddl| {
+        crate::compression::decode_payload(engine, ddl)
+    })?;
     let batch = batch_of(env.batch, &receipt, &entries);
     let definition_install = env
         .definition_install
@@ -547,7 +552,7 @@ pub(crate) fn record<E: SqlEngine>(
     keep(engine, dictionary, &export, (&export_hash, charge, sight))?;
     let entry =
         crate::commit_log::entry_at(engine, commit_seq)?.ok_or_else(|| unverified(commit_seq))?;
-    saved_as_written(engine, &entry, (&export, &export_hash))?;
+    saved_as_written(engine, model, &entry, (&export, &export_hash))?;
     Ok((export_hash, entry))
 }
 
