@@ -278,6 +278,7 @@ jobs:
             printf 'Back up every store first, and keep the backup with the engine that made it. Going back to an older engine is not always possible. '
             printf 'From the version that includes #715 on, a type with more than 10,000 records can gain an optional field; once one has, an engine from before #715 cannot rebuild that store from its history.\n\n'
             printf 'Action timers now run by themselves in `norn serve`, `norn dev` and hosted cells. On hosted cells this has not been tried live yet: do not roll this Rivet runner out to hosted cells before the live run described in #733 has passed. A release is not a rollout.\n\n'
+            printf 'From #1021 on, a store in an older layout is not upgraded when it is opened: stop everything that uses the file and run `norn cell convert <file>`. Hosted cells cannot be converted and refuse to open: do not roll this Rivet runner out to existing hosted cells. They have to be created again.\n\n'
             printf '```\n'
             cat dist/SHA256SUMS
             printf '```\n'

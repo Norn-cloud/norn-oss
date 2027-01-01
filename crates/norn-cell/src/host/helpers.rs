@@ -22,7 +22,8 @@ use crate::timer_hold::{
     ACTION_TIMER, HELD_EVENT_TYPE, REFUSED_EVENT_TYPE, TimerHold, TimerOutlook,
 };
 
-const NEWEST_COMMIT: &str = r#"(SELECT COALESCE(MAX(c."commit_seq"),0) FROM "_norn_receipt" AS c)"#;
+const NEWEST_COMMIT: &str =
+    r#"(SELECT COALESCE(MAX(c."commit_seq"),0) FROM "_norn_commit_log" AS c)"#;
 const ACTION_TIMER_ORDINARY: &str =
     r#"(t."timer_id"<'norn.quantity.expiry/' OR t."timer_id">='norn.quantity.expiry0')"#;
 const ACTION_TIMER_TYPE_MATCH: &str = r#"json_type(t."timer", '$.payload.type')='text' AND json_extract(t."timer", '$.payload.type')=?1"#;

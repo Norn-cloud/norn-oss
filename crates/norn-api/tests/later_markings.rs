@@ -509,8 +509,8 @@ fn a_plan_names_the_fields_that_may_hold_marked_values(tc: hegel::TestCase) {
 #[cfg(feature = "native")]
 fn forget(stored: &Path, lost: i64) -> Result<(), Failure> {
     NativeEngine::open_unsynced(stored, StoreOptions::default())?.execute(
-        r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq" IN (SELECT "commit_seq"
-            FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT ?1)"#,
+        r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq" IN (SELECT "commit_seq"
+            FROM "_norn_commit_log" ORDER BY "commit_seq" DESC LIMIT ?1)"#,
         &[lost.into()],
     )?;
     Ok(())
@@ -977,7 +977,7 @@ fn damage(stored: &Path, (at, version): (usize, u64)) -> Result<(), Failure> {
     let (object_type, id) = RECORDS[at];
     let version = i64::try_from(version)?;
     NativeEngine::open_unsynced(stored, StoreOptions::default())?.execute(
-        "UPDATE _norn_fact_values SET hash=CASE version % 2 WHEN 0 THEN 'damaged' ELSE x'00' END WHERE world='main' AND object_type=?1 AND id=?2 AND version=?3",
+        "UPDATE _norn_saved_row SET rest=CASE version % 2 WHEN 0 THEN 'damaged' ELSE x'00' END WHERE version=?3 AND kind IN (SELECT id FROM _norn_saved_kind WHERE object_type=?1) AND subject IN (SELECT subject FROM _norn_version WHERE world='main' AND id=?2)",
         &[object_type.into(), id.into(), version.into()],
     )?;
     Ok(())

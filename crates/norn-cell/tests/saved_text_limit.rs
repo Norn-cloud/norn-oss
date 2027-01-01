@@ -1,4 +1,7 @@
+use crate::codec::canonical_json_and_hash;
 use crate::hegel_support::{TestCase, assert_hegel, draw};
+use crate::read::HostReader;
+use crate::saved_versions::at_version;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -19,14 +22,13 @@ const SCOPE: &str = "example/a";
 const ENOUGH: usize = 60_000;
 const LONGEST_FIELD: usize = 1 << 16;
 const PRODUCTION_BYTES: usize = 32 << 20;
-const SAVED: [&str; 6] = [
+const SAVED: [&str; 2] = [
     r#"SELECT canonical_set FROM "_norn_definition_version""#,
     r#"SELECT ddl_sql FROM "_norn_export_context""#,
-    r#"SELECT record FROM "_norn_export_journal""#,
-    r#"SELECT snapshot FROM "_norn_fact_values""#,
-    r#"SELECT event FROM "_norn_ledger""#,
-    r#"SELECT receipt FROM "_norn_receipt""#,
 ];
+
+const EACH_VERSION: &str = r#"SELECT v."world", v."root_type", v."id", r."version"
+    FROM "_norn_saved_row" AS r JOIN "_norn_version" AS v ON v."subject" = r."subject""#;
 
 #[derive(Debug, Clone)]
 struct Edition {
@@ -176,7 +178,7 @@ impl Desk {
 
     fn texts(&self) -> Outcome<Vec<Vec<String>>> {
         let engine = NativeEngine::open_read_only(&self.path)?;
-        let mut found = Vec::new();
+        let mut found = Vec::from(crate::commit_log::kept_entries::texts(&engine)?);
         for query in SAVED {
             let mut texts = Vec::new();
             for row in engine.query(query, &[])? {
@@ -186,6 +188,16 @@ impl Desk {
             texts.sort_unstable();
             found.push(texts);
         }
+        let model = model(&self.edition)?;
+        let reader = HostReader::new(&engine, &model);
+        let mut snapshots = Vec::new();
+        for version in engine.query(EACH_VERSION, &[])? {
+            let saved = engine
+                .query_optional(&at_version(), &version, |row| reader.saved_version(row))?
+                .ok_or("a saved version")?;
+            snapshots.push(canonical_json_and_hash(&*saved.snapshot)?.0);
+        }
+        found.push(snapshots);
         Ok(found)
     }
 

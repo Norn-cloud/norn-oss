@@ -527,13 +527,9 @@ fn with_last_record(
     let folder = tempfile::tempdir()?;
     let changed = folder.path().join("changed.sqlite");
     crash_image(source, &changed);
-    let raw = rusqlite::Connection::open(&changed)?;
-    let rows = raw.execute(
-        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = 4",
-        rusqlite::params![String::from_utf8(record.bytes()?)?, record.hash()?],
-    )?;
-    drop(raw);
-    assert_eq!(rows, 1);
+    let engine = norn_cell::engine::NativeEngine::open(&changed, StoreOptions::default())?;
+    crate::commit_log::kept_entries::replace_record(&engine, &record)?;
+    drop(engine);
     restore_cell(&changed, &folder.path().join("restored.sqlite"))
 }
 

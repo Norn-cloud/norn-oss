@@ -93,7 +93,7 @@ fn slept(applied: bool, changed_elsewhere: bool) -> Result<(), Failure> {
     write(&active.canonical_set)?;
     assert!(woken(&stored, None).is_ok(), "{given}");
     NativeEngine::open(&stored, StoreOptions::default())?.execute(
-        r#"UPDATE "_norn_receipt" SET "receipt_hash" = 'other' WHERE "commit_seq" = 3"#,
+        r#"UPDATE "_norn_commit_log" SET "body" = 'other' WHERE "commit_seq" = 3"#,
         &[],
     )?;
     assert!(woken(&stored, None).is_err(), "{given}");
