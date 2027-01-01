@@ -151,6 +151,65 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
     Ok(())
 }
 
+#[test]
+fn a_call_saved_with_earlier_claims_is_recognised() -> Res {
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let (definitions, policies) = fixture(&signer);
+    let mut bundle: Value = from_str(&definitions)?;
+    let types = bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?;
+    let drawer = types
+        .iter_mut()
+        .find(|def| def["binding"] == "CashDrawer")
+        .ok_or("drawer")?;
+    let mut till = drawer.clone();
+    till["binding"] = json!("Till");
+    till["payload"]["name"] = json!("treasury.Till");
+    drawer["payload"]["extends"] = json!("treasury.Till");
+    types.push(till);
+    let definitions = bundle.to_string();
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let input = msg("reconcile_count", "t1");
+    let grant = Grant {
+        now_ms: 10,
+        ttl_ms: 10,
+        nonce: "replay".into(),
+        key: &signer,
+    };
+    let token = policies.issue(&defs, &sup, &input, grant)?;
+    let base = wasm::Snapshot::capture(&seeded()?, sup, &keys, BTreeSet::new(), 10)?;
+    let vacant = LocalCell::load(&definitions, &serde_json::to_string(&base)?)?;
+    let free = vacant.preflight(&input, Some(&token), 10);
+    assert!(free.can_run, "{:?}", free.refusal);
+    let (known, other) = ("commit.v2.replayed", "commit.v2.replay_mismatch");
+    let kept = [
+        ("treasury.Till", "d1", false, known),
+        ("treasury.CashDrawer", "d1", false, known),
+        ("treasury.CashDrawer", "d1", true, other),
+        ("treasury.CashDrawer", "d2", false, other),
+        ("treasury.Till", "d2", false, other),
+    ];
+    norn_testkit::finite::check_oracle(kept, |(object_type, id, consumed, code)| -> Res {
+        let mut snapshot = base.clone();
+        treasury::saved_with(&mut snapshot, &input, (object_type, id, consumed))?;
+        let local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
+        let told = local.preflight(&input, Some(&token), 10).refusal;
+        assert_eq!(
+            told.ok_or("refusal")?.code,
+            code,
+            "{object_type} {id} {consumed}"
+        );
+        Ok(())
+    })
+}
+
 struct NoClaims(wasm::SnapshotHost);
 
 impl CellHost for NoClaims {
@@ -260,25 +319,37 @@ fn a_field_without_markings_makes_a_captured_call_unpredictable() -> Res {
         mutation: FactMutation::Put { values },
     });
     cell.commit(commit)?;
+    let absent = wasm::Snapshot::capture(&cell, sup.clone(), &[], BTreeSet::new(), 10)?;
     norn_testkit::finite::check_oracle(fields, |unmarked| -> Res {
-        let captured = wasm::Snapshot::capture_with(
-            &cell,
-            sup.clone(),
-            std::slice::from_ref(&key),
-            BTreeSet::new(),
-            10,
-            |_, _, properties| {
-                let named = properties.iter().copied().chain(["", "neverSaved"]);
-                Ok(Some(
-                    named
-                        .filter(|name| Some(*name) != unmarked.as_deref())
-                        .map(|name| (name.to_owned(), BTreeSet::new()))
-                        .collect(),
-                ))
-            },
-        )?;
+        let capture = |readable: bool| {
+            wasm::Snapshot::capture_with(
+                &cell,
+                sup.clone(),
+                std::slice::from_ref(&key),
+                BTreeSet::new(),
+                10,
+                |_, _, properties| {
+                    let named = properties.iter().copied().chain(["", "neverSaved"]);
+                    let secret = || BTreeSet::from(["treasury.other".to_owned()]);
+                    Ok(Some(
+                        named
+                            .filter(|name| Some(*name) != unmarked.as_deref())
+                            .map(|name| {
+                                let hidden = name.is_empty() && !readable;
+                                (
+                                    name.to_owned(),
+                                    if hidden { secret() } else { BTreeSet::new() },
+                                )
+                            })
+                            .collect(),
+                    ))
+                },
+            )
+        };
+        let captured = capture(true)?;
         assert_eq!(captured.unpredictable, unmarked.is_some(), "{unmarked:?}");
         assert!(!serde_json::to_string(&captured)?.contains("neverSaved"));
+        assert_eq!(capture(false)?, absent, "{unmarked:?}");
         Ok(())
     })
 }

@@ -128,14 +128,14 @@ impl Snapshot {
                 continue;
             };
             markings.retain(|name, _| name.is_empty() || prop_names.contains(&name.as_str()));
-            unpredictable |= key.object_type.as_str() == ACTION_CALL_TYPE
-                && prop_names.iter().any(|name| !markings.contains_key(*name));
             if !markings
                 .get("")
                 .is_some_and(|occurrence| occurrence.is_subset(&clearance))
             {
                 continue;
             }
+            unpredictable |= key.object_type.as_str() == ACTION_CALL_TYPE
+                && prop_names.iter().any(|name| !markings.contains_key(*name));
             let values = state
                 .values
                 .map(|values| cleared(values, &markings, &clearance));

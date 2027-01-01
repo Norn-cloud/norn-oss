@@ -93,22 +93,30 @@ pub(crate) fn saved(
     snapshot: &mut Snapshot,
     msg: &ActionMsg,
 ) -> Result<usize, Box<dyn std::error::Error>> {
-    let claims = |binding: &str| -> Result<BTreeSet<ClaimRef>, Box<dyn std::error::Error>> {
-        let (binding, object_type) = match binding {
-            "shift" => (binding, "treasury.CashShift"),
-            "drawer" => (binding, "treasury.CashDrawer"),
-            _ => (binding, "treasury.CashCount"),
-        };
-        Ok(BTreeSet::from([ClaimRef {
-            object_type: ObjectTypeName(object_type.to_owned()),
-            object_id: msg.ids.get(binding).ok_or("binding")?.clone(),
-        }]))
+    let drawer = msg.ids.get("drawer").ok_or("drawer")?;
+    saved_with(snapshot, msg, ("treasury.CashDrawer", drawer, false))
+}
+pub(crate) fn saved_with(
+    snapshot: &mut Snapshot,
+    msg: &ActionMsg,
+    (drawer_type, drawer, consumed): (&str, &str, bool),
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let claim = |object_type: &str, id: &str| ClaimRef {
+        object_type: ObjectTypeName(object_type.to_owned()),
+        object_id: id.to_owned(),
     };
-    let delta = ClaimDelta {
-        consume: claims("shift")?,
-        pin: claims("drawer")?,
-        produce: claims("count")?,
+    let id = |binding: &str| msg.ids.get(binding).ok_or("binding");
+    let mut delta = ClaimDelta {
+        consume: BTreeSet::from([claim("treasury.CashShift", id("shift")?)]),
+        pin: BTreeSet::new(),
+        produce: BTreeSet::from([claim("treasury.CashCount", id("count")?)]),
     };
+    let held = if consumed {
+        &mut delta.consume
+    } else {
+        &mut delta.pin
+    };
+    held.insert(claim(drawer_type, drawer));
     let mut record: ActionCallRecord = from_value(json!({
         "actionId": msg.action_id, "actor": snapshot.principal.subject, "turn": msg.idempotency_key,
         "object": {"objectType": "treasury.CashShift", "key": msg.ids.get("shift")},

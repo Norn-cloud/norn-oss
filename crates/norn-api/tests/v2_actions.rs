@@ -1302,6 +1302,25 @@ mod confidential_outcome {
         let kept = snapshot(Some(("cashier", false)));
         assert_ne!(kept.0, absent.0);
         assert!(!kept.1.can_run);
+        assert_eq!(snapshot(Some(("supervisor", false))), absent);
+    }
+
+    #[test]
+    fn a_call_someone_else_made_looks_like_no_call_in_a_snapshot() {
+        let action = "treasury.begin_count";
+        let asked = count_message(action, "one");
+        let seen = |caller: &str, key: &str| {
+            let host = served_count_host();
+            let caller = LocalActor::new(caller, vec![caller.into()]);
+            let body = count_message(action, key);
+            let (status, saved) = send_served_count_action(&host, &caller, action, &body);
+            assert_eq!(status, 200, "{saved}");
+            local_preview(&host, action, &asked)
+        };
+        norn_testkit::finite::check_property(["cashier", "supervisor"], |caller| {
+            let (used, unused) = (seen(caller, "one"), seen(caller, "two"));
+            assert_eq!(used == unused, caller != "cashier", "{caller}");
+        });
     }
 
     #[test]

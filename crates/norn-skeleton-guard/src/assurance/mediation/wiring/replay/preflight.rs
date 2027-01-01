@@ -121,6 +121,16 @@ const FUNCTIONS: &[(&str, &[&str], &str)] = &[
 }",
     ),
     (
+        "earlier_form",
+        &["recorded", "delta", "as_named"],
+        r"{
+    if !recorded.exists() || as_named == delta {
+        return Ok(None);
+    }
+    claim_delta_digest(as_named).map(Some)
+}",
+    ),
+    (
         "decide",
         &["state", "asked"],
         r"{
@@ -214,15 +224,17 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
     (
         "ReadSlot",
         "resolve",
-        "self, host: &H, record: &ActionCallRecord, delta: &ClaimDelta",
+        "self, host: &H, record: &ActionCallRecord, delta: &ClaimDelta, as_named: &ClaimDelta",
         r"{
     if !host.supports_v2_commit() {
         return Err(V2Stop::Unwired);
     }
+    let older =
+        earlier_form(&self.state, delta, as_named).map_err(|_err| V2Stop::DeltaDigestUnbound)?;
     let asked = Asked::Named {
         record,
         delta,
-        earlier: None,
+        earlier: older.as_ref(),
     };
     match decide(&self.state, &asked) {
         V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt, Form::Named)),
@@ -342,7 +354,11 @@ fn check_decide(file: &syn::File) -> Option<()> {
         same_expr(e, "CallSlot::of(&msg.action_id, &msg.idempotency_key)")
     })?;
     let load = local_try(run, "read_slot", "call_slot.read(attempt, ctx.host)")?;
-    let slot = local_try(run, "slot", "read_slot.resolve(ctx.host, &record, &delta)")?;
+    let slot = local_try(
+        run,
+        "slot",
+        "read_slot.resolve(ctx.host, &record, &delta, &as_named)",
+    )?;
     let plan = local(
         run,
         "plan",
@@ -426,8 +442,12 @@ fn guards_wasm_replay_preflight_order_and_fields() {
     for (old, new) in [
         ("&msg.idempotency_key)", "&record.turn)"),
         (
-            "resolve(ctx.host, &record, &delta)",
-            "resolve(ctx.host, &other, &delta)",
+            "resolve(ctx.host, &record, &delta, &as_named)",
+            "resolve(ctx.host, &other, &delta, &as_named)",
+        ),
+        (
+            "resolve(ctx.host, &record, &delta, &as_named)",
+            "resolve(ctx.host, &record, &delta, &delta)",
         ),
         ("slot: &slot,", "slot: &other,"),
         (
@@ -478,6 +498,8 @@ fn guards_the_resolver_adapter() {
             "earlier: earlier.map(norn_ir::function::Digest::as_str),",
             "earlier: None,",
         ),
+        ("earlier: older.as_ref(),", "earlier: None,"),
+        ("|| as_named == delta", "|| as_named != delta"),
         (
             "fixed_object: fixed_trigger.map(|key| (key.object_type.as_str(), key.key.as_str())),",
             "fixed_object: None,",

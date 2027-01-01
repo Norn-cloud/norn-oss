@@ -258,7 +258,8 @@ fn run<H: CellHost + ?Sized>(
         }
         None => KeyScope::Parents(&ctx.defs.object_parents),
     };
-    let (delta, claim_reads) = claims(ctx.defs, catalog, &bound, ctx.consumed, key_scope)?;
+    let (delta, as_named, claim_reads) =
+        claims(ctx.defs, catalog, &bound, ctx.consumed, key_scope)?;
     let trigger = action
         .trigger()
         .and_then(|name| rows.get(name))
@@ -285,7 +286,7 @@ fn run<H: CellHost + ?Sized>(
         .release_authority(&msg.action_id, &ctx.principal.roles)
         .map_err(|_error| internal())?;
     let slot = read_slot
-        .resolve(ctx.host, &record, &delta)
+        .resolve(ctx.host, &record, &delta, &as_named)
         .map_err(stop_refusal)?;
     let links = BTreeMap::new();
     let plan = V2CommitPlan {
@@ -772,7 +773,7 @@ fn bind<H: CellHost + ?Sized>(
     Ok(out)
 }
 
-type Claims = (ClaimDelta, Vec<ClaimRead>);
+type Claims = (ClaimDelta, ClaimDelta, Vec<ClaimRead>);
 
 fn claims(
     defs: &Definitions,
@@ -798,8 +799,21 @@ fn claims(
             .into_claim_ref();
         refs.push((row.mode, claim));
     }
-    let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
-        .map_err(|refused| Box::new(refuse(V2Stop::<()>::Claims(refused).refusal())))?;
+    let named: Vec<(BindingMode, ClaimRef)> = bound
+        .iter()
+        .map(|row| {
+            let claim = ClaimRef {
+                object_type: row.key.object_type.clone(),
+                object_id: row.key.key.clone(),
+            };
+            (row.mode, claim)
+        })
+        .collect();
+    let bind = |refs: &[(BindingMode, ClaimRef)]| {
+        bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
+            .map_err(|refused| Box::new(refuse(V2Stop::<()>::Claims(refused).refusal())))
+    };
+    let (delta, as_named) = (bind(&refs)?, bind(&named)?);
     let reads = bound
         .iter()
         .zip(refs)
@@ -816,7 +830,7 @@ fn claims(
             }
         })
         .collect();
-    Ok((delta, reads))
+    Ok((delta, as_named, reads))
 }
 
 fn unauthorized(code: String) -> RefusalV2 {
