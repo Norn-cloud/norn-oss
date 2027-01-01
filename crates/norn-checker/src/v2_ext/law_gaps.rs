@@ -110,7 +110,7 @@ struct MutantSpec {
     target: String,
     written_fields: BTreeSet<(String, String)>,
     has_non_writes_surface: bool,
-    variants: Vec<MutantVariant>,
+    variant: MutantVariant,
 }
 
 #[derive(Default)]
@@ -131,7 +131,7 @@ struct Counts {
 struct BaselineState<'a> {
     artifacts: &'a [ArtifactEnvelope],
     context: &'a EntityArtifactSetContext<'a>,
-    diag_keys: BTreeSet<(String, String, String)>,
+    diag_keys: BTreeSet<(String, String, String, String)>,
     inventory: LawInventory,
     pool: Option<PreservationPool<'a>>,
     verdict_cache: BTreeMap<(String, String, String, String), ActionPreservation>,
@@ -177,7 +177,7 @@ pub fn law_gaps_with_context(
         });
     }
 
-    let diag_keys: BTreeSet<(String, String, String)> =
+    let diag_keys: BTreeSet<(String, String, String, String)> =
         baseline_diags.iter().map(diagnostic_key).collect();
 
     let mut combined: Vec<&ArtifactEnvelope> =
@@ -279,13 +279,14 @@ fn render_mutant_row(spec: &MutantSpec, outcome: &VariantOutcome) -> Value {
     row
 }
 
-fn diagnostic_key(diag: &Diagnostic) -> (String, String, String) {
+fn diagnostic_key(diag: &Diagnostic) -> (String, String, String, String) {
+    let severity = format!("{:?}", diag.severity);
     let artifact = diag.artifact_id.clone().unwrap_or_default();
     let pointer = diag
         .span
         .as_ref()
         .map_or_default(|span| span.pointer.clone());
-    (diag.code.as_str().to_owned(), artifact, pointer)
+    (severity, diag.code.as_str().to_owned(), artifact, pointer)
 }
 
 fn build_inventory(
@@ -674,7 +675,7 @@ fn build_action_mutants(
                 target: format!("preconditions[{i}]:{refusal}"),
                 written_fields: written_fields.clone(),
                 has_non_writes_surface: meta.has_non_writes_surface,
-                variants: vec![MutantVariant::DropPrecondition { index: i }],
+                variant: MutantVariant::DropPrecondition { index: i },
             });
         }
     }
@@ -722,23 +723,32 @@ fn collect_write_mutants(
             .get(object_type)
             .and_then(|props| props.get(property));
         let single_field = BTreeSet::from([(object_type.to_owned(), property.to_owned())]);
-        let (kind, variants) = match &rule.output {
+        let (kind, variants): (&'static str, Vec<(String, MutantVariant)>) = match &rule.output {
             CoreType::Bool => (
                 "invert_bool_write",
                 build_invert_bool_rule(&rule).map_or_default(|mutated_rule| {
-                    vec![MutantVariant::ReplaceWriteRule {
-                        write_index: i,
-                        mutated_rule,
-                    }]
+                    vec![(
+                        format!("{object_type}.{property}"),
+                        MutantVariant::ReplaceWriteRule {
+                            write_index: i,
+                            mutated_rule,
+                        },
+                    )]
                 }),
             ),
             CoreType::Int(range) => (
                 "boundary_numeric_write",
-                build_int_boundary_variants(&rule, *range, field_ty, i),
+                build_int_boundary_variants(&rule, *range, field_ty, i)
+                    .into_iter()
+                    .map(|(label, variant)| (format!("{object_type}.{property}[{label}]"), variant))
+                    .collect(),
             ),
             CoreType::Decimal(spec) => (
                 "boundary_numeric_write",
-                build_decimal_boundary_variants(&rule, spec, field_ty, i),
+                build_decimal_boundary_variants(&rule, spec, field_ty, i)
+                    .into_iter()
+                    .map(|(label, variant)| (format!("{object_type}.{property}[{label}]"), variant))
+                    .collect(),
             ),
             CoreType::Quantity(_)
             | CoreType::Currency
@@ -755,16 +765,18 @@ fn collect_write_mutants(
         if variants.is_empty() {
             summary.unmutated_writes = summary.unmutated_writes.saturating_add(1);
         } else {
-            specs.push(MutantSpec {
-                artifact_index: meta.artifact_index,
-                artifact_id: meta.artifact_id.to_owned(),
-                action_id: meta.action_id.to_owned(),
-                kind,
-                target: format!("{object_type}.{property}"),
-                written_fields: single_field,
-                has_non_writes_surface: meta.has_non_writes_surface,
-                variants,
-            });
+            for (target, variant) in variants {
+                specs.push(MutantSpec {
+                    artifact_index: meta.artifact_index,
+                    artifact_id: meta.artifact_id.to_owned(),
+                    action_id: meta.action_id.to_owned(),
+                    kind,
+                    target,
+                    written_fields: single_field.clone(),
+                    has_non_writes_surface: meta.has_non_writes_surface,
+                    variant,
+                });
+            }
         }
     }
 }
@@ -847,7 +859,7 @@ fn build_int_boundary_variants(
     output_range: IntRange,
     field_ty: Option<&CoreType>,
     write_index: usize,
-) -> Vec<MutantVariant> {
+) -> Vec<(String, MutantVariant)> {
     let (mut lo, mut hi) = (output_range.lo, output_range.hi);
     if let Some(CoreType::Int(field_range)) = field_ty {
         lo = lo.max(field_range.lo);
@@ -858,7 +870,7 @@ fn build_int_boundary_variants(
     }
     let original_json = serde_json::to_value(rule).ok();
     let mut variants = Vec::new();
-    for bound_val in [lo, hi] {
+    for (edge, bound_val) in [("lo", lo), ("hi", hi)] {
         let mut mutated = rule.clone();
         mutated.program = CoreProgram {
             params: IdxVec::new(),
@@ -882,10 +894,13 @@ fn build_int_boundary_variants(
         if let Ok(val) = serde_json::to_value(&mutated)
             && original_json.as_ref() != Some(&val)
         {
-            variants.push(MutantVariant::ReplaceWriteRule {
-                write_index,
-                mutated_rule: val,
-            });
+            variants.push((
+                format!("{edge}={bound_val}"),
+                MutantVariant::ReplaceWriteRule {
+                    write_index,
+                    mutated_rule: val,
+                },
+            ));
         }
     }
     variants
@@ -896,7 +911,7 @@ fn build_decimal_boundary_variants(
     output_spec: &DecimalTy,
     field_ty: Option<&CoreType>,
     write_index: usize,
-) -> Vec<MutantVariant> {
+) -> Vec<(String, MutantVariant)> {
     let Ok(Abs::Dec {
         scale,
         mut lo,
@@ -928,7 +943,7 @@ fn build_decimal_boundary_variants(
     }
     let original_json = serde_json::to_value(rule).ok();
     let mut variants = Vec::new();
-    for bound_str in [lo_str, hi_str] {
+    for (edge, bound_str) in [("lo", lo_str), ("hi", hi_str)] {
         let mut mutated = rule.clone();
         let bound_ty = DecimalTy {
             scale: output_spec.scale,
@@ -936,6 +951,7 @@ fn build_decimal_boundary_variants(
             hi: norn_ir::DecimalLiteral(bound_str.clone()),
             rounding: output_spec.rounding,
         };
+        let label = format!("{edge}={bound_str}");
         mutated.program = CoreProgram {
             params: IdxVec::new(),
             tables: IdxVec::new(),
@@ -955,10 +971,13 @@ fn build_decimal_boundary_variants(
         if let Ok(val) = serde_json::to_value(&mutated)
             && original_json.as_ref() != Some(&val)
         {
-            variants.push(MutantVariant::ReplaceWriteRule {
-                write_index,
-                mutated_rule: val,
-            });
+            variants.push((
+                label,
+                MutantVariant::ReplaceWriteRule {
+                    write_index,
+                    mutated_rule: val,
+                },
+            ));
         }
     }
     variants
@@ -1008,42 +1027,7 @@ fn evaluate_mutant(
     spec: &MutantSpec,
     solver: &mut LinearSolver,
 ) -> VariantOutcome {
-    if spec.variants.is_empty() {
-        return VariantOutcome::simple(OutcomeKind::InvalidMutant, "empty_variant_set");
-    }
-    let mut outcomes = Vec::with_capacity(spec.variants.len());
-    for variant in &spec.variants {
-        outcomes.push(evaluate_variant(baseline, spec, variant, solver));
-    }
-    if outcomes.len() == 1 {
-        return outcomes
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| VariantOutcome::simple(OutcomeKind::InvalidMutant, "missing"));
-    }
-    if let Some(caught) = outcomes
-        .iter()
-        .position(|o| o.kind == OutcomeKind::CaughtByLaw)
-    {
-        return outcomes.swap_remove(caught);
-    }
-    if outcomes.iter().all(|o| o.kind == OutcomeKind::Survived) {
-        let mut survived = outcomes.swap_remove(0);
-        if survived.reason == "laws_still_preserved" {
-            survived.reason = "survived_boundary_values";
-        }
-        return survived;
-    }
-    if let Some(pos) = outcomes.iter().position(|o| o.kind == OutcomeKind::Unknown) {
-        return outcomes.swap_remove(pos);
-    }
-    if let Some(pos) = outcomes
-        .iter()
-        .position(|o| o.kind == OutcomeKind::RejectedElsewhere)
-    {
-        return outcomes.swap_remove(pos);
-    }
-    outcomes.swap_remove(0)
+    evaluate_variant(baseline, spec, &spec.variant, solver)
 }
 
 fn evaluate_variant(
@@ -1211,13 +1195,13 @@ fn evaluate_laws_for_mutated(
         }
     }
 
+    if spec.has_non_writes_surface {
+        saw_unknown_reason = saw_unknown_reason.or(Some("non_writes_effect_surface"));
+    }
     if let Some(reason) = saw_unknown_reason {
         return VariantOutcome::simple(OutcomeKind::Unknown, reason);
     }
     if relevant_laws.is_empty() {
-        if spec.has_non_writes_surface {
-            return VariantOutcome::simple(OutcomeKind::Unknown, "non_writes_effect_surface");
-        }
         return VariantOutcome::simple(OutcomeKind::Survived, "no_law_reads_written_field");
     }
     let reason = if any_universal && relevant_laws.iter().all(|l| l.universal) {
@@ -1720,17 +1704,34 @@ mod tests {
             let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
             assert_eq!(report["format"], LAW_GAPS_FORMAT);
             assert_eq!(report["status"], "complete");
-            let drop_row = report["mutants"]
-                .as_array()
-                .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
+            let rows = report["mutants"].as_array().cloned().unwrap_or_default();
+            let drop_row = rows
+                .iter()
+                .find(|r| r["kind"] == "drop_precondition")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let lo_row = rows
+                .iter()
+                .find(|r| r["target"] == "acme.Meter.level[lo=-100]")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let hi_row = rows
+                .iter()
+                .find(|r| r["target"] == "acme.Meter.level[hi=100]")
                 .cloned()
                 .unwrap_or(Value::Null);
             if with_law {
                 assert_eq!(drop_row["outcome"], "caught_by_law");
                 assert_eq!(drop_row["lawId"], "acme.meter.nonneg");
+                assert_eq!(lo_row["outcome"], "caught_by_law", "{lo_row}");
+                assert_eq!(lo_row["lawId"], "acme.meter.nonneg");
+                assert_eq!(hi_row["outcome"], "survived", "{hi_row}");
+                assert_eq!(hi_row["reason"], "laws_still_preserved", "{hi_row}");
             } else {
                 assert_eq!(drop_row["outcome"], "survived");
                 assert_eq!(drop_row["reason"], "no_law_reads_written_field");
+                assert_eq!(lo_row["outcome"], "survived", "{lo_row}");
+                assert_eq!(hi_row["outcome"], "survived", "{hi_row}");
             }
             let total = report["summary"]["evaluatedMutants"].as_u64().unwrap_or(0);
             let sum = report["summary"]["caughtByLaw"].as_u64().unwrap_or(0)
@@ -1959,9 +1960,9 @@ mod tests {
         (const_true, const_five)
     }
 
-    fn gauge_model(with_laws: bool) -> Vec<ArtifactEnvelope> {
+    fn gauge_create_action() -> ArtifactEnvelope {
         let (const_true, const_five) = gauge_const_rules();
-        let create = envelope(
+        envelope(
             &ArtifactKind::Action,
             "acme.create_gauge.action",
             "create_gauge",
@@ -2012,7 +2013,11 @@ mod tests {
                     }
                 }
             }),
-        );
+        )
+    }
+
+    fn gauge_update_action() -> ArtifactEnvelope {
+        let (const_true, const_five) = gauge_const_rules();
         let mut p_map = BTreeMap::new();
         p_map.insert("val".to_owned(), int_ty(0, 10));
         let p_def = norn_ir::v2::core::Param {
@@ -2047,7 +2052,7 @@ mod tests {
             bound: None,
             on_unknown: LawPolicy::default(),
         };
-        let update = envelope(
+        envelope(
             &ArtifactKind::Action,
             "acme.update_gauge.action",
             "update_gauge",
@@ -2104,13 +2109,21 @@ mod tests {
                     }
                 }
             }),
-        );
+        )
+    }
+
+    fn gauge_model(with_laws: bool) -> Vec<ArtifactEnvelope> {
         let access = access_policy(
             "acme.Gauge",
             &["acme.create_gauge", "acme.update_gauge"],
             false,
         );
-        vec![gauge_entity(with_laws), create, update, access]
+        vec![
+            gauge_entity(with_laws),
+            gauge_create_action(),
+            gauge_update_action(),
+            access,
+        ]
     }
 
     #[test]
@@ -2129,23 +2142,28 @@ mod tests {
                 .find(|r| r["actionId"] == "acme.update_gauge" && r["kind"] == "invert_bool_write")
                 .cloned()
                 .unwrap_or(Value::Null);
-            let num_row = rows
+            let num_rows: Vec<_> = rows
                 .iter()
-                .find(|r| {
+                .filter(|r| {
                     r["actionId"] == "acme.update_gauge" && r["kind"] == "boundary_numeric_write"
                 })
                 .cloned()
-                .unwrap_or(Value::Null);
+                .collect();
+            assert_eq!(num_rows.len(), 2, "{num_rows:?}");
             if with_laws {
                 assert_eq!(bool_row["outcome"], "caught_by_law", "{bool_row}");
                 assert_eq!(bool_row["lawId"], "acme.gauge.flag_active");
-                assert_eq!(num_row["outcome"], "survived", "{num_row}");
-                assert_eq!(num_row["reason"], "law_holds_for_every_value", "{num_row}");
+                for num_row in &num_rows {
+                    assert_eq!(num_row["outcome"], "survived", "{num_row}");
+                    assert_eq!(num_row["reason"], "law_holds_for_every_value", "{num_row}");
+                }
             } else {
                 assert_eq!(bool_row["outcome"], "survived", "{bool_row}");
                 assert_eq!(bool_row["reason"], "no_law_reads_written_field");
-                assert_eq!(num_row["outcome"], "survived", "{num_row}");
-                assert_eq!(num_row["reason"], "no_law_reads_written_field");
+                for num_row in &num_rows {
+                    assert_eq!(num_row["outcome"], "survived", "{num_row}");
+                    assert_eq!(num_row["reason"], "no_law_reads_written_field");
+                }
             }
         });
     }

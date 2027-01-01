@@ -1,13 +1,34 @@
 use serde_json::{Value, json};
 
-pub(crate) fn load_with_context(
-    artifacts_json: &str,
-    context_json: &str,
-    limit: usize,
-) -> Option<Value> {
-    let text =
-        norn_checker_wasm::law_gaps_with_context_json(artifacts_json, context_json, limit).ok()?;
-    serde_json::from_str(&text).ok()
+pub(crate) fn load_with_context(artifacts_json: &str, context_json: &str, limit: usize) -> Value {
+    match norn_checker_wasm::law_gaps_with_context_json(artifacts_json, context_json, limit) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(parsed) => parsed,
+            Err(err) => error_sidecar(&format!("invalid law-gaps JSON: {err}")),
+        },
+        Err(err) => error_sidecar(&err),
+    }
+}
+
+fn error_sidecar(message: &str) -> Value {
+    json!({
+        "format": norn_checker_wasm::LAW_GAPS_FORMAT,
+        "status": "error",
+        "error": message,
+        "summary": {
+            "totalMutants": 0,
+            "evaluatedMutants": 0,
+            "truncated": false,
+            "skippedActions": 0,
+            "unmutatedWrites": 0,
+            "caughtByLaw": 0,
+            "rejectedElsewhere": 0,
+            "survived": 0,
+            "invalidMutant": 0,
+            "unknown": 0,
+        },
+        "mutants": [],
+    })
 }
 
 pub(crate) fn summary(sidecar: &Value) -> Value {
@@ -26,12 +47,18 @@ pub(crate) fn summary(sidecar: &Value) -> Value {
             })
         })
         .collect();
-    json!({
+    let mut out = json!({
         "format": sidecar.get("format").cloned().unwrap_or(Value::Null),
         "status": sidecar.get("status").cloned().unwrap_or(Value::Null),
         "summary": sidecar.get("summary").cloned().unwrap_or(Value::Null),
         "survivedMutants": survived,
-    })
+    });
+    if let Some(error) = sidecar.get("error")
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("error".to_owned(), error.clone());
+    }
+    out
 }
 
 pub(crate) fn lines(sidecar: &Value) -> Vec<String> {
@@ -39,6 +66,9 @@ pub(crate) fn lines(sidecar: &Value) -> Vec<String> {
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
+    if let Some(error) = sidecar.get("error").and_then(Value::as_str) {
+        return vec![format!("lawGaps: {status} ({error})")];
+    }
     let Some(sum) = sidecar.get("summary") else {
         return vec![format!("lawGaps: {status}")];
     };

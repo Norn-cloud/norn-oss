@@ -67,9 +67,9 @@ fn render_run_inner(
         crate::check_grades::load_with_context(artifacts, context, &output.stdout)
     });
     let law_gaps = law_gaps_limit.and_then(|limit| {
-        artifacts_json.as_deref().and_then(|artifacts| {
-            crate::check_law_gaps::load_with_context(artifacts, context, limit)
-        })
+        artifacts_json
+            .as_deref()
+            .map(|artifacts| crate::check_law_gaps::load_with_context(artifacts, context, limit))
     });
     let law_honesty = (format != CheckFormat::Json)
         .then(|| {
