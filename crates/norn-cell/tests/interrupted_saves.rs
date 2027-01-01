@@ -248,16 +248,30 @@ fn saved_whole(folder: &Path, saves: Vec<Save>) -> Outcome<Whole> {
     })
 }
 
+fn nothing_later_was_kept(path: &Path, commits: u64) -> Outcome<()> {
+    let copy = path.with_extension("looked-at");
+    crash_image(path, &copy);
+    let db = rusqlite::Connection::open(&copy)?;
+    for table in ["_norn_ledger", "_norn_saved_row", "_norn_commit_log"] {
+        let newest: i64 = db.query_row(
+            &format!(r#"SELECT COALESCE(MAX("commit_seq"), 0) FROM "{table}""#),
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(
+            u64::try_from(newest)? <= commits,
+            "a part of a stopped save was kept in {table}"
+        );
+    }
+    Ok(())
+}
+
 fn goes_on(whole: &Whole, path: &Path, mode: JournalMode, kept: usize) -> Outcome<()> {
     let (before, _) = whole.saves.split_at(kept);
-    let found = opened(path, mode, before).and_then(|store| Ok((state(&store)?, store)));
-    let (found, mut store) =
-        found.map_err(|error| format!("not exactly {kept} whole saves: {error}"))?;
-    assert_eq!(
-        Some(&found),
-        whole.states.get(kept),
-        "not exactly {kept} whole saves"
-    );
+    let expected = whole.states.get(kept).ok_or("a state")?;
+    nothing_later_was_kept(path, expected.head.commits)?;
+    let mut store = opened(path, mode, before)?;
+    assert_eq!(&state(&store)?, expected, "{kept}");
     for held in [kept, whole.saves.len()] {
         for (place, next) in whole.saves.iter().enumerate() {
             let saved = place < held;

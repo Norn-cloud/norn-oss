@@ -89,6 +89,11 @@ fn told(engine: &NativeEngine, models: &[Model; 2], asked: &Asked) -> Vec<Result
         let reader = HostReader::new(engine, model);
         let saved = reader.object_and_receipt_at_version(world, object_type, id, asked.version);
         let receipt = reader.receipt_for_fact_version(world, object_type, id, asked.version);
+        let memo = reader.receipt_for_fact_version(world, MEMO, id, asked.version);
+        answers.push(
+            memo.map(|saved| format!("{saved:?}"))
+                .map_err(|_error| String::new()),
+        );
         let next = asked.version.saturating_add(1);
         let next = reader.object_and_receipt_at_version(world, object_type, id, next);
         answers.push(
@@ -223,7 +228,7 @@ fn a_damaged_row_never_changes_an_answer(tc: &TestCase) -> Outcome<()> {
         .collect::<Vec<_>>();
     for answers in &before {
         let unread = answers.iter().filter(|answer| answer.is_err()).count();
-        assert!(unread <= models.len(), "{answers:?}");
+        assert!(unread <= models.len().saturating_mul(2), "{answers:?}");
     }
     for _ in 0..12 {
         engine
@@ -283,7 +288,7 @@ fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
                 .to_owned(),
             r#"UPDATE "_norn_version" SET "id" = "id" || ?1 WHERE "id" = ?2"#.to_owned(),
             format!(
-                r#"UPDATE "_norn_version" SET "subject" = "subject" + ?1 + {by} WHERE "id" = ?2"#
+                r#"UPDATE "_norn_version" SET "subject" = "subject" + ?1 + 1000 + {by} WHERE "id" = ?2"#
             ),
             r#"DELETE FROM "_norn_version" WHERE ?1 AND "id" = ?2"#.to_owned(),
         ] {
@@ -297,6 +302,21 @@ fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
                 );
             }
             assert_ne!(now, before, "{damage}");
+            engine.conn.execute_batch("ROLLBACK")?;
+        }
+        for damage in [
+            r#"UPDATE "_norn_saved_kind" SET "lineage" = json_array("object_type", 'desk.Memo', "object_type") WHERE ?1 AND ?2 IS NOT NULL"#,
+            r#"UPDATE "_norn_saved_name" SET "subject" = "subject" + 1000 WHERE ?1 AND ?2 IS NOT NULL"#,
+            r#"DELETE FROM "_norn_saved_name" WHERE ?1 AND ?2 IS NOT NULL"#,
+        ] {
+            engine.conn.execute_batch("BEGIN")?;
+            engine.execute(damage, &place)?;
+            for (now, before) in told(&engine, &models, &asked).iter().zip(&before) {
+                assert!(
+                    now.is_err() || now == before,
+                    "{damage}: {now:?} instead of {before:?}"
+                );
+            }
             engine.conn.execute_batch("ROLLBACK")?;
         }
     }

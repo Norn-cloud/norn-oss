@@ -510,6 +510,9 @@ ENGINE_RUNTIME = {
         "damaged_history", "a_moved_or_missing_version_gives_an_error", 'UPDATE "_norn_version" SET "',
         ((VERSION_HISTORY, "        if known_root.is_some() {\n            saved_versions::no_name",
           "        if known_root.is_some() && false {\n            saved_versions::no_name"),)),
+    "answer-for-a-type-the-record-never-had": (
+        "damaged_history", "a_moved_or_missing_version_gives_an_error", 'UPDATE "_norn_saved_kind" SET "lineage"',
+        ((VERSION_HISTORY, "if header.object_type != object_type {", "if header.object_type != object_type && false {"),)),
     "keep-another-export-hash": (
         "recovery", "an_entry_is_compared_with_everything_written", "another export hash was accepted",
         ((EXPORT_JOURNAL, "if entry.head.export != hash {", "if entry.head.export != hash && false {"),)),
@@ -525,7 +528,7 @@ ENGINE_RUNTIME = {
         ((LEDGER, 'if row.seq != next(before.seq, "seq")? {', 'if row.seq != next(before.seq, "seq")? && false {'),)),
     "save-one-commit-in-two-transactions": (
         "interrupted_saves", "a_save_stopped_at_any_row_leaves_nothing_and_can_be_repeated",
-        "not exactly ",
+        "a part of a stopped save was kept in ",
         ((COMMIT_LOG, "    let stored = encode_entry(engine, &kept, dictionary)?;\n",
           "    let stored = encode_entry(engine, &kept, dictionary)?;\n"
           "    engine.execute_batch(\"COMMIT; BEGIN IMMEDIATE\")?;\n"),

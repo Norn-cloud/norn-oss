@@ -510,6 +510,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .saved_header((world, root, key), version)?
             .filter(|header| header.lineage.iter().any(|name| name == object_type))
             .ok_or_else(unproven_snapshot)?;
+        if header.object_type != object_type {
+            let (_, receipt) = self.proven_snapshot_for_root(&SnapshotQuery {
+                world,
+                root,
+                object_type,
+                key,
+                version,
+            })?;
+            return Ok((header, receipt));
+        }
         let receipt = self.receipt_listing(
             to_u64(header.commit_seq, "fact commit")?,
             (world, root, key),
