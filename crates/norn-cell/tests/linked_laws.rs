@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
+use norn_cell::test_door::TestCommit as _;
 use norn_cell::{HostStore, SqliteCell};
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
