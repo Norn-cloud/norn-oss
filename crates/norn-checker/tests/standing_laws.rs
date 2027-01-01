@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use norn_checker::inherited_rules::RuleContracts;
 use norn_checker::v2_ext::EXTENSION_KEY;
 use norn_checker::v2_ext::law_flow::TypesByKind;
-use norn_checker::v2_ext::standing_laws::{LawReach, never_applied, standing_laws};
+use norn_checker::v2_ext::standing_laws::{LawReach, StandingLaw, never_applied, standing_laws};
 use norn_ir::{ArtifactEnvelope, ObjectTypeName};
 use serde_json::{Value, json};
 
@@ -102,10 +102,15 @@ fn rules(owner: &str, of: Place, shape: Shape) -> Vec<Value> {
 }
 
 fn types(shape: Shape) -> Vec<ArtifactEnvelope> {
+    types_linked(shape, false)
+}
+
+fn types_linked(shape: Shape, several: bool) -> Vec<ArtifactEnvelope> {
     let count = json!({"id": "count", "type": {"kind": "integer"}});
     let item = json!({"entityVersion": "2.0", "objectType": {
         "name": ITEM, "properties": [count],
-        "links": [{"id": "owner", "target": ITEM}],
+        "links": [{"id": "owner", "target": ITEM,
+            "cardinality": {"from": "many", "to": if several { "many" } else { "one" }}}],
         "invariants": rules(ITEM, Place::Parent, shape)
     }});
     let part = json!({"entityVersion": "2.0", "objectType": {
@@ -163,7 +168,14 @@ fn a_law_that_refers_to_a_rule_is_accepted_only_if_saves_apply_that_rule() {
         assert_eq!(refused(&law, &types).is_empty(), applied, "{shape:?}");
         let every: Vec<_> = types.iter().chain(&law).cloned().collect();
         assert_eq!(refused(&every, &[]).is_empty(), applied, "{shape:?}");
-        let told = standing_laws(&[], &every);
+        let told = standing_laws(&every, &[]);
+        assert_eq!(standing_laws(&types, &law), told, "{shape:?}");
+        let unused = standing_laws(&[], &every);
+        let nowhere = |law: &&StandingLaw| matches!(law.reach, LawReach::Nowhere(_));
+        assert!(
+            unused.iter().eq(told.iter().filter(nowhere)),
+            "{shape:?} {unused:?}"
+        );
         let reached = if shape.over_link() {
             LawReach::EveryAction
         } else {
@@ -171,6 +183,20 @@ fn a_law_that_refers_to_a_rule_is_accepted_only_if_saves_apply_that_rule() {
         };
         let found: Vec<bool> = told.iter().map(|law| law.reach == reached).collect();
         assert_eq!(found, [applied], "{shape:?}");
+    });
+}
+
+#[test]
+fn a_rule_that_could_read_through_several_links_is_not_accepted() {
+    norn_testkit::finite::check_property(shapes(), |shape| {
+        let response = json!({"kind": "invariant", "objectType": PART, "invariantId": "counted"});
+        let law = [document(shape, &response)];
+        let accepted = |several: bool| refused(&law, &types_linked(shape, several)).is_empty();
+        assert_eq!(
+            accepted(true),
+            accepted(false) && !shape.over_link(),
+            "{shape:?}"
+        );
     });
 }
 

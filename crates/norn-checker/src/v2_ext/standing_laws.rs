@@ -79,6 +79,30 @@ fn without_link(program: &CoreProgram, owner: &str, known: Contracts<'_>) -> Opt
         .next()
 }
 
+fn through_several(program: &CoreProgram, owner: &str, known: Contracts<'_>) -> Option<String> {
+    let owner = ObjectTypeName(owner.to_owned());
+    let target = |from: &ObjectTypeName, link: &LinkId| {
+        let target = known.rules.link_target(from, link.as_str())?;
+        Some(ObjectTypeName(target.to_owned()))
+    };
+    let leads_to_several = |from: &ObjectTypeName, link: &LinkId| {
+        let mut roles = known.rules.roles_of(from).into_iter();
+        roles.any(|(_, role)| role.id == link.as_str() && role.to_many)
+    };
+    for held in known.types.get(&owner).into_iter().flatten() {
+        for (path, stages) in linked_reads(program, held, known.types, &target) {
+            let starts = std::iter::once(BTreeSet::from([held.clone()]));
+            let starts = starts.chain(stages.unwrap_or_default());
+            for (from, link) in starts.zip(&path.hops) {
+                if let Some(from) = from.iter().find(|from| leads_to_several(from, link)) {
+                    return Some(format!("{}.{}", from.as_str(), link.as_str()));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn named_rule(payload: &Value, known: Contracts<'_>) -> Result<LawReach, String> {
     let rules = known.rules;
     for part in ["condition", "timing", "exceptions"] {
@@ -133,7 +157,16 @@ fn named_rule(payload: &Value, known: Contracts<'_>) -> Result<LawReach, String>
                 "the rule {id:?} of {owner} reads through a link that {held} doesn't lead on"
             ));
         }
+        if let Some(link) = through_several(program, owner, known) {
+            return Err(format!(
+                "the rule {id:?} of {owner} reads through {link}, which can lead to several records"
+            ));
+        }
         reach = LawReach::EveryAction;
+    }
+    let kinds = known.types.get(&ObjectTypeName(owner.to_owned()));
+    if rules.is_interface(owner) && kinds.is_none_or(BTreeSet::is_empty) {
+        reach = LawReach::Unused;
     }
     Ok(reach)
 }
@@ -236,10 +269,44 @@ pub fn standing_laws(
         .iter()
         .map(|artifact| artifact.artifact_id.as_str())
         .collect();
-    let below = base
+    let below: Vec<&ArtifactEnvelope> = base
         .iter()
-        .filter(|artifact| !own.contains(artifact.artifact_id.as_str()));
-    of_artifacts(artifacts.iter().chain(below), &rules)
+        .filter(|artifact| !own.contains(artifact.artifact_id.as_str()))
+        .collect();
+    let mut found = of_artifacts(artifacts, &rules);
+    if below.is_empty() {
+        return found;
+    }
+    let types = rules.types_by_kind();
+    let stated: BTreeSet<ObjectTypeName> = artifacts
+        .iter()
+        .filter_map(|artifact| {
+            let payload = payload_json(artifact);
+            let name = at(&payload, "/objectType/name").as_str()?;
+            Some(ObjectTypeName(name.to_owned()))
+        })
+        .collect();
+    let about_these: BTreeSet<&str> = below
+        .iter()
+        .filter(|artifact| {
+            let payload = payload_json(artifact);
+            let subject = at(&payload, "/subject").as_str().unwrap_or_default();
+            let held = types.get(&ObjectTypeName(subject.to_owned()));
+            held.is_some_and(|held| !held.is_disjoint(&stated))
+        })
+        .map(|artifact| artifact.artifact_id.as_str())
+        .collect();
+    let alone = of_artifacts(below.iter().copied(), &RuleContracts::readable(base));
+    found.extend(
+        of_artifacts(below.iter().copied(), &rules)
+            .into_iter()
+            .filter(|law| {
+                matches!(law.reach, LawReach::Nowhere(_))
+                    || about_these.contains(law.artifact_id.as_str())
+                    || !alone.contains(law)
+            }),
+    );
+    found
 }
 
 #[must_use]
