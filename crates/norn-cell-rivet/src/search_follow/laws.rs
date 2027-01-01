@@ -238,16 +238,16 @@ impl ModelCell {
 }
 
 fn service(store: &Arc<Dying>) -> Result<SearchActorService> {
+    remembering(store, SEARCH_DEFAULT_CACHE_BYTES)
+}
+
+fn remembering(store: &Arc<Dying>, bytes: u64) -> Result<SearchActorService> {
     let scope = CellScope {
         org_id: "example".to_owned(),
         environment_id: "dev".to_owned(),
     };
     let store: Arc<dyn DisaggregatedBlobStore> = Arc::<Dying>::clone(store);
-    Ok(SearchActorService::new(
-        store,
-        scope,
-        SEARCH_DEFAULT_CACHE_BYTES,
-    )?)
+    Ok(SearchActorService::new(store, scope, bytes)?)
 }
 
 async fn live_documents(
@@ -705,12 +705,16 @@ enum Damage {
 #[test]
 fn a_damaged_file_is_replaced_once_a_reader_finds_it() -> Result<()> {
     let kinds = [Damage::Changed, Damage::Cut, Damage::Lost];
-    let cases = kinds.map(|damage| [(damage, false), (damage, true)]);
-    crate::check_oracle(cases.into_iter().flatten(), |(damage, unanswered)| {
+    let cases = kinds.map(|damage| {
+        [(false, false), (false, true), (true, false), (true, true)]
+            .map(|(unanswered, warm)| (damage, unanswered, warm))
+    });
+    crate::check_oracle(cases.into_iter().flatten(), |(damage, unanswered, warm)| {
         now(async {
             let (store, cell) = (Arc::new(Dying::default()), filled(10..16));
             follow(&store, &cell, usize::MAX).await?;
-            let service = service(&store)?;
+            let bytes = if warm { SEARCH_DEFAULT_CACHE_BYTES } else { 0 };
+            let mut service = remembering(&store, bytes)?;
             let ask = |followed: Option<Followed>| {
                 std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
             };
@@ -733,7 +737,10 @@ fn a_damaged_file_is_replaced_once_a_reader_finds_it() -> Result<()> {
                 let _damaged = put.await?;
             }
             let read = live_documents(&service, &loaded.manifest).await;
-            ensure!(read.is_err(), "a damaged file was read");
+            ensure!(read.is_ok() == warm, "read from memory: {warm}");
+            if warm {
+                service = remembering(&store, bytes)?;
+            }
             if unanswered {
                 let gone = |_followed| {
                     let gone = SearchError::Storage("the cell is gone".to_owned());

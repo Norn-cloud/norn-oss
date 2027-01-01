@@ -57,7 +57,9 @@ changed during the search; send it again. A first search, new definitions, a
 restored workspace, a new version of the word rules, damaged index files or
 many deletions start a full rebuild, and large workspaces answer 503 until it
 is done. A query that finds a damaged, cut or lost file can get a 500 or 503,
-and the next one starts the rebuild. If `manifest.json` itself is damaged,
+and the next one starts the rebuild. Parts of a file that the server already
+holds in memory stay correct, so their damage shows only after a restart or once
+they leave memory. If `manifest.json` itself is damaged,
 every query gets `search.index_unavailable` until the folder that holds it is
 removed. The next query then builds the index again. A query can take longer
 while small parts of the index are being merged or an admin runs
