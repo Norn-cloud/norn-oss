@@ -8,7 +8,7 @@ use super::manifest::SearchManifest;
 use super::packed::Keyed;
 use super::packed_writer::filter_key;
 use super::ranking::{LoadedList, RankSegment, RankTerm, rank};
-use super::revision_core::{LiveDocRef, selects_live_revision};
+use super::revision_core::LiveDocRef;
 use super::scoring::{
     AuthorizedCorpus, canonical_query_terms, extract_snippet, rrf_fuse, score_vectors_exact,
     trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
@@ -17,6 +17,7 @@ use super::segment::{
     DocMetaBlock, DocMetaEntry, FilterColBlock, StoredDocFields, StoredVectorEntry, VectorBlock,
 };
 use super::segment_reader::{OpenSegment, SegmentHost};
+use super::store::resolve_live_doc_refs;
 use super::types::{
     EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode, SearchQuery,
     SearchResponse, VisibilitySet,
@@ -69,32 +70,6 @@ fn key_of(hit: &SearchHit) -> Key {
 
 fn count(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
-}
-
-fn resolve_live_doc_refs(
-    segments: &[Arc<OpenSegment>],
-    manifest: &SearchManifest,
-) -> BTreeMap<(String, String), LiveDocRef> {
-    let mut latest: BTreeMap<(String, String), LiveDocRef> = BTreeMap::new();
-    for (segment_idx, segment) in segments.iter().enumerate() {
-        for row in segment.front().documents().rows() {
-            let key = (row.object_type.to_owned(), row.object_id.to_owned());
-            let candidate = LiveDocRef {
-                segment_idx,
-                doc_id: row.doc_id,
-                version: row.version,
-                commit_seq: row.commit_seq,
-            };
-            if selects_live_revision(
-                candidate,
-                latest.get(&key).copied(),
-                manifest.tombstones.get(&key).copied(),
-            ) {
-                latest.insert(key, candidate);
-            }
-        }
-    }
-    latest
 }
 
 fn build_corpus(

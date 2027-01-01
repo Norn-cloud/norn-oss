@@ -18,7 +18,6 @@ pub mod scoring;
 mod sealed;
 pub mod segment;
 mod segment_reader;
-#[cfg(feature = "native")]
 pub mod store;
 mod stored_text;
 #[cfg(all(test, feature = "native"))]
