@@ -229,21 +229,28 @@ enum Declared {
     Extension,
 }
 
+fn set(held: &mut Value, name: &str, value: Value) {
+    held[name] = value;
+}
+
 fn with_change_rule(member: &str, declared: Declared) -> TestResult<Vec<Value>> {
     let mut documents = documents(false)?;
-    let text = json!({"id": "ruled__note", "type": {"kind": "text"},
+    let mut field = json!({"id": "ruled__note", "type": {"kind": "text"},
         "constraints": {"nullable": true}});
-    let mut field = text.clone();
     let mut rule = json!({});
     match member {
-        "immutable" => rule["immutable"] = json!(true),
-        "immutableAfterCreate" => field["immutableAfterCreate"] = json!(true),
+        "immutable" => set(&mut rule, "immutable", json!(true)),
+        "immutableAfterCreate" => set(&mut field, "immutableAfterCreate", json!(true)),
         "lifecycle" => {
             field = json!({"id": "ruled__note", "type": {"kind": "enum",
                 "values": [{"value": "open"}, {"value": "closed"}]}});
-            rule["lifecycles"] = json!([{"property": "ruled__note", "initial": ["open"],
+            set(
+                &mut rule,
+                "lifecycles",
+                json!([{"property": "ruled__note", "initial": ["open"],
                 "terminal": ["closed"], "immutable": ["closed"],
-                "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]}]);
+                "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]}]),
+            );
         }
         "open" => {}
         _ => return Err("no such rule".into()),
@@ -253,13 +260,17 @@ fn with_change_rule(member: &str, declared: Declared) -> TestResult<Vec<Value>> 
         .find(|doc| doc.pointer("/payload/objectType/name") == Some(&json!("stock.Bin")))
         .ok_or("bin")?;
     let mut other = bin.clone();
-    other["artifactId"] = json!("stock.Ruled.entity");
-    other["name"] = json!("Ruled");
+    set(&mut other, "artifactId", json!("stock.Ruled.entity"));
+    set(&mut other, "name", json!("Ruled"));
     if declared == Declared::Extension {
-        rule["namespace"] = json!("ruled");
-        rule["target"] = json!("stock.Bin");
-        rule["properties"] = json!([field]);
-        other["payload"] = json!({"entityVersion": "2.0", "objectTypeExtension": rule});
+        set(&mut rule, "namespace", json!("ruled"));
+        set(&mut rule, "target", json!("stock.Bin"));
+        set(&mut rule, "properties", json!([field]));
+        set(
+            &mut other,
+            "payload",
+            json!({"entityVersion": "2.0", "objectTypeExtension": rule}),
+        );
         documents.push(other);
         return Ok(documents);
     }
@@ -267,10 +278,14 @@ fn with_change_rule(member: &str, declared: Declared) -> TestResult<Vec<Value>> 
         .pointer_mut("/payload/objectType")
         .ok_or("object type")?;
     if declared == Declared::Supertype {
-        own["extends"] = json!("stock.Ruled");
-        rule["name"] = json!("stock.Ruled");
-        rule["properties"] = json!([field]);
-        other["payload"] = json!({"entityVersion": "2.0", "objectType": rule});
+        set(own, "extends", json!("stock.Ruled"));
+        set(&mut rule, "name", json!("stock.Ruled"));
+        set(&mut rule, "properties", json!([field]));
+        set(
+            &mut other,
+            "payload",
+            json!({"entityVersion": "2.0", "objectType": rule}),
+        );
         documents.push(other);
         return Ok(documents);
     }

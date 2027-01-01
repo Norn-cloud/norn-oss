@@ -550,7 +550,8 @@ fn unchangeable(append_only: bool, late: u64) -> Checked {
         pass["immutable"] = json!(true);
         "commit.immutable_object"
     } else {
-        pass["properties"][0]["immutableAfterCreate"] = json!(true);
+        let code = pass.pointer_mut("/properties/0").ok_or("no code")?;
+        code["immutableAfterCreate"] = json!(true);
         "commit.create_only_field"
     };
     let (_desk, host) = Desk::with(&documents)?;
