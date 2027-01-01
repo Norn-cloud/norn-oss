@@ -73,6 +73,7 @@ pub mod codes {
         IFC_FLOW,
         MARKING_UNKNOWN,
     ];
+    pub const LAW_NOT_APPLIED: &str = "law.validation.not_applied";
     pub const MC_CLAIM_FAULT: &str = "v2.mc.claim_fault";
     pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
     pub const MC_STRANDED_LINEAR: &str = "v2.mc.stranded_linear";

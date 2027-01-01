@@ -18,7 +18,7 @@ use crate::checker_fixture::{check_set, envelope};
 const ITEM: &str = "sample.Item";
 const PART: &str = "sample.Part";
 const NAMED: &str = "sample.Named";
-const REFUSED: &str = "law.validation.invalid_document";
+const REFUSED: &str = "law.validation.not_applied";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -407,7 +407,20 @@ fn a_law_over_linked_records_is_applied_or_refused() {
             })
             .collect();
         assert_eq!(found, [(refuses, !refuses)], "{case}");
-        assert_eq!(never_applied(&every).is_empty(), !refuses, "{case}");
+        assert_eq!(never_applied(&every, &[]).is_empty(), !refuses, "{case}");
+        assert!(never_applied(&every, &every).is_empty(), "{case}");
+        let mut renewed = every.clone();
+        for law in renewed
+            .iter_mut()
+            .filter(|held| held.artifact_id == "sample.law")
+        {
+            law.version = "9.0.0".to_owned();
+        }
+        assert_eq!(
+            never_applied(&renewed, &every).is_empty(),
+            !refuses,
+            "{case}"
+        );
         assert_eq!(!refused(&every, &[]).is_empty(), refuses, "{case}");
         let (named, types): (Vec<_>, Vec<_>) = every
             .iter()

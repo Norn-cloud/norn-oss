@@ -122,6 +122,7 @@ pub struct CheckedArtifactSet {
 fn may_stay(code: &DiagnosticCode) -> bool {
     let code = code.as_str();
     code == crate::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT
+        || code == crate::v2_ext::codes::LAW_NOT_APPLIED
         || crate::v2_ext::codes::MARKED_PARTS.contains(&code)
 }
 

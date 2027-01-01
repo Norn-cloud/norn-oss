@@ -947,6 +947,9 @@
     "law.validation.invalid_document": {
       "message": "law document is invalid: {$detail}"
     },
+    "law.validation.not_applied": {
+      "message": "no save would apply the law: {$detail}"
+    },
     "law.validation.unsupported_temporal": {
       "message": "law temporal shape is unsupported: {$detail}"
     },

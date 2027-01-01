@@ -965,34 +965,28 @@ fn a_marking_on_one_record_counts_when_the_law_reads_it() -> TestResult {
 }
 
 #[test]
-fn a_confidential_save_keeps_the_law_without_telling_the_caller() -> TestResult {
+fn a_confidential_save_to_an_added_up_list_changes_nothing() -> TestResult {
     let mut definitions = definitions(true, Stored::OnMember);
     let place = definitions.first_mut().ok_or("no place")?;
     let total = place.pointer_mut("/payload/objectType/properties/0");
     total.ok_or("no total")?["markings"] = json!([RESTRICTED]);
     let lists: [&[Held]; 4] = [&[], &[open(1)], &[open(2)], &[gone(2)]];
-    let domain = SUMS
-        .into_iter()
-        .flat_map(|sum| lists.map(|crates| (sum, crates)));
-    check_oracle(domain, |(sum, crates)| {
+    check_oracle(SUMS, |sum| {
         let policy = policy_of(&definitions, sum.law(BIN)?)?;
-        let before = Stock::of(3, crates);
-        let after = before.after(Step::Total(1));
-        let mut cell = before.stocked(&definitions, Stored::OnMember)?;
-        let (mut action, ids) = saving(Step::Total(1))?;
-        let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
-        stated["confidentialOutcome"] = json!([RESTRICTED]);
-        let input = json!({"ids": ids, "input": {"qty": 1}});
-        let model = cell.owner().model().clone();
-        let given = (&model.action_catalog(), input);
-        let saved = commit_given(&mut cell, &policy, ("pick", action), given)?;
-        assert_eq!(saved, Ok(()), "{sum:?} {crates:?}");
-        let expected = if before.keeps(&after, sum) {
-            after
-        } else {
-            before
-        };
-        assert_eq!(Stock::read(&cell)?, expected, "{sum:?} {crates:?}");
+        let mut answers = BTreeSet::new();
+        for crates in lists {
+            let before = Stock::of(3, crates);
+            let mut cell = before.stocked(&definitions, Stored::OnMember)?;
+            let (mut action, ids) = saving(Step::Total(1))?;
+            let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+            stated["confidentialOutcome"] = json!([RESTRICTED]);
+            let input = json!({"ids": ids, "input": {"qty": 1}});
+            let model = cell.owner().model().clone();
+            let given = (&model.action_catalog(), input);
+            answers.insert(commit_given(&mut cell, &policy, ("pick", action), given)?);
+            assert_eq!(Stock::read(&cell)?, before, "{sum:?} {crates:?}");
+        }
+        assert_eq!(answers.len(), 1, "{sum:?} {answers:?}");
         Ok(())
     })
 }

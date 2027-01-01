@@ -1261,6 +1261,10 @@
       "message": "مستند القانون غير صالح: {$detail}",
       "review": "needs_review"
     },
+    "law.validation.not_applied": {
+      "message": "لن يطبّق أي حفظ هذا القانون: {$detail}",
+      "review": "needs_review"
+    },
     "law.validation.unsupported_temporal": {
       "message": "الشكل الزمني للقانون غير مدعوم: {$detail}",
       "review": "needs_review"

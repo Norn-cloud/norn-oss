@@ -1260,6 +1260,10 @@
     "fix": "Fix the LawIR document to match the closed law schema with valid scope, response, bindings, and predicate fields."
   },
   {
+    "code": "law.validation.not_applied",
+    "fix": "State the rule in the invariants of the type it is about and let the law refer to it, or let the law add up one list of linked records."
+  },
+  {
     "code": "law.validation.unsupported_temporal",
     "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again."
   },

@@ -1105,7 +1105,9 @@ pub(crate) fn base_findings(
         .cloned()
         .collect();
     let marked = |finding: &norn_checker::Diagnostic| {
-        norn_checker::v2_ext::codes::MARKED_PARTS.contains(&finding.code.as_str())
+        let code = finding.code.as_str();
+        norn_checker::v2_ext::codes::MARKED_PARTS.contains(&code)
+            || code == norn_checker::v2_ext::codes::LAW_NOT_APPLIED
     };
     let (alone, _) = check_partition(turn, &base, Room::Any, |_, _| false)?;
     if !alone.diagnostics.iter().any(marked) {

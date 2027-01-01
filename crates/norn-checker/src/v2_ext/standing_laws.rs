@@ -4,12 +4,11 @@ use norn_ir::v2::core::{CoreProgram, Op};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, Invariant, LinkId, ObjectTypeName};
 use serde_json::Value;
 
+use super::codes::LAW_NOT_APPLIED;
 use super::law_flow::{TypesByKind, linked_reads};
 use super::{EXT, SLOT, Site, array, at, payload_json, trigger};
 use crate::Diagnostic;
 use crate::inherited_rules::RuleContracts;
-
-const NOT_APPLIED: &str = "law.validation.invalid_document";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LawReach {
@@ -244,13 +243,33 @@ pub fn standing_laws(
 }
 
 #[must_use]
-pub fn never_applied(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
-    let found = standing_laws(artifacts, &[]).into_iter();
-    found
-        .filter_map(|law| match law.reach {
-            LawReach::Nowhere(reason) => Some(format!("{}: {reason}", law.law_id)),
+pub fn never_applied(
+    artifacts: &[ArtifactEnvelope],
+    installed: &[ArtifactEnvelope],
+) -> Vec<String> {
+    let nowhere = |laws: Vec<StandingLaw>| {
+        laws.into_iter().filter_map(|law| match law.reach {
+            LawReach::Nowhere(reason) => {
+                Some((law.artifact_id, format!("{}: {reason}", law.law_id)))
+            }
             LawReach::EverySave | LawReach::EveryAction | LawReach::Unused => None,
         })
+    };
+    let found: Vec<(String, String)> = nowhere(standing_laws(artifacts, &[])).collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let untouched = |id: &str| {
+        let mut held = artifacts
+            .iter()
+            .filter(|artifact| artifact.artifact_id == id);
+        held.all(|artifact| installed.contains(artifact))
+    };
+    let known: BTreeSet<(String, String)> = nowhere(standing_laws(installed, &[])).collect();
+    found
+        .into_iter()
+        .filter(|law| !known.contains(law) || !untouched(&law.0))
+        .map(|(_, reason)| reason)
         .collect()
 }
 
@@ -271,7 +290,7 @@ pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -
                 out: &mut out,
             };
             site.push(
-                NOT_APPLIED,
+                LAW_NOT_APPLIED,
                 &law.pointer,
                 format!("the law {:?} would never be applied: {reason}", law.law_id),
             );
@@ -306,7 +325,7 @@ fn check_base(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<
                 out: &mut out,
             };
             site.push(
-                NOT_APPLIED,
+                LAW_NOT_APPLIED,
                 "/payload/response",
                 format!(
                     "the law {:?} could no longer be applied with these definitions: {reason}",
