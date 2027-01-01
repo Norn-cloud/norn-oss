@@ -174,9 +174,9 @@
       "name": "accept-aliased-conservation-legs",
       "law": "admission-soundness",
       "module": "crates/norn-checker/src/obligations/conservation_core.rs",
-      "function": "find_alias_pair",
-      "before": "if aliased {\n                    #[cfg(verus_keep_ghost)]\n                    proof! {\n                        assert(pair_may_alias(legs@[i as int], legs@[j as int]));\n                    }\n                    return Some((i, j));\n                }",
-      "after": "if false {\n                    return Some((i, j));\n                }"
+      "function": "verify_action_balance",
+      "before": "if let Some((left_index, right_index)) = find_alias_pair(legs) {\n        return BalanceVerdict::Aliased {\n            left_index,\n            right_index,\n        };\n    }",
+      "after": "if let Some((left_index, right_index)) = find_alias_pair(legs) {\n        let _ = (left_index, right_index);\n        return BalanceVerdict::Balanced(VerifiedBalance { leg_count: legs.len(), var_count: n_vars });\n    }"
     },
     {
       "name": "accept-nonzero-conservation-constant",
