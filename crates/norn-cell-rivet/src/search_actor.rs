@@ -8,6 +8,7 @@ use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManife
 use norn_cell::search::segment::{SegmentBuildConfig, sha256_hex};
 use norn_cell::search::types::{
     AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, SearchMode, SearchQuery, SearchResponse,
+    VisibilitySet,
 };
 use norn_cell::search::{ReadableRecords, Ready, SealedSegment, SearchSnapshot, SegmentHost};
 use rivetkit::action::Raw;
@@ -62,7 +63,7 @@ pub struct SearchIndexRequest {
     #[doc = "`pub embedding: Option<EmbeddingPin>`"]
     pub embedding: Option<EmbeddingPin>,
     #[serde(default)]
-    #[doc = "`pub build_config: Option<SegmentBuildConfig>`"]
+    #[doc = "`pub build_config: Option<SegmentBuildConfig>`\n\nChecked and then ignored: segments choose their own block sizes."]
     pub build_config: Option<SegmentBuildConfig>,
     #[serde(default)]
     #[doc = "`pub documents: Vec<SearchDocument>`"]
@@ -114,7 +115,7 @@ pub struct SearchCompactRequest {
     #[doc = "`pub compacted_segment_id: Option<String>`"]
     pub compacted_segment_id: Option<String>,
     #[serde(default)]
-    #[doc = "`pub build_config: Option<SegmentBuildConfig>`"]
+    #[doc = "`pub build_config: Option<SegmentBuildConfig>`\n\nChecked and then ignored: segments choose their own block sizes."]
     pub build_config: Option<SegmentBuildConfig>,
 }
 
@@ -163,7 +164,7 @@ pub struct LoadedSearchManifest {
 
 struct Readership {
     disclosures: Disclosures,
-    records: ReadableRecords,
+    records: ReadableRecords<Arc<VisibilitySet>>,
 }
 
 #[derive(Debug)]
@@ -407,7 +408,7 @@ impl SearchActorService {
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
 
         req.build_config.unwrap_or_default().validate()?;
-        let live_docs = SearchSnapshot::open(self, &current.manifest)
+        let live_docs = SearchSnapshot::open(self, &current.manifest, &current.sha256)
             .await?
             .live_documents(self)
             .await?;
@@ -482,15 +483,17 @@ impl SearchActorService {
         let stamp = pass
             .stamp(&self.scope, &loaded.sha256)
             .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
-        let snapshot = SearchSnapshot::open(self, manifest).await?;
+        let snapshot = SearchSnapshot::open(self, manifest, &loaded.sha256).await?;
         let readership = match self.disclosures.get(stamp) {
             Some(held) => held,
             None => self.disclose(&snapshot, headers, stamp).await?,
         };
-        let visibility = readership.disclosures.visible(query);
-        let (response, skipped) = snapshot
-            .answer(self, &readership.records, &visibility, query)
-            .await?;
+        let (response, skipped) = if query.mode == SearchMode::Trigram {
+            let visibility = readership.disclosures.visible(query);
+            snapshot.find_substring(self, &visibility, query).await?
+        } else {
+            snapshot.answer(self, &readership.records, query).await?
+        };
         self.record_wand_skips(skipped);
         Ok(response)
     }
@@ -623,28 +626,28 @@ impl SearchActorService {
     }
 
     fn segment_entry(&self, encoded: &SealedSegment) -> Result<SegmentManifestEntry, SearchError> {
-        validate_safe_segment("segment_id", &encoded.segment_id)
+        validate_safe_segment("segment_id", encoded.segment_id())
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
-        let object_path = self.segment_key(&encoded.segment_id);
+        let object_path = self.segment_key(encoded.segment_id());
         self.validate_segment_path(&object_path)?;
-        let total_bytes = u64::try_from(encoded.bytes.len())
+        let total_bytes = u64::try_from(encoded.bytes().len())
             .map_err(|_err| SearchError::InvalidSegment("segment length overflow".to_owned()))?;
         Ok(SegmentManifestEntry {
-            segment_id: encoded.segment_id.clone(),
+            segment_id: encoded.segment_id().to_owned(),
             object_path,
-            whole_sha256: encoded.whole_sha256.clone(),
-            toc_sha256: encoded.toc_sha256.clone(),
-            header_len: encoded.header_len,
+            whole_sha256: encoded.whole_sha256().to_owned(),
+            toc_sha256: encoded.toc_sha256().to_owned(),
+            header_len: encoded.header_len(),
             total_bytes,
-            doc_count: encoded.doc_count,
+            doc_count: encoded.doc_count(),
         })
     }
 
     async fn publish_segment(&self, encoded: &SealedSegment) -> Result<(), SearchError> {
-        let object_path = self.segment_key(&encoded.segment_id);
+        let object_path = self.segment_key(encoded.segment_id());
         match self
             .store
-            .put_create(&object_path, encoded.bytes.clone())
+            .put_create(&object_path, encoded.bytes().to_vec())
             .await
         {
             Ok(_ver) => {}
@@ -655,7 +658,7 @@ impl SearchActorService {
                     .await
                     .map_err(|err| SearchError::Storage(err.to_string()))?;
                 self.record_remote_get(existing.len());
-                if sha256_hex(&existing) != encoded.whole_sha256 {
+                if sha256_hex(&existing) != encoded.whole_sha256() {
                     return Err(SearchError::SegmentAlreadyExists(object_path));
                 }
             }
@@ -735,7 +738,12 @@ impl SearchActorService {
 }
 
 impl SegmentHost for SearchActorService {
-    async fn read(&self, object_path: &str, range: Range<u64>) -> Result<Vec<u8>, SearchError> {
+    async fn read(
+        &self,
+        object_path: &str,
+        _digest: &str,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, SearchError> {
         self.validate_segment_path(object_path)?;
         let bytes = self
             .store
@@ -764,7 +772,7 @@ impl SegmentHost for SearchActorService {
         stats.blocks_fetched = stats.blocks_fetched.saturating_add(1);
     }
 
-    fn refuse(&self, _object_path: &str, _range: Range<u64>) {
+    fn refuse(&self, _object_path: &str, _digest: &str, _range: Range<u64>) {
         let mut stats = self.counters();
         stats.corrupt_rejections = stats.corrupt_rejections.saturating_add(1);
     }

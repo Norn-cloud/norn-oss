@@ -90,6 +90,9 @@ impl PostingList {
             return Self::open_single(bytes, total, ranked, segment_docs);
         }
         let blocks = total.div_ceil(BLOCK_LEN);
+        if blocks > bytes.len() {
+            return Err(invalid("cut short"));
+        }
         let mut reader = Reader(bytes);
         let lasts = reader.narrow_column(blocks)?;
         let ordinal_lens = reader.column(blocks)?;

@@ -44,6 +44,8 @@ Search and analytics require explicit `orgId` and `environmentId`. Raw analytics
 indexing, raw manifests and compaction require admin or owner. Search checks
 each live document against the main world's cell projection before scoring.
 A stale, masked, withheld or mismatched row contributes no hits.
+Indexing and compaction still check `build_config`, but segments now choose
+their own block sizes, so its values have no effect.
 
 Agent requests require explicit `orgId` and `environmentId` and the rooms
 model. Members can register personal agents under their own JWT subject.

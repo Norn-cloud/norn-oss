@@ -348,12 +348,13 @@ impl PackedFront {
             .as_ref()
             .and_then(|pin| usize::try_from(pin.dims).ok())
             .unwrap_or(1);
-        let vectors = header
-            .section(Section::Vectors)
-            .len()
-            .checked_div(size_of::<f32>())
-            .unwrap_or(0);
-        let count = vectors.checked_div(vector_dims).unwrap_or(0);
+        let vectors_len = header.section(Section::Vectors).len();
+        let count = vector_dims
+            .checked_mul(size_of::<f32>())
+            .filter(|each| vectors_len.is_multiple_of(*each))
+            .and_then(|each| vectors_len.checked_div(each))
+            .filter(|count| *count <= documents.len())
+            .ok_or_else(|| invalid("vectors do not fit their documents"))?;
         let mut reader = Reader(part(Section::VectorPlaces)?);
         let vector_places = reader.narrow_column(count)?;
         let sorted = vector_places.is_sorted_by(|before, after| before < after);

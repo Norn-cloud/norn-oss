@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::Range;
@@ -24,6 +25,7 @@ pub trait SegmentHost: Send + Sync {
     fn read(
         &self,
         object_path: &str,
+        digest: &str,
         range: Range<u64>,
     ) -> impl Future<Output = Result<Vec<u8>, SearchError>> + Send;
 
@@ -31,7 +33,7 @@ pub trait SegmentHost: Send + Sync {
 
     fn hold(&self, object_path: &str, digest: &str, part: &str, bytes: usize, value: Ready);
 
-    fn refuse(&self, object_path: &str, range: Range<u64>);
+    fn refuse(&self, object_path: &str, digest: &str, range: Range<u64>);
 }
 
 fn invalid(what: &str) -> SearchError {
@@ -76,17 +78,28 @@ impl OpenSegment {
         &self.front
     }
 
-    pub(crate) fn digest(&self) -> &str {
-        &self.digest
+    fn check_entry(&self, entry: &SegmentManifestEntry) -> Result<(), SearchError> {
+        if self.header.segment_id == entry.segment_id && self.header.doc_count == entry.doc_count {
+            return Ok(());
+        }
+        Err(SearchError::InvalidSegment(format!(
+            "segment `{}` does not match its manifest entry",
+            entry.segment_id
+        )))
     }
 
     pub async fn open<H: SegmentHost>(
         host: &H,
         entry: &SegmentManifestEntry,
     ) -> Result<Arc<Self>, SearchError> {
-        if let Some(ready) = host.held(&entry.object_path, &entry.whole_sha256, "front")
+        let front = format!(
+            "front:{}:{}:{}",
+            entry.toc_sha256, entry.header_len, entry.total_bytes
+        );
+        if let Some(ready) = host.held(&entry.object_path, &entry.whole_sha256, &front)
             && let Ok(segment) = ready.downcast::<Self>()
         {
+            segment.check_entry(entry)?;
             return Ok(segment);
         }
         let header_end = SEGMENT_PREFIX_LEN
@@ -96,11 +109,13 @@ impl OpenSegment {
         let eager = header_end
             .saturating_add(EAGER_BYTES)
             .min(entry.total_bytes);
-        let bytes = host.read(&entry.object_path, 0..eager).await?;
+        let bytes = host
+            .read(&entry.object_path, &entry.whole_sha256, 0..eager)
+            .await?;
         let header = bytes.get(..size(header_end)?).unwrap_or_default();
         let actual = sha256_hex(header);
         if actual != entry.toc_sha256 {
-            host.refuse(&entry.object_path, 0..eager);
+            host.refuse(&entry.object_path, &entry.whole_sha256, 0..eager);
             return Err(SearchError::DigestMismatch {
                 label: format!("header:{}", entry.segment_id),
                 expected: entry.toc_sha256.clone(),
@@ -114,14 +129,7 @@ impl OpenSegment {
         } else {
             return Err(invalid("unrecognized segment magic"));
         };
-        if segment.header.segment_id != entry.segment_id
-            || segment.header.doc_count != entry.doc_count
-        {
-            return Err(SearchError::InvalidSegment(format!(
-                "segment `{}` does not match its manifest entry",
-                entry.segment_id
-            )));
-        }
+        segment.check_entry(entry)?;
         let segment = Arc::new(segment);
         let weight = segment
             .front
@@ -130,7 +138,7 @@ impl OpenSegment {
         host.hold(
             &entry.object_path,
             &entry.whole_sha256,
-            "front",
+            &front,
             weight,
             Arc::<Self>::clone(&segment),
         );
@@ -175,10 +183,20 @@ impl OpenSegment {
         host: &H,
         entry: &SegmentManifestEntry,
     ) -> Result<Self, SearchError> {
-        let bytes = host.read(&entry.object_path, 0..entry.total_bytes).await?;
+        let bytes = host
+            .read(
+                &entry.object_path,
+                &entry.whole_sha256,
+                0..entry.total_bytes,
+            )
+            .await?;
         let actual = sha256_hex(&bytes);
         if actual != entry.whole_sha256 {
-            host.refuse(&entry.object_path, 0..entry.total_bytes);
+            host.refuse(
+                &entry.object_path,
+                &entry.whole_sha256,
+                0..entry.total_bytes,
+            );
             return Err(SearchError::DigestMismatch {
                 label: entry.segment_id.clone(),
                 expected: entry.whole_sha256.clone(),
@@ -229,10 +247,18 @@ impl OpenSegment {
             held: BTreeMap::new(),
         };
         reader.fill(&mut pages, ranges).await?;
-        ranges
-            .iter()
-            .map(|range| pages.window(&self.header, range.clone()))
-            .collect()
+        let mut joined: BTreeMap<(usize, usize), Window> = BTreeMap::new();
+        let mut out = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let window = match joined.entry((range.start, range.end)) {
+                Entry::Occupied(held) => held.get().clone(),
+                Entry::Vacant(free) => free
+                    .insert(pages.window(&self.header, range.clone())?)
+                    .clone(),
+            };
+            out.push(window);
+        }
+        Ok(out)
     }
 
     pub(crate) async fn lists<H: SegmentHost>(
@@ -426,7 +452,8 @@ impl<H: SegmentHost> PageReader<'_, H> {
             };
             if let Err(error) = self.header.check_page(page, inside) {
                 let end = start.saturating_add(bytes.len());
-                self.host.refuse(self.object_path, wide(start)?..wide(end)?);
+                self.host
+                    .refuse(self.object_path, self.digest, wide(start)?..wide(end)?);
                 return Err(error);
             }
             let inside: Arc<[u8]> = Arc::from(inside);
@@ -470,7 +497,7 @@ impl<H: SegmentHost> PageReader<'_, H> {
             let end = self.header.page_range(*last).end;
             let bytes = self
                 .host
-                .read(self.object_path, wide(start)?..wide(end)?)
+                .read(self.object_path, self.digest, wide(start)?..wide(end)?)
                 .await?;
             if bytes.len() != end.saturating_sub(start) {
                 return Err(SearchError::Storage("range read was cut short".to_owned()));

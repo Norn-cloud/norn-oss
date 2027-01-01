@@ -72,6 +72,62 @@ fn same_body(file: &syn::File, name: &'static str, expected: &str) -> bool {
     syn::parse_str::<syn::Block>(expected).is_ok_and(|wanted| wanted == *actual)
 }
 
+fn owned_body<'ast>(file: &'ast syn::File, template: &str) -> Option<&'ast syn::Block> {
+    let wanted = syn::parse_str::<syn::ItemImpl>(template).ok()?;
+    let [syn::ImplItem::Fn(method)] = wanted.items.as_slice() else {
+        return None;
+    };
+    let mut named = NamedFunctions {
+        name: method.sig.ident.to_string(),
+        found: 0,
+    };
+    named.visit_file(file);
+    if named.found != 1 {
+        return None;
+    }
+    file.items.iter().find_map(|item| {
+        let syn::Item::Impl(owner) = item else {
+            return None;
+        };
+        if owner.generics != wanted.generics
+            || owner.trait_ != wanted.trait_
+            || owner.self_ty != wanted.self_ty
+        {
+            return None;
+        }
+        owner.items.iter().find_map(|item| match item {
+            syn::ImplItem::Fn(found) if found.vis == method.vis && found.sig == method.sig => {
+                Some(&found.block)
+            }
+            _ => None,
+        })
+    })
+}
+
+fn same_method(file: &syn::File, template: &str) -> bool {
+    let Ok(wanted) = syn::parse_str::<syn::ItemImpl>(template) else {
+        return false;
+    };
+    let [syn::ImplItem::Fn(method)] = wanted.items.as_slice() else {
+        return false;
+    };
+    owned_body(file, template) == Some(&method.block)
+}
+
+struct NamedFunctions {
+    name: String,
+    found: usize,
+}
+
+impl<'ast> Visit<'ast> for NamedFunctions {
+    fn visit_signature(&mut self, node: &'ast syn::Signature) {
+        if node.ident == self.name {
+            self.found = self.found.saturating_add(1);
+        }
+        visit::visit_signature(self, node);
+    }
+}
+
 fn call_name(expr: &syn::ExprCall) -> Option<String> {
     let syn::Expr::Path(path) = expr.func.as_ref() else {
         return None;

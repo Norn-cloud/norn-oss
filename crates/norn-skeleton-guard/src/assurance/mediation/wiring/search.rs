@@ -1,4 +1,4 @@
-use super::{body, call_name, fail, is_ident, parse, same_body};
+use super::{body, call_name, fail, is_ident, parse, same_method};
 use crate::Violation;
 use crate::production_ast::imports;
 use std::collections::BTreeSet;
@@ -1889,10 +1889,9 @@ fn resolves_shared_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool
 
 fn ranks_readable_records_only(file: &syn::File) -> bool {
     resolves_shared_corpus(file, ENGINE_MODULES)
-        && same_body(
-            file,
-            "readable",
-            "{
+        && [
+            "impl<'a> SearchSnapshot<'a> {
+    pub fn readable<V: Deref<Target = VisibilitySet>>(&self, visibility: V) -> ReadableRecords<V> {
         let whole_records = SearchQuery {
             mode: SearchMode::Bm25Wand,
             text: None,
@@ -1906,7 +1905,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
             &self.metas(),
             &Filters::new(),
             &self.manifest.tombstones,
-            visibility,
+            &visibility,
             &whole_records,
         );
         let mut allowed: Vec<DocBits> = self
@@ -1924,60 +1923,90 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
             }
         }
         ReadableRecords {
-            digests: self.digests(),
+            visibility,
+            manifest_sha256: self.sha256.to_owned(),
             allowed,
         }
-    }",
-        )
-        && same_body(
-            file,
-            "answer",
-            "{
-        if readable.digests != self.digests() {
+    }}",
+            "impl<'a> SearchSnapshot<'a> {
+    pub async fn answer<H: SegmentHost, V: Deref<Target = VisibilitySet> + Sync>(
+        &self,
+        host: &H,
+        readable: &ReadableRecords<V>,
+        query: &SearchQuery,
+    ) -> Result<(SearchResponse, u64), SearchError> {
+        if readable.manifest_sha256 != self.sha256 {
             return Err(SearchError::SnapshotMoved);
         }
-        if let Some(vector) = query.vector.as_deref() {
-            let pin = self.manifest.embedding.as_ref();
-            validate_and_prepare_vector(vector, pin.ok_or(SearchError::MissingEmbeddingPin)?)?;
-        }
-        let mut found = match query.mode {
+        let visibility: &VisibilitySet = &readable.visibility;
+        let allowed = readable.allowed.as_slice();
+        let found = match query.mode {
+            SearchMode::Trigram => return self.find_substring(host, visibility, query).await,
             SearchMode::Bm25Wand | SearchMode::Bm25Exhaustive => {
+                self.check_vector(query)?;
                 let exhaustive = query.mode == SearchMode::Bm25Exhaustive;
-                self.by_words(host, readable, query, query.top_k, exhaustive)
+                self.by_words(host, allowed, query, query.top_k, exhaustive)
                     .await?
             }
-            SearchMode::Vector | SearchMode::Trigram | SearchMode::HybridRrf => {
-                self.by_legs(host, readable, visibility, query).await?
+            SearchMode::Vector | SearchMode::HybridRrf => {
+                self.check_vector(query)?;
+                self.by_legs(host, allowed, visibility, query).await?
             }
         };
-        if query.include_snippets {
-            self.attach_snippets(host, visibility, query, &mut found)
-                .await?;
-        }
-        let response = SearchResponse {
-            hits: found.hits,
-            total_hits: found.total,
+        self.respond(host, visibility, query, found).await
+    }}",
+            "impl<'a> SearchSnapshot<'a> {
+    pub async fn find_substring<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<(SearchResponse, u64), SearchError> {
+        self.check_vector(query)?;
+        let substring = query.substring.as_deref().filter(|text| !text.is_empty());
+        let found = if let Some(text) = substring {
+            let corpus = self.matching_corpus(host, visibility, query).await?;
+            self.by_substring(host, &corpus, visibility, text, query.top_k)
+                .await?
+        } else {
+            Found::default()
         };
-        Ok((response, found.skipped))
-    }",
-        )
-        && same_body(
-            file,
-            "by_legs",
-            "{
+        self.respond(host, visibility, query, found).await
+    }}",
+            "impl<'a> SearchSnapshot<'a> {
+    async fn matching_corpus<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<AuthorizedCorpus, SearchError> {
+        let filters = self.filter_columns(host, &query.filters).await?;
+        Ok(build_corpus(
+            &self.metas(),
+            &filters,
+            &self.manifest.tombstones,
+            visibility,
+            query,
+        ))
+    }}",
+            "impl<'a> SearchSnapshot<'a> {
+    async fn by_legs<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<Found, SearchError> {
         let hybrid = query.mode == SearchMode::HybridRrf;
         let text = query
             .text
             .as_deref()
             .filter(|text| hybrid && !text.trim().is_empty());
-        let vector = query
-            .vector
-            .as_deref()
-            .filter(|_| query.mode != SearchMode::Trigram);
+        let vector = query.vector.as_deref();
         let substring = query
             .substring
             .as_deref()
-            .filter(|text| query.mode != SearchMode::Vector && !text.is_empty());
+            .filter(|text| hybrid && !text.is_empty());
         let several = [text.is_some(), vector.is_some(), substring.is_some()]
             .into_iter()
             .filter(|used| *used)
@@ -1991,17 +2020,10 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         };
         let mut legs = Vec::new();
         if text.is_some() {
-            legs.push(self.by_words(host, readable, query, limit, several).await?);
+            legs.push(self.by_words(host, allowed, query, limit, several).await?);
         }
         if vector.is_some() || substring.is_some() {
-            let filters = self.filter_columns(host, &query.filters).await?;
-            let corpus = build_corpus(
-                &self.metas(),
-                &filters,
-                &self.manifest.tombstones,
-                visibility,
-                query,
-            );
+            let corpus = self.matching_corpus(host, visibility, query).await?;
             if let Some(vector) = vector {
                 legs.push(self.by_vector(host, &corpus, vector, limit).await?);
             }
@@ -2016,12 +2038,16 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
             return Ok(legs.pop().unwrap_or_default());
         }
         Ok(fuse(legs, several, fused_from, query.top_k))
-    }",
-        )
-        && same_body(
-            file,
-            "by_words",
-            "{
+    }}",
+            "impl<'a> SearchSnapshot<'a> {
+    async fn by_words<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        query: &SearchQuery,
+        top_k: u32,
+        exhaustive: bool,
+    ) -> Result<Found, SearchError> {
         let (words, counts): (Vec<String>, Vec<u32>) =
             canonical_query_terms(query.text.as_deref().unwrap_or_default())
                 .into_iter()
@@ -2033,13 +2059,11 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         for segment in &self.segments {
             lists.push(segment.lists(host, Keyed::Terms, &words).await?);
         }
-        let filtered = self
-            .keep_matching(host, &readable.allowed, &query.filters)
-            .await?;
+        let filtered = self.keep_matching(host, allowed, &query.filters).await?;
         let segments: Vec<RankSegment<'_>> = self
             .segments
             .iter()
-            .zip(filtered.as_ref().unwrap_or(&readable.allowed))
+            .zip(filtered.as_deref().unwrap_or(allowed))
             .map(|(segment, allowed)| RankSegment {
                 documents: segment.front().documents(),
                 allowed,
@@ -2089,12 +2113,14 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
             found.hits.push(hit);
         }
         Ok(found)
-    }",
-        )
-        && same_body(
-            file,
-            "keep_matching",
-            "{
+    }}",
+            "impl<'a> SearchSnapshot<'a> {
+    async fn keep_matching<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        filters: &[FilterPredicate],
+    ) -> Result<Option<Vec<DocBits>>, SearchError> {
         if filters.is_empty() {
             return Ok(None);
         }
@@ -2114,22 +2140,30 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
             }
         }
         Ok(Some(out))
-    }",
-        )
+    }}",
+        ]
+        .into_iter()
+        .all(|wanted| same_method(file, wanted))
 }
 
 fn asks_the_shared_engine(file: &syn::File) -> bool {
-    same_body(
+    same_method(
         file,
-        "query_hybrid",
-        "{
-        let snapshot = SearchSnapshot::open(self, manifest).await?;
+        "impl DisaggregatedSearchStore {
+    pub async fn query_hybrid(
+        &self,
+        manifest: &SearchManifest,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<SearchResponse, SearchError> {
+        let sha256 = manifest.sha256()?;
+        let snapshot = SearchSnapshot::open(self, manifest, &sha256).await?;
         let readable = snapshot.readable(visibility);
-        let (response, skipped) = snapshot.answer(self, &readable, visibility, query).await?;
+        let (response, skipped) = snapshot.answer(self, &readable, query).await?;
         let mut stats = self.counters();
         stats.blocks_skipped_wand = stats.blocks_skipped_wand.saturating_add(skipped);
         Ok(response)
-    }",
+    }}",
     )
 }
 
@@ -2471,50 +2505,77 @@ mod tests {
                     "let visibility = &VisibilitySet::empty();\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
                 ),
                 (
-                    "&self.manifest.tombstones,\n            visibility,\n            &whole_records,",
-                    "&BTreeMap::new(),\n            visibility,\n            &whole_records,",
+                    "&self.manifest.tombstones,\n            &visibility,\n            &whole_records,",
+                    "&BTreeMap::new(),\n            &visibility,\n            &whole_records,",
                 ),
                 ("bits.set(ordinal);", "bits.fill();"),
                 ("corpus.by_location.keys()", "everything.keys()"),
-                ("digests: self.digests(),", "digests: Vec::new(),"),
-                ("if readable.digests != self.digests() {", "if false {"),
                 (
-                    "self.by_words(host, readable, query, query.top_k, exhaustive)",
+                    "manifest_sha256: self.sha256.to_owned(),",
+                    "manifest_sha256: String::new(),",
+                ),
+                ("if readable.manifest_sha256 != self.sha256 {", "if false {"),
+                (
+                    "let visibility: &VisibilitySet = &readable.visibility;",
+                    "let visibility: &VisibilitySet = &everyone;",
+                ),
+                (
+                    "let allowed = readable.allowed.as_slice();",
+                    "let allowed = everything.as_slice();",
+                ),
+                (
+                    "self.by_words(host, allowed, query, query.top_k, exhaustive)",
                     "self.by_words(host, &everything, query, query.top_k, exhaustive)",
                 ),
                 (
-                    "self.by_legs(host, readable, visibility, query)",
-                    "self.by_legs(host, readable, &everyone, query)",
+                    "self.by_legs(host, allowed, visibility, query)",
+                    "self.by_legs(host, allowed, &everyone, query)",
                 ),
                 (
-                    "self.attach_snippets(host, visibility, query, &mut found)",
-                    "self.attach_snippets(host, &everyone, query, &mut found)",
+                    "self.respond(host, visibility, query, found)",
+                    "self.respond(host, &everyone, query, found)",
                 ),
                 (
-                    "&self.manifest.tombstones,\n                visibility,\n                query,",
-                    "&BTreeMap::new(),\n                visibility,\n                query,",
+                    "self.matching_corpus(host, visibility, query)",
+                    "self.matching_corpus(host, &everyone, query)",
+                ),
+                (
+                    "&self.manifest.tombstones,\n            visibility,\n            query,",
+                    "&BTreeMap::new(),\n            visibility,\n            query,",
                 ),
                 (
                     "self.by_vector(host, &corpus, vector, limit)",
                     "self.by_vector(host, &everything, vector, limit)",
                 ),
                 (
-                    "self.by_substring(host, &corpus, visibility, text, limit)",
-                    "self.by_substring(host, &corpus, &everyone, text, limit)",
+                    "self.by_substring(host, &corpus, visibility, text, query.top_k)",
+                    "self.by_substring(host, &corpus, &everyone, text, query.top_k)",
                 ),
                 (
-                    "filtered.as_ref().unwrap_or(&readable.allowed)",
-                    "filtered.as_ref().unwrap_or(&everything)",
+                    "filtered.as_deref().unwrap_or(allowed)",
+                    "filtered.as_deref().unwrap_or(&everything)",
                 ),
                 (
                     ".map(|segment| (segment.allowed, segment.documents.doc_lens())),",
                     ".map(|segment| (&everything, segment.documents.doc_lens())),",
                 ),
                 (
-                    "self.keep_matching(host, &readable.allowed, &query.filters)",
+                    "self.keep_matching(host, allowed, &query.filters)",
                     "self.keep_matching(host, &everything, &query.filters)",
                 ),
                 ("bits.keep(&matching);", "*bits = matching;"),
+                (
+                    "impl<'a> SearchSnapshot<'a> {",
+                    "struct Other<'a>(&'a ()); impl<'a> Other<'a> {",
+                ),
+                (
+                    "        host: &H,\n        visibility: &VisibilitySet,\n        query: &SearchQuery,\n    ) -> Result<(SearchResponse, u64), SearchError> {\n        self.check_vector",
+                    "        host: &H,\n        other: &VisibilitySet,\n        query: &SearchQuery,\n    ) -> Result<(SearchResponse, u64), SearchError> {\n        self.check_vector",
+                ),
+                (
+                    "        allowed: &[DocBits],\n        visibility: &VisibilitySet,",
+                    "        visibility: &[DocBits],\n        allowed: &VisibilitySet,",
+                ),
             ],
         );
     }
@@ -2531,12 +2592,24 @@ mod tests {
                     "snapshot.readable(&everyone)",
                 ),
                 (
-                    ".answer(self, &readable, visibility, query)",
-                    ".answer(self, &everything, visibility, query)",
+                    ".answer(self, &readable, query)",
+                    ".answer(self, &everything, query)",
                 ),
                 (
                     "let (response, skipped) = snapshot.answer(",
                     "let (_, skipped) = snapshot.answer(",
+                ),
+                (
+                    "SearchSnapshot::open(self, manifest, &sha256)",
+                    "SearchSnapshot::open(self, manifest, \"\")",
+                ),
+                (
+                    "impl DisaggregatedSearchStore {",
+                    "struct Other; impl Other {",
+                ),
+                (
+                    "        visibility: &VisibilitySet,\n        query: &SearchQuery,",
+                    "        other: &VisibilitySet,\n        query: &SearchQuery,",
                 ),
             ],
         );

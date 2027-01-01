@@ -11,7 +11,7 @@ use super::types::SearchError;
 use super::visibility_core::scan_complete;
 
 const DENSE: usize = 32;
-const ROUNDING: f64 = 1.0 + 1.0 / 1_099_511_627_776.0;
+const ROUNDING: f64 = 1.0 + 1.0 / 549_755_813_888.0;
 const MOST_BOUNDED_TERMS: usize = 4_096;
 const MOST_SORTED: usize = 128;
 
@@ -477,15 +477,15 @@ mod tests {
 
     use hegel::generators as gs;
 
-    use super::{LoadedList, RankSegment, RankTerm, Ranked, rank};
+    use super::{LoadedList, MOST_BOUNDED_TERMS, ROUNDING, RankSegment, RankTerm, Ranked, rank};
     use crate::hegel_support::{TestCase, cases};
     use crate::search::doc_bits::{CorpusStats, DocBits};
     use crate::search::packed::{Keyed, PackedSegment};
     use crate::search::packed_writer::encode_packed;
     use crate::search::scoring::u64_to_f64;
     use crate::search::{
-        AnalyzerPin, SearchDocument, SearchHit, bm25_idf, bm25_term_score, canonical_query_terms,
-        cmp_hits, tokenize,
+        AnalyzerPin, SearchDocument, SearchHit, bm25_block_upper_bound, bm25_idf, bm25_term_score,
+        canonical_query_terms, cmp_hits, tokenize,
     };
 
     type Shown = (SearchDocument, bool);
@@ -606,11 +606,76 @@ mod tests {
             .repeat(repeat)
     }
 
+    #[hegel::test(cases(200))]
+    fn a_regrouped_bound_never_falls_below_the_score(tc: TestCase) {
+        let count = tc.draw(gs::sampled_from(vec![
+            1_usize,
+            2,
+            7,
+            300,
+            MOST_BOUNDED_TERMS,
+        ]));
+        let most_tf = tc.draw(gs::sampled_from(vec![1_u32, 9, 70_000, u32::MAX]));
+        let most_docs = tc.draw(gs::sampled_from(vec![1_u64, 1_000, 1 << 40]));
+        let mut state = tc.draw(gs::integers::<u64>().min_value(1).max_value(u64::MAX));
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.checked_rem(below).unwrap()
+        };
+        let avgdl = u64_to_f64(next(1 << 20)) / 7.0 + 1.0;
+        let doc_len = u32::try_from(next(1 << 32)).unwrap();
+        let mut parts: Vec<(u64, f64, f64)> = (0..count)
+            .map(|_| {
+                let df = next(most_docs);
+                let idf = bm25_idf(most_docs, df);
+                let tf = u32::try_from(next(u64::from(most_tf))).unwrap();
+                let query_tf = f64::from(u32::try_from(next(5)).unwrap());
+                let above = u32::try_from(next(3)).unwrap();
+                let shorter = doc_len.saturating_sub(above);
+                let score = query_tf * bm25_term_score(idf, tf, doc_len, avgdl);
+                let most = query_tf
+                    * bm25_block_upper_bound(idf, tf.saturating_add(above), shorter, avgdl);
+                (next(u64::MAX), score, most)
+            })
+            .collect();
+        let score = parts.iter().fold(0.0, |sum, (_, score, _)| sum + score);
+        parts.sort_by_key(|(order, _, _)| *order);
+        let bound = parts.iter().fold(0.0, |sum, (_, _, most)| sum + most);
+        assert!(bound * ROUNDING >= score);
+        let known = usize::try_from(next(1 << 20)).unwrap();
+        let (known, optional) = parts.split_at(known.checked_rem(count).unwrap());
+        let optional = optional.iter().fold(0.0, |sum, (_, _, most)| sum + most);
+        let mixed = known
+            .iter()
+            .fold(optional, |sum, (_, score, _)| sum + score);
+        assert!(mixed * ROUNDING >= score);
+    }
+
     #[hegel::test(cases(80))]
     fn ranking_equals_brute_force_and_ignores_hidden_records(tc: TestCase) {
+        let deep = tc.draw(gs::integers::<u32>().min_value(0).max_value(4)) == 0;
         let most = tc.draw(gs::sampled_from(vec![3_u32, 40, 400]));
-        let count = tc.draw(gs::integers::<u32>().min_value(0).max_value(most));
-        let open = tc.draw(gs::sampled_from(vec![0_u32, 5, 10]));
+        let count = if deep {
+            900
+        } else {
+            tc.draw(gs::integers::<u32>().min_value(0).max_value(most))
+        };
+        let open = if deep {
+            10
+        } else {
+            tc.draw(gs::sampled_from(vec![0_u32, 5, 10]))
+        };
+        let pool: Vec<String> = (0..11).map(|_| texts(&tc)).collect();
+        let text = |at: u32| {
+            if deep {
+                let at = usize::try_from(at).unwrap();
+                pool[at.checked_rem(pool.len()).unwrap()].clone()
+            } else {
+                texts(&tc)
+            }
+        };
         let mut segments: Vec<Vec<Shown>> = vec![Vec::new(), Vec::new()];
         for at in 0..count {
             let doc = SearchDocument {
@@ -619,7 +684,7 @@ mod tests {
                 object_id: format!("{:x}", at.wrapping_mul(0x9E37_79B1)),
                 version: 1,
                 commit_seq: u64::from(at),
-                text_fields: BTreeMap::from([("body".to_owned(), texts(&tc))]),
+                text_fields: BTreeMap::from([("body".to_owned(), text(at))]),
                 filter_fields: BTreeMap::new(),
                 embedding: None,
             };
@@ -629,7 +694,11 @@ mod tests {
             segments[segment].push((doc, shown));
         }
         let query = texts(&tc);
-        let top_k = tc.draw(gs::sampled_from(vec![0_usize, 1, 3, 10, 1_000]));
+        let top_k = if deep {
+            129
+        } else {
+            tc.draw(gs::sampled_from(vec![0_usize, 1, 3, 10, 129, 1_000]))
+        };
         let wanted = brute(&segments, &query);
         let pruned = answer(&segments, &query, top_k, false);
         let full = answer(&segments, &query, top_k, true);

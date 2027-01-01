@@ -117,8 +117,8 @@ impl DisposableSearchCache {
         state.entries.insert(key, entry);
     }
 
-    fn file(&self, object_path: &str, range: &Range<u64>) -> Option<PathBuf> {
-        let key = format!("{object_path}@{}..{}", range.start, range.end);
+    fn file(&self, object_path: &str, digest: &str, range: &Range<u64>) -> Option<PathBuf> {
+        let key = format!("{object_path}@{digest}@{}..{}", range.start, range.end);
         let name = format!("{}.blk", sha256_hex(key.as_bytes()));
         Some(self.cache_dir.as_ref()?.join(name))
     }
@@ -259,13 +259,13 @@ impl DisaggregatedSearchStore {
         &self,
         sealed: &SealedSegment,
     ) -> Result<SegmentManifestEntry, SearchError> {
-        if !is_valid_segment_id(&sealed.segment_id) {
+        if !is_valid_segment_id(sealed.segment_id()) {
             return Err(SearchError::InvalidSegment(format!(
                 "segment_id `{}` must be a safe non-empty single path segment",
-                sealed.segment_id
+                sealed.segment_id()
             )));
         }
-        let object_path = self.segment_object_path(&sealed.segment_id);
+        let object_path = self.segment_object_path(sealed.segment_id());
         let path = self.resolve_segment_path(&object_path)?;
         let opts = PutOptions {
             mode: PutMode::Create,
@@ -273,27 +273,27 @@ impl DisaggregatedSearchStore {
         };
         match self
             .object_store
-            .put_opts(&path, sealed.bytes.clone().into(), opts)
+            .put_opts(&path, sealed.bytes().to_vec().into(), opts)
             .await
         {
             Ok(_put) => {}
             Err(object_store::Error::AlreadyExists { .. }) => {
-                self.verify_existing_segment(&path, &sealed.whole_sha256, &object_path)
+                self.verify_existing_segment(&path, sealed.whole_sha256(), &object_path)
                     .await?;
             }
             Err(err) => return Err(SearchError::Storage(err.to_string())),
         }
 
-        let total_bytes = u64::try_from(sealed.bytes.len())
+        let total_bytes = u64::try_from(sealed.bytes().len())
             .map_err(|_err| SearchError::InvalidSegment("segment length overflow".to_owned()))?;
         Ok(SegmentManifestEntry {
-            segment_id: sealed.segment_id.clone(),
+            segment_id: sealed.segment_id().to_owned(),
             object_path,
-            whole_sha256: sealed.whole_sha256.clone(),
-            toc_sha256: sealed.toc_sha256.clone(),
-            header_len: sealed.header_len,
+            whole_sha256: sealed.whole_sha256().to_owned(),
+            toc_sha256: sealed.toc_sha256().to_owned(),
+            header_len: sealed.header_len(),
             total_bytes,
-            doc_count: sealed.doc_count,
+            doc_count: sealed.doc_count(),
         })
     }
 
@@ -393,7 +393,7 @@ impl DisaggregatedSearchStore {
         current: &LoadedManifest,
         compacted_segment_id: &str,
     ) -> Result<LoadedManifest, SearchError> {
-        let live_docs = SearchSnapshot::open(self, &current.manifest)
+        let live_docs = SearchSnapshot::open(self, &current.manifest, &current.sha256)
             .await?
             .live_documents(self)
             .await?;
@@ -420,9 +420,10 @@ impl DisaggregatedSearchStore {
         visibility: &VisibilitySet,
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
-        let snapshot = SearchSnapshot::open(self, manifest).await?;
+        let sha256 = manifest.sha256()?;
+        let snapshot = SearchSnapshot::open(self, manifest, &sha256).await?;
         let readable = snapshot.readable(visibility);
-        let (response, skipped) = snapshot.answer(self, &readable, visibility, query).await?;
+        let (response, skipped) = snapshot.answer(self, &readable, query).await?;
         let mut stats = self.counters();
         stats.blocks_skipped_wand = stats.blocks_skipped_wand.saturating_add(skipped);
         Ok(response)
@@ -467,10 +468,18 @@ fn held_key(object_path: &str, digest: &str, part: &str) -> String {
 }
 
 impl SegmentHost for DisaggregatedSearchStore {
-    async fn read(&self, object_path: &str, range: Range<u64>) -> Result<Vec<u8>, SearchError> {
+    async fn read(
+        &self,
+        object_path: &str,
+        digest: &str,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, SearchError> {
         let path = self.resolve_segment_path(object_path)?;
-        let file = self.cache.file(object_path, &range);
-        if let Some(bytes) = file.as_ref().and_then(|file| std::fs::read(file).ok()) {
+        let file = self.cache.file(object_path, digest, &range);
+        let wanted = usize::try_from(range.end.saturating_sub(range.start));
+        if let Some(bytes) = file.as_ref().and_then(|file| std::fs::read(file).ok())
+            && wanted == Ok(bytes.len())
+        {
             return Ok(bytes);
         }
         let bytes = self
@@ -507,8 +516,8 @@ impl SegmentHost for DisaggregatedSearchStore {
         stats.blocks_fetched = stats.blocks_fetched.saturating_add(1);
     }
 
-    fn refuse(&self, object_path: &str, range: Range<u64>) {
-        if let Some(file) = self.cache.file(object_path, &range) {
+    fn refuse(&self, object_path: &str, digest: &str, range: Range<u64>) {
+        if let Some(file) = self.cache.file(object_path, digest, &range) {
             drop(std::fs::remove_file(file));
         }
         let mut stats = self.counters();

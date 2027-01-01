@@ -1,16 +1,18 @@
 use super::packed::{PackedHeader, PackedSegment};
 use super::packed_writer::encode_packed;
-use super::segment::{EncodedSegment, sha256_hex};
+#[cfg(test)]
+use super::segment::EncodedSegment;
+use super::segment::sha256_hex;
 use super::types::{AnalyzerPin, EmbeddingPin, SearchDocument, SearchError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealedSegment {
-    pub segment_id: String,
-    pub bytes: Vec<u8>,
-    pub header_len: u32,
-    pub toc_sha256: String,
-    pub whole_sha256: String,
-    pub doc_count: u32,
+    segment_id: String,
+    bytes: Vec<u8>,
+    header_len: u32,
+    toc_sha256: String,
+    whole_sha256: String,
+    doc_count: u32,
 }
 
 impl SealedSegment {
@@ -30,6 +32,36 @@ impl SealedSegment {
         docs: &[SearchDocument],
     ) -> Result<Self, SearchError> {
         Self::seal(encode_packed(segment_id, analyzer, embedding, docs, true)?)
+    }
+
+    #[must_use]
+    pub fn segment_id(&self) -> &str {
+        &self.segment_id
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[must_use]
+    pub const fn header_len(&self) -> u32 {
+        self.header_len
+    }
+
+    #[must_use]
+    pub fn toc_sha256(&self) -> &str {
+        &self.toc_sha256
+    }
+
+    #[must_use]
+    pub fn whole_sha256(&self) -> &str {
+        &self.whole_sha256
+    }
+
+    #[must_use]
+    pub const fn doc_count(&self) -> u32 {
+        self.doc_count
     }
 
     fn seal(bytes: Vec<u8>) -> Result<Self, SearchError> {
@@ -55,6 +87,7 @@ impl SealedSegment {
     }
 }
 
+#[cfg(test)]
 impl From<EncodedSegment> for SealedSegment {
     fn from(old: EncodedSegment) -> Self {
         Self {

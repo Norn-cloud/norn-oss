@@ -407,8 +407,8 @@ impl Disclosures {
         }
     }
 
-    pub(crate) fn whole(&self) -> &VisibilitySet {
-        &self.whole
+    pub(crate) fn whole(&self) -> Arc<VisibilitySet> {
+        Arc::clone(&self.whole)
     }
 
     pub(crate) fn visible(&self, query: &SearchQuery) -> Arc<VisibilitySet> {

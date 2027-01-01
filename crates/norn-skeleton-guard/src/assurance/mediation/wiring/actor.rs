@@ -1,4 +1,4 @@
-use super::{body, fail, parse};
+use super::{body, fail, owned_body, parse, same_method};
 use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
@@ -351,11 +351,13 @@ fn binds_admission_answer(file: &syn::File) -> bool {
 }
 
 fn binds_kept_disclosures(file: &syn::File) -> bool {
-    exact(file, "whole", "{ &self.whole }")
-        && exact(
-            file,
-            "gather",
-            "{
+    same_method(
+        file,
+        "impl Disclosures { pub(crate) fn whole(&self) -> Arc<VisibilitySet> { Arc::clone(&self.whole) } }",
+    ) && exact(
+        file,
+        "gather",
+        "{
         let mut all = VisibilitySet::empty();
         let mut restricted = BTreeMap::new();
         for disclosure in readable.into_values() {
@@ -386,11 +388,10 @@ fn binds_kept_disclosures(file: &syn::File) -> bool {
             restricted,
         }
     }",
-        )
-        && exact(
-            file,
-            "visible",
-            "{
+    ) && exact(
+        file,
+        "visible",
+        "{
         if query.mode != SearchMode::Trigram {
             return Arc::clone(&self.whole);
         }
@@ -408,31 +409,28 @@ fn binds_kept_disclosures(file: &syn::File) -> bool {
         }
         narrowed.map_or_else(|| Arc::clone(&self.all), Arc::new)
     }",
-        )
-        && exact(
-            file,
-            "stamp",
-            "{
+    ) && exact(
+        file,
+        "stamp",
+        "{
         Some(Stamp {
             scope: digest_of(&sha256_hex(scope.key().as_bytes()))?,
             manifest: digest_of(manifest_sha256)?,
             authority: self.authority,
         })
     }",
-        )
-        && exact(
-            file,
-            "authority_of",
-            "{
+    ) && exact(
+        file,
+        "authority_of",
+        "{
     let mut named = headers.get_all(DISCLOSURE_AUTHORITY_HEADER).iter();
     let authority = digest_of(named.next()?.to_str().ok()?)?;
     named.next().is_none().then_some(authority)
 }",
-        )
-        && exact(
-            file,
-            "digest_of",
-            "{
+    ) && exact(
+        file,
+        "digest_of",
+        "{
     if text.len() != 64
         || !text
             .bytes()
@@ -446,7 +444,7 @@ fn binds_kept_disclosures(file: &syn::File) -> bool {
         low: u128::from_str_radix(low, 16).ok()?,
     })
 }",
-        )
+    )
 }
 
 fn binds_reuse(file: &syn::File) -> bool {
@@ -859,7 +857,18 @@ fn query_vector_refusal_precedes_manifest(block: &syn::Block) -> bool {
 }
 
 fn binds_disclosed_locations(file: &syn::File) -> bool {
-    body(file, "governed_query").is_some_and(|block| {
+    owned_body(
+        file,
+        "impl SearchActorService {
+    pub async fn governed_query(
+        &self,
+        query: &SearchQuery,
+        headers: &http::HeaderMap,
+        pass: SearchPass,
+    ) -> Result<SearchResponse, SearchError> {}
+}",
+    )
+    .is_some_and(|block| {
         query_vector_refusal_precedes_manifest(block)
             && ends_with(
                 block,
@@ -867,23 +876,30 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         let stamp = pass
             .stamp(&self.scope, &loaded.sha256)
             .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
-        let snapshot = SearchSnapshot::open(self, manifest).await?;
+        let snapshot = SearchSnapshot::open(self, manifest, &loaded.sha256).await?;
         let readership = match self.disclosures.get(stamp) {
             Some(held) => held,
             None => self.disclose(&snapshot, headers, stamp).await?,
         };
-        let visibility = readership.disclosures.visible(query);
-        let (response, skipped) = snapshot
-            .answer(self, &readership.records, &visibility, query)
-            .await?;
+        let (response, skipped) = if query.mode == SearchMode::Trigram {
+            let visibility = readership.disclosures.visible(query);
+            snapshot.find_substring(self, &visibility, query).await?
+        } else {
+            snapshot.answer(self, &readership.records, query).await?
+        };
         self.record_wand_skips(skipped);
         Ok(response)
-        }"#,
+    }"#,
             )
-    }) && exact(
+    }) && same_method(
         file,
-        "disclose",
-        "{
+        "impl SearchActorService {
+    async fn disclose(
+        &self,
+        snapshot: &SearchSnapshot<'_>,
+        headers: &http::HeaderMap,
+        asked: Stamp,
+    ) -> Result<Arc<Readership>, SearchError> {
         let Disclosed {
             readable,
             authority,
@@ -901,7 +917,7 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         self.disclosures
             .insert(Stamp { authority, ..asked }, weight, &readership);
         Ok(readership)
-    }",
+    }}",
     )
 }
 
@@ -1098,7 +1114,10 @@ mod tests {
                     "return Arc::clone(&self.all)",
                 ),
                 ("disclosure.bind(docs, &mut all);", ""),
-                ("        &self.whole\n", "        &self.all\n"),
+                (
+                    "        Arc::clone(&self.whole)\n    }\n\n    pub(crate) fn visible",
+                    "        Arc::clone(&self.all)\n    }\n\n    pub(crate) fn visible",
+                ),
                 ("whole.revoke_doc(ty, id);", ""),
                 ("!disclosure.restricted.is_empty()", "false"),
                 ("authority: self.authority,", "authority: None,"),
@@ -1326,13 +1345,23 @@ mod tests {
                     "other.disclosures.visible(query)",
                 ),
                 (
-                    "&readership.records, &visibility, query",
-                    "&everything, &visibility, query",
+                    "self, &readership.records, query",
+                    "self, &everything, query",
+                ),
+                ("self, &visibility, query", "self, &everyone, query"),
+                (
+                    "if query.mode == SearchMode::Trigram {",
+                    "if query.mode != SearchMode::Trigram {",
                 ),
                 (
-                    "&readership.records, &visibility, query",
-                    "&readership.records, &everyone, query",
+                    "SearchSnapshot::open(self, manifest, &loaded.sha256)",
+                    "SearchSnapshot::open(self, manifest, other)",
                 ),
+                (
+                    "pass: SearchPass,\n    ) -> Result<SearchResponse",
+                    "other: SearchPass,\n    ) -> Result<SearchResponse",
+                ),
+                ("impl SearchActorService {", "struct Other; impl Other {"),
                 (".saturating_add(records.size())", ""),
                 ("self.disclosures.get(stamp)", "self.disclosures.get(other)"),
                 ("Stamp { authority, ..asked }", "asked"),

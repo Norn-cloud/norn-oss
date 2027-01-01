@@ -834,11 +834,12 @@ impl SegmentHost for Recorded<'_> {
     async fn read(
         &self,
         object_path: &str,
+        digest: &str,
         range: std::ops::Range<u64>,
     ) -> Result<Vec<u8>, SearchError> {
         let read = (object_path.to_owned(), range.clone());
         self.reads.lock().expect("reads").push(read);
-        self.store.read(object_path, range).await
+        self.store.read(object_path, digest, range).await
     }
 
     fn held(&self, _object_path: &str, _digest: &str, _part: &str) -> Option<Ready> {
@@ -847,8 +848,8 @@ impl SegmentHost for Recorded<'_> {
 
     fn hold(&self, _path: &str, _digest: &str, _part: &str, _bytes: usize, _value: Ready) {}
 
-    fn refuse(&self, object_path: &str, range: std::ops::Range<u64>) {
-        self.store.refuse(object_path, range);
+    fn refuse(&self, object_path: &str, digest: &str, range: std::ops::Range<u64>) {
+        self.store.refuse(object_path, digest, range);
     }
 }
 
@@ -909,14 +910,21 @@ fn what_a_caller_may_read_never_changes_which_parts_are_read(tc: TestCase) {
                         store: &store,
                         reads: std::sync::Mutex::default(),
                     };
-                    let snapshot = SearchSnapshot::open(&host, loaded.manifest())
+                    let snapshot = SearchSnapshot::open(&host, loaded.manifest(), loaded.sha256())
                         .await
                         .expect("snapshot");
                     let readable = snapshot.readable(visibility);
                     snapshot
-                        .answer(&host, &readable, visibility, &query)
+                        .answer(&host, &readable, &query)
                         .await
                         .expect("answer");
+                    let moved = SearchSnapshot::open(&host, loaded.manifest(), "another")
+                        .await
+                        .expect("snapshot");
+                    assert_eq!(
+                        moved.answer(&host, &readable, &query).await,
+                        Err(SearchError::SnapshotMoved)
+                    );
                     seen.push(host.reads.into_inner().expect("reads"));
                 }
                 assert_ne!(seen[0].len(), 0);
@@ -1269,8 +1277,19 @@ fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
     run_async(async {
         let docs = authorized_fixture_docs();
         for format in [Format::Packed, Format::Old] {
-            let (mem, _writer, loaded) = publish_single_segment_store(&docs, format).await;
+            let (mem, writer, loaded) = publish_single_segment_store(&docs, format).await;
             let entry = &loaded.manifest().segments[0];
+            SearchSnapshot::open(&writer, loaded.manifest(), loaded.sha256())
+                .await
+                .expect("first open keeps the segment");
+            let mut recounted = loaded.manifest().clone();
+            recounted.segments[0].doc_count += 1;
+            let opened = SearchSnapshot::open(&writer, &recounted, "recounted").await;
+            assert!(matches!(opened, Err(SearchError::InvalidSegment(_))));
+            let mut relabelled = loaded.manifest().clone();
+            relabelled.segments[0].toc_sha256 = "0".repeat(64);
+            let opened = SearchSnapshot::open(&writer, &relabelled, "relabelled").await;
+            assert!(matches!(opened, Err(SearchError::DigestMismatch { .. })));
             let path = ObjectPath::from(entry.object_path.as_str());
             let good = mem.get(&path).await.expect("segment").bytes().await;
             let good = good.expect("segment bytes").to_vec();
@@ -1658,9 +1677,10 @@ impl Shelf {
 
     async fn answer(&self, written: &Written) -> SearchResponse {
         let mut greatest = BTreeMap::new();
-        let snapshot = SearchSnapshot::open(&self.store, self.loaded.manifest())
-            .await
-            .expect("snapshot");
+        let snapshot =
+            SearchSnapshot::open(&self.store, self.loaded.manifest(), self.loaded.sha256())
+                .await
+                .expect("snapshot");
         for (segment, metas) in snapshot.metas().into_iter().enumerate() {
             for meta in metas.docs {
                 let rank = (meta.version, meta.commit_seq, segment, meta.doc_id);
