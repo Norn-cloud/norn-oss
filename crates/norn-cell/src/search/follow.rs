@@ -18,7 +18,7 @@ const BYTES_AROUND_A_RECORD: usize = 256;
 fn written(text: &str) -> usize {
     text.bytes().fold(3, |sum, byte| {
         sum.saturating_add(match byte {
-            b'"' | b'\\' => 2,
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
             0..=31 => 6,
             _ => 1,
         })
