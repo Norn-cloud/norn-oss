@@ -40,6 +40,7 @@ pub(crate) struct DocumentTable {
     versions: Vec<u64>,
     commits: Vec<u64>,
     doc_lens: Vec<u32>,
+    by_doc_id: Vec<u32>,
 }
 
 pub(crate) fn encode_documents(rows: &[DocumentRow<'_>]) -> Result<Vec<u8>, SearchError> {
@@ -47,7 +48,7 @@ pub(crate) fn encode_documents(rows: &[DocumentRow<'_>]) -> Result<Vec<u8>, Sear
         return Err(invalid("rows are not sorted"));
     }
     u32::try_from(rows.len()).map_err(|_err| invalid("too many documents"))?;
-    check_unique(rows.iter().map(|row| row.doc_id).collect())?;
+    order_by_doc_id(&rows.iter().map(|row| row.doc_id).collect::<Vec<_>>())?;
     let runs = || rows.chunk_by(|before, after| before.object_type == after.object_type);
     let mut out = Vec::new();
     put_size(runs().count(), &mut out)?;
@@ -79,10 +80,11 @@ pub(crate) fn encode_documents(rows: &[DocumentRow<'_>]) -> Result<Vec<u8>, Sear
     Ok(out)
 }
 
-fn check_unique(mut doc_ids: Vec<u32>) -> Result<(), SearchError> {
-    doc_ids.sort_unstable();
-    if doc_ids.is_sorted_by(|before, after| before < after) {
-        Ok(())
+fn order_by_doc_id(doc_ids: &[u32]) -> Result<Vec<u32>, SearchError> {
+    let mut order: Vec<(u32, u32)> = doc_ids.iter().copied().zip(0..).collect();
+    order.sort_unstable();
+    if order.is_sorted_by(|before, after| before.0 < after.0) {
+        Ok(order.into_iter().map(|(_, ordinal)| ordinal).collect())
     } else {
         Err(invalid("repeated document number"))
     }
@@ -100,7 +102,7 @@ impl DocumentTable {
         if !reader.is_empty() {
             return Err(invalid("bytes left over"));
         }
-        check_unique(doc_ids.clone())?;
+        let by_doc_id = order_by_doc_id(&doc_ids)?;
         let table = Self {
             types,
             ids,
@@ -109,6 +111,7 @@ impl DocumentTable {
             versions,
             commits,
             doc_lens,
+            by_doc_id,
         };
         let sorted = table.rows().zip(table.rows().skip(1));
         if table.rows().count() != count
@@ -131,6 +134,32 @@ impl DocumentTable {
 
     pub(crate) fn doc_lens(&self) -> &[u32] {
         &self.doc_lens
+    }
+
+    pub(crate) fn ordinal_of(&self, doc_id: u32) -> Option<u32> {
+        let here = |ordinal: u32| {
+            let doc_id = usize::try_from(ordinal)
+                .ok()
+                .and_then(|at| self.doc_ids.get(at));
+            doc_id.copied().unwrap_or(u32::MAX)
+        };
+        let at = self
+            .by_doc_id
+            .binary_search_by_key(&doc_id, |ordinal| here(*ordinal))
+            .ok()?;
+        self.by_doc_id.get(at).copied()
+    }
+
+    pub(crate) fn size(&self) -> usize {
+        let wide = size_of_val(self.versions.as_slice());
+        let narrow = size_of_val(self.doc_ids.as_slice());
+        let types = self.types.iter().map(|run| run.object_type.len());
+        types
+            .fold(size_of_val(self.types.as_slice()), usize::saturating_add)
+            .saturating_add(self.ids.len())
+            .saturating_add(size_of_val(self.id_ends.as_slice()))
+            .saturating_add(wide.saturating_mul(2))
+            .saturating_add(narrow.saturating_mul(3))
     }
 
     fn object_id(&self, ordinal: usize) -> Option<&str> {
@@ -292,6 +321,10 @@ mod tests {
         let bytes = encode_documents(&rows).unwrap();
         let table = DocumentTable::open(&bytes).unwrap();
         assert_eq!(table.rows().collect::<Vec<_>>(), rows);
+        for (ordinal, row) in (0..).zip(&rows) {
+            assert_eq!(table.ordinal_of(row.doc_id), Some(ordinal));
+        }
+        assert_eq!(table.ordinal_of(u32::MAX), None);
         let (object_type, object_id) = key();
         for (object_type, object_id) in places
             .keys()

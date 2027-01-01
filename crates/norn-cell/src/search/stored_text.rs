@@ -115,6 +115,13 @@ impl StoredIndex {
         Ok(Self { names, blocks })
     }
 
+    pub(crate) fn size(&self) -> usize {
+        self.names
+            .iter()
+            .map(String::capacity)
+            .fold(size_of_val(self.blocks.as_slice()), usize::saturating_add)
+    }
+
     pub(crate) fn blocks(&self) -> &[StoredBlock] {
         &self.blocks
     }

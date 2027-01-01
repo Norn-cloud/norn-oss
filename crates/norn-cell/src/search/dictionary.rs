@@ -138,6 +138,14 @@ impl DictionaryIndex {
         self.blocks.get(after.checked_sub(1)?)
     }
 
+    pub(crate) fn size(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|block| block.first.len())
+            .fold(size_of_val(self.blocks.as_slice()), usize::saturating_add)
+    }
+
+    #[cfg(test)]
     pub(crate) fn validate(&self, blocks: &[u8]) -> Result<(), SearchError> {
         let mut last: Option<Vec<u8>> = None;
         for block in &self.blocks {

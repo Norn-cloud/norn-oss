@@ -1,6 +1,7 @@
 mod dictionary;
 mod doc_bits;
 mod documents;
+mod governed;
 pub mod manifest;
 mod packed;
 mod packed_writer;
@@ -10,6 +11,7 @@ mod ranking;
 mod revision_core;
 pub mod scoring;
 pub mod segment;
+mod segment_reader;
 #[cfg(feature = "native")]
 pub mod store;
 mod stored_text;
@@ -23,6 +25,7 @@ pub mod types;
 mod visibility_core;
 mod wire;
 
+pub use governed::{ReadableRecords, SearchSnapshot};
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 pub use revision_core::{LiveDocRef, selects_live_revision};
 pub use scoring::{
@@ -39,6 +42,7 @@ pub use segment::{
     PostingEntry, SEGMENT_FORMAT, SEGMENT_MAGIC, SegmentBuildConfig, SegmentBuilder, SegmentToc,
     StoredDocFields, StoredVectorEntry, TrigramBlock, VectorBlock,
 };
+pub use segment_reader::{OpenSegment, Ready, SegmentHost};
 #[cfg(feature = "native")]
 pub use store::{DisaggregatedSearchStore, DisposableSearchCache, LoadedManifest, SearchIoStats};
 pub use types::{

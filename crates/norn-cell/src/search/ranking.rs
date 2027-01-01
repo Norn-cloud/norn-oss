@@ -1,48 +1,38 @@
 use std::cmp::Ordering;
-use std::ops::Range;
-use std::sync::Arc;
 
 use super::doc_bits::{CorpusStats, DocBits};
 use super::documents::DocumentTable;
 use super::posting_list::PostingList;
 use super::postings::{BLOCK_LEN, Block};
 use super::scoring::{bm25_block_upper_bound, bm25_idf, bm25_term_score};
+#[cfg(test)]
+use super::segment::PostingEntry;
 use super::types::SearchError;
 use super::visibility_core::scan_complete;
 
 const DENSE: usize = 32;
 const ROUNDING: f64 = 1.0 + 1.0 / 1_099_511_627_776.0;
 const MOST_BOUNDED_TERMS: usize = 4_096;
+const MOST_SORTED: usize = 128;
 
 #[derive(Debug)]
 pub(crate) struct LoadedList {
     list: PostingList,
-    bytes: Arc<[u8]>,
-    range: Range<usize>,
+    bytes: Box<[u8]>,
     dense: Option<DocBits>,
-    ranked: bool,
 }
 
 impl LoadedList {
     pub(crate) fn load(
-        bytes: Arc<[u8]>,
-        range: Range<usize>,
+        bytes: &[u8],
         doc_count: u32,
         ranked: bool,
         segment_docs: u32,
     ) -> Result<Self, SearchError> {
-        let list = PostingList::open(
-            bytes.get(range.clone()).unwrap_or_default(),
-            doc_count,
-            ranked,
-            segment_docs,
-        )?;
         let mut loaded = Self {
-            list,
-            bytes,
-            range,
+            list: PostingList::open(bytes, doc_count, ranked, segment_docs)?,
+            bytes: bytes.into(),
             dense: None,
-            ranked,
         };
         let total = usize::try_from(segment_docs).unwrap_or(usize::MAX);
         let count = usize::try_from(doc_count).unwrap_or(usize::MAX);
@@ -54,26 +44,49 @@ impl LoadedList {
         Ok(loaded)
     }
 
-    fn bytes(&self) -> &[u8] {
-        self.bytes.get(self.range.clone()).unwrap_or_default()
+    const fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     pub(crate) fn size(&self) -> usize {
         let spans = size_of_val(self.list.spans());
         let dense = self.dense.as_ref().map_or(0, DocBits::size);
-        self.range
+        self.bytes
             .len()
             .saturating_add(spans)
             .saturating_add(dense)
             .saturating_add(size_of::<Self>())
     }
 
-    fn each(&self, mut visit: impl FnMut(&[u32])) -> Result<(), SearchError> {
+    pub(crate) fn each(&self, mut visit: impl FnMut(&[u32])) -> Result<(), SearchError> {
         let mut block = [0; BLOCK_LEN];
         for at in 0..self.list.spans().len() {
             visit(self.list.ordinals(self.bytes(), at, &mut block)?);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn entries(&self, doc_lens: &[u32]) -> Result<Vec<PostingEntry>, SearchError> {
+        let mut out = Vec::new();
+        for (at, span) in self.list.spans().iter().enumerate() {
+            let (mut places, mut counts) = ([0; BLOCK_LEN], [0; BLOCK_LEN]);
+            let places = self.list.ordinals(&self.bytes, at, &mut places)?;
+            if span.max_tf > 0 {
+                self.list.frequencies(&self.bytes, at, &mut counts)?;
+            }
+            for (doc_id, tf) in places.iter().zip(counts) {
+                let doc_len = usize::try_from(*doc_id)
+                    .ok()
+                    .and_then(|at| doc_lens.get(at));
+                assert!(span.max_tf >= tf && doc_len.is_some_and(|len| *len >= span.min_doc_len));
+                out.push(PostingEntry {
+                    doc_id: *doc_id,
+                    tf,
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn mark(&self, into: &mut DocBits) -> Result<(), SearchError> {
@@ -140,6 +153,7 @@ pub(crate) fn rank(
         segments,
         top_k,
         prune: !exhaustive && terms.len() <= MOST_BOUNDED_TERMS,
+        lowest: None,
         out: Ranked::default(),
     };
     let mut weights = Vec::with_capacity(terms.len());
@@ -168,6 +182,7 @@ pub(crate) fn rank(
         }
         ranking.scan(at, &mut cursors)?;
     }
+    ranking.settle();
     Ok(ranking.out)
 }
 
@@ -284,6 +299,7 @@ struct Ranking<'a> {
     segments: &'a [RankSegment<'a>],
     top_k: usize,
     prune: bool,
+    lowest: Option<f64>,
     out: Ranked,
 }
 
@@ -294,7 +310,7 @@ impl Ranking<'_> {
                 self.top_k,
                 self.out.top.len(),
                 (bound * ROUNDING).to_bits(),
-                self.out.top.last().map(|lowest| lowest.score.to_bits()),
+                self.lowest.map(f64::to_bits),
             )
     }
 
@@ -423,13 +439,34 @@ impl Ranking<'_> {
     }
 
     fn offer(&mut self, doc: RankedDoc) {
+        if self.top_k > MOST_SORTED {
+            self.out.top.push(doc);
+            if self.out.top.len() >= self.top_k.saturating_mul(2) {
+                self.settle();
+            }
+            return;
+        }
         let at = self
             .out
             .top
             .partition_point(|kept| self.compare(kept, &doc).is_lt());
         if at < self.top_k {
             self.out.top.insert(at, doc);
-            self.out.top.truncate(self.top_k);
+            self.keep_best();
+        }
+    }
+
+    fn settle(&mut self) {
+        let mut top = std::mem::take(&mut self.out.top);
+        top.sort_unstable_by(|a, b| self.compare(a, b));
+        self.out.top = top;
+        self.keep_best();
+    }
+
+    fn keep_best(&mut self) {
+        self.out.top.truncate(self.top_k);
+        if self.out.top.len() == self.top_k {
+            self.lowest = self.out.top.last().map(|lowest| lowest.score);
         }
     }
 }
@@ -443,7 +480,7 @@ mod tests {
     use super::{LoadedList, RankSegment, RankTerm, Ranked, rank};
     use crate::hegel_support::{TestCase, cases};
     use crate::search::doc_bits::{CorpusStats, DocBits};
-    use crate::search::packed::PackedSegment;
+    use crate::search::packed::{Keyed, PackedSegment};
     use crate::search::packed_writer::encode_packed;
     use crate::search::scoring::u64_to_f64;
     use crate::search::{
@@ -482,7 +519,7 @@ mod tests {
             .map(|(term, _)| {
                 let lists = segments
                     .iter()
-                    .map(|(segment, _)| segment.terms(term).unwrap());
+                    .map(|(segment, _)| segment.list(Keyed::Terms, term).map(|(list, _)| list));
                 lists.collect()
             })
             .collect();

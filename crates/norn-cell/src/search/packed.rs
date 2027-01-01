@@ -4,8 +4,7 @@ use transparency_sha2::{Digest as _, Sha256};
 
 use super::dictionary::DictionaryIndex;
 use super::documents::DocumentTable;
-use super::packed_writer::{encode_packed, filter_key};
-use super::posting_list::PostingList;
+use super::packed_writer::encode_packed;
 #[cfg(test)]
 use super::ranking::LoadedList;
 use super::segment::is_valid_segment_id;
@@ -67,19 +66,35 @@ pub(crate) enum Keyed {
 }
 
 impl Keyed {
-    const fn sections(self) -> (Section, Section, Section) {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Terms => (Section::TermIndex, Section::Terms, Section::TermPostings),
-            Self::Filters => (
-                Section::FilterIndex,
-                Section::Filters,
-                Section::FilterPostings,
-            ),
-            Self::Trigrams => (
-                Section::TrigramIndex,
-                Section::Trigrams,
-                Section::TrigramPostings,
-            ),
+            Self::Terms => "term",
+            Self::Filters => "filter",
+            Self::Trigrams => "trigram",
+        }
+    }
+
+    pub(crate) const fn index(self) -> Section {
+        match self {
+            Self::Terms => Section::TermIndex,
+            Self::Filters => Section::FilterIndex,
+            Self::Trigrams => Section::TrigramIndex,
+        }
+    }
+
+    pub(crate) const fn blocks(self) -> Section {
+        match self {
+            Self::Terms => Section::Terms,
+            Self::Filters => Section::Filters,
+            Self::Trigrams => Section::Trigrams,
+        }
+    }
+
+    pub(crate) const fn postings(self) -> Section {
+        match self {
+            Self::Terms => Section::TermPostings,
+            Self::Filters => Section::FilterPostings,
+            Self::Trigrams => Section::TrigramPostings,
         }
     }
 }
@@ -201,6 +216,43 @@ impl PackedHeader {
         })
     }
 
+    pub(crate) fn len_in(bytes: &[u8]) -> Result<usize, SearchError> {
+        bytes
+            .get(size_of::<u32>()..)
+            .and_then(<[u8]>::first_chunk)
+            .map(|len| u32::from_be_bytes(*len))
+            .and_then(|len| usize::try_from(len).ok())
+            .and_then(|len| len.checked_add(PREFIX_LEN))
+            .ok_or_else(|| invalid("cut short"))
+    }
+
+    pub(crate) fn within(
+        &self,
+        section: Section,
+        start: u64,
+        len: u64,
+    ) -> Result<Range<usize>, SearchError> {
+        let section = self.section(section);
+        let start = usize::try_from(start)
+            .ok()
+            .and_then(|start| section.start.checked_add(start));
+        let end = usize::try_from(len)
+            .ok()
+            .and_then(|len| start?.checked_add(len));
+        match (start, end) {
+            (Some(start), Some(end)) if end <= section.end => Ok(start..end),
+            _ => Err(invalid("cut short")),
+        }
+    }
+
+    pub(crate) fn front_range(&self) -> Range<usize> {
+        self.body_start()..self.section(Section::VectorPlaces).end
+    }
+
+    pub(crate) fn body_range(&self) -> Range<usize> {
+        self.body_start()..self.total_len()
+    }
+
     pub(crate) fn section(&self, section: Section) -> Range<usize> {
         ORDER
             .iter()
@@ -254,123 +306,164 @@ impl PackedHeader {
 }
 
 #[derive(Debug)]
-pub(crate) struct PackedSegment {
-    bytes: Vec<u8>,
-    header: PackedHeader,
+pub(crate) struct PackedFront {
     documents: DocumentTable,
     stored: StoredIndex,
+    indexes: [DictionaryIndex; 3],
+    vector_places: Vec<u32>,
+    vector_dims: usize,
 }
 
-impl PackedSegment {
-    pub(crate) fn open(bytes: Vec<u8>) -> Result<Self, SearchError> {
-        let len = bytes
-            .get(size_of::<u32>()..)
-            .and_then(<[u8]>::first_chunk)
-            .map(|len| u32::from_be_bytes(*len))
-            .and_then(|len| usize::try_from(len).ok())
-            .and_then(|len| len.checked_add(PREFIX_LEN))
-            .ok_or_else(|| invalid("cut short"))?;
-        let header = PackedHeader::open(bytes.get(..len).ok_or_else(|| invalid("cut short"))?)?;
-        if header.total_len() != bytes.len() {
-            return Err(invalid("wrong length"));
-        }
-        for page in 0..header.pages.len() {
-            header.check_page(page, slice(&bytes, header.page_range(page))?)?;
-        }
-        let documents = DocumentTable::open(slice(&bytes, header.section(Section::Documents))?)?;
+impl PackedFront {
+    pub(crate) fn open(header: &PackedHeader, bytes: &[u8]) -> Result<Self, SearchError> {
+        let start = header.front_range().start;
+        let part = |section: Section| {
+            let range = header.section(section);
+            let inside = range
+                .start
+                .checked_sub(start)
+                .zip(range.end.checked_sub(start));
+            inside
+                .and_then(|(from, to)| bytes.get(from..to))
+                .ok_or_else(|| invalid("cut short"))
+        };
+        let len = |section: Section| {
+            u64::try_from(header.section(section).len())
+                .map_err(|_err| invalid("section too large"))
+        };
+        let documents = DocumentTable::open(part(Section::Documents)?)?;
         if u32::try_from(documents.len()) != Ok(header.doc_count) {
             return Err(invalid("wrong document count"));
         }
-        let stored = StoredIndex::open(
-            slice(&bytes, header.section(Section::StoredIndex))?,
-            u64::try_from(header.section(Section::Stored).len())
-                .map_err(|_err| invalid("section too large"))?,
-            documents.len(),
-        )?;
+        let index = |keyed: Keyed| {
+            DictionaryIndex::open(
+                part(keyed.index())?,
+                len(keyed.blocks())?,
+                len(keyed.postings())?,
+            )
+        };
+        let vector_dims = header
+            .embedding
+            .as_ref()
+            .and_then(|pin| usize::try_from(pin.dims).ok())
+            .unwrap_or(1);
+        let vectors = header
+            .section(Section::Vectors)
+            .len()
+            .checked_div(size_of::<f32>())
+            .unwrap_or(0);
+        let count = vectors.checked_div(vector_dims).unwrap_or(0);
+        let mut reader = Reader(part(Section::VectorPlaces)?);
+        let vector_places = reader.narrow_column(count)?;
+        let sorted = vector_places.is_sorted_by(|before, after| before < after);
+        let inside = vector_places
+            .last()
+            .is_none_or(|last| *last < header.doc_count);
+        if !reader.is_empty() || !sorted || !inside {
+            return Err(invalid("malformed vector places"));
+        }
         Ok(Self {
-            bytes,
-            header,
+            stored: StoredIndex::open(
+                part(Section::StoredIndex)?,
+                len(Section::Stored)?,
+                documents.len(),
+            )?,
             documents,
-            stored,
+            indexes: [
+                index(Keyed::Terms)?,
+                index(Keyed::Filters)?,
+                index(Keyed::Trigrams)?,
+            ],
+            vector_places,
+            vector_dims,
         })
-    }
-
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    pub(crate) const fn header(&self) -> &PackedHeader {
-        &self.header
     }
 
     pub(crate) const fn documents(&self) -> &DocumentTable {
         &self.documents
     }
 
-    fn section(&self, section: Section) -> Result<&[u8], SearchError> {
-        slice(&self.bytes, self.header.section(section))
+    pub(crate) const fn stored(&self) -> &StoredIndex {
+        &self.stored
     }
 
-    pub(crate) fn list(
-        &self,
-        keyed: Keyed,
-        key: &str,
-    ) -> Result<Option<(PostingList, &[u8])>, SearchError> {
-        let (index, blocks, postings) = keyed.sections();
-        let (blocks, postings) = (self.section(blocks)?, self.section(postings)?);
-        let len =
-            |bytes: &[u8]| u64::try_from(bytes.len()).map_err(|_err| invalid("section too large"));
-        let index = DictionaryIndex::open(self.section(index)?, len(blocks)?, len(postings)?)?;
-        let Some(block) = index.block_for(key) else {
-            return Ok(None);
-        };
-        let Some(found) = block.find(part(blocks, block.start, block.len)?, key)? else {
-            return Ok(None);
-        };
-        let bytes = part(postings, found.start, found.len)?;
-        let list = PostingList::open(
+    pub(crate) const fn index(&self, keyed: Keyed) -> &DictionaryIndex {
+        let [terms, filters, trigrams] = &self.indexes;
+        match keyed {
+            Keyed::Terms => terms,
+            Keyed::Filters => filters,
+            Keyed::Trigrams => trigrams,
+        }
+    }
+
+    pub(crate) fn vectors(&self, bytes: &[u8]) -> Result<Vec<(usize, Vec<f32>)>, SearchError> {
+        let (numbers, rest) = bytes.as_chunks();
+        let covered = self.vector_places.len().checked_mul(self.vector_dims);
+        if !rest.is_empty() || covered != Some(numbers.len()) {
+            return Err(invalid("vectors do not cover their section"));
+        }
+        self.vector_places
+            .iter()
+            .zip(numbers.chunks_exact(self.vector_dims))
+            .map(|(place, vector)| {
+                let vector = vector.iter().copied().map(f32::from_le_bytes).collect();
+                usize::try_from(*place)
+                    .map(|place| (place, vector))
+                    .map_err(|_err| invalid("vector outside the segment"))
+            })
+            .collect()
+    }
+
+    pub(crate) fn size(&self) -> usize {
+        self.indexes
+            .iter()
+            .map(DictionaryIndex::size)
+            .fold(self.documents.size(), usize::saturating_add)
+            .saturating_add(self.stored.size())
+            .saturating_add(size_of_val(self.vector_places.as_slice()))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct PackedSegment {
+    bytes: Vec<u8>,
+    header: PackedHeader,
+    front: PackedFront,
+}
+
+impl PackedSegment {
+    pub(crate) fn open(bytes: Vec<u8>) -> Result<Self, SearchError> {
+        let header_len = PackedHeader::len_in(&bytes)?;
+        let header = PackedHeader::open(slice(&bytes, 0..header_len)?)?;
+        if header.total_len() != bytes.len() {
+            return Err(invalid("wrong length"));
+        }
+        for page in 0..header.pages.len() {
+            header.check_page(page, slice(&bytes, header.page_range(page))?)?;
+        }
+        let front = PackedFront::open(&header, slice(&bytes, header.front_range())?)?;
+        Ok(Self {
             bytes,
-            found.doc_count,
-            keyed == Keyed::Terms,
-            self.header.doc_count,
-        )?;
-        Ok(Some((list, bytes)))
+            header,
+            front,
+        })
     }
 
-    #[cfg(test)]
-    pub(crate) fn terms(&self, term: &str) -> Result<Option<LoadedList>, SearchError> {
-        let Some((list, bytes)) = self.list(Keyed::Terms, term)? else {
-            return Ok(None);
-        };
-        let count = list.spans().iter().map(|span| span.count).sum::<usize>();
-        let count = u32::try_from(count).map_err(|_err| invalid("too many documents"))?;
-        LoadedList::load(
-            bytes.into(),
-            0..bytes.len(),
-            count,
-            true,
-            self.header.doc_count,
-        )
-        .map(Some)
-    }
-
-    pub(crate) fn filter(
-        &self,
-        field: &str,
-        value: &str,
-    ) -> Result<Option<(PostingList, &[u8])>, SearchError> {
-        self.list(Keyed::Filters, &filter_key(field, value))
+    pub(crate) const fn header(&self) -> &PackedHeader {
+        &self.header
     }
 
     pub(crate) fn source(&self) -> Result<Vec<SearchDocument>, SearchError> {
-        let stored = self.section(Section::Stored)?;
-        let mut fields = Vec::with_capacity(self.documents.len());
-        for block in self.stored.blocks() {
-            let bytes = part(stored, block.start, block.len)?;
-            fields.append(&mut self.stored.read(block, bytes, self.documents.doc_ids())?);
+        let documents = &self.front.documents;
+        let mut fields = Vec::with_capacity(documents.len());
+        for block in self.front.stored.blocks() {
+            let range = self
+                .header
+                .within(Section::Stored, block.start, block.len)?;
+            let bytes = slice(&self.bytes, range)?;
+            fields.append(&mut self.front.stored.read(block, bytes, documents.doc_ids())?);
         }
-        let mut docs: Vec<SearchDocument> = self
-            .documents
+        let mut docs: Vec<SearchDocument> = documents
             .rows()
             .zip(fields)
             .map(|(row, fields)| SearchDocument {
@@ -384,39 +477,13 @@ impl PackedSegment {
                 embedding: None,
             })
             .collect();
-        for (place, vector) in self.vectors()? {
+        let vectors = slice(&self.bytes, self.header.section(Section::Vectors))?;
+        for (place, vector) in self.front.vectors(vectors)? {
             docs.get_mut(place)
                 .ok_or_else(|| invalid("vector outside the segment"))?
                 .embedding = Some(vector);
         }
         Ok(docs)
-    }
-
-    pub(crate) fn vectors(&self) -> Result<Vec<(usize, Vec<f32>)>, SearchError> {
-        let (numbers, rest) = self.section(Section::Vectors)?.as_chunks();
-        let dims = self
-            .header
-            .embedding
-            .as_ref()
-            .and_then(|pin| usize::try_from(pin.dims).ok())
-            .unwrap_or(1);
-        let count = numbers.len().checked_div(dims).unwrap_or(0);
-        let mut reader = Reader(self.section(Section::VectorPlaces)?);
-        let places = reader.column(count)?;
-        if !reader.is_empty() || !rest.is_empty() || count.checked_mul(dims) != Some(numbers.len())
-        {
-            return Err(invalid("vectors do not cover their section"));
-        }
-        places
-            .into_iter()
-            .zip(numbers.chunks_exact(dims))
-            .map(|(place, vector)| {
-                let vector = vector.iter().copied().map(f32::from_le_bytes).collect();
-                usize::try_from(place)
-                    .map(|place| (place, vector))
-                    .map_err(|_err| invalid("vector outside the segment"))
-            })
-            .collect()
     }
 
     pub(crate) fn validate(&self) -> Result<(), SearchError> {
@@ -433,18 +500,30 @@ impl PackedSegment {
             Err(invalid("index does not match the stored documents"))
         }
     }
+
+    #[cfg(test)]
+    pub(crate) const fn documents(&self) -> &DocumentTable {
+        &self.front.documents
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list(&self, keyed: Keyed, key: &str) -> Option<(LoadedList, u32)> {
+        let block = self.front.index(keyed).block_for(key)?;
+        let range = self.header.within(keyed.blocks(), block.start, block.len);
+        let found = block.find(&self.bytes[range.unwrap()], key).unwrap()?;
+        let range = self.header.within(keyed.postings(), found.start, found.len);
+        let list = LoadedList::load(
+            &self.bytes[range.unwrap()],
+            found.doc_count,
+            keyed == Keyed::Terms,
+            self.header.doc_count,
+        );
+        Some((list.unwrap(), found.doc_count))
+    }
 }
 
 fn slice(bytes: &[u8], range: Range<usize>) -> Result<&[u8], SearchError> {
     bytes.get(range).ok_or_else(|| invalid("cut short"))
-}
-
-fn part(bytes: &[u8], start: u64, len: u64) -> Result<&[u8], SearchError> {
-    usize::try_from(start)
-        .ok()
-        .zip(usize::try_from(len).ok())
-        .and_then(|(start, len)| bytes.get(start..)?.get(..len))
-        .ok_or_else(|| invalid("cut short"))
 }
 
 #[cfg(test)]
@@ -457,8 +536,7 @@ mod tests {
 
     use super::{DIGEST_LEN, Keyed, PAGE_BYTES, PackedSegment};
     use crate::hegel_support::{TestCase, cases};
-    use crate::search::packed_writer::encode_packed;
-    use crate::search::postings::BLOCK_LEN;
+    use crate::search::packed_writer::{encode_packed, filter_key};
     use crate::search::segment::{PostingEntry, index_doc_text};
     use crate::search::{AnalyzerPin, EmbeddingPin, SearchDocument, VectorMetric};
 
@@ -496,28 +574,12 @@ mod tests {
     }
 
     fn entries(segment: &PackedSegment, keyed: Keyed, key: &str) -> Vec<PostingEntry> {
-        let Some((list, bytes)) = segment.list(keyed, key).unwrap() else {
+        let Some((list, count)) = segment.list(keyed, key) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        for (at, span) in list.spans().iter().enumerate() {
-            let (mut places, mut counts) = ([0; BLOCK_LEN], [0; BLOCK_LEN]);
-            let places = list.ordinals(bytes, at, &mut places).unwrap();
-            let counts = if keyed == Keyed::Terms {
-                list.frequencies(bytes, at, &mut counts).unwrap()
-            } else {
-                &counts[..places.len()]
-            };
-            for (doc_id, tf) in places.iter().zip(counts) {
-                let doc_len = segment.documents().row(usize::try_from(*doc_id).unwrap());
-                assert!(span.max_tf >= *tf && span.min_doc_len <= doc_len.unwrap().doc_len);
-                out.push(PostingEntry {
-                    doc_id: *doc_id,
-                    tf: *tf,
-                });
-            }
-        }
-        out
+        let entries = list.entries(segment.documents().doc_lens()).unwrap();
+        assert_eq!(u32::try_from(entries.len()), Ok(count));
+        entries
     }
 
     fn reseal(bytes: &[u8], body: Range<usize>) -> Vec<u8> {
@@ -565,9 +627,8 @@ mod tests {
             let wanted = docs
                 .iter()
                 .filter(|doc| doc.filter_fields["state"] == state);
-            let found = segment.filter("state", state).unwrap();
-            let found = found.map_or(0, |(list, _)| list.spans().iter().map(|s| s.count).sum());
-            assert_eq!(found, wanted.count());
+            let found = entries(&segment, Keyed::Filters, &filter_key("state", state));
+            assert_eq!(found.len(), wanted.count());
         }
         assert_eq!(entries(&segment, Keyed::Terms, "absent"), vec![]);
 
