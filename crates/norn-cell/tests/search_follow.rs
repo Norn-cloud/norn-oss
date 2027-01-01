@@ -370,7 +370,7 @@ fn a_first_list_ends_although_later_records_keep_coming() {
                 let fields = BTreeMap::from([("title".to_owned(), "abc".to_owned())]);
                 (format!("m{place:08}"), fields)
             };
-            save_notes(&mut world.store, 2, KINDS[0], (0..first).map(note))?;
+            save_notes(&mut world.store, 2, "shelf.Tag", (0..first).map(note))?;
             let (mut index, mut held) = (Index::default(), first);
             for asked in 0.. {
                 assert!(asked <= first, "the list never ends");
@@ -385,7 +385,7 @@ fn a_first_list_ends_although_later_records_keep_coming() {
                 let more = held..held.saturating_add(together).saturating_add(1);
                 held = more.end;
                 let at = u64::try_from(held)?.saturating_add(2);
-                save_notes(&mut world.store, at, KINDS[0], more.map(note))?;
+                save_notes(&mut world.store, at, "shelf.Tag", more.map(note))?;
             }
             index.catch_up(&world.store, limits)?;
             assert_eq!(index.found().len(), held);
