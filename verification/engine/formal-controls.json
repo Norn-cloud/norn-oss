@@ -1171,6 +1171,38 @@
       "after": "Some(&staged_id) if staged_id == 0_u64 || !contains_u64(present_ids, staged_id) => {\n                return None;\n            }"
     },
     {
+      "name": "demote-exact-locale-to-primary",
+      "law": "execution-refinement",
+      "module": "crates/norn-ir/src/labels_core.rs",
+      "function": "select_locale_index",
+      "before": "Some(LocaleMatchKind::Exact) => return Some(i),",
+      "after": "Some(LocaleMatchKind::Exact) => return primary,"
+    },
+    {
+      "name": "drop-case-fold-locale-fallback",
+      "law": "execution-refinement",
+      "module": "crates/norn-ir/src/labels_core.rs",
+      "function": "select_locale_index",
+      "before": "if case_fold.is_some() {\n        return case_fold;\n    }",
+      "after": "if case_fold.is_some() {\n        return primary;\n    }"
+    },
+    {
+      "name": "drop-primary-locale-fallback",
+      "law": "execution-refinement",
+      "module": "crates/norn-ir/src/labels_core.rs",
+      "function": "select_locale_index",
+      "before": "\n    primary",
+      "after": "\n    None"
+    },
+    {
+      "name": "drop-winning-label-layer",
+      "law": "execution-refinement",
+      "module": "crates/norn-ir/src/labels_core.rs",
+      "function": "winning_layer_index",
+      "before": "\n    best_idx",
+      "after": "\n    None"
+    },
+    {
       "name": "approve-ungranted-name",
       "law": "information-flow",
       "module": "crates/norn-cell/src/review_subjects.rs",
