@@ -1,0 +1,757 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+
+use norn_cell::test_door::TestCommit as _;
+use norn_cell::{HostStore, LinkChange, SqliteCell};
+use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
+use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
+use norn_kernel::action_commit::{preflight_action, v2_exec::V2Policy};
+use norn_kernel::cell_host::JsonObject;
+use norn_kernel::{
+    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionReadAuthzRequest,
+    ActionReadTypeAuthzRequest, CellCommit, CellHost as _, DecisionTurn, FactEvent, FactKey,
+    FactMutation, FactWrite, LogicalTime, Refusable as _, World, commit_action,
+};
+use norn_testkit::finite::check_oracle;
+use serde_json::{Value, from_value, json};
+
+use super::builders::{add_link, put_row, writes_links_batch};
+use super::saved_values::{documents, installing, object, stock_definition};
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
+
+const BIN: &str = "stock.Bin";
+const CRATE: &str = "stock.Crate";
+const PARENT: &str = "stock.Ruled";
+const PHASE: &str = "stock.phase";
+const RESTRICTED: &str = "stock.restricted";
+const SCOPE: &str = "org_demo/dev";
+const NOW_MS: u64 = 10_000;
+const PHASES: [&str; 3] = ["open", "closed", "voided"];
+const MOVES: [(&str, &str, &str); 2] = [("close", "open", "closed"), ("void", "closed", "voided")];
+const HELD: [&str; 2] = ["first", "second"];
+
+const APPEND_ONLY: &str = "commit.immutable_object";
+const FROZEN: &str = "lifecycle.validation.immutable_state_write";
+const CREATE_ONLY: &str = "commit.create_only_field";
+const TRANSITION: &str = "lifecycle.transition";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule {
+    Open,
+    AppendOnly,
+    CreateOnly,
+    Frozen,
+}
+
+const RULES: [Rule; 4] = [Rule::Open, Rule::AppendOnly, Rule::CreateOnly, Rule::Frozen];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Declared {
+    Own,
+    SharedStates,
+    Inherited,
+    Redeclared,
+}
+
+const DECLARED: [Declared; 4] = [
+    Declared::Own,
+    Declared::SharedStates,
+    Declared::Inherited,
+    Declared::Redeclared,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Row {
+    note: i64,
+    held: &'static str,
+    phase: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Named {
+    note: Option<i64>,
+    held: Option<&'static str>,
+    phase: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Marked {
+    held: bool,
+    phase: bool,
+}
+
+struct Allow<'a> {
+    policy: &'a V2Policy,
+    cleared: bool,
+}
+
+impl ActionAuthorizer for Allow<'_> {
+    fn v2_policy(&self) -> Option<&V2Policy> {
+        Some(self.policy)
+    }
+
+    fn reveals_marking(&self, _: &str, _: &str) -> bool {
+        self.cleared
+    }
+
+    fn opens_outcome(&self) -> bool {
+        self.cleared
+    }
+
+    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+
+    fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+
+    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Ok(())
+    }
+}
+
+impl Row {
+    fn all() -> impl Iterator<Item = Self> {
+        PHASES.into_iter().flat_map(|phase| {
+            HELD.into_iter()
+                .flat_map(move |held| [1, 2].map(|note| Self { note, held, phase }))
+        })
+    }
+
+    fn values(self) -> RuntimeObject {
+        BTreeMap::from([
+            ("note".to_owned(), RuntimeValue::from(self.note)),
+            ("held".to_owned(), self.held.into()),
+            ("phase".to_owned(), self.phase.into()),
+        ])
+    }
+
+    fn with(self, named: Named) -> Self {
+        Self {
+            note: named.note.unwrap_or(self.note),
+            held: named.held.unwrap_or(self.held),
+            phase: named.phase.unwrap_or(self.phase),
+        }
+    }
+}
+
+impl Named {
+    fn all() -> impl Iterator<Item = Self> {
+        let notes = [None, Some(1), Some(2)];
+        let phases = [None, Some("open"), Some("closed"), Some("voided")];
+        let each = notes.into_iter().flat_map(move |note| {
+            [None, Some("first")].into_iter().flat_map(move |held| {
+                phases
+                    .into_iter()
+                    .map(move |phase| Self { note, held, phase })
+            })
+        });
+        each.filter(|named| named.note.is_some() || named.held.is_some() || named.phase.is_some())
+    }
+
+    const fn only_note(note: i64) -> Self {
+        Self {
+            note: Some(note),
+            held: None,
+            phase: None,
+        }
+    }
+}
+
+fn declares(from: &str, to: &str) -> bool {
+    MOVES.iter().any(|(_, a, b)| *a == from && *b == to)
+}
+
+fn broken_by_change(rule: Rule, before: Row, after: Option<Row>) -> BTreeSet<&'static str> {
+    let mut broken = BTreeSet::new();
+    let plain = after.is_none_or(|after| (after.note, after.held) != (before.note, before.held));
+    let moved = after.is_some_and(|after| after.phase != before.phase);
+    let illegal = after.is_some_and(|after| !declares(before.phase, after.phase));
+    match rule {
+        Rule::Open => {}
+        Rule::AppendOnly if plain || moved => {
+            broken.insert(APPEND_ONLY);
+        }
+        Rule::CreateOnly if after.is_some_and(|after| after.held != before.held) => {
+            broken.insert(CREATE_ONLY);
+        }
+        Rule::Frozen if before.phase == "closed" && (plain || moved && illegal) => {
+            broken.insert(FROZEN);
+        }
+        Rule::AppendOnly | Rule::CreateOnly | Rule::Frozen => {}
+    }
+    broken
+}
+
+fn broken_by_naming(rule: Rule, before: Row, named: Named) -> BTreeSet<&'static str> {
+    let mut broken = BTreeSet::new();
+    let plain = named.note.is_some() || named.held.is_some();
+    if rule == Rule::AppendOnly {
+        broken.insert(APPEND_ONLY);
+    }
+    if rule == Rule::CreateOnly && named.held.is_some() {
+        broken.insert(CREATE_ONLY);
+    }
+    if rule == Rule::Frozen && before.phase == "closed" && plain {
+        broken.insert(FROZEN);
+    }
+    if let Some(to) = named.phase
+        && to != before.phase
+        && !declares(before.phase, to)
+    {
+        broken.insert(TRANSITION);
+    }
+    broken
+}
+
+fn ruled(
+    name: &str,
+    (rule, declared): (Rule, Declared),
+    marked: Marked,
+    extra: &[Value],
+) -> Vec<Value> {
+    let states = json!({"kind": "enum",
+        "values": PHASES.map(|phase| json!({"value": phase}))});
+    let shared = declared == Declared::SharedStates;
+    let phase_type = if shared {
+        json!({"kind": "ref", "name": PHASE})
+    } else {
+        states.clone()
+    };
+    let labels = |on: bool| if on { json!([RESTRICTED]) } else { json!([]) };
+    let mut held = json!({"id": "held", "type": {"kind": "text"}, "markings": labels(marked.held)});
+    let narrower = held.clone();
+    if rule == Rule::CreateOnly {
+        held["immutableAfterCreate"] = json!(true);
+    }
+    let mut fields = vec![
+        json!({"id": "note", "type": {"kind": "integer"}}),
+        held,
+        json!({"id": "phase", "type": phase_type, "markings": labels(marked.phase)}),
+    ];
+    fields.extend(extra.iter().cloned());
+    let mut lifecycle = json!({"property": "phase", "initial": ["open"], "terminal": ["voided"],
+        "transitions": MOVES.map(|(id, from, to)| json!({"id": id, "from": [from], "to": to}))});
+    if rule == Rule::Frozen {
+        lifecycle["immutable"] = json!(["closed"]);
+    }
+    let declaring = |name: &str| {
+        let mut declaring = json!({"name": name, "properties": fields, "lifecycles": [lifecycle]});
+        if rule == Rule::AppendOnly {
+            declaring["immutable"] = json!(true);
+        }
+        object(&declaring)
+    };
+    let inheriting = |own: &Value| {
+        vec![
+            declaring(PARENT),
+            object(&json!({"name": name, "extends": PARENT, "properties": own})),
+        ]
+    };
+    let mut entities = match declared {
+        Declared::Own | Declared::SharedStates => vec![declaring(name)],
+        Declared::Inherited => inheriting(&json!([])),
+        Declared::Redeclared => inheriting(&json!([narrower])),
+    };
+    if shared {
+        entities.push(json!({"entityVersion": "2.0",
+            "propertyTypes": [{"name": PHASE, "type": states}]}));
+    }
+    entities
+}
+
+fn with_markings(mut entities: Vec<Value>) -> Vec<Value> {
+    entities.push(
+        json!({"entityVersion": "2.0", "markings": [{"id": RESTRICTED, "label": "Restricted",
+        "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}]}),
+    );
+    documents(entities)
+}
+
+fn stocked(
+    definitions: &[Value],
+    rows: &[(String, String, RuntimeObject)],
+    links: Vec<LinkChange>,
+) -> TestResult<Cell> {
+    let (model, install) = installing(definitions, 1)?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.bind("scope", SCOPE)?;
+    store.install_definitions(model, install, Some(0), SCOPE)?;
+    let writes = rows
+        .iter()
+        .map(|(object_type, key, values)| put_row(object_type, key, values.clone()))
+        .collect();
+    store.commit(&writes_links_batch(SCOPE, 2, writes, links))?;
+    let mut cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+    cell.advance_to(LogicalTime::from_millis(NOW_MS));
+    Ok(cell)
+}
+
+fn kept(
+    cell: &Cell,
+    object_type: &str,
+    key: &str,
+    fields: &[&str],
+) -> TestResult<Option<RuntimeObject>> {
+    let record = cell.owner().read().object("main", object_type, key)?;
+    Ok(record.map(|record| {
+        let values = record.values.into_iter();
+        values
+            .filter(|(field, value)| fields.contains(&field.as_str()) && !value.is_null())
+            .collect()
+    }))
+}
+
+const FIELDS: [&str; 3] = ["note", "held", "phase"];
+
+fn change(
+    cell: &mut Cell,
+    (object_type, key): (&str, &str),
+    after: Option<RuntimeObject>,
+) -> TestResult<Result<(), &'static str>> {
+    let key = FactKey::new(object_type, key);
+    let expected = cell.load(&key)?.version;
+    let mutation = after.map_or(FactMutation::Delete, |values| FactMutation::Put { values });
+    let saved = cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key,
+            expected,
+            mutation,
+        }],
+        ..CellCommit::empty()
+    });
+    Ok(saved.map(|_| ()).map_err(|error| error.code()))
+}
+
+fn rules_and_places() -> impl Iterator<Item = (Rule, Declared)> {
+    RULES
+        .into_iter()
+        .flat_map(|rule| DECLARED.map(|declared| (rule, declared)))
+}
+
+#[test]
+fn a_saved_record_changes_only_as_its_type_allows() -> TestResult {
+    check_oracle(rules_and_places(), |(rule, declared)| {
+        let definitions = with_markings(ruled(BIN, (rule, declared), Marked::default(), &[]));
+        let before = Row::all().filter(|row| row.note == 1 && row.held == "first");
+        let cases: Vec<(String, Row, Option<Row>)> = before
+            .flat_map(|before| {
+                Row::all()
+                    .map(Some)
+                    .chain([None])
+                    .map(move |after| (before, after))
+            })
+            .enumerate()
+            .map(|(at, (before, after))| (format!("bin-{at}"), before, after))
+            .collect();
+        let rows: Vec<_> = cases
+            .iter()
+            .map(|(key, before, _)| (BIN.to_owned(), key.clone(), before.values()))
+            .collect();
+        let mut cell = stocked(&definitions, &rows, Vec::new())?;
+        for (key, before, after) in cases {
+            let case = format!("{rule:?} {declared:?} {before:?} {after:?}");
+            let broken = broken_by_change(rule, before, after);
+            let told = change(&mut cell, (BIN, &key), after.map(Row::values))?;
+            match told {
+                Ok(()) => assert!(broken.is_empty(), "{case}"),
+                Err(code) => assert!(broken.contains(code), "{case} {code}"),
+            }
+            let expected = if told.is_ok() { after } else { Some(before) };
+            assert_eq!(
+                kept(&cell, BIN, &key, &FIELDS)?,
+                expected.map(Row::values),
+                "{case}"
+            );
+        }
+        Ok(())
+    })
+}
+
+fn saving(named: Named, confidential: bool) -> TestResult<Value> {
+    let mut action = stock_definition("stock.pick.action")?["payload"].take();
+    let form = &mut action["extensions"][V2_EXTENSION_SLOT];
+    form["refusals"] = json!([]);
+    form["quantityEffects"] = json!([]);
+    let stated = &mut form["action"];
+    stated["preconditions"] = json!([]);
+    stated["refusals"] = json!([]);
+    let any = stated["writes"][0].take();
+    let constant = |field: &str, kind: Value, value: Value| {
+        let mut write = any.clone();
+        write["property"] = json!(field);
+        write["rule"]["ruleId"] = json!(format!("stock.pick.write.bin.{field}"));
+        write["rule"]["output"] = kind.clone();
+        write["rule"]["program"]["body"] = json!({"result": 0,
+            "lets": [{"id": 0, "ty": kind, "op": {"kind": "const", "value": value}}]});
+        write
+    };
+    let mut writes = Vec::new();
+    if let Some(note) = named.note {
+        writes.push(constant(
+            "note",
+            json!({"kind": "int", "lo": note, "hi": note}),
+            json!({"kind": "int", "value": note}),
+        ));
+    }
+    if let Some(held) = named.held {
+        writes.push(constant(
+            "held",
+            json!({"kind": "text", "maxBytes": 64}),
+            json!({"kind": "text", "value": held}),
+        ));
+    }
+    if let Some(phase) = named.phase {
+        writes.push(constant(
+            "phase",
+            json!({"kind": "enum", "values": PHASES}),
+            json!({"kind": "enum", "value": phase}),
+        ));
+    }
+    stated["writes"] = json!(writes);
+    if confidential {
+        stated["confidentialOutcome"] = json!([RESTRICTED]);
+    }
+    Ok(action)
+}
+
+type Told = Result<(), (String, String)>;
+
+struct Asked {
+    first: [Told; 2],
+    again: Told,
+}
+
+fn ask(
+    cell: &mut Cell,
+    policy: &V2Policy,
+    (action, cleared): (&Value, bool),
+    (bin, given): (&str, &Value),
+) -> TestResult<Asked> {
+    let action: ActionRoot = from_value(action.clone())?;
+    let caller = Allow { policy, cleared };
+    let model = cell.owner().model().clone();
+    let catalog = model.action_catalog();
+    let request = |turn: &str| -> TestResult<ActionCall<'_>> {
+        Ok(ActionCall {
+            action: &action,
+            action_artifact_id: "stock.pick.action",
+            action_version: "1.0.0",
+            scope: BTreeMap::from([
+                ("orgId".to_owned(), "org_demo".to_owned()),
+                ("environmentId".to_owned(), "dev".to_owned()),
+            ]),
+            actor: "user:picker".to_owned(),
+            approved_intent: None,
+            input: from_value(json!({"ids": {"bin": bin}, "input": given}))?,
+            idempotency_key: format!("pick-{bin}"),
+            object_type: None,
+            trace: None,
+            turn: DecisionTurn {
+                id: format!("turn-{bin}-{turn}"),
+                now: LogicalTime::from_millis(NOW_MS),
+                world: World::Main,
+                consumes: None,
+            },
+            seen: norn_kernel::SeenRecords::NotGiven,
+        })
+    };
+    let told = |refused: norn_kernel::ActionRefusal<norn_cell::CellError>| {
+        let refusal = refused.refusal();
+        (refusal.code, refusal.message)
+    };
+    let asked = preflight_action(cell, &catalog, &request("first")?, &caller).map_err(told);
+    let saved = commit_action(cell, &catalog, &request("first")?, &caller);
+    let again = commit_action(cell, &catalog, &request("again")?, &caller);
+    Ok(Asked {
+        first: [asked, saved.map(|_| ()).map_err(told)],
+        again: again.map(|_| ()).map_err(told),
+    })
+}
+
+fn policy_of(definitions: &[Value]) -> TestResult<V2Policy> {
+    let mut definitions = definitions.to_vec();
+    definitions.push(stock_definition("stock.floor.policy")?);
+    let artifacts: Vec<ArtifactEnvelope> = from_value(json!(definitions))?;
+    Ok(V2Policy::from_artifacts(&artifacts)?)
+}
+
+#[test]
+fn an_action_is_refused_by_what_it_names_and_changes_nothing() -> TestResult {
+    check_oracle(rules_and_places(), |(rule, declared)| {
+        let definitions = with_markings(ruled(BIN, (rule, declared), Marked::default(), &[]));
+        let policy = policy_of(&definitions)?;
+        let before = Row::all().filter(|row| row.note == 1 && row.held == "first");
+        let cases: Vec<(String, Row, Named)> = before
+            .flat_map(|before| Named::all().map(move |named| (before, named)))
+            .enumerate()
+            .map(|(at, (before, named))| (format!("bin-{at}"), before, named))
+            .collect();
+        let rows: Vec<_> = cases
+            .iter()
+            .map(|(key, before, _)| (BIN.to_owned(), key.clone(), before.values()))
+            .collect();
+        let mut cell = stocked(&definitions, &rows, Vec::new())?;
+        for (key, before, named) in cases {
+            let case = format!("{rule:?} {declared:?} {before:?} {named:?}");
+            let broken = broken_by_naming(rule, before, named);
+            let action = saving(named, false)?;
+            let asked = ask(
+                &mut cell,
+                &policy,
+                (&action, false),
+                (&key, &json!({"qty": 1})),
+            )?;
+            let [checked, saved] = asked.first;
+            assert_eq!(checked, saved, "{case}");
+            assert_eq!(saved, asked.again, "{case}");
+            match &saved {
+                Ok(()) => assert!(broken.is_empty(), "{case}"),
+                Err((code, _)) => {
+                    assert!(broken.contains(code.as_str()), "{case} {code}");
+                }
+            }
+            let expected = if saved.is_ok() {
+                before.with(named)
+            } else {
+                before
+            };
+            assert_eq!(
+                kept(&cell, BIN, &key, &FIELDS)?,
+                Some(expected.values()),
+                "{case}"
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_caller_without_access_cannot_tell_the_state_that_refused() -> TestResult {
+    let domain = [false, true]
+        .into_iter()
+        .flat_map(|confidential| [false, true].map(|cleared| (confidential, cleared)));
+    check_oracle(domain, |(confidential, cleared)| {
+        let marked = Marked {
+            held: false,
+            phase: true,
+        };
+        let definitions = with_markings(ruled(BIN, (Rule::Frozen, Declared::Own), marked, &[]));
+        let policy = policy_of(&definitions)?;
+        let action = saving(Named::only_note(2), confidential)?;
+        let answer = |phase: &'static str| -> TestResult<([Told; 2], Told)> {
+            let row = Row {
+                note: 1,
+                held: "first",
+                phase,
+            };
+            let rows = [(BIN.to_owned(), "bin".to_owned(), row.values())];
+            let mut cell = stocked(&definitions, &rows, Vec::new())?;
+            let given = json!({"qty": 1});
+            let asked = ask(&mut cell, &policy, (&action, cleared), ("bin", &given))?;
+            Ok((asked.first, asked.again))
+        };
+        let (open, closed) = (answer("open")?, answer("closed")?);
+        let case = format!("{confidential} {cleared} {open:?} {closed:?}");
+        if cleared && confidential {
+            let ([_, open], _) = &open;
+            let ([_, closed], _) = &closed;
+            assert!(open.is_ok(), "{case}");
+            let code = closed.as_ref().err().map(|(code, _)| code.as_str());
+            assert_eq!(code, Some(FROZEN), "{case}");
+        } else if !cleared {
+            assert_eq!(open, closed, "{case}");
+        }
+        Ok(())
+    })
+}
+
+fn owning(rule: Rule, marked: Marked) -> Vec<Value> {
+    let extra = [
+        json!({"id": "row_id", "type": {"kind": "text"}}),
+        json!({"id": "position", "type": {"kind": "integer"}}),
+    ];
+    let mut entities = ruled(CRATE, (rule, Declared::Own), marked, &extra);
+    entities.push(object(&json!({"name": BIN,
+        "properties": [{"id": "note", "type": {"kind": "integer"}}],
+        "links": [{"id": "crates", "target": CRATE, "cardinality": {"from": "one", "to": "many"}}],
+        "ownedCollections": [{"id": "crates", "childType": CRATE, "rowIdProperty": "row_id",
+            "orderingKey": "position", "cascadeOnParentDelete": true, "maxRows": 3}]
+    })));
+    with_markings(entities)
+}
+
+fn saving_rows(confidential: bool) -> TestResult<Value> {
+    let mut action = saving(Named::only_note(2), confidential)?;
+    let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+    stated["inputSchema"]["crates"] = json!({"kind": "list", "maxLen": 3,
+    "elem": {"kind": "record", "members": {
+        "note": {"kind": "int", "lo": 0, "hi": 9},
+        "held": {"kind": "text", "maxBytes": 64}
+    }}});
+    stated["ownedRows"] = json!([{"binding": "bin", "collection": "crates",
+        "childType": CRATE, "input": "crates"}]);
+    Ok(action)
+}
+
+fn replace_row(
+    definitions: &[Value],
+    (before, given): (Row, Option<(i64, &str)>),
+    (confidential, cleared): (bool, bool),
+) -> TestResult<(Asked, Option<RuntimeObject>)> {
+    let mut values = before.values();
+    values.insert("row_id".to_owned(), "crate".into());
+    values.insert("position".to_owned(), RuntimeValue::from(1_i64));
+    let bin = BTreeMap::from([("note".to_owned(), RuntimeValue::from(1_i64))]);
+    let rows = [
+        (BIN.to_owned(), "bin".to_owned(), bin),
+        (CRATE.to_owned(), "crate".to_owned(), values),
+    ];
+    let links = vec![add_link(BIN, "crates", "bin", "crate")];
+    let mut cell = stocked(definitions, &rows, links)?;
+    let crates: Vec<Value> = given
+        .iter()
+        .map(|(note, held)| json!({"note": note, "held": held}))
+        .collect();
+    let action = saving_rows(confidential)?;
+    let asked = ask(
+        &mut cell,
+        &policy_of(definitions)?,
+        (&action, cleared),
+        ("bin", &json!({"qty": 1, "crates": crates})),
+    )?;
+    Ok((asked, kept(&cell, CRATE, "crate", &FIELDS)?))
+}
+
+#[test]
+fn a_row_an_action_owns_changes_only_as_its_type_allows() -> TestResult {
+    let given = [
+        Some((1, "first")),
+        Some((2, "first")),
+        Some((1, "second")),
+        None,
+    ];
+    let domain = RULES.into_iter().flat_map(|rule| {
+        PHASES
+            .into_iter()
+            .flat_map(move |phase| given.map(|given| (rule, phase, given)))
+    });
+    check_oracle(domain, |(rule, phase, given)| {
+        let before = Row {
+            note: 1,
+            held: "first",
+            phase,
+        };
+        let after = given.map(|(note, held)| Row { note, held, phase });
+        let case = format!("{rule:?} {before:?} {after:?}");
+        let definitions = owning(rule, Marked::default());
+        let (asked, saved) = replace_row(&definitions, (before, given), (false, false))?;
+        let broken = broken_by_change(rule, before, after);
+        let [checked, told] = asked.first;
+        assert_eq!(checked, told, "{case}");
+        match &told {
+            Ok(()) => assert!(broken.is_empty(), "{case}"),
+            Err((code, _)) => assert!(broken.contains(code.as_str()), "{case} {code}"),
+        }
+        let expected = if told.is_ok() { after } else { Some(before) };
+        assert_eq!(saved, expected.map(Row::values), "{case}");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_guess_at_a_hidden_field_of_an_owned_row_is_answered_the_same() -> TestResult {
+    let domain = [
+        (Rule::AppendOnly, "open"),
+        (Rule::Frozen, "closed"),
+        (Rule::CreateOnly, "open"),
+    ]
+    .into_iter()
+    .flat_map(|(rule, phase)| {
+        [(false, false), (true, false), (true, true)].map(|how| (rule, phase, how))
+    });
+    check_oracle(domain, |(rule, phase, (confidential, cleared))| {
+        let marked = Marked {
+            held: true,
+            phase: false,
+        };
+        let definitions = owning(rule, marked);
+        let answer = |held: &'static str| -> TestResult<([Told; 2], Told)> {
+            let before = Row {
+                note: 1,
+                held,
+                phase,
+            };
+            let given = Some((1, "first"));
+            let (asked, _) = replace_row(&definitions, (before, given), (confidential, cleared))?;
+            Ok((asked.first, asked.again))
+        };
+        let (right, wrong) = (answer("first")?, answer("second")?);
+        let case = format!("{rule:?} {confidential} {cleared} {right:?} {wrong:?}");
+        if cleared {
+            let ([_, right], _) = &right;
+            let ([_, wrong], _) = &wrong;
+            assert!(right.is_ok() && wrong.is_err(), "{case}");
+        } else {
+            assert_eq!(right, wrong, "{case}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_value_written_in_another_form_is_not_a_change() -> TestResult {
+    let same = [
+        ("amount", vec![json!("1"), json!("1.0"), json!("1.00")]),
+        (
+            "at",
+            vec![
+                json!("2027-01-01T10:00:00Z"),
+                json!("2027-01-01T11:00:00+01:00"),
+            ],
+        ),
+        ("text", vec![json!(null)]),
+        ("filled", vec![json!("given")]),
+    ];
+    let other = json!({"amount": "1.01", "at": "2027-01-01T10:00:01Z", "text": "x", "filled": "y"});
+    let definitions = with_markings(vec![object(&json!({"name": BIN, "immutable": true,
+    "properties": [
+        {"id": "amount", "type": {"kind": "decimal", "scale": 2}},
+        {"id": "at", "type": {"kind": "timestamp", "timezone": "utc"}},
+        {"id": "text", "type": {"kind": "text"}, "constraints": {"nullable": true}},
+        {"id": "filled", "type": {"kind": "text"}, "default": "given"}
+    ]}))]);
+    let base: RuntimeObject = from_value(json!({"amount": "1.00", "at": "2027-01-01T10:00:00Z",
+        "text": null, "filled": "given"}))?;
+    let rows = [(BIN.to_owned(), "bin".to_owned(), base.clone())];
+    let mut cell = stocked(&definitions, &rows, Vec::new())?;
+    check_oracle(same, |(field, forms)| {
+        let mut writes: Vec<(RuntimeObject, bool)> = Vec::new();
+        for form in forms {
+            let mut values = base.clone();
+            values.insert(field.to_owned(), RuntimeValue::from_json(form)?);
+            writes.push((values, true));
+        }
+        if field == "text" || field == "filled" {
+            let mut values = base.clone();
+            values.remove(field);
+            writes.push((values, true));
+        }
+        let mut values = base.clone();
+        values.insert(
+            field.to_owned(),
+            RuntimeValue::from_json(other[field].clone())?,
+        );
+        writes.push((values, false));
+        for (values, unchanged) in writes {
+            let case = format!("{field} {values:?}");
+            let told = change(&mut cell, (BIN, "bin"), Some(values))?;
+            let expected = if unchanged { Ok(()) } else { Err(APPEND_ONLY) };
+            assert_eq!(told, expected, "{case}");
+        }
+        Ok(())
+    })
+}

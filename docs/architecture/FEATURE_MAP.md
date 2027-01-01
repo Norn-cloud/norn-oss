@@ -31,7 +31,7 @@ Statuses were reviewed at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/c
 
 | Feature | Status | Evidence | Where, and what is missing |
 |---|---|---|---|
-| Verus proofs on shipped Rust | Live & Proven | Checked proof, per function | 50 modules listed in `crates/norn-skeleton-guard/verus-obligations.json` |
+| Verus proofs on shipped Rust | Live & Proven | Checked proof, per function | 52 modules listed in `crates/norn-skeleton-guard/verus-obligations.json` |
 | Protocol models | Live & Proven | Exhaustive finite or bounded, of the model only | 13 specs in `formal/spock`, now with agent actor recovery, hosted approval and hosted timers (#758) |
 | Laws proved from the actions that write them | Wired / Needs Polish | Checked certificates for the supported fragment | `crates/norn-checker/tests/law_preservation.rs` (#757, #776). Text, lists, products, rounding and linked reads stay `Unknown`. The commit check stays on |
 | Lean assurance core | Live & Proven | Checked proof of the promise definitions | `verification/assurance`. It does not prove the Rust code |

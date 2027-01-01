@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::extension::ObjectTypeExtension;
 use super::interface::{InterfaceDef, InterfaceName};
 use super::lifecycle_meet::{
-    InterfaceLifecycleCache, apply_declared_lifecycles, enum_values,
+    Definitions, InterfaceLifecycleCache, apply_declared_lifecycles, enum_values,
     interface_effective_lifecycles, merge_inherited_lifecycles,
 };
 use super::object::{MEMBER_ID_PATTERN, ObjectTypeDef, PropertyId};
@@ -434,10 +434,7 @@ fn restrict_inherited(
 }
 
 fn fold_level_interfaces<'a>(
-    (interfaces, property_types): (
-        &dyn Fn(&str) -> Option<&'a InterfaceDef>,
-        &[PropertyTypeDef],
-    ),
+    (interfaces, property_types): Definitions<'_, 'a>,
     def: &'a ObjectTypeDef,
     states: &dyn Fn(&PropertyId) -> Option<Vec<String>>,
     seen_interfaces: &mut BTreeSet<&'a str>,

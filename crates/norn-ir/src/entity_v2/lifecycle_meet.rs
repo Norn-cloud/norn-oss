@@ -5,6 +5,11 @@ use super::lifecycle::{Lifecycle, LifecycleEnding, LifecycleEvent, Transition};
 use super::object::PropertyId;
 use super::property::{PropertyType, PropertyTypeDef};
 
+pub(super) type Definitions<'d, 'a> = (
+    &'d dyn Fn(&str) -> Option<&'a InterfaceDef>,
+    &'d [PropertyTypeDef],
+);
+
 pub(super) type InterfaceLifecycleCache<'a> =
     BTreeMap<&'a str, (BTreeMap<PropertyId, Lifecycle>, BTreeSet<PropertyId>)>;
 
@@ -143,10 +148,7 @@ fn compute_interface_enum_states<'a>(
 }
 
 pub(super) fn interface_effective_lifecycles<'a>(
-    (interfaces, property_types): (
-        &dyn Fn(&str) -> Option<&'a InterfaceDef>,
-        &[PropertyTypeDef],
-    ),
+    (interfaces, property_types): Definitions<'_, 'a>,
     owners: &[&'a InterfaceDef],
     target: &'a InterfaceDef,
     cache: &mut InterfaceLifecycleCache<'a>,
