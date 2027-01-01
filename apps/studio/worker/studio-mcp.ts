@@ -1,4 +1,5 @@
 import { StudioExecutor, executorTools, type ExecutorOptions } from "./studio-executor.ts"
+import { stripMcpHeaders, type McpFirewall } from "./mcp-firewall.ts"
 import { projectExecutor } from "./studio-executor-catalog.ts"
 import { purchasingRead, scopedPath } from "../exact/installed.ts"
 import { projectOntology } from "../exact/objects.ts"
@@ -60,13 +61,46 @@ function unavailable(category:"invalid"|"internal"|"visibility") {
 }
 
 export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:ResolveBoard, options?:ExecutorOptions):Host {
-  const executor = options && new StudioExecutor(options)
+  const firewall:McpFirewall|undefined = options?.firewall
+  const executor = options && new StudioExecutor(firewall ? {
+    ...options,principal:request=>firewall.actor(request),quotaPrincipal:request=>firewall.subject(request),
+  } : options)
   return {async fetch(request) {
+    if (firewall) request = stripMcpHeaders(request)
     const url = new URL(request.url)
-    if (url.origin !== "https://norn-host" || url.pathname !== "/v1/mcp" || request.method !== "POST")
+    const origin = firewall?.origin ?? "https://norn-host"
+    if (firewall) {
+      if (url.origin !== origin) return new Response(null,{status:404,headers:{"cache-control":"no-store"}})
+      if (request.method === "GET" && firewall.metadataPath(url.pathname)) return firewall.metadataResponse()
+      if (url.pathname !== "/v1/mcp") return new Response(null,{status:404,headers:{"cache-control":"no-store"}})
+      if (request.method !== "POST") return new Response(null,{status:405,headers:{"cache-control":"no-store",allow:"POST"}})
+      const admitted = await firewall.admit(request)
+      if (admitted instanceof Response) {
+        firewall.record({actor:"",clientId:"",method:"",name:"",catalogDigest:"",decision:"refuse"})
+        return admitted
+      }
+      request = admitted.request
+    } else if (url.origin !== origin || url.pathname !== "/v1/mcp" || request.method !== "POST")
       return host.fetch(request)
     const rpc:unknown = await request.clone().json().catch(() => null)
+    const audit = (method:string,name:string,catalogDigest:string,decision:"allow"|"refuse") => {
+      if (!firewall) return
+      firewall.record({actor:firewall.actor(request),clientId:firewall.client(request),method,name,catalogDigest,decision})
+    }
     if (!object(rpc) || rpc.jsonrpc !== "2.0" || !(typeof rpc.id === "string" || Number.isSafeInteger(rpc.id))) {
+      if (firewall && object(rpc) && rpc.jsonrpc === "2.0" && rpc.id === undefined && rpc.method === "notifications/initialized") {
+        const scopes = firewall.granted(request)
+        if (!firewall.methodScope(rpc.method,scopes)) {
+          audit("notifications/initialized","","","refuse")
+          return firewall.insufficient()
+        }
+        audit("notifications/initialized","","","allow")
+        return new Response(null,{status:202,headers:{"cache-control":"no-store"}})
+      }
+      if (firewall) {
+        audit(object(rpc) && typeof rpc.method === "string" ? rpc.method : "","","","refuse")
+        return Response.json(unavailable("invalid"),{status:400,headers:{"cache-control":"no-store"}})
+      }
       if (executor && (!object(rpc) || rpc.method === "tools/call" || rpc.method === "tools/list"))
         return Response.json(unavailable("invalid"),{status:400,headers:{"cache-control":"no-store"}})
       return host.fetch(request)
@@ -78,16 +112,50 @@ export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:Resolv
       const data = unavailable(code === -32602 ? "invalid" : "internal")
       return Response.json({jsonrpc:"2.0",id,error:{code,message:data.message,data}},{headers:{"cache-control":"no-store"}})
     }
+    if (firewall) {
+      const scopes = firewall.granted(request)
+      if (method === "initialize" || method === "ping") {
+        if (!firewall.methodScope(method,scopes)) {
+          audit(String(method),"","","refuse")
+          return firewall.insufficient()
+        }
+        audit(String(method),"","","allow")
+        return reply(method === "ping" ? {} : {protocolVersion:"2025-03-26",capabilities:{tools:{}},
+          serverInfo:{name:"norn-studio",version:"1"}})
+      }
+      if (method !== "tools/list" && method !== "tools/call") {
+        audit(typeof method === "string" ? method : "","","","refuse")
+        return refuse(-32602)
+      }
+    }
     if (method !== "tools/list" && method !== "tools/call") return host.fetch(request)
-    if (!object(params)) return executor ? refuse(-32602) : host.fetch(request)
+    if (!object(params)) {
+      audit(String(method),"","","refuse")
+      return executor ? refuse(-32602) : host.fetch(request)
+    }
     const name = params.name
-    if (executor && method === "tools/call" && !executorTools.some(t=>t.name === name)) return refuse(-32602)
+    if (executor && method === "tools/call" && !executorTools.some(t=>t.name === name)) {
+      audit("tools/call",typeof name === "string" ? name : "","","refuse")
+      return refuse(-32602)
+    }
+    if (firewall) {
+      const scopes = firewall.granted(request)
+      const allowed = method === "tools/list" ? scopes.includes("norn.mcp.read") : firewall.allows(name,scopes)
+      if (!allowed) {
+        audit(String(method),typeof name === "string" ? name : "",
+          typeof params.catalogDigest === "string" ? params.catalogDigest : "","refuse")
+        return firewall.insufficient()
+      }
+    }
     if (!executor && method === "tools/call" && !catalog.tools.some(t => t.name === name))
       return host.fetch(request)
     const authorization = request.headers.get("authorization")
     const org = url.searchParams.get("orgId"), env = url.searchParams.get("environmentId")
     if (!authorization || !/^(?:Bearer|bearer) [^\s]+$/.test(authorization) || !org || !env ||
-        url.searchParams.size !== 2 || org.includes("/") || env.includes("/")) return executor ? refuse(-32602) : host.fetch(request)
+        url.searchParams.size !== 2 || org.includes("/") || env.includes("/")) {
+      audit(String(method),typeof name === "string" ? name : "","","refuse")
+      return executor ? refuse(-32602) : host.fetch(request)
+    }
     const abort = new AbortController()
     if (executor) request = new Request(request,{signal:AbortSignal.any([request.signal,abort.signal])})
     const headers = {authorization,accept:"application/json","content-type":"application/json"}
@@ -143,12 +211,21 @@ export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:Resolv
       return {tools,catalogDigest,canExtend}
     }
     const base = await probe().catch(()=>refuse(-32603))
-    if (base instanceof Response) return base
-    if (!base.canExtend) return !executor && method === "tools/list" ? host.fetch(request) : refuse(-32602)
+    if (base instanceof Response) {
+      audit(String(method),typeof name === "string" ? name : "","","refuse")
+      return base
+    }
+    if (!base.canExtend) {
+      audit(String(method),typeof name === "string" ? name : "","","refuse")
+      return !executor && method === "tools/list" ? host.fetch(request) : refuse(-32602)
+    }
     const limit = params.limit ?? 32
     const cursor = params.cursor ?? undefined
     if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100 ||
-        (cursor !== undefined && typeof cursor !== "string")) return refuse(-32602)
+        (cursor !== undefined && typeof cursor !== "string")) {
+      audit(String(method),typeof name === "string" ? name : "","","refuse")
+      return refuse(-32602)
+    }
     const read = async () => {
       const body = await get("/v1/definitions").catch(error=>{
         if (error === absent) return null
@@ -206,12 +283,21 @@ export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:Resolv
         if (method === "tools/list") {
           const offset = cursor === undefined ? 0 : Number(cursor.split(":")[1])
           if (cursor !== undefined && (!Number.isInteger(offset) || offset <= 0 || offset >= executorTools.length ||
-              cursor !== catalogDigest + ":" + offset)) return refuse(-32602)
+              cursor !== catalogDigest + ":" + offset)) {
+            audit("tools/list","",typeof params.cursor === "string" ? params.cursor : "","refuse")
+            return refuse(-32602)
+          }
           const end = offset + limit
+          audit("tools/list","",catalogDigest,"allow")
           return reply({tools:executorTools.slice(offset,end),catalogDigest,
             ...(end < executorTools.length ? {nextCursor:catalogDigest + ":" + end} : {})})
         }
-        if (params.catalogDigest !== catalogDigest) return refuse(-32602)
+        if (params.catalogDigest !== catalogDigest) {
+          audit("tools/call",typeof name === "string" ? name : "",
+            typeof params.catalogDigest === "string" ? params.catalogDigest : "","refuse")
+          return refuse(-32602)
+        }
+        audit("tools/call",typeof name === "string" ? name : "",catalogDigest,"allow")
         called = true
         return success(await surface.call(name,params.arguments === undefined ? {} : params.arguments))
       }
@@ -225,19 +311,30 @@ export function withStudioTools(host:Host, catalog:Catalog, resolveBoard?:Resolv
       if (method === "tools/list") {
         const offset = typeof cursor === "string" ? Number(cursor.split(":")[1]) : 0
         if (cursor !== undefined && (!Number.isInteger(offset) || offset <= 0 || offset >= tools.length ||
-            cursor !== catalogDigest + ":" + offset)) return refuse(-32602)
+            cursor !== catalogDigest + ":" + offset)) {
+          audit("tools/list","",typeof cursor === "string" ? cursor : "","refuse")
+          return refuse(-32602)
+        }
         const end = offset + limit
+        audit("tools/list","",catalogDigest,"allow")
         return reply({tools:tools.slice(offset,end),catalogDigest,
           ...(board ? {boardTools:extra.map(t=>t.name).filter(boardTool)} : {}),
           ...(end < tools.length ? {nextCursor:catalogDigest + ":" + end} : {})})
       }
       if (!defs || !extra.some(t=>t.name === name) ||
-          ((boardTool(name) || params.catalogDigest !== undefined) && params.catalogDigest !== catalogDigest))
+          ((boardTool(name) || params.catalogDigest !== undefined) && params.catalogDigest !== catalogDigest)) {
+        audit("tools/call",typeof name === "string" ? name : "",
+          typeof params.catalogDigest === "string" ? params.catalogDigest : "","refuse")
         return refuse(-32602)
+      }
+      audit("tools/call",typeof name === "string" ? name : "",catalogDigest,"allow")
       called = true
       return success(await studio(name,params.arguments === undefined ? {} : params.arguments))
     } catch {
-      if (!called) return refuse(-32603)
+      if (!called) {
+        audit(String(method),typeof name === "string" ? name : "","","refuse")
+        return refuse(-32603)
+      }
       const data = unavailable("visibility")
       return reply({isError:true,structuredContent:data,content:[{type:"text",text:data.message}]})
     }

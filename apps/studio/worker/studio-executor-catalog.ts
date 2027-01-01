@@ -7,8 +7,11 @@ import { boardTool } from "./studio-board-mcp.ts"
 export type Data = Record<string,unknown>
 export const record = (v:unknown):v is Data => !!v && typeof v === "object" && !Array.isArray(v)
 export function refuse():never { throw Error("Unavailable executor operation") }
+export class OutcomeChoiceRequired extends Error {
+  constructor() { super("Outcome choice required") }
+}
+export type Outcome = "closed" | {open:string}
 type Send = (path:string,body?:Data)=>Promise<Data>
-const assistantResultReason = "Result for an assistant acting for me"
 
 class RouteUnavailable extends Error {
   readonly code: unknown
@@ -27,16 +30,27 @@ async function refusedCode(response:Response) {
   return record(answer) && record(answer.refusal) ? answer.refusal.code : null
 }
 
-async function saveAction(send:Send,route:string,call:Data) {
-  try { return await send(route,call) } catch(error) {
-    if (!(error instanceof RouteUnavailable) || error.code !== "action.outcome_choice_required") throw error
-    return send(route,{...call,outcome:{open:assistantResultReason}})
+function outcomeBody(outcome:unknown):Outcome|undefined {
+  if (outcome === undefined) return
+  if (outcome === "closed") return "closed"
+  if (record(outcome) && Object.keys(outcome).length === 1 && typeof outcome.open === "string" &&
+      outcome.open.trim() && outcome.open.length <= 240) return {open:outcome.open}
+  refuse()
+}
+
+async function saveAction(send:Send,route:string,call:Data,outcome:unknown) {
+  const chosen = outcomeBody(outcome)
+  try { return await send(route,chosen === undefined ? call : {...call,outcome:chosen}) }
+  catch(error) {
+    if (error instanceof RouteUnavailable && error.code === "action.outcome_choice_required" && chosen === undefined)
+      throw new OutcomeChoiceRequired()
+    throw error
   }
 }
 
 type Installed = ReturnType<typeof installedCatalog>
 type Tool = Data & {name:string}
-type Execute = (input:Data,key:string)=>Promise<unknown>
+type Execute = (input:Data,key:string,outcome?:unknown)=>Promise<unknown>
 type Entry = {
   path:string
   summary:string
@@ -209,8 +223,8 @@ async function catalog(defs:Installed|null,native:Tool[],extra:Tool[],send:Send,
     const entry:Entry = {path:"tools."+id,summary:title+(paths.length ? " dispatches "+paths.join(", ") : ""),
       inputSchema:payload.inputSchema,outputSchema:schema({receiptHash:{type:"string"},
         output:record(payload.outputSchema) ? payload.outputSchema : {type:"object"}}),
-      requiresConfirmation:true,authorize,async run(args,idempotencyKey) {
-        const result = await saveAction(send,route,{...args,idempotencyKey})
+      requiresConfirmation:true,authorize,async run(args,idempotencyKey,outcome) {
+        const result = await saveAction(send,route,{...args,idempotencyKey},outcome)
         if (result.ok !== true || !record(result.output) || typeof result.receiptHash !== "string" ||
             !/^sha256:[a-f0-9]{64}$/.test(result.receiptHash)) refuse()
         return {receiptHash:result.receiptHash,output:result.output}
