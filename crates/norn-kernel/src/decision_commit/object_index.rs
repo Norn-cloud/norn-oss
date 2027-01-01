@@ -73,10 +73,10 @@ impl<'a> TypeCatalog<'a> {
             .get_or_init(|| self.derive_interface_holders())
             .as_ref()
             .map_err(Clone::clone)?;
-        Ok(holders
+        holders
             .get(interface.as_str())
             .map(Vec::as_slice)
-            .unwrap_or_default())
+            .ok_or_else(|| interface.clone())
     }
 
     fn derive_interface_holders(
