@@ -196,7 +196,7 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "ab7f537f230947949ff8210a5c9a446c9a0498444319e65c47aa66ba900c6290",
-      "formal/spock/validate_traces.mjs": "37453f6ea684ecfa47a1d2b86d718003e0ddb34d727e6a3053c3a5a483dbaffa"
+      "formal/spock/validate_traces.mjs": "e087c1ae830b7140e185724e7fafff9a413a087cf871cdf5008102ed35027828"
     }
   },
   "timerRetryCorrespondence": {
@@ -209,9 +209,10 @@
       "crates/norn-cell-rivet/src/alarm.rs": "1af81be644de848db97401298b5d1a32f8edbce46fc21f0ea52dc1f50721e6dc",
       "crates/norn-api/src/actions/timers.rs": "24333b29090c01ae20209b10ef3922fb57fcf3d585f0e9678b672198a25fcf65",
       "crates/norn-cell/src/host/helpers.rs": "5745f43a35daaeb02f16b5f49d3ac346e5f3fe828aea0704d6eec0fd7c305782",
-      "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"
+      "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0",
+      "formal/spock/timer_guard.spock": "4311ca7e06e16cebfe06d0aad6106aef0b0396816f85ccd6fca1a979178cb75f"
     },
-    "limits": "One-second ticks, zero or one second of lag, at most one interrupted turn with a one-second pause or one transient expiry failure. The target can miss one full window before each attempt. Two dispatches take at most two seconds, with up to five seconds of retry delay and two more dispatches after a fault. Weak fairness assumes enabled turns eventually run. The production default budget is 64. Held timers, SQL execution, clock rollback and durable wake delivery are outside this finite check. The alarm source pin tracks drift only."
+    "limits": "One-second ticks, zero or one second of lag, at most one interrupted turn with a one-second pause or one transient expiry failure. The target can miss one full window before each attempt. Two dispatches take at most two seconds, with up to five seconds of retry delay and two more dispatches after a fault. Weak fairness assumes enabled turns eventually run. The production default budget is 64. Held timers, SQL execution, clock rollback and durable wake delivery are outside this finite check. The alarm source pin tracks drift only. timer_guard.spock checks the order in which a hosted save, its stored wake and the engine's alarm are written, with a kill at any step. It assumes that the engine has received an alarm once a later storage request on the same connection is answered, and that a storage step takes less time than the gap between a wake and its backup."
   },
   "exactArithmeticCorrespondence": {
     "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",
