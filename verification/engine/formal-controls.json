@@ -2156,7 +2156,7 @@
     },
     {
       "name": "read-the-wrong-search-bit",
-      "law": "hidden-counts-and-rank",
+      "law": "information-flow",
       "module": "crates/norn-cell/src/search/bits_core.rs",
       "function": "has_bit",
       "before": "    word & (1_u64 << bit) != 0",
@@ -2164,7 +2164,7 @@
     },
     {
       "name": "mark-every-search-record",
-      "law": "hidden-counts-and-rank",
+      "law": "information-flow",
       "module": "crates/norn-cell/src/search/bits_core.rs",
       "function": "with_bit",
       "before": "    word | (1_u64 << bit)",
@@ -2172,7 +2172,7 @@
     },
     {
       "name": "filter-adds-hidden-records",
-      "law": "hidden-counts-and-rank",
+      "law": "information-flow",
       "module": "crates/norn-cell/src/search/bits_core.rs",
       "function": "in_both",
       "before": "    left & right",
@@ -2180,7 +2180,7 @@
     },
     {
       "name": "merge-drops-matching-records",
-      "law": "hidden-counts-and-rank",
+      "law": "feature-completeness",
       "module": "crates/norn-cell/src/search/bits_core.rs",
       "function": "in_either",
       "before": "    left | right",
