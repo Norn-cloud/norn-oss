@@ -151,7 +151,10 @@ sha256sum --check SHA256SUMS
 tar -xzf norn-cell-rivet-linux-x86_64.tar.gz norn-cell-rivet
 ```
 
-For a source build, run `cargo build --locked --release --bin norn-cell-rivet`
+The same archive holds `norn-homes`, the operator program for certificates and
+forks. Extract it on the operator machine only.
+
+For a source build, run `cargo build --locked --release --bins`
 inside `crates/norn-cell-rivet`. That workspace selects Rivet's SQLite library
 and loads the VFS flags from its own `.cargo/config.toml`.
 
@@ -187,6 +190,47 @@ at `POST /v1/cell/definitions:plan` and apply against the returned base version
 at `POST /v1/cell/definitions:apply`. Submit `ids`, `input` and `idempotencyKey`
 to `POST /v2/actions/{actionId}`. Use `/preflight` on that route to preview.
 Object and view reads remain under `/v1`.
+
+## Home certificates and forks
+
+A copy of a cell's database holds the same timers and queued work as the cell.
+To keep a copy from acting, a cell runs timers and sends work only while it
+holds a certificate that names its own actor, organization, environment and
+engine. Keys are kept outside the runner. Run `norn-homes` on an operator
+machine, never beside the runner.
+
+| Runner setting | Meaning |
+| --- | --- |
+| `NORN_HOME_DEPLOYMENT` | A name for this engine. Choose a new one after you restore or clone the whole engine. |
+| `NORN_HOME_KEYS` | The base64 public key from `norn-homes SETTINGS key`, and during a key change the previous one after a comma. |
+| `NORN_HOME_ENFORCED` | `true`: refuse to act without a certificate. The runner does not start without a name and a key. `false` or unset: a cell that has none acts as before, and no forks can be made. |
+
+`SETTINGS` is a JSON file with `endpoint`, `deployment`, `signingKey` (32 random
+bytes in base64) and optionally `namespace`, `token` and `askAgainMs`.
+
+Introduce certificates in this order:
+
+1. Set the name and the key on every runner and restart them.
+2. Run `norn-homes SETTINGS watch` and leave it running. It certifies every
+   cell and agent, and each new one within seconds.
+3. When `norn-homes SETTINGS sweep` prints nothing, set `NORN_HOME_ENFORCED=true`.
+
+With enforcement on, a new cell answers 503 until `watch` has certified it. A
+runner that does not enforce certificates refuses to fork.
+
+| Command | Result |
+| --- | --- |
+| `norn-homes SETTINGS fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS]` | Makes a fork. `WORLD` is 32 random hex digits. Running it again returns the same fork. |
+| `norn-homes SETTINGS list ORG/ENV` | Lists the cell's forks and their stage. |
+| `norn-homes SETTINGS discard ORG/ENV WORLD` | Deletes a fork for good. Its `WORLD` cannot be used again. |
+
+`watch` also finishes forks that were cut off half way and deletes those past
+their keeping time. It asks an unchanged cell again every ten minutes
+(`askAgainMs`), so a request whose client died early is finished within that time. It reports
+copies nobody asked for, and forks whose source cell was deleted, and leaves them
+in place. Keeping times are stored in the source, so a fork whose source is gone
+stays until you discard it.
+Nobody can read or write a hosted fork yet.
 
 ## RivetKit upgrades
 

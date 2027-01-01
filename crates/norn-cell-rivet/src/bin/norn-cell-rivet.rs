@@ -9,6 +9,7 @@ use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::actor::{install_live_updates, install_pseudonym_secret, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
+use norn_cell_rivet::home::{HomeTrust, install_home_trust};
 use norn_cell_rivet::readiness::Probe;
 use norn_cell_rivet::router::{Router, app};
 use norn_cell_rivet::services::{StorageServices, switch};
@@ -94,6 +95,9 @@ async fn main() -> Result<()> {
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let resolver = Arc::new(principal_resolver);
     install_resolver(Arc::clone(&resolver));
+    if let Some(trust) = HomeTrust::from_lookup(|key| std::env::var(key).ok())? {
+        install_home_trust(trust);
+    }
     let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY")
         .map(|_set| "NORN_CHECKPOINT_KEY has no effect on hosted cells");
     let unused_git = std::env::var_os("NORN_GIT_HOSTING_ENABLED").map(

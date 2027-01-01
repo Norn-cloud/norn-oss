@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::home::{CertRetry, MainExecution};
 use known::{Known, Step, Wake};
 
 #[doc = "`pub const WAKE_ACTION: &str`"]
@@ -115,19 +116,18 @@ struct RivetHost<A: Actor> {
 }
 
 #[async_trait::async_trait]
-impl<A: Actor> WakeEvents for RivetHost<A> {
+impl<A: Actor> WakeEvents for Ctx<A> {
     async fn insert(&self, at: i64) -> Result<String> {
-        self.ctx
-            .schedule()
+        self.schedule()
             .at(at, WAKE_ACTION, &[])
             .await
             .context("arm the alarm trigger")
     }
 
     async fn cancel_except(&self, kept: &[String]) -> Result<()> {
-        for event in self.ctx.schedule().list().await? {
+        for event in self.schedule().list().await? {
             if event.action == WAKE_ACTION && !kept.contains(&event.id) {
-                self.ctx.schedule().cancel(&event.id).await?;
+                self.schedule().cancel(&event.id).await?;
             }
         }
         Ok(())
@@ -137,11 +137,11 @@ impl<A: Actor> WakeEvents for RivetHost<A> {
 #[async_trait::async_trait]
 impl<A: Actor> AlarmSchedule for RivetHost<A> {
     async fn arm_trigger(&self, at: i64) -> Result<i64> {
-        arm(self, at, self.now()).await
+        arm(&self.ctx, at, self.now()).await
     }
 
     async fn add_trigger(&self, at: i64) -> Result<()> {
-        self.insert(at).await.map(drop)
+        self.ctx.insert(at).await.map(drop)
     }
 }
 
@@ -172,7 +172,7 @@ impl<A: Actor> AlarmHost for RivetHost<A> {
     }
 
     async fn disarm(&self) -> Result<()> {
-        self.cancel_except(&[]).await
+        self.ctx.cancel_except(&[]).await
     }
 
     async fn keep_scope(&self, scope: &str) -> Result<()> {
@@ -220,6 +220,10 @@ pub(crate) struct Covered(());
 pub struct HandedOver(Result<()>);
 
 impl HandedOver {
+    pub(crate) const fn nothing() -> Self {
+        Self(Ok(()))
+    }
+
     pub(crate) fn told(self) -> Result<()> {
         self.0
     }
@@ -370,7 +374,7 @@ impl Alarm {
             .take()
     }
 
-    fn host<A: Actor>(&self, ctx: &Ctx<A>) -> RivetHost<A> {
+    fn host<A: Actor>(&self, ctx: &Ctx<A>, _main: &MainExecution) -> RivetHost<A> {
         RivetHost {
             ctx: ctx.clone(),
             tables: self.tables.clone(),
@@ -381,13 +385,18 @@ impl Alarm {
         Wake::enter(&self.known)
     }
 
-    pub(crate) async fn start<A, W, Wanted>(self: &Arc<Self>, ctx: &Ctx<A>, wanted: W) -> Result<()>
+    pub(crate) async fn start<A, W, Wanted>(
+        self: &Arc<Self>,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+        wanted: W,
+    ) -> Result<()>
     where
         A: Actor,
         W: Fn() -> Wanted + Send + Sync + 'static,
         Wanted: Future<Output = Result<Option<i64>>> + Send + 'static,
     {
-        self.start_on(self.host(ctx), wanted).await
+        self.start_on(self.host(ctx, main), wanted).await
     }
 
     async fn start_on<H, W, Wanted>(self: &Arc<Self>, host: H, wanted: W) -> Result<()>
@@ -407,8 +416,12 @@ impl Alarm {
         Ok(())
     }
 
-    pub(crate) async fn before_sleep<A: Actor>(&self, ctx: &Ctx<A>) -> HandedOver {
-        self.before_sleep_on(&self.host(ctx)).await
+    pub(crate) async fn before_sleep<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+    ) -> HandedOver {
+        self.before_sleep_on(&self.host(ctx, main)).await
     }
 
     async fn before_sleep_on(&self, host: &impl AlarmHost) -> HandedOver {
@@ -564,9 +577,13 @@ impl Alarm {
         Self::arm_row(armed, row, sched).await
     }
 
-    #[doc = "`pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
-        self.set_earliest_on(&self.host(ctx), at).await
+    pub(crate) async fn set_earliest<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+        at: i64,
+    ) -> Result<()> {
+        self.set_earliest_on(&self.host(ctx, main), at).await
     }
 
     async fn set_earliest_on(&self, host: &impl AlarmHost, at: i64) -> Result<()> {
@@ -596,8 +613,14 @@ impl Alarm {
         Ok(())
     }
 
-    pub(crate) async fn guard<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<Covered> {
-        self.guard_on(&self.host(ctx), scope).await
+    pub(crate) fn guard<A: Actor>(
+        self: &Arc<Self>,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+        scope: String,
+    ) -> impl Future<Output = Result<Covered>> + Send + 'static + use<A> {
+        let (alarm, host) = (Arc::clone(self), self.host(ctx, main));
+        async move { alarm.guard_on(&host, &scope).await }
     }
 
     async fn guard_on(&self, host: &impl AlarmHost, scope: &str) -> Result<Covered> {
@@ -648,9 +671,8 @@ impl Alarm {
         Ok(())
     }
 
-    #[doc = "`pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
-        self.delete_on(&self.host(ctx)).await
+    pub(crate) async fn delete<A: Actor>(&self, ctx: &Ctx<A>, main: &MainExecution) -> Result<()> {
+        self.delete_on(&self.host(ctx, main)).await
     }
 
     async fn delete_on(&self, host: &impl AlarmHost) -> Result<()> {
@@ -666,13 +688,13 @@ impl Alarm {
         Ok(())
     }
 
-    #[doc = "`pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
-        self.resync_on(&self.host(ctx), None).await
-    }
-
-    pub(crate) async fn resync_after_write<A: Actor>(&self, ctx: &Ctx<A>, now: i64) -> Result<()> {
-        self.resync_on(&self.host(ctx), Some(now)).await
+    pub(crate) async fn resync_after_write<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+        now: i64,
+    ) -> Result<()> {
+        self.resync_on(&self.host(ctx, main), Some(now)).await
     }
 
     async fn resync_on(&self, host: &impl AlarmHost, now: Option<i64>) -> Result<()> {
@@ -688,6 +710,7 @@ impl Alarm {
     pub(crate) async fn fire<A: Actor, F, Fut>(
         &self,
         ctx: &Ctx<A>,
+        main: &MainExecution,
         wake: Wake,
         now: i64,
         handler: F,
@@ -696,7 +719,8 @@ impl Alarm {
         F: FnOnce(Delivery) -> Fut,
         Fut: Future<Output = Result<Option<i64>>>,
     {
-        self.fire_on(&self.host(ctx), wake, now, handler).await
+        self.fire_on(&self.host(ctx, main), wake, now, handler)
+            .await
     }
 
     async fn fire_on<F, Fut>(
@@ -749,9 +773,10 @@ impl Alarm {
     pub(crate) async fn or_call_back<A: Actor, T>(
         &self,
         ctx: &Ctx<A>,
+        main: &MainExecution,
         work: impl Future<Output = Result<T>>,
     ) -> Result<T> {
-        Self::or_call_back_on(&self.host(ctx), work).await
+        Self::or_call_back_on(&self.host(ctx, main), work).await
     }
 
     async fn or_call_back_on<T>(
@@ -919,10 +944,14 @@ impl Alarm {
         })
     }
 
-    #[doc = "`pub async fn keep_scope<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn keep_scope<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<()> {
+    pub(crate) async fn keep_scope<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        main: &MainExecution,
+        scope: &str,
+    ) -> Result<()> {
         let _held = self.lock.lock().await;
-        self.host(ctx).keep_scope(scope).await
+        self.host(ctx, main).keep_scope(scope).await
     }
 
     #[doc = "`pub async fn forget_scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
@@ -945,6 +974,27 @@ async fn arm(events: &impl WakeEvents, at: i64, now: i64) -> Result<i64> {
     let kept = [last, events.insert(backup).await?, events.insert(at).await?];
     events.cancel_except(&kept).await?;
     Ok(backup)
+}
+
+const CERTIFICATE_RETRY_MS: i64 = 30_000;
+
+pub(crate) async fn wait_for_certificate<A: Actor>(ctx: &Ctx<A>, _retry: &CertRetry) -> Result<()> {
+    let now = i64::try_from(crate::actor::now_ms()).unwrap_or(i64::MAX);
+    let _backup = arm(ctx, now.saturating_add(CERTIFICATE_RETRY_MS), now).await?;
+    Ok(())
+}
+
+pub(crate) async fn forget_copied_alarm<A: Actor>(ctx: &Ctx<A>) -> Result<()> {
+    let tables = Tables::default();
+    if Alarm::exists(&tables, ctx.sql()).await? {
+        ctx.sql()
+            .run("DELETE FROM _norn_host_alarm WHERE id = 1", None)
+            .await?;
+        ctx.sql()
+            .run("DELETE FROM _norn_host_scope WHERE id = 1", None)
+            .await?;
+    }
+    ctx.cancel_except(&[]).await
 }
 
 #[cfg(test)]
