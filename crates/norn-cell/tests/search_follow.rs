@@ -19,6 +19,7 @@ type Held = BTreeMap<Key, Texts>;
 
 const SCOPE: &str = "org_demo/dev";
 const KINDS: [&str; 4] = ["shelf.Note", "shelf.Memo", "shelf.Shut", "shelf.Tag"];
+const TAGS: [&str; 2] = ["shelf.Tag", "shelf.Pin"];
 const RECORDS: usize = 20;
 const MOST_ANSWERS: usize = 1_000;
 const MOST_OF_ONE: usize = 262_144 + 1_024;
@@ -38,6 +39,7 @@ fn model(tags_marked: bool) -> Outcome<Model> {
         {"name": "shelf.Memo", "extends": "shelf.Note", "properties": [text("body")]},
         {"name": "shelf.Shut", "properties": [text("title")], "markings": ["pii.contact"]},
         {"name": "shelf.Tag", "properties": [marked("title", tags_marked)]},
+        {"name": "shelf.Pin", "extends": "shelf.Tag", "properties": []},
     ]))?;
     Ok(Model::from_definitions(&types, &[])?)
 }
@@ -122,11 +124,11 @@ fn kind(record: usize) -> &'static str {
 
 fn kind_now(tc: &TestCase, record: usize, held: &Held) -> &'static str {
     let holds = |kind: &str| held.contains_key(&(kind.to_owned(), key(record)));
-    let notes = KINDS.iter().copied().take(2);
+    let tags = TAGS.into_iter();
     match kind(record) {
-        "shelf.Note" => notes.clone().find(|kind| holds(kind)).unwrap_or_else(|| {
+        "shelf.Tag" => tags.clone().find(|kind| holds(kind)).unwrap_or_else(|| {
             let skipped = draw(tc, 0..2_usize);
-            notes.clone().nth(skipped).unwrap_or("shelf.Note")
+            tags.clone().nth(skipped).unwrap_or("shelf.Tag")
         }),
         other => other,
     }
@@ -268,7 +270,7 @@ impl Index {
     fn holds_exactly(&self, world: &World) -> Outcome<()> {
         let mut wanted = BTreeMap::new();
         for (place, fields) in &world.held() {
-            if place.0 == "shelf.Shut" || (world.marked && place.0 == "shelf.Tag") {
+            if place.0 == "shelf.Shut" || (world.marked && TAGS.contains(&place.0.as_str())) {
                 continue;
             }
             let version = world.store.read().version(MAIN_WORLD, &place.0, &place.1)?;
