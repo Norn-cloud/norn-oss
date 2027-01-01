@@ -25,7 +25,7 @@
     "crates/norn-checker/src/feature_reachability/rank_core.rs",
     "crates/norn-checker/src/ifc/flow_core.rs",
     "crates/norn-checker/src/ifc/v2/coverage_core.rs",
-    "crates/norn-checker/src/ifc/v2/query_match_core.rs",
+    "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
     "crates/norn-checker/src/obligations/frame_core.rs",
     "crates/norn-checker/src/obligations/translation_text_core.rs",
     "crates/norn-core/src/fuel_core.rs",

@@ -215,94 +215,44 @@ fn classified_projection(file: &syn::File) -> bool {
         })?)
     }",
         )
-        && classified_query_path(file)
-}
-
-fn classified_query_path(file: &syn::File) -> bool {
-    same_body(
-        file,
-        "classified_fields",
-        r"{
-        if check.held || !self.permits_identity(check)? { return Ok(None); }
-        let rec = check.record;
-        let Some(markings) = check.markings.as_ref() else { return Ok(None); };
-        let mut table = MarkingTable::new();
-        let raw_fields = rec.values.iter().map(|(f, v)| RowField {
-            key: f.clone(),
-            value: Some(owned_runtime_query_value(v.clone())),
-            runtime_markings: markings
-                .get(f)
-                .map(|ids| table.encode_strs(ids.iter().map(String::as_str))),
-            static_markings: Some(Vec::new()),
-        }).collect();
-        let clearance = table.clearance_table(|id| self.permits(std::iter::once(id)));
-        Ok(Some((raw_fields, clearance)))
-    }",
-    ) && same_body(
-        file,
-        "project_disclosed_row",
-        r"{
-        let fields = project_row(raw_fields, clearance)
-            .into_iter()
-            .map(|p| (p.key, DisclosedField(into_runtime_value(p.value))))
-            .collect();
-        DisclosedRow {
-            object_type: record.object_type.clone(),
-            id: record.id.clone(),
-            fields,
+        && same_body(
+            file,
+            "project_classified",
+            r"{
+        if check.held || !self.permits_identity(check)? {
+            return Ok(None);
         }
-    }",
-    ) && same_body(
-        file,
-        "project_classified",
-        r"{
-        let Some((raw_fields, clearance)) = self.classified_fields(check)? else {
+        let rec = check.record;
+        let Some(markings) = check.markings.as_ref() else {
             return Ok(None);
         };
-        Ok(Some(project_disclosed_row(
-            check.record,
-            raw_fields,
-            &clearance,
-        )))
+        let fields: Vec<_> = rec
+            .values
+            .iter()
+            .map(|(name, value)| RowField {
+                key: name.as_str(),
+                value,
+                markings: markings
+                    .get(name)
+                    .map(|ids| ids.iter().map(String::as_str).collect()),
+            })
+            .collect();
+        let shown = project_row(&fields, |id: &&str| self.permits([*id]));
+        let matched = matches_filter(filter, |name| {
+            shown
+                .iter()
+                .find_map(|(key, value)| (*key == name).then_some(*value))
+        });
+        Ok(matched.then(|| DisclosedRow {
+            object_type: rec.object_type.clone(),
+            id: rec.id.clone(),
+            fields: shown
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), DisclosedField(value.clone())))
+                .collect(),
+        }))
     }",
-    ) && same_body(
-        file,
-        "project_page",
-        r"{
-        if !self.reader.model().has_type(object_type) {
-            return Err(CellError::UnknownObjectType(object_type.to_owned()));
-        }
-        let filter_terms = runtime_filter_terms(filter);
-        let (mut rows, mut cursor) = (Vec::new(), after.map(str::to_owned));
-        while rows.len() < limit {
-            let page = self
-                .reader
-                .list_after(MAIN_WORLD, object_type, cursor.as_deref(), SCAN_PAGE)?;
-            let Some(last) = page.last() else { break };
-            cursor = Some(last.id.clone());
-            let done = page.len() < SCAN_PAGE;
-            let classified = self
-                .reader
-                .classified_records(MAIN_WORLD, &page.iter().collect::<Vec<_>>())?;
-            for check in &classified {
-                let Some((raw_fields, clearance)) = self.classified_fields(check)? else {
-                    continue;
-                };
-                if !filter_matches_runtime_terms(&raw_fields, &filter_terms, &clearance) {
-                    continue;
-                }
-                rows.push(project_disclosed_row(check.record, raw_fields, &clearance));
-                if rows.len() == limit {
-                    return Ok(rows);
-                }
-            }
-            if done {
-                break;
-            }
-        }
-        Ok(rows)
-    }",
-    )
+        )
 }
 
 fn queried_withheld(file: &syn::File) -> bool {
@@ -687,145 +637,66 @@ mod tests {
         )));
     }
 
-    fn assert_single_occurrence_mutants(
-        source: &str,
-        matches: impl Fn(&str) -> bool,
-        mutants: &[(&str, &str)],
-    ) {
-        assert!(matches(source));
-        for &(old, new) in mutants {
-            assert_eq!(source.matches(old).count(), 1, "{old}");
-            let mutant = source.replacen(old, new, 1);
-            assert_ne!(source, mutant, "{old}");
-            assert!(!matches(&mutant), "{old}");
-        }
-    }
-
     #[test]
     fn projection_keeps_occurrence_and_field_checks_on_the_classified_record() {
         let source = include_str!("../../../../../../crates/norn-cell/src/disclosure/mod.rs");
-        assert_single_occurrence_mutants(
-            source,
-            |s| super::classified_projection(&parsed(s)),
-            &[
-                (
-                    concat!(
-                        "records: &[&'r ObjectRecord],\n",
-                        "    ) -> Result<Vec<ClassifiedRecord<'r, ReadMarkings>>, CellError> {\n",
-                        "        authority\n",
-                        "            .check(self, DisclosureRole::Read)",
-                    ),
-                    concat!(
-                        "records: &[&'r ObjectRecord],\n",
-                        "    ) -> Result<Vec<ClassifiedRecord<'r, ReadMarkings>>, CellError> {\n",
-                        "        authority\n",
-                        "            .check(self, DisclosureRole::Declassify)",
-                    ),
-                ),
-                (
-                    concat!(
-                        "reveals: Some(reveals),\n",
-                        "                role: DisclosureRole::Read,\n",
-                        "            };\n",
-                        "            let checks = projection.reader.classified_records",
-                    ),
-                    concat!(
-                        "reveals: None,\n",
-                        "                role: DisclosureRole::Read,\n",
-                        "            };\n",
-                        "            let checks = projection.reader.classified_records",
-                    ),
-                ),
-                (
-                    "classified_records(MAIN_WORLD, records)",
-                    "classified_records(MAIN_WORLD, old)",
-                ),
-                (
-                    "projection.permitted_markings(&check)?",
-                    "projection.deciding_markings(&check)?",
-                ),
-                ("check.held && markings.is_some()", "check.held"),
-                (".zip(deciding)", ".zip(prior)"),
-                (
-                    "ReadMarkings { fields, deciding }",
-                    "ReadMarkings { fields, deciding: BTreeSet::new() }",
-                ),
-                ("&check.record.scope", "&other.scope"),
-                ("check.occurrence.clone()", "prior.occurrence.clone()"),
-                (
-                    ".filter(|deciding| self.permits(deciding.iter().map(String::as_str)))",
-                    "",
-                ),
-                ("markings.get(&property)", "prior.get(&property)"),
-                ("deciding.extend(ids.iter().cloned());", ""),
-                ("self.permitted_markings(check)?.is_some()", "true"),
-                ("&self.deciding\n", "&self.other\n"),
-                ("markings.values().flatten()", "prior.values().flatten()"),
-                (
-                    "identity_properties(&rec.object_type)",
-                    "identity_properties(&other.object_type)",
-                ),
-                ("!check.held &&", "true &&"),
-                ("row.version != version", "false"),
-            ],
-        );
-    }
-
-    #[test]
-    fn classified_query_path_pins_projection_and_filter_independently() {
-        let source = include_str!("../../../../../../crates/norn-cell/src/disclosure/mod.rs");
-        assert_single_occurrence_mutants(
-            source,
-            |s| super::classified_projection(&parsed(s)),
-            &[
-                ("check.held ||", "false ||"),
-                (".get(f)", ".get(another)"),
-                (
-                    ".map(|ids| table.encode_strs(ids.iter().map(String::as_str)))",
-                    ".map(|_| Vec::new())",
-                ),
-                (
-                    "table.clearance_table(|id| self.permits(std::iter::once(id)))",
-                    "Vec::new()",
-                ),
-                (
-                    "project_row(raw_fields, clearance)",
-                    "project_row(raw_fields, &[])",
-                ),
-                (
-                    concat!(
-                        "Ok(Some(project_disclosed_row(\n",
-                        "            check.record,\n",
-                        "            raw_fields,\n",
-                        "            &clearance,\n",
-                        "        )))",
-                    ),
-                    "Ok(Some(project_disclosed_row(check.record, raw_fields, &[])))",
-                ),
-                (
-                    concat!(
-                        "let Some((raw_fields, clearance)) = ",
-                        "self.classified_fields(check)? else {\n",
-                        "                    continue;\n",
-                        "                };",
-                    ),
-                    "let (raw_fields, clearance) = (Vec::new(), Vec::new());",
-                ),
-                (
-                    concat!(
-                        "if !filter_matches_runtime_terms(",
-                        "&raw_fields, &filter_terms, &clearance) {\n",
-                        "                    continue;\n",
-                        "                }",
-                    ),
-                    "let _ = &filter_terms;",
-                ),
-                (
-                    "rows.push(project_disclosed_row(check.record, raw_fields, &clearance));",
-                    "rows.push(project_disclosed_row(check.record, raw_fields, &[]));",
-                ),
-            ],
-        );
+        let matches = |s: &str| super::classified_projection(&parsed(s));
+        assert!(matches(source));
+        for (old, new) in [
+            (
+                "check(self, DisclosureRole::Read)",
+                "check(self, DisclosureRole::Declassify)",
+            ),
+            ("reveals: Some(reveals)", "reveals: None"),
+            (
+                "classified_records(MAIN_WORLD, records)",
+                "classified_records(MAIN_WORLD, old)",
+            ),
+            (
+                "projection.permitted_markings(&check)?",
+                "projection.deciding_markings(&check)?",
+            ),
+            ("check.held && markings.is_some()", "check.held"),
+            (".zip(deciding)", ".zip(prior)"),
+            (
+                "ReadMarkings { fields, deciding }",
+                "ReadMarkings { fields, deciding: BTreeSet::new() }",
+            ),
+            ("&check.record.scope", "&other.scope"),
+            ("check.occurrence.clone()", "prior.occurrence.clone()"),
+            (
+                ".filter(|deciding| self.permits(deciding.iter().map(String::as_str)))",
+                "",
+            ),
+            ("markings.get(&property)", "prior.get(&property)"),
+            ("deciding.extend(ids.iter().cloned());", ""),
+            ("self.permitted_markings(check)?.is_some()", "true"),
+            ("&self.deciding\n", "&self.other\n"),
+            ("markings.values().flatten()", "prior.values().flatten()"),
+            (
+                "identity_properties(&rec.object_type)",
+                "identity_properties(&other.object_type)",
+            ),
+            ("check.held ||", "false ||"),
+            ("!check.held &&", "true &&"),
+            ("row.version != version", "false"),
+            (".get(name)\n", ".get(another)\n"),
+            (
+                ".map(|ids| ids.iter().map(String::as_str).collect())",
+                ".map(|_| Vec::new())",
+            ),
+            ("self.permits([*id])", "true"),
+            (
+                "matches_filter(filter, |name|",
+                "matches_filter(other, |name|",
+            ),
+            ("matched.then(||", "true.then(||"),
+            ("fields: shown", "fields: fields"),
+        ] {
+            let mutant = source.replace(old, new);
+            assert_ne!(source, mutant, "{old}");
+            assert!(!matches(&mutant), "{old}");
+        }
     }
 
     #[test]

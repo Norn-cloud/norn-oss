@@ -1,11 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use norn_checker::ifc::v2::query_match::{
-    ClassifiedFields, MarkingTable, RowField, filter_matches_runtime_terms, into_runtime_value,
-    owned_runtime_query_value, runtime_filter_terms,
-};
-use norn_checker::ifc::v2::query_match_core::project_row;
+use norn_checker::ifc::v2::row_projection::{RowField, matches_filter, project_row};
 use norn_ir::{ArtifactEnvelope, MarkingId, MarkingIr, RuntimeValue};
 use serde::Serialize;
 
@@ -335,7 +331,9 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
             let [check] = checks.as_slice() else {
                 return Ok(None);
             };
-            Ok(projection.project_classified(check)?.map(DisclosedObject))
+            Ok(projection
+                .project_classified(check, &BTreeMap::new())?
+                .map(DisclosedObject))
         })?)
     }
 
@@ -430,7 +428,6 @@ impl<E: SqlEngine> Projection<'_, E> {
         if !self.reader.model().has_type(object_type) {
             return Err(CellError::UnknownObjectType(object_type.to_owned()));
         }
-        let filter_terms = runtime_filter_terms(filter);
         let (mut rows, mut cursor) = (Vec::new(), after.map(str::to_owned));
         while rows.len() < limit {
             let page =
@@ -443,15 +440,11 @@ impl<E: SqlEngine> Projection<'_, E> {
                 .reader
                 .classified_records(MAIN_WORLD, &page.iter().collect::<Vec<_>>())?;
             for check in &classified {
-                let Some((raw_fields, clearance)) = self.classified_fields(check)? else {
-                    continue;
-                };
-                if !filter_matches_runtime_terms(&raw_fields, &filter_terms, &clearance) {
-                    continue;
-                }
-                rows.push(project_disclosed_row(check.record, raw_fields, &clearance));
-                if rows.len() == limit {
-                    return Ok(rows);
+                if let Some(row) = self.project_classified(check, filter)? {
+                    rows.push(row);
+                    if rows.len() == limit {
+                        return Ok(rows);
+                    }
                 }
             }
             if done {
@@ -539,10 +532,11 @@ impl<E: SqlEngine> Projection<'_, E> {
         Ok(self.permitted_markings(check)?.is_some())
     }
 
-    fn classified_fields(
+    fn project_classified(
         &self,
         check: &ClassifiedRecord<'_>,
-    ) -> Result<Option<ClassifiedFields>, CellError> {
+        filter: &BTreeMap<String, RuntimeValue>,
+    ) -> Result<Option<DisclosedRow>, CellError> {
         if check.held || !self.permits_identity(check)? {
             return Ok(None);
         }
@@ -550,51 +544,31 @@ impl<E: SqlEngine> Projection<'_, E> {
         let Some(markings) = check.markings.as_ref() else {
             return Ok(None);
         };
-        let mut table = MarkingTable::new();
-        let raw_fields = rec
+        let fields: Vec<_> = rec
             .values
             .iter()
-            .map(|(f, v)| RowField {
-                key: f.clone(),
-                value: Some(owned_runtime_query_value(v.clone())),
-                runtime_markings: markings
-                    .get(f)
-                    .map(|ids| table.encode_strs(ids.iter().map(String::as_str))),
-                static_markings: Some(Vec::new()),
+            .map(|(name, value)| RowField {
+                key: name.as_str(),
+                value,
+                markings: markings
+                    .get(name)
+                    .map(|ids| ids.iter().map(String::as_str).collect()),
             })
             .collect();
-        let clearance = table.clearance_table(|id| self.permits(std::iter::once(id)));
-        Ok(Some((raw_fields, clearance)))
-    }
-
-    fn project_classified(
-        &self,
-        check: &ClassifiedRecord<'_>,
-    ) -> Result<Option<DisclosedRow>, CellError> {
-        let Some((raw_fields, clearance)) = self.classified_fields(check)? else {
-            return Ok(None);
-        };
-        Ok(Some(project_disclosed_row(
-            check.record,
-            raw_fields,
-            &clearance,
-        )))
-    }
-}
-
-fn project_disclosed_row(
-    record: &ObjectRecord,
-    raw_fields: Vec<RowField<String, RuntimeValue>>,
-    clearance: &[bool],
-) -> DisclosedRow {
-    let fields = project_row(raw_fields, clearance)
-        .into_iter()
-        .map(|p| (p.key, DisclosedField(into_runtime_value(p.value))))
-        .collect();
-    DisclosedRow {
-        object_type: record.object_type.clone(),
-        id: record.id.clone(),
-        fields,
+        let shown = project_row(&fields, |id: &&str| self.permits([*id]));
+        let matched = matches_filter(filter, |name| {
+            shown
+                .iter()
+                .find_map(|(key, value)| (*key == name).then_some(*value))
+        });
+        Ok(matched.then(|| DisclosedRow {
+            object_type: rec.object_type.clone(),
+            id: rec.id.clone(),
+            fields: shown
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), DisclosedField(value.clone())))
+                .collect(),
+        }))
     }
 }
 
@@ -603,8 +577,8 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use norn_checker::ifc::v2::query_match::{filter_matches_runtime_terms, runtime_filter_terms};
     use norn_ir::{MarkingId, MarkingIr, ObjectTypeDef, RuntimeValue};
+    use norn_testkit::finite::check_oracle;
     use serde_json::json;
 
     use super::{AuthorityGrants, DisclosureRole, Projection};
@@ -664,7 +638,11 @@ mod tests {
             markings: Some(BTreeMap::from([("public".to_owned(), Vec::new())])),
         };
         assert!(!projection.permits_identity(&missing_identity)?);
-        assert!(projection.project_classified(&missing_identity)?.is_none());
+        assert!(
+            projection
+                .project_classified(&missing_identity, &BTreeMap::new())?
+                .is_none()
+        );
 
         let missing_field = ClassifiedRecord {
             record: &record,
@@ -675,7 +653,7 @@ mod tests {
                 ("public".to_owned(), Vec::new()),
             ])),
         };
-        let disclosed = projection.project_classified(&missing_field)?;
+        let disclosed = projection.project_classified(&missing_field, &BTreeMap::new())?;
         let row = disclosed.ok_or("expected row with verified identity")?;
         assert!(row.fields().contains_key("code"));
         assert!(row.fields().contains_key("public"));
@@ -683,167 +661,125 @@ mod tests {
         Ok(())
     }
 
-    fn null_filter_fixture() -> Result<(HostStore, MarkingIr), Box<dyn std::error::Error>> {
+    type MarkedField = (RuntimeValue, Option<Vec<String>>);
+
+    fn marked_fields(wide: &[String]) -> Vec<Option<MarkedField>> {
+        let sets = [
+            Some(Vec::new()),
+            Some(wide.iter().take(1).cloned().collect()),
+            Some(wide.iter().rev().take(1).cloned().collect()),
+            Some(wide.to_vec()),
+            Some(vec!["undeclared".to_owned()]),
+            None,
+        ];
+        let values = [RuntimeValue::Null, RuntimeValue::String("x".to_owned())];
+        let marked = values
+            .iter()
+            .flat_map(|value| sets.iter().map(|ids| Some((value.clone(), ids.clone()))));
+        marked.chain([None]).collect()
+    }
+
+    #[test]
+    fn a_query_answers_from_the_fields_its_caller_may_see() -> Result<(), Box<dyn std::error::Error>>
+    {
         let def: ObjectTypeDef = serde_json::from_value(json!({
             "name": "demo.Item",
             "identity": [{"name": "pk", "properties": ["code"]}],
             "properties": [
                 {"id": "code", "type": {"kind": "text"}},
-                {
-                    "id": "explicit_null",
-                    "type": {"kind": "text"},
-                    "constraints": {"nullable": true}
-                },
-                {"id": "secret_val", "type": {"kind": "text"}, "constraints": {"nullable": true}},
-                {"id": "secret_null", "type": {"kind": "text"}, "constraints": {"nullable": true}},
-                {"id": "absent_field", "type": {"kind": "text"}, "constraints": {"nullable": true}}
+                {"id": "a", "type": {"kind": "text"}, "constraints": {"nullable": true}},
+                {"id": "b", "type": {"kind": "text"}, "constraints": {"nullable": true}}
             ]
         }))?;
-        let secret_marking: MarkingIr = serde_json::from_value(json!({
-            "id": "pii.secret",
-            "label": "Secret",
-            "severity": "high",
-            "category": "pii",
-            "mask": {"kind": "redacted"}
-        }))?;
-        let model = Model::from_definitions(&[def], &[])?;
-        Ok((HostStore::open_in_memory(model)?, secret_marking))
-    }
-
-    fn item_record(
-        secret_val: &str,
-        include_secret_null: bool,
-    ) -> (ObjectRecord, BTreeMap<String, Vec<String>>) {
-        let mut values = BTreeMap::from([
-            ("code".to_owned(), RuntimeValue::String("C1".to_owned())),
-            ("explicit_null".to_owned(), RuntimeValue::Null),
-            (
-                "secret_val".to_owned(),
-                RuntimeValue::String(secret_val.to_owned()),
-            ),
-        ]);
-        let mut markings = BTreeMap::from([
-            ("code".to_owned(), Vec::new()),
-            ("explicit_null".to_owned(), Vec::new()),
-            ("secret_val".to_owned(), vec!["pii.secret".to_owned()]),
-        ]);
-        if include_secret_null {
-            values.insert("secret_null".to_owned(), RuntimeValue::Null);
-            markings.insert("secret_null".to_owned(), vec!["pii.secret".to_owned()]);
+        let store = HostStore::open_in_memory(Model::from_definitions(&[def], &[])?)?;
+        let wide: Vec<String> = (0..70_u32).map(|slot| format!("wide.{slot:02}")).collect();
+        let mut catalog = BTreeMap::new();
+        for id in &wide {
+            let marking: MarkingIr = serde_json::from_value(json!({
+                "id": id, "label": id, "severity": "low", "category": "wide",
+                "mask": {"kind": "redacted"}
+            }))?;
+            catalog.insert(MarkingId(id.clone()), marking);
         }
-        (
-            ObjectRecord {
-                object_type: "demo.Item".to_owned(),
-                id: "item-1".to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                version: 1,
-                values,
-            },
-            markings,
-        )
-    }
-
-    #[test]
-    fn where_null_rejects_absent_and_withheld_fields_and_matches_present_null()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (store, secret_marking) = null_filter_fixture()?;
-        let roles = BTreeMap::from([(
-            DisclosureRole::Read,
-            BTreeSet::from(["org_demo/dev".to_owned()]),
-        )]);
-        let low = store.issue_caller_authority(AuthorityGrants {
-            principal: "low".to_owned(),
-            clearance: ClassificationLabel::default(),
-            roles: roles.clone(),
-            declassifications: BTreeSet::new(),
-        });
-        let high = store.issue_caller_authority(AuthorityGrants {
-            principal: "high".to_owned(),
-            clearance: ClassificationLabel::from_marking(&secret_marking),
-            roles,
-            declassifications: BTreeSet::new(),
-        });
-        let catalog = Arc::new(BTreeMap::from([(
-            MarkingId("pii.secret".to_owned()),
-            secret_marking,
-        )]));
-        let low_proj = Projection {
-            reader: store.read(),
-            catalog: Arc::clone(&catalog),
-            authority: &low,
-            role: DisclosureRole::Read,
-            reveals: None,
-        };
-        let high_proj = Projection {
-            reader: store.read(),
-            catalog,
-            authority: &high,
-            role: DisclosureRole::Read,
-            reveals: None,
-        };
-        let (record_a, markings_a) = item_record("alpha", true);
-        let (record_b, markings_b) = item_record("beta", false);
-        let check_a = ClassifiedRecord {
-            record: &record_a,
-            held: false,
-            occurrence: BTreeSet::new(),
-            markings: Some(markings_a),
-        };
-        let check_b = ClassifiedRecord {
-            record: &record_b,
-            held: false,
-            occurrence: BTreeSet::new(),
-            markings: Some(markings_b),
-        };
-        let (low_fields_a, low_clear_a) = low_proj
-            .classified_fields(&check_a)?
-            .ok_or("expected low fields a")?;
-        let (low_fields_b, low_clear_b) = low_proj
-            .classified_fields(&check_b)?
-            .ok_or("expected low fields b")?;
-        let low_row_a = low_proj
-            .project_classified(&check_a)?
-            .ok_or("expected low row a")?;
-        let low_row_b = low_proj
-            .project_classified(&check_b)?
-            .ok_or("expected low row b")?;
-        assert_eq!(low_row_a, low_row_b);
-        for (field, value, expected) in [
-            ("explicit_null", RuntimeValue::Null, true),
-            ("absent_field", RuntimeValue::Null, false),
-            ("secret_val", RuntimeValue::Null, false),
-            ("secret_null", RuntimeValue::Null, false),
-            (
-                "secret_val",
-                RuntimeValue::String("alpha".to_owned()),
-                false,
-            ),
-        ] {
-            let terms = runtime_filter_terms(&BTreeMap::from([(field.to_owned(), value)]));
-            assert_eq!(
-                filter_matches_runtime_terms(&low_fields_a, &terms, &low_clear_a),
-                expected
-            );
-            assert_eq!(
-                filter_matches_runtime_terms(&low_fields_b, &terms, &low_clear_b),
-                expected
-            );
-        }
-        let (high_fields_a, high_clear_a) = high_proj
-            .classified_fields(&check_a)?
-            .ok_or("expected high fields a")?;
-        for (field, expected) in [
-            ("secret_null", true),
-            ("secret_val", false),
-            ("absent_field", false),
-        ] {
-            let terms =
-                runtime_filter_terms(&BTreeMap::from([(field.to_owned(), RuntimeValue::Null)]));
-            assert_eq!(
-                filter_matches_runtime_terms(&high_fields_a, &terms, &high_clear_a),
-                expected
-            );
-        }
-        Ok(())
+        let catalog = Arc::new(catalog);
+        let fields = marked_fields(&wide);
+        let text = RuntimeValue::String("x".to_owned());
+        let filters = [
+            BTreeMap::new(),
+            BTreeMap::from([("a".to_owned(), RuntimeValue::Null)]),
+            BTreeMap::from([("a".to_owned(), text.clone())]),
+            BTreeMap::from([("a".to_owned(), text), ("b".to_owned(), RuntimeValue::Null)]),
+            BTreeMap::from([("undeclared".to_owned(), RuntimeValue::Null)]),
+        ];
+        let clearances = [
+            BTreeSet::new(),
+            wide.iter().rev().take(1).cloned().collect(),
+            wide.iter().cloned().collect(),
+        ];
+        check_oracle(clearances, |cleared: BTreeSet<String>| {
+            let authority = store.issue_caller_authority(AuthorityGrants {
+                principal: "reader".to_owned(),
+                clearance: catalog
+                    .iter()
+                    .filter(|(id, _)| cleared.contains(id.as_str()))
+                    .map(|(_, marking)| ClassificationLabel::from_marking(marking))
+                    .fold(ClassificationLabel::default(), |all, one| all.join(&one)),
+                roles: BTreeMap::from([(
+                    DisclosureRole::Read,
+                    BTreeSet::from(["org_demo/dev".to_owned()]),
+                )]),
+                declassifications: BTreeSet::new(),
+            });
+            let projection = Projection {
+                reader: store.read(),
+                catalog: Arc::clone(&catalog),
+                authority: &authority,
+                role: DisclosureRole::Read,
+                reveals: None,
+            };
+            for (a, b) in fields
+                .iter()
+                .flat_map(|a| fields.iter().map(move |b| (a, b)))
+            {
+                let code = Some((RuntimeValue::String("C1".to_owned()), Some(Vec::new())));
+                let (mut values, mut markings) = (BTreeMap::new(), BTreeMap::new());
+                for (name, field) in [("code", &code), ("a", a), ("b", b)] {
+                    if let Some((value, ids)) = field {
+                        values.insert(name.to_owned(), value.clone());
+                        markings.extend(ids.iter().map(|ids| (name.to_owned(), ids.clone())));
+                    }
+                }
+                let mut shown = values.clone();
+                shown.retain(|name, _| {
+                    markings
+                        .get(name)
+                        .is_some_and(|ids| ids.iter().all(|id| cleared.contains(id)))
+                });
+                let record = ObjectRecord {
+                    object_type: "demo.Item".to_owned(),
+                    id: "item-1".to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    version: 1,
+                    values,
+                };
+                let check = ClassifiedRecord {
+                    record: &record,
+                    held: false,
+                    occurrence: BTreeSet::new(),
+                    markings: Some(markings),
+                };
+                for filter in &filters {
+                    let got = projection.project_classified(&check, filter)?.map(|row| {
+                        let fields = row.fields.into_iter();
+                        fields.map(|(name, field)| (name, field.0)).collect()
+                    });
+                    let matched = filter
+                        .iter()
+                        .all(|term| shown.iter().any(|seen| seen == term));
+                    assert_eq!(got, matched.then(|| shown.clone()), "{filter:?}");
+                }
+            }
+            Ok(())
+        })
     }
 }

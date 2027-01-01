@@ -843,6 +843,30 @@
       "after": "false"
     },
     {
+      "name": "show-a-field-with-a-withheld-marking",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "permits_all",
+      "before": "if !permits(marking)",
+      "after": "if false"
+    },
+    {
+      "name": "show-a-field-without-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "is_shown",
+      "before": "return false;",
+      "after": "return true;"
+    },
+    {
+      "name": "withhold-every-field",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "project_row",
+      "before": "if is_shown(field, &permits)",
+      "after": "if false"
+    },
+    {
       "name": "equate-null-and-redacted-mask-strength",
       "law": "information-flow",
       "module": "crates/norn-ir/src/marking_core.rs",
