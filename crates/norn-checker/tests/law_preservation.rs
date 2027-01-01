@@ -817,10 +817,10 @@ fn a_rule_keeps_its_report_when_it_uses_a_time() {
 #[test]
 fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unbounded() {
     fn int_ty() -> Value {
-        json!({"kind":"int","lo":-1000000,"hi":1000000})
+        json!({"kind":"int","lo":-1_000_000,"hi":1_000_000})
     }
     fn nonneg_int() -> Value {
-        json!({"kind":"int","lo":0,"hi":1000000})
+        json!({"kind":"int","lo":0,"hi":1_000_000})
     }
     let vault_rule = |id: &str, build: &dyn Fn(&mut Code) -> usize| {
         let mut code = Code::default();
@@ -935,7 +935,7 @@ fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unb
             "produce",
             &[
                 vault_write("balance", &int_ty(), &|code| {
-                    let init = code.input("init", &json!({"kind":"int","lo":0,"hi":100000}));
+                    let init = code.input("init", &json!({"kind":"int","lo":0,"hi":100_000}));
                     let scale = code.push(
                         &json!({"kind":"int","lo":factor,"hi":factor}),
                         &json!({"kind":"const","value":{"kind":"int","value":factor}}),
