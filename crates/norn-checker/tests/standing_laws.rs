@@ -36,22 +36,38 @@ const PLACES: [Place; 4] = [
 #[derive(Debug, Clone, Copy)]
 struct Shape {
     place: Place,
-    integrity: bool,
-    over_link: bool,
-    never: bool,
-    condition: bool,
-    other_subject: bool,
+    bits: usize,
 }
 
-fn shape(at: usize) -> Shape {
-    let bit = |index: usize| at & (1 << index) != 0;
-    Shape {
-        place: PLACES[(at >> 5) & 3],
-        integrity: bit(0),
-        over_link: bit(1),
-        never: bit(2),
-        condition: bit(3),
-        other_subject: bit(4),
+fn shapes() -> impl Iterator<Item = Shape> {
+    PLACES
+        .into_iter()
+        .flat_map(|place| (0..32).map(move |bits| Shape { place, bits }))
+}
+
+impl Shape {
+    const fn has(self, bit: usize) -> bool {
+        self.bits & (1 << bit) != 0
+    }
+
+    const fn integrity(self) -> bool {
+        self.has(0)
+    }
+
+    const fn over_link(self) -> bool {
+        self.has(1)
+    }
+
+    const fn never(self) -> bool {
+        self.has(2)
+    }
+
+    const fn condition(self) -> bool {
+        self.has(3)
+    }
+
+    const fn other_subject(self) -> bool {
+        self.has(4)
     }
 }
 
@@ -73,11 +89,11 @@ fn program(over_link: bool) -> Value {
 fn rules(owner: &str, of: Place, shape: Shape) -> Vec<Value> {
     let stated = json!({
         "id": "counted", "message": "the count is too small",
-        "classification": if shape.integrity { "integrity" } else { "quality" },
+        "classification": if shape.integrity() { "integrity" } else { "quality" },
         "rule": {
             "ruleId": "counted", "ruleVersion": "3", "params": {}, "output": {"kind": "bool"},
             "slice": [{"key": "triggerObject", "name": "self", "objectType": owner}],
-            "program": program(shape.over_link)
+            "program": program(shape.over_link())
         }
     });
     (shape.place == of).then_some(stated).into_iter().collect()
@@ -110,12 +126,14 @@ fn types(shape: Shape) -> Vec<ArtifactEnvelope> {
 fn document(shape: Shape, response: &Value) -> ArtifactEnvelope {
     let mut law = json!({
         "id": "sample.law", "lawVersion": "0.1", "owner": "sample", "severity": "error",
-        "subject": if shape.other_subject { ITEM } else { PART },
-        "modality": {"kind": if shape.never { "never" } else { "always" }},
+        "subject": if shape.other_subject() { ITEM } else { PART },
+        "modality": {"kind": if shape.never() { "never" } else { "always" }},
         "response": response
     });
-    if shape.condition {
-        law["condition"] = program(false);
+    if shape.condition()
+        && let Some(stated) = law.as_object_mut()
+    {
+        stated.insert("condition".to_owned(), program(false));
     }
     envelope("sample.law", "law", &law)
 }
@@ -130,14 +148,13 @@ fn refused(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSe
 
 #[test]
 fn a_law_that_refers_to_a_rule_is_accepted_only_if_every_save_applies_that_rule() {
-    norn_testkit::finite::check_property(0_usize..128, |at| {
-        let shape = shape(at);
+    norn_testkit::finite::check_property(shapes(), |shape| {
         let applied = shape.place != Place::Nowhere
-            && shape.integrity
-            && !shape.over_link
-            && !shape.never
-            && !shape.condition
-            && !shape.other_subject;
+            && shape.integrity()
+            && !shape.over_link()
+            && !shape.never()
+            && !shape.condition()
+            && !shape.other_subject();
         let response = json!({"kind": "invariant", "objectType": PART, "invariantId": "counted"});
         let law = [document(shape, &response)];
         let types = types(shape);
@@ -155,14 +172,13 @@ fn a_law_that_refers_to_a_rule_is_accepted_only_if_every_save_applies_that_rule(
 
 #[test]
 fn a_law_with_its_own_expression_is_never_reported_as_applied() {
-    norn_testkit::finite::check_property(0_usize..128, |at| {
-        let shape = shape(at);
-        let response = json!({"kind": "predicate", "expression": program(shape.over_link)});
+    norn_testkit::finite::check_property(shapes(), |shape| {
+        let response = json!({"kind": "predicate", "expression": program(shape.over_link())});
         let law = [document(shape, &response)];
         let types = types(shape);
         assert_eq!(
             refused(&law, &types).is_empty(),
-            shape.over_link,
+            shape.over_link(),
             "{shape:?}"
         );
         let told = standing_laws(&law, &types);
@@ -195,16 +211,17 @@ fn a_law_no_saved_record_starts_is_refused() {
         } else {
             json!({"definitions": [{"law": law}]})
         };
-        let (kind, mut payload) = if on_type {
+        let form = json!({(EXTENSION_KEY): form});
+        let (kind, payload) = if on_type {
             let object = json!({"name": PART, "properties": []});
-            (
-                "entity",
-                json!({"entityVersion": "2.0", "objectType": object}),
-            )
+            let payload = json!({
+                "entityVersion": "2.0", "objectType": object, "extensions": form
+            });
+            ("entity", payload)
         } else {
-            ("policy", json!({"policyVersion": "1.0", "rules": []}))
+            let payload = json!({"policyVersion": "1.0", "rules": [], "extensions": form});
+            ("policy", payload)
         };
-        payload["extensions"] = json!({(EXTENSION_KEY): form});
         let holder = [envelope("sample.holder", kind, &payload)];
         let applied = on_type && triggered && listed;
         assert_eq!(refused(&holder, &[]).is_empty(), applied, "{at}");
