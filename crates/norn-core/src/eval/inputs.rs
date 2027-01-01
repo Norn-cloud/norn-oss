@@ -43,6 +43,14 @@ impl ValidatedInputs {
         params: Vec<Value>,
         reads: BTreeMap<ReadPath, Value>,
     ) -> Result<Self, ContractError> {
+        Self::from_ordered_reads(core, params, reads)
+    }
+
+    pub fn from_ordered_reads<P: std::borrow::Borrow<ReadPath>>(
+        core: &AdmittedCore,
+        params: Vec<Value>,
+        reads: impl IntoIterator<Item = (P, Value)>,
+    ) -> Result<Self, ContractError> {
         if params.len() != core.params().len() {
             return Err(ContractError::ParamCount {
                 expected: core.params().len(),
@@ -63,24 +71,41 @@ impl ValidatedInputs {
         } else {
             vec![None; read_paths.len()]
         };
-        if !reads.is_empty() {
-            for (path, value) in reads {
-                if let Ok(index) = read_paths.binary_search(&path) {
-                    let Some((expected_abs, _)) = read_abs.get(index) else {
-                        return Err(ContractError::Internal("read type"));
-                    };
-                    if let Some(abs) = expected_abs
-                        && !abs.contains(&value)
-                    {
-                        return Err(ContractError::ReadValue(path));
-                    }
-                    if let Some(slot) = dense_reads.get_mut(index) {
-                        *slot = Some(value);
-                    }
-                } else if !core.footprints().prefetch.covers_exists(&path) {
-                    return Err(ContractError::UnexpectedRead(path));
-                }
+        let mut next = 0_usize;
+        let mut prior = None::<P>;
+        for (key, value) in reads {
+            let path = key.borrow();
+            if prior.as_ref().is_some_and(|prev| prev.borrow() >= path) {
+                return Err(ContractError::UnexpectedRead(path.clone()));
             }
+            while read_paths
+                .get(next)
+                .is_some_and(|candidate| candidate < path)
+            {
+                next = next.saturating_add(1);
+            }
+            if read_paths.get(next) != Some(path) {
+                if !core.footprints().prefetch.covers_exists(path) {
+                    return Err(ContractError::UnexpectedRead(path.clone()));
+                }
+                prior = Some(key);
+                continue;
+            }
+            let index = next;
+            next = next.saturating_add(1);
+            let Some((expected_abs, _)) = read_abs.get(index) else {
+                return Err(ContractError::Internal("read type"));
+            };
+            if let Some(abs) = expected_abs
+                && !abs.contains(&value)
+            {
+                return Err(ContractError::ReadValue(path.clone()));
+            }
+            let slot = dense_reads
+                .get_mut(index)
+                .ok_or(ContractError::Internal("read slot"))?;
+            *slot = Some(value);
+            prior = Some(key);
         }
         if core.has_required_reads() {
             for (index, (expected_abs, optional)) in read_abs.iter().enumerate() {
