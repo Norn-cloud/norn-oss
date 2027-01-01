@@ -222,7 +222,7 @@
             "suites"
           ],
           "tests": "interface_links::",
-          "source": "crates/norn-checker/src/v2_ext/interface_links.rs"
+          "source": "crates/norn-checker/tests/interface_links.rs"
         }
       },
       "faults": {
