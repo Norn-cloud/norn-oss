@@ -246,7 +246,7 @@ struct Charges {
 }
 
 fn as_before(desk: &mut Desk, storage: u32, whole: u64) -> Outcome<Charges> {
-    drop(desk.store.take());
+    desk.close();
     let model = model(desk.edition)?;
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let reader = HostReader::new(&engine, &model);
@@ -373,7 +373,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let sights = crate::sight_restore::recorded_sights(&store.conn)?;
     assert_ne!(sights, Vec::new());
     let expected = answers(&mut desk)?;
-    drop(desk.store.take());
+    desk.close();
     let history = proven(&desk.path)?;
     let storage = draw(tc, STORAGE_VERSION..LAYOUT_VERSION);
     let full_log = draw(tc, 0..2_u8) == 0;
