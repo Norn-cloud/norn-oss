@@ -67,6 +67,10 @@ function normalizeJsonNumberLexeme(raw: string): string {
     return `${sign}0.${"0".repeat(zeros)}${digits}`
   }
   const sciExp = exp + lenBig - 1n
+  const absSciExp = sciExp < 0n ? -sciExp : sciExp
+  if (absSciExp.toString(10).length > MAX_EXPONENT_DIGITS) {
+    throw new Error(`normalized JSON number exponent exceeds ${MAX_EXPONENT_DIGITS} digits`)
+  }
   const mantissa = digits.length > 1 ? `${digits[0]!}.${digits.slice(1)}` : digits
   return `${sign}${mantissa}e${sciExp.toString(10)}`
 }

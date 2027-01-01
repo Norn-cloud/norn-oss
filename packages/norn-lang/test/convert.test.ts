@@ -48,12 +48,33 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             const bigIntPowJson = `[{"artifactId":"d.a","n":${bigIntPow.toString(10)}}]`
             const bigIntPowObj = [{ artifactId: "d.a", n: bigIntPow }]
             const hugeExpJson = `[{"artifactId":"d.a","n":1e${"9".repeat(1001)}}]`
+            const boundaryOverflowPosJson = `{"n":10e${"9".repeat(1000)}}`
+            const boundaryOverflowNegJson = `{"n":0.1e-${"9".repeat(1000)}}`
+            const boundaryMaxPosJson = `{"n":1e${"9".repeat(1000)}}`
+            const boundaryMaxNegJson = `{"n":1e-${"9".repeat(1000)}}`
             let hugeExpRejected = false
             try {
               semanticSetHashFromJson(hugeExpJson)
             } catch {
               hugeExpRejected = true
             }
+            let boundaryOverflowPosRejected = false
+            try {
+              canonicalJsonText(boundaryOverflowPosJson)
+            } catch {
+              boundaryOverflowPosRejected = true
+            }
+            let boundaryOverflowNegRejected = false
+            try {
+              canonicalJsonText(boundaryOverflowNegJson)
+            } catch {
+              boundaryOverflowNegRejected = true
+            }
+            const boundaryMaxPosCanon = canonicalJsonText(boundaryMaxPosJson)
+            const boundaryMaxNegCanon = canonicalJsonText(boundaryMaxNegJson)
+            const boundaryIdempotent =
+              canonicalJsonText(boundaryMaxPosCanon) === boundaryMaxPosCanon &&
+              canonicalJsonText(boundaryMaxNegCanon) === boundaryMaxNegCanon
             const dupKeys = `[{"artifactId":"d.a","kind":"deny","kind":"allow"}]`
             const dupUnicodeKeys = `[{"artifactId":"d.a","a":1,"\\u0061":2}]`
 
@@ -99,6 +120,9 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
                 semanticSetHashFromJson(bigIntPowJson) === semanticSetHash(bigIntPowObj) &&
                 canonicalJsonText(`{"n":${bigIntPow.toString(10)}}`) === canonicalJson({ n: bigIntPow }),
               hugeExpRejected,
+              boundaryOverflowPosRejected,
+              boundaryOverflowNegRejected,
+              boundaryIdempotent,
               dupRejected,
               dupKeysRejected,
               dupUnicodeKeysRejected,
@@ -119,6 +143,9 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             expect(out.smallFloatParity).toBe(true)
             expect(out.bigIntParity).toBe(true)
             expect(out.hugeExpRejected).toBe(true)
+            expect(out.boundaryOverflowPosRejected).toBe(true)
+            expect(out.boundaryOverflowNegRejected).toBe(true)
+            expect(out.boundaryIdempotent).toBe(true)
             expect(out.dupRejected).toBe(true)
             expect(out.dupKeysRejected).toBe(true)
             expect(out.dupUnicodeKeysRejected).toBe(true)
