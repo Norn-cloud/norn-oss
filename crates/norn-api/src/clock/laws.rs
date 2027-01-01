@@ -9,7 +9,6 @@ use crate::ints;
 struct Kept {
     clock: usize,
     at: u64,
-    settled: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,28 +55,14 @@ fn a_held_time_stays_for_its_own_thread_and_clock_until_it_is_let_go(tc: TestCas
                 kept.push(here.unwrap_or(Kept {
                     clock: which,
                     at: present[which],
-                    settled: false,
                 }));
             }
             Step::LetGo => {
                 drop(held.pop());
-                let ended = kept.pop();
-                if let (Some(ended), Some(outer)) = (ended, kept.last_mut())
-                    && ended.clock == outer.clock
-                {
-                    *outer = ended;
-                }
+                kept.pop();
             }
             Step::NotBefore => {
-                let wanted = match here {
-                    Some(here) if here.settled => here.at,
-                    Some(here) => here.at.max(time),
-                    None => present[which].max(time),
-                };
-                if let Some(last) = kept.last_mut().filter(|kept| kept.clock == which) {
-                    last.at = wanted;
-                    last.settled = true;
-                }
+                let wanted = here.map_or(present[which].max(time), |here| here.at);
                 let told = clock.not_before(LogicalTime::from_millis(time));
                 assert_eq!(told.as_millis(), wanted, "{step:?} {which} {time}");
             }

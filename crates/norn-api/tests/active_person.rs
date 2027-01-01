@@ -594,19 +594,8 @@ fn no_message_is_answered_after_the_last_day() -> Result<(), Failure> {
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     let batch = writes(demo_scope().key(), time, rows);
     filled(&stored, &documents()?, &batch)?;
-    let today = Day::Today.text()?;
-    let mut before = time;
-    let mut after = time.saturating_add(DAY_MS);
-    while after.saturating_sub(before) > 1 {
-        let between = before.midpoint(after);
-        if day_in(between, ZONE)? == today {
-            before = between;
-        } else {
-            after = between;
-        }
-    }
     let runtime = opened(&stored, &[])?;
-    let _now = runtime.advance_clock_to(before);
+    let _now = runtime.advance_clock_to(last_of_the_day()?);
     let reads = LiveReads::default();
     let path = "/v1/objects/sample.Card?orgId=org_demo&environmentId=dev";
     let subscribe = |id: &str| json!({"type": "subscribe", "id": id, "path": path});
@@ -2386,7 +2375,13 @@ fn whole_answer(
             }
         }
     };
-    (answer.status, answer.body)
+    let mut told = serde_json::from_str(&answer.body).unwrap_or_else(|_text| json!(answer.body));
+    for own in ["/signature", "/claims/nonce"] {
+        if let Some(own) = told.pointer_mut(own) {
+            *own = Value::Null;
+        }
+    }
+    (answer.status, told.to_string())
 }
 
 fn relabelling(key: &str) -> Value {
@@ -2456,7 +2451,9 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
         let route = routes.get(at).unwrap_or(&saving);
         let saves = *route == saving;
         let reads = route.as_ref().is_none_or(|(method, path)| {
-            *method == "GET" || effect(method, path) == Some(RouteEffect::Reads)
+            *method == "GET"
+                || path == "/v1/mcp"
+                || effect(method, path) == Some(RouteEffect::Reads)
         });
         let ask = |route: &Option<(&str, String)>, key: &str| {
             next_day.asked.set(0);
@@ -2467,6 +2464,8 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
         let answers = saves
             || route.as_ref().is_some_and(|(method, path)| {
                 *method == "GET" && path.starts_with("/v1/objects/sample.Card")
+                    || path.ends_with("/capability")
+                    || path.ends_with("/preflight")
             });
         let (again, statements) = ask(route, "before");
         assert!(!reads || before == again, "{route:?} {before:?} {again:?}");
@@ -2511,17 +2510,21 @@ fn a_read_is_answered_for_the_time_it_began_and_a_change_for_the_present(tc: heg
 }
 
 fn last_of_the_day() -> Result<u64, Failure> {
-    let mut at = DEFAULT_LOCAL_CLOCK_MS;
-    let today = day_in(at, ZONE)?;
-    for step in [3_600_000, 60_000, 1_000, 1] {
-        while day_in(at.saturating_add(step), ZONE)? == today {
-            at = at.saturating_add(step);
+    let today = Day::Today.text()?;
+    let mut before = DEFAULT_LOCAL_CLOCK_MS;
+    let mut after = before.saturating_add(DAY_MS);
+    while after.saturating_sub(before) > 1 {
+        let between = before.midpoint(after);
+        if day_in(between, ZONE)? == today {
+            before = between;
+        } else {
+            after = between;
         }
     }
-    Ok(at)
+    Ok(before)
 }
 
-fn both_answers(ahead: u64, installs: u64) -> Result<(u16, u16), Failure> {
+fn both_answers(ahead: u64, installs: u64) -> Result<(u16, u16, bool), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("sample.sqlite");
     let (documents, rows) = leaving_and_joining(0..1)?;
@@ -2542,7 +2545,8 @@ fn both_answers(ahead: u64, installs: u64) -> Result<(u16, u16), Failure> {
     let leaver = person("m0").attested();
     let (read, _code) = asked(&runtime, Some(&leaver), ("GET", "/v1/objects/sample.Card"));
     let (saved, _told) = posted(&runtime, &leaver, SAVING, &relabelling("once"))?;
-    Ok((read, saved))
+    let same_day = day_in(runtime.clock_ms(), ZONE)? == Day::Today.text()?;
+    Ok((read, saved, same_day))
 }
 
 #[hegel::test(crate::hegel_cases(24))]
@@ -2550,10 +2554,7 @@ fn a_read_and_a_change_agree_on_the_day_after_changed_definitions(tc: hegel::Tes
     let ahead = tc.draw(crate::ints(0_u64, 3));
     let installs = tc.draw(crate::ints(0_u64, 5));
     let told = both_answers(ahead, installs).map_err(|error| error.to_string());
-    let wanted = if installs > ahead.saturating_add(1) {
-        403
-    } else {
-        200
-    };
-    assert_eq!(told, Ok((wanted, wanted)), "{ahead} {installs}");
+    let same_day = installs <= ahead.saturating_add(1);
+    let wanted = if same_day { 200 } else { 403 };
+    assert_eq!(told, Ok((wanted, wanted, same_day)), "{ahead} {installs}");
 }

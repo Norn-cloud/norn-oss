@@ -377,6 +377,10 @@ impl Door {
         })
     }
 
+    pub(super) fn follow<E: SqlEngine>(&self, cell: &ActionCell<E>) {
+        self.clock.advance_to(cell.now().as_millis());
+    }
+
     fn now<E: SqlEngine>(&self, cell: &ActionCell<E>) -> u64 {
         self.clock.not_before(cell.now()).as_millis()
     }

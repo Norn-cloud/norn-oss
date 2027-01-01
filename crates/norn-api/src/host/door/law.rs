@@ -7,56 +7,53 @@ use norn_cell::engine::NativeEngine;
 use norn_ir::RuntimeObject;
 use norn_kernel::LogicalTime;
 
-use super::{ActionCell, Door};
 use crate::action_cell::admitted_store_on;
-use crate::clock::ManualClock;
+use crate::clock::{Clock as _, ManualClock};
+use crate::host::DevHost;
 use crate::ints;
+use crate::scope::demo_scope;
 
 #[derive(Debug, Clone, Copy)]
 enum Moves {
-    Clock(u64),
-    Workspace(u64),
-}
-
-impl Moves {
-    fn happens(self, clock: &ManualClock, cell: &mut ActionCell<NativeEngine>) {
-        match self {
-            Self::Clock(to) => clock.advance_to(to),
-            Self::Workspace(to) => cell.advance_to(LogicalTime::from_millis(to)),
-        }
-    }
+    Clock,
+    Workspace,
+    Observed,
 }
 
 #[hegel::test(crate::hegel_cases(60))]
-fn a_read_keeps_its_time_when_the_clock_or_the_workspace_moves_on(tc: TestCase) {
+fn the_clock_follows_the_workspace_and_a_read_keeps_its_time(tc: TestCase) {
     let engine = NativeEngine::open_in_memory().expect("open");
     let store = admitted_store_on(engine, &[], |model| Ok::<_, CellError>(model.clone()));
-    let mut cell = ActionCell::new(store, "org_demo/dev", |_| RuntimeObject::new()).expect("cell");
-    let clock = Arc::new(ManualClock::at(tc.draw(ints(1, 40_u64))));
-    let door = Door::new(Arc::clone(&clock));
-    for _ in 0..tc.draw(ints(1, 4_usize)) {
-        let mut moves = Vec::new();
-        for _ in 0..tc.draw(ints(1, 6_usize)) {
-            let to = tc.draw(ints(0, 90_u64));
-            moves.push(tc.draw(gs::sampled_from(vec![
-                Moves::Clock(to),
-                Moves::Workspace(to),
-            ])));
+    let mut time = tc.draw(ints(1, 40_u64));
+    let clock = Arc::new(ManualClock::at(time));
+    let host = DevHost::from_store(store, demo_scope(), |_| RuntimeObject::new())
+        .map(|host| host.with_clock(Arc::clone(&clock)));
+    let host = host.map_err(|refusal| refusal.explanation).expect("host");
+    let mut held = None;
+    for _ in 0..tc.draw(ints(1, 12_usize)) {
+        if tc.draw(gs::booleans()) {
+            held = if held.is_some() {
+                None
+            } else {
+                Some((clock.hold(), time))
+            };
         }
-        let (before, during) = moves.split_at(tc.draw(ints(0, moves.len())));
-        for step in before {
-            step.happens(&clock, &mut cell);
+        let moves = gs::sampled_from(vec![Moves::Clock, Moves::Workspace, Moves::Observed]);
+        let (moves, to) = (tc.draw(moves), tc.draw(ints(0, 90_u64)));
+        let at = LogicalTime::from_millis(to);
+        match moves {
+            Moves::Clock => clock.advance_to(to),
+            Moves::Workspace => {
+                let moved = host.cell().map(|mut cell| cell.advance_to(at));
+                assert!(moved.is_ok());
+            }
+            Moves::Observed => assert!(host.observing_raw(|cell| cell.advance_to(at)).is_ok()),
         }
-        let present = clock.present().max(cell.now()).as_millis();
-        assert_eq!(door.now(&cell), present, "{before:?}");
-        let held = clock.hold();
-        assert_eq!(door.now(&cell), present, "{before:?}");
-        for step in during {
-            step.happens(&clock, &mut cell);
-            assert_eq!(door.now(&cell), present, "{before:?} {during:?}");
-        }
-        drop(held);
-        let present = clock.present().max(cell.now()).as_millis();
-        assert_eq!(door.now(&cell), present, "{before:?} {during:?}");
+        time = time.max(to);
+        let wanted = held.as_ref().map_or(time, |(_held, began)| *began);
+        let today = host.cell().map(|cell| host.door.now(&cell));
+        assert_eq!(today.ok(), Some(wanted), "{moves:?} {to}");
+        assert_eq!(clock.now().as_millis(), wanted, "{moves:?} {to}");
+        assert_eq!(clock.present().as_millis(), time, "{moves:?} {to}");
     }
 }

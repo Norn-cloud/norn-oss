@@ -1062,8 +1062,9 @@ impl<E: SqlEngine> CellRuntime<E> {
                 HttpResponse::method_not_allowed("GET")
             };
         }
-        let reads = crate::route_table::effect(method, path)
-            == Some(crate::route_table::RouteEffect::Reads);
+        let reads = path == "/v1/mcp"
+            || crate::route_table::effect(method, path)
+                == Some(crate::route_table::RouteEffect::Reads);
         let _one_time = reads.then(|| self.clock.hold());
         let _admitted = match admitted_request(actor, || self.host.admit_request()) {
             Ok(admitted) => admitted,
@@ -1536,7 +1537,6 @@ impl<E: SqlEngine> crate::mcp::Backend for RuntimeMcpBackend<'_, E> {
                 norn_ir::runtime::decode(&norn_ir::RuntimeValue::Object(arguments))
                     .map_err(|_error| Refusal::invalid("invalid capacity request"))?;
             let body = serde_json::to_string(&request.goal).map_err(Refusal::host)?;
-            let _one_time = self.runtime.clock.hold();
             let answer =
                 self.runtime
                     .query_decision(self.scope, self.actor, &request.view_id, &body)?;

@@ -19,7 +19,6 @@ thread_local! {
 struct Held {
     place: usize,
     at: LogicalTime,
-    settled: bool,
 }
 
 pub(crate) struct HeldTime<'a> {
@@ -29,9 +28,7 @@ pub(crate) struct HeldTime<'a> {
 
 impl Drop for HeldTime<'_> {
     fn drop(&mut self) {
-        let held = HELD.get();
-        let goes_on = held.map(|held| held.place) == self.before.map(|before| before.place);
-        HELD.set(if goes_on { held } else { self.before });
+        HELD.set(self.before);
     }
 }
 
@@ -53,8 +50,7 @@ impl ManualClock {
     pub(crate) fn hold(&self) -> HeldTime<'_> {
         let held = self.held().unwrap_or_else(|| Held {
             place: self.place(),
-            at: self.now(),
-            settled: false,
+            at: self.present(),
         });
         HeldTime {
             before: HELD.replace(Some(held)),
@@ -63,15 +59,8 @@ impl ManualClock {
     }
 
     pub(crate) fn not_before(&self, own: LogicalTime) -> LogicalTime {
-        let Some(mut held) = self.held() else {
-            return self.now().max(own);
-        };
-        if !held.settled {
-            held.at = held.at.max(own);
-            held.settled = true;
-            HELD.set(Some(held));
-        }
-        held.at
+        self.held()
+            .map_or_else(|| self.present().max(own), |held| held.at)
     }
 
     pub(crate) fn present(&self) -> LogicalTime {
