@@ -1,14 +1,18 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use norn_cell::CellError;
-use norn_cell::engine::{ReadIsolation, SqlEngine, SqlValue, WriteRevision, validate_bindings};
+use norn_cell::engine::{
+    ReadIsolation, SqlEngine, SqlValue, WriteRevision, controls_transaction, validate_bindings,
+};
 use rivetkit::{BindParam, ColumnValue, SqliteDb, SqliteTransaction};
 use tokio::runtime::Handle;
 
 const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 const SQLITE_CONSTRAINT_UNIQUE_CODE: i32 = 2067;
 const SQLITE_BUSY_CODE: i32 = 5;
+const SQLITE_ERROR_CODE: i32 = 1;
+const SQLITE_CONSTRAINT_CODE: i32 = 19;
 
 #[doc = "`pub const PLATFORM_TABLE_GLOBS: &[&str]`"]
 pub const PLATFORM_TABLE_GLOBS: &[&str] = &["_rivet*", "__rivet*", "_norn_host_*"];
@@ -18,6 +22,7 @@ pub struct RivetEngine {
     db: SqliteDb,
     runtime: Handle,
     active: RefCell<Option<SqliteTransaction>>,
+    broken: Cell<bool>,
     revision: WriteRevision,
     history: RefCell<Option<norn_cell::CheckedHistory>>,
 }
@@ -38,6 +43,7 @@ impl RivetEngine {
             db,
             runtime,
             active: RefCell::new(None),
+            broken: Cell::new(false),
             revision: WriteRevision::new(),
             history: RefCell::new(None),
         }
@@ -54,6 +60,26 @@ impl RivetEngine {
             .map_err(|error| sqlite_error(&error))
     }
 
+    fn within<T>(&self, future: impl Future<Output = anyhow::Result<T>>) -> Result<T, CellError> {
+        self.unbroken()?;
+        self.runtime.block_on(future).map_err(|error| {
+            if !keeps_transaction(&error) {
+                tracing::warn!(error = %error, "an error ended the transaction");
+                self.broken.set(true);
+            }
+            sqlite_error(&error)
+        })
+    }
+
+    fn unbroken(&self) -> Result<(), CellError> {
+        if self.broken.get() {
+            return Err(CellError::Engine(
+                "an earlier error ended the transaction".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn run(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         validate_bindings(sql, params)?;
         refuse_transaction_control(sql)?;
@@ -61,7 +87,7 @@ impl RivetEngine {
         let bindings = params.iter().map(encode).collect::<Vec<_>>();
         let active = self.active.borrow().clone();
         let result = match active {
-            Some(tx) => self.block(tx.execute(sql, Some(bindings)))?,
+            Some(tx) => self.within(tx.execute(sql, Some(bindings)))?,
             None => self.block(self.db.execute(sql, Some(bindings)))?,
         };
         result
@@ -97,81 +123,12 @@ fn decode(value: ColumnValue) -> Result<SqlValue, CellError> {
 }
 
 fn refuse_transaction_control(sql: &str) -> Result<(), CellError> {
-    const CONTROL: &[&str] = &["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"];
-    for statement in statements(sql) {
-        let word = first_keyword(statement).to_ascii_uppercase();
-        if CONTROL.contains(&word.as_str()) {
-            return Err(CellError::Engine(
-                "transaction control is the adapter's".to_owned(),
-            ));
-        }
+    if controls_transaction(sql) {
+        return Err(CellError::Engine(
+            "transaction control is the adapter's".to_owned(),
+        ));
     }
     Ok(())
-}
-
-fn statements(sql: &str) -> Vec<&str> {
-    let bytes = sql.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        let next = bytes.get(index.saturating_add(1)).copied();
-        match byte {
-            b'\'' | b'"' | b'`' => index = skip_until(bytes, index.saturating_add(1), byte),
-            b'[' => index = skip_until(bytes, index.saturating_add(1), b']'),
-            b'-' if next == Some(b'-') => index = skip_until(bytes, index, b'\n'),
-            b'/' if next == Some(b'*') => {
-                index = skip_block_comment(bytes, index.saturating_add(2));
-            }
-            b';' => {
-                out.push(sql.get(start..index).unwrap_or_default());
-                start = index.saturating_add(1);
-                index = start;
-            }
-            _ => index = index.saturating_add(1),
-        }
-    }
-    out.push(sql.get(start..).unwrap_or_default());
-    out
-}
-
-fn skip_until(bytes: &[u8], from: usize, end: u8) -> usize {
-    bytes
-        .iter()
-        .skip(from)
-        .position(|&byte| byte == end)
-        .map_or(bytes.len(), |offset| {
-            from.saturating_add(offset).saturating_add(1)
-        })
-}
-
-fn skip_block_comment(bytes: &[u8], from: usize) -> usize {
-    let mut index = from;
-    while let Some(&byte) = bytes.get(index) {
-        if byte == b'*' && bytes.get(index.saturating_add(1)) == Some(&b'/') {
-            return index.saturating_add(2);
-        }
-        index = index.saturating_add(1);
-    }
-    bytes.len()
-}
-
-fn first_keyword(statement: &str) -> &str {
-    let mut rest = statement;
-    loop {
-        rest = rest.trim_start();
-        if let Some(line) = rest.strip_prefix("--") {
-            rest = line.split_once('\n').map_or("", |(_, after)| after);
-        } else if let Some(block) = rest.strip_prefix("/*") {
-            rest = block.split_once("*/").map_or("", |(_, after)| after);
-        } else {
-            break;
-        }
-    }
-    let end = rest
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .unwrap_or(rest.len());
-    rest.get(..end).unwrap_or_default()
 }
 
 struct Active<'a>(&'a RivetEngine);
@@ -182,6 +139,7 @@ impl Drop for Active<'_> {
             && let Err(error) = self.0.runtime.block_on(tx.rollback())
         {
             tracing::warn!(error = %error, "rollback failed; the transaction expires");
+            self.0.revision.wrote();
         }
     }
 }
@@ -220,11 +178,11 @@ impl SqlEngine for RivetEngine {
     fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         validate_bindings(sql, &[])?;
         refuse_transaction_control(sql)?;
-        self.revision.bump();
+        self.revision.wrote();
         let active = self.active.borrow().clone();
         match active {
             Some(tx) => {
-                let _res = self.block(tx.exec(sql))?;
+                let _res = self.within(tx.exec(sql))?;
             }
             None => {
                 let _res = self.block(self.db.exec(sql))?;
@@ -240,8 +198,12 @@ impl SqlEngine for RivetEngine {
         let tx = self.block(self.db.begin_transaction(Some(TRANSACTION_TIMEOUT)))?;
         *self.active.borrow_mut() = Some(tx);
         let guard = Active(self);
-        self.revision.bump();
-        let value = f()?;
+        self.broken.set(false);
+        let value = self.revision.saving(|| {
+            let value = f()?;
+            self.unbroken()?;
+            Ok::<_, X>(value)
+        })?;
         let tx = self.active.borrow_mut().take();
         drop(guard);
         let Some(tx) = tx else {
@@ -257,6 +219,17 @@ impl SqlEngine for RivetEngine {
         }
         Ok(value)
     }
+}
+
+fn keeps_transaction(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<sqlite_embedded::query::SqliteStatementError>()
+        .is_some_and(|statement| {
+            matches!(
+                statement.code & 0xff,
+                SQLITE_ERROR_CODE | SQLITE_CONSTRAINT_CODE
+            )
+        })
 }
 
 fn sqlite_error(error: &anyhow::Error) -> CellError {
