@@ -267,7 +267,7 @@ PROVIDERS = [
             {"domain": "derived", "path": "crates/norn-cell/src/search/types.rs", "symbol": "VisibilitySet::bind_projection"},
             {"domain": "derived", "path": "crates/norn-cell/src/search/types.rs", "symbol": "VisibilitySet::bound_document"},
             {"domain": "derived", "path": "crates/norn-cell/src/search/scoring.rs", "symbol": "resolve_latest_authorized"},
-            {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "resolve_live_doc_refs"},
+            {"domain": "derived", "path": "crates/norn-cell/src/search/store.rs", "symbol": "resolve_live_doc_refs"},
             {"domain": "derived", "path": "crates/norn-cell/src/search/revision_core.rs", "symbol": "selects_live_revision"},
             {"domain": "derived", "path": "crates/norn-cell/src/search/visibility_core.rs", "symbol": "include_bound_document"},
         ],
@@ -284,7 +284,7 @@ PROVIDERS = [
         "producers": [
             {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "SearchActorService::governed_query"},
         ],
-        "consumer": {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "SearchActorService::query_against_manifest"},
+        "consumer": {"domain": "derived", "path": "crates/norn-cell/src/search/governed.rs", "symbol": "SearchSnapshot::answer"},
         "model": {"path": "verification/engine/marking_to_search.rs", "symbol": "include_row"},
         "open": "The model predicates, field restrictions, selected corpus, ranking, pagination and returned hits have not been proved equivalent for every query.",
     },
@@ -447,7 +447,7 @@ REQUIRED_PRODUCERS = {
         ("derived", "crates/norn-cell/src/search/types.rs", "VisibilitySet::bind_projection"),
         ("derived", "crates/norn-cell/src/search/types.rs", "VisibilitySet::bound_document"),
         ("derived", "crates/norn-cell/src/search/scoring.rs", "resolve_latest_authorized"),
-        ("derived", "crates/norn-cell-rivet/src/search_actor.rs", "resolve_live_doc_refs"),
+        ("derived", "crates/norn-cell/src/search/store.rs", "resolve_live_doc_refs"),
         ("derived", "crates/norn-cell/src/search/revision_core.rs", "selects_live_revision"),
         ("derived", "crates/norn-cell/src/search/visibility_core.rs", "include_bound_document"),
     },
@@ -469,7 +469,7 @@ REQUIRED_BINDINGS = {
     "EVOLUTION-EXECUTION-BOUNDS": ("crates/norn-core/src/scaled.rs", "rounded_quotient", "open_execution_turn"),
     "EVOLUTION-EXECUTION-FUEL": ("crates/norn-core/src/eval.rs", "eval_with_budget", "run_execution_trace"),
     "SEARCH-CURRENT-DISCLOSURE": ("crates/norn-cell-rivet/src/search_actor.rs", "SearchActorService::governed_query", "include_row"),
-    "SEARCH-QUERY-ELIGIBILITY": ("crates/norn-cell-rivet/src/search_actor.rs", "SearchActorService::query_against_manifest", "include_row"),
+    "SEARCH-QUERY-ELIGIBILITY": ("crates/norn-cell/src/search/governed.rs", "SearchSnapshot::answer", "include_row"),
 }
 
 
