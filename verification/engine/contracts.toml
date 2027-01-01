@@ -104,10 +104,6 @@ units = ["crates/norn-api/src/auth_lease_core.rs", "crates/norn-api/src/privacy/
 gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
 
 [layers.authority.callers]
-"crates/norn-api/src/auth_lease_core.rs#ends_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::ends_at_secs"]
-"crates/norn-api/src/auth_lease_core.rs#sign" = ["crates/norn-api/src/principal.rs::TokenVerifier::verify"]
-"crates/norn-api/src/auth_lease_core.rs#stands" = ["crates/norn-api/src/auth_lease.rs::AuthLease::stands"]
-"crates/norn-api/src/auth_lease_core.rs#window" = ["crates/norn-api/src/principal.rs::TokenVerifier::verify"]
 "crates/norn-api/src/auth_lease_core.rs#ended_by" = ["crates/norn-api/src/host/sign_ins.rs::SignIns::end"]
 "crates/norn-api/src/auth_lease_core.rs#ends_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::ends_at_secs"]
 "crates/norn-api/src/auth_lease_core.rs#issued_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::issued"]
