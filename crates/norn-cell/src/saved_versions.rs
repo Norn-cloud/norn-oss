@@ -2,6 +2,7 @@
 mod older_layout;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
@@ -212,7 +213,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let row = Row::read(self.conn, row)?;
         let snapshot = match self.pending_snapshot(&row)? {
             Some(snapshot) => snapshot,
-            None => rebuilt(self.conn, &row)?,
+            None => self.rebuilt(&row)?,
         };
         Ok(SavedVersion {
             root: row.root,
@@ -221,6 +222,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
             hash: row.hash,
             version: row.version,
         })
+    }
+
+    fn rebuilt(&self, row: &Row) -> Result<FactSnapshot, CellError> {
+        rebuilt(self.conn, row, |commit| self.journal_of(commit))
     }
 
     fn pending_snapshot(&self, row: &Row) -> Result<Option<FactSnapshot>, CellError> {
@@ -236,11 +241,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 }
 
-fn rebuilt(engine: &impl SqlEngine, row: &Row) -> Result<FactSnapshot, CellError> {
+fn rebuilt(
+    engine: &impl SqlEngine,
+    row: &Row,
+    journal: impl FnOnce(u64) -> Result<Option<Arc<str>>, CellError>,
+) -> Result<FactSnapshot, CellError> {
     if let Some(Rest::Whole(snapshot)) = &row.rest {
         return Ok(snapshot.as_ref().clone());
     }
-    let writes = saved_writes(engine, row.commit_seq)?;
+    let journal = journal(to_u64(row.commit_seq, "fact commit")?)?.ok_or_else(unproven_snapshot)?;
+    let writes: SavedWrites = serde_json::from_str(&journal).map_err(|_err| unproven_snapshot())?;
     let written = written_at(&writes, row.place)?;
     let values = row.values(written).ok_or_else(unproven_snapshot)?;
     if let Some(kind) = &row.kind {
@@ -282,13 +292,6 @@ fn written_at(writes: &SavedWrites, place: Option<i64>) -> Result<&FactWriteRow,
         .and_then(|place| usize::try_from(place).ok())
         .and_then(|place| writes.batch.writes.get(place))
         .ok_or_else(unproven_snapshot)
-}
-
-fn saved_writes(engine: &impl SqlEngine, commit_seq: i64) -> Result<SavedWrites, CellError> {
-    let commit_seq = to_u64(commit_seq, "fact commit")?;
-    let journal =
-        crate::commit_log::journal_at(engine, commit_seq)?.ok_or_else(unproven_snapshot)?;
-    serde_json::from_str(&journal).map_err(|_err| unproven_snapshot())
 }
 
 fn context_model(engine: &impl SqlEngine, context: i64) -> Result<String, CellError> {
@@ -334,7 +337,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             (_, Some(kind)) => kind.clone(),
             (_, None) => {
                 let pending = self.pending_snapshot(&row)?;
-                Kind::of(&pending.map_or_else(|| rebuilt(self.conn, &row), Ok)?)
+                Kind::of(&pending.map_or_else(|| self.rebuilt(&row), Ok)?)
             }
         };
         if crate::history_selection::storage_root(&kind.object_type, &kind.lineage) != Some(root) {

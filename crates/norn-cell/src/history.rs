@@ -5,6 +5,7 @@ use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{DecodeContext, ValueOwner, decode_stored_value, hash_json};
+use crate::commit_log::MOST_TEXT_BYTES;
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
@@ -52,8 +53,10 @@ history_types! {
         revision: Option<(u64, u64)>,
         tick: u64,
         bytes: usize,
-        receipts: BTreeMap<u64, (Arc<Receipt>, usize, u64)>,
+        receipts: BTreeMap<u64, (Proven, usize, u64)>,
     }
+    #[derive(Debug, Clone)]
+    struct Proven { receipt: Arc<Receipt>, journal: Option<Arc<str>> }
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
@@ -266,6 +269,23 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 
     fn verified_receipt_at(&self, commit: u64) -> Result<Option<Arc<Receipt>>, CellError> {
+        Ok(self.proven_at(commit)?.map(|proven| proven.receipt))
+    }
+
+    pub(crate) fn journal_of(&self, commit: u64) -> Result<Option<Arc<str>>, CellError> {
+        let kept = match self.verified_receipts {
+            crate::read::ScopedCache::None => None,
+            crate::read::ScopedCache::InTransaction(_) | crate::read::ScopedCache::Shared(_) => {
+                self.proven_at(commit)?.and_then(|proven| proven.journal)
+            }
+        };
+        match kept {
+            Some(journal) => Ok(Some(journal)),
+            None => Ok(crate::commit_log::journal_at(self.conn, commit)?.map(Arc::from)),
+        }
+    }
+
+    fn proven_at(&self, commit: u64) -> Result<Option<Proven>, CellError> {
         let cache = match self.verified_receipts {
             crate::read::ScopedCache::None => None,
             crate::read::ScopedCache::InTransaction(c) => Some((c, (0, 0), true)),
@@ -279,20 +299,22 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 let next_tick = g.tick.wrapping_add(1);
                 if let Some((hit, _, last_used)) = g.receipts.get_mut(&commit) {
                     *last_used = next_tick;
-                    let cloned = Arc::clone(hit);
+                    let cloned = hit.clone();
                     g.tick = next_tick;
                     return Ok(Some(cloned));
                 }
             }
         }
-        let Some(receipt) = self.receipt_at(commit)? else {
+        let Some(entry) = self.entry_at(commit)? else {
             return Ok(None);
         };
-        if hash_json(&receipt.body)? != receipt.hash {
-            return Err(unproven_snapshot());
-        }
-        let entry_bytes = estimate_receipt_bytes(&receipt);
-        let receipt = Arc::new(receipt);
+        let journal = Some(entry.journal()).filter(|text| text.len() <= MOST_TEXT_BYTES);
+        let entry_bytes =
+            estimate_receipt_bytes(&entry.receipt).saturating_add(journal.map_or(0, str::len));
+        let proven = Proven {
+            journal: journal.map(Arc::from),
+            receipt: Arc::new(entry.receipt),
+        };
         if let Some((c, rev, in_tx)) = cache
             && (in_tx || self.conn.read_cache_revision()? == Some(rev))
         {
@@ -323,14 +345,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 let tick = g.tick;
                 if let Some((_, prev_bytes, _)) = g
                     .receipts
-                    .insert(commit, (Arc::clone(&receipt), entry_bytes, tick))
+                    .insert(commit, (proven.clone(), entry_bytes, tick))
                 {
                     g.bytes = g.bytes.saturating_sub(prev_bytes);
                 }
                 g.bytes = g.bytes.saturating_add(entry_bytes);
             }
         }
-        Ok(Some(receipt))
+        Ok(Some(proven))
     }
 
     fn verify_snapshot(

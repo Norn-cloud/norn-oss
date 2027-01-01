@@ -349,14 +349,22 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 
     pub fn receipt_at(&self, commit_seq: u64) -> Result<Option<Receipt>, CellError> {
+        Ok(self.entry_at(commit_seq)?.map(|entry| entry.receipt))
+    }
+
+    pub(crate) fn entry_at(&self, commit_seq: u64) -> Result<Option<Entry>, CellError> {
         self.check_live()?;
-        if commit_seq == 0 {
+        let Some(before) = commit_seq.checked_sub(1) else {
             return Ok(None);
+        };
+        match crate::commit_log::entries_after(self.conn, before, 1)?.pop() {
+            Some(entry) if entry.commit_seq == commit_seq => Ok(Some(entry)),
+            Some(entry) => Err(corrupt(entry.commit_seq, "commit sequence gap")),
+            None => {
+                crate::commit_log::check_end(self.conn, before)?;
+                Ok(None)
+            }
         }
-        Ok(self
-            .receipts_after(commit_seq.saturating_sub(1), 1)?
-            .into_iter()
-            .find(|r| r.body.commit_seq == commit_seq))
     }
 
     pub fn verify_ledger(&self) -> Result<LedgerHead, CellError> {
