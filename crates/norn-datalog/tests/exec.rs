@@ -538,9 +538,17 @@ fn datalog_v2_smurfing_aggregate_lattice_shortest_path_and_fail_closed_overflow(
         TypedValue::Text("account_a".to_owned()),
         TypedValue::Int(23_000),
     ];
+    norn_testkit::finite::check_property([false, true], |with_provenance| {
+        let eval = evaluate_v2(&smurf_prog, &facts, V2Budget::default(), with_provenance).unwrap();
+        assert_eq!(eval.tuples("smurf_alert"), &[expected.clone()]);
+        if with_provenance {
+            let witness = eval.explain("smurf_alert", &expected).expect("provenance");
+            assert_eq!(witness.rule_id, "flag_smurf");
+        } else {
+            assert!(eval.explain("smurf_alert", &expected).is_none());
+        }
+    });
     assert_eq!(res.tuples("smurf_alert"), &[expected.clone()]);
-    let witness = res.explain("smurf_alert", &expected).expect("provenance");
-    assert_eq!(witness.rule_id, "flag_smurf");
 
     let sp_prog = V2Program {
         predicates: vec![
