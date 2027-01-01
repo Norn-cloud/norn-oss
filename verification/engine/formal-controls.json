@@ -1763,36 +1763,84 @@
       "after": "if true {"
     },
     {
-      "name": "count-one-group-twice",
+      "name": "leave-the-sum-of-the-second-group-out",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/bucket_sums.rs",
-      "function": "joined_buckets",
-      "before": "next = bucket.checked_add(1)?;",
-      "after": "next = bucket;"
+      "function": "joined",
+      "before": "self.sum.plus(more.sum)?",
+      "after": "Some(self.sum)?"
     },
     {
-      "name": "pass-over-a-missing-group",
+      "name": "tell-a-total-of-a-group-named-twice",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/bucket_sums.rs",
       "function": "joined_buckets",
       "before": "if bucket < next || bucket >= size {\n            return None;\n        }",
-      "after": "if bucket >= size {\n            seen = seen.checked_add(1)?;\n            continue;\n        }\n        if bucket < next {\n            return None;\n        }"
+      "after": "if bucket < next {\n            return Some(all);\n        }\n        if bucket >= size {\n            return None;\n        }"
     },
     {
-      "name": "take-a-missing-group-as-no-record",
+      "name": "tell-a-total-without-a-missing-group",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "joined_buckets",
+      "before": "if bucket < next || bucket >= size {\n            return None;\n        }",
+      "after": "if bucket >= size {\n            return Some(all);\n        }\n        if bucket < next {\n            return None;\n        }"
+    },
+    {
+      "name": "tell-no-total-of-many-groups",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "joined_buckets",
+      "before": "    Some(all)",
+      "after": "    if size > 1 {\n        return None;\n    }\n    Some(all)"
+    },
+    {
+      "name": "take-a-missing-group-as-written",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/bucket_sums.rs",
       "function": "write_record",
       "before": "            None => return false,\n            Some(bucket) => match bucket.without",
-      "after": "            None => None,\n            Some(bucket) => match bucket.without"
+      "after": "            None => return true,\n            Some(bucket) => match bucket.without"
     },
     {
-      "name": "keep-a-record-in-its-old-group",
+      "name": "take-a-record-that-was-not-there-as-moved",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/bucket_sums.rs",
       "function": "write_record",
-      "before": "replace(kept, at, rest);",
-      "after": "let _ = (at, rest);"
+      "before": "                None => return false,\n                Some(rest)",
+      "after": "                None => return true,\n                Some(rest)"
+    },
+    {
+      "name": "lose-a-record-sent-to-a-missing-group",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "                (_, None) => return false,",
+      "after": "                (_, None) => return true,"
+    },
+    {
+      "name": "lose-a-record-that-does-not-fit",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "write_record",
+      "before": "                None => return false,\n                Some(all)",
+      "after": "                None => return true,\n                Some(all)"
+    },
+    {
+      "name": "keep-the-old-numbers-of-a-group",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "replace",
+      "before": "*bucket = next;",
+      "after": "let _ = (bucket, next);"
+    },
+    {
+      "name": "open-a-group-at-the-wrong-place",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/bucket_sums.rs",
+      "function": "new_bucket",
+      "before": "    }\n    at",
+      "after": "    }\n    kept.len()"
     },
     {
       "name": "start-again-from-the-old-sum",
@@ -1803,12 +1851,12 @@
       "after": "if at == new.bucket && at == usize::MAX => rest,"
     },
     {
-      "name": "open-a-group-that-is-not-empty",
+      "name": "take-a-missing-group-as-no-record",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/bucket_sums.rs",
-      "function": "new_bucket",
-      "before": "        records: 0,\n        present: 0,",
-      "after": "        records: 1,\n        present: 0,"
+      "function": "write_record",
+      "before": "            None => return false,\n            Some(bucket) => match bucket.without",
+      "after": "            None => None,\n            Some(bucket) => match bucket.without"
     },
     {
       "name": "count-a-hidden-group",
