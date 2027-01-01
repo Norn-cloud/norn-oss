@@ -178,7 +178,7 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     let check = |cell: &Cell, summary: &IfcSummary, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
         let types = cell.owner().model().action_catalog();
         attempt(|attempt| {
-            let slot = CallSlot::of(&record.action_id, &record.turn).read(attempt, cell)?.resolve(cell, record, delta)?;
+            let slot = CallSlot::of(&record.action_id, &record.turn).read(attempt, cell)?.resolve(cell, record, delta, delta)?;
             check_v2_commit(&V2CommitPlan {
             host: cell, slot: &slot, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
             rows: &read_at(version), links: &links, traced: &BTreeMap::new(), delta, claim_reads: reads, laws: &[], now_ms: 10, types: norn_kernel::KeyScope::Catalog(&types),
@@ -330,7 +330,7 @@ fn capture_counter(
         let delta = ClaimDelta::default();
         let slot = CallSlot::of(&call.action_id, &call.turn)
             .read(attempt, cell)?
-            .resolve(cell, call, &delta)?;
+            .resolve(cell, call, &delta, &delta)?;
         check_v2_commit(&V2CommitPlan {
             host: cell,
             slot: &slot,
