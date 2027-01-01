@@ -182,6 +182,7 @@ impl LocalActor {
 struct ActiveCaller {
     actor: LocalActor,
     internal_timer: bool,
+    entities: std::rc::Rc<RefCell<norn_kernel::authz::RequestEntities>>,
     admission: Option<crate::host::Admission>,
 }
 
@@ -276,10 +277,23 @@ pub(crate) fn remember_admission(admission: crate::host::Admission) {
     });
 }
 
+pub(crate) fn with_request_entities<T>(
+    decide: impl FnOnce(Option<&mut norn_kernel::authz::RequestEntities>) -> T,
+) -> T {
+    ACTIVE_ACTOR.with(|slot| {
+        let actor = slot.borrow();
+        let mut memo = actor
+            .as_ref()
+            .and_then(|caller| caller.entities.try_borrow_mut().ok());
+        decide(memo.as_deref_mut())
+    })
+}
+
 pub fn with_actor<T>(actor: Option<&LocalActor>, run: impl FnOnce() -> T) -> T {
     let next = actor.map(|caller| ActiveCaller {
         actor: caller.clone(),
         internal_timer: false,
+        entities: std::rc::Rc::default(),
         admission: admission_of(caller),
     });
     let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(next));
@@ -291,6 +305,7 @@ fn with_internal_timer_actor<T>(run: impl FnOnce() -> T) -> T {
     let timer = ActiveCaller {
         actor: LocalActor::new(TIMER_PRINCIPAL, vec![TIMER_ROLE.to_owned()]),
         internal_timer: true,
+        entities: std::rc::Rc::default(),
         admission: None,
     };
     let previous = ACTIVE_ACTOR.with(|slot| slot.borrow_mut().replace_if(Some(timer)));
@@ -1224,6 +1239,7 @@ mod caller_kind_tests {
         let caller = ActiveCaller {
             actor,
             internal_timer: false,
+            entities: std::rc::Rc::default(),
             admission: None,
         };
         assert_eq!(action_read_caller(&caller).actor_kind, "service");
@@ -1247,6 +1263,7 @@ mod caller_kind_tests {
         let caller = ActiveCaller {
             actor: LocalActor::new("service:norn.timer", vec!["norn.timer".to_owned()]),
             internal_timer: true,
+            entities: std::rc::Rc::default(),
             admission: None,
         };
         assert_eq!(action_read_caller(&caller).actor_kind, "service");
