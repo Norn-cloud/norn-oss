@@ -11,6 +11,10 @@ struct Arrived {
     ended: Option<(u16, &'static str)>,
 }
 
+pub(super) struct Nothing {
+    pub(super) full: bool,
+}
+
 #[derive(Default)]
 pub struct Inbox {
     arrived: Mutex<Arrived>,
@@ -78,23 +82,16 @@ impl Inbox {
         }
     }
 
-    pub(super) fn is_full(&self) -> bool {
-        self.arrived().messages.len() >= MAX_WAITING_MESSAGES
-    }
-
-    pub(super) fn take(&self, keeps_up: bool) -> Option<String> {
+    pub(super) fn take(&self, keeps_up: bool) -> Result<String, Nothing> {
         let mut arrived = self.arrived();
-        let place = if keeps_up {
-            0
-        } else {
-            arrived
-                .messages
-                .iter()
-                .position(|message| LiveSession::confirms(message))?
-        };
-        let message = arrived.messages.remove(place);
+        let mut messages = arrived.messages.iter();
+        let place = messages.position(|message| keeps_up || LiveSession::confirms(message));
+        let full = arrived.messages.len() >= MAX_WAITING_MESSAGES;
+        let message = place
+            .and_then(|place| arrived.messages.remove(place))
+            .ok_or(Nothing { full })?;
         drop(arrived);
         self.taken.notify_one();
-        message
+        Ok(message)
     }
 }

@@ -378,11 +378,9 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     }
 
     fn close_ended(&self, cell: &dyn LiveCell) {
-        let Some(newest) = cell.newest_end_of_sign_ins() else {
-            return;
-        };
+        let newest = cell.newest_end_of_sign_ins();
         let table = self.table();
-        if table.swept >= newest {
+        if newest.is_some_and(|newest| table.swept >= newest) {
             return;
         }
         let seats = table.seats.iter();
@@ -395,7 +393,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             }
         }
         let mut table = self.table();
-        table.swept = table.swept.max(newest);
+        table.swept = table.swept.max(newest.unwrap_or_default());
     }
 
     fn tell(&self, writers: &BTreeSet<&str>) {
@@ -546,9 +544,6 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             }
             step = self.serve(seat, cell, (clock, pulses));
         }
-        if !matches!(step, Step::Ended(..)) {
-            seat.1.outlet.filled();
-        }
         step
     }
 
@@ -652,14 +647,17 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             None => None,
         };
         let before = state.session.authority();
-        if let Some(message) = seat.inbox.take(keeps_up) {
-            state.heard = true;
-            let out = state.session.receive(&self.reads, cell, &message);
-            Self::restart(seat, state, before);
-            return Ok(out);
-        }
-        if !state.session.keeps_up() && seat.inbox.is_full() {
-            return Err(Step::Ended(TOO_MANY_WAITING.0, TOO_MANY_WAITING.1));
+        match seat.inbox.take(keeps_up) {
+            Ok(message) => {
+                state.heard = true;
+                let out = state.session.receive(&self.reads, cell, &message);
+                Self::restart(seat, state, before);
+                return Ok(out);
+            }
+            Err(nothing) if nothing.full && !state.session.keeps_up() => {
+                return Err(Step::Ended(TOO_MANY_WAITING.0, TOO_MANY_WAITING.1));
+            }
+            Err(_) => {}
         }
         if !keeps_up {
             return Err(Step::At(state.kept_up.saturating_add(TOO_SLOW_MS)));
