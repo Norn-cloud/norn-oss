@@ -90,12 +90,10 @@ async fn main() -> Result<()> {
             };
             show(&settings.host()?.fork(&request).await?)
         }
-        ["discard", cell, world] => {
-            match settings.host()?.discard(&scope(cell)?, world).await? {
-                Some(fork) => show(&fork),
-                None => say(&format!("discarded: {cell}#{world}")),
-            }
-        }
+        ["discard", cell, world] => match settings.host()?.discard(&scope(cell)?, world).await? {
+            Some(fork) => show(&fork),
+            None => say(&format!("discarded: {cell}#{world}")),
+        },
         _ => bail!("{USAGE}"),
     }
 }
