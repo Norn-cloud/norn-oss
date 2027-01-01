@@ -739,7 +739,12 @@ async fn one_life(
     let mut alarm = begin(&world, &mut tasks, plan.pause).await?;
     let born = world.time();
     if let Some(due_in) = plan.earlier {
-        request(Arc::clone(&world), Arc::clone(&alarm), 0, due_in).await;
+        let first = request(Arc::clone(&world), Arc::clone(&alarm), 0, due_in);
+        if plan.restarts {
+            tasks.spawn(first);
+        } else {
+            first.await;
+        }
     }
     let wait = born
         .saturating_add(plan.begins)
