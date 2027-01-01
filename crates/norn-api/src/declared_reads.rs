@@ -328,11 +328,10 @@ fn extract_read_rules(
         if artifact.kind() != ArtifactKind::Policy {
             continue;
         }
-        let root: PolicyRoot = artifact
-            .payload
-            .to_json_value()
-            .decode()
-            .map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
+        let root: PolicyRoot = crate::kernel_set::json_decode::decode_policy_root_ref(
+            artifact.payload.as_object_map(),
+        )
+        .map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
         let PolicyRoot::Access(mut access) = root else {
             continue;
         };

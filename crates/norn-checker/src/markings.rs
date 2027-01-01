@@ -85,6 +85,10 @@ pub(crate) fn marking_catalog<'a>(
 ) -> std::collections::BTreeMap<MarkingId, MarkingIr> {
     let mut catalog = std::collections::BTreeMap::new();
     for artifact in artifacts {
+        if !matches!(&artifact.payload, ArtifactPayload::Entity(payload) if payload.0.contains_key("markings"))
+        {
+            continue;
+        }
         let Some(EntityRoot::V2Markings(root)) = entity_root(artifact) else {
             continue;
         };
@@ -120,25 +124,26 @@ fn entity_root(artifact: &ArtifactEnvelope) -> Option<EntityRoot> {
     let ArtifactPayload::Entity(payload) = &artifact.payload else {
         return None;
     };
-    let value = serde_json::to_value(payload.to_json_value()).ok()?;
-    serde_json::from_value(value).ok()
+    crate::ir_json::decode_entity_root_serde(&payload.0).ok()
 }
 
 fn collect_references(artifact: &ArtifactEnvelope) -> Vec<MarkingReference> {
     let mut references = Vec::new();
     match &artifact.payload {
-        ArtifactPayload::Entity(_) => {
-            if let Some(root) = entity_root(artifact) {
+        ArtifactPayload::Entity(payload) => {
+            if crate::ir_json::has_key_anywhere(&payload.0, "markings")
+                && let Some(root) = entity_root(artifact)
+            {
                 collect_entity_references(&root, &mut references);
             }
         }
         ArtifactPayload::Policy(payload) if !payload.access_version.is_absent() => {
-            if let Some(rules) = payload
-                .to_json_value()
-                .as_object()
-                .and_then(|o| o.get("rules"))
-                && let Ok(rules) = serde_json::to_value(rules)
-                    .and_then(serde_json::from_value::<Vec<norn_ir::access::AccessRule>>)
+            let map = artifact.payload.as_object_map();
+            if crate::ir_json::has_key_anywhere(map, "marking")
+                && let Some(rules) = map.get("rules")
+                && let Ok(rules) = serde_json::from_value::<Vec<norn_ir::access::AccessRule>>(
+                    crate::ir_json::value_to_serde(rules),
+                )
             {
                 for (rule_index, rule) in rules.iter().enumerate() {
                     for (condition_index, condition) in rule.all_of.iter().enumerate() {

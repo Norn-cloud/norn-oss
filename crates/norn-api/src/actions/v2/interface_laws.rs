@@ -77,7 +77,7 @@ fn pack(documents: &[Value]) -> Result<SharedV2Pack, String> {
         crate::kernel_set::retained_artifacts(&json!(documents).to_string())
             .map(std::borrow::Cow::Owned)
     };
-    SharedV2Pack::from_canonical_set(documents, "receipt", artifacts)?
+    SharedV2Pack::from_canonical_set(documents, "receipt", None, artifacts)?
         .ok_or_else(|| "pack".to_owned())
 }
 

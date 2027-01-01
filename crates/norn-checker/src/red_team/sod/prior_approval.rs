@@ -116,6 +116,18 @@ pub(super) fn analyze_prior_approvals(
     v2_creators: &V2CreatorAnalysis,
     direct: &DirectSodFacts,
 ) -> PriorApprovalAnalysis {
+    let has_prior_approval = set.policies.iter().any(|policy| {
+        policy
+            .separation_of_duties
+            .iter()
+            .any(|decl| matches!(decl, SeparationOfDutiesDecl::PriorApproval { .. }))
+    });
+    if !has_prior_approval {
+        return PriorApprovalAnalysis {
+            credited: BTreeSet::new(),
+            rejections: BTreeMap::new(),
+        };
+    }
     let actions_by_id = set
         .actions
         .iter()
