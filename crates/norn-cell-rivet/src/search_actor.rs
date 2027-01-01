@@ -7,8 +7,8 @@ use norn_api::scope::CellScope;
 use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 use norn_cell::search::segment::{SegmentBuildConfig, sha256_hex};
 use norn_cell::search::types::{
-    AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, SearchMode, SearchQuery, SearchResponse,
-    VisibilitySet,
+    AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, SearchMode, SearchQuery,
+    SearchResponse, VisibilitySet,
 };
 use norn_cell::search::{ReadableRecords, Ready, SealedSegment, SearchSnapshot, SegmentHost};
 use rivetkit::action::Raw;
@@ -63,7 +63,7 @@ pub struct SearchIndexRequest {
     #[doc = "`pub embedding: Option<EmbeddingPin>`"]
     pub embedding: Option<EmbeddingPin>,
     #[serde(default)]
-    #[doc = "`pub build_config: Option<SegmentBuildConfig>`\n\nChecked and then ignored: segments choose their own block sizes."]
+    #[doc = "`pub build_config: Option<SegmentBuildConfig>`"]
     pub build_config: Option<SegmentBuildConfig>,
     #[serde(default)]
     #[doc = "`pub documents: Vec<SearchDocument>`"]
@@ -115,7 +115,7 @@ pub struct SearchCompactRequest {
     #[doc = "`pub compacted_segment_id: Option<String>`"]
     pub compacted_segment_id: Option<String>,
     #[serde(default)]
-    #[doc = "`pub build_config: Option<SegmentBuildConfig>`\n\nChecked and then ignored: segments choose their own block sizes."]
+    #[doc = "`pub build_config: Option<SegmentBuildConfig>`"]
     pub build_config: Option<SegmentBuildConfig>,
 }
 

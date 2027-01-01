@@ -4,14 +4,12 @@ use super::doc_bits::{CorpusStats, DocBits};
 use super::documents::DocumentTable;
 use super::posting_list::PostingList;
 use super::postings::{BLOCK_LEN, Block};
-use super::scoring::{bm25_block_upper_bound, bm25_idf, bm25_term_score};
+use super::scoring::{Bm25WandPlanner, bm25_block_upper_bound, bm25_idf, bm25_term_score};
 #[cfg(test)]
 use super::segment::PostingEntry;
 use super::types::SearchError;
-use super::visibility_core::scan_complete;
 
 const DENSE: usize = 32;
-const ROUNDING: f64 = 1.0 + 1.0 / 549_755_813_888.0;
 const MOST_BOUNDED_TERMS: usize = 4_096;
 const MOST_SORTED: usize = 128;
 
@@ -151,9 +149,11 @@ pub(crate) fn rank(
 ) -> Result<Ranked, SearchError> {
     let mut ranking = Ranking {
         segments,
-        top_k,
-        prune: !exhaustive && terms.len() <= MOST_BOUNDED_TERMS,
-        lowest: None,
+        planner: Bm25WandPlanner {
+            top_k,
+            prune: !exhaustive && terms.len() <= MOST_BOUNDED_TERMS,
+            lowest: None,
+        },
         out: Ranked::default(),
     };
     let mut weights = Vec::with_capacity(terms.len());
@@ -297,21 +297,13 @@ impl<'a> Cursor<'a> {
 
 struct Ranking<'a> {
     segments: &'a [RankSegment<'a>],
-    top_k: usize,
-    prune: bool,
-    lowest: Option<f64>,
+    planner: Bm25WandPlanner,
     out: Ranked,
 }
 
 impl Ranking<'_> {
     fn cannot_enter(&self, bound: f64) -> bool {
-        self.prune
-            && scan_complete(
-                self.top_k,
-                self.out.top.len(),
-                (bound * ROUNDING).to_bits(),
-                self.lowest.map(f64::to_bits),
-            )
+        self.planner.can_prune(self.out.top.len(), bound)
     }
 
     fn scan(&mut self, segment: usize, cursors: &mut Vec<Cursor<'_>>) -> Result<(), SearchError> {
@@ -439,9 +431,9 @@ impl Ranking<'_> {
     }
 
     fn offer(&mut self, doc: RankedDoc) {
-        if self.top_k > MOST_SORTED {
+        if self.planner.top_k > MOST_SORTED {
             self.out.top.push(doc);
-            if self.out.top.len() >= self.top_k.saturating_mul(2) {
+            if self.out.top.len() >= self.planner.top_k.saturating_mul(2) {
                 self.settle();
             }
             return;
@@ -450,7 +442,7 @@ impl Ranking<'_> {
             .out
             .top
             .partition_point(|kept| self.compare(kept, &doc).is_lt());
-        if at < self.top_k {
+        if at < self.planner.top_k {
             self.out.top.insert(at, doc);
             self.keep_best();
         }
@@ -464,9 +456,9 @@ impl Ranking<'_> {
     }
 
     fn keep_best(&mut self) {
-        self.out.top.truncate(self.top_k);
-        if self.out.top.len() == self.top_k {
-            self.lowest = self.out.top.last().map(|lowest| lowest.score);
+        self.out.top.truncate(self.planner.top_k);
+        if self.out.top.len() == self.planner.top_k {
+            self.planner.lowest = self.out.top.last().map(|lowest| lowest.score);
         }
     }
 }
@@ -477,7 +469,8 @@ mod tests {
 
     use hegel::generators as gs;
 
-    use super::{LoadedList, MOST_BOUNDED_TERMS, ROUNDING, RankSegment, RankTerm, Ranked, rank};
+    use super::super::scoring::ROUNDING;
+    use super::{LoadedList, MOST_BOUNDED_TERMS, RankSegment, RankTerm, Ranked, rank};
     use crate::hegel_support::{TestCase, cases};
     use crate::search::doc_bits::{CorpusStats, DocBits};
     use crate::search::packed::{Keyed, PackedSegment};

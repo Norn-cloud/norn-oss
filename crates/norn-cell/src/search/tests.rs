@@ -1660,10 +1660,10 @@ fn corrupt_disk_cache_is_rejected_without_promoting_to_memory() {
             std::fs::write(file, bytes).expect("tamper");
         }
         let store = open();
-        assert!(matches!(
-            ask(&store).await,
-            Err(SearchError::DigestMismatch { .. })
-        ));
+        assert!(
+            matches!(ask(&store).await, Err(SearchError::DigestMismatch { .. })),
+            "tampered disk file must fail verification"
+        );
         assert_eq!(
             (store.cache().entry_count(), store.cache().bytes_used()),
             (0, 0)

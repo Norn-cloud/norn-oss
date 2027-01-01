@@ -22,7 +22,7 @@
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/preflight.rs": 2,
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/publication.rs": 2,
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/replay/sources.rs": 1,
-    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs": 14,
+    "crates/norn-skeleton-guard/src/assurance/mediation/wiring/search.rs": 12,
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/storage.rs": 4,
     "crates/norn-skeleton-guard/src/assurance/mediation/wiring/versions.rs": 2,
     "crates/norn-skeleton-guard/src/assurance/production.rs": 1,

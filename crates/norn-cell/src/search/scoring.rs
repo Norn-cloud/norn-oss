@@ -7,7 +7,7 @@ use super::types::{
     EmbeddingPin, FilterPredicate, SearchError, SearchHit, SearchMode, SearchQuery, VectorMetric,
     VisibilitySet,
 };
-use super::visibility_core::{Access, DocumentBinding, include_bound_document};
+use super::visibility_core::{Access, DocumentBinding, include_bound_document, scan_complete};
 
 pub const BM25_K1: f64 = 1.2;
 
@@ -16,6 +16,27 @@ pub const BM25_B: f64 = 0.75;
 pub const RRF_K: f64 = 60.0;
 
 const MAX_SNIPPET_CHARS: usize = 160;
+
+pub(super) const ROUNDING: f64 = 1.0 + 1.0 / 549_755_813_888.0;
+
+#[derive(Debug)]
+pub(super) struct Bm25WandPlanner {
+    pub(super) top_k: usize,
+    pub(super) prune: bool,
+    pub(super) lowest: Option<f64>,
+}
+
+impl Bm25WandPlanner {
+    pub(super) fn can_prune(&self, kept: usize, upper_bound: f64) -> bool {
+        self.prune
+            && scan_complete(
+                self.top_k,
+                kept,
+                (upper_bound * ROUNDING).to_bits(),
+                self.lowest.map(f64::to_bits),
+            )
+    }
+}
 
 #[must_use]
 pub fn tokenize(text: &str) -> Vec<String> {

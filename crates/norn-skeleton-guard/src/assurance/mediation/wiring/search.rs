@@ -1,9 +1,65 @@
-use super::{body, call_name, fail, is_ident, parse, same_method};
+use super::{body, call_name, fail, is_ident, parse};
 use crate::Violation;
 use crate::production_ast::imports;
 use std::collections::BTreeSet;
 use std::path::Path;
 use syn::visit::{self, Visit};
+
+pub(super) fn owned_body<'ast>(file: &'ast syn::File, template: &str) -> Option<&'ast syn::Block> {
+    let wanted = syn::parse_str::<syn::ItemImpl>(template).ok()?;
+    let [syn::ImplItem::Fn(method)] = wanted.items.as_slice() else {
+        return None;
+    };
+    let mut named = NamedFunctions {
+        name: method.sig.ident.to_string(),
+        found: 0,
+    };
+    named.visit_file(file);
+    if named.found != 1 {
+        return None;
+    }
+    file.items.iter().find_map(|item| {
+        let syn::Item::Impl(owner) = item else {
+            return None;
+        };
+        if owner.generics != wanted.generics
+            || owner.trait_ != wanted.trait_
+            || owner.self_ty != wanted.self_ty
+        {
+            return None;
+        }
+        owner.items.iter().find_map(|item| {
+            let syn::ImplItem::Fn(found) = item else {
+                return None;
+            };
+            (found.vis == method.vis && found.sig == method.sig).then_some(&found.block)
+        })
+    })
+}
+
+pub(super) fn same_method(file: &syn::File, template: &str) -> bool {
+    let Ok(wanted) = syn::parse_str::<syn::ItemImpl>(template) else {
+        return false;
+    };
+    let [syn::ImplItem::Fn(method)] = wanted.items.as_slice() else {
+        return false;
+    };
+    owned_body(file, template) == Some(&method.block)
+}
+
+struct NamedFunctions {
+    name: String,
+    found: usize,
+}
+
+impl<'ast> Visit<'ast> for NamedFunctions {
+    fn visit_signature(&mut self, node: &'ast syn::Signature) {
+        if node.ident == self.name {
+            self.found = self.found.saturating_add(1);
+        }
+        visit::visit_signature(self, node);
+    }
+}
 
 fn is_trigram_check(expr: &syn::Expr) -> bool {
     let syn::Expr::Binary(binary) = expr else {
@@ -1887,14 +1943,8 @@ fn resolves_shared_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool
         && !slice_mutates_corpus(stmts, bind_idx.saturating_add(1), last_idx, &returned)
 }
 
-fn ranks_readable_records_only(file: &syn::File) -> bool {
-    resolves_shared_corpus(file, ENGINE_MODULES)
-        && imports_only(file, "rank", &[&["super", "ranking"]])
-        && imports_only(file, "RankSegment", &[&["super", "ranking"]])
-        && imports_only(file, "CorpusStats", &[&["super", "doc_bits"]])
-        && imports_only(file, "DocBits", &[&["super", "doc_bits"]])
-        && [
-            "impl<'a> SearchSnapshot<'a> {
+const ENGINE_METHODS: [&str; 9] = [
+    "impl<'a> SearchSnapshot<'a> {
     pub fn readable<V: Deref<Target = VisibilitySet>>(&self, visibility: V) -> ReadableRecords<V> {
         let whole_records = SearchQuery {
             mode: SearchMode::Bm25Wand,
@@ -1932,7 +1982,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
             allowed,
         }
     }}",
-            "impl<'a> SearchSnapshot<'a> {
+    "impl<'a> SearchSnapshot<'a> {
     pub async fn answer<H: SegmentHost, V: Deref<Target = VisibilitySet> + Sync>(
         &self,
         host: &H,
@@ -1959,7 +2009,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         };
         self.respond(host, visibility, query, found).await
     }}",
-            "impl<'a> SearchSnapshot<'a> {
+    "impl<'a> SearchSnapshot<'a> {
     pub async fn find_substring<H: SegmentHost>(
         &self,
         host: &H,
@@ -1977,7 +2027,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         };
         self.respond(host, visibility, query, found).await
     }}",
-            "impl<'a> SearchSnapshot<'a> {
+    "impl<'a> SearchSnapshot<'a> {
     async fn matching_corpus<H: SegmentHost>(
         &self,
         host: &H,
@@ -1993,7 +2043,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
             query,
         ))
     }}",
-            "impl<'a> SearchSnapshot<'a> {
+    "impl<'a> SearchSnapshot<'a> {
     async fn by_legs<H: SegmentHost>(
         &self,
         host: &H,
@@ -2043,7 +2093,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         }
         Ok(fuse(legs, several, fused_from, query.top_k))
     }}",
-            "impl<'a> SearchSnapshot<'a> {
+    "impl<'a> SearchSnapshot<'a> {
     async fn by_words<H: SegmentHost>(
         &self,
         host: &H,
@@ -2118,7 +2168,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         }
         Ok(found)
     }}",
-            "impl<'a> SearchSnapshot<'a> {
+    "impl<'a> SearchSnapshot<'a> {
     async fn keep_matching<H: SegmentHost>(
         &self,
         host: &H,
@@ -2147,7 +2197,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         }
         Ok(Some(out))
     }}",
-            "impl<'a> SearchSnapshot<'a> {
+    "impl<'a> SearchSnapshot<'a> {
     async fn respond<H: SegmentHost>(
         &self,
         host: &H,
@@ -2165,7 +2215,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         };
         Ok((response, found.skipped))
     }}",
-            "impl<'a> SearchSnapshot<'a> {
+    "impl<'a> SearchSnapshot<'a> {
     async fn attach_snippets<H: SegmentHost>(
         &self,
         host: &H,
@@ -2203,9 +2253,17 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         }
         Ok(())
     }}",
-        ]
-        .into_iter()
-        .all(|wanted| same_method(file, wanted))
+];
+
+fn ranks_readable_records_only(file: &syn::File) -> bool {
+    resolves_shared_corpus(file, ENGINE_MODULES)
+        && imports_only(file, "rank", &[&["super", "ranking"]])
+        && imports_only(file, "RankSegment", &[&["super", "ranking"]])
+        && imports_only(file, "CorpusStats", &[&["super", "doc_bits"]])
+        && imports_only(file, "DocBits", &[&["super", "doc_bits"]])
+        && ENGINE_METHODS
+            .iter()
+            .all(|wanted| same_method(file, wanted))
 }
 
 fn asks_the_shared_engine(file: &syn::File) -> bool {
@@ -2543,120 +2601,118 @@ mod tests {
         }
     }
 
+    const ENGINE_FAULTS: &[(&str, &str)] = &[
+        (
+            "    AuthorizedCorpus, canonical_query_terms,",
+            "    Forged as AuthorizedCorpus, canonical_query_terms,",
+        ),
+        (
+            "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+            "if tombstones.is_empty() { return AuthorizedCorpus::default(); }\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+        ),
+        (
+            "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+            "AuthorizedCorpus::resolve(&metas, &filter_refs, &BTreeMap::new(), visibility, query)",
+        ),
+        (
+            "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+            "let visibility = &VisibilitySet::empty();\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+        ),
+        (
+            "&self.manifest.tombstones,\n            &visibility,\n            &whole_records,",
+            "&BTreeMap::new(),\n            &visibility,\n            &whole_records,",
+        ),
+        ("bits.set(ordinal);", "bits.fill();"),
+        ("corpus.by_location.keys()", "everything.keys()"),
+        (
+            "manifest_sha256: self.sha256.clone(),",
+            "manifest_sha256: String::new(),",
+        ),
+        ("if readable.manifest_sha256 != self.sha256 {", "if false {"),
+        (
+            "let visibility: &VisibilitySet = &readable.visibility;",
+            "let visibility: &VisibilitySet = &everyone;",
+        ),
+        (
+            "let allowed = readable.allowed.as_slice();",
+            "let allowed = everything.as_slice();",
+        ),
+        (
+            "self.by_words(host, allowed, query, query.top_k, exhaustive)",
+            "self.by_words(host, &everything, query, query.top_k, exhaustive)",
+        ),
+        (
+            "self.by_legs(host, allowed, visibility, query)",
+            "self.by_legs(host, allowed, &everyone, query)",
+        ),
+        (
+            "self.respond(host, visibility, query, found)",
+            "self.respond(host, &everyone, query, found)",
+        ),
+        (
+            "self.matching_corpus(host, visibility, query)",
+            "self.matching_corpus(host, &everyone, query)",
+        ),
+        (
+            "&self.manifest.tombstones,\n            visibility,\n            query,",
+            "&BTreeMap::new(),\n            visibility,\n            query,",
+        ),
+        (
+            "self.by_vector(host, &corpus, vector, limit)",
+            "self.by_vector(host, &everything, vector, limit)",
+        ),
+        (
+            "self.by_substring(host, &corpus, visibility, text, query.top_k)",
+            "self.by_substring(host, &corpus, &everyone, text, query.top_k)",
+        ),
+        (
+            "filtered.as_deref().unwrap_or(allowed)",
+            "filtered.as_deref().unwrap_or(&everything)",
+        ),
+        (
+            ".map(|segment| (segment.allowed, segment.documents.doc_lens())),",
+            ".map(|segment| (&everything, segment.documents.doc_lens())),",
+        ),
+        (
+            "self.keep_matching(host, allowed, &query.filters)",
+            "self.keep_matching(host, &everything, &query.filters)",
+        ),
+        ("bits.keep(&matching);", "*bits = matching;"),
+        (
+            "self.attach_snippets(host, visibility, query, &mut found)",
+            "self.attach_snippets(host, &everyone, query, &mut found)",
+        ),
+        (
+            "&hit.object_id,\n                    visibility,",
+            "&hit.object_id,\n                    &everyone,",
+        ),
+        ("RankTerm, rank};", "RankTerm, guess as rank};"),
+        (
+            "CorpusStats, DocBits};",
+            "CorpusStats, AllBits as DocBits};",
+        ),
+        (
+            "{CorpusStats, DocBits}",
+            "{AllStats as CorpusStats, DocBits}",
+        ),
+        (
+            "impl<'a> SearchSnapshot<'a> {",
+            "struct Other<'a>(&'a ()); impl<'a> Other<'a> {",
+        ),
+        (
+            "        host: &H,\n        visibility: &VisibilitySet,\n        query: &SearchQuery,\n    ) -> Result<(SearchResponse, u64), SearchError> {\n        self.check_vector",
+            "        host: &H,\n        other: &VisibilitySet,\n        query: &SearchQuery,\n    ) -> Result<(SearchResponse, u64), SearchError> {\n        self.check_vector",
+        ),
+        (
+            "        allowed: &[DocBits],\n        visibility: &VisibilitySet,",
+            "        visibility: &[DocBits],\n        allowed: &VisibilitySet,",
+        ),
+    ];
+
     #[test]
     fn the_engine_reads_rank_and_count_inputs_from_readable_records() {
         let source = include_str!("../../../../../../crates/norn-cell/src/search/governed.rs");
-        rejects(
-            source,
-            ranks_readable_records_only,
-            &[
-                (
-                    "    AuthorizedCorpus, canonical_query_terms,",
-                    "    Forged as AuthorizedCorpus, canonical_query_terms,",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "if tombstones.is_empty() { return AuthorizedCorpus::default(); }\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, &BTreeMap::new(), visibility, query)",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "let visibility = &VisibilitySet::empty();\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                ),
-                (
-                    "&self.manifest.tombstones,\n            &visibility,\n            &whole_records,",
-                    "&BTreeMap::new(),\n            &visibility,\n            &whole_records,",
-                ),
-                ("bits.set(ordinal);", "bits.fill();"),
-                ("corpus.by_location.keys()", "everything.keys()"),
-                (
-                    "manifest_sha256: self.sha256.clone(),",
-                    "manifest_sha256: String::new(),",
-                ),
-                ("if readable.manifest_sha256 != self.sha256 {", "if false {"),
-                (
-                    "let visibility: &VisibilitySet = &readable.visibility;",
-                    "let visibility: &VisibilitySet = &everyone;",
-                ),
-                (
-                    "let allowed = readable.allowed.as_slice();",
-                    "let allowed = everything.as_slice();",
-                ),
-                (
-                    "self.by_words(host, allowed, query, query.top_k, exhaustive)",
-                    "self.by_words(host, &everything, query, query.top_k, exhaustive)",
-                ),
-                (
-                    "self.by_legs(host, allowed, visibility, query)",
-                    "self.by_legs(host, allowed, &everyone, query)",
-                ),
-                (
-                    "self.respond(host, visibility, query, found)",
-                    "self.respond(host, &everyone, query, found)",
-                ),
-                (
-                    "self.matching_corpus(host, visibility, query)",
-                    "self.matching_corpus(host, &everyone, query)",
-                ),
-                (
-                    "&self.manifest.tombstones,\n            visibility,\n            query,",
-                    "&BTreeMap::new(),\n            visibility,\n            query,",
-                ),
-                (
-                    "self.by_vector(host, &corpus, vector, limit)",
-                    "self.by_vector(host, &everything, vector, limit)",
-                ),
-                (
-                    "self.by_substring(host, &corpus, visibility, text, query.top_k)",
-                    "self.by_substring(host, &corpus, &everyone, text, query.top_k)",
-                ),
-                (
-                    "filtered.as_deref().unwrap_or(allowed)",
-                    "filtered.as_deref().unwrap_or(&everything)",
-                ),
-                (
-                    ".map(|segment| (segment.allowed, segment.documents.doc_lens())),",
-                    ".map(|segment| (&everything, segment.documents.doc_lens())),",
-                ),
-                (
-                    "self.keep_matching(host, allowed, &query.filters)",
-                    "self.keep_matching(host, &everything, &query.filters)",
-                ),
-                ("bits.keep(&matching);", "*bits = matching;"),
-                (
-                    "self.attach_snippets(host, visibility, query, &mut found)",
-                    "self.attach_snippets(host, &everyone, query, &mut found)",
-                ),
-                (
-                    "&hit.object_id,\n                    visibility,",
-                    "&hit.object_id,\n                    &everyone,",
-                ),
-                ("RankTerm, rank};", "RankTerm, guess as rank};"),
-                (
-                    "CorpusStats, DocBits};",
-                    "CorpusStats, AllBits as DocBits};",
-                ),
-                (
-                    "{CorpusStats, DocBits}",
-                    "{AllStats as CorpusStats, DocBits}",
-                ),
-                (
-                    "impl<'a> SearchSnapshot<'a> {",
-                    "struct Other<'a>(&'a ()); impl<'a> Other<'a> {",
-                ),
-                (
-                    "        host: &H,\n        visibility: &VisibilitySet,\n        query: &SearchQuery,\n    ) -> Result<(SearchResponse, u64), SearchError> {\n        self.check_vector",
-                    "        host: &H,\n        other: &VisibilitySet,\n        query: &SearchQuery,\n    ) -> Result<(SearchResponse, u64), SearchError> {\n        self.check_vector",
-                ),
-                (
-                    "        allowed: &[DocBits],\n        visibility: &VisibilitySet,",
-                    "        visibility: &[DocBits],\n        allowed: &VisibilitySet,",
-                ),
-            ],
-        );
+        rejects(source, ranks_readable_records_only, ENGINE_FAULTS);
     }
 
     #[test]

@@ -1,5 +1,5 @@
-use super::search::imports_only;
-use super::{body, fail, owned_body, parse, same_method};
+use super::search::{imports_only, owned_body, same_method};
+use super::{body, fail, parse};
 use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};

@@ -11,9 +11,10 @@ use super::governed::SearchSnapshot;
 use super::manifest::{
     SearchManifest, SegmentManifestEntry, is_reserved_manifest_path, validate_relative_path,
 };
+use super::revision_core::{LiveDocRef, selects_live_revision};
 use super::sealed::SealedSegment;
 use super::segment::{is_valid_segment_id, sha256_hex};
-use super::segment_reader::{Ready, SegmentHost};
+use super::segment_reader::{OpenSegment, Ready, SegmentHost};
 use super::types::{SearchError, SearchQuery, SearchResponse, VisibilitySet};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,9 +126,19 @@ impl DisposableSearchCache {
             })
             .collect();
         found.sort();
+        let mut total = found
+            .iter()
+            .fold(0_u64, |sum, (_, _, len)| sum.saturating_add(*len));
         for (_, path, len) in found {
-            if !self.keep_file(&path, len) {
-                self.drop_file(&path);
+            match path.to_str() {
+                Some(name) if total <= self.max_bytes => {
+                    self.files()
+                        .admit(name.to_owned(), len, Arc::new(()), self.max_bytes);
+                }
+                _ => {
+                    total = total.saturating_sub(len);
+                    self.put(&path, None);
+                }
             }
         }
     }
@@ -136,11 +147,11 @@ impl DisposableSearchCache {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn get(&self, key: &str) -> Option<Ready> {
+    fn held(&self, key: &str) -> Option<Ready> {
         self.state().touch(key)
     }
 
-    fn put(&self, key: String, bytes: usize, value: Ready) {
+    fn hold(&self, key: String, bytes: usize, value: Ready) {
         let bytes = u64::try_from(bytes.saturating_add(key.len())).unwrap_or(u64::MAX);
         if bytes > self.max_bytes {
             return;
@@ -158,50 +169,49 @@ impl DisposableSearchCache {
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn read_file(&self, file: &Path, wanted: u64) -> Option<Vec<u8>> {
+    fn counted(&self, file: &Path, len: u64) -> bool {
+        let mut files = self.files();
+        file.to_str().is_some_and(|name| {
+            files
+                .entries
+                .get(name)
+                .is_some_and(|kept| kept.bytes == len)
+                && files.touch(name).is_some()
+        })
+    }
+
+    fn get(&self, file: &Path, wanted: u64) -> Option<Vec<u8>> {
         let bytes = std::fs::read(file).ok()?;
         if u64::try_from(bytes.len()) != Ok(wanted) {
             return None;
         }
-        self.keep_file(file, wanted).then_some(bytes)
+        if !self.counted(file, wanted) {
+            self.put(file, Some(&bytes));
+        }
+        Some(bytes)
     }
 
-    fn write_file(&self, file: &Path, bytes: &[u8]) {
-        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if len > self.max_bytes
-            || file
-                .parent()
-                .is_none_or(|dir| std::fs::create_dir_all(dir).is_err())
-        {
-            return;
-        }
-        if std::fs::write(file, bytes).is_err() || !self.keep_file(file, len) {
-            self.drop_file(file);
-        }
-    }
-
-    fn keep_file(&self, file: &Path, len: u64) -> bool {
-        let Some(name) = file.to_str().filter(|_| len <= self.max_bytes) else {
-            return false;
-        };
+    fn put(&self, file: &Path, bytes: Option<&[u8]>) {
+        let written = bytes.and_then(|bytes| {
+            let len = u64::try_from(bytes.len()).ok()?;
+            let name = file.to_str().filter(|_| len <= self.max_bytes)?;
+            std::fs::create_dir_all(file.parent()?).ok()?;
+            std::fs::write(file, bytes).ok()?;
+            Some((name.to_owned(), len))
+        });
         let mut files = self.files();
-        let unchanged = files
-            .entries
-            .get(name)
-            .is_some_and(|kept| kept.bytes == len);
-        if !unchanged || files.touch(name).is_none() {
-            for evicted in files.admit(name.to_owned(), len, Arc::new(()), self.max_bytes) {
-                drop(std::fs::remove_file(evicted));
-            }
+        let stale = if let Some((name, len)) = written {
+            let evicted = files.admit(name, len, Arc::new(()), self.max_bytes);
+            evicted.into_iter().map(PathBuf::from).collect()
+        } else {
+            file.to_str()
+                .into_iter()
+                .for_each(|name| files.remove(name));
+            vec![file.to_owned()]
+        };
+        for file in stale {
+            drop(std::fs::remove_file(file));
         }
-        true
-    }
-
-    fn drop_file(&self, file: &Path) {
-        if let Some(name) = file.to_str() {
-            self.files().remove(name);
-        }
-        drop(std::fs::remove_file(file));
     }
 
     pub fn wipe(&self) -> Result<(), SearchError> {
@@ -549,6 +559,32 @@ impl DisaggregatedSearchStore {
     }
 }
 
+pub(super) fn resolve_live_doc_refs(
+    segments: &[Arc<OpenSegment>],
+    manifest: &SearchManifest,
+) -> BTreeMap<(String, String), LiveDocRef> {
+    let mut latest: BTreeMap<(String, String), LiveDocRef> = BTreeMap::new();
+    for (segment_idx, segment) in segments.iter().enumerate() {
+        for row in segment.front().documents().rows() {
+            let key = (row.object_type.to_owned(), row.object_id.to_owned());
+            let candidate = LiveDocRef {
+                segment_idx,
+                doc_id: row.doc_id,
+                version: row.version,
+                commit_seq: row.commit_seq,
+            };
+            if selects_live_revision(
+                candidate,
+                latest.get(&key).copied(),
+                manifest.tombstones.get(&key).copied(),
+            ) {
+                latest.insert(key, candidate);
+            }
+        }
+    }
+    latest
+}
+
 fn held_key(object_path: &str, digest: &str, part: &str) -> String {
     format!("{object_path}:{digest}:{part}")
 }
@@ -564,7 +600,7 @@ impl SegmentHost for DisaggregatedSearchStore {
         let file = self.cache.file(object_path, digest, &range);
         let wanted = range.end.saturating_sub(range.start);
         if let Some(file) = &file
-            && let Some(bytes) = self.cache.read_file(file, wanted)
+            && let Some(bytes) = self.cache.get(file, wanted)
         {
             return Ok(bytes);
         }
@@ -575,13 +611,13 @@ impl SegmentHost for DisaggregatedSearchStore {
             .map_err(|err| SearchError::Storage(err.to_string()))?;
         self.record_remote_get(bytes.len());
         if let Some(file) = &file {
-            self.cache.write_file(file, &bytes);
+            self.cache.put(file, Some(&bytes));
         }
         Ok(bytes.to_vec())
     }
 
     fn held(&self, object_path: &str, digest: &str, part: &str) -> Option<Ready> {
-        let held = self.cache.get(&held_key(object_path, digest, part));
+        let held = self.cache.held(&held_key(object_path, digest, part));
         let mut stats = self.counters();
         if held.is_some() {
             stats.cache_hits = stats.cache_hits.saturating_add(1);
@@ -593,14 +629,14 @@ impl SegmentHost for DisaggregatedSearchStore {
 
     fn hold(&self, object_path: &str, digest: &str, part: &str, bytes: usize, value: Ready) {
         let key = held_key(object_path, digest, part);
-        self.cache.put(key, bytes, value);
+        self.cache.hold(key, bytes, value);
         let mut stats = self.counters();
         stats.blocks_fetched = stats.blocks_fetched.saturating_add(1);
     }
 
     fn refuse(&self, object_path: &str, digest: &str, range: Range<u64>) {
         if let Some(file) = self.cache.file(object_path, digest, &range) {
-            self.cache.drop_file(&file);
+            self.cache.put(&file, None);
         }
         let mut stats = self.counters();
         stats.corrupt_rejections = stats.corrupt_rejections.saturating_add(1);
