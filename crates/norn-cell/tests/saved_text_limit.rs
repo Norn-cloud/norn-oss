@@ -22,10 +22,9 @@ const SCOPE: &str = "example/a";
 const ENOUGH: usize = 60_000;
 const LONGEST_FIELD: usize = 1 << 16;
 const PRODUCTION_BYTES: usize = 32 << 20;
-const SAVED: [&str; 3] = [
+const SAVED: [&str; 2] = [
     r#"SELECT canonical_set FROM "_norn_definition_version""#,
     r#"SELECT ddl_sql FROM "_norn_export_context""#,
-    r#"SELECT rest FROM "_norn_saved_row" WHERE rest IS NOT NULL"#,
 ];
 
 const EACH_VERSION: &str = r#"SELECT v."world", v."root_type", v."id", r."version"

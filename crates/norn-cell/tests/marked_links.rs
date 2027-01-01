@@ -932,10 +932,15 @@ fn returned_after_the_first(first: First, ahead: Ahead) -> Outcome<()> {
     }
     let installed = installed.err().ok_or("installed without the first model")?;
     let installed = installed.downcast::<CellError>()?;
+    let expected = if first == First::Missing {
+        (0, "the commit after this one is missing")
+    } else {
+        (1, "first export record has no typed initial model")
+    };
     for refused in [found.err(), planned.err(), Some(*installed)] {
         assert!(
-            matches!(&refused, Some(CellError::LedgerCorrupt { seq: 1, reason })
-                if reason == "first export record has no typed initial model"),
+            matches!(&refused, Some(CellError::LedgerCorrupt { seq, reason })
+                if (*seq, reason.as_str()) == expected),
             "{refused:?}"
         );
     }

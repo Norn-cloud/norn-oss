@@ -512,7 +512,8 @@ ENGINE_RUNTIME = {
         ((VERSION_HISTORY, "        if known_root.is_some() {\n            saved_versions::no_name",
           "        if known_root.is_some() && false {\n            saved_versions::no_name"),)),
     "create-a-lost-record-again": (
-        "damaged_history", "a_record_whose_name_was_lost_cannot_be_created_again", "created again after ",
+        "damaged_history", "a_record_whose_name_was_lost_cannot_be_created_again",
+        'created again after DELETE FROM "_norn_version"',
         ((SAVED_VERSIONS, "    no_name_is_lost(engine, world, key)?;\n    engine.execute_ref(", "    engine.execute_ref("),)),
     "answer-for-a-type-the-record-never-had": (
         "damaged_history", "a_moved_or_missing_version_gives_an_error", 'UPDATE "_norn_saved_kind" SET "lineage"',

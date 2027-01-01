@@ -20,7 +20,7 @@ use super::common::crash_image;
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 const NOTE: &str = "desk.Note";
-const SCOPE: &str = "example/a";
+const SCOPE: &str = "example/e\u{301}";
 const FIRST: &str = "first";
 const LOG_HEADER: usize = 32;
 const PAGE_HEADER: usize = 24;

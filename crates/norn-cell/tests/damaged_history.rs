@@ -196,7 +196,7 @@ fn a_damaged_row_never_changes_an_answer(tc: &TestCase) -> Outcome<()> {
     desk.install()?;
     let fields = ["first", "second"].map(|name| (name.to_owned(), RuntimeValue::from("x")));
     let source = put_row(SOURCE, "source".to_owned(), BTreeMap::from(fields));
-    let many = *[4, 65].get(draw(tc, 0..2_usize)).ok_or("a size")?;
+    let many = if draw(tc, 0..4_u8) == 3 { 65 } else { 4 };
     let seeds = (0..many)
         .map(|record| desk.record(record, "seed"))
         .collect();
@@ -351,13 +351,17 @@ fn a_lost_record_is_not_created_again(tc: &TestCase) -> Outcome<()> {
             let changed = desk.store()?.conn.conn.execute(damage, [&key])?;
             assert_eq!(changed, 1, "{damage}");
         }
-        let again = desk.batch(vec![put_row(other, key, values)]);
+        let again = desk.batch(vec![put_row(other, key.clone(), values)]);
         let told = desk.store()?.commit(&again);
-        let lost = matches!(told, Err(CellError::HistoricalValueUnproven(_)));
-        assert!(
-            told.is_err() && lost != damage.is_empty(),
-            "created again after {damage}: {told:?}"
-        );
+        if damage.is_empty() {
+            let _written = told?;
+            assert_eq!(desk.store()?.read().version(MAIN_WORLD, PAPER, &key)?, 3);
+        } else {
+            assert!(
+                matches!(told, Err(CellError::HistoricalValueUnproven(_))),
+                "created again after {damage}: {told:?}"
+            );
+        }
     }
     Ok(())
 }

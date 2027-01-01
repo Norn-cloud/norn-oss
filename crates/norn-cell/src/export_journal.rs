@@ -259,7 +259,7 @@ pub(crate) fn saved_as_written(
         && context.ddl_hash == written.ddl_hash
         && context.model_hash == written.model_hash
         && context.ddl_sql == written.ddl_sql
-        && context.bindings == *written.bindings
+        && canonical_json(&context.bindings)? == canonical_json(written.bindings)?
         && entry.receipt.hash == written.receipt.hash
         && entry.previous_hashes()?.0 == written.previous
         && canonical_json(&env.quantity_input)? == canonical_json(&written.quantity_input)?
