@@ -1,4 +1,5 @@
 use super::*;
+use crate::compression::encode_payload;
 use crate::engine::params;
 use norn_cell::KnowledgeCutoff;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
@@ -245,5 +246,60 @@ fn a_damaged_row_never_changes_an_answer(tc: &TestCase) -> Outcome<()> {
 fn a_damaged_row_gives_the_same_answer_or_an_error() {
     assert_hegel(32, |tc| {
         a_damaged_row_never_changes_an_answer(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+fn a_changed_saved_text_is_refused(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+    desk.install()?;
+    let seeds = (0..65).map(|record| desk.record(record, "seed")).collect();
+    let batch = desk.batch(seeds);
+    let _written = desk.store()?.commit(&batch)?;
+    drop(desk.store.take());
+    let models = [model(desk.edition)?, papers_unknown()?];
+    let engine = NativeEngine::open(&desk.path, Desk::options())?;
+    let versions = asked(&engine)?;
+    let answers = || -> Vec<_> {
+        let each = versions.iter();
+        each.flat_map(|asked| told(&engine, &models, asked))
+            .collect()
+    };
+    let before = answers();
+    let mut texts = Vec::new();
+    for row in engine.query(
+        r#"SELECT "row", "rest" FROM "_norn_saved_row" WHERE "rest" IS NOT NULL"#,
+        &[],
+    )? {
+        let [row, rest] = row.as_slice() else {
+            return Err("a saved row".into());
+        };
+        let text = crate::compression::decode_payload(&engine, rest)?;
+        if text.contains("\"seed\"") {
+            texts.push((row.clone(), text));
+        }
+    }
+    let (row, text) = texts.get(draw(tc, 0..texts.len())).ok_or("a whole text")?;
+    let changed = text.replacen("\"seed\"", "\"sent\"", 1);
+    let changed = encode_payload(&changed, None, engine.payload_limit())?;
+    engine.execute(
+        r#"UPDATE "_norn_saved_row" SET "rest" = ?2 WHERE "row" = ?1"#,
+        &[row.clone(), changed],
+    )?;
+    let now = answers();
+    assert!(
+        now.iter()
+            .zip(&before)
+            .all(|(now, before)| now.is_err() || now == before)
+    );
+    let refused = now.iter().zip(&before);
+    assert!(refused.filter(|(now, before)| now != before).count() > 0);
+    Ok(())
+}
+
+#[test]
+fn a_changed_saved_text_gives_an_error() {
+    assert_hegel(4, |tc| {
+        a_changed_saved_text_is_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
     });
 }

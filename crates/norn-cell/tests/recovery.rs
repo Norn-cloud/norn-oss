@@ -887,3 +887,36 @@ fn a_full_check_holds_few_large_events_at_a_time(tc: TestCase) {
     drop(raw);
     assert!(!holds_little_at_a_time(&path));
 }
+
+#[hegel::test(cases(8))]
+fn a_commits_row_holds_only_for_its_own_number_and_sight(tc: TestCase) {
+    let (size, here, by) = draw(&tc, (0u64..4, 0u64..3, 1u64..3));
+    let (here, other) = (here + 1, (here + by) % 3 + 1);
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let _kept = saved(&path, 1..4, size);
+    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    let run = |sql: &str| engine.conn.execute_batch(sql).expect("run");
+    let head = || crate::commit_log::head_at(&engine, here);
+    let sight = || crate::commit_log::sight_at(&engine, here);
+    let _whole = (head().expect("head"), sight().expect("sight"));
+
+    run("BEGIN; CREATE TEMP TABLE kept_head AS SELECT * FROM _norn_commit_log");
+    kept_entries::replace(&engine, here, |kept| {
+        kept.sight =
+            crate::action_sight::Sight::kept("another".to_owned(), "{}".to_owned()).expect("sight");
+    })
+    .expect("replace");
+    let _consistent = sight().expect("sight");
+    run(&format!(
+        "UPDATE _norn_commit_log SET head = (SELECT head FROM kept_head WHERE commit_seq = {here}) WHERE commit_seq = {here}"
+    ));
+    assert!(head().is_ok() && sight().is_err(), "{here}");
+    run("ROLLBACK");
+
+    run(&format!(
+        "BEGIN; UPDATE _norn_commit_log SET (head, hashes, body) = (SELECT head, hashes, body FROM _norn_commit_log WHERE commit_seq = {other}) WHERE commit_seq = {here}"
+    ));
+    assert!(head().is_err() && sight().is_err(), "{here} {other}");
+    run("ROLLBACK");
+}
