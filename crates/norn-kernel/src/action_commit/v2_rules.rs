@@ -813,8 +813,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         self.links.iter().any(|write| {
             matches!(write.mutation, crate::cell_host::LinkMutation::Remove)
                 && write.key.link == link
-                && write.key.source.key == source.key
-                && write.key.target.key == target.key
+                && self.policy.may_be_one(&write.key.source, source)
+                && self.policy.may_be_one(&write.key.target, target)
         })
     }
 

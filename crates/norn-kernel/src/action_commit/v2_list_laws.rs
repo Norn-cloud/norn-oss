@@ -126,6 +126,14 @@ impl super::V2Policy {
         below.chain([named])
     }
 
+    pub(super) fn may_be_one(&self, left: &FactKey, right: &FactKey) -> bool {
+        let covers = |above: &FactKey, below: &FactKey| {
+            let mut kinds = self.can_be(&above.object_type);
+            kinds.any(|kind| *kind == below.object_type)
+        };
+        left.key == right.key && (covers(left, right) || covers(right, left))
+    }
+
     fn lists_read(&self, named: &ObjectTypeName) -> bool {
         self.can_be(named).any(|held| {
             self.laws_on_lists().any(|(_, owner, law)| {
