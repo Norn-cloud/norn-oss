@@ -132,9 +132,15 @@ pub fn convert_store_with(
     let backup = moving.back_up(&from, path, &stamp)?;
     after(ConversionStep::BackedUp)?;
     let next = beside(path, ".converting-22");
-    let versions = moving.build(&from, &next)?;
+    let refused = |error| {
+        for copy in [&next, &backup] {
+            let _removed = moving.removed_with_sidecars(copy);
+        }
+        error
+    };
+    let versions = moving.build(&from, &next).map_err(refused)?;
     after(ConversionStep::Built)?;
-    moving.compare(&from, &next)?;
+    moving.compare(&from, &next).map_err(refused)?;
     rights_of(path, &next).map_err(|error| failed(&error))?;
     moving.synced(&next)?;
     after(ConversionStep::Compared)?;

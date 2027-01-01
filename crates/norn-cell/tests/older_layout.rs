@@ -361,6 +361,17 @@ fn is_older(path: &Path, storage: u32) -> Outcome<bool> {
     )
 }
 
+fn is_alone(path: &Path) -> Outcome<bool> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let name = name.ok_or("a name")?;
+    let mut beside = 0_usize;
+    for file in std::fs::read_dir(path.parent().ok_or("a folder")?)? {
+        let file = file?.file_name();
+        beside = beside.saturating_add(usize::from(file.to_string_lossy().starts_with(name)));
+    }
+    Ok(beside == 1)
+}
+
 fn refusal(desk: &Desk) -> Outcome<String> {
     match HostStore::open(&desk.path, model(desk.edition)?, Desk::options()) {
         Err(error @ CellError::EngineUpgradeUnsupported { .. }) => Ok(error.to_string()),
@@ -616,6 +627,7 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
                 (Ok(_), None) | (Err(CellError::HistoricalValueUnproven(_)), Some(_)) => {}
                 _ => panic!("after {done} {version}: {told:?}"),
             }
+            assert_eq!(is_alone(&copy)?, damage.is_some(), "{done}");
             assert_eq!(is_older(&copy, STORAGE_VERSION)?, damage.is_some());
         }
     }
@@ -646,6 +658,12 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
         Some(hash(r#"unhex("hash")"#)),
         Some(hash(r#"substr("hash", 2) || iif("hash" LIKE '0%', '1', '0')"#)),
         Some(format!(r#"DELETE FROM "_norn_saved_row" {one}"#)),
+        Some(
+            r#"DELETE FROM "_norn_version" WHERE ?1 IS NOT NULL AND "subject" = (SELECT MAX("subject") FROM "_norn_version");
+            DELETE FROM "_norn_saved_row" WHERE ?1 IS NOT NULL AND "subject" NOT IN (SELECT "subject" FROM "_norn_version");
+            DELETE FROM "_norn_saved_name" WHERE ?1 IS NOT NULL AND "subject" NOT IN (SELECT "subject" FROM "_norn_version")"#
+                .to_owned(),
+        ),
         Some(format!(
             r#"UPDATE "_norn_saved_row" SET "version" = "version" + 1 {one}"#
         )),
@@ -683,8 +701,10 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
         if let Some(damage) = damage {
             let conn = rusqlite::Connection::open(&copy)?;
             conn.execute_batch("PRAGMA foreign_keys = OFF")?;
-            let changed = conn.execute(damage, [draw(tc, 0..i64::try_from(many)?)])?;
-            assert_ne!(changed, 0, "{damage}");
+            let record = draw(tc, 0..i64::try_from(many)?);
+            for step in damage.split(';') {
+                assert_ne!(conn.execute(step, [record])?, 0, "{step}");
+            }
         }
         let told = convert_store(&copy);
         match (&told, damage) {
@@ -695,6 +715,7 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
             ) => {}
             _ => panic!("after {damage:?}: {told:?}"),
         }
+        assert_eq!(is_alone(&copy)?, damage.is_some(), "{damage:?}");
         assert_eq!(is_older(&copy, FIRST_LAYOUT_VERSION)?, damage.is_some());
     }
     let copy = folder.path().join("exchanged.sqlite");
