@@ -22,7 +22,9 @@ use crate::fork_core::{Asked, Stage, Step, Tidy, Touch, may_rest, tidy};
 use crate::fork_registry::{
     FORKS_PATH, ForkAnswer, ForkList, ForkOrder, ForkRecord, MAX_CREATOR_BYTES, valid_creator,
 };
-use crate::home::{FORK_SEGMENT, HOME_PATH, HomeCertificate, HomeProbe, is_world, written};
+use crate::home::{
+    FORK_SEGMENT, HOME_PATH, HomeCertificate, HomeMove, HomeProbe, is_world, written,
+};
 
 const PATIENCE: Duration = Duration::from_secs(90);
 const PAUSE: Duration = Duration::from_millis(250);
@@ -215,6 +217,54 @@ pub struct Swept {
     pub lost: Vec<String>,
     #[doc = "`pub failed: Vec<String>`"]
     pub failed: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+#[doc = "`pub struct Rehomed`"]
+pub struct Rehomed {
+    #[doc = "`pub planned: Vec<String>`"]
+    pub planned: Vec<String>,
+    #[doc = "`pub moved: Vec<String>`"]
+    pub moved: Vec<String>,
+    #[doc = "`pub standing: Vec<String>`"]
+    pub standing: Vec<String>,
+    #[doc = "`pub skipped: Vec<String>`"]
+    pub skipped: Vec<String>,
+    #[doc = "`pub failed: Vec<String>`"]
+    pub failed: Vec<String>,
+}
+
+enum Rehome {
+    Standing,
+    Skip(String),
+    Move(HomeCertificate),
+}
+
+fn rehome(
+    probe: HomeProbe,
+    from: &str,
+    wanted: &HomeCertificate,
+) -> Rehome {
+    if probe.certified {
+        return Rehome::Standing;
+    }
+    let Some(old) = probe.paper else {
+        return Rehome::Skip("it holds no certificate that can be read".to_owned());
+    };
+    let named = HomeCertificate {
+        deployment: old.deployment.clone(),
+        signature: old.signature.clone(),
+        ..wanted.clone()
+    };
+    if old != named {
+        Rehome::Skip("its certificate names another cell".to_owned())
+    } else if old.deployment != from {
+        Rehome::Skip(format!("its certificate is from {}", old.deployment))
+    } else if wanted.world.is_some() && !probe.adopted {
+        Rehome::Skip("it never became a fork".to_owned())
+    } else {
+        Rehome::Move(old)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -424,18 +474,6 @@ impl RivetForkHost {
         request: &ForkRequest,
         fork: Option<&Found>,
     ) -> Result<ForkRecord> {
-        match step {
-            Step::Request => ensure!(
-                valid_creator(&request.creator),
-                "a fork creator is 1 to {MAX_CREATOR_BYTES} JSON bytes without control characters"
-            ),
-            Step::Ready | Step::Discard | Step::Discarded => {
-                ensure!(
-                    !request.creator.is_empty(),
-                    "a fork creator cannot be empty"
-                );
-            }
-        }
         let mut order = ForkOrder {
             deployment: self.signer.deployment.clone(),
             namespace: self.namespace.clone(),
@@ -519,9 +557,16 @@ impl RivetForkHost {
         let paper = self
             .signer
             .certificate(&self.namespace, actor_id, scope, world);
-        let after: HomeProbe = self
-            .ask((name, actor_id), HOME_PATH, Some(written(&paper)?))
-            .await?;
+        self.seat((name, actor_id), world, written(&paper)?).await
+    }
+
+    async fn seat(
+        &self,
+        actor: (&str, &str),
+        world: Option<&str>,
+        paper: String,
+    ) -> Result<()> {
+        let after: HomeProbe = self.ask(actor, HOME_PATH, Some(paper)).await?;
         let due = if world.is_some() { "preview" } else { "main" };
         ensure!(
             after.certified && after.standing == due,
@@ -577,7 +622,7 @@ impl RivetForkHost {
             if known.certified.contains(&actor.actor_id) {
                 continue;
             }
-            let asked = self.keep_certified(name, actor, &scope);
+            let asked = self.keep_certified(name, &actor.actor_id, &scope, None);
             match tokio::time::timeout(ONE_CELL, asked)
                 .await
                 .unwrap_or_else(|_late| Err(anyhow!("the cell did not answer in time")))
@@ -608,7 +653,7 @@ impl RivetForkHost {
             }
             known.settled.remove(&main.actor_id);
             match self
-                .tidy_forks(&scope, present, known.every_ms, &mut swept)
+                .tidy_forks(&scope, present, known, &mut swept)
                 .await
             {
                 Ok(Some(settled)) => {
@@ -621,28 +666,119 @@ impl RivetForkHost {
         Ok(swept)
     }
 
-    async fn keep_certified(&self, name: &str, actor: &Found, scope: &CellScope) -> Result<bool> {
-        let probe = self.probe(name, &actor.actor_id).await?;
-        match (
+    async fn keep_certified(
+        &self,
+        name: &str,
+        actor_id: &str,
+        scope: &CellScope,
+        world: Option<&str>,
+    ) -> Result<bool> {
+        let probe = self.probe(name, actor_id).await?;
+        let due = match (
             probe.standing.as_str(),
             probe.certified,
             probe.enforced,
             probe.adopted,
+            world,
         ) {
-            ("main", true, _, false) => Ok(false),
-            ("uncertified", false, _, false) | ("main", false, false, false) => {
-                self.certify(name, &actor.actor_id, scope, None).await?;
-                Ok(true)
+            ("main", true, _, false, None) | ("preview", true, _, true, Some(_)) => !probe
+                .current
+                .context("its runner is too old to say which key signed its certificate")?,
+            ("uncertified", false, _, false, None) | ("main", false, false, false, None) => true,
+            (standing, _, _, _, _) => {
+                bail!("the cell stands as {standing} and cannot be certified")
             }
-            (standing, _, _, _) => bail!("the cell stands as {standing} and cannot be certified"),
+        };
+        if due {
+            self.certify(name, actor_id, scope, world).await?;
         }
+        Ok(due)
+    }
+
+    #[doc = "`pub async fn rehome(&self, from: &str, only: Option<&CellScope>, apply: bool) -> Result<Rehomed>`\n\n# Errors\n\n`Result<Rehomed>`"]
+    pub async fn rehome(
+        &self,
+        from: &str,
+        only: Option<&CellScope>,
+        apply: bool,
+    ) -> Result<Rehomed> {
+        let (mut mains, mut forks) = (Vec::new(), Vec::new());
+        for name in [CELL_ACTOR, AGENT_ACTOR] {
+            for actor in self.every(name).await? {
+                match (address(&actor.key), actor.forked_from.is_some()) {
+                    (Some(Address::Main(scope)), false) => mains.push((name, actor, scope, None)),
+                    (Some(Address::Fork(scope, world)), true) if name == CELL_ACTOR => {
+                        forks.push((name, actor, scope, Some(world)));
+                    }
+                    (Some(Address::Main(_) | Address::Fork(..)) | None, _) => {}
+                }
+            }
+        }
+        mains.append(&mut forks);
+        let mut told = Rehomed::default();
+        for (name, actor, scope, world) in mains {
+            if only.is_some_and(|only| only != &scope) {
+                continue;
+            }
+            let wanted = self.signer.certificate(
+                &self.namespace,
+                &actor.actor_id,
+                &scope,
+                world.as_deref(),
+            );
+            let asked = self.rehome_one((name, &actor.actor_id), from, wanted, apply);
+            match tokio::time::timeout(ONE_CELL, asked)
+                .await
+                .unwrap_or_else(|_late| Err(anyhow!("the cell did not answer in time")))
+            {
+                Ok(Rehome::Standing) => told.standing.push(actor.key),
+                Ok(Rehome::Skip(why)) => told.skipped.push(format!("{}: {why}", actor.key)),
+                Ok(Rehome::Move(_)) if apply => told.moved.push(actor.key),
+                Ok(Rehome::Move(_)) => told.planned.push(actor.key),
+                Err(error) => told.failed.push(format!("{}: {error:#}", actor.key)),
+            }
+        }
+        Ok(told)
+    }
+
+    async fn rehome_one(
+        &self,
+        (name, actor_id): (&str, &str),
+        from: &str,
+        wanted: HomeCertificate,
+        apply: bool,
+    ) -> Result<Rehome> {
+        let found = rehome(self.probe(name, actor_id).await?, from, &wanted);
+        if let Rehome::Move(old) = &found
+            && apply
+        {
+            let world = wanted.world.clone();
+            let mut order = HomeMove {
+                replaces: old.clone(),
+                certificate: wanted,
+                signature: String::new(),
+            };
+            order.signature = self.signer.sign(&order.message());
+            self.seat((name, actor_id), world.as_deref(), written(&order)?)
+                .await?;
+        }
+        Ok(found)
+    }
+
+    #[must_use]
+    #[doc = "`pub fn place(&self) -> String`"]
+    pub fn place(&self) -> String {
+        format!(
+            "{} in {} as {}",
+            self.endpoint, self.namespace, self.signer.deployment
+        )
     }
 
     async fn tidy_forks(
         &self,
         scope: &CellScope,
         present: BTreeSet<String>,
-        every_ms: u64,
+        known: &mut Known,
         swept: &mut Swept,
     ) -> Result<Option<Settled>> {
         let at_ms = now_ms();
@@ -662,6 +798,7 @@ impl RivetForkHost {
                 Tidy::Keep => {
                     if fork.stage == Stage::Ready {
                         until_ms = until_ms.into_iter().chain(fork.keep_until_ms).min();
+                        settled &= self.renew_fork(scope, fork, known, swept).await;
                     }
                     continue;
                 }
@@ -669,7 +806,7 @@ impl RivetForkHost {
                     swept.lost.push(name);
                     continue;
                 }
-                Tidy::Resume => self.resume_fork(scope, &fork).await.map(drop),
+                Tidy::Resume => self.make(&resumed(scope, &fork)).await.map(drop),
                 Tidy::Discard => self.discard(scope, &fork.world).await.map(drop),
                 Tidy::Destroy => self.destroy(&[&home, FORK_SEGMENT, &fork.world]).await,
             };
@@ -683,16 +820,59 @@ impl RivetForkHost {
             present,
             asked: Asked {
                 at: at_ms,
-                every: every_ms,
+                every: known.every_ms,
                 until: until_ms,
             },
         }))
     }
 
-    async fn finish_fork(&self, main: &Found, request: &ForkRequest) -> Result<ForkRecord> {
+    async fn renew_fork(
+        &self,
+        scope: &CellScope,
+        fork: ForkRecord,
+        known: &mut Known,
+        swept: &mut Swept,
+    ) -> bool {
+        let Some(actor_id) = fork
+            .fork_actor_id
+            .filter(|actor_id| !known.certified.contains(actor_id))
+        else {
+            return true;
+        };
+        let name = format!("{}#{}", cell_key(scope), fork.world);
+        let asked = self.keep_certified(CELL_ACTOR, &actor_id, scope, Some(&fork.world));
+        match tokio::time::timeout(ONE_CELL, asked)
+            .await
+            .unwrap_or_else(|_late| Err(anyhow!("the fork did not answer in time")))
+        {
+            Ok(issued) => {
+                known.certified.insert(actor_id);
+                if issued {
+                    swept.certified.push(name);
+                }
+                true
+            }
+            Err(error) => {
+                swept.failed.push(format!("{name}: {error:#}"));
+                false
+            }
+        }
+    }
+
+    async fn make(&self, request: &ForkRequest) -> Result<ForkRecord> {
+        ensure!(is_world(&request.world), "a fork is named by 32 hex digits");
+        let main = self.main_of(&request.scope).await?;
+        ensure!(
+            self.probe(CELL_ACTOR, &main.actor_id).await?.enforced,
+            "set NORN_HOME_ENFORCED=true on every runner before making forks"
+        );
+        let asked = self.order(&main, Step::Request, request, None).await?;
+        if asked.stage == Stage::Ready {
+            return Ok(asked);
+        }
         let home = cell_key(&request.scope);
         let parts = [home.as_str(), FORK_SEGMENT, request.world.as_str()];
-        let fork = self.copy(main, &parts).await?;
+        let fork = self.copy(&main, &parts).await?;
         let probe = self.probe(CELL_ACTOR, &fork.actor_id).await?;
         let ours = fork.forked_from.as_deref() == Some(main.actor_id.as_str());
         if !ours || !probe.adopted {
@@ -710,39 +890,18 @@ impl RivetForkHost {
             )
             .await?;
         }
-        self.order(main, Step::Ready, request, Some(&fork)).await
-    }
-
-    async fn resume_fork(&self, scope: &CellScope, fork: &ForkRecord) -> Result<ForkRecord> {
-        ensure!(is_world(&fork.world), "a fork is named by 32 hex digits");
-        ensure!(!fork.creator.is_empty(), "a fork creator cannot be empty");
-        let main = self.main_of(scope).await?;
-        ensure!(
-            self.probe(CELL_ACTOR, &main.actor_id).await?.enforced,
-            "set NORN_HOME_ENFORCED=true on every runner before making forks"
-        );
-        self.finish_fork(&main, &resumed(scope, fork)).await
+        self.order(&main, Step::Ready, request, Some(&fork)).await
     }
 }
 
 #[async_trait::async_trait]
 impl ForkHost for RivetForkHost {
     async fn fork(&self, request: &ForkRequest) -> Result<ForkRecord> {
-        ensure!(is_world(&request.world), "a fork is named by 32 hex digits");
         ensure!(
             valid_creator(&request.creator),
             "a fork creator is 1 to {MAX_CREATOR_BYTES} JSON bytes without control characters"
         );
-        let main = self.main_of(&request.scope).await?;
-        ensure!(
-            self.probe(CELL_ACTOR, &main.actor_id).await?.enforced,
-            "set NORN_HOME_ENFORCED=true on every runner before making forks"
-        );
-        let asked = self.order(&main, Step::Request, request, None).await?;
-        if asked.stage == Stage::Ready {
-            return Ok(asked);
-        }
-        self.finish_fork(&main, request).await
+        self.make(request).await
     }
 
     async fn status(&self, scope: &CellScope) -> Result<Vec<ForkRecord>> {
@@ -1132,6 +1291,8 @@ mod laws {
                 adopted,
                 enforced,
                 commits: Some(1),
+                paper: None,
+                current: Some(true),
             },
         };
         let stray_actor = MockActor {
@@ -1147,6 +1308,8 @@ mod laws {
                 adopted: false,
                 enforced: true,
                 commits: Some(1),
+                paper: None,
+                current: Some(true),
             },
         };
         let engine = MockEngine::new(vec![main_actor, stray_actor])?;
@@ -1296,6 +1459,8 @@ mod laws {
                 adopted: false,
                 enforced: true,
                 commits: Some(1),
+                paper: None,
+                current: Some(true),
             },
         };
         let fork_actor = MockActor {
@@ -1311,6 +1476,8 @@ mod laws {
                 adopted: true,
                 enforced: true,
                 commits: Some(1),
+                paper: None,
+                current: Some(true),
             },
         };
         let stored_fork = ForkRecord {
@@ -1338,7 +1505,15 @@ mod laws {
         ensure!(discarded.stage == Stage::Discarded);
         ensure!(discarded.creator == creator);
         let steps = engine.order_steps.lock().await.clone();
-        ensure!(steps == vec![Step::Ready, Step::Discard, Step::Discarded]);
+        ensure!(
+            steps
+                == vec![
+                    Step::Request,
+                    Step::Ready,
+                    Step::Discard,
+                    Step::Discarded
+                ]
+        );
         ensure!(engine.cells.lock().await.len() == 1);
         server.abort();
         Ok(())

@@ -90,16 +90,12 @@ impl ForkOrder {
             .fork_actor_id
             .as_deref()
             .is_some_and(|id| !id.is_empty());
-        let creator_ok = match self.step {
-            Step::Request => valid_creator(&self.creator),
-            Step::Ready | Step::Discard | Step::Discarded => !self.creator.is_empty(),
-        };
         let signature = STANDARD.decode(&self.signature).unwrap_or_default();
         self.deployment == trust.deployment()
             && self.namespace == namespace
             && self.source_actor_id == actor_id
             && is_world(&self.world)
-            && creator_ok
+            && !self.creator.is_empty()
             && named == (self.step == Step::Ready)
             && (named || self.fork_actor_id.is_none())
             && trust.signed(&self.message(), &signature)
@@ -218,6 +214,9 @@ pub(crate) async fn is_asked<A: Actor>(
 }
 
 fn next(held: Option<ForkRecord>, order: &ForkOrder, now_ms: u64) -> Option<ForkRecord> {
+    if held.is_none() && !valid_creator(&order.creator) {
+        return None;
+    }
     let stage = advance(held.as_ref().map(|fork| fork.stage), order.step)?;
     let mut fork = held.unwrap_or_else(|| ForkRecord {
         world: order.world.clone(),
@@ -398,18 +397,13 @@ mod laws {
                 ensure!(json_len <= MAX_CREATOR_BYTES);
             }
             let order = signed_order(&key, step, &creator);
-            let expected = match step {
-                Step::Request => valid_new,
-                Step::Ready | Step::Discard | Step::Discarded => !creator.is_empty(),
-            };
             ensure!(
-                order.admitted(&trust, NAMESPACE, SOURCE_ACTOR) == expected,
-                "step={step:?} len={} expected={expected}",
+                order.admitted(&trust, NAMESPACE, SOURCE_ACTOR) != creator.is_empty(),
+                "step={step:?} len={}",
                 creator.len()
             );
-            if !matches!(step, Step::Request) {
-                ensure!(next(None, &order, 100).is_none());
-            }
+            let made = next(None, &order, 100).is_some();
+            ensure!(made == (valid_new && step == Step::Request));
             Ok(())
         })?;
         let worst_creator = "\"".repeat(MAX_CREATOR_BYTES.div_euclid(2));
@@ -446,7 +440,7 @@ mod laws {
         crate::check_oracle(legacy_creators, |creator| {
             ensure!(!valid_creator(&creator));
             let request = signed_order(&key, Step::Request, &creator);
-            ensure!(!request.admitted(&trust, NAMESPACE, SOURCE_ACTOR));
+            ensure!(next(None, &request, 20).is_none());
             let stored = ForkRecord {
                 world: WORLD.to_owned(),
                 stage: Stage::Requested,
@@ -456,6 +450,8 @@ mod laws {
                 asked_ms: 10,
                 keep_until_ms: None,
             };
+            let again = next(Some(stored.clone()), &request, 20).context("legacy request")?;
+            ensure!(again == stored);
             let ready = signed_order(&key, Step::Ready, &creator);
             ensure!(ready.admitted(&trust, NAMESPACE, SOURCE_ACTOR));
             ensure!(next(None, &ready, 20).is_none());

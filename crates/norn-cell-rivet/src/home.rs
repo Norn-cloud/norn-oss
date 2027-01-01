@@ -8,9 +8,10 @@ use norn_cell::{CellError, ForkPin};
 use rivetkit::{Actor, ActorKeySegment, BindParam, ColumnValue, Ctx};
 use serde::{Deserialize, Serialize};
 
-use crate::seat_core::{Facts, Kind, Lineage, Paper, Pin, Seat, seat};
+use crate::seat_core::{Facts, Kind, Lineage, Offer, Paper, Pin, Seat, admits, seat};
 
 const DOMAIN: &[u8] = b"norn.home/1";
+const MOVE_DOMAIN: &[u8] = b"norn.home-move/1";
 #[doc = "`pub const HOME_PATH: &str`"]
 pub const HOME_PATH: &str = "/_norn/home";
 #[doc = "`pub const FORK_SEGMENT: &str`"]
@@ -82,12 +83,27 @@ impl HomeTrust {
     }
 
     pub(crate) fn signed(&self, message: &[u8], signature: &[u8]) -> bool {
-        Signature::from_slice(signature).is_ok_and(|signature| {
-            self.keys
-                .iter()
-                .any(|key| key.verify_strict(message, &signature).is_ok())
+        self.signer(message, signature).is_some()
+    }
+
+    fn signer(&self, message: &[u8], signature: &[u8]) -> Option<Signer> {
+        let signature = Signature::from_slice(signature).ok()?;
+        let at = self
+            .keys
+            .iter()
+            .position(|key| key.verify_strict(message, &signature).is_ok())?;
+        Some(if at == 0 {
+            Signer::Current
+        } else {
+            Signer::Previous
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Signer {
+    Current,
+    Previous,
 }
 
 pub(crate) fn sealed(parts: &[&[u8]]) -> Vec<u8> {
@@ -146,27 +162,62 @@ impl HomeCertificate {
         ])
     }
 
-    fn signed(&self, trust: &HomeTrust) -> bool {
-        STANDARD
-            .decode(&self.signature)
-            .is_ok_and(|signature| trust.signed(&self.message(), &signature))
+    fn signer(&self, trust: &HomeTrust) -> Option<Signer> {
+        let signature = STANDARD.decode(&self.signature).ok()?;
+        trust.signer(&self.message(), &signature)
     }
 
-    fn paper(&self, trust: &HomeTrust, place: &Place) -> Paper {
-        let own = self.signed(trust)
-            && self.deployment == trust.deployment
-            && self.namespace == place.namespace
+    fn names(&self, place: &Place) -> bool {
+        self.namespace == place.namespace
             && self.actor_id == place.actor_id
             && place.scope.as_ref().is_some_and(|scope| {
                 (scope.org_id.as_str(), scope.environment_id.as_str())
                     == (self.org_id.as_str(), self.environment_id.as_str())
             })
-            && self.world == place.world;
-        match (own, &self.world) {
-            (false, _) => Paper::Foreign,
-            (true, None) => Paper::Own(Kind::Main),
-            (true, Some(_)) => Paper::Own(Kind::Fork),
+            && self.world == place.world
+    }
+
+    fn paper(&self, trust: &HomeTrust, place: &Place) -> Paper {
+        let valid = self.signer(trust).is_some() && self.deployment == trust.deployment;
+        match (self.names(place), valid, &self.world) {
+            (false, _, _) => Paper::Foreign,
+            (true, false, _) => Paper::Displaced,
+            (true, true, None) => Paper::Own(Kind::Main),
+            (true, true, Some(_)) => Paper::Own(Kind::Fork),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[doc = "`pub struct HomeMove`"]
+pub struct HomeMove {
+    #[doc = "`pub replaces: HomeCertificate`"]
+    pub replaces: HomeCertificate,
+    #[doc = "`pub certificate: HomeCertificate`"]
+    pub certificate: HomeCertificate,
+    #[doc = "`pub signature: String`"]
+    pub signature: String,
+}
+
+impl HomeMove {
+    #[must_use]
+    #[doc = "`pub fn message(&self) -> Vec<u8>`"]
+    pub fn message(&self) -> Vec<u8> {
+        sealed(&[
+            MOVE_DOMAIN,
+            &self.replaces.message(),
+            self.replaces.signature.as_bytes(),
+            &self.certificate.message(),
+            self.certificate.signature.as_bytes(),
+        ])
+    }
+
+    fn replaces(&self, trust: &HomeTrust, held: Option<&HomeCertificate>) -> bool {
+        let signature = STANDARD.decode(&self.signature).unwrap_or_default();
+        trust.signer(&self.message(), &signature) == Some(Signer::Current)
+            && self.certificate.signer(trust) == Some(Signer::Current)
+            && held == Some(&self.replaces)
     }
 }
 
@@ -175,6 +226,18 @@ struct Place {
     actor_id: String,
     scope: Option<CellScope>,
     world: Option<String>,
+}
+
+impl Place {
+    fn kind(&self) -> Option<Kind> {
+        self.scope.as_ref().map(|_scope| {
+            if self.world.is_some() {
+                Kind::Fork
+            } else {
+                Kind::Main
+            }
+        })
+    }
 }
 
 pub(crate) fn place_of_key(key: &[ActorKeySegment]) -> (Option<CellScope>, Option<String>) {
@@ -368,17 +431,34 @@ impl Stored {
         }
     }
 
-    fn paper(&self, place: &Place) -> Paper {
-        self.paper_with(TRUST.get(), place)
+    fn held(&self) -> Option<HomeCertificate> {
+        serde_json::from_str(self.certificate.as_deref()?).ok()
     }
 
     fn paper_with(&self, trust: Option<&HomeTrust>, place: &Place) -> Paper {
-        self.certificate.as_deref().map_or(Paper::Missing, |raw| {
-            serde_json::from_str::<HomeCertificate>(raw)
-                .ok()
-                .zip(trust)
-                .map_or(Paper::Foreign, |(paper, trust)| paper.paper(trust, place))
-        })
+        if self.certificate.is_none() {
+            return Paper::Missing;
+        }
+        self.held()
+            .zip(trust)
+            .map_or(Paper::Foreign, |(paper, trust)| paper.paper(trust, place))
+    }
+
+    fn facts(
+        &self,
+        trust: Option<&HomeTrust>,
+        place: &Place,
+        lineage: Lineage,
+        enforced: bool,
+    ) -> Facts {
+        Facts {
+            key: place.kind(),
+            paper: self.paper_with(trust, place),
+            pin: self.pin(place),
+            lineage,
+            quarantined: self.quarantined,
+            enforced,
+        }
     }
 }
 
@@ -433,6 +513,12 @@ pub struct HomeProbe {
     pub enforced: bool,
     #[doc = "`pub commits: Option<u64>`"]
     pub commits: Option<u64>,
+    #[serde(default)]
+    #[doc = "`pub paper: Option<HomeCertificate>`"]
+    pub paper: Option<HomeCertificate>,
+    #[serde(default)]
+    #[doc = "`pub current: Option<bool>`"]
+    pub current: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -441,7 +527,7 @@ pub(crate) struct Home(tokio::sync::RwLock<Option<Arc<Standing>>>);
 impl Home {
     pub(crate) async fn settle<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Arc<Standing>> {
         let mut held = self.0.write().await;
-        let found = Arc::new(standing(ctx).await?);
+        let found = Arc::new(current_standing(ctx).await?);
         *held = Some(Arc::clone(&found));
         Ok(found)
     }
@@ -449,27 +535,47 @@ impl Home {
     pub(crate) async fn answer<A: Actor>(
         &self,
         ctx: &Ctx<A>,
-        certificate: Option<&[u8]>,
+        offered: Option<&[u8]>,
     ) -> Result<Option<HomeProbe>> {
-        if let Some(raw) = certificate {
-            if !accept(ctx, raw).await? {
+        let mut held = self.0.write().await;
+        let (place, mut stored) = (place(ctx), stored(ctx).await?);
+        if let Some(raw) = offered {
+            let chain = lineage(ctx, &place, &stored);
+            let Some(taken) = accepted(trust(), &place, &stored, chain, enforced(), raw) else {
                 return Ok(None);
-            }
-            self.settle(ctx).await?;
+            };
+            keep(ctx, "certificate", &taken).await?;
+            stored.certificate = Some(taken);
         }
-        let place = place(ctx);
-        let stored = stored(ctx).await?;
+        let facts = stored.facts(trust(), &place, lineage(ctx, &place, &stored), enforced());
+        let certified = matches!(facts.paper, Paper::Own(_));
+        let refused = held
+            .as_deref()
+            .is_none_or(|standing| matches!(standing, Standing::Refused));
+        if offered.is_some() || (certified && refused) {
+            *held = Some(Arc::new(standing(facts)));
+        }
+        let standing = held.as_deref().map_or("refused", Standing::name).to_owned();
+        drop(held);
+        let paper = stored.held();
         Ok(Some(HomeProbe {
             format: "norn/home@1".to_owned(),
             actor_id: place.actor_id.clone(),
             namespace: place.namespace.clone(),
-            standing: self.now().await.name().to_owned(),
-            certified: matches!(stored.paper(&place), Paper::Own(_)),
+            standing,
+            certified,
             adopted: !stored.quarantined
                 && stored.source.is_some()
-                && matches!(stored.pin(&place), Pin::Named),
+                && matches!(facts.pin, Pin::Named),
             enforced: enforced(),
             commits: commits(ctx).await?,
+            current: Some(
+                certified
+                    && paper.as_ref().zip(trust()).is_some_and(|(paper, trust)| {
+                        paper.signer(trust) == Some(Signer::Current)
+                    }),
+            ),
+            paper,
         }))
     }
 
@@ -482,88 +588,52 @@ impl Home {
     }
 }
 
-async fn standing<A: Actor>(ctx: &Ctx<A>) -> Result<Standing> {
-    let place = place(ctx);
-    let stored = stored(ctx).await?;
-    let facts = Facts {
-        key: place.scope.as_ref().map(|_scope| {
-            if place.world.is_some() {
-                Kind::Fork
-            } else {
-                Kind::Main
-            }
-        }),
-        paper: stored.paper(&place),
-        pin: stored.pin(&place),
-        lineage: lineage(ctx, &place, &stored),
-        quarantined: stored.quarantined,
-        enforced: enforced(),
-    };
-    Ok(match seat(facts) {
+async fn current_standing<A: Actor>(ctx: &Ctx<A>) -> Result<Standing> {
+    let (place, stored) = (place(ctx), stored(ctx).await?);
+    let chain = lineage(ctx, &place, &stored);
+    Ok(standing(stored.facts(trust(), &place, chain, enforced())))
+}
+
+fn standing(facts: Facts) -> Standing {
+    match seat(facts) {
         Seat::Main => Standing::Main(MainExecution(())),
         Seat::Uncertified => Standing::Uncertified(CertRetry(())),
         Seat::Preview => Standing::Preview,
         Seat::Refused => Standing::Refused,
-    })
+    }
 }
 
-fn may_accept(
-    trust: &HomeTrust,
+fn offer(trust: &HomeTrust, held: Option<&HomeCertificate>, raw: &[u8]) -> Option<(Offer, HomeCertificate)> {
+    if let Ok(order) = serde_json::from_slice::<HomeMove>(raw) {
+        return order
+            .replaces(trust, held)
+            .then_some((Offer::Move, order.certificate));
+    }
+    let certificate = serde_json::from_slice::<HomeCertificate>(raw).ok()?;
+    let offer = match certificate.signer(trust)? {
+        Signer::Current => Offer::Current,
+        Signer::Previous => Offer::Previous,
+    };
+    Some((offer, certificate))
+}
+
+fn accepted(
+    trust: Option<&HomeTrust>,
     place: &Place,
     current: &Stored,
     lineage: Lineage,
     enforced: bool,
-    certificate: &HomeCertificate,
-) -> bool {
-    let incoming = certificate.paper(trust, place);
-    let Paper::Own(kind) = incoming else {
-        return false;
-    };
-    if current.quarantined {
-        return false;
+    raw: &[u8],
+) -> Option<String> {
+    let known = trust?;
+    let (offer, certificate) = offer(known, current.held().as_ref(), raw)?;
+    let ours = matches!(certificate.paper(known, place), Paper::Own(_));
+    let facts = current.facts(trust, place, lineage, enforced);
+    if ours && admits(facts, offer) {
+        written(&certificate).ok()
+    } else {
+        None
     }
-    let existing = current.paper_with(Some(trust), place);
-    if existing != Paper::Missing && existing != Paper::Own(kind) {
-        return false;
-    }
-    if kind == Kind::Main && current.source.is_some() {
-        return false;
-    }
-    let after = Facts {
-        key: place.scope.as_ref().map(|_scope| {
-            if place.world.is_some() {
-                Kind::Fork
-            } else {
-                Kind::Main
-            }
-        }),
-        paper: incoming,
-        pin: current.pin(place),
-        lineage,
-        quarantined: current.quarantined,
-        enforced,
-    };
-    matches!(
-        (kind, seat(after)),
-        (Kind::Main, Seat::Main) | (Kind::Fork, Seat::Preview)
-    )
-}
-
-async fn accept<A: Actor>(ctx: &Ctx<A>, raw: &[u8]) -> Result<bool> {
-    let Some(trust) = TRUST.get() else {
-        return Ok(false);
-    };
-    let Ok(certificate) = serde_json::from_slice::<HomeCertificate>(raw) else {
-        return Ok(false);
-    };
-    let place = place(ctx);
-    let current = stored(ctx).await?;
-    let chain = lineage(ctx, &place, &current);
-    if !may_accept(trust, &place, &current, chain, enforced(), &certificate) {
-        return Ok(false);
-    }
-    keep(ctx, "certificate", std::str::from_utf8(raw)?).await?;
-    Ok(true)
 }
 
 pub(crate) async fn keep_source<A: Actor>(ctx: &Ctx<A>, actor_id: &str) -> Result<()> {
@@ -639,7 +709,7 @@ mod laws {
     use tokio::sync::Mutex;
 
     use super::{
-        HomeCertificate, HomeTrust, Kind, Lineage, Paper, Place, SCHEMA, Stored, may_accept,
+        HomeCertificate, HomeMove, HomeTrust, Kind, Lineage, Paper, Place, SCHEMA, Stored, accepted,
         read_home_row,
     };
 
@@ -1063,7 +1133,9 @@ mod laws {
                 PinState::Corrupt => Some(Err(CellError::Encoding("bad pin".to_owned()))),
             };
             let cert = incoming_certs.get(incoming_idx).context("incoming cert")?;
-            let actual = may_accept(trust, place, &current, case.chain, case.enforced, cert);
+            let raw = serde_json::to_string(cert)?.into_bytes();
+            let actual =
+                accepted(Some(trust), place, &current, case.chain, case.enforced, &raw).is_some();
             let existing_allowed = matches!(
                 case.existing,
                 ExistingCert::Missing | ExistingCert::OwnCurrent | ExistingCert::OwnPrevious
@@ -1188,6 +1260,153 @@ mod laws {
     -> Result<()> {
         let fixtures = Fixtures::build()?;
         crate::check_oracle(accept_cases(), |case| fixtures.check(case))
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Flaw {
+        None,
+        PreviousKey,
+        UnknownKey,
+        InnerPreviousKey,
+        InnerOtherActor,
+        OtherText,
+        NoSignature,
+    }
+
+    fn move_order(
+        held: &HomeCertificate,
+        place: &Place,
+        flaw: Flaw,
+        (current, previous, unknown): (&SigningKey, &SigningKey, &SigningKey),
+    ) -> Result<Vec<u8>> {
+        let inner = if flaw == Flaw::InnerPreviousKey {
+            previous
+        } else {
+            current
+        };
+        let actor = if flaw == Flaw::InnerOtherActor {
+            "actor-other"
+        } else {
+            place.actor_id.as_str()
+        };
+        let mut replaces = held.clone();
+        if flaw == Flaw::OtherText {
+            replaces.deployment.push('x');
+        }
+        let mut order = HomeMove {
+            replaces,
+            certificate: sign_cert(
+                inner,
+                DEPLOYMENT,
+                &place.namespace,
+                actor,
+                "org_demo",
+                "prod",
+                place.world.as_deref(),
+            ),
+            signature: String::new(),
+        };
+        let outer = match flaw {
+            Flaw::PreviousKey => previous,
+            Flaw::UnknownKey => unknown,
+            Flaw::None
+            | Flaw::InnerPreviousKey
+            | Flaw::InnerOtherActor
+            | Flaw::OtherText
+            | Flaw::NoSignature => current,
+        };
+        if flaw != Flaw::NoSignature {
+            order.signature = STANDARD.encode(outer.sign(&order.message()).to_bytes());
+        }
+        Ok(serde_json::to_string(&order)?.into_bytes())
+    }
+
+    fn check_move(kind: Kind, existing: ExistingCert, flaw: Flaw, enforced: bool) -> Result<()> {
+        let (current, previous, unknown) = (key(1), key(2), key(3));
+        let trust = test_trust(&current, &previous, enforced)?;
+        let place = place_for(kind);
+        let (chain, pinned) = match kind {
+            Kind::Main => (Lineage::Origin, None),
+            Kind::Fork => (Lineage::Source, Some(Ok(fork_pin(WORLD)))),
+        };
+        let mut stored = Stored {
+            pinned,
+            ..Stored::default()
+        };
+        let cell = existing_column(existing, &place, &current, &previous, &unknown)?;
+        read_home_row(&[cell], &mut stored);
+        let held = stored.held().unwrap_or_else(|| {
+            sign_cert(
+                &unknown,
+                DEPLOYMENT,
+                &place.namespace,
+                &place.actor_id,
+                "org_demo",
+                "prod",
+                place.world.as_deref(),
+            )
+        });
+        let raw = move_order(&held, &place, flaw, (&current, &previous, &unknown))?;
+        let taken = accepted(Some(&trust), &place, &stored, chain, enforced, &raw);
+        let displaced = matches!(
+            existing,
+            ExistingCert::ForeignDeployment | ExistingCert::UntrustedKey
+        );
+        ensure!(taken.is_some() == (displaced && flaw == Flaw::None));
+        let old_key = serde_json::to_string(&sign_cert(
+            &previous,
+            DEPLOYMENT,
+            &place.namespace,
+            &place.actor_id,
+            "org_demo",
+            "prod",
+            place.world.as_deref(),
+        ))?
+        .into_bytes();
+        let by_old_key = accepted(Some(&trust), &place, &stored, chain, enforced, &old_key);
+        ensure!(by_old_key.is_some() == matches!(existing, ExistingCert::Missing));
+        if let Some(taken) = taken {
+            stored.certificate = Some(taken);
+            ensure!(stored.paper_with(Some(&trust), &place) == Paper::Own(kind));
+            ensure!(accepted(Some(&trust), &place, &stored, chain, enforced, &raw).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_exact_order_by_the_current_key_rehomes_a_displaced_store_once() -> Result<()> {
+        let flaws = [
+            Flaw::None,
+            Flaw::PreviousKey,
+            Flaw::UnknownKey,
+            Flaw::InnerPreviousKey,
+            Flaw::InnerOtherActor,
+            Flaw::OtherText,
+            Flaw::NoSignature,
+        ];
+        let held = [
+            ExistingCert::Missing,
+            ExistingCert::OwnCurrent,
+            ExistingCert::OwnPrevious,
+            ExistingCert::ForeignActor,
+            ExistingCert::ForeignDeployment,
+            ExistingCert::ForeignNamespace,
+            ExistingCert::ForeignScope,
+            ExistingCert::ForeignWorld,
+            ExistingCert::UntrustedKey,
+            ExistingCert::CorruptJson,
+            ExistingCert::CorruptBlob,
+        ];
+        let cases = [Kind::Main, Kind::Fork].into_iter().flat_map(|kind| {
+            held.into_iter().flat_map(move |existing| {
+                flaws
+                    .into_iter()
+                    .flat_map(move |flaw| [false, true].map(|on| (kind, existing, flaw, on)))
+            })
+        });
+        crate::check_oracle(cases, |(kind, existing, flaw, on)| {
+            check_move(kind, existing, flaw, on)
+        })
     }
 
     #[derive(Default)]
@@ -1413,9 +1632,16 @@ mod laws {
             place.world.as_deref(),
         );
         let incoming_json = serde_json::to_string(&incoming)?;
-        let accepted = may_accept(trust, &place, &current, chain, true, &incoming);
-        ensure!(accepted == expected_accept);
-        if accepted {
+        let taken = accepted(
+            Some(trust),
+            &place,
+            &current,
+            chain,
+            true,
+            incoming_json.as_bytes(),
+        );
+        ensure!(taken.is_some() == expected_accept);
+        if taken.is_some() {
             db.run(
                 "INSERT INTO _norn_host_home (id, certificate) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET certificate = excluded.certificate".to_owned(),
                 Some(vec![BindParam::Text(incoming_json.clone())]),
