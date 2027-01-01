@@ -43,12 +43,14 @@ struct Held {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sum {
     EqualsAll,
+    EqualsEven,
     OpenWithin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Total(i64),
+    TotalAsPlace(i64),
     New(Held),
     NewPair(Held),
     Note(i64),
@@ -80,6 +82,8 @@ struct Stock {
     crates: BTreeMap<&'static str, (&'static str, Held)>,
 }
 
+const SUMS: [Sum; 3] = [Sum::EqualsAll, Sum::EqualsEven, Sum::OpenWithin];
+
 const STARTS: [&[Held]; 5] = [
     &[],
     &[open(1)],
@@ -88,9 +92,11 @@ const STARTS: [&[Held]; 5] = [
     &[open(1), gone(1)],
 ];
 
-const STEPS: [Step; 11] = [
+const STEPS: [Step; 13] = [
     Step::Total(1),
     Step::Total(2),
+    Step::TotalAsPlace(1),
+    Step::TotalAsPlace(2),
     Step::New(open(1)),
     Step::New(gone(1)),
     Step::NewPair(open(1)),
@@ -118,10 +124,11 @@ impl Sum {
     fn holds(self, total: i64, crates: &[Held]) -> bool {
         let counted = crates
             .iter()
-            .filter(|held| held.open || self == Self::EqualsAll);
+            .filter(|held| held.open || self != Self::OpenWithin);
         let sum: i64 = counted.map(|held| held.note).sum();
         match self {
             Self::EqualsAll => crates.is_empty() || sum == total,
+            Self::EqualsEven => sum == total,
             Self::OpenWithin => sum <= total,
         }
     }
@@ -137,7 +144,7 @@ impl Sum {
         let measure =
             |cmp: &str| json!({"kind": "sum-compare", "field": "note", "cmp": cmp, "rhs": 1});
         let (members, tally) = match self {
-            Self::EqualsAll => (
+            Self::EqualsAll | Self::EqualsEven => (
                 json!({"note": digit}),
                 json!({"kind": "tally", "list": 0, "measure": measure("equal")}),
             ),
@@ -172,6 +179,10 @@ impl Sum {
             "condition": condition,
             "response": {"kind": "predicate", "expression": expression}
         });
+        if self == Self::EqualsEven {
+            let law = document["payload"].as_object_mut().ok_or("no law")?;
+            law.remove("condition").ok_or("no condition")?;
+        }
         Ok(document)
     }
 }
@@ -189,7 +200,7 @@ impl Stock {
         let mut after = self.clone();
         let first = after.crates.get_mut("c0");
         match (step, first) {
-            (Step::Total(total), _) => {
+            (Step::Total(total) | Step::TotalAsPlace(total), _) => {
                 after.totals.insert("bin", total);
             }
             (Step::New(held), _) => {
@@ -371,6 +382,7 @@ fn saving(step: Step) -> TestResult<(Value, Value)> {
     let make = |name: &str| json!({"mode": "produce", "name": name, "objectType": CRATE});
     let (bindings, ids, slice) = match step {
         Step::Total(_) => (json!([pin("bin", BIN)]), json!({"bin": "bin"}), BIN),
+        Step::TotalAsPlace(_) => (json!([pin("bin", PLACE)]), json!({"bin": "bin"}), PLACE),
         Step::New(_) => (
             json!([pin("bin", BIN), make("n0")]),
             json!({"bin": "bin", "n0": "n0"}),
@@ -390,7 +402,7 @@ fn saving(step: Step) -> TestResult<(Value, Value)> {
             CRATE,
         ),
     };
-    let first = if slice == BIN { "bin" } else { "crate" };
+    let first = if slice == CRATE { "crate" } else { "bin" };
     let slice = json!([{"key": "triggerObject", "name": first, "objectType": slice}]);
     let any = stated["writes"][0].take();
     let write = |binding: &str, kind: &str, field: &str, (ty, value): (Value, Value)| {
@@ -425,6 +437,7 @@ fn saving(step: Step) -> TestResult<(Value, Value)> {
     };
     let writes = match step {
         Step::Total(total) => vec![write("bin", BIN, "note", number(total))],
+        Step::TotalAsPlace(total) => vec![write("bin", PLACE, "note", number(total))],
         Step::New(held) => both("n0", held).to_vec(),
         Step::NewPair(held) => [both("n0", held), both("n1", held)].concat(),
         Step::Note(note) => vec![write("crate", CRATE, "note", number(note))],
@@ -514,14 +527,14 @@ where
 }
 
 fn cases() -> impl Iterator<Item = (Sum, &'static str, i64, &'static [Held], Step)> {
-    let laws = [Sum::EqualsAll, Sum::OpenWithin].into_iter();
+    let laws = SUMS.into_iter();
     let laws = laws.flat_map(|sum| [BIN, PLACE].map(|subject| (sum, subject)));
     laws.flat_map(|(sum, subject)| {
         [1, 2].into_iter().flat_map(move |total| {
             STARTS.into_iter().flat_map(move |crates| {
                 let steps = STEPS.into_iter().filter(move |step| {
                     !crates.is_empty()
-                        || matches!(step, Step::Total(_) | Step::New(_) | Step::NewPair(_))
+                        || !matches!(step, Step::Note(_) | Step::Status(_) | Step::Move)
                 });
                 steps.map(move |step| (sum, subject, total, crates, step))
             })
@@ -567,8 +580,7 @@ fn a_hidden_field_in_a_list_does_not_change_the_answer() -> TestResult {
     let steps = STEPS
         .into_iter()
         .filter(|step| matches!(step, Step::Total(_) | Step::Status(_) | Step::Move));
-    let sums = [Sum::EqualsAll, Sum::OpenWithin];
-    let domain = steps.flat_map(|step| sums.map(|sum| (step, sum)));
+    let domain = steps.flat_map(|step| SUMS.map(|sum| (step, sum)));
     check_oracle(domain, |(step, sum)| {
         let policy = policy_of(&definitions, sum.law(BIN)?)?;
         let mut answers = BTreeSet::new();
@@ -704,21 +716,25 @@ fn rows_a_record_owns_are_added_up_after_they_are_replaced() -> TestResult {
     let mut definitions = definitions(false, Stored::OnMember);
     owning(&mut definitions)?;
     let lists: [&[i64]; 6] = [&[], &[1], &[2], &[1, 1], &[1, 2], &[0, 0, 2]];
-    let domain = [false, true].into_iter().flat_map(|held| {
-        [1, 2]
+    let sums = [Sum::EqualsAll, Sum::EqualsEven].into_iter();
+    let domain = sums.flat_map(|sum| {
+        [(false, 1), (false, 2), (true, 1), (true, 2)]
             .into_iter()
-            .flat_map(move |total| lists.map(move |notes| (held, total, notes)))
+            .flat_map(move |(held, total)| lists.map(move |notes| (sum, held, total, notes)))
     });
-    check_oracle(domain, |(held, total, notes)| {
-        let policy = policy_of(&definitions, Sum::EqualsAll.law(PLACE)?)?;
+    check_oracle(domain, |(sum, held, total, notes)| {
+        let policy = policy_of(&definitions, sum.law(PLACE)?)?;
         let mut cell = Stock::of(1, &[]).stocked(&definitions, Stored::OnMember)?;
         if held {
             let first = save_rows(&mut cell, &policy, ("first", 1), &[1])?;
-            assert_eq!(first, Ok(()), "{total} {notes:?}");
+            assert_eq!(first, Ok(()), "{sum:?} {total} {notes:?}");
         }
         let saved = save_rows(&mut cell, &policy, ("then", total), notes)?;
-        let keeps = notes.is_empty() || notes.iter().sum::<i64>() == total;
-        assert_eq!(saved.is_ok(), keeps, "{held} {total} {notes:?} {saved:?}");
+        let untouched = !held && total == 1 && notes.is_empty();
+        let kept: Vec<Held> = notes.iter().copied().map(open).collect();
+        let keeps = untouched || sum.holds(total, &kept);
+        let case = format!("{sum:?} {held} {total} {notes:?} {saved:?}");
+        assert_eq!(saved.is_ok(), keeps, "{case}");
         Ok(())
     })
 }
@@ -745,6 +761,7 @@ fn save_rows(
 struct Raced {
     cell: Cell,
     before_commit: Vec<LinkWrite>,
+    marked: Option<(&'static str, &'static str)>,
 }
 
 type Commit = CellCommit<FactEvent, JsonObject, JsonObject>;
@@ -810,7 +827,13 @@ impl CellHost for Raced {
         version: FactVersion,
         properties: Option<&[&str]>,
     ) -> Result<Option<BTreeSet<String>>, CellError> {
-        self.cell.fact_property_markings(key, version, properties)
+        let held = self.cell.fact_property_markings(key, version, properties)?;
+        let marked = self.marked.is_some_and(|(record, field)| {
+            let asked = properties.is_none_or(|asked| asked.contains(&field));
+            record == key.key && (field.is_empty() || asked)
+        });
+        let added = marked.then(|| RESTRICTED.to_owned());
+        Ok(held.map(|held| held.into_iter().chain(added).collect()))
     }
 
     fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, CellError> {
@@ -892,6 +915,7 @@ fn a_crate_that_arrives_before_the_save_ends_stops_it() -> TestResult {
         let mut raced = Raced {
             cell,
             before_commit,
+            marked: None,
         };
         let (action, ids) = saving(Step::Total(1))?;
         let input = json!({"ids": ids, "input": {"qty": 1}});
@@ -901,6 +925,98 @@ fn a_crate_that_arrives_before_the_save_ends_stops_it() -> TestResult {
         if let Err(refused) = saved {
             assert!(refused.contains("LinkRead"), "{refused}");
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_marking_on_one_record_counts_when_the_law_reads_it() -> TestResult {
+    let definitions = definitions(false, Stored::OnMember);
+    let marks = ["c0", "c1"].into_iter();
+    let marks = marks.flat_map(|record| ["", "note", "held"].map(|field| (record, field)));
+    let domain = marks.flat_map(|marked| SUMS.map(|sum| (marked, sum)));
+    check_oracle(domain, |((record, field), sum)| {
+        let policy = policy_of(&definitions, sum.law(BIN)?)?;
+        let read = record == "c0" && (field != "held" || sum == Sum::OpenWithin);
+        let mut answers = BTreeSet::new();
+        for note in [1, 2] {
+            let mut stock = Stock::of(2, &[open(note), open(1)]);
+            stock.crates.insert("c1", ("other", open(1)));
+            let cell = stock.stocked(&definitions, Stored::OnMember)?;
+            let model = cell.owner().model().clone();
+            let mut marked = Raced {
+                cell,
+                before_commit: Vec::new(),
+                marked: Some((record, field)),
+            };
+            let (action, ids) = saving(Step::Total(1))?;
+            let input = json!({"ids": ids, "input": {"qty": 1}});
+            let given = (&model.action_catalog(), input);
+            let saved = commit_given(&mut marked, &policy, ("pick", action), given)?;
+            let keeps = !read && note == 1;
+            let case = format!("{record} {field} {sum:?} {note} {saved:?}");
+            assert_eq!(saved.is_ok(), keeps, "{case}");
+            answers.insert(saved);
+        }
+        let told = if read { 1 } else { 2 };
+        assert_eq!(answers.len(), told, "{record} {field} {sum:?} {answers:?}");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_confidential_save_keeps_the_law_without_telling_the_caller() -> TestResult {
+    let mut definitions = definitions(true, Stored::OnMember);
+    let place = definitions.first_mut().ok_or("no place")?;
+    let total = place.pointer_mut("/payload/objectType/properties/0");
+    total.ok_or("no total")?["markings"] = json!([RESTRICTED]);
+    let lists: [&[Held]; 4] = [&[], &[open(1)], &[open(2)], &[gone(2)]];
+    let domain = SUMS
+        .into_iter()
+        .flat_map(|sum| lists.map(|crates| (sum, crates)));
+    check_oracle(domain, |(sum, crates)| {
+        let policy = policy_of(&definitions, sum.law(BIN)?)?;
+        let before = Stock::of(3, crates);
+        let after = before.after(Step::Total(1));
+        let mut cell = before.stocked(&definitions, Stored::OnMember)?;
+        let (mut action, ids) = saving(Step::Total(1))?;
+        let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+        stated["confidentialOutcome"] = json!([RESTRICTED]);
+        let input = json!({"ids": ids, "input": {"qty": 1}});
+        let model = cell.owner().model().clone();
+        let given = (&model.action_catalog(), input);
+        let saved = commit_given(&mut cell, &policy, ("pick", action), given)?;
+        assert_eq!(saved, Ok(()), "{sum:?} {crates:?}");
+        let expected = if before.keeps(&after, sum) {
+            after
+        } else {
+            before
+        };
+        assert_eq!(Stock::read(&cell)?, expected, "{sum:?} {crates:?}");
+        Ok(())
+    })
+}
+
+#[test]
+fn definitions_with_a_law_that_no_save_would_apply_are_not_installed() -> TestResult {
+    let places = [BIN, PLACE, CRATE].into_iter();
+    let domain = places.flat_map(|subject| SUMS.map(|sum| (subject, sum)));
+    check_oracle(domain, |(subject, sum)| {
+        let mut definitions = definitions(false, Stored::OnMember);
+        definitions.push(sum.law(subject)?);
+        let (model, install) = installing(&definitions, 1)?;
+        let mut store = HostStore::open_in_memory(model.clone())?;
+        store.bind("scope", SCOPE)?;
+        let installed = store.install_definitions(model, install, Some(0), SCOPE);
+        let refused = match installed {
+            Ok(_) => false,
+            Err(CellError::LawsNotApplied { laws }) => {
+                assert_eq!(laws.len(), 1, "{subject} {sum:?} {laws:?}");
+                true
+            }
+            Err(other) => return Err(format!("{subject} {sum:?} {other:?}").into()),
+        };
+        assert_eq!(refused, subject == CRATE, "{subject} {sum:?}");
         Ok(())
     })
 }
