@@ -7,7 +7,9 @@ use transparency_sha2::{Digest as _, Sha256};
 use crate::action_sight::Sight;
 use crate::codec::{canonical_json, hash_json};
 use crate::compression::{PackDictionary, decode_entry, encode_entry};
-use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params_ref};
+use crate::engine::{
+    MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, SqlValueRef, ToSqlValueRef as _, params_ref,
+};
 use crate::error::CellError;
 use crate::read::{LedgerEntry, entry_hash_with_pin, to_i64, to_u64};
 use crate::store::{Receipt, ReceiptBody};
@@ -96,6 +98,43 @@ fn corrupt(commit_seq: u64, reason: &str) -> CellError {
         seq: commit_seq,
         reason: reason.to_owned(),
     }
+}
+
+pub(crate) fn stored_rows(
+    engine: &impl SqlEngine,
+    sql: &str,
+    params: &[SqlValueRef<'_>],
+) -> Result<Vec<(u64, SqlRow)>, CellError> {
+    engine
+        .query_ref(sql, params)?
+        .into_iter()
+        .map(|values| {
+            let row = SqlRow(values);
+            let number = match row.get_ref(0)? {
+                SqlValue::Integer(number) => {
+                    crate::history_selection::decode_high_water(Some(*number), MAX_SAFE_INTEGER)
+                }
+                SqlValue::Null | SqlValue::Real(_) | SqlValue::Text(_) | SqlValue::Blob(_) => None,
+            };
+            let number = number.ok_or_else(|| corrupt(0, "a stored number is not a number"))?;
+            Ok((number, row))
+        })
+        .collect()
+}
+
+fn store_row(
+    engine: &impl SqlEngine,
+    sql: &str,
+    number: u64,
+    rest: &[SqlValueRef<'_>],
+) -> Result<(), CellError> {
+    let stored = to_i64(number, "stored number")?;
+    if crate::history_selection::decode_high_water(Some(stored), MAX_SAFE_INTEGER) != Some(number) {
+        return Err(CellError::OutOfRange("stored number"));
+    }
+    let mut values = vec![SqlValueRef::Integer(stored)];
+    values.extend(rest);
+    engine.execute_ref(sql, &values)
 }
 
 fn hash_bytes(text: &str) -> Option<Hash> {
@@ -283,17 +322,15 @@ fn held_hashes(
     if ranges.iter().all(|(_, count, _)| *count == 0) {
         return Ok(BTreeMap::new());
     }
-    engine
-        .query_ref(
-            &crate::saved_versions::hashes_of_rows(),
-            params_ref![serde_json::to_string(ranges)?],
-        )?
-        .into_iter()
-        .map(|values| {
-            let row = SqlRow(values);
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .collect()
+    let asked = canonical_json(ranges)?;
+    stored_rows(
+        engine,
+        &crate::saved_versions::hashes_of_rows(),
+        params_ref![asked],
+    )?
+    .into_iter()
+    .map(|(row, values)| Ok((to_i64(row, "saved row")?, values.get(1)?)))
+    .collect()
 }
 
 pub(crate) fn append(
@@ -346,29 +383,33 @@ pub(crate) fn append(
     };
     let (kept, hashes) = without_hashes(&text);
     let stored = encode_entry(engine, &kept, dictionary)?;
-    let commit = to_i64(commit_seq, "commit_seq")?;
-    engine.execute_ref(
+    store_row(
+        engine,
         &format!(r#"INSERT INTO "{LOG}" ({COLUMNS}) VALUES (?1, ?2, ?3, ?4)"#),
-        params_ref![commit, head.encoded(commit_seq)?, hashes, stored],
+        commit_seq,
+        params_ref![head.encoded(commit_seq)?, hashes, stored],
     )
 }
 
 pub(crate) fn index_receipt(engine: &impl SqlEngine, body: &ReceiptBody) -> Result<(), CellError> {
-    let commit = to_i64(body.commit_seq, "commit_seq")?;
     if let Some(key) = &body.idempotency_key {
-        engine.execute_ref(
+        store_row(
+            engine,
             &format!(
-                r#"INSERT INTO "{KEYS}" ("world", "idempotency_key", "commit_seq") VALUES (?1, ?2, ?3)"#
+                r#"INSERT INTO "{KEYS}" ("commit_seq", "world", "idempotency_key") VALUES (?1, ?2, ?3)"#
             ),
-            params_ref![body.world, key, commit],
+            body.commit_seq,
+            params_ref![body.world, key],
         )?;
     }
     if body.quantity.is_some() {
-        engine.execute_ref(
+        store_row(
+            engine,
             &format!(
                 r#"INSERT INTO "{QUANTITIES}" ("commit_seq", "first_event_seq") VALUES (?1, ?2)"#
             ),
-            params_ref![commit, to_i64(body.first_event_seq, "first_event_seq")?],
+            body.commit_seq,
+            params_ref![to_i64(body.first_event_seq, "first_event_seq")?],
         )?;
     }
     Ok(())
@@ -380,9 +421,8 @@ pub(crate) fn last_read_together((range, most): (&str, &str)) -> String {
     )
 }
 
-fn opened(engine: &impl SqlEngine, values: Vec<SqlValue>) -> Result<Opened, CellError> {
-    let row = SqlRow(values);
-    let commit_seq = to_u64(row.get(0)?, "commit_seq")?;
+fn opened(engine: &impl SqlEngine, (commit_seq, row): &(u64, SqlRow)) -> Result<Opened, CellError> {
+    let commit_seq = *commit_seq;
     let head = Head::stored(commit_seq, row.get_ref(1)?)?;
     let kept = decode_entry(engine, row.get_ref(3)?);
     let text = match (kept, row.get_ref(2)?) {
@@ -402,9 +442,14 @@ fn opened(engine: &impl SqlEngine, values: Vec<SqlValue>) -> Result<Opened, Cell
     })
 }
 
-fn all_opened(engine: &impl SqlEngine, rows: Vec<Vec<SqlValue>>) -> Result<Vec<Opened>, CellError> {
-    rows.into_iter()
-        .map(|values| opened(engine, values))
+fn all_opened(
+    engine: &impl SqlEngine,
+    sql: &str,
+    params: &[SqlValueRef<'_>],
+) -> Result<Vec<Opened>, CellError> {
+    stored_rows(engine, sql, params)?
+        .iter()
+        .map(|row| opened(engine, row))
         .collect()
 }
 
@@ -476,34 +521,37 @@ pub(crate) fn entries_after(
     most: u32,
 ) -> Result<Vec<Entry>, CellError> {
     let last = last_read_together((r#""commit_seq" > ?1"#, "?2"));
-    let rows = engine.query_ref(
+    let opened = all_opened(
+        engine,
         &format!(
             r#"SELECT {WITH_PREVIOUS} FROM "{LOG}" WHERE "commit_seq" > ?1 AND "commit_seq" <= {last} ORDER BY "commit_seq""#
         ),
         params_ref![to_i64(after, "commit_seq")?, i64::from(most)],
     )?;
-    with_receipts(engine, all_opened(engine, rows)?)
+    with_receipts(engine, opened)
 }
 
 pub(crate) fn entries_at(
     engine: &impl SqlEngine,
     commits: &[i64],
 ) -> Result<Vec<Entry>, CellError> {
-    let rows = engine.query_ref(
+    let opened = all_opened(
+        engine,
         &format!(
             r#"SELECT {WITH_PREVIOUS} FROM "{LOG}" WHERE "commit_seq" IN (SELECT value FROM json_each(?1)) ORDER BY "commit_seq""#
         ),
         params_ref![serde_json::to_string(commits)?],
     )?;
-    with_receipts(engine, all_opened(engine, rows)?)
+    with_receipts(engine, opened)
 }
 
 fn opened_at(engine: &impl SqlEngine, commit_seq: u64) -> Result<Option<Opened>, CellError> {
-    let rows = engine.query_ref(
+    let opened = all_opened(
+        engine,
         &format!(r#"SELECT {WITH_PREVIOUS} FROM "{LOG}" WHERE "commit_seq" = ?1"#),
         params_ref![to_i64(commit_seq, "commit_seq")?],
     )?;
-    Ok(all_opened(engine, rows)?
+    Ok(opened
         .into_iter()
         .find(|entry| entry.commit_seq == commit_seq))
 }
@@ -525,12 +573,25 @@ pub(crate) fn newest(engine: &impl SqlEngine) -> Result<Option<Entry>, CellError
 }
 
 pub(crate) fn newest_commit(engine: &impl SqlEngine) -> Result<u64, CellError> {
-    let newest = engine.query_row(
-        &format!(r#"SELECT COALESCE(MAX("commit_seq"), 0) FROM "{LOG}""#),
-        &[],
-        |row| row.get(0),
-    )?;
-    to_u64(newest, "commit_seq")
+    highest(engine, LOG, "commit_seq")
+}
+
+pub(crate) fn highest(
+    engine: &impl SqlEngine,
+    table: &str,
+    column: &str,
+) -> Result<u64, CellError> {
+    let sql = format!(r#"SELECT COALESCE(MAX("{column}"), 0) FROM "{table}""#);
+    one_number(engine, &sql, &[]).map(Option::unwrap_or_default)
+}
+
+fn one_number(
+    engine: &impl SqlEngine,
+    sql: &str,
+    params: &[SqlValueRef<'_>],
+) -> Result<Option<u64>, CellError> {
+    let found = stored_rows(engine, sql, params)?;
+    Ok(found.first().map(|(number, _)| *number))
 }
 
 pub(crate) fn head_at(engine: &impl SqlEngine, commit_seq: u64) -> Result<Option<Head>, CellError> {
@@ -544,20 +605,16 @@ pub(crate) fn heads_after(
     after: u64,
     most: u32,
 ) -> Result<Vec<(u64, Head)>, CellError> {
-    engine
-        .query_ref(
-            &format!(
-                r#"SELECT "commit_seq", "head" FROM "{LOG}" WHERE "commit_seq" > ?1 ORDER BY "commit_seq" LIMIT ?2"#
-            ),
-            params_ref![to_i64(after, "commit_seq")?, i64::from(most)],
-        )?
-        .into_iter()
-        .map(|values| {
-            let row = SqlRow(values);
-            let commit_seq = to_u64(row.get(0)?, "commit_seq")?;
-            Ok((commit_seq, Head::stored(commit_seq, row.get_ref(1)?)?))
-        })
-        .collect()
+    stored_rows(
+        engine,
+        &format!(
+            r#"SELECT "commit_seq", "head" FROM "{LOG}" WHERE "commit_seq" > ?1 ORDER BY "commit_seq" LIMIT ?2"#
+        ),
+        params_ref![to_i64(after, "commit_seq")?, i64::from(most)],
+    )?
+    .into_iter()
+    .map(|(commit_seq, row)| Ok((commit_seq, Head::stored(commit_seq, row.get_ref(1)?)?)))
+    .collect()
 }
 
 pub(crate) fn hashes_before(
@@ -601,12 +658,12 @@ pub(crate) fn commit_of_key(
     world: &str,
     key: &str,
 ) -> Result<Option<u64>, CellError> {
-    engine.query_optional_ref(
+    one_number(
+        engine,
         &format!(
             r#"SELECT "commit_seq" FROM "{KEYS}" WHERE "world" = ?1 AND "idempotency_key" = ?2"#
         ),
         params_ref![world, key],
-        |row| to_u64(row.get(0)?, "commit_seq"),
     )
 }
 
@@ -664,27 +721,24 @@ impl Entry {
 
 #[derive(Default)]
 pub(crate) struct Indexed {
-    keys: i64,
-    quantities: i64,
+    keys: u64,
+    quantities: u64,
 }
 
 impl Indexed {
     pub(crate) fn count(&mut self, body: &ReceiptBody) {
         self.keys = self
             .keys
-            .saturating_add(i64::from(body.idempotency_key.is_some()));
+            .saturating_add(u64::from(body.idempotency_key.is_some()));
         self.quantities = self
             .quantities
-            .saturating_add(i64::from(body.quantity.is_some()));
+            .saturating_add(u64::from(body.quantity.is_some()));
     }
 
     pub(crate) fn check(&self, engine: &impl SqlEngine) -> Result<(), CellError> {
         for (table, expected) in [(KEYS, self.keys), (QUANTITIES, self.quantities)] {
-            let held: i64 =
-                engine.query_row(&format!(r#"SELECT COUNT(*) FROM "{table}""#), &[], |row| {
-                    row.get(0)
-                })?;
-            if held != expected {
+            let held = one_number(engine, &format!(r#"SELECT COUNT(*) FROM "{table}""#), &[])?;
+            if held != Some(expected) {
                 return Err(corrupt(0, &format!("{table} does not match the commits")));
             }
         }
@@ -701,8 +755,8 @@ pub(crate) fn check_indexes(
     };
     let through = last.commit_seq;
     let range = [
-        SqlValue::Integer(to_i64(first.commit_seq, "commit_seq")?),
-        SqlValue::Integer(to_i64(through, "commit_seq")?),
+        SqlValueRef::Integer(to_i64(first.commit_seq, "commit_seq")?),
+        SqlValueRef::Integer(to_i64(through, "commit_seq")?),
     ];
     let (mut keys, mut quantities, mut events) = (Vec::new(), Vec::new(), Vec::new());
     for (entry, entries) in commits {
@@ -720,20 +774,22 @@ pub(crate) fn check_indexes(
         }
     }
     check_keys(engine, keys, through)?;
-    let found = engine.query(
+    let found = stored_rows(
+        engine,
         &format!(
             r#"SELECT "commit_seq", "first_event_seq" FROM "{QUANTITIES}" WHERE "commit_seq" BETWEEN ?1 AND ?2 ORDER BY "commit_seq""#
         ),
         &range,
     )?;
-    same_rows(&found, &quantities, 0, through)?;
-    let found = engine.query(
+    same_rows(&found, &quantities, through)?;
+    let found = stored_rows(
+        engine,
         &format!(
             r#"SELECT {LEDGER_COLUMNS} FROM "{LEDGER}" WHERE "commit_seq" BETWEEN ?1 AND ?2 ORDER BY "commit_seq", "seq""#
         ),
         &range,
     )?;
-    same_rows(&found, &events, 1, through)
+    same_rows(&found, &events, through)
 }
 
 fn check_keys(
@@ -746,38 +802,38 @@ fn check_keys(
     }
     keys.sort_unstable();
     let places = vec!["(?,?)"; keys.len()].join(",");
-    let asked: Vec<SqlValue> = keys
+    let asked: Vec<SqlValueRef<'_>> = keys
         .iter()
-        .flat_map(|(world, key, _)| [SqlValue::from(*world), SqlValue::from(*key)])
+        .flat_map(|(world, key, _)| [SqlValueRef::Text(world), SqlValueRef::Text(key)])
         .collect();
-    let found = engine.query(
+    let found = stored_rows(
+        engine,
         &format!(
-            r#"SELECT "world", "idempotency_key", "commit_seq" FROM "{KEYS}" WHERE ("world", "idempotency_key") IN (VALUES {places}) ORDER BY "world", "idempotency_key""#
+            r#"SELECT "commit_seq", "world", "idempotency_key" FROM "{KEYS}" WHERE ("world", "idempotency_key") IN (VALUES {places}) ORDER BY "world", "idempotency_key""#
         ),
         &asked,
     )?;
     let expected: Vec<Vec<SqlValue>> = keys
         .into_iter()
-        .map(|(world, key, commit)| vec![world.into(), key.into(), SqlValue::Integer(commit)])
+        .map(|(world, key, commit)| vec![SqlValue::Integer(commit), world.into(), key.into()])
         .collect();
-    same_rows(&found, &expected, 2, through)
+    same_rows(&found, &expected, through)
 }
 
 fn same_rows(
-    found: &[Vec<SqlValue>],
+    found: &[(u64, SqlRow)],
     expected: &[Vec<SqlValue>],
-    commit_at: usize,
     through: u64,
 ) -> Result<(), CellError> {
-    if found == expected {
-        return Ok(());
-    }
     let same = found
         .iter()
         .zip(expected)
-        .take_while(|(found, expected)| found == expected)
+        .take_while(|((_, found), expected)| found.0 == **expected)
         .count();
-    let commit = match expected.get(same).and_then(|row| row.get(commit_at)) {
+    if same == found.len() && same == expected.len() {
+        return Ok(());
+    }
+    let commit = match expected.get(same).and_then(|row| row.first()) {
         Some(SqlValue::Integer(commit)) => to_u64(*commit, "commit_seq")?,
         Some(SqlValue::Null | SqlValue::Real(_) | SqlValue::Text(_) | SqlValue::Blob(_)) | None => {
             through
@@ -786,14 +842,14 @@ fn same_rows(
     Err(corrupt(commit, "a search row does not match the commit"))
 }
 
-const LEDGER_COLUMNS: &str = r#""seq", "commit_seq", "world", "event_kind", "qty_ledger", "qty_original_id", "fact_type", "fact_key""#;
+const LEDGER_COLUMNS: &str = r#""commit_seq", "seq", "world", "event_kind", "qty_ledger", "qty_original_id", "fact_type", "fact_key""#;
 
 fn ledger_row(entry: &LedgerEntry) -> Result<Vec<SqlValue>, CellError> {
     let index = crate::system::classify_ledger_event(&entry.event);
     let text = |text: Option<&str>| text.map_or(SqlValue::Null, SqlValue::from);
     Ok(vec![
-        SqlValue::Integer(to_i64(entry.seq, "seq")?),
         SqlValue::Integer(to_i64(entry.commit_seq, "commit_seq")?),
+        SqlValue::Integer(to_i64(entry.seq, "seq")?),
         SqlValue::Text(entry.world.clone()),
         index.event_kind.map_or(SqlValue::Null, SqlValue::Integer),
         text(index.qty_ledger),
@@ -804,21 +860,28 @@ fn ledger_row(entry: &LedgerEntry) -> Result<Vec<SqlValue>, CellError> {
 }
 
 pub(crate) fn index_event(engine: &impl SqlEngine, entry: &LedgerEntry) -> Result<(), CellError> {
-    engine.execute(
+    let row = ledger_row(entry)?;
+    let rest: Vec<SqlValueRef<'_>> = row
+        .iter()
+        .skip(1)
+        .map(|value| value.to_sql_value_ref())
+        .collect();
+    store_row(
+        engine,
         &format!(r#"INSERT INTO "{LEDGER}" ({LEDGER_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"#),
-        &ledger_row(entry)?,
+        entry.commit_seq,
+        &rest,
     )
 }
 
 pub(crate) fn check_end(engine: &impl SqlEngine, last: u64) -> Result<(), CellError> {
-    let clock: i64 = engine
-        .query_optional(
-            r#"SELECT "commit_seq" FROM "_norn_clock" WHERE "id" = 1"#,
-            &[],
-            |row| row.get(0),
-        )?
-        .ok_or_else(|| corrupt(last, "the clock is missing"))?;
-    if to_u64(clock, "clock commit")? > last {
+    let clock = one_number(
+        engine,
+        r#"SELECT "commit_seq" FROM "_norn_clock" WHERE "id" = 1"#,
+        &[],
+    )?
+    .ok_or_else(|| corrupt(last, "the clock is missing"))?;
+    if clock > last {
         return Err(corrupt(last, "the commit after this one is missing"));
     }
     Ok(())

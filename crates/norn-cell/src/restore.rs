@@ -598,7 +598,7 @@ impl HostStore<NativeEngine> {
             return Err(RestoreError::AddedFields(refused_fields.clone()));
         }
         replayed?;
-        crate::sight_restore::keep_gaps(&store.conn, &sights, records, &mut attempt.replaying)
+        crate::sight_restore::restore_sights(&store.conn, &sights, records, &mut attempt.replaying)
             .map_err(|error| match error {
                 CellError::HistoricalValueUnproven(_) => refused,
                 other => RestoreError::Cell(other),

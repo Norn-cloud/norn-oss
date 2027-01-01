@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{HostReader, next, receipt_by_key, to_i64, to_u64};
 use crate::commit_log::{COMMITS_AHEAD, Entry};
-use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, params};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, params};
 use crate::error::CellError;
 use crate::store::Receipt;
 use crate::system::{GENESIS_HASH, LEDGER};
@@ -81,12 +81,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
     pub(crate) fn ledger_tail(&self) -> Result<(u64, String), CellError> {
         let newest = crate::commit_log::newest_commit(self.conn)?;
         let (_, hash) = crate::commit_log::hashes_before(self.conn, next(newest, "commit_seq")?)?;
-        let seq = self.conn.query_row(
-            &format!("SELECT COALESCE(MAX(\"seq\"), 0) FROM \"{LEDGER}\""),
-            params![],
-            |row| row.get(0),
-        )?;
-        Ok((to_u64(seq, "seq")?, hash))
+        let seq = crate::commit_log::highest(self.conn, LEDGER, "seq")?;
+        Ok((seq, hash))
     }
 
     pub fn ledger(&self, from: u64) -> Result<Vec<LedgerEntry>, CellError> {
@@ -239,16 +235,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .unwrap_or(MAX_SAFE_INTEGER)
                 .min(MAX_SAFE_INTEGER)
         });
-        self.conn
-            .query(
-                &format!("SELECT \"seq\", \"commit_seq\", \"world\" FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT ?2"),
-                params![to_i64(from, "seq")?, limit],
-            )?
+        crate::commit_log::stored_rows(
+            self.conn,
+            &format!("SELECT \"seq\", \"commit_seq\", \"world\" FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT ?2"),
+            crate::engine::params_ref![to_i64(from, "seq")?, limit],
+        )?
             .into_iter()
-            .map(|values| {
-                let row = SqlRow(values);
+            .map(|(seq, row)| {
                 Ok(LedgerRow {
-                    seq: to_u64(row.get(0)?, "seq")?,
+                    seq,
                     commit: row.get(1)?,
                     world: row.get(2)?,
                 })

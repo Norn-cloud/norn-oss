@@ -141,7 +141,7 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(KeptSight(Arc::clone(&self.action_sight)))
     }
 
-    pub(crate) fn sight_of(
+    pub(crate) fn record_sight(
         &self,
         batch: &CommitBatch,
         commit_seq: u64,

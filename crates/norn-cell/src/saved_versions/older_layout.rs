@@ -11,6 +11,7 @@ use rusqlite::{Connection, OpenFlags, Rows, Statement};
 use super::{Rest, Row, TABLE};
 use crate::action_sight::Sight;
 use crate::codec::{canonical_json, hash_json};
+use crate::commit_log::stored_rows;
 use crate::compression::{PackDictionary, decode_payload, encode_payload_with_conn};
 use crate::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue, params_ref};
 use crate::engine_release::{
@@ -559,46 +560,49 @@ fn lost(commit_seq: u64, what: &str) -> CellError {
     stopped(&format!("commit {commit_seq} {what}"))
 }
 
+fn of_commit(
+    engine: &NativeEngine,
+    (table, columns): (&str, &str),
+    commit_seq: u64,
+) -> Result<Option<SqlRow>, CellError> {
+    let sql = format!(r#"SELECT "commit_seq",{columns} FROM "{table}" WHERE "commit_seq"=?1"#);
+    let found = stored_rows(engine, &sql, params_ref![to_i64(commit_seq, "commit_seq")?])?;
+    Ok(found.into_iter().next().map(|(_, row)| row))
+}
+
 fn older_receipt(engine: &NativeEngine, commit_seq: u64) -> Result<(Receipt, u32), CellError> {
-    let found = engine.query_optional_ref(
-        &format!(
-            r#"SELECT "world","idempotency_key","request_hash","receipt","receipt_hash",octet_length("receipt")+octet_length("receipt_hash") FROM "{OLD_RECEIPT}" WHERE "commit_seq"=?1"#
-        ),
-        params_ref![to_i64(commit_seq, "commit_seq")?],
-        |row| {
-            let body: ReceiptBody =
-                serde_json::from_str(&decode_payload(engine, row.get_ref(3)?)?)?;
-            let hash: String = row.get(4)?;
-            if body.commit_seq != commit_seq
-                || body.world != row.get::<String>(0)?
-                || body.idempotency_key != row.get::<Option<String>>(1)?
-                || body.request_hash != row.get::<String>(2)?
-                || hash_json(&body)? != hash
-            {
-                return Err(lost(commit_seq, "has a receipt that does not verify"));
-            }
-            let charge = u32::try_from(row.get::<i64>(5)?)
-                .map_err(|_err| CellError::OutOfRange("receipt bytes"))?;
-            Ok((Receipt { body, hash }, charge))
-        },
-    )?;
-    found.ok_or_else(|| lost(commit_seq, "has no receipt"))
+    let columns = r#""world","idempotency_key","request_hash","receipt","receipt_hash",octet_length("receipt")+octet_length("receipt_hash")"#;
+    let row = of_commit(engine, (OLD_RECEIPT, columns), commit_seq)?
+        .ok_or_else(|| lost(commit_seq, "has no receipt"))?;
+    let body: ReceiptBody = serde_json::from_str(&decode_payload(engine, row.get_ref(4)?)?)?;
+    let hash: String = row.get(5)?;
+    if body.commit_seq != commit_seq
+        || body.world != row.get::<String>(1)?
+        || body.idempotency_key != row.get::<Option<String>>(2)?
+        || body.request_hash != row.get::<String>(3)?
+        || hash_json(&body)? != hash
+    {
+        return Err(lost(commit_seq, "has a receipt that does not verify"));
+    }
+    let charge =
+        u32::try_from(row.get::<i64>(6)?).map_err(|_err| CellError::OutOfRange("receipt bytes"))?;
+    Ok((Receipt { body, hash }, charge))
 }
 
 fn older_entries(engine: &NativeEngine, receipt: &Receipt) -> Result<Vec<LedgerEntry>, CellError> {
     let body = &receipt.body;
-    let rows = engine.query_ref(
+    let rows = stored_rows(
+        engine,
         &format!(
             r#"SELECT "seq","world","event","prev_hash","hash" FROM "{LEDGER}" WHERE "commit_seq"=?1 ORDER BY "seq""#
         ),
         params_ref![to_i64(body.commit_seq, "commit_seq")?],
     )?;
     rows.into_iter()
-        .map(|values| {
-            let row = SqlRow(values);
+        .map(|(seq, row)| {
             let event = decode_payload(engine, row.get_ref(2)?)?;
             let entry = LedgerEntry {
-                seq: to_u64(row.get(0)?, "seq")?,
+                seq,
                 commit_seq: body.commit_seq,
                 world: row.get(1)?,
                 event: norn_ir::RuntimeValue::from_json_text(&event)?,
@@ -628,15 +632,14 @@ fn older_sight(
     commit_seq: u64,
 ) -> Result<Sight, CellError> {
     let found = if has_table(engine, OLD_SIGHT)? {
-        engine.query_optional_ref(
-            &format!(r#"SELECT "call","body" FROM "{OLD_SIGHT}" WHERE "commit_seq"=?1"#),
-            params_ref![to_i64(commit_seq, "commit_seq")?],
-            |row| Sight::kept(row.get(0)?, row.get(1)?),
-        )?
+        of_commit(engine, (OLD_SIGHT, r#""call","body""#), commit_seq)?
     } else {
         None
     };
-    Ok(found.unwrap_or_else(|| Sight::not_kept(&record.batch)))
+    found.map_or_else(
+        || Ok(Sight::not_kept(&record.batch)),
+        |row| Sight::kept(row.get(1)?, row.get(2)?),
+    )
 }
 
 fn older_commit(
@@ -646,16 +649,10 @@ fn older_commit(
 ) -> Result<OlderCommit, CellError> {
     let (receipt, charge) = older_receipt(engine, commit_seq)?;
     let entries = older_entries(engine, &receipt)?;
-    let (hash, text) = engine
-        .query_optional_ref(
-            &format!(r#"SELECT "hash","record" FROM "{OLD_JOURNAL}" WHERE "commit_seq"=?1"#),
-            params_ref![to_i64(commit_seq, "commit_seq")?],
-            |row| {
-                let text = decode_payload(engine, row.get_ref(1)?)?;
-                Ok((row.get::<String>(0)?, text))
-            },
-        )?
+    let row = of_commit(engine, (OLD_JOURNAL, r#""hash","record""#), commit_seq)?
         .ok_or_else(|| lost(commit_seq, "has no export record"))?;
+    let hash: String = row.get(1)?;
+    let text = decode_payload(engine, row.get_ref(2)?)?;
     let record = if text.contains("\"nornExportJournal\"") {
         let OlderPrevious { previous } = serde_json::from_str(&text)?;
         let around = Around {

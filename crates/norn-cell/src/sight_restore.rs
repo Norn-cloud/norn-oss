@@ -128,7 +128,7 @@ pub fn recorded_sights<E: SqlEngine>(conn: &E) -> Result<Vec<(u64, String, Strin
         .collect())
 }
 
-pub(crate) fn keep_gaps<E: SqlEngine>(
+pub(crate) fn restore_sights<E: SqlEngine>(
     conn: &E,
     sights: &StoredSights,
     records: &[ExportRecord],

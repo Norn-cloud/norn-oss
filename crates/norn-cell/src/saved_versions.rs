@@ -718,10 +718,9 @@ pub(crate) fn older_hashes() -> String {
 }
 
 pub(crate) fn newest_row(engine: &impl SqlEngine) -> Result<i64, CellError> {
-    engine.query_row(
-        &format!(r#"SELECT COALESCE(MAX("row"), 0) FROM "{TABLE}""#),
-        &[],
-        |row| row.get(0),
+    to_i64(
+        crate::commit_log::highest(engine, TABLE, "row")?,
+        "saved row",
     )
 }
 

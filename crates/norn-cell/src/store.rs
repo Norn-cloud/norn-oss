@@ -2401,7 +2401,7 @@ impl<E: SqlEngine> HostStore<E> {
                     params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
                 )?;
                 crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
-                let sight = self.sight_of(effective_batch, commit_seq)?;
+                let sight = self.record_sight(effective_batch, commit_seq)?;
                 let export_head_hash = export_journal::record(
                     &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
                     (&receipt, charge), consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries, &sight,
