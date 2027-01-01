@@ -79,6 +79,13 @@
     "proof:upload_and_blob_temps_are_never_admitted_as_keys": "proof fn upload_and_blob_temps_are_never_admitted_as_keys(name: Seq<char>)\n        requires\n            (byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-upload-\"@))\n                || byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-blob-\"@))),\n            ascii_tmp_suffix(vstd::utf8::encode_utf8(name)),\n        ensures\n            reserved_temp(name),\n            !key_segment_admissible(name),",
     "starts_with_bytes": "result => ensures\n    result == byte_prefix(bytes@, prefix@),"
   },
+  "crates/norn-cell-rivet/src/disclosure_reuse.rs": {
+    "@specification": "3be683408b62d2ebe542b84dc25ce4cc3dbed3a5b360b44023c833e514098b05",
+    "proof:an_unknown_authority_reuses_nothing": "proof fn an_unknown_authority_reuses_nothing(held: Stamp, now: Stamp)\n        requires held.authority is None || now.authority is None,\n        ensures !reuses(held, now),",
+    "proof:one_entry_answers_one_stamp": "proof fn one_entry_answers_one_stamp(held: Stamp, a: Stamp, b: Stamp)\n        requires reuses(held, a), reuses(held, b),\n        ensures a == b, a.authority is Some,",
+    "reusable": "result => ensures\n    result == reuses(held, now),",
+    "same": "result => ensures\n    result == (held == now),"
+  },
   "crates/norn-cell-rivet/src/fork_core.rs": {
     "@specification": "ab3a2baf984ce2051915d8accf3acef2435f3ea6ad2341805ead60b2250c25d4",
     "advance": "r => ensures r == advance_spec(held, step)",
@@ -204,6 +211,13 @@
     "model_is_a": "result => ensures\n    result == type_is_a(chain@, aliases@, ancestor@),",
     "proof:quarantine_is_monotone_when_adding_subject": "proof fn quarantine_is_monotone_when_adding_subject(\n        object_type: Seq<char>,\n        chain: Seq<String>,\n        aliases: Seq<&str>,\n        subjects: Seq<String>,\n        added: String,\n    )\n        ensures\n            any_subject_applies(object_type, chain, aliases, subjects)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),\n            subject_applies(object_type, chain, aliases, added@)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),",
     "quarantined_for_subjects": "result => ensures\n    result == any_subject_applies(object_type@, chain@, aliases@, subjects@),"
+  },
+  "crates/norn-cell/src/search/bits_core.rs": {
+    "@specification": "625bbb665540b52f575123db1096c0736d3576aec83b3ec4f405637b3b3c00da",
+    "has_bit": "result => ensures\n    result == (bit < 64 && marked(word, bit)),",
+    "in_both": "result => ensures\n    forall |bit: u64| bit < 64 ==> #[trigger] marked(result, bit) == (marked(left, bit) && marked(right, bit)),",
+    "in_either": "result => ensures\n    forall |bit: u64| bit < 64 ==> #[trigger] marked(result, bit) == (marked(left, bit) || marked(right, bit)),",
+    "with_bit": "result => ensures\n    forall |other: u64| other < 64 ==> #[trigger] marked(result, other) == (marked(word, other) || other == bit),"
   },
   "crates/norn-cell/src/search/revision_core.rs": {
     "@specification": "c0272800d9e7964364e5b0f74c3d1adc787d0595a23e63d04405a12e0789acc6",

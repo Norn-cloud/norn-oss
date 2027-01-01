@@ -1,9 +1,65 @@
-use super::{body, call_name, fail, has_call, is_ident, parse};
+use super::{body, call_name, fail, is_ident, parse};
 use crate::Violation;
 use crate::production_ast::imports;
 use std::collections::BTreeSet;
 use std::path::Path;
 use syn::visit::{self, Visit};
+
+pub(super) fn owned_body<'ast>(file: &'ast syn::File, template: &str) -> Option<&'ast syn::Block> {
+    let wanted = syn::parse_str::<syn::ItemImpl>(template).ok()?;
+    let [syn::ImplItem::Fn(method)] = wanted.items.as_slice() else {
+        return None;
+    };
+    let mut named = NamedFunctions {
+        name: method.sig.ident.to_string(),
+        found: 0,
+    };
+    named.visit_file(file);
+    if named.found != 1 {
+        return None;
+    }
+    file.items.iter().find_map(|item| {
+        let syn::Item::Impl(owner) = item else {
+            return None;
+        };
+        if owner.generics != wanted.generics
+            || owner.trait_ != wanted.trait_
+            || owner.self_ty != wanted.self_ty
+        {
+            return None;
+        }
+        owner.items.iter().find_map(|item| {
+            let syn::ImplItem::Fn(found) = item else {
+                return None;
+            };
+            (found.vis == method.vis && found.sig == method.sig).then_some(&found.block)
+        })
+    })
+}
+
+pub(super) fn same_method(file: &syn::File, template: &str) -> bool {
+    let Ok(wanted) = syn::parse_str::<syn::ItemImpl>(template) else {
+        return false;
+    };
+    let [syn::ImplItem::Fn(method)] = wanted.items.as_slice() else {
+        return false;
+    };
+    owned_body(file, template) == Some(&method.block)
+}
+
+struct NamedFunctions {
+    name: String,
+    found: usize,
+}
+
+impl<'ast> Visit<'ast> for NamedFunctions {
+    fn visit_signature(&mut self, node: &'ast syn::Signature) {
+        if node.ident == self.name {
+            self.found = self.found.saturating_add(1);
+        }
+        visit::visit_signature(self, node);
+    }
+}
 
 fn is_trigram_check(expr: &syn::Expr) -> bool {
     let syn::Expr::Binary(binary) = expr else {
@@ -1539,15 +1595,9 @@ impl<'ast> Visit<'ast> for Identifiers<'_> {
     }
 }
 
-const STORE_MODULES: &[&[&str]] = &[&["super", "scoring"], &["crate", "search", "scoring"]];
-const ACTOR_MODULES: &[&[&str]] = &[&["norn_cell", "search", "scoring"]];
-
-fn is_ref_field(expr: &syn::Expr, base: &str, field: &str) -> bool {
-    let syn::Expr::Reference(reference) = unwrap_expr(expr) else {
-        return false;
-    };
-    reference.mutability.is_none() && is_field(&reference.expr, base, field)
-}
+const ENGINE: &str = "crates/norn-cell/src/search/governed.rs";
+const STORE: &str = "crates/norn-cell/src/search/store.rs";
+const ENGINE_MODULES: &[&[&str]] = &[&["super", "scoring"], &["crate", "search", "scoring"]];
 
 fn immutable_pat_ident(pat: &syn::Pat) -> Option<&syn::Ident> {
     if let syn::Pat::Ident(ident) = pat
@@ -1656,22 +1706,6 @@ impl<'ast> Visit<'ast> for BindingMutation<'_> {
     }
 }
 
-fn slice_mutates_binding(stmts: &[syn::Stmt], start: usize, end: usize, target: &str) -> bool {
-    stmts
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| *idx >= start && *idx < end)
-        .any(|(_, stmt)| {
-            let mut audit = BindingMutation {
-                target,
-                check_methods: false,
-                found: false,
-            };
-            audit.visit_stmt(stmt);
-            audit.found
-        })
-}
-
 fn slice_mutates_corpus(stmts: &[syn::Stmt], start: usize, end: usize, target: &str) -> bool {
     stmts
         .iter()
@@ -1755,15 +1789,15 @@ fn path_in_modules(path: &[String], allowed_modules: &[&[&str]], leaf: &str) -> 
     })
 }
 
-fn imports_authorized_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool {
+pub(super) fn imports_only(file: &syn::File, name: &str, allowed_modules: &[&[&str]]) -> bool {
     let mut matched = false;
     for item in &file.items {
         if let syn::Item::Use(use_item) = item {
             let mut prefix = Vec::new();
             let mut invalid = false;
             imports(&use_item.tree, &mut prefix, &mut |path, alias| {
-                if alias == "AuthorizedCorpus" {
-                    if path_in_modules(path, allowed_modules, "AuthorizedCorpus") {
+                if alias == name {
+                    if path_in_modules(path, allowed_modules, name) {
                         matched = true;
                     } else {
                         invalid = true;
@@ -1775,7 +1809,7 @@ fn imports_authorized_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> b
             if invalid {
                 return false;
             }
-        } else if item_ident(item).is_some_and(|ident| ident == "AuthorizedCorpus") {
+        } else if item_ident(item).is_some_and(|ident| ident == name) {
             return false;
         }
     }
@@ -1859,7 +1893,7 @@ fn resolves_shared_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool
         return false;
     }
     let targets = ResolveTargets {
-        imported: imports_authorized_corpus(file, allowed_modules),
+        imported: imports_only(file, "AuthorizedCorpus", allowed_modules),
         allowed_modules,
         tombstones,
         visibility,
@@ -1909,430 +1943,349 @@ fn resolves_shared_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool
         && !slice_mutates_corpus(stmts, bind_idx.saturating_add(1), last_idx, &returned)
 }
 
-fn method_param_names(sig: &syn::Signature) -> Option<Vec<String>> {
-    let mut inputs = sig.inputs.iter();
-    if !matches!(inputs.next(), Some(syn::FnArg::Receiver(_))) {
-        return None;
-    }
-    let mut names = Vec::with_capacity(sig.inputs.len().saturating_sub(1));
-    for arg in inputs {
-        let syn::FnArg::Typed(typed) = arg else {
-            return None;
+const ENGINE_METHODS: [&str; 9] = [
+    "impl<'a> SearchSnapshot<'a> {
+    pub fn readable<V: Deref<Target = VisibilitySet>>(&self, visibility: V) -> ReadableRecords<V> {
+        let whole_records = SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            text: None,
+            vector: None,
+            substring: None,
+            filters: Vec::new(),
+            top_k: 0,
+            include_snippets: false,
         };
-        names.push(pat_ident(&typed.pat)?.to_string());
-    }
-    Some(names)
-}
-
-fn inherent_method<'ast>(
-    file: &'ast syn::File,
-    owner: &str,
-    name: &'static str,
-) -> Option<&'ast syn::ImplItemFn> {
-    body(file, name)?;
-    let mut found = None;
-    for item in &file.items {
-        let syn::Item::Impl(block) = item else {
-            continue;
-        };
-        if block.trait_.is_some()
-            || !matches!(&*block.self_ty, syn::Type::Path(ty)
-                if ty.qself.is_none() && ty.path.is_ident(owner))
-        {
-            continue;
-        }
-        for member in &block.items {
-            if let syn::ImplItem::Fn(func) = member
-                && func.sig.ident == name
-            {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(func);
+        let corpus = build_corpus(
+            &self.metas(),
+            &Filters::new(),
+            &self.manifest.tombstones,
+            &visibility,
+            &whole_records,
+        );
+        let mut allowed: Vec<DocBits> = self
+            .segments
+            .iter()
+            .map(|segment| DocBits::new(segment.front().documents().len()))
+            .collect();
+        for (segment, doc_id) in corpus.by_location.keys() {
+            let ordinal = self
+                .segments
+                .get(*segment)
+                .and_then(|segment| segment.front().documents().ordinal_of(*doc_id));
+            if let Some((bits, ordinal)) = allowed.get_mut(*segment).zip(ordinal) {
+                bits.set(ordinal);
             }
         }
-    }
-    found
-}
-
-struct MethodOrFnCalls<'a> {
-    wanted: &'a str,
-    count: usize,
-}
-
-impl<'ast> Visit<'ast> for MethodOrFnCalls<'_> {
-    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
-        if call_name(node).as_deref() == Some(self.wanted) {
-            self.count = self.count.saturating_add(1);
+        ReadableRecords {
+            visibility,
+            manifest_sha256: self.sha256.clone(),
+            allowed,
         }
-        visit::visit_expr_call(self, node);
-    }
-
-    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
-        if node.method == self.wanted {
-            self.count = self.count.saturating_add(1);
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    pub async fn answer<H: SegmentHost, V: Deref<Target = VisibilitySet> + Sync>(
+        &self,
+        host: &H,
+        readable: &ReadableRecords<V>,
+        query: &SearchQuery,
+    ) -> Result<(SearchResponse, u64), SearchError> {
+        if readable.manifest_sha256 != self.sha256 {
+            return Err(SearchError::SnapshotMoved);
         }
-        visit::visit_expr_method_call(self, node);
-    }
-}
-
-fn stmt_call_count(stmt: &syn::Stmt, wanted: &str) -> usize {
-    let mut calls = MethodOrFnCalls { wanted, count: 0 };
-    calls.visit_stmt(stmt);
-    calls.count
-}
-
-fn unwrap_await_try(mut expr: &syn::Expr) -> &syn::Expr {
-    loop {
-        expr = unwrap_expr(expr);
-        if let syn::Expr::Try(try_expr) = expr {
-            expr = &try_expr.expr;
-        } else if let syn::Expr::Await(await_expr) = expr {
-            expr = &await_expr.base;
+        let visibility: &VisibilitySet = &readable.visibility;
+        let allowed = readable.allowed.as_slice();
+        let found = match query.mode {
+            SearchMode::Trigram => return self.find_substring(host, visibility, query).await,
+            SearchMode::Bm25Wand | SearchMode::Bm25Exhaustive => {
+                self.check_vector(query)?;
+                let exhaustive = query.mode == SearchMode::Bm25Exhaustive;
+                self.by_words(host, allowed, query, query.top_k, exhaustive)
+                    .await?
+            }
+            SearchMode::Vector | SearchMode::HybridRrf => {
+                self.check_vector(query)?;
+                self.by_legs(host, allowed, visibility, query).await?
+            }
+        };
+        self.respond(host, visibility, query, found).await
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    pub async fn find_substring<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<(SearchResponse, u64), SearchError> {
+        self.check_vector(query)?;
+        let substring = query.substring.as_deref().filter(|text| !text.is_empty());
+        let found = if let Some(text) = substring {
+            let corpus = self.matching_corpus(host, visibility, query).await?;
+            self.by_substring(host, &corpus, visibility, text, query.top_k)
+                .await?
         } else {
-            return expr;
-        }
-    }
-}
-
-struct DispatchTargets<'a> {
-    manifest: &'a str,
-    corpus: &'a str,
-    visibility: &'a str,
-    query: &'a str,
-}
-
-fn is_dispatch_query_mode_call(expr: &syn::Expr, targets: &DispatchTargets<'_>) -> bool {
-    let Some(call) = is_method_on(unwrap_await_try(expr), "self", "dispatch_query_mode") else {
-        return false;
-    };
-    call.args.len() == 5
-        && call
-            .args
-            .first()
-            .is_some_and(|arg| is_ident(unwrap_expr(arg), targets.manifest))
-        && call
-            .args
-            .iter()
-            .nth(2)
-            .is_some_and(|arg| is_ref_ident(arg, targets.corpus))
-        && call
-            .args
-            .iter()
-            .nth(3)
-            .is_some_and(|arg| is_ident(unwrap_expr(arg), targets.visibility))
-        && call
-            .args
-            .iter()
-            .nth(4)
-            .is_some_and(|arg| is_ident(unwrap_expr(arg), targets.query))
-}
-
-fn is_ok_ident(expr: &syn::Expr, expected: &str) -> bool {
-    if is_ident(unwrap_expr(expr), expected) {
-        return true;
-    }
-    let syn::Expr::Call(call) = unwrap_expr(expr) else {
-        return false;
-    };
-    let syn::Expr::Path(path) = unwrap_expr(&call.func) else {
-        return false;
-    };
-    path.qself.is_none()
-        && (path.path.is_ident("Ok") || is_path_suffix(&path.path, &["Result", "Ok"]))
-        && call.args.len() == 1
-        && call
-            .args
-            .first()
-            .is_some_and(|arg| is_ident(unwrap_expr(arg), expected))
-}
-
-fn returns_ok_or_ident(stmt: &syn::Stmt, expected: &str) -> bool {
-    if let syn::Stmt::Expr(syn::Expr::Return(result), _) = stmt {
-        return result
-            .expr
+            Found::default()
+        };
+        self.respond(host, visibility, query, found).await
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn matching_corpus<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<AuthorizedCorpus, SearchError> {
+        let filters = self.filter_columns(host, &query.filters).await?;
+        Ok(build_corpus(
+            &self.metas(),
+            &filters,
+            &self.manifest.tombstones,
+            visibility,
+            query,
+        ))
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn by_legs<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<Found, SearchError> {
+        let hybrid = query.mode == SearchMode::HybridRrf;
+        let text = query
+            .text
             .as_deref()
-            .is_some_and(|expr| is_ok_ident(expr, expected));
-    }
-    if let syn::Stmt::Expr(expr, None) = stmt {
-        return is_ok_ident(expr, expected);
-    }
-    false
-}
-
-struct ResponseOverwrite<'a> {
-    target: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for ResponseOverwrite<'_> {
-    fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
-        self.found |= node.ident == self.target;
-        visit::visit_pat_ident(self, node);
-    }
-
-    fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
-        self.found |= is_ident(unwrap_expr(&node.left), self.target);
-        visit::visit_expr_assign(self, node);
-    }
-}
-
-fn slice_overwrites_response(stmts: &[syn::Stmt], start: usize, end: usize, target: &str) -> bool {
-    stmts
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| *idx >= start && *idx < end)
-        .any(|(_, stmt)| {
-            let mut audit = ResponseOverwrite {
-                target,
-                found: false,
+            .filter(|text| hybrid && !text.trim().is_empty());
+        let vector = query.vector.as_deref();
+        let substring = query
+            .substring
+            .as_deref()
+            .filter(|text| hybrid && !text.is_empty());
+        let several = [text.is_some(), vector.is_some(), substring.is_some()]
+            .into_iter()
+            .filter(|used| *used)
+            .count()
+            > 1;
+        let fused_from = query.top_k.saturating_mul(4).max(64);
+        let limit = match (hybrid, several) {
+            (false, _) => query.top_k,
+            (true, false) => fused_from,
+            (true, true) => u32::MAX,
+        };
+        let mut legs = Vec::new();
+        if text.is_some() {
+            legs.push(self.by_words(host, allowed, query, limit, several).await?);
+        }
+        if vector.is_some() || substring.is_some() {
+            let corpus = self.matching_corpus(host, visibility, query).await?;
+            if let Some(vector) = vector {
+                legs.push(self.by_vector(host, &corpus, vector, limit).await?);
+            }
+            if let Some(text) = substring {
+                legs.push(
+                    self.by_substring(host, &corpus, visibility, text, limit)
+                        .await?,
+                );
+            }
+        }
+        if !hybrid {
+            return Ok(legs.pop().unwrap_or_default());
+        }
+        Ok(fuse(legs, several, fused_from, query.top_k))
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn by_words<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        query: &SearchQuery,
+        top_k: u32,
+        exhaustive: bool,
+    ) -> Result<Found, SearchError> {
+        let (words, counts): (Vec<String>, Vec<u32>) =
+            canonical_query_terms(query.text.as_deref().unwrap_or_default())
+                .into_iter()
+                .unzip();
+        if words.is_empty() {
+            return Ok(Found::default());
+        }
+        let mut lists: Vec<Vec<Option<Arc<LoadedList>>>> = Vec::with_capacity(self.segments.len());
+        for segment in &self.segments {
+            lists.push(segment.lists(host, Keyed::Terms, &words).await?);
+        }
+        let filtered = self.keep_matching(host, allowed, &query.filters).await?;
+        let segments: Vec<RankSegment<'_>> = self
+            .segments
+            .iter()
+            .zip(filtered.as_deref().unwrap_or(allowed))
+            .map(|(segment, allowed)| RankSegment {
+                documents: segment.front().documents(),
+                allowed,
+            })
+            .collect();
+        let terms: Vec<RankTerm<'_>> = counts
+            .iter()
+            .enumerate()
+            .map(|(at, query_tf)| RankTerm {
+                query_tf: *query_tf,
+                lists: lists
+                    .iter()
+                    .map(|lists| lists.get(at)?.as_deref())
+                    .collect(),
+            })
+            .collect();
+        let stats = CorpusStats::measure(
+            segments
+                .iter()
+                .map(|segment| (segment.allowed, segment.documents.doc_lens())),
+        );
+        let top_k = usize::try_from(top_k).unwrap_or(usize::MAX);
+        let ranked = rank(&segments, &terms, stats, top_k, exhaustive)?;
+        let mut found = Found {
+            total: ranked.total_hits,
+            skipped: ranked.intervals_skipped,
+            ..Found::default()
+        };
+        for doc in ranked.top {
+            let row = usize::try_from(doc.ordinal).ok().and_then(|ordinal| {
+                let segment = segments.get(doc.segment)?;
+                segment.documents.row(ordinal)
+            });
+            let Some(row) = row else {
+                continue;
             };
-            audit.visit_stmt(stmt);
-            audit.found
-        })
-}
-
-struct SnippetAudit<'a> {
-    corpus: &'a str,
-    visibility: &'a str,
-    query: &'a str,
-    invalid: bool,
-}
-
-impl<'ast> Visit<'ast> for SnippetAudit<'_> {
-    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if call.method == "attach_snippets" {
-            let valid = is_ident(unwrap_expr(&call.receiver), "self")
-                && call.args.len() == 5
-                && call
-                    .args
-                    .iter()
-                    .nth(1)
-                    .is_some_and(|arg| is_ref_ident(arg, self.corpus))
-                && call
-                    .args
-                    .iter()
-                    .nth(2)
-                    .is_some_and(|arg| is_ident(unwrap_expr(arg), self.visibility))
-                && call
-                    .args
-                    .iter()
-                    .nth(3)
-                    .is_some_and(|arg| is_ident(unwrap_expr(arg), self.query));
-            if !valid {
-                self.invalid = true;
+            let hit = SearchHit {
+                object_type: row.object_type.to_owned(),
+                object_id: row.object_id.to_owned(),
+                version: row.version,
+                score: doc.score,
+                snippet: None,
+            };
+            if query.include_snippets {
+                found.places.insert(key_of(&hit), (doc.segment, row.doc_id));
+            }
+            found.hits.push(hit);
+        }
+        Ok(found)
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn keep_matching<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        filters: &[FilterPredicate],
+    ) -> Result<Option<Vec<DocBits>>, SearchError> {
+        if filters.is_empty() {
+            return Ok(None);
+        }
+        let mut out = allowed.to_vec();
+        for (segment, bits) in self.segments.iter().zip(&mut out) {
+            for filter in filters {
+                let mut matching = DocBits::new(segment.front().documents().len());
+                for values in values_of(filter).chunks(values_at_once(filter.field())) {
+                    let keys: Vec<String> = values
+                        .iter()
+                        .map(|value| filter_key(filter.field(), value))
+                        .collect();
+                    let lists = segment.lists(host, Keyed::Filters, &keys).await?;
+                    for list in lists.iter().flatten() {
+                        list.mark(&mut matching)?;
+                    }
+                }
+                bits.keep(&matching);
             }
         }
-        visit::visit_expr_method_call(self, call);
-    }
-
-    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        if call_name(call).as_deref() == Some("attach_snippets") {
-            self.invalid = true;
+        Ok(Some(out))
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn respond<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+        mut found: Found,
+    ) -> Result<(SearchResponse, u64), SearchError> {
+        if query.include_snippets {
+            self.attach_snippets(host, visibility, query, &mut found)
+                .await?;
         }
-        visit::visit_expr_call(self, call);
-    }
-}
-
-fn valid_snippets_after(stmts: &[syn::Stmt], start: usize, targets: &DispatchTargets<'_>) -> bool {
-    let mut audit = SnippetAudit {
-        corpus: targets.corpus,
-        visibility: targets.visibility,
-        query: targets.query,
-        invalid: false,
-    };
-    for stmt in stmts.iter().skip(start) {
-        audit.visit_stmt(stmt);
-    }
-    !audit.invalid
-}
-
-fn is_tombstones_arg(
-    stmts: &[syn::Stmt],
-    call_idx: usize,
-    manifest: &str,
-    arg: &syn::Expr,
-) -> bool {
-    if is_ref_field(arg, manifest, "tombstones") {
-        return true;
-    }
-    let syn::Expr::Path(path) = unwrap_expr(arg) else {
-        return false;
-    };
-    let Some(alias) = path.path.get_ident() else {
-        return false;
-    };
-    let alias_name = alias.to_string();
-    stmts.iter().enumerate().take(call_idx).any(|(idx, stmt)| {
-        immutable_local_binding(stmt).is_some_and(|(ident, expr)| {
-            ident == alias_name.as_str()
-                && is_ref_field(expr, manifest, "tombstones")
-                && !slice_mutates_corpus(
-                    stmts,
-                    idx.saturating_add(1),
-                    call_idx.saturating_add(1),
-                    &alias_name,
-                )
-        })
-    })
-}
-
-fn build_corpus_binding(
-    stmts: &[syn::Stmt],
-    limit: usize,
-    manifest: &str,
-    visibility: &str,
-    query: &str,
-) -> Option<(usize, String)> {
-    let mut found = None;
-    for (idx, stmt) in stmts.iter().enumerate().take(limit) {
-        let Some((ident, expr)) = immutable_local_binding(stmt) else {
-            continue;
+        let response = SearchResponse {
+            hits: found.hits,
+            total_hits: found.total,
         };
-        let syn::Expr::Call(call) = expr else {
-            continue;
-        };
-        let syn::Expr::Path(path) = unwrap_expr(&call.func) else {
-            continue;
-        };
-        if path.qself.is_some()
-            || !path.path.is_ident("build_corpus")
-            || expr_has_return(expr)
-            || call.args.len() != 5
-        {
-            continue;
-        }
-        let args_ok = call
-            .args
+        Ok((response, found.skipped))
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn attach_snippets<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+        found: &mut Found,
+    ) -> Result<(), SearchError> {
+        let places: BTreeSet<Place> = found
+            .hits
             .iter()
-            .nth(2)
-            .is_some_and(|arg| is_tombstones_arg(stmts, idx, manifest, arg))
-            && call
-                .args
-                .iter()
-                .nth(3)
-                .is_some_and(|arg| is_ident(unwrap_expr(arg), visibility))
-            && call
-                .args
-                .iter()
-                .nth(4)
-                .is_some_and(|arg| is_ident(unwrap_expr(arg), query));
-        if args_ok {
-            if found.is_some() {
-                return None;
-            }
-            found = Some((idx, ident.to_string()));
+            .filter_map(|hit| found.places.get(&key_of(hit)).copied())
+            .collect();
+        let stored = self.stored_fields(host, places).await?;
+        let words: Vec<String> = query.text.as_deref().map_or_default(|text| {
+            canonical_query_terms(text)
+                .into_iter()
+                .map(|(word, _)| word)
+                .collect()
+        });
+        for hit in &mut found.hits {
+            let fields = found
+                .places
+                .get(&key_of(hit))
+                .and_then(|place| stored.get(place));
+            hit.snippet = fields.and_then(|fields| {
+                extract_snippet(
+                    fields,
+                    &hit.object_type,
+                    &hit.object_id,
+                    visibility,
+                    &words,
+                    query.substring.as_deref(),
+                )
+            });
         }
-    }
-    found
+        Ok(())
+    }}",
+];
+
+fn ranks_readable_records_only(file: &syn::File) -> bool {
+    resolves_shared_corpus(file, ENGINE_MODULES)
+        && imports_only(file, "rank", &[&["super", "ranking"]])
+        && imports_only(file, "RankSegment", &[&["super", "ranking"]])
+        && imports_only(file, "CorpusStats", &[&["super", "doc_bits"]])
+        && imports_only(file, "DocBits", &[&["super", "doc_bits"]])
+        && ENGINE_METHODS
+            .iter()
+            .all(|wanted| same_method(file, wanted))
 }
 
-fn valid_dispatch_tail(
-    stmts: &[syn::Stmt],
-    dispatch_idx: usize,
-    targets: &DispatchTargets<'_>,
-) -> bool {
-    let Some(last_idx) = stmts.len().checked_sub(1) else {
-        return false;
-    };
-    let Some(stmt) = stmts.get(dispatch_idx) else {
-        return false;
-    };
-    if let Some((response, expr)) = local_binding(stmt)
-        && is_dispatch_query_mode_call(expr, targets)
-    {
-        let resp_name = response.to_string();
-        return dispatch_idx < last_idx
-            && !stmts
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| *idx > dispatch_idx && *idx < last_idx)
-                .any(|(_, s)| stmt_has_return(s))
-            && !slice_overwrites_response(
-                stmts,
-                dispatch_idx.saturating_add(1),
-                last_idx,
-                &resp_name,
-            )
-            && stmts
-                .last()
-                .is_some_and(|last| returns_ok_or_ident(last, &resp_name));
-    }
-    if dispatch_idx != last_idx {
-        return false;
-    }
-    if let syn::Stmt::Expr(syn::Expr::Return(result), _) = stmt {
-        return result
-            .expr
-            .as_deref()
-            .is_some_and(|expr| is_dispatch_query_mode_call(expr, targets));
-    }
-    if let syn::Stmt::Expr(expr, _) = stmt {
-        return is_dispatch_query_mode_call(expr, targets);
-    }
-    false
-}
-
-fn flows_governed_corpus(file: &syn::File, owner: &str, entry: &'static str) -> bool {
-    let Some(func) = inherent_method(file, owner, entry) else {
-        return false;
-    };
-    if block_shadows_item(&func.block, "build_corpus") {
-        return false;
-    }
-    let Some(params) = method_param_names(&func.sig) else {
-        return false;
-    };
-    let [manifest, visibility, query] = params.as_slice() else {
-        return false;
-    };
-    if manifest == visibility || manifest == query || visibility == query {
-        return false;
-    }
-    let stmts = &func.block.stmts;
-    let mut dispatch_total = 0usize;
-    let mut dispatch_idx = None;
-    for (idx, stmt) in stmts.iter().enumerate() {
-        let count = stmt_call_count(stmt, "dispatch_query_mode");
-        if count > 0 {
-            dispatch_total = dispatch_total.saturating_add(count);
-            dispatch_idx = Some(idx);
-        }
-    }
-    if dispatch_total != 1 {
-        return false;
-    }
-    let Some(dispatch_idx) = dispatch_idx else {
-        return false;
-    };
-    let Some((bind_idx, corpus)) =
-        build_corpus_binding(stmts, dispatch_idx, manifest, visibility, query)
-    else {
-        return false;
-    };
-    if corpus == *manifest || corpus == *visibility || corpus == *query {
-        return false;
-    }
-    let no_early_snippets = stmts
-        .iter()
-        .take(bind_idx.saturating_add(1))
-        .all(|stmt| stmt_call_count(stmt, "attach_snippets") == 0);
-    let stable_inputs = !slice_mutates_binding(stmts, 0, stmts.len(), manifest)
-        && !slice_mutates_binding(stmts, 0, stmts.len(), visibility)
-        && !slice_mutates_binding(stmts, 0, stmts.len(), query);
-    let stable_corpus =
-        !slice_mutates_corpus(stmts, bind_idx.saturating_add(1), stmts.len(), &corpus);
-    let targets = DispatchTargets {
-        manifest,
-        corpus: &corpus,
-        visibility,
-        query,
-    };
-    no_early_snippets
-        && stable_inputs
-        && stable_corpus
-        && valid_dispatch_tail(stmts, dispatch_idx, &targets)
-        && valid_snippets_after(stmts, bind_idx.saturating_add(1), &targets)
+fn asks_the_shared_engine(file: &syn::File) -> bool {
+    imports_only(file, "SearchSnapshot", &[&["super", "governed"]])
+        && same_method(
+            file,
+            "impl DisaggregatedSearchStore {
+    pub async fn query_hybrid(
+        &self,
+        manifest: &SearchManifest,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<SearchResponse, SearchError> {
+        manifest.check_analyzer()?;
+        let snapshot = SearchSnapshot::open(self, manifest).await?;
+        let readable = snapshot.readable(visibility);
+        let (response, skipped) = snapshot.answer(self, &readable, query).await?;
+        let mut stats = self.counters();
+        stats.blocks_skipped_wand = stats.blocks_skipped_wand.saturating_add(skipped);
+        Ok(response)
+    }}",
+        )
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
@@ -2349,44 +2302,19 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "every document must select the latest non-tombstoned live revision before filtering by the bound visibility decision",
         );
     }
-    for (path, allowed_modules, owner, entry) in [
-        (
-            "crates/norn-cell/src/search/store.rs",
-            STORE_MODULES,
-            "DisaggregatedSearchStore",
-            "query_hybrid",
-        ),
-        (
-            "crates/norn-cell-rivet/src/search_actor.rs",
-            ACTOR_MODULES,
-            "SearchActorService",
-            "query_against_manifest",
-        ),
-    ] {
-        let file = parse(root, path)?;
-        if inherent_method(&file, owner, entry)
-            .is_none_or(|query| !has_call(&query.block, "build_corpus"))
-        {
-            fail(
-                findings,
-                entry,
-                "search queries must pass through the governed corpus builder",
-            );
-        }
-        if !resolves_shared_corpus(&file, allowed_modules) {
-            fail(
-                findings,
-                path,
-                "both local and actor search must use the shared visibility and query aware corpus resolution",
-            );
-        }
-        if !flows_governed_corpus(&file, owner, entry) {
-            fail(
-                findings,
-                entry,
-                "the resolved corpus must flow from build_corpus into query scoring",
-            );
-        }
+    if !ranks_readable_records_only(&parse(root, ENGINE)?) {
+        fail(
+            findings,
+            "search engine",
+            "resolve the readable records once from the bound visibility, then rank, count, match and quote nothing outside them",
+        );
+    }
+    if !asks_the_shared_engine(&parse(root, STORE)?) {
+        fail(
+            findings,
+            "local search",
+            "open the manifest and answer through the shared engine with the caller's own visibility",
+        );
     }
     Ok(())
 }
@@ -2395,8 +2323,8 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 mod tests {
     use super::super::parsed;
     use super::{
-        ACTOR_MODULES, STORE_MODULES, enforces_bound_visibility, enforces_live_revision,
-        flows_governed_corpus, is_trigram_check, resolves_latest_authorized,
+        ENGINE_MODULES, asks_the_shared_engine, enforces_bound_visibility, enforces_live_revision,
+        is_trigram_check, ranks_readable_records_only, resolves_latest_authorized,
         resolves_shared_corpus,
     };
 
@@ -2426,8 +2354,8 @@ mod tests {
             resolves_latest_authorized,
             &[
                 (
-                    "use super::visibility_core::{Access, DocumentBinding, include_bound_document};",
-                    "use super::visibility_core::{Access, DocumentBinding, include_document as include_bound_document};",
+                    "use super::visibility_core::{Access, DocumentBinding, include_bound_document, scan_complete};",
+                    "use super::visibility_core::{Access, DocumentBinding, include_document as include_bound_document, scan_complete};",
                 ),
                 (
                     "use super::revision_core::{LiveDocRef, selects_live_revision};",
@@ -2616,27 +2544,13 @@ mod tests {
             assert!(!is_trigram_check(&expr), "{expression}");
         }
     }
-    fn valid_store_corpus_caller(file: &syn::File) -> bool {
-        resolves_shared_corpus(file, STORE_MODULES)
-            && flows_governed_corpus(file, "DisaggregatedSearchStore", "query_hybrid")
-    }
-
-    fn valid_actor_corpus_caller(file: &syn::File) -> bool {
-        resolves_shared_corpus(file, ACTOR_MODULES)
-            && flows_governed_corpus(file, "SearchActorService", "query_against_manifest")
-    }
 
     #[test]
     fn shared_corpus_requires_authorization_inputs() {
         let valid = parsed(
-            "use super::scoring::AuthorizedCorpus; fn build_corpus(segments: &S, filters: &F, tombstones: &T, visibility: &V, query: &Q) -> AuthorizedCorpus { AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query) } impl DisaggregatedSearchStore { fn query_hybrid(&self, manifest: &M, visibility: &V, query: &Q) { let corpus = build_corpus(&segments, &filters, &manifest.tombstones, visibility, query); self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); } }",
+            "use super::scoring::AuthorizedCorpus; fn build_corpus(segments: &S, filters: &F, tombstones: &T, visibility: &V, query: &Q) -> AuthorizedCorpus { AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query) }",
         );
-        assert!(resolves_shared_corpus(&valid, STORE_MODULES));
-        assert!(flows_governed_corpus(
-            &valid,
-            "DisaggregatedSearchStore",
-            "query_hybrid"
-        ));
+        assert!(resolves_shared_corpus(&valid, ENGINE_MODULES));
         for (tail, expected) in [
             (
                 "return AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query);",
@@ -2671,7 +2585,7 @@ mod tests {
                 "use super::scoring::AuthorizedCorpus; fn build_corpus(segments: &S, filters: &F, tombstones: &T, visibility: &V, query: &Q) -> AuthorizedCorpus {{ {tail} }}"
             ));
             assert_eq!(
-                resolves_shared_corpus(&file, STORE_MODULES),
+                resolves_shared_corpus(&file, ENGINE_MODULES),
                 expected,
                 "{tail}"
             );
@@ -2681,219 +2595,161 @@ mod tests {
             "use super::scoring::AuthorizedCorpus; fn decoy() { fn build_corpus(s: &S, f: &F, tombstones: &T, visibility: &V, query: &Q) -> AuthorizedCorpus { AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query) } }",
             "use super::scoring::AuthorizedCorpus; fn build_corpus(s: &S, f: &F, tombstones: &T, visibility: &V, query: &Q) -> AuthorizedCorpus { AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query) } fn build_corpus(s: &S, f: &F, tombstones: &T, visibility: &V, query: &Q) -> AuthorizedCorpus { fallback }",
         ] {
-            assert!(!resolves_shared_corpus(&parsed(bad_builder), STORE_MODULES));
-        }
-        for bad_flow in [
-            "impl DisaggregatedSearchStore { fn query_hybrid(&self, manifest: &M, visibility: &V, query: &Q) { let corpus = build_corpus(&segments, &filters, &manifest.tombstones, visibility, query); self.dispatch_query_mode(manifest, &segments, &defaults, visibility, query); } }",
-            "impl DisaggregatedSearchStore { fn query_hybrid(&self, manifest: &M, visibility: &V, query: &Q) { self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); let corpus = build_corpus(&segments, &filters, &manifest.tombstones, visibility, query); } }",
-            "impl DisaggregatedSearchStore { fn query_hybrid(&self, manifest: &M, visibility: &V, query: &Q) { let corpus = stale; if cond { let corpus = build_corpus(&segments, &filters, &manifest.tombstones, visibility, query); } self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); } }",
-            "impl DisaggregatedSearchStore { fn query_hybrid(&self, manifest: &M, visibility: &V, query: &Q) { let corpus = build_corpus(&segments, &filters, &manifest.tombstones, visibility, query); let corpus = forged; self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); } }",
-            "impl DisaggregatedSearchStore { fn query_hybrid(&self, manifest: &M, visibility: &V, query: &Q) { let corpus = build_corpus(&segments, &filters, &manifest.tombstones, visibility, query); mutate(&mut corpus); self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); } }",
-            "fn query_hybrid(manifest: &M, visibility: &V, query: &Q) { let corpus = build_corpus(&segments, &filters, &manifest.tombstones, visibility, query); self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); }",
-            "impl DisaggregatedSearchStore { fn query_against_manifest(&self, manifest: &M, visibility: &V, query: &Q) { let corpus = build_corpus(&segments, &filters, &manifest.tombstones, visibility, query); self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); } }",
-        ] {
-            assert!(!flows_governed_corpus(
-                &parsed(bad_flow),
-                "DisaggregatedSearchStore",
-                "query_hybrid"
+            assert!(!resolves_shared_corpus(
+                &parsed(bad_builder),
+                ENGINE_MODULES
             ));
         }
     }
 
+    const ENGINE_FAULTS: &[(&str, &str)] = &[
+        (
+            "    AuthorizedCorpus, canonical_query_terms,",
+            "    Forged as AuthorizedCorpus, canonical_query_terms,",
+        ),
+        (
+            "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+            "if tombstones.is_empty() { return AuthorizedCorpus::default(); }\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+        ),
+        (
+            "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+            "AuthorizedCorpus::resolve(&metas, &filter_refs, &BTreeMap::new(), visibility, query)",
+        ),
+        (
+            "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+            "let visibility = &VisibilitySet::empty();\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+        ),
+        (
+            "&self.manifest.tombstones,\n            &visibility,\n            &whole_records,",
+            "&BTreeMap::new(),\n            &visibility,\n            &whole_records,",
+        ),
+        ("bits.set(ordinal);", "bits.fill();"),
+        ("corpus.by_location.keys()", "everything.keys()"),
+        (
+            "manifest_sha256: self.sha256.clone(),",
+            "manifest_sha256: String::new(),",
+        ),
+        ("if readable.manifest_sha256 != self.sha256 {", "if false {"),
+        (
+            "let visibility: &VisibilitySet = &readable.visibility;",
+            "let visibility: &VisibilitySet = &everyone;",
+        ),
+        (
+            "let allowed = readable.allowed.as_slice();",
+            "let allowed = everything.as_slice();",
+        ),
+        (
+            "self.by_words(host, allowed, query, query.top_k, exhaustive)",
+            "self.by_words(host, &everything, query, query.top_k, exhaustive)",
+        ),
+        (
+            "self.by_legs(host, allowed, visibility, query)",
+            "self.by_legs(host, allowed, &everyone, query)",
+        ),
+        (
+            "self.respond(host, visibility, query, found)",
+            "self.respond(host, &everyone, query, found)",
+        ),
+        (
+            "self.matching_corpus(host, visibility, query)",
+            "self.matching_corpus(host, &everyone, query)",
+        ),
+        (
+            "&self.manifest.tombstones,\n            visibility,\n            query,",
+            "&BTreeMap::new(),\n            visibility,\n            query,",
+        ),
+        (
+            "self.by_vector(host, &corpus, vector, limit)",
+            "self.by_vector(host, &everything, vector, limit)",
+        ),
+        (
+            "self.by_substring(host, &corpus, visibility, text, query.top_k)",
+            "self.by_substring(host, &corpus, &everyone, text, query.top_k)",
+        ),
+        (
+            "filtered.as_deref().unwrap_or(allowed)",
+            "filtered.as_deref().unwrap_or(&everything)",
+        ),
+        (
+            ".map(|segment| (segment.allowed, segment.documents.doc_lens())),",
+            ".map(|segment| (&everything, segment.documents.doc_lens())),",
+        ),
+        (
+            "self.keep_matching(host, allowed, &query.filters)",
+            "self.keep_matching(host, &everything, &query.filters)",
+        ),
+        ("bits.keep(&matching);", "*bits = matching;"),
+        (
+            "self.attach_snippets(host, visibility, query, &mut found)",
+            "self.attach_snippets(host, &everyone, query, &mut found)",
+        ),
+        (
+            "&hit.object_id,\n                    visibility,",
+            "&hit.object_id,\n                    &everyone,",
+        ),
+        ("RankTerm, rank};", "RankTerm, guess as rank};"),
+        (
+            "CorpusStats, DocBits};",
+            "CorpusStats, AllBits as DocBits};",
+        ),
+        (
+            "{CorpusStats, DocBits}",
+            "{AllStats as CorpusStats, DocBits}",
+        ),
+        (
+            "impl<'a> SearchSnapshot<'a> {",
+            "struct Other<'a>(&'a ()); impl<'a> Other<'a> {",
+        ),
+        (
+            "        host: &H,\n        visibility: &VisibilitySet,\n        query: &SearchQuery,\n    ) -> Result<(SearchResponse, u64), SearchError> {\n        self.check_vector",
+            "        host: &H,\n        other: &VisibilitySet,\n        query: &SearchQuery,\n    ) -> Result<(SearchResponse, u64), SearchError> {\n        self.check_vector",
+        ),
+        (
+            "        allowed: &[DocBits],\n        visibility: &VisibilitySet,",
+            "        visibility: &[DocBits],\n        allowed: &VisibilitySet,",
+        ),
+    ];
+
     #[test]
-    fn local_store_corpus_caller_rejects_bypasses() {
-        let source = include_str!("../../../../../../crates/norn-cell/src/search/store.rs");
-        rejects(
-            source,
-            valid_store_corpus_caller,
-            &[
-                (
-                    "AuthorizedCorpus, Bm25Outcome,",
-                    "Bm25Outcome as AuthorizedCorpus, Bm25Outcome,",
-                ),
-                (
-                    "fn build_corpus(\n    segments: &[LoadedSegmentHeader],",
-                    "fn build_corpus(_segments: &[LoadedSegmentHeader], _filter_blocks: &[BTreeMap<String, FilterColBlock>], _tombstones: &BTreeMap<(String, String), u64>, _visibility: &VisibilitySet, _query: &SearchQuery) -> AuthorizedCorpus { AuthorizedCorpus::default() }\nfn build_corpus(\n    segments: &[LoadedSegmentHeader],",
-                ),
-                (
-                    "let corpus = build_corpus(",
-                    "fn build_corpus(_s: &[LoadedSegmentHeader], _f: &[BTreeMap<String, FilterColBlock>], _t: &BTreeMap<(String, String), u64>, _v: &VisibilitySet, _q: &SearchQuery) -> AuthorizedCorpus { AuthorizedCorpus::default() }\n        let corpus = build_corpus(",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "if tombstones.is_empty() { return AuthorizedCorpus::default(); }\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, query, visibility)",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, &BTreeMap::new(), visibility, query)",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "let visibility = &VisibilitySet::empty();\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "let tombstones = &BTreeMap::new();\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                ),
-                (
-                    "&manifest.tombstones,\n            visibility,\n            query,",
-                    "&BTreeMap::new(),\n            visibility,\n            query,",
-                ),
-                (
-                    "&manifest.tombstones,\n            visibility,\n            query,",
-                    "&manifest.tombstones,\n            query,\n            visibility,",
-                ),
-                (
-                    "if corpus.is_empty() {",
-                    "let corpus = AuthorizedCorpus::default();\n        if corpus.is_empty() {",
-                ),
-                (
-                    "let corpus = build_corpus(",
-                    "let mut corpus = build_corpus(",
-                ),
-                (
-                    "if corpus.is_empty() {",
-                    "corpus.by_location.clear();\n        if corpus.is_empty() {",
-                ),
-                (
-                    ".dispatch_query_mode(manifest, &segments, &corpus, visibility, query)",
-                    ".dispatch_query_mode(manifest, &segments, &AuthorizedCorpus::default(), visibility, query)",
-                ),
-                (
-                    "let corpus = build_corpus(",
-                    "let _early = self.dispatch_query_mode(manifest, &segments, &AuthorizedCorpus::default(), visibility, query).await?;\n        let corpus = build_corpus(",
-                ),
-                (
-                    "if query.include_snippets && !response.hits.is_empty() {",
-                    "let _extra = self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query).await?;\n        if query.include_snippets && !response.hits.is_empty() {",
-                ),
-                (
-                    "self.attach_snippets(&segments, &corpus, visibility, query, &mut response.hits)",
-                    "self.attach_snippets(&segments, &AuthorizedCorpus::default(), visibility, query, &mut response.hits)",
-                ),
-                (
-                    "        Ok(response)\n    }",
-                    "        Ok(SearchResponse { hits: Vec::new(), total_hits: 0 })\n    }",
-                ),
-                (
-                    ".dispatch_query_mode(manifest, &segments, &corpus, visibility, query)\n            .await?;\n\n        if query.include_snippets && !response.hits.is_empty() {\n            self.attach_snippets(&segments, &corpus, visibility, query, &mut response.hits)\n                .await?;\n        }\n        Ok(response)\n    }",
-                    ".dispatch_query_mode(manifest, &segments, &forged, visibility, query)\n            .await?;\n        Ok(response)\n    }\n    async fn query_against_manifest(&self, manifest: &SearchManifest, visibility: &VisibilitySet, query: &SearchQuery) -> Result<SearchResponse, SearchError> {\n        let segments = self.load_segment_headers(manifest).await?;\n        let filter_blocks = self.load_requested_filters(&segments, &query.filters).await?;\n        let corpus = build_corpus(&segments, &filter_blocks, &manifest.tombstones, visibility, query);\n        self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query).await\n    }",
-                ),
-            ],
-        );
+    fn the_engine_reads_rank_and_count_inputs_from_readable_records() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/search/governed.rs");
+        rejects(source, ranks_readable_records_only, ENGINE_FAULTS);
     }
 
     #[test]
-    fn local_store_corpus_caller_allows_refactors() {
+    fn local_search_answers_through_the_engine() {
         let source = include_str!("../../../../../../crates/norn-cell/src/search/store.rs");
-        accepts(
-            source,
-            valid_store_corpus_caller,
-            &[
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "return AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query);",
-                ),
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "let resolved = AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query);\n    resolved",
-                ),
-                (
-                    "let corpus = build_corpus(\n            &segments,\n            &filter_blocks,\n            &manifest.tombstones,\n            visibility,\n            query,\n        );",
-                    "let tombstones = &manifest.tombstones;\n        let corpus = build_corpus(\n            &segments,\n            &filter_blocks,\n            tombstones,\n            visibility,\n            query,\n        );",
-                ),
-                (
-                    "if corpus.is_empty() {",
-                    "let _docs = corpus.by_location.len();\n        if corpus.is_empty() {",
-                ),
-            ],
-        );
-    }
-
-    #[test]
-    fn actor_search_corpus_caller_rejects_bypasses_and_allows_refactors() {
-        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/search_actor.rs");
         rejects(
             source,
-            valid_actor_corpus_caller,
+            asks_the_shared_engine,
             &[
                 (
-                    "AuthorizedCorpus, Bm25Outcome,",
-                    "Bm25Outcome as AuthorizedCorpus, Bm25Outcome,",
+                    "snapshot.readable(visibility)",
+                    "snapshot.readable(&everyone)",
                 ),
                 (
-                    "fn build_corpus(\n    segments: &[LoadedSegmentHeader],",
-                    "fn build_corpus(_segments: &[LoadedSegmentHeader], _filter_blocks: &[BTreeMap<String, FilterColBlock>], _tombstones: &BTreeMap<(String, String), u64>, _visibility: &VisibilitySet, _query: &SearchQuery) -> AuthorizedCorpus { AuthorizedCorpus::default() }\nfn build_corpus(\n    segments: &[LoadedSegmentHeader],",
+                    ".answer(self, &readable, query)",
+                    ".answer(self, &everything, query)",
                 ),
                 (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "if tombstones.is_empty() { return AuthorizedCorpus::default(); }\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+                    "let (response, skipped) = snapshot.answer(",
+                    "let (_, skipped) = snapshot.answer(",
                 ),
                 (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, &BTreeMap::new(), visibility, query)",
+                    "SearchSnapshot::open(self, manifest)",
+                    "SearchSnapshot::open(self, other)",
                 ),
                 (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "let query = &SearchQuery::default();\n    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
+                    "impl DisaggregatedSearchStore {",
+                    "struct Other; impl Other {",
                 ),
                 (
-                    "&manifest.tombstones,\n            visibility,\n            query,",
-                    "&BTreeMap::new(),\n            visibility,\n            query,",
+                    "use super::governed::SearchSnapshot;",
+                    "use super::forged::SearchSnapshot;",
                 ),
                 (
-                    "if corpus.is_empty() {",
-                    "let corpus = AuthorizedCorpus::default();\n        if corpus.is_empty() {",
-                ),
-                (
-                    "let corpus = build_corpus(",
-                    "let mut corpus = build_corpus(",
-                ),
-                (
-                    "if corpus.is_empty() {",
-                    "corpus.by_location.clear();\n        if corpus.is_empty() {",
-                ),
-                (
-                    ".dispatch_query_mode(manifest, &segments, &corpus, visibility, query)",
-                    ".dispatch_query_mode(manifest, &segments, &AuthorizedCorpus::default(), visibility, query)",
-                ),
-                (
-                    "let corpus = build_corpus(",
-                    "let _early = self.dispatch_query_mode(manifest, &segments, &AuthorizedCorpus::default(), visibility, query).await?;\n        let corpus = build_corpus(",
-                ),
-                (
-                    "if query.include_snippets && !response.hits.is_empty() {",
-                    "let _extra = self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query).await?;\n        if query.include_snippets && !response.hits.is_empty() {",
-                ),
-                (
-                    "self.attach_snippets(&segments, &corpus, visibility, query, &mut response.hits)",
-                    "self.attach_snippets(&segments, &AuthorizedCorpus::default(), visibility, query, &mut response.hits)",
-                ),
-                (
-                    ".dispatch_query_mode(manifest, &segments, &corpus, visibility, query)\n            .await?;\n\n        if query.include_snippets && !response.hits.is_empty() {\n            self.attach_snippets(&segments, &corpus, visibility, query, &mut response.hits)\n                .await?;\n        }\n        Ok(response)\n    }",
-                    ".dispatch_query_mode(manifest, &segments, &forged, visibility, query)\n            .await?;\n        Ok(response)\n    }\n    async fn query_hybrid(&self, manifest: &SearchManifest, visibility: &VisibilitySet, query: &SearchQuery) -> Result<SearchResponse, SearchError> {\n        let segments = self.load_segment_headers(manifest).await?;\n        let filter_blocks = self.load_requested_filters(&segments, &query.filters).await?;\n        let corpus = build_corpus(&segments, &filter_blocks, &manifest.tombstones, visibility, query);\n        self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query).await\n    }",
-                ),
-            ],
-        );
-        accepts(
-            source,
-            valid_actor_corpus_caller,
-            &[
-                (
-                    "AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)",
-                    "return AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query);",
-                ),
-                (
-                    "let corpus = build_corpus(\n            &segments,\n            &filter_blocks,\n            &manifest.tombstones,\n            visibility,\n            query,\n        );",
-                    "let tombstones = &manifest.tombstones;\n        let corpus = build_corpus(\n            &segments,\n            &filter_blocks,\n            tombstones,\n            visibility,\n            query,\n        );",
-                ),
-                (
-                    "if corpus.is_empty() {",
-                    "let _docs = corpus.by_location.len();\n        if corpus.is_empty() {",
+                    "        visibility: &VisibilitySet,\n        query: &SearchQuery,",
+                    "        other: &VisibilitySet,\n        query: &SearchQuery,",
                 ),
             ],
         );

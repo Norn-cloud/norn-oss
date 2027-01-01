@@ -78,6 +78,9 @@ to date before anyone searches. It takes no documents, because nothing but the
 workspace itself writes to the index.
 `GET /v2/search/manifest` no longer names records.
 
+Compaction still checks `build_config`, but segments now choose their own block
+sizes, so its values have no effect.
+
 Agent requests require explicit `orgId` and `environmentId` and the rooms
 model. Members can register personal agents under their own JWT subject.
 Only admins and owners can operate workspace agents or read tenant status.

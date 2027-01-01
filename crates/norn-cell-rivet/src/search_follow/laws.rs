@@ -1,16 +1,16 @@
+use std::collections::BTreeSet;
 use std::sync::{MutexGuard, PoisonError};
 
 use anyhow::{Context as _, ensure};
 use norn_api::scope::CellScope;
-use norn_cell::search::{Listed, SearchDocument, SearchMode, SearchQuery};
+use norn_cell::search::{Listed, SearchDocument, SearchMode, SearchQuery, SegmentHost as _};
 
 use super::*;
+use crate::access::SearchPass;
 use crate::blob_store::{
     BlobError, DisaggregatedBlobStore, InMemoryBlobStore, ObjectVersion, StorageScope,
 };
-use crate::search_actor::{
-    SEARCH_DEFAULT_CACHE_BYTES, SearchCompactRequest, resolve_live_doc_refs, without_records,
-};
+use crate::search_actor::{SEARCH_DEFAULT_CACHE_BYTES, SearchCompactRequest, without_records};
 
 const KIND: &str = "shelf.Note";
 const PAGE: usize = 2;
@@ -97,6 +97,10 @@ impl DisaggregatedBlobStore for Dying {
         self.call()?;
         Ok(gone)
     }
+}
+
+fn decomposed(name: &str) -> String {
+    name.replacen('n', "n\u{303}", 1)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -212,7 +216,7 @@ impl ModelCell {
                 changes.removed.push(Removed {
                     object_type: KIND.to_owned(),
                     version: last.map_or(0, |(_, version, ..)| *version),
-                    object_id: name,
+                    object_id: decomposed(&name),
                 });
                 continue;
             };
@@ -221,7 +225,7 @@ impl ModelCell {
             changes.documents.push(SearchDocument {
                 doc_id,
                 object_type: KIND.to_owned(),
-                object_id: name,
+                object_id: decomposed(&name),
                 version: *version,
                 commit_seq: through,
                 text_fields: fields.clone(),
@@ -246,6 +250,16 @@ fn service(store: &Arc<Dying>) -> Result<SearchActorService> {
     )?)
 }
 
+async fn live_documents(
+    service: &SearchActorService,
+    manifest: &SearchManifest,
+) -> Result<Vec<SearchDocument>, SearchError> {
+    SearchSnapshot::open(service, manifest)
+        .await?
+        .live_documents(service)
+        .await
+}
+
 async fn follow(store: &Arc<Dying>, cell: &ModelCell, last: usize) -> Result<()> {
     store.live(last);
     let ask = |followed: Option<Followed>| {
@@ -260,13 +274,15 @@ async fn follow(store: &Arc<Dying>, cell: &ModelCell, last: usize) -> Result<()>
     let (Some(after), Some(merged)) = (after, last.filter(|last| !before.contains(last))) else {
         return Ok(());
     };
-    let segments = service.load_segment_headers(&after.manifest).await?;
+    let segments = &after.manifest.segments;
     let place = segments.len().saturating_sub(1);
-    let live = resolve_live_doc_refs(&segments, &after.manifest);
+    let live = SearchSnapshot::open(&service, &after.manifest)
+        .await?
+        .live_records();
     let live = live.values().filter(|live| live.segment_idx == place);
-    let stored = segments.last().map_or(0, |last| last.doc_meta.docs.len());
+    let stored = segments.last().map_or(0, |last| last.doc_count);
     ensure!(
-        live.count() == stored,
+        u32::try_from(live.count()) == Ok(stored),
         "{merged} holds more than live records"
     );
     Ok(())
@@ -288,13 +304,13 @@ async fn holds_exactly(store: &Arc<Dying>, cell: &ModelCell) -> Result<()> {
         held < SEGMENTS_TOGETHER.saturating_mul(2),
         "{held} segments stay"
     );
-    let found: BTreeMap<String, (u64, String)> = service
-        .collect_live_documents(&stored.manifest)
+    let found: BTreeMap<String, (u64, String)> = live_documents(&service, &stored.manifest)
         .await?
         .into_iter()
         .map(|document| {
             let text = document.text_fields.into_values().collect();
-            (document.object_id, (document.version, text))
+            let name = document.object_id.replacen('ñ', "n", 1);
+            (name, (document.version, text))
         })
         .collect();
     ensure!(
@@ -567,7 +583,7 @@ fn a_search_reads_nothing_unfinished_and_the_manifest_names_no_record() -> Resul
                 include_snippets: false,
             };
             let headers = http::HeaderMap::new();
-            let answer = service.governed_query(&query, &headers);
+            let answer = service.governed_query(&query, &headers, SearchPass::unnamed());
             ensure!(
                 matches!(answer.await, Err(SearchError::SnapshotMoved)),
                 "a search read an unfinished index"
@@ -666,8 +682,10 @@ fn a_file_that_a_rebuild_replaced_is_no_damage() -> Result<()> {
             cell.save(change);
             cell.save(Save::Put(20));
             service.follow(asks(cell.clone())).await?;
-            let read = service.collect_live_documents(&old.manifest).await;
-            ensure!(read.is_err(), "the replaced files are still there");
+            for entry in &old.manifest.segments {
+                let read = service.read(&entry.object_path, "", 0..1).await;
+                ensure!(read.is_err(), "the replaced files are still there");
+            }
             let before = service.load_manifest().await?.map(|loaded| loaded.sha256);
             service.follow(asks(cell.clone())).await?;
             let after = service.load_manifest().await?.map(|loaded| loaded.sha256);
@@ -714,7 +732,7 @@ fn a_damaged_file_is_replaced_once_a_reader_finds_it() -> Result<()> {
                     .put_cas(&entry.object_path, Some(&version), bytes);
                 let _damaged = put.await?;
             }
-            let read = service.collect_live_documents(&loaded.manifest).await;
+            let read = live_documents(&service, &loaded.manifest).await;
             ensure!(read.is_err(), "a damaged file was read");
             if unanswered {
                 let gone = |_followed| {

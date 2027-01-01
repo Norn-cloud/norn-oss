@@ -2307,6 +2307,78 @@
       "after": "\n    true"
     },
     {
+      "name": "read-the-wrong-search-bit",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "has_bit",
+      "before": "    word & (1_u64 << bit) != 0",
+      "after": "    word & (1_u64 << 0) != 0"
+    },
+    {
+      "name": "mark-every-search-record",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "with_bit",
+      "before": "    word | (1_u64 << bit)",
+      "after": "    word | u64::MAX"
+    },
+    {
+      "name": "filter-adds-hidden-records",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "in_both",
+      "before": "    left & right",
+      "after": "    left | right"
+    },
+    {
+      "name": "merge-drops-matching-records",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "in_either",
+      "before": "    left | right",
+      "after": "    left & right"
+    },
+    {
+      "name": "reuse-unknown-authority",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "_ => false",
+      "after": "_ => true"
+    },
+    {
+      "name": "reuse-after-authority-change",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(before, current)",
+      "after": "same(before, before)"
+    },
+    {
+      "name": "reuse-across-cells",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(held.scope, now.scope)",
+      "after": "same(held.scope, held.scope)"
+    },
+    {
+      "name": "reuse-across-manifests",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(held.manifest, now.manifest)",
+      "after": "same(held.manifest, held.manifest)"
+    },
+    {
+      "name": "compare-half-a-digest",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "same",
+      "before": "held.high == now.high && held.low == now.low",
+      "after": "held.high == now.high"
+    },
+    {
       "name": "accept-lost-deletion",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/search/revision_core.rs",
@@ -4048,6 +4120,20 @@
           }
         },
         "early_stop_is_exact": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "sweep_is_exact": {
+          "mode": "proof",
+          "faults": {
+            "search-model-skip-below-the-bound": {
+              "target": "sweep",
+              "before": "bound(row)",
+              "after": "bound(row) - 1"
+            }
+          }
+        },
+        "skipping_is_exact": {
           "mode": "proof",
           "faults": {}
         },

@@ -253,6 +253,9 @@ EVOLUTION_CLI_SUITES = {
 }
 SCORING = "crates/norn-cell/src/search/scoring.rs"
 SEGMENTS = "crates/norn-cell/src/search/store.rs"
+RANKING = "crates/norn-cell/src/search/ranking.rs"
+SEGMENT_READER = "crates/norn-cell/src/search/segment_reader.rs"
+PACKED_SEGMENT = "crates/norn-cell/src/search/packed.rs"
 CELL_ENGINE_RELEASE = "crates/norn-cell/src/engine_release.rs"
 KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 RESOLVE = "crates/norn-kernel/src/action_commit/resolve.rs"
@@ -458,9 +461,9 @@ ENGINE_RUNTIME = {
         (("crates/norn-mc/src/explore.rs", "return Ok(Some(Explored::Budget));", "continue;"),)),
     "count-undisclosed-documents": (
         "search", "search_totals_count_only_disclosed_documents", "the total counted an undisclosed document",
-        ((SCORING, "let total_hits = u64::try_from(candidates.len()).unwrap_or(u64::MAX);",
-          "let total_hits = term_summaries.iter().flatten().map(|(_, block)| block.doc_ids.len()).sum::<usize>();\n"
-          "        let total_hits = u64::try_from(total_hits).unwrap_or(u64::MAX);"),)),
+        ((RANKING, "return Ok(dense.count_shared(allowed));", "return Ok(dense.count());"),
+         (RANKING, "count.saturating_add(u64::from(allowed.contains(*ordinal)))",
+          "count.saturating_add(1 | u64::from(allowed.contains(*ordinal)))"))),
     "match-withheld-field": (
         "search", "search_never_matches_a_withheld_field", "a withheld field decided a match",
         ((SCORING, "if !visibility.permits_field(object_type, object_id, field) {",
@@ -471,13 +474,13 @@ ENGINE_RUNTIME = {
         ((SCORING, "tombstones.get(&key).copied()", "tombstones.get(&key).copied().filter(|_| false)"),)),
     "share-cache-across-scopes": (
         "search", "search_scopes_do_not_share_cached_blocks", "reused a block from another scope",
-        ((SEGMENTS, 'let key = format!("{object_path}@{start}..{end}:{expected_sha256}");',
-          'let key = format!("{}@{start}..{end}:{expected_sha256}", object_path.rsplit(\'/\').next().unwrap_or(object_path));'),)),
+        ((SEGMENTS, 'let key = format!("{object_path}@{digest}@{}..{}", range.start, range.end);',
+          'let key = format!("{}@{digest}@{}..{}", object_path.rsplit(\'/\').next().unwrap_or(object_path), range.start, range.end);'),)),
     "accept-unverified-cache-bytes": (
         "search", "corrupt_disk_cache_is_rejected_without_promoting_to_memory",
         "tampered disk file must fail verification",
-        ((SEGMENTS, "        if actual != expected_sha256 {\n            if let Err(_err)",
-          "        if actual != expected_sha256 && bytes.is_empty() {\n            if let Err(_err)"),)),
+        ((SEGMENT_READER, "if actual != entry.toc_sha256 {", "if actual != entry.toc_sha256 && header.is_empty() {"),
+         (PACKED_SEGMENT, "|| *expected != *actual {", "|| (*expected != *actual && bytes.is_empty()) {"))),
     "repeat-answers-with-the-new-record": _repeat_mutant(
         "price Same",
         (RESOLVE, "V2ReplayDecision::Replayed(record) => V2ReplayDecision::Replayed(record.clone()),",

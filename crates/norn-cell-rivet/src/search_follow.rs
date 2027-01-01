@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
@@ -8,9 +8,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use norn_cell::MAIN_WORLD;
-use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
-use norn_cell::search::segment::{SegmentBuildConfig, SegmentBuilder};
-use norn_cell::search::{AnalyzerPin, Followed, Removed, SearchChanges, SearchError};
+use norn_cell::search::manifest::{
+    MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry, composed_key,
+};
+use norn_cell::search::{
+    AnalyzerPin, Followed, Removed, SealedSegment, SearchChanges, SearchError, SearchSnapshot,
+};
 use rivetkit::{Action, Ctx, Handler};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -184,9 +187,12 @@ impl SearchActorService {
             let _writer = self.coordination.gate.write().await;
             let current = self.load_manifest().await?;
             self.recover_segments(current.as_ref()).await?;
-            if let Some(current) = &current {
-                let headers = self.load_segment_headers(&current.manifest).await;
-                start_over = start_over || headers.is_err();
+            let readable = current
+                .as_ref()
+                .filter(|current| current.manifest.check_analyzer().is_ok());
+            if let Some(current) = readable {
+                let opened = SearchSnapshot::open(self, &current.manifest).await;
+                start_over = start_over || opened.is_err();
             }
             self.recovered.store(!start_over, Ordering::Release);
         }
@@ -236,16 +242,18 @@ impl SearchActorService {
         };
         let small: Vec<SegmentManifestEntry> = part.segments.drain(run).collect();
         part.segments.clone_from(&small);
-        let documents = self.collect_live_documents(&part).await?;
+        let documents = SearchSnapshot::open(self, &part)
+            .await?
+            .live_documents(self)
+            .await?;
         let merged = if documents.is_empty() {
             None
         } else {
-            Some(SegmentBuilder::rebuild_prepared(
-                segment_name("merge", part.generation, Some(&seen.sha256)),
-                part.analyzer.clone(),
-                part.embedding.clone(),
+            Some(SealedSegment::rebuild(
+                &segment_name("merge", part.generation, Some(&seen.sha256)),
+                &part.analyzer,
+                part.embedding.as_ref(),
                 &documents,
-                SegmentBuildConfig::default(),
             )?)
         };
         let _following = follow.lock().await;
@@ -315,16 +323,15 @@ impl SearchActorService {
         let segment = if changes.documents.is_empty() {
             None
         } else {
-            let encoded = SegmentBuilder::build_with_config(
-                segment_name(
+            let encoded = SealedSegment::build(
+                &segment_name(
                     "follow",
                     next.generation,
                     next.parent_manifest_sha256.as_deref(),
                 ),
-                next.analyzer.clone(),
-                next.embedding.clone(),
+                &next.analyzer,
+                next.embedding.as_ref(),
                 &changes.documents,
-                SegmentBuildConfig::default(),
             )?;
             let entry = self.segment_entry(&encoded)?;
             replaced.push(entry.object_path.clone());
@@ -367,15 +374,10 @@ impl SearchActorService {
         if removed.is_empty() {
             return Ok(removed);
         }
-        let segments = self.load_segment_headers(manifest).await?;
-        let held: BTreeSet<(&str, &str)> = segments
-            .iter()
-            .flat_map(|segment| &segment.doc_meta.docs)
-            .map(|doc| (doc.object_type.as_str(), doc.object_id.as_str()))
-            .collect();
+        let held = SearchSnapshot::open(self, manifest).await?.live_records();
         Ok(removed
             .into_iter()
-            .filter(|gone| held.contains(&(gone.object_type.as_str(), gone.object_id.as_str())))
+            .filter(|gone| held.contains_key(&composed_key(&gone.object_type, &gone.object_id)))
             .collect())
     }
 }

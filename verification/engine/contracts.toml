@@ -470,11 +470,16 @@ sources = [
     "crates/norn-api/src/view_routes.rs",
     "crates/norn-api/src/view_routes/kept.rs",
     "crates/norn-api/src/view_routes/pages.rs",
+    "crates/norn-cell-rivet/src/disclosure_cache.rs",
     "crates/norn-cell-rivet/src/search_actor.rs",
     "crates/norn-cell/src/export.rs",
     "crates/norn-cell/src/lake_store/manifest.rs",
+    "crates/norn-cell/src/search/doc_bits.rs",
+    "crates/norn-cell/src/search/governed.rs",
     "crates/norn-cell/src/search/manifest.rs",
+    "crates/norn-cell/src/search/ranking.rs",
     "crates/norn-cell/src/search/scoring.rs",
+    "crates/norn-cell/src/search/segment_reader.rs",
     "crates/norn-cell/src/search/store.rs",
     "crates/norn-cell/src/search/types.rs",
     "crates/norn-datalog/src/lib.rs",
@@ -484,6 +489,8 @@ sources = [
     "crates/norn-projections/src/lib.rs",
 ]
 units = [
+    "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+    "crates/norn-cell/src/search/bits_core.rs",
     "crates/norn-cell/src/search/revision_core.rs",
     "crates/norn-cell/src/search/visibility_core.rs",
     "spock:projection",
@@ -492,9 +499,14 @@ units = [
 gap = "Index, incremental maintenance, top-k, aggregate and mirror observations at the authorized revision"
 
 [layers.derived.callers]
+"crates/norn-cell-rivet/src/disclosure_reuse.rs#reusable" = ["crates/norn-cell-rivet/src/disclosure_cache.rs::DisclosureCache::get", "crates/norn-cell-rivet/src/disclosure_cache.rs::DisclosureCache::insert"]
+"crates/norn-cell/src/search/bits_core.rs#has_bit" = ["crates/norn-cell/src/search/doc_bits.rs::DocBits::contains"]
+"crates/norn-cell/src/search/bits_core.rs#in_both" = ["crates/norn-cell/src/search/doc_bits.rs::DocBits::count_shared", "crates/norn-cell/src/search/doc_bits.rs::DocBits::keep"]
+"crates/norn-cell/src/search/bits_core.rs#in_either" = ["crates/norn-cell/src/search/doc_bits.rs::DocBits::add"]
+"crates/norn-cell/src/search/bits_core.rs#with_bit" = ["crates/norn-cell/src/search/doc_bits.rs::DocBits::set"]
 "crates/norn-cell/src/search/revision_core.rs#advance_deletion" = ["crates/norn-cell/src/search/manifest.rs::SearchManifest::record_tombstone", "crates/norn-cell/src/search/manifest.rs::recorded_deletions"]
 "crates/norn-cell/src/search/revision_core.rs#retains_deletion" = ["crates/norn-cell/src/search/manifest.rs::SearchManifest::validate_advance"]
-"crates/norn-cell/src/search/revision_core.rs#selects_live_revision" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized", "crates/norn-cell/src/search/store.rs::resolve_live_doc_refs"]
+"crates/norn-cell/src/search/revision_core.rs#selects_live_revision" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized", "crates/norn-cell/src/search/governed.rs::resolve_live_doc_refs"]
 "crates/norn-cell/src/search/visibility_core.rs#include_bound_document" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
 "crates/norn-cell/src/search/visibility_core.rs#scan_complete" = ["crates/norn-cell/src/search/scoring.rs::Bm25WandPlanner::can_prune"]
 "crates/norn-cell/src/search/visibility_core.rs#projected_fields_valid" = ["crates/norn-cell/src/search/types.rs::VisibilitySet::bind_projection"]
