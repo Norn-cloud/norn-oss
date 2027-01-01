@@ -102,7 +102,7 @@ fn covers(folder: &str, path: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn relative(path: &str) -> bool {
+pub(crate) fn relative(path: &str) -> bool {
     !path.contains(['\\', ':'])
         && path.split('/').all(|part| !part.is_empty() && part != ".")
         && Path::new(path)
@@ -110,7 +110,7 @@ fn relative(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-fn reference(text: &str) -> bool {
+pub(crate) fn reference(text: &str) -> bool {
     text.strip_prefix('#').is_some_and(|number| {
         !number.is_empty()
             && !number.starts_with('0')
