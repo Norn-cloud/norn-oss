@@ -1043,6 +1043,30 @@
       "after": "false"
     },
     {
+      "name": "show-a-field-with-a-withheld-marking",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "permits_all",
+      "before": "assert(!permitted(*permits, markings@[index as int]));\n            }\n            return false;",
+      "after": "assert(!permitted(*permits, markings@[index as int]));\n            }\n            return true;"
+    },
+    {
+      "name": "show-a-field-without-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "is_shown",
+      "before": "return false;",
+      "after": "return true;"
+    },
+    {
+      "name": "withhold-every-field",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/v2/row_projection_core.rs",
+      "function": "project_row",
+      "before": "=~= fields@);\n    }\n    shown",
+      "after": "=~= fields@);\n    }\n    Vec::new()"
+    },
+    {
       "name": "equate-null-and-redacted-mask-strength",
       "law": "information-flow",
       "module": "crates/norn-ir/src/marking_core.rs",
