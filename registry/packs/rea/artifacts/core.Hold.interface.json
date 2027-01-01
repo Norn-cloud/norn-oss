@@ -462,6 +462,7 @@
           },
           "description": "The resource held.",
           "id": "resource",
+          "inverse": "holds",
           "target": "core.Resource"
         },
         {

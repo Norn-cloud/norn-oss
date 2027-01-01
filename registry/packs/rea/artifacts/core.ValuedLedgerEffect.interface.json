@@ -35,6 +35,7 @@
           },
           "description": "The valued economic event this ledger effect belongs to.",
           "id": "event",
+          "inverse": "effects",
           "target": "core.ValuedEvent"
         }
       ],

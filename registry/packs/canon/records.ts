@@ -160,7 +160,7 @@ export const LineItem = Norn.interfaceType({
   name: "canon.LineItem", title: "Line item", version: "0.1.0",
   description: "One line of an itemized document: the amount it adds to the document's total.",
   properties: Schema.Struct({ currency: Schema.Literals(ISO_4217), amount: Norn.decimal(2, { currency: "currency", additivity: { kind: "additive" } }) }),
-  links: [{ id: "document", target: ItemizedDocument, cardinality: { to: "one", from: "many", required: true } }],
+  links: [{ id: "document", target: ItemizedDocument, inverse: "lines", cardinality: { to: "one", from: "many", required: true } }],
 })
 
 const LineAmount = Norn.decimal(2, { currency: "currency", additivity: { kind: "additive" } })

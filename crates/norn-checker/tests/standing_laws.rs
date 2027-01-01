@@ -13,6 +13,7 @@ use crate::checker_fixture::{check_set, envelope};
 const ITEM: &str = "sample.Item";
 const PART: &str = "sample.Part";
 const NAMED: &str = "sample.Named";
+const HELD: &str = "sample.Held";
 const REFUSED: &str = "law.validation.not_applied";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,9 +225,10 @@ enum Kept {
     Unfilled,
     DeclaredWithInverse,
     DeclaredWithoutInverse,
+    InverseFromInterface,
 }
 
-const KEPT: [Kept; 9] = [
+const KEPT: [Kept; 10] = [
     Kept::Nowhere,
     Kept::OneWithInverse,
     Kept::OneWithoutInverse,
@@ -236,6 +238,7 @@ const KEPT: [Kept; 9] = [
     Kept::Unfilled,
     Kept::DeclaredWithInverse,
     Kept::DeclaredWithoutInverse,
+    Kept::InverseFromInterface,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,7 +307,9 @@ fn kept_types(kept: Kept, form: Form) -> Vec<ArtifactEnvelope> {
     let (own, part) = match kept {
         Kept::Nowhere | Kept::Unfilled => (vec![], vec![]),
         Kept::OneWithInverse | Kept::DeclaredWithInverse => (vec![], up(false, Some("parts"))),
-        Kept::OneWithoutInverse | Kept::DeclaredWithoutInverse => (vec![], up(false, None)),
+        Kept::OneWithoutInverse | Kept::DeclaredWithoutInverse | Kept::InverseFromInterface => {
+            (vec![], up(false, None))
+        }
         Kept::SeveralWithInverse => (vec![], up(true, Some("parts"))),
         Kept::OnOwner => (down, vec![]),
         Kept::OnBoth => (down, up(false, Some("parts"))),
@@ -318,12 +323,17 @@ fn kept_types(kept: Kept, form: Form) -> Vec<ArtifactEnvelope> {
         "name": NAMED, "properties": [count], "links": [parts]
     }});
     let part = json!({"entityVersion": "2.0", "objectType": {
-        "name": PART, "properties": [part_count], "links": part
+        "name": PART, "properties": [part_count], "links": part,
+        "implements": if kept == Kept::InverseFromInterface { json!([HELD]) } else { json!([]) }
+    }});
+    let held = json!({"entityVersion": "2.0", "interface": {
+        "name": HELD, "properties": [], "links": up(false, Some("parts"))
     }});
     [
         ("sample.item", item),
         ("sample.part", part),
         ("sample.named", named),
+        ("sample.held", held),
     ]
     .map(|(id, payload)| envelope(id, "entity", &payload))
     .to_vec()
@@ -405,7 +415,10 @@ fn a_law_over_linked_records_is_applied_or_refused() {
         );
         let refuses = match kept {
             Kept::Unfilled => !sound && !about_members,
-            Kept::OneWithInverse | Kept::OnOwner | Kept::DeclaredWithInverse => !sound,
+            Kept::OneWithInverse
+            | Kept::OnOwner
+            | Kept::DeclaredWithInverse
+            | Kept::InverseFromInterface => !sound,
             Kept::Nowhere
             | Kept::OneWithoutInverse
             | Kept::SeveralWithInverse
@@ -446,10 +459,9 @@ fn a_law_over_linked_records_is_applied_or_refused() {
             "{case}"
         );
         assert_eq!(!refused(&every, &[]).is_empty(), refuses, "{case}");
-        let (named, types): (Vec<_>, Vec<_>) = every
-            .iter()
-            .cloned()
-            .partition(|held| ["sample.law", "sample.named"].contains(&held.artifact_id.as_str()));
+        let (named, types): (Vec<_>, Vec<_>) = every.iter().cloned().partition(|held| {
+            ["sample.law", "sample.named", "sample.held"].contains(&held.artifact_id.as_str())
+        });
         if sound && kept.declared() {
             assert_eq!(!refused(&types, &named).is_empty(), refuses, "{case}");
         }

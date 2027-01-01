@@ -18,6 +18,7 @@
             "to": "one"
           },
           "id": "document",
+          "inverse": "lines",
           "target": "canon.ItemizedDocument"
         }
       ],
