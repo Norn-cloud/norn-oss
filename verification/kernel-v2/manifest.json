@@ -1,6 +1,6 @@
 {
   "schemaVersion": "norn.verification.kernel-v2/1",
-  "backend": "spock-0.20.0",
+  "backend": "spock-0.21.0",
   "baseline": "baff794c75dabd2eb908854d072d90ce67da1c37",
   "quantityPrerequisite": {
     "pr": 3356,
@@ -74,7 +74,7 @@
     },
     {
       "path": "models/projection-trust.spock",
-      "backend": "spock-0.20.0",
+      "backend": "spock-0.21.0",
       "replay": "node verification/kernel-v2/projection.mjs spock",
       "historicalTraceSource": "44aae7333525485c3368537ba97913aedca87051:verification/kernel-v2/models/projection-trust.qnt",
       "test": null,
