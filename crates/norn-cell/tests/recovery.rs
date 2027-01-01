@@ -919,6 +919,23 @@ fn a_commits_row_holds_only_for_its_own_number_and_sight(tc: TestCase) {
     ));
     assert!(head().is_err() && sight().is_err(), "{here} {other}");
     run("ROLLBACK");
+
+    let entry = || crate::commit_log::entry_at(&engine, here);
+    let _whole = entry().expect("entry").expect("kept");
+    run("BEGIN");
+    kept_entries::replace(&engine, here, |kept| {
+        kept.receipt.body.logical_time = kept.receipt.body.logical_time.saturating_add(1);
+    })
+    .expect("replace");
+    assert!(head().is_ok() && entry().is_err(), "{here}");
+    run("ROLLBACK");
+
+    for (format, known) in [(1, true), (draw(&tc, 2u8..=255), false)] {
+        run("BEGIN");
+        kept_entries::with_format(&engine, here, format).expect("format");
+        assert_eq!(head().is_ok(), known, "{here} {format}");
+        run("ROLLBACK");
+    }
 }
 
 #[hegel::test(cases(8))]

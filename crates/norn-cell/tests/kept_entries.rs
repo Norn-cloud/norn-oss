@@ -56,6 +56,27 @@ pub(crate) fn replace(
     )
 }
 
+pub(crate) fn with_format(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+    format: u8,
+) -> Result<(), CellError> {
+    let missing = || corrupt(commit_seq, "no such commit");
+    let head = super::head_at(engine, commit_seq)?.ok_or_else(missing)?;
+    let mut bytes = head.fields().ok_or_else(missing)?;
+    *bytes.first_mut().ok_or_else(missing)? = format;
+    let check = super::Head::check(commit_seq, &bytes);
+    bytes.extend(check);
+    engine.execute(
+        &format!(r#"UPDATE "{LOG}" SET "head" = ?1 WHERE "commit_seq" = ?2"#),
+        &[
+            crate::engine::SqlValue::Blob(bytes),
+            to_i64(commit_seq, "commit_seq")?.into(),
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn replace_record(
     engine: &impl SqlEngine,
     record: &ExportRecord,
