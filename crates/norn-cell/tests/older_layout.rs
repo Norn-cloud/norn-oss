@@ -718,9 +718,10 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
         Some(with(r#"DELETE FROM "_norn_ledger""#)),
         Some(with(r#"DELETE FROM "_norn_receipt_key""#)),
         Some(with(r#"DELETE FROM "_norn_commit_log""#)),
-        Some(format!(
+        Some(
             r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq" = (SELECT MAX("commit_seq") FROM "_norn_commit_log") AND ?1 IS NOT NULL"#
-        )),
+                .to_owned(),
+        ),
     ]
     .iter()
     .enumerate()
