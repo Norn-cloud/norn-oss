@@ -2313,7 +2313,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
     Effect.runPromise(
       checkProperty("draft-pull-request-check", [1], () =>
         Effect.sync(() => {
-          type Job = { readonly name?: string; readonly if?: string; readonly needs?: string | readonly string[]; readonly steps?: readonly Record<string, unknown>[] }
+          type Job = { readonly name?: string; readonly if?: string; readonly needs?: string | readonly string[]; readonly "continue-on-error"?: unknown; readonly steps?: readonly Record<string, unknown>[] }
           type Workflow = { readonly on: { readonly pull_request?: unknown }; readonly jobs: Record<string, Job> }
           const workflow = (file: string) =>
             Bun.YAML.parse(readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8")) as Workflow
@@ -2339,10 +2339,17 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           const gate = required?.steps?.[0]
           assert.equal(gate?.["if"], undefined)
           assert.equal(gate?.["continue-on-error"], undefined)
-          const bound = gate?.["env"] as Record<string, unknown>
-          assert.equal(bound["EVENT"], "${{ github.event_name }}")
-          assert.equal(bound["DRAFT"], "${{ github.event.pull_request.draft || false }}")
+          assert.equal(required?.["continue-on-error"], undefined)
           const results = ["PLAN", "NAMES", "CORE", "TEST", "STUDIO", "PROOFS", "RUNTIME_CONTROLS", "ASSURANCE"]
+          assert.deepEqual(gate?.["env"], {
+            EVENT: "${{ github.event_name }}",
+            REF_NAME: "${{ github.ref }}",
+            DRAFT: "${{ github.event.pull_request.draft || false }}",
+            TEST_GROUPS: "${{ needs.plan.outputs.groups }}",
+            PROMOTED_RUN_ID: "${{ needs.plan.outputs.promoted_run_id }}",
+            STUDIO_CHANGED: "${{ needs.plan.outputs.studio }}",
+            ...Object.fromEntries(results.map(name => [name, `\${{ needs.${name.toLowerCase()}.result }}`])),
+          })
           const verdict = (draft: boolean, result: string) =>
             Bun.spawnSync(["/bin/bash", "-c", String(gate?.["run"])], {
               env: {
@@ -2360,7 +2367,7 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           assert.equal(verdict(true, "success"), 1)
           assert.equal(verdict(true, "skipped"), 1)
           const performance = workflow("performance.yml")
-          assert.deepEqual(performance.on.pull_request, { types: ["labeled", "synchronize", "reopened", "ready_for_review"] })
+          assert.deepEqual(performance.on.pull_request, { types: ["labeled", "synchronize", "reopened"] })
           assert.equal(
             performance.jobs["sample"]?.if,
             "${{ github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'run-perf') && (github.event.action != 'labeled' || github.event.label.name == 'run-perf')) }}",

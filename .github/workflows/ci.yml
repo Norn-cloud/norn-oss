@@ -70,7 +70,6 @@ jobs:
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           GIVEN_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.base }}
           NORN_CI_FEATURES_MODE: pr
-          NORN_PR_TESTS_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
           set -euo pipefail
           bun scripts/ci/moon-crates.ts --check-locks

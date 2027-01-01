@@ -9,7 +9,7 @@ on:
   schedule:
     - cron: "37 4 * * *"
   pull_request:
-    types: [labeled, synchronize, reopened, ready_for_review]
+    types: [labeled, synchronize, reopened]
 permissions: {}
 jobs:
   sample:
