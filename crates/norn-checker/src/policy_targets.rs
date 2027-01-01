@@ -173,10 +173,10 @@ fn duty_names(index: usize, duty: &SeparationOfDutiesDecl) -> Named<'_> {
 }
 
 fn access(artifact: &ArtifactEnvelope) -> Option<AccessIr> {
-    let ArtifactPayload::Policy(payload) = &artifact.payload else {
+    if !matches!(&artifact.payload, ArtifactPayload::Policy(_)) {
         return None;
-    };
-    match payload.to_json_value().decode::<PolicyRoot>().ok()? {
+    }
+    match crate::ir_json::decode_policy_root_ir(artifact.payload.as_object_map()).ok()? {
         PolicyRoot::Access(access) => Some(access),
         PolicyRoot::Obligations(_) | PolicyRoot::Approval(_) => None,
     }

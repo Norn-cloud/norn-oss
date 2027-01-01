@@ -403,6 +403,7 @@ impl SharedV2Pack {
     pub(crate) fn from_canonical_set<'a>(
         envelopes: &[Value],
         receipt_sha256: &str,
+        known_model: Option<&norn_cell::Model>,
         artifacts: impl Fn() -> Result<Cow<'a, [ArtifactEnvelope]>, String>,
     ) -> Result<Option<Self>, String> {
         let (mut definitions, mut markings) = (Vec::new(), Vec::new());
@@ -516,14 +517,14 @@ impl SharedV2Pack {
             .map_err(|error| error.0)?
             .scoping(&unserved);
         defs.authz.policies = policies.hashes();
-        let model = if policies.scopes_reads() {
+        let owned_model = if known_model.is_none() && policies.scopes_reads() {
             crate::kernel_set::kernel_model(&artifacts()?).ok()
         } else {
             None
         };
+        let model = known_model.or(owned_model.as_ref());
         defs.authz.scoped = policies.scoped_by(&defs, |object_type, ancestor| {
             model
-                .as_ref()
                 .filter(|model| model.has_type(object_type))
                 .map(|model| model.is_a(object_type, ancestor))
         });
@@ -629,7 +630,7 @@ impl HostedCell {
         let artifacts =
             || crate::kernel_set::retained_artifacts(&set.canonical_set).map(Cow::Owned);
         let Some(shared) =
-            SharedV2Pack::from_canonical_set(&envelopes, &set.receipt_sha256, artifacts)?
+            SharedV2Pack::from_canonical_set(&envelopes, &set.receipt_sha256, None, artifacts)?
         else {
             return Ok(None);
         };

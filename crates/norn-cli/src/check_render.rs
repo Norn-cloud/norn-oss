@@ -483,6 +483,144 @@ fn feature_summary(report: &Value) -> Option<Value> {
     }))
 }
 
+fn action_report_summary(report: &Value) -> Option<Value> {
+    let action_report = report.get("actionReport")?;
+    let summary = action_report.get("summary")?;
+    let impossible: Vec<Value> = action_report
+        .get("actions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .pointer("/enablement/status")
+                .and_then(Value::as_str)
+                == Some("proved_impossible")
+        })
+        .map(|entry| {
+            json!({
+                "actionId": entry.get("actionId").cloned().unwrap_or(Value::Null),
+                "reasons": entry.pointer("/enablement/reasons").cloned().unwrap_or_else(|| json!([])),
+            })
+        })
+        .collect();
+    let untied: Vec<Value> = action_report
+        .get("actions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            let action_id = entry
+                .get("actionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            entry
+                .get("pins")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|pin| pin.get("untiedWarning").and_then(Value::as_bool) == Some(true))
+                .map(move |pin| {
+                    json!({
+                        "actionId": action_id,
+                        "pin": pin.get("name").cloned().unwrap_or(Value::Null),
+                        "objectType": pin.get("objectType").cloned().unwrap_or(Value::Null),
+                    })
+                })
+        })
+        .collect();
+    let top_by_size: Vec<Value> = action_report
+        .get("topActionsBySize")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |items| items.iter().take(5).cloned().collect());
+    Some(json!({
+        "format": action_report.get("format").cloned().unwrap_or(Value::Null),
+        "summary": summary,
+        "provedImpossibleActions": impossible,
+        "untiedPins": untied,
+        "topActionsBySize": top_by_size,
+    }))
+}
+
+fn action_report_lines(report: &Value) -> Vec<String> {
+    let Some(action_report) = report.get("actionReport") else {
+        return Vec::new();
+    };
+    let Some(summary) = action_report.get("summary") else {
+        return Vec::new();
+    };
+    let u64_field = |key: &str| summary.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let action_count = u64_field("actionCount");
+    if action_count == 0 {
+        return Vec::new();
+    }
+    let total_bytes = u64_field("totalBytes");
+    let max_bytes = u64_field("maxRequestBytes");
+    let headroom = summary
+        .get("headroomBytes")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let caller_pins = u64_field("callerPins");
+    let link_pins = u64_field("linkPins");
+    let type_only = u64_field("typeOnlyLinkPins");
+    let auto_links = u64_field("autoMadeLinks");
+    let written_fields = u64_field("writtenFields");
+    let impossible = u64_field("provedImpossibleActions");
+    let unknown_enable = u64_field("unknownEnablementActions");
+    let mut lines = vec![format!(
+        "actions: {action_count} analyzed ({total_bytes}/{max_bytes} B, headroom {headroom} B; {written_fields} written fields; pins: {caller_pins} caller, {link_pins} link, {type_only} type-only link, {auto_links} auto-links; enablement: {impossible} proved impossible, {unknown_enable} unknown)"
+    )];
+    append_action_detail_lines(action_report, &mut lines);
+    lines
+}
+
+fn append_action_detail_lines(action_report: &Value, lines: &mut Vec<String>) {
+    for entry in action_report
+        .get("actions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let action_id = entry
+            .get("actionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if entry.pointer("/enablement/status").and_then(Value::as_str) == Some("proved_impossible")
+        {
+            let reasons: Vec<&str> = entry
+                .pointer("/enablement/reasons")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            lines.push(format!(
+                "action {action_id} cannot run (proved_impossible: {})",
+                reasons.join(", ")
+            ));
+        }
+        for pin in entry
+            .get("pins")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if pin.get("untiedWarning").and_then(Value::as_bool) == Some(true)
+                && let Some(name) = pin.get("name").and_then(Value::as_str)
+            {
+                let ty = pin
+                    .get("objectType")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "warning: action {action_id} has untied caller pin {name}: {ty} used in writes"
+                ));
+            }
+        }
+    }
+}
+
 fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summaries) -> Value {
     let diagnostics: Vec<Value> = findings
         .iter()
@@ -515,6 +653,9 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
     });
     if let (Some(map), Some(summary)) = (out.as_object_mut(), feature_summary(report)) {
         map.insert("featureReachabilitySummary".to_owned(), summary);
+    }
+    if let (Some(map), Some(summary)) = (out.as_object_mut(), action_report_summary(report)) {
+        map.insert("actionReportSummary".to_owned(), summary);
     }
     for key in ["bindingObligations", "ruleFuelRisks"] {
         if let (Some(map), Some(value)) = (out.as_object_mut(), report.get(key)) {
@@ -754,6 +895,7 @@ fn text(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summar
             ));
         }
     }
+    lines.extend(action_report_lines(report));
     lines.extend(summary_lines(summaries));
     if let Some(summary) = feature_summary(report)
         && let (Some(actions), Some(paths), Some(graphs), Some(coverage)) = (
@@ -929,6 +1071,82 @@ mod tests {
                 text.contains("core.laws.model_disagreement")
                     && compact.contains("core.laws.model_disagreement"),
                 refused
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn action_report_renders_in_text_and_compact_formats() {
+        crate::test_support::assert_hegel(8, |tc| {
+            let total_bytes = tc.draw(gs::integers::<u64>().min_value(100).max_value(1_000_000));
+            let impossible = tc.draw(gs::booleans());
+            let untied = tc.draw(gs::booleans());
+            let max_bytes: u64 = 8_388_608;
+            let headroom = max_bytes.saturating_sub(total_bytes);
+            let enablement = if impossible {
+                json!({"status": "proved_impossible", "reasons": ["guard_always_refuses"]})
+            } else {
+                json!({"status": "unknown", "reasons": []})
+            };
+            let report = json!({
+                "admitted": true,
+                "receiptSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "diagnostics": {"diagnostics": []},
+                "actionReport": {
+                    "format": "norn-checker/action-report@1",
+                    "summary": {
+                        "actionCount": 1,
+                        "totalBytes": total_bytes,
+                        "maxRequestBytes": max_bytes,
+                        "headroomBytes": headroom,
+                        "writtenFields": 2,
+                        "callerPins": 1,
+                        "linkPins": 1,
+                        "typeOnlyLinkPins": 0,
+                        "autoMadeLinks": 0,
+                        "untiedPinWarnings": usize::from(untied),
+                        "provedImpossibleActions": usize::from(impossible),
+                        "unknownEnablementActions": usize::from(!impossible)
+                    },
+                    "actions": [{
+                        "actionId": "acme.dead",
+                        "enablement": enablement,
+                        "pins": [{"name": "extra", "objectType": "Warehouse", "untiedWarning": untied}]
+                    }],
+                    "topActionsBySize": [{"actionId": "acme.dead", "artifactId": "acme.dead.action", "bytes": total_bytes}]
+                }
+            });
+            let raw = report.to_string();
+            let text = super::render_with(&raw, CheckFormat::Text, None, None);
+            assert!(text.contains(&format!("actions: 1 analyzed ({total_bytes}/{max_bytes} B")));
+            assert_eq!(
+                text.contains(
+                    "action acme.dead cannot run (proved_impossible: guard_always_refuses)"
+                ),
+                impossible
+            );
+            assert_eq!(
+                text.contains(
+                    "warning: action acme.dead has untied caller pin extra: Warehouse used in writes"
+                ),
+                untied
+            );
+            let compact: Value =
+                serde_json::from_str(&super::render_with(&raw, CheckFormat::Compact, None, None))
+                    .unwrap_or_default();
+            assert_eq!(compact["actionReportSummary"]["summary"]["actionCount"], 1);
+            assert_eq!(
+                compact["actionReportSummary"]["provedImpossibleActions"]
+                    .as_array()
+                    .map_or(0, Vec::len),
+                usize::from(impossible)
+            );
+            assert_eq!(
+                compact["actionReportSummary"]["untiedPins"]
+                    .as_array()
+                    .map_or(0, Vec::len),
+                usize::from(untied)
             );
             Ok(())
         });

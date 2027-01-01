@@ -258,6 +258,9 @@ struct Candidate {
 }
 
 fn canonical(artifact: &ArtifactEnvelope) -> Result<Vec<u8>, Refusal> {
+    if kernel_set::json_decode::artifact_fast_canonical_state(artifact).direct_canonical {
+        return norn_ir::canonical::canonical_json_of(artifact).map_err(Refusal::host);
+    }
     let wire = serde_json::to_value(artifact).map_err(Refusal::host)?;
     RuntimeValue::from_json(wire)
         .map_err(Refusal::host)?
@@ -347,7 +350,12 @@ pub(crate) fn difference(
     for artifact in tenant {
         match by_id.get(artifact.artifact_id.as_str()) {
             None => added.push(planned(artifact, None)),
-            Some(active) if canonical(active)? == canonical(artifact)? => {
+            Some(active)
+                if (*active == artifact
+                    && kernel_set::json_decode::artifact_fast_canonical_state(artifact)
+                        .direct_canonical)
+                    || canonical(active)? == canonical(artifact)? =>
+            {
                 same.push(artifact.artifact_id.clone());
             }
             Some(active) => changed.push(planned(artifact, Some(active))),
