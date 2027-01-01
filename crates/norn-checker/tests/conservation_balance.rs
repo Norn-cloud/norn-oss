@@ -466,8 +466,8 @@ fn access_policy(actions: &[&str]) -> ArtifactEnvelope {
 
 fn post_pair_action(
     name: &str,
-    debit_rule: RulePayloadV3,
-    credit_rule: RulePayloadV3,
+    debit_rule: &RulePayloadV3,
+    credit_rule: &RulePayloadV3,
     debit_currency: &str,
     credit_currency: &str,
 ) -> ArtifactEnvelope {
@@ -835,7 +835,7 @@ fn positive_witnesses_certify_balanced_actions_and_grade_checked_proof() {
         let mut artifacts = Vec::new();
         let debit = param_rule("acme.post.d", "amt", int_ty(-1_000, 1_000), Vec::new());
         let credit = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
-        let post = post_pair_action("post", debit, credit, "USD", "USD");
+        let post = post_pair_action("post", &debit, &credit, "USD", "USD");
 
         match witness {
             0 => {
@@ -867,9 +867,9 @@ fn positive_witnesses_certify_balanced_actions_and_grade_checked_proof() {
         let cert = report.balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID);
         assert!(cert.is_some(), "witness {witness} missing balance cert");
         let cert = cert.unwrap_or_else(|| unreachable!());
-        assert!(!cert.covered_actions().is_empty());
-        assert!(!cert.assembly_digest().is_empty());
-        assert!(cert.witness_count() == cert.covered_actions().len());
+        assert_ne!(cert.covered_actions().len(), 0);
+        assert_ne!(cert.assembly_digest().len(), 0);
+        assert_eq!(cert.witness_count(), cert.covered_actions().len());
 
         if witness == 2 {
             assert_eq!(cert.covered_actions(), &["acme.post", "acme.split"]);
@@ -906,21 +906,21 @@ fn mutant_matrix_kills_unbalanced_cross_currency_aliased_and_base_writers() {
             0 => {
                 let d = affine_param_rule("acme.bad.d", "amt", 1, 1, Vec::new());
                 let c = neg_param_rule("acme.bad.c", "amt", int_ty(-1_000, 1_000), Vec::new());
-                artifacts.push(post_pair_action("post", d, c, "USD", "USD"));
+                artifacts.push(post_pair_action("post", &d, &c, "USD", "USD"));
                 artifacts.push(access_policy(&["acme.post"]));
                 UNBALANCED_CODE
             }
             1 => {
                 let d = affine_param_rule("acme.bad.d", "amt", 2, 0, Vec::new());
                 let c = neg_param_rule("acme.bad.c", "amt", int_ty(-1_000, 1_000), Vec::new());
-                artifacts.push(post_pair_action("post", d, c, "USD", "USD"));
+                artifacts.push(post_pair_action("post", &d, &c, "USD", "USD"));
                 artifacts.push(access_policy(&["acme.post"]));
                 UNBALANCED_CODE
             }
             2 => {
                 let d = param_rule("acme.bad.d", "amt", int_ty(-1_000, 1_000), Vec::new());
                 let c = neg_param_rule("acme.bad.c", "amt", int_ty(-1_000, 1_000), Vec::new());
-                artifacts.push(post_pair_action("post", d, c, "USD", "EUR"));
+                artifacts.push(post_pair_action("post", &d, &c, "USD", "EUR"));
                 artifacts.push(access_policy(&["acme.post"]));
                 UNBALANCED_CODE
             }
@@ -933,10 +933,10 @@ fn mutant_matrix_kills_unbalanced_cross_currency_aliased_and_base_writers() {
                 let bad_d = affine_param_rule("acme.base_bad.d", "amt", 1, 5, Vec::new());
                 let bad_c =
                     neg_param_rule("acme.base_bad.c", "amt", int_ty(-1_000, 1_000), Vec::new());
-                base.push(post_pair_action("base_bad", bad_d, bad_c, "USD", "USD"));
+                base.push(post_pair_action("base_bad", &bad_d, &bad_c, "USD", "USD"));
                 let ok_d = param_rule("acme.post.d", "amt", int_ty(-1_000, 1_000), Vec::new());
                 let ok_c = neg_param_rule("acme.post.c", "amt", int_ty(-1_000, 1_000), Vec::new());
-                artifacts.push(post_pair_action("post", ok_d, ok_c, "USD", "USD"));
+                artifacts.push(post_pair_action("post", &ok_d, &ok_c, "USD", "USD"));
                 artifacts.push(access_policy(&["acme.post", "acme.base_bad"]));
                 UNBALANCED_CODE
             }
@@ -984,7 +984,7 @@ fn fail_closed_on_vacuous_and_nonlinear_writers_and_invariant_on_unrelated_sets(
             1 => {
                 let nl = nonlinear_mul_rule("acme.nl.d");
                 let c = neg_param_rule("acme.nl.c", "amt", int_ty(-1_000, 1_000), Vec::new());
-                artifacts.push(post_pair_action("nl", nl, c, "USD", "USD"));
+                artifacts.push(post_pair_action("nl", &nl, &c, "USD", "USD"));
                 artifacts.push(access_policy(&["acme.nl"]));
                 let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
                 assert!(
