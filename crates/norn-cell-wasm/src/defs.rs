@@ -315,6 +315,12 @@ pub struct RefusalDef {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnedRowWire {
+    child_type: ObjectTypeName,
+}
+
+#[derive(Deserialize)]
 struct ObjectWire {
     name: ObjectTypeName,
     #[serde(default)]
@@ -324,6 +330,8 @@ struct ObjectWire {
     properties: BTreeMap<String, PropertyWire>,
     #[serde(default)]
     invariants: Vec<RulePayloadV3>,
+    #[serde(default, rename = "ownedRows")]
+    owned_rows: BTreeMap<String, OwnedRowWire>,
 }
 
 #[derive(Deserialize)]
@@ -424,6 +432,7 @@ pub struct Definitions {
     pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
     pub(crate) object_parents: BTreeMap<ObjectTypeName, Option<ObjectTypeName>>,
     object_interfaces: BTreeMap<ObjectTypeName, BTreeSet<String>>,
+    owned_child_types: BTreeSet<ObjectTypeName>,
     pub(crate) core_references:
         BTreeMap<ObjectTypeName, BTreeMap<String, norn_ir::PropertyTypeName>>,
     pub(crate) laws: BTreeMap<ObjectTypeName, Vec<LocalLaw>>,
@@ -471,6 +480,14 @@ impl Definitions {
         if self.changes_ruled_record(&action.def) {
             return Some(CHANGE_RULES);
         }
+        if action.def.writes.iter().any(|write| {
+            self.touches_owned_child_hierarchy(&write.object_type)
+                || action
+                    .binding_type(&write.binding)
+                    .is_some_and(|ty| self.touches_owned_child_hierarchy(ty))
+        }) {
+            return Some("ownedRows");
+        }
         None
     }
 
@@ -487,6 +504,25 @@ impl Definitions {
                         || self.change_ruled.contains(&write.object_type))
             })
         })
+    }
+
+    #[must_use]
+    pub fn is_owned_child_type(&self, object_type: &ObjectTypeName) -> bool {
+        !self.owned_child_types.is_empty()
+            && self
+                .owned_child_types
+                .iter()
+                .any(|child| self.is_a(object_type.as_str(), child.as_str()) != Some(false))
+    }
+
+    #[must_use]
+    pub fn touches_owned_child_hierarchy(&self, object_type: &ObjectTypeName) -> bool {
+        self.is_owned_child_type(object_type)
+            || (!self.owned_child_types.is_empty()
+                && self
+                    .owned_child_types
+                    .iter()
+                    .any(|child| self.is_a(child.as_str(), object_type.as_str()) != Some(false)))
     }
 
     #[must_use]
@@ -552,6 +588,7 @@ impl Definitions {
         let mut types = BTreeMap::new();
         let mut object_parents = BTreeMap::new();
         let mut object_interfaces = BTreeMap::new();
+        let mut owned_child_types = BTreeSet::new();
         let mut core_references = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut refusals = BTreeMap::new();
         let mut decls = Vec::new();
@@ -563,6 +600,9 @@ impl Definitions {
                 DefinitionWire::Object(object) => {
                     object_parents.insert(object.name.clone(), object.extends);
                     object_interfaces.insert(object.name.clone(), object.implements);
+                    for row in object.owned_rows.into_values() {
+                        owned_child_types.insert(row.child_type);
+                    }
                     let references = core_references.entry(object.name.clone()).or_default();
                     for (name, property) in object.properties {
                         if let Some(reference) = property.named {
@@ -618,6 +658,7 @@ impl Definitions {
             types,
             object_parents,
             object_interfaces,
+            owned_child_types,
             core_references,
             laws: BTreeMap::new(),
             unsupported_law_types,

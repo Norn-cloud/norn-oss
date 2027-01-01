@@ -9,11 +9,11 @@ for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 
 | Pool | Label | Repository variable | Runs | Runners |
 |---|---|---|---|---|
-| Pull request | `norn-pr` | `NORN_PR_RUNNER` | PR build/test jobs on same-repo maintainer PRs; PR Verus & Spock jobs run on `ubuntu-24.04` | 2, max 3 |
+| Pull request | `norn-pr` | `NORN_PR_RUNNER` | PR build/test jobs on same-repo maintainer PRs; the PR `proofs` job runs on `ubuntu-24.04` | 2, max 3 |
 | Main / Nightly | `norn-main` | `NORN_MAIN_RUNNER` / `NORN_NIGHTLY_RUNNER` | merge groups & `main`/`staging` pushes (`NORN_MAIN_RUNNER`), nightly heavy verification (`NORN_NIGHTLY_RUNNER`); release heavy verification runs on hosted `ubuntu-24.04` | 1, max 2 |
 
-Each pool uses one size. Native jobs reuse the exact tested main gate or
-rebuild it. Lint restores lint archives. Cell jobs run the native and WebAssembly comparisons.
+Each pool uses one size. The `plan` job reuses the exact tested main gate or
+builds it once, and every other job downloads it. Lint restores lint archives. Runtime checks include the native and WebAssembly comparisons.
 
 ### Who reaches a pool
 

@@ -21,7 +21,6 @@ use crate::cell_host::{
 };
 use crate::commit::ChangeRules;
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
-use crate::limits::EnvelopeLimits;
 use crate::refusal::RefusalCategory;
 
 use super::super::receipt::ActionReferenceReads;
@@ -563,7 +562,7 @@ impl Owned {
         }
         guard::foreign(&*host, catalog, &commit, (&self.staged.0, &self.staged.1))?;
         let quantity = quantity.map(|(r, k, mode)| (r.clone(), k.to_owned(), mode));
-        let proof = OwnedRowsCommitProof::new(&commit, EnvelopeLimits::V1.max_events, quantity);
+        let proof = OwnedRowsCommitProof::new(&self.staged.0, &self.staged.1, quantity);
         Ok(host.commit_v2_owned_rows(commit, admitted, lineage, proof))
     }
 }

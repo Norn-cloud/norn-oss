@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
-use norn_ir::{RuntimeValue, Transition};
+use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::v2::core::ReadPath;
+use norn_ir::v2::idx::{Idx, ValueId};
+use norn_ir::v2::label::{ImplicitRead, LabelExpr};
+use norn_ir::{PropertyId, RuntimeValue, Transition};
 
 use crate::cell_host::JsonObject;
 use crate::decision_commit::{FactEvent, TypeCatalog};
@@ -8,7 +12,42 @@ use crate::refusal::RefusalCategory;
 
 use super::super::types::ActionCall;
 use super::change::{rests_frozen, rules_of, stored_state};
+use super::rules::{Snapshot, V2Policy};
 use super::{Bound, Refused, typed};
+
+pub(super) fn stored_states<X>(
+    (catalog, policy, labels): (&TypeCatalog<'_>, &V2Policy, &LabelCatalog),
+    row: &Bound,
+    is_written: impl Fn(&str) -> bool,
+    snapshot: &mut Snapshot,
+) -> Result<Vec<ImplicitRead>, Refused<X>> {
+    if !row.state.exists() {
+        return Ok(Vec::new());
+    }
+    let object_type = &row.key.object_type;
+    let rules = rules_of(catalog, object_type)?;
+    let states = rules
+        .lifecycles()
+        .map(|lifecycle| lifecycle.property.as_str());
+    let mut found = Vec::new();
+    for state in states.filter(|state| is_written(state)) {
+        let path = ReadPath {
+            alias: row.name.clone(),
+            hops: Vec::new(),
+            property: PropertyId(state.to_owned()),
+        };
+        let held = (row.key.clone(), row.state.version);
+        snapshot.0.insert(path.clone(), held);
+        let label = policy.label(labels, object_type, state);
+        found.push(ImplicitRead {
+            guard: ValueId::from_raw(0),
+            label: LabelExpr::Join {
+                parts: vec![LabelExpr::Static { label }, LabelExpr::RowMarkings { path }],
+            },
+        });
+    }
+    Ok(found)
+}
 
 pub(super) fn transitions<X>(
     catalog: &TypeCatalog<'_>,

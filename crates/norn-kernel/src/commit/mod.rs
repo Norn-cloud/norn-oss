@@ -4,6 +4,10 @@ mod change_core;
 mod change_rules;
 pub(crate) mod immutable;
 pub(crate) mod overlay_core;
+pub(crate) mod ownership_core;
+mod ownership_guard;
+#[cfg(test)]
+mod ownership_tests;
 
 pub use canonical_key::{CanonicalKey, KeyScope};
 pub use change_rules::{ChangeRules, ChangeRulesUnavailable};
@@ -197,7 +201,7 @@ pub struct Proposed<'c, E, C, T> {
 
 pub struct Authorized<'c, E, C, T> {
     commit: &'c CellCommit<E, C, T>,
-    _owned_rows: Option<Box<OwnedRowsCommitProof>>,
+    owned_rows: Option<Box<OwnedRowsCommitProof>>,
     _stamp: Option<Box<crate::CreatorStampProof>>,
 }
 
@@ -225,7 +229,7 @@ impl<'c, E, C, T> Proposed<'c, E, C, T> {
     ) -> Result<Authorized<'c, E, C, T>, CommitError<X>> {
         Ok(Authorized {
             commit: self.commit,
-            _owned_rows: owned_rows.map(Box::new),
+            owned_rows: owned_rows.map(Box::new),
             _stamp: stamp.map(Box::new),
         })
     }
@@ -237,6 +241,7 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
         model: &CommitModel<'_, '_>,
         view: &V,
     ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
+        ownership_guard::check(self.commit, *model, view, self.owned_rows.as_deref())?;
         let versions = check_commit(self.commit, *model, view)?;
         Ok(Checked {
             commit: self.commit,

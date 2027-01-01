@@ -96,7 +96,7 @@ fn marked(documents: &mut [Value], field: usize) -> Result<(), Failure> {
     Ok(())
 }
 
-fn text_write(action: &mut Value, property: &str, value: &str) -> Result<(), Failure> {
+pub(super) fn text_write(action: &mut Value, property: &str, value: &str) -> Result<(), Failure> {
     let writes = action["writes"].as_array_mut().ok_or("no writes")?;
     let text = json!({"kind": "text", "maxBytes": 32});
     let mut write = writes.first().ok_or("no write")?.clone();
@@ -111,7 +111,7 @@ fn text_write(action: &mut Value, property: &str, value: &str) -> Result<(), Fai
     Ok(())
 }
 
-fn extended(mut documents: Vec<Value>, status: &[&str]) -> Result<Vec<Value>, Failure> {
+pub(super) fn extended(mut documents: Vec<Value>, status: &[&str]) -> Result<Vec<Value>, Failure> {
     let whole = json!({"kind": "option", "inner": {"kind": "int", "lo": 0, "hi": 1000}});
     let text = json!({"kind": "option", "inner": {"kind": "text", "maxBytes": 32}});
     let place = "/payload/objectType/properties";
@@ -347,6 +347,12 @@ fn a_result_is_marked_by_what_decided_it(value: i64) -> Result<(), Failure> {
                     let told = yard.ask(&asked, (false, false), (&case, &ids))?;
                     yard.judged = NO_FIELD;
                     yard.shown_before = SeenRecords::NotGiven;
+                    let refused = (reason == Reason::Narrower && own)
+                        || (reason == Reason::State && fields.contains(&LABEL));
+                    if refused {
+                        assert_eq!(told.as_deref(), Some(UNCLEARED), "{label}");
+                        continue;
+                    }
                     let named = fields.iter().any(|field| reason.reads(*field));
                     let always = matches!(reason, Reason::Judged | Reason::Overlap | Reason::Alone);
                     let target = linked && reason == Reason::Target;
@@ -459,12 +465,7 @@ fn restored_alike(steps: &[Option<Reason>]) -> Result<(), Failure> {
 
 #[hegel::test(crate::hegel_cases(6))]
 fn a_restored_store_marks_every_version_as_before(tc: hegel::TestCase) {
-    let known = [
-        None,
-        Some(Reason::Nothing),
-        Some(Reason::Narrower),
-        Some(Reason::Computed),
-    ];
+    let known = [None, Some(Reason::Nothing), Some(Reason::Computed)];
     let count = tc.draw(crate::ints(0_usize, 4));
     let drawn = (0..count).map(|_| tc.draw(gs::sampled_from(known.to_vec())));
     let steps: Vec<_> = known.into_iter().chain(drawn).collect();
