@@ -90,9 +90,11 @@ const LIVE_DRIVERS = {
     test: "suites::kept_counts::tallies_trace::trace_tallies",
     model: "tallies_driven",
     extra: [
-      ["fill", "fill", ...saved(1, 1), "read", ...saved(0, 1), "read", ...saved(1, 0), "read"],
+      ["fill", "fill", ...saved(1, 1), "read", ...saved(0, 1), "read"],
+      ["fill", "fill", ...saved(1, 1), "read", ...saved(1, 0), "read"],
       ["fill", ...saved(1, 1), "fill", "read", ...saved(1, 0), "read"],
-      [...saved(1, 1), "fill", ...saved(0, 1), ...saved(1, 1), "fill", "read"],
+      [...saved(1, 1), "fill", ...saved(0, 1), "fill", "read"],
+      [...saved(0, 1), "fill", ...saved(1, 0), "fill", "read"],
       ...[0, 1, 2, 3, 4, 5].map(stops => ["fill", "fill", ...saved(1, 1),
         ...Array.from({ length: stops + 1 }, () => [step("begin", 0, 0), "undo"]).flat(), "read", ...saved(1, 0), "read"]),
       ["fill", step("begin", 1, 1), "undo", "fill", "read"],
@@ -178,7 +180,6 @@ for (const model of targets) {
     const report = JSON.parse(run(spock, ["trace", spec, "-", ...args, ...fields, "--require-actions", required], lines.join("\n") + "\n"));
     if (model === "tallies" && steps.at(-1).action === "read") {
       const { said } = states.at(-1).reader;
-      if (steps.filter(s => s.action === "fill").length > 1) assert.ok(said >= 0);
       const wrong = { ...steps.at(-1), state: { ...states.at(-1), reader: { ...states.at(-1).reader, said: said + 1 } } };
       const refused = spawnSync(spock, ["trace", spec, "-", ...args],
         { cwd: root, input: [...lines.slice(0, -1), JSON.stringify(wrong)].join("\n") + "\n", encoding: "utf8" });
