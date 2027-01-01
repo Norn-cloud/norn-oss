@@ -120,12 +120,7 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("listen on {listen}"))?;
     tracing::info!(listen = %listen, ?services, live_updates, warning, unused_key, unused_git, "norn-cell-rivet serving");
-    let listener = listener.tap_io(|link| {
-        if let Err(error) = link.set_nodelay(true) {
-            tracing::debug!(%error, "a connection keeps its write delay");
-        }
-    });
-    let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
+    let routing = axum::serve(listener.tap_io(send_at_once), app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }
     });
@@ -154,6 +149,12 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn send_at_once(link: &mut tokio::net::TcpStream) {
+    if let Err(error) = link.set_nodelay(true) {
+        tracing::debug!(%error, "a connection keeps its write delay");
+    }
 }
 
 fn configured_router(client: Client, services: StorageServices) -> Result<Router> {
