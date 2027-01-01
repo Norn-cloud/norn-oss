@@ -1928,7 +1928,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         }
         ReadableRecords {
             visibility,
-            manifest_sha256: self.sha256.to_owned(),
+            manifest_sha256: self.sha256.clone(),
             allowed,
         }
     }}",
@@ -2131,14 +2131,16 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
         let mut out = allowed.to_vec();
         for (segment, bits) in self.segments.iter().zip(&mut out) {
             for filter in filters {
-                let keys: Vec<String> = values_of(filter)
-                    .into_iter()
-                    .map(|value| filter_key(filter.field(), value))
-                    .collect();
                 let mut matching = DocBits::new(segment.front().documents().len());
-                let lists = segment.lists(host, Keyed::Filters, &keys).await?;
-                for list in lists.iter().flatten() {
-                    list.mark(&mut matching)?;
+                for values in values_of(filter).chunks(values_at_once(filter.field())) {
+                    let keys: Vec<String> = values
+                        .iter()
+                        .map(|value| filter_key(filter.field(), value))
+                        .collect();
+                    let lists = segment.lists(host, Keyed::Filters, &keys).await?;
+                    for list in lists.iter().flatten() {
+                        list.mark(&mut matching)?;
+                    }
                 }
                 bits.keep(&matching);
             }
@@ -2161,8 +2163,7 @@ fn asks_the_shared_engine(file: &syn::File) -> bool {
         visibility: &VisibilitySet,
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
-        let sha256 = manifest.sha256()?;
-        let snapshot = SearchSnapshot::open(self, manifest, &sha256).await?;
+        let snapshot = SearchSnapshot::open(self, manifest).await?;
         let readable = snapshot.readable(visibility);
         let (response, skipped) = snapshot.answer(self, &readable, query).await?;
         let mut stats = self.counters();
@@ -2516,7 +2517,7 @@ mod tests {
                 ("bits.set(ordinal);", "bits.fill();"),
                 ("corpus.by_location.keys()", "everything.keys()"),
                 (
-                    "manifest_sha256: self.sha256.to_owned(),",
+                    "manifest_sha256: self.sha256.clone(),",
                     "manifest_sha256: String::new(),",
                 ),
                 ("if readable.manifest_sha256 != self.sha256 {", "if false {"),
@@ -2614,8 +2615,8 @@ mod tests {
                     "let (_, skipped) = snapshot.answer(",
                 ),
                 (
-                    "SearchSnapshot::open(self, manifest, &sha256)",
-                    "SearchSnapshot::open(self, manifest, \"\")",
+                    "SearchSnapshot::open(self, manifest)",
+                    "SearchSnapshot::open(self, other)",
                 ),
                 (
                     "impl DisaggregatedSearchStore {",

@@ -879,7 +879,7 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         let stamp = pass
             .stamp(&self.scope, &loaded.sha256)
             .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
-        let snapshot = SearchSnapshot::open(self, manifest, &loaded.sha256).await?;
+        let snapshot = SearchSnapshot::open(self, manifest).await?;
         let readership = match self.disclosures.get(stamp) {
             Some(held) => held,
             None => self.disclose(&snapshot, headers, stamp).await?,
@@ -1358,8 +1358,8 @@ mod tests {
                     "if query.mode != SearchMode::Trigram {",
                 ),
                 (
-                    "SearchSnapshot::open(self, manifest, &loaded.sha256)",
-                    "SearchSnapshot::open(self, manifest, other)",
+                    "SearchSnapshot::open(self, manifest)",
+                    "SearchSnapshot::open(self, other)",
                 ),
                 (
                     "pass: SearchPass,\n    ) -> Result<SearchResponse",

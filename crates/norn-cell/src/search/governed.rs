@@ -21,6 +21,9 @@ use super::types::{
     SearchResponse, VisibilitySet,
 };
 
+const LARGEST_KEY_BATCH: usize = 1 << 20;
+const MOST_KEYS_AT_ONCE: usize = 256;
+
 type Key = (String, String);
 type Place = (usize, u32);
 type Filters = Vec<BTreeMap<String, FilterColBlock>>;
@@ -28,7 +31,7 @@ type Filters = Vec<BTreeMap<String, FilterColBlock>>;
 #[derive(Debug)]
 pub struct SearchSnapshot<'a> {
     manifest: &'a SearchManifest,
-    sha256: &'a str,
+    sha256: String,
     segments: Vec<Arc<OpenSegment>>,
 }
 
@@ -84,7 +87,6 @@ impl<'a> SearchSnapshot<'a> {
     pub async fn open<H: SegmentHost>(
         host: &H,
         manifest: &'a SearchManifest,
-        sha256: &'a str,
     ) -> Result<Self, SearchError> {
         manifest.validate()?;
         let mut segments = Vec::with_capacity(manifest.segments.len());
@@ -101,7 +103,7 @@ impl<'a> SearchSnapshot<'a> {
         }
         Ok(Self {
             manifest,
-            sha256,
+            sha256: manifest.sha256()?,
             segments,
         })
     }
@@ -185,7 +187,7 @@ impl<'a> SearchSnapshot<'a> {
         }
         ReadableRecords {
             visibility,
-            manifest_sha256: self.sha256.to_owned(),
+            manifest_sha256: self.sha256.clone(),
             allowed,
         }
     }
@@ -510,14 +512,16 @@ impl<'a> SearchSnapshot<'a> {
         let mut out = allowed.to_vec();
         for (segment, bits) in self.segments.iter().zip(&mut out) {
             for filter in filters {
-                let keys: Vec<String> = values_of(filter)
-                    .into_iter()
-                    .map(|value| filter_key(filter.field(), value))
-                    .collect();
                 let mut matching = DocBits::new(segment.front().documents().len());
-                let lists = segment.lists(host, Keyed::Filters, &keys).await?;
-                for list in lists.iter().flatten() {
-                    list.mark(&mut matching)?;
+                for values in values_of(filter).chunks(values_at_once(filter.field())) {
+                    let keys: Vec<String> = values
+                        .iter()
+                        .map(|value| filter_key(filter.field(), value))
+                        .collect();
+                    let lists = segment.lists(host, Keyed::Filters, &keys).await?;
+                    for list in lists.iter().flatten() {
+                        list.mark(&mut matching)?;
+                    }
                 }
                 bits.keep(&matching);
             }
@@ -535,23 +539,23 @@ impl<'a> SearchSnapshot<'a> {
             let mut columns: BTreeMap<String, FilterColBlock> = BTreeMap::new();
             for filter in filters {
                 let field = filter.field();
-                let values = values_of(filter);
-                let keys: Vec<String> = values
-                    .iter()
-                    .map(|value| filter_key(field, value))
-                    .collect();
-                let lists = segment.lists(host, Keyed::Filters, &keys).await?;
                 let column = columns
                     .entry(field.to_owned())
                     .or_insert_with(|| FilterColBlock {
                         field: field.to_owned(),
                         values: BTreeMap::new(),
                     });
-                for (value, list) in values.into_iter().zip(lists) {
-                    if let Some(list) = list {
-                        column
-                            .values
-                            .insert(value.to_owned(), doc_ids(segment, &list)?);
+                for values in values_of(filter).chunks(values_at_once(field)) {
+                    let keys: Vec<String> = values
+                        .iter()
+                        .map(|value| filter_key(field, value))
+                        .collect();
+                    let lists = segment.lists(host, Keyed::Filters, &keys).await?;
+                    for (value, list) in values.iter().zip(lists) {
+                        if let Some(list) = list {
+                            let places = doc_ids(segment, &list)?;
+                            column.values.insert((*value).to_owned(), places);
+                        }
                     }
                 }
             }
@@ -651,6 +655,13 @@ impl<'a> SearchSnapshot<'a> {
         }
         Ok(())
     }
+}
+
+fn values_at_once(field: &str) -> usize {
+    LARGEST_KEY_BATCH
+        .checked_div(field.len())
+        .unwrap_or(LARGEST_KEY_BATCH)
+        .clamp(1, MOST_KEYS_AT_ONCE)
 }
 
 fn values_of(filter: &FilterPredicate) -> Vec<&str> {

@@ -28,7 +28,7 @@ pub fn tokenize(text: &str) -> Vec<String> {
 #[must_use]
 pub fn canonical_query_terms(query: &str) -> Vec<(String, u32)> {
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for term in tokenize(query) {
+    for term in tokenize(&norn_ir::canonical::nfc_cow(query)) {
         let entry = counts.entry(term).or_insert(0);
         *entry = entry.saturating_add(1);
     }

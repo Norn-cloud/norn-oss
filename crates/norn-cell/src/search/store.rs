@@ -101,11 +101,34 @@ impl std::fmt::Debug for DisposableSearchCache {
 impl DisposableSearchCache {
     #[must_use]
     pub fn new(max_bytes: u64, cache_dir: Option<PathBuf>) -> Self {
-        Self {
+        let cache = Self {
             max_bytes,
             cache_dir,
             inner: Mutex::new(CacheState::default()),
             files: Mutex::new(CacheState::default()),
+        };
+        cache.count_earlier_files();
+        cache
+    }
+
+    fn count_earlier_files(&self) {
+        let Some(Ok(entries)) = self.cache_dir.as_ref().map(std::fs::read_dir) else {
+            return;
+        };
+        let mut found: Vec<_> = entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let path = entry.path();
+                let about = entry.metadata().ok()?;
+                let ours = about.is_file() && path.extension().is_some_and(|ext| ext == "blk");
+                ours.then(|| (about.modified().ok(), path, about.len()))
+            })
+            .collect();
+        found.sort();
+        for (_, path, len) in found {
+            if !self.keep_file(&path, len) {
+                self.drop_file(&path);
+            }
         }
     }
 
@@ -453,7 +476,7 @@ impl DisaggregatedSearchStore {
         current: &LoadedManifest,
         compacted_segment_id: &str,
     ) -> Result<LoadedManifest, SearchError> {
-        let live_docs = SearchSnapshot::open(self, &current.manifest, &current.sha256)
+        let live_docs = SearchSnapshot::open(self, &current.manifest)
             .await?
             .live_documents(self)
             .await?;
@@ -480,8 +503,7 @@ impl DisaggregatedSearchStore {
         visibility: &VisibilitySet,
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
-        let sha256 = manifest.sha256()?;
-        let snapshot = SearchSnapshot::open(self, manifest, &sha256).await?;
+        let snapshot = SearchSnapshot::open(self, manifest).await?;
         let readable = snapshot.readable(visibility);
         let (response, skipped) = snapshot.answer(self, &readable, query).await?;
         let mut stats = self.counters();

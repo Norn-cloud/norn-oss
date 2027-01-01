@@ -910,7 +910,7 @@ fn what_a_caller_may_read_never_changes_which_parts_are_read(tc: TestCase) {
                         store: &store,
                         reads: std::sync::Mutex::default(),
                     };
-                    let snapshot = SearchSnapshot::open(&host, loaded.manifest(), loaded.sha256())
+                    let snapshot = SearchSnapshot::open(&host, loaded.manifest())
                         .await
                         .expect("snapshot");
                     let readable = snapshot.readable(visibility);
@@ -918,7 +918,9 @@ fn what_a_caller_may_read_never_changes_which_parts_are_read(tc: TestCase) {
                         .answer(&host, &readable, &query)
                         .await
                         .expect("answer");
-                    let moved = SearchSnapshot::open(&host, loaded.manifest(), "another")
+                    let mut another = loaded.manifest().clone();
+                    another.record_tombstone("Report", "doc-00000", 1);
+                    let moved = SearchSnapshot::open(&host, &another)
                         .await
                         .expect("snapshot");
                     assert_eq!(
@@ -1279,16 +1281,16 @@ fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
         for format in [Format::Packed, Format::Old] {
             let (mem, writer, loaded) = publish_single_segment_store(&docs, format).await;
             let entry = &loaded.manifest().segments[0];
-            SearchSnapshot::open(&writer, loaded.manifest(), loaded.sha256())
+            SearchSnapshot::open(&writer, loaded.manifest())
                 .await
                 .expect("first open keeps the segment");
             let mut recounted = loaded.manifest().clone();
             recounted.segments[0].doc_count += 1;
-            let opened = SearchSnapshot::open(&writer, &recounted, "recounted").await;
+            let opened = SearchSnapshot::open(&writer, &recounted).await;
             assert!(matches!(opened, Err(SearchError::InvalidSegment(_))));
             let mut relabelled = loaded.manifest().clone();
             relabelled.segments[0].toc_sha256 = "0".repeat(64);
-            let opened = SearchSnapshot::open(&writer, &relabelled, "relabelled").await;
+            let opened = SearchSnapshot::open(&writer, &relabelled).await;
             assert!(matches!(opened, Err(SearchError::DigestMismatch { .. })));
             let path = ObjectPath::from(entry.object_path.as_str());
             let good = mem.get(&path).await.expect("segment").bytes().await;
@@ -1534,6 +1536,8 @@ fn corrupt_disk_cache_is_rejected_without_promoting_to_memory() {
         }
         assert_eq!(ask(&open()).await.expect("cut files are replaced"), wanted);
         assert_eq!(sizes(&files), whole);
+        let reopened = DisposableSearchCache::new(ONE_MIB, Some(temp.path().to_path_buf()));
+        assert_eq!(reopened.disk_bytes_used(), whole.iter().sum::<u64>());
         let small = DisposableSearchCache::new(0, Some(temp.path().join("none")));
         let small =
             DisaggregatedSearchStore::new(Arc::<InMemory>::clone(&mem), "org-test/search", small);
@@ -1695,10 +1699,9 @@ impl Shelf {
 
     async fn answer(&self, written: &Written) -> SearchResponse {
         let mut greatest = BTreeMap::new();
-        let snapshot =
-            SearchSnapshot::open(&self.store, self.loaded.manifest(), self.loaded.sha256())
-                .await
-                .expect("snapshot");
+        let snapshot = SearchSnapshot::open(&self.store, self.loaded.manifest())
+            .await
+            .expect("snapshot");
         for (segment, metas) in snapshot.metas().into_iter().enumerate() {
             for meta in metas.docs {
                 let rank = (meta.version, meta.commit_seq, segment, meta.doc_id);
@@ -1726,6 +1729,53 @@ impl Shelf {
             .await
             .expect("search")
     }
+}
+
+#[hegel::test(cases(12))]
+fn a_deletion_finds_its_record_however_its_id_is_composed(tc: TestCase) {
+    let forms = ["caf\u{e9}", "cafe\u{301}"];
+    let [written, deleted, asked] = [0, 1, 2].map(|_| forms[draw(&tc, 0..2_usize)]);
+    run_async(async {
+        let mut shelf = Shelf::open().await;
+        let mut doc = make_doc(DocSpec {
+            doc_id: 0,
+            object_type: "Doc",
+            object_id: written,
+            version: 1,
+            commit_seq: 1,
+            title: written,
+            secret_note: "",
+            status: "live",
+            embedding: vec![1.0, 0.0, 0.0, 0.0],
+        });
+        shelf.write(&doc).await;
+        doc.object_id = forms[0].to_owned();
+        for text in doc.text_fields.values_mut() {
+            *text = text.replace(forms[1], forms[0]);
+        }
+        let mut visibility = VisibilitySet::empty();
+        bind_doc(&mut visibility, 0, &doc, &BTreeSet::new());
+        let query = SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            text: Some(asked.to_owned()),
+            vector: None,
+            substring: None,
+            filters: vec![],
+            top_k: 5,
+            include_snippets: false,
+        };
+        for total in [1, 0] {
+            let found = shelf
+                .store
+                .query_hybrid(shelf.loaded.manifest(), &visibility, &query)
+                .await
+                .expect("search");
+            assert_eq!(found.total_hits, total);
+            shelf
+                .advance(|next| next.record_tombstone("Doc", deleted, 1))
+                .await;
+        }
+    });
 }
 
 #[hegel::test(cases(96))]
