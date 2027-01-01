@@ -1923,6 +1923,46 @@
       "after": "\n    true"
     },
     {
+      "name": "accept-lost-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "None => false",
+      "after": "None => true"
+    },
+    {
+      "name": "accept-lowered-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "kept >= prior",
+      "after": "kept <= prior"
+    },
+    {
+      "name": "refuse-unchanged-deletion",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "retains_deletion",
+      "before": "kept >= prior",
+      "after": "kept > prior"
+    },
+    {
+      "name": "keep-last-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "advance_deletion",
+      "before": "kept > deleted",
+      "after": "false"
+    },
+    {
+      "name": "keep-lowest-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "advance_deletion",
+      "before": "kept > deleted",
+      "after": "kept < deleted"
+    },
+    {
       "name": "revive-deleted-version",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/search/revision_core.rs",

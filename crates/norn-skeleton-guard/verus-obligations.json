@@ -148,9 +148,14 @@
     "quarantined_for_subjects": "result => ensures\n    result == any_subject_applies(object_type@, chain@, aliases@, subjects@),"
   },
   "crates/norn-cell/src/search/revision_core.rs": {
-    "@specification": "acd5d03cec2be94d1af14e99e7728b8663080a08f47856c386624cc462bfc1a4",
+    "@specification": "c0272800d9e7964364e5b0f74c3d1adc787d0595a23e63d04405a12e0789acc6",
+    "advance_deletion": "result => ensures\n    keeps_deletion(prior, Some(result)),\n    result >= deleted,\n    result == deleted || prior == Some(result),",
+    "proof:compaction_then_late_writes_keep_the_answer": "proof fn compaction_then_late_writes_keep_the_answer(\n        history: Seq<LiveDocRef>, compacted: Seq<LiveDocRef>, late: Seq<LiveDocRef>,\n        moved: Seq<LiveDocRef>, before: Option<u64>, after: Option<u64>,\n    )\n        requires\n            compaction_replay(history, compacted, late, moved, before),\n            keeps_deletion(before, after),\n        ensures\n            same_answer(\n                history, compacted, late, moved,\n                winner(history + late, after), winner(compacted + moved, after),\n            ),\n        decreases late.len(),",
     "proof:latest_live_is_maximum": "proof fn latest_live_is_maximum(\n        history: Seq<LiveDocRef>, tombstone: Option<u64>,\n    )\n        ensures maximum_live(history, tombstone, winner(history, tombstone)),\n        decreases history.len(),",
+    "proof:losing_the_deletion_alone_revives_a_late_write": "proof fn losing_the_deletion_alone_revives_a_late_write()\n        ensures\n            exists|history: Seq<LiveDocRef>, compacted: Seq<LiveDocRef>, late: Seq<LiveDocRef>,\n                moved: Seq<LiveDocRef>, before: Option<u64>|\n                #[trigger] compaction_replay(history, compacted, late, moved, before)\n                    && late.len() > 0\n                    && !keeps_deletion(before, None)\n                    && winner(history + late, before).is_none()\n                    && winner(compacted + moved, before).is_none()\n                    && winner(compacted + moved, None).is_some(),",
+    "proof:retained_deletions_compose": "proof fn retained_deletions_compose(\n        first: Option<u64>, second: Option<u64>, third: Option<u64>,\n    )\n        requires keeps_deletion(first, second), keeps_deletion(second, third),\n        ensures\n            keeps_deletion(first, third),\n            forall|doc: LiveDocRef| !live(doc, first) ==> !#[trigger] live(doc, third),",
     "proof:scan_order_and_duplicate_entries_are_inert": "proof fn scan_order_and_duplicate_entries_are_inert(\n        left: Seq<LiveDocRef>, right: Seq<LiveDocRef>, tombstone: Option<u64>,\n    )\n        requires forall|doc: LiveDocRef| #[trigger] left.contains(doc) == #[trigger] right.contains(doc),\n        ensures winner(left, tombstone) == winner(right, tombstone),",
+    "retains_deletion": "result => ensures\n    result == keeps_deletion(Some(prior), next),",
     "selects_live_revision": "result => ensures\n    result == replaces(candidate, prior, tombstone),"
   },
   "crates/norn-cell/src/search/visibility_core.rs": {

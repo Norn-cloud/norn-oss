@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::manifest::{
     SearchManifest, SegmentManifestEntry, is_reserved_manifest_path, validate_relative_path,
 };
+use super::revision_core::{LiveDocRef, selects_live_revision};
 use super::scoring::{
     AuthorizedCorpus, Bm25Outcome, Bm25WandPlanner, PostingBlockRef, canonical_query_terms,
     extract_snippet, extract_trigrams, rrf_fuse, score_bm25_exhaustive, score_vectors_exact,
@@ -232,10 +233,22 @@ impl DisposableSearchCache {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedManifest {
-    pub manifest: SearchManifest,
-    pub sha256: String,
-    pub e_tag: Option<String>,
-    pub version: Option<String>,
+    manifest: SearchManifest,
+    sha256: String,
+    e_tag: Option<String>,
+    version: Option<String>,
+}
+
+impl LoadedManifest {
+    #[must_use]
+    pub const fn manifest(&self) -> &SearchManifest {
+        &self.manifest
+    }
+
+    #[must_use]
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
 }
 
 #[derive(Debug)]
@@ -474,7 +487,6 @@ impl DisaggregatedSearchStore {
         let mut next = current
             .manifest
             .next_generation(current.manifest.frontier_commit_seq)?;
-        next.tombstones.clear();
         next.segments.clear();
 
         if !live_docs.is_empty() {
@@ -1279,14 +1291,6 @@ struct LoadedSegmentHeader {
     doc_meta: DocMetaBlock,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct LiveDocRef {
-    segment_idx: usize,
-    doc_id: u32,
-    version: u64,
-    commit_seq: u64,
-}
-
 fn resolve_live_doc_refs(
     segments: &[LoadedSegmentHeader],
     manifest: &SearchManifest,
@@ -1294,9 +1298,6 @@ fn resolve_live_doc_refs(
     let mut latest: BTreeMap<(String, String), LiveDocRef> = BTreeMap::new();
     for (segment_idx, seg) in segments.iter().enumerate() {
         for entry in &seg.doc_meta.docs {
-            if manifest.is_tombstoned(&entry.object_type, &entry.object_id, entry.version) {
-                continue;
-            }
             let key = (entry.object_type.clone(), entry.object_id.clone());
             let cand = LiveDocRef {
                 segment_idx,
@@ -1304,11 +1305,11 @@ fn resolve_live_doc_refs(
                 version: entry.version,
                 commit_seq: entry.commit_seq,
             };
-            let replace = latest.get(&key).is_none_or(|old| {
-                (cand.version, cand.commit_seq, cand.segment_idx, cand.doc_id)
-                    > (old.version, old.commit_seq, old.segment_idx, old.doc_id)
-            });
-            if replace {
+            if selects_live_revision(
+                cand,
+                latest.get(&key).copied(),
+                manifest.tombstones.get(&key).copied(),
+            ) {
                 latest.insert(key, cand);
             }
         }

@@ -517,6 +517,33 @@ async fn assert_search_revocation_and_compaction(
     viewer_headers.insert("authorization", issue("viewer").parse()?);
     let after_compact = svc.governed_query(query, &viewer_headers).await?;
     assert_eq!(after_compact.total_hits, 3);
+
+    update.frontier_commit_seq = 2;
+    update.tombstones.clear();
+    for (segment, version, live) in [("seg-late", 1, 4), ("seg-newer", 2, 5)] {
+        update.segment_id = segment.to_owned();
+        update.documents = vec![make_search_doc(
+            0,
+            "secret-1",
+            version,
+            2,
+            "Late Ledger",
+            "alpha ledger late",
+        )];
+        svc.index_segment(&update).await?;
+        let compacted = svc
+            .compact(&SearchCompactRequest {
+                compacted_segment_id: None,
+                build_config: Some(search_test_build_config()),
+            })
+            .await?;
+        assert_eq!(compacted.live_doc_count, live);
+        let kept = svc.load_manifest().await?.unwrap().manifest.tombstones;
+        assert_eq!(
+            kept,
+            BTreeMap::from([(("doc.Note".to_owned(), "secret-1".to_owned()), 1)])
+        );
+    }
     Ok(())
 }
 
