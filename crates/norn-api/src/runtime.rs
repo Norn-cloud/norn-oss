@@ -61,7 +61,7 @@ pub fn valid_projection_key(ty: &str, id: &str) -> bool {
 
 const LOCAL_OWNER_ACTOR: &str = "local:owner";
 const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
-const PLAN_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const PLAN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalCellPacks<'a> {
@@ -159,11 +159,13 @@ pub struct CellRuntime<E: SqlEngine> {
     clock: Arc<ManualClock>,
     policy: PolicyEngine,
     trusted_base: Option<TrustedBase>,
-    changes: ChangeLock,
-    definitions_epoch: RwLock<()>,
+    pub(crate) changes: ChangeLock,
+    pub(crate) definitions_epoch: RwLock<()>,
     installs: std::sync::atomic::AtomicU64,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
+    pub(crate) definers: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub(crate) fork_mentions: std::sync::Mutex<Option<Arc<crate::fork_plan::Mentions>>>,
 }
 
 fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
@@ -471,9 +473,14 @@ impl<E: SqlEngine> CellRuntime<E> {
             policy.refresh(&store)?;
         }
         let clock = Arc::new(ManualClock::at(clock_ms));
-        let mut host = DevHost::from_store(store, scope, echo_payload)?
-            .with_authorizer(policy.clone())
-            .with_clock(Arc::clone(&clock));
+        let in_fork = store.fork_pin().is_some();
+        let host = DevHost::from_store(store, scope, echo_payload)?;
+        let host = if in_fork {
+            host.with_authorizer(crate::fork_gate::InFork(policy.clone()))
+        } else {
+            host.with_authorizer(policy.clone())
+        };
+        let mut host = host.with_clock(Arc::clone(&clock));
         if let Some(pack) = compiled_pack {
             host = host.with_compiled_pack(pack);
         }
@@ -490,6 +497,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             installs: std::sync::atomic::AtomicU64::default(),
             marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
+            definers: std::sync::Mutex::default(),
+            fork_mentions: std::sync::Mutex::default(),
         })
     }
 
@@ -661,7 +670,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.changes.at_once().ok_or_else(busy)
     }
 
-    fn may_change_definitions(
+    pub(crate) fn may_change_definitions(
         &self,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
@@ -707,10 +716,21 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     fn install(
         &self,
-        _by: &Installing,
+        by: &Installing,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
         body: &str,
+    ) -> Result<DefinitionsApplied, Refusal> {
+        self.note_definer(actor)?;
+        self.install_for(by, scope, actor, (body, None))
+    }
+
+    pub(crate) fn install_for(
+        &self,
+        _by: &Installing,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        (body, operation): (&str, Option<&str>),
     ) -> Result<DefinitionsApplied, Refusal> {
         self.may_change_definitions(scope, actor)?;
         let turn = self.definition_turn()?;
@@ -725,7 +745,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
             let now_ms = self.clock_ms();
-            apply_definitions(&self.host, scope, actor_id, checked, now_ms)
+            apply_definitions(&self.host, scope, actor_id, checked, (now_ms, operation))
         })?;
         if applied.outcome == ApplyOutcome::Installed {
             self.installs
@@ -819,6 +839,18 @@ impl<E: SqlEngine> CellRuntime<E> {
             return Err(crate::object_routes::snapshot_moved());
         }
         Ok(encode_json_result(Ok((pin, rows))))
+    }
+
+    #[doc = "`pub fn answer_fork_request(&self, request: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse`"]
+    pub fn answer_fork_request(
+        &self,
+        request: &HttpRequest,
+        actor: Option<&LocalActor>,
+    ) -> HttpResponse {
+        encode_json_result(
+            crate::fork_access::ForkQuestion::read(&request.body)
+                .and_then(|question| self.answer_fork(&question, actor)),
+        )
     }
 
     #[doc = "`pub fn answer_fork(&self, question: &crate::fork_access::ForkQuestion, actor: Option<&LocalActor>) -> Result<crate::fork_access::ForkAnswer, Refusal>`\n\n# Errors\n\n`Result<crate::fork_access::ForkAnswer, Refusal>`"]
@@ -1157,9 +1189,19 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == APPLY_PATH {
             return match installing(method, path) {
-                Some(by) => encode_json_result(self.install(&by, scope, actor, &req.body)),
+                Some(by) => match crate::definition_changes::operation_named(&req.body) {
+                    Some(operation) => {
+                        encode_json_result(self.apply_change(&by, scope, actor, &operation))
+                    }
+                    None => encode_json_result(self.install(&by, scope, actor, &req.body)),
+                },
                 None => HttpResponse::method_not_allowed("POST"),
             };
+        }
+        if method == "POST"
+            && let Some(answered) = self.dispatch_change(path, scope, actor, &req.body)
+        {
+            return encode_json_result(answered);
         }
         if path == "/v1/defs" || path == "/v1/definitions" {
             return if method == "GET" {
@@ -1678,7 +1720,7 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
     }
 }
 
-fn encode_json_result<T: serde::Serialize>(result: Result<T, Refusal>) -> HttpResponse {
+pub(crate) fn encode_json_result<T: serde::Serialize>(result: Result<T, Refusal>) -> HttpResponse {
     match result {
         Ok(value) => match serde_json::to_string(&value) {
             Ok(body) => HttpResponse::json(200, body),

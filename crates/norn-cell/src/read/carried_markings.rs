@@ -7,7 +7,7 @@ use crate::system::{
     LINK_MARKINGS, MARKING_CURRENT, MARKING_CURRENT_NONEMPTY, MARKING_OCCURRENCE,
 };
 
-#[doc = "`pub type CarriedMarkings = BTreeMap<String, BTreeSet<String>>`"]
+#[doc = "`pub type CarriedMarkings`"]
 pub type CarriedMarkings = BTreeMap<String, BTreeSet<String>>;
 
 fn listed(text: &str) -> Result<Vec<String>, CellError> {
@@ -23,6 +23,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<CarriedMarkings, CellError> {
         self.check_live()?;
         let model = self.model();
+        if crate::history_selection::storage_root(object_type, model.chain(object_type)?).is_none() {
+            return Err(CellError::UnknownObjectType(object_type.to_owned()));
+        }
         let mut carried: CarriedMarkings = model
             .effective_property_markings(object_type)?
             .into_iter()
@@ -30,35 +33,31 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .collect();
         let whole = carried.entry(MARKING_OCCURRENCE.to_owned()).or_default();
         whole.extend(model.object_markings(object_type)?);
-        let stored = self.conn.query(
+        let joined: BTreeSet<&str> = model
+            .schema()
+            .link_tables
+            .iter()
+            .filter(|table| {
+                [table.source.as_str(), table.target.as_str()]
+                    .into_iter()
+                    .any(|end| model.is_a(object_type, end) || !model.has_type(end))
+            })
+            .map(|table| table.table.as_str())
+            .collect();
+        for row in self.conn.query(
             &format!(
-                r#"SELECT DISTINCT "property","markings" FROM "{MARKING_CURRENT}" INDEXED BY "{MARKING_CURRENT_NONEMPTY}" WHERE "world"=?1 AND "object_type"=?2 AND "markings" != '[]'"#
+                r#"SELECT DISTINCT '',"property","markings" FROM "{MARKING_CURRENT}" INDEXED BY "{MARKING_CURRENT_NONEMPTY}" WHERE "world"=?1 AND "object_type"=?2 AND "markings" != '[]'
+                UNION ALL SELECT DISTINCT "link_table",'',"markings" FROM "{LINK_MARKINGS}" WHERE "world"=?1"#
             ),
             params![world, object_type],
-        )?;
-        for row in stored {
+        )? {
             let row = SqlRow(row);
-            carried
-                .entry(row.get(0)?)
-                .or_default()
-                .extend(listed(&row.get::<String>(1)?)?);
-        }
-        for table in &model.schema().link_tables {
-            let joins = |end: &str| model.is_a(object_type, end) || !model.has_type(end);
-            if !joins(table.source.as_str()) && !joins(table.target.as_str()) {
-                continue;
-            }
-            let stored = self.conn.query(
-                &format!(
-                    r#"SELECT DISTINCT "markings" FROM "{LINK_MARKINGS}" WHERE "world"=?1 AND "link_table"=?2"#
-                ),
-                params![world, table.table],
-            )?;
-            for row in stored {
+            let (link, property) = (row.get::<String>(0)?, row.get::<String>(1)?);
+            if link.is_empty() || joined.contains(link.as_str()) {
                 carried
-                    .entry(MARKING_OCCURRENCE.to_owned())
+                    .entry(property)
                     .or_default()
-                    .extend(listed(&SqlRow(row).get::<String>(0)?)?);
+                    .extend(listed(&row.get::<String>(2)?)?);
             }
         }
         model.close_computed_markings(object_type, &mut carried)?;

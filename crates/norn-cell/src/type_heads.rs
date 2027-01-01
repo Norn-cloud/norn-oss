@@ -7,11 +7,11 @@ use crate::engine::{SqlEngine, SqlRow, params, params_ref};
 use crate::error::CellError;
 use crate::read::{HostReader, LedgerHead, to_i64, to_u64};
 use crate::store::{CommitBatch, FactWriteRow, LinkChange, LinkedRow, WrittenRow};
-use crate::system::{TYPE_HEAD, TYPE_REMOVED};
+use crate::system::TYPE_HEAD;
 
 const EVERY: &str = "";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[doc = "`pub struct TypeHead`"]
 pub struct TypeHead {
     #[doc = "`pub written: u64`"]
@@ -20,6 +20,8 @@ pub struct TypeHead {
     pub unlinked: u64,
     #[doc = "`pub defined: u64`"]
     pub defined: u64,
+    #[doc = "`pub removed: BTreeSet<String>`"]
+    pub removed: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -103,39 +105,46 @@ pub(crate) fn redefine(touches: &mut Touches, before: &Model, after: &Model) {
     }
 }
 
-fn head<E: SqlEngine>(engine: &E, object_type: &str) -> Result<Option<TypeHead>, CellError> {
-    engine
-        .query_optional(
-            &format!(
-                r#"SELECT "written","unlinked","defined" FROM "{TYPE_HEAD}" WHERE "object_type"=?1"#
-            ),
-            params![object_type],
-            |row| Ok((row.get::<i64>(0)?, row.get::<i64>(1)?, row.get::<i64>(2)?)),
-        )?
-        .map(|(written, unlinked, defined)| {
-            Ok(TypeHead {
-                written: to_u64(written, "type head")?,
-                unlinked: to_u64(unlinked, "type head")?,
-                defined: to_u64(defined, "type head")?,
-            })
-        })
-        .transpose()
+struct Seen {
+    held: Option<(u64, u64)>,
+    covered: bool,
+    rows: BTreeMap<String, TypeHead>,
 }
 
-fn keep<E: SqlEngine>(engine: &E, object_type: &str, head: TypeHead) -> Result<(), CellError> {
-    engine.execute_ref(
+fn seen<E: SqlEngine>(
+    engine: &E,
+    object_type: &str,
+    (newest, since): (u64, u64),
+) -> Result<Seen, CellError> {
+    let mut rows = BTreeMap::new();
+    let mut held = None;
+    for row in engine.query(
         &format!(
-            r#"INSERT INTO "{TYPE_HEAD}" ("object_type","written","unlinked","defined") VALUES (?1,?2,?3,?4)
-            ON CONFLICT ("object_type") DO UPDATE SET "written"=excluded."written",
-            "unlinked"=max("unlinked",excluded."unlinked"),"defined"=max("defined",excluded."defined")"#
+            r#"SELECT "object_type","id","written","unlinked","defined" FROM "{TYPE_HEAD}"
+            WHERE ("object_type"='' AND "id"='') OR ("object_type"=?1 AND ("id"='' OR "written">?2))"#
         ),
-        params_ref![
-            object_type,
-            to_i64(head.written, "type head")?,
-            to_i64(head.unlinked, "type head")?,
-            to_i64(head.defined, "type head")?
-        ],
-    )
+        params![object_type, to_i64(since, "type head")?],
+    )? {
+        let row = SqlRow(row);
+        let number = |at: usize| to_u64(row.get::<i64>(at)?, "type head");
+        let (written, unlinked, defined) = (number(2)?, number(3)?, number(4)?);
+        if row.get::<String>(0)? == EVERY {
+            held = Some((written, unlinked));
+        } else {
+            let head = TypeHead {
+                written,
+                unlinked,
+                defined,
+                removed: BTreeSet::new(),
+            };
+            rows.insert(row.get(1)?, head);
+        }
+    }
+    Ok(Seen {
+        held,
+        covered: crate::type_head_core::covers(held, newest, since),
+        rows,
+    })
 }
 
 pub(crate) fn record<E: SqlEngine>(
@@ -143,37 +152,37 @@ pub(crate) fn record<E: SqlEngine>(
     commit_seq: u64,
     touches: &Touches,
 ) -> Result<(), CellError> {
-    let unbroken = head(engine, EVERY)?
-        .is_some_and(|held| held.written.checked_add(1) == Some(commit_seq));
+    let held = seen(engine, EVERY, (commit_seq, commit_seq))?.held;
+    let gap = crate::type_head_core::next_gap(held, commit_seq);
     let at = |happened: bool| if happened { commit_seq } else { 0 };
-    keep(
-        engine,
-        EVERY,
-        TypeHead {
-            written: commit_seq,
-            unlinked: at(!unbroken),
-            defined: 0,
-        },
-    )?;
-    for (object_type, touched) in touches {
-        keep(
-            engine,
-            object_type,
-            TypeHead {
-                written: commit_seq,
-                unlinked: at(touched.unlinked),
-                defined: at(touched.defined),
-            },
+    let kinds = touches
+        .iter()
+        .map(|(kind, touched)| (kind.as_str(), "", at(touched.unlinked), at(touched.defined)));
+    let removed = touches.iter().flat_map(|(kind, touched)| {
+        touched
+            .removed
+            .iter()
+            .map(|id| (kind.as_str(), id.as_str(), 0, 0))
+    });
+    for (object_type, id, unlinked, defined) in [(EVERY, "", gap, 0)]
+        .into_iter()
+        .chain(kinds)
+        .chain(removed)
+    {
+        engine.execute_ref(
+            &format!(
+                r#"INSERT INTO "{TYPE_HEAD}" ("object_type","id","written","unlinked","defined") VALUES (?1,?2,?3,?4,?5)
+                ON CONFLICT ("object_type","id") DO UPDATE SET "written"=excluded."written",
+                "unlinked"=max("unlinked",excluded."unlinked"),"defined"=max("defined",excluded."defined")"#
+            ),
+            params_ref![
+                object_type,
+                id,
+                to_i64(commit_seq, "type head")?,
+                to_i64(unlinked, "type head")?,
+                to_i64(defined, "type head")?
+            ],
         )?;
-        for id in &touched.removed {
-            engine.execute_ref(
-                &format!(
-                    r#"INSERT INTO "{TYPE_REMOVED}" ("object_type","id","commit_seq") VALUES (?1,?2,?3)
-                    ON CONFLICT ("object_type","id") DO UPDATE SET "commit_seq"=excluded."commit_seq""#
-                ),
-                params_ref![object_type, id, to_i64(commit_seq, "type head")?],
-            )?;
-        }
     }
     Ok(())
 }
@@ -186,37 +195,20 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if newest == since {
             return Ok(Some(TypeHead::default()));
         }
-        let covered = head(self.conn, EVERY)?
-            .is_some_and(|held| held.written == newest && held.unlinked <= since.saturating_add(1));
-        if !covered {
-            return Ok(None);
-        }
-        Ok(Some(head(self.conn, object_type)?.unwrap_or_default()))
-    }
-
-    #[doc = "`pub fn removed_since(&self, object_type: &str, since: u64) -> Result<BTreeSet<String>, CellError>`\n\n# Errors\n\n`Result<BTreeSet<String>, CellError>`"]
-    pub fn removed_since(
-        &self,
-        object_type: &str,
-        since: u64,
-    ) -> Result<BTreeSet<String>, CellError> {
-        self.check_live()?;
-        self.conn
-            .query(
-                &format!(
-                    r#"SELECT "id" FROM "{TYPE_REMOVED}" WHERE "object_type"=?1 AND "commit_seq">?2"#
-                ),
-                params![object_type, to_i64(since, "type head")?],
-            )?
-            .into_iter()
-            .map(|row| SqlRow(row).get(0))
-            .collect()
+        let mut seen = seen(self.conn, object_type, (newest, since))?;
+        let head = seen.rows.remove("").unwrap_or_default();
+        Ok(seen.covered.then(|| TypeHead {
+            removed: seen.rows.into_keys().collect(),
+            ..head
+        }))
     }
 
     #[doc = "`pub fn last_written(&self, object_type: &str, id: &str) -> Result<Option<u64>, CellError>`\n\n# Errors\n\n`Result<Option<u64>, CellError>`"]
     pub fn last_written(&self, object_type: &str, id: &str) -> Result<Option<u64>, CellError> {
         self.check_live()?;
-        let root = self.root_type(object_type)?;
+        let chain = self.model().chain(object_type)?;
+        let root = crate::history_selection::storage_root(object_type, chain)
+            .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
         self.conn
             .query_optional(
                 &crate::saved_versions::current_commit(),

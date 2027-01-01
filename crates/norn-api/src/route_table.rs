@@ -129,6 +129,34 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
         effect: RouteEffect::Commits,
     },
     RouteMeta {
+        method: "POST",
+        template: "/v1/cell/definitions:propose",
+        max_body_bytes: DEFINITION_CHANGE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/cell/definitions:approve",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/cell/definitions:abort",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/cell/definitions:change",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
         method: "GET",
         template: "/v1/definitions",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
@@ -401,7 +429,9 @@ pub fn http_body_bytes(method: &str, path: &str) -> usize {
     };
     if matches!(
         route.template,
-        "/v1/cell/definitions:plan" | "/v1/cell/definitions:apply"
+        "/v1/cell/definitions:plan"
+            | "/v1/cell/definitions:apply"
+            | "/v1/cell/definitions:propose"
     ) {
         route.max_body_bytes
     } else {

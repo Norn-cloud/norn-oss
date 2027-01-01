@@ -39,7 +39,6 @@ table_consts! {
     PACK_DICT = "_norn_pack_dict";
     NORM_KEY = "_norn_norm_key";
     TYPE_HEAD = "_norn_type_head";
-    TYPE_REMOVED = "_norn_type_removed";
 }
 
 pub(crate) const EVENT_KIND_QTY_TRANSITION: i64 = 1;
@@ -464,8 +463,8 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_pack_dict" ("dict_id" INTEGER NOT NULL PRIMARY KEY, "dict" BLOB NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_norm_key" ("world" TEXT NOT NULL, "owner" TEXT NOT NULL, "key_name" TEXT NOT NULL, "id" TEXT NOT NULL, "scope" TEXT NOT NULL, "norm_tuple" TEXT NOT NULL, PRIMARY KEY ("world", "owner", "key_name", "id"))"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_norm_key/unique" ON "_norn_norm_key" ("world", "owner", "key_name", "scope", "norm_tuple")"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_type_head" ("object_type" TEXT NOT NULL PRIMARY KEY, "written" INTEGER NOT NULL, "unlinked" INTEGER NOT NULL, "defined" INTEGER NOT NULL)"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_type_removed" ("object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "commit_seq" INTEGER NOT NULL, PRIMARY KEY ("object_type", "id"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_type_head" ("object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "written" INTEGER NOT NULL, "unlinked" INTEGER NOT NULL, "defined" INTEGER NOT NULL, PRIMARY KEY ("object_type", "id"))"#,
+    r#"CREATE INDEX IF NOT EXISTS "_norn_definition_change/open" ON "_norn_definition_change" ("world", "pending")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_type_removed/since" ON "_norn_type_removed" ("object_type", "commit_seq", "id")"#,
 ];
 

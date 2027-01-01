@@ -781,7 +781,7 @@ impl<E: SqlEngine> DevHost<E> {
             expected_version,
             check,
             riding,
-            (None, Members::default()),
+            (None, Members::default(), None),
             |canonical, serving| {
                 if let Some(model) = candidate_model {
                     check_reopens(&model, canonical, serving)?;
@@ -799,7 +799,7 @@ impl<E: SqlEngine> DevHost<E> {
         input: InstalledDefinitionInput,
         expected_version: u64,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
-        known: (Option<&norn_cell::store::DefinitionSnapshot>, Members),
+        known: Known<'_>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_with_model(input, Some(expected_version), check, &[], known, |_, _| {
             Ok(model)
@@ -812,7 +812,7 @@ impl<E: SqlEngine> DevHost<E> {
         expected_version: Option<u64>,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
-        (snapshot, mut members): (Option<&norn_cell::store::DefinitionSnapshot>, Members),
+        (snapshot, mut members, mut by): Known<'_>,
         model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         let _epoch = self.definition_write()?;
@@ -826,10 +826,18 @@ impl<E: SqlEngine> DevHost<E> {
         self.door
             .admit_declaration(self, &cell, &candidate_model, &members)?;
         drop(members);
-        let installed = if let Some(snapshot) = snapshot {
-            cell.install_reviewed_definitions(candidate_model, &input, expected_version, snapshot)
-        } else if riding.is_empty() {
-            cell.install_definitions(candidate_model, input, expected_version)
+        if let Some(by) = &mut by
+            && let Some(operation) = &by.operation
+        {
+            by.approver_has_access = self.approver_has_access(&cell, operation)?;
+        }
+        let installed = if riding.is_empty() {
+            cell.install_definitions_by(
+                candidate_model,
+                &input,
+                expected_version,
+                (snapshot, by.as_ref()),
+            )
         } else {
             cell.install_definitions_riding(candidate_model, &input, expected_version, riding)
         };
@@ -837,6 +845,18 @@ impl<E: SqlEngine> DevHost<E> {
         self.model_changed(&cell);
         self.accepted_sets.forget_other_than(&installed);
         Ok(installed)
+    }
+
+    pub(crate) fn approver_has_access(
+        &self,
+        cell: &ActionCell<E>,
+        operation: &str,
+    ) -> Result<bool, Refusal> {
+        let change = cell.owner().change(operation).map_err(Refusal::host)?;
+        match change.and_then(|change| change.approval) {
+            Some(approval) => self.door.admits_person(cell, &approval.person),
+            None => Ok(false),
+        }
     }
 
     pub(crate) fn open_for(
@@ -932,6 +952,12 @@ impl<E: SqlEngine> DevHost<E> {
         self.authorizer.model_changed(&types);
     }
 }
+
+type Known<'a> = (
+    Option<&'a norn_cell::store::DefinitionSnapshot>,
+    Members,
+    Option<norn_cell::promotion::Installer>,
+);
 
 pub const PAGE_ROWS: usize = 100;
 

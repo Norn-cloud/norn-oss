@@ -34,6 +34,7 @@ mod companion_core;
 pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
+pub mod fork_reads;
 pub mod function_receipt;
 mod history;
 pub mod history_selection;
@@ -57,6 +58,9 @@ pub use open_checkpoint::{CheckedHistories, CheckedHistory, CheckpointKey};
 mod outbox_generations;
 pub(crate) mod outbox_ledger;
 mod predicate_scan;
+#[doc = "`pub mod promotion`"]
+pub mod promotion;
+mod promotion_core;
 pub(crate) mod quantity;
 pub mod reactive;
 mod reactive_read;
@@ -103,6 +107,7 @@ mod suites;
 #[cfg(test)]
 mod test_door;
 pub mod transparency;
+mod type_head_core;
 pub mod type_heads;
 mod write;
 

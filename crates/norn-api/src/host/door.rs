@@ -168,6 +168,19 @@ impl Door {
         Ok(())
     }
 
+    pub(super) fn admits_person<E: SqlEngine>(
+        &self,
+        cell: &ActionCell<E>,
+        person: &str,
+    ) -> Result<bool, Refusal> {
+        let Some(root) = cell.owner().model().membership() else {
+            return Ok(true);
+        };
+        let person = LocalActor::new(person, vec!["owner".to_owned()]);
+        let day = self.today(cell, root)?;
+        has_access(&cell.owner().read(), root, &person, &day, Lookup::Indexed)
+    }
+
     pub(super) fn admit_request<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
         if cell.owner().model().membership().is_some() && !policy::has_person() {
             return Err(no_active_access());

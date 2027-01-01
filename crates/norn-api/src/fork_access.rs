@@ -4,7 +4,6 @@ use norn_cell::{HostReader, LedgerHead, MAIN_WORLD, engine::SqlEngine};
 use norn_ir::RuntimeObject;
 use norn_kernel::FactKey;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
 use crate::{
     authz::{
@@ -25,7 +24,7 @@ use crate::{
 
 #[doc = "`pub const MAX_LISTED: usize`"]
 pub const MAX_LISTED: usize = 20_000;
-const QUESTION_DOMAIN: &[u8] = b"norn.fork.question/1\0";
+const QUESTION_DOMAIN: &[u8] = b"norn.fork.question/1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, tag = "kind")]
@@ -35,8 +34,8 @@ pub enum ForkOperation {
     Read,
     #[doc = "`Define`"]
     Define,
-    #[doc = "`Act { action_id: String, target: (String, String), ids: BTreeMap<String, String>, input: RuntimeObject }`"]
     #[serde(rename_all = "camelCase")]
+    #[doc = "`Act`"]
     Act {
         #[doc = "`action_id: String`"]
         action_id: String,
@@ -61,6 +60,8 @@ pub struct ForkQuestion {
     pub horizon: LedgerHead,
     #[doc = "`pub operation: ForkOperation`"]
     pub operation: ForkOperation,
+    #[doc = "`pub every_type: bool`"]
+    pub every_type: bool,
     #[doc = "`pub sources: BTreeMap<String, Option<BTreeSet<String>>>`"]
     pub sources: BTreeMap<String, Option<BTreeSet<String>>>,
 }
@@ -71,14 +72,14 @@ pub struct ForkQuestion {
 pub enum MainSight {
     #[doc = "`Nothing`"]
     Nothing,
-    #[doc = "`Listed { ids: BTreeSet<String>, cleared: BTreeSet<String> }`"]
+    #[doc = "`Listed`"]
     Listed {
         #[doc = "`ids: BTreeSet<String>`"]
         ids: BTreeSet<String>,
         #[doc = "`cleared: BTreeSet<String>`"]
         cleared: BTreeSet<String>,
     },
-    #[doc = "`Whole { removed: BTreeSet<String>, behind: bool, marked: BTreeSet<String> }`"]
+    #[doc = "`Whole`"]
     Whole {
         #[doc = "`removed: BTreeSet<String>`"]
         removed: BTreeSet<String>,
@@ -114,14 +115,16 @@ pub struct ForkAnswer {
 }
 
 impl ForkQuestion {
+    #[doc = "`pub fn read(body: &str) -> Result<Self, Refusal>`\n\n# Errors\n\n`Result<Self, Refusal>`"]
+    pub fn read(body: &str) -> Result<Self, Refusal> {
+        serde_json::from_str(body)
+            .map_err(|_error| Refusal::invalid("the fork's question is not valid"))
+    }
+
     #[doc = "`pub fn digest(&self, scope: &CellScope, actor: &str) -> Result<String, Refusal>`\n\n# Errors\n\n`Result<String, Refusal>`"]
     pub fn digest(&self, scope: &CellScope, actor: &str) -> Result<String, Refusal> {
-        let asked = serde_json::to_vec(&(scope.key(), actor, self)).map_err(Refusal::host)?;
-        let digest = Sha256::new()
-            .chain_update(QUESTION_DOMAIN)
-            .chain_update(asked)
-            .finalize();
-        Ok(crate::uploads::hex(&digest))
+        norn_ir::canonical::domain_hash_hex(QUESTION_DOMAIN, &(scope.key(), actor, self))
+            .map_err(Refusal::host)
     }
 }
 
@@ -191,7 +194,7 @@ impl<E: SqlEngine> Main<'_, E> {
             if !clear {
                 continue;
             }
-            removed.extend(reader.removed_since(kind, self.horizon)?);
+            removed.extend(head.removed);
             for (property, ids) in reader.carried_markings(MAIN_WORLD, kind)? {
                 clear &= ids.is_subset(self.reveals);
                 if !ids.is_empty() {
@@ -401,7 +404,8 @@ pub fn answer<E: SqlEngine>(
             reveals: &reveals,
         };
         let mut sources = BTreeMap::new();
-        let mut asks_every_type = question.operation == ForkOperation::Define;
+        let mut asks_every_type =
+            question.every_type || question.operation == ForkOperation::Define;
         for (object_type, named) in &question.sources {
             let sight = match main.standing_now(object_type, &mut start)? {
                 Standing::Unknown => {

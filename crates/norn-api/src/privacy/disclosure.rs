@@ -173,7 +173,9 @@ pub(crate) fn project_object<E: SqlEngine>(
     markings: &BTreeMap<String, Vec<String>>,
 ) -> DisclosedObject {
     let mut row = identity.with_values(values);
-    let projected = project(host, actor, catalog, markings, &mut row);
+    let concealed = crate::fork_gate::conceal(&mut row, markings);
+    let mut projected = project(host, actor, catalog, markings, &mut row);
+    projected.withheld.extend(concealed);
     DisclosedObject {
         inner: NornObjectRecord::projected(row, projected),
     }
@@ -234,7 +236,9 @@ pub(crate) fn project_listed_row<E: SqlEngine>(
                 note_marked_record();
             }
             let mut row = identity.with_values(values);
-            let projected = project(host, actor, catalog, markings.by_field(), &mut row);
+            let concealed = crate::fork_gate::conceal(&mut row, markings.by_field());
+            let mut projected = project(host, actor, catalog, markings.by_field(), &mut row);
+            projected.withheld.extend(concealed);
             Some(DisclosedListed::Projected { row, projected })
         }
     }
