@@ -502,6 +502,7 @@ struct Plan {
     outage: Option<(usize, i64)>,
     refusals: bool,
     retried: bool,
+    restarts: bool,
 }
 
 fn around_a_wake(plain: Plan, late: i64, due_in: i64) -> Vec<Plan> {
@@ -543,6 +544,7 @@ fn plans() -> Vec<Plan> {
         outage: None,
         refusals: true,
         retried: false,
+        restarts: false,
     };
     let mut plans: Vec<Plan> = (20..=110)
         .flat_map(|at| [(at, false), (at, true)])
@@ -558,6 +560,31 @@ fn plans() -> Vec<Plan> {
             ..plain
         })
         .collect();
+    for earlier in [0, 3 * SECOND, 30 * SECOND, 10 * MINUTE] {
+        for begins in (1..=61).step_by(4).chain([
+            2_990,
+            3 * SECOND,
+            3_010,
+            3_060,
+            20 * SECOND,
+            30 * SECOND,
+            30_060,
+            MINUTE,
+            61 * SECOND,
+            91 * SECOND,
+        ]) {
+            for first in [None, Some((5, 0))] {
+                plans.push(Plan {
+                    earlier: Some(earlier),
+                    begins,
+                    requests: [first, None],
+                    refusals: false,
+                    restarts: true,
+                    ..plain
+                });
+            }
+        }
+    }
     for late in [0, 100] {
         for due_in in [0, 3 * SECOND, 10 * MINUTE] {
             if late > 0 && due_in != 3 * SECOND {
@@ -683,7 +710,7 @@ async fn one_life(
     kill_at: usize,
     (refuse_at, refuse_steps): (usize, usize),
 ) -> Result<bool> {
-    let world = Arc::new(World::new());
+    let mut world = Arc::new(World::new());
     let mut tasks = JoinSet::new();
     {
         let mut facts = world.facts();
@@ -699,7 +726,7 @@ async fn one_life(
             });
         }
     }
-    let alarm = begin(&world, &mut tasks, plan.pause).await?;
+    let mut alarm = begin(&world, &mut tasks, plan.pause).await?;
     let born = world.time();
     if let Some(due_in) = plan.earlier {
         request(Arc::clone(&world), Arc::clone(&alarm), 0, due_in).await;
@@ -708,6 +735,10 @@ async fn one_life(
         .saturating_add(plan.begins)
         .saturating_sub(world.time());
     sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
+    if plan.restarts {
+        tasks.shutdown().await;
+        world = Arc::new(world.restarted());
+    }
     {
         let mut facts = world.facts();
         facts.failing_turns = plan.failing_turns;
@@ -717,6 +748,13 @@ async fn one_life(
         facts.refuse_steps = refuse_steps;
         facts.outage = plan.outage;
         facts.counting = true;
+    }
+    if plan.restarts {
+        tokio::select! {
+            biased;
+            () = world.killed.notified() => world.killed.notify_one(),
+            begun = begin(&world, &mut tasks, plan.pause) => alarm = begun?,
+        }
     }
     for (after, due_in) in plan.requests.into_iter().flatten() {
         tasks.spawn(request(

@@ -776,11 +776,11 @@ impl Alarm {
             tokio::time::sleep(WATCH_WAIT).await;
             let mut armed = self.lock.lock().await;
             let now = host.now();
-            backup = armed.map_or(backup, |cur| cur.backup);
+            let renewed = now.saturating_add(BACKUP_MS);
+            backup = armed.map_or(backup.min(renewed), |cur| cur.backup);
             if backup > now.saturating_add(BACKUP_LEFT_MS) {
                 continue;
             }
-            let renewed = now.saturating_add(BACKUP_MS);
             if host.add_trigger(renewed).await.is_ok() {
                 backup = renewed;
                 if let Some(cur) = armed.as_mut() {
