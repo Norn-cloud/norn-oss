@@ -79,7 +79,8 @@ fn asked(method: &str, path: &str, query: &str, body: &Value) -> HttpRequest {
 type Cell = CellRuntime<NativeEngine>;
 
 fn through(main: &Cell, fork: &Cell, role: &str, request: &HttpRequest) -> (u16, Value) {
-    let person = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
+    let roles = role.split('+').map(str::to_owned).collect();
+    let person = LocalActor::new(format!("{role}@demo"), roles);
     let answered = fork.ask_for_fork(request, "nonce").and_then(|question| {
         let sent = serde_json::to_string(&question).map_err(norn_api::refusal::Refusal::host)?;
         let text = serde_json::to_string(
@@ -95,7 +96,7 @@ fn through(main: &Cell, fork: &Cell, role: &str, request: &HttpRequest) -> (u16,
             response.status,
             serde_json::from_str(&response.body).unwrap_or(Value::String(response.body)),
         ),
-        Err(refusal) => (refusal.status, json!(refusal.code)),
+        Err(refusal) => (refusal.status, json!(format!("{refusal:?}"))),
     }
 }
 
@@ -142,6 +143,58 @@ fn admitted(stage: u8, role: &str) -> bool {
     }
 }
 
+fn forked(stored: &Path, copied: &Path) -> Result<(), Failure> {
+    kept(stored)?.backup_to_file(copied)?;
+    let engine = NativeEngine::open_unsynced(copied, StoreOptions::default())?;
+    let _pin = norn_cell::fork::adopt_hosted_fork(&engine, WORLD)?;
+    Ok(())
+}
+
+#[test]
+fn a_person_works_in_a_fork_as_in_main_and_main_keeps_its_own() -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("main.sqlite");
+    let copied = directory.path().join("fork.sqlite");
+    let documents: Vec<Value> = serde_json::from_str(include_str!(
+        "../../norn-cell-rivet/tests/fixtures/hosted_fork.json"
+    ))?;
+    let order = put_row(
+        "bench.Order",
+        "o2",
+        [("note", "o2".into()), ("status", "open".into())],
+    );
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    filled(
+        &stored,
+        &documents,
+        &writes(demo_scope().key(), time, vec![order]),
+    )?;
+    forked(&stored, &copied)?;
+    let (main, fork) = (opened(&stored, &[])?, opened(&copied, &[])?);
+    let save = json!({"ids": {"order": "f1"}, "input": {"note": "only here"}, "idempotencyKey": "k"});
+    let orders = "/v1/objects/bench.Order";
+    let steps = [
+        ("GET", format!("{orders}/o2"), Value::Null),
+        ("POST", "/v2/actions/bench.open".to_owned(), save),
+        ("GET", format!("{orders}/f1"), Value::Null),
+        ("GET", orders.to_owned(), Value::Null),
+    ];
+    for (method, path, body) in &steps {
+        let request = asked(method, path, "", body);
+        let (status, told) = through(&main, &fork, "member+clerk", &request);
+        assert_eq!(status, 200, "{method} {path}: {told}");
+        let (status, told) = through(&main, &fork, "visitor", &request);
+        assert_eq!(status, 403, "{method} {path} for a visitor: {told}");
+    }
+    let clerk = LocalActor::new("clerk@demo", vec!["member".to_owned(), "clerk".to_owned()]);
+    let home = main.dispatch(
+        &asked("GET", &format!("{orders}/f1"), "", &Value::Null),
+        Some(&clerk),
+    );
+    assert_ne!(home.status, 200, "{}", home.body);
+    Ok(())
+}
+
 #[test]
 fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
@@ -159,10 +212,7 @@ fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
         &documents()?,
         &writes(demo_scope().key(), time, rows),
     )?;
-    kept(&stored)?.backup_to_file(&copied)?;
-    let engine = NativeEngine::open_unsynced(&copied, StoreOptions::default())?;
-    let _pin = norn_cell::fork::adopt_hosted_fork(&engine, WORLD)?;
-    drop(engine);
+    forked(&stored, &copied)?;
     installed_as_given(&copied, &opened_up(documents()?), 20)?;
     for stage in 0..4_u8 {
         match stage {
