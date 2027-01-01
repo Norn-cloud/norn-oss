@@ -449,7 +449,7 @@ fn fresh_stores_retain_private_receipts_and_their_own_installation_times() -> Te
             .map_err(|e| e.message)?
             .ok_or("no definitions")?;
         assert_eq!(installed.installed_at, now.saturating_add(1));
-        assert_eq!(cell.clock_ms(), now);
+        assert_eq!(cell.clock_ms(), installed.installed_at);
         let create =
             || {
                 cell.call_action(&query, Some(&member), "ops.open",
@@ -465,7 +465,8 @@ fn fresh_stores_retain_private_receipts_and_their_own_installation_times() -> Te
         assert_eq!(repeated.outcome, ActionCallOutcome::Replayed);
         assert_eq!(committed.receipt, repeated.receipt);
         assert!(handles.insert(committed.receipt.receipt_hash));
-        assert_eq!(cell.advance_clock(5000), now.saturating_add(5000));
+        let later = installed.installed_at.saturating_add(5000);
+        assert_eq!(cell.advance_clock(5000), later);
     }
     assert_eq!(batch.admissions(), 1);
     let bad: Vec<_> = loaded

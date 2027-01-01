@@ -32,6 +32,7 @@ wasm-bindgen = "=0.2.129"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 norn-cell = { path = "../norn-cell" }
+norn-testkit = { path = "../norn-testkit" }
 
 [[test]]
 name = "local_cell"

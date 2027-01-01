@@ -112,10 +112,11 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          cargo build --locked --release --bin norn-cell-rivet
+          cargo build --locked --release --bin norn-cell-rivet --bin norn-homes
           cd target/release
           objcopy --only-keep-debug norn-cell-rivet norn-cell-rivet.symbols
           objcopy --strip-all --add-gnu-debuglink=norn-cell-rivet.symbols norn-cell-rivet
+          objcopy --strip-all norn-homes
           (($(stat -c %s norn-cell-rivet) <= 50000000)) || echo "::warning::norn-cell-rivet is larger than 50000000 bytes"
       - name: Package the Rivet runner
         run: |
@@ -124,12 +125,13 @@ jobs:
           if [[ -z $source_commit ]]; then source_commit=$GITHUB_SHA; fi
           [[ $source_commit =~ ^[0-9a-f]{40}$ ]]
           stage=$(mktemp -d)
-          cp crates/norn-cell-rivet/target/release/norn-cell-rivet LICENSE NOTICE "$stage/"
+          cp crates/norn-cell-rivet/target/release/norn-cell-rivet crates/norn-cell-rivet/target/release/norn-homes LICENSE NOTICE "$stage/"
           test -x "$stage/norn-cell-rivet"
+          test -x "$stage/norn-homes"
           printf '%s\n' "$source_commit" > "$stage/commit.txt"
           mtime=$(git log -1 --format=%ct "$GITHUB_SHA")
           mkdir dist
-          tar --sort=name --mtime="@$mtime" --owner=0 --group=0 --numeric-owner -C "$stage" -cf - norn-cell-rivet commit.txt LICENSE NOTICE | gzip -n > dist/norn-cell-rivet-linux-x86_64.tar.gz
+          tar --sort=name --mtime="@$mtime" --owner=0 --group=0 --numeric-owner -C "$stage" -cf - norn-cell-rivet norn-homes commit.txt LICENSE NOTICE | gzip -n > dist/norn-cell-rivet-linux-x86_64.tar.gz
           (cd dist && sha256sum norn-cell-rivet-linux-x86_64.tar.gz > SHA256SUMS)
           gzip -nc crates/norn-cell-rivet/target/release/norn-cell-rivet.symbols > dist/norn-cell-rivet.symbols.gz
           (cd dist && sha256sum norn-cell-rivet.symbols.gz > norn-cell-rivet.symbols.gz.sha256)

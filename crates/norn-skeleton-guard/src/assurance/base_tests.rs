@@ -62,6 +62,7 @@ fn a_ratchet_without_its_base_file_is_an_error() -> Result<(), String> {
             crate::ci::size_budget::MANIFEST,
             crate::norn_style::BASELINE,
             crate::baseline_shrink::NON_CODE_LITERALS,
+            crate::proofs::FORMAL_CONTROLS,
         ],
         &[CONTRACTS],
         |root, base| {

@@ -92,6 +92,15 @@ Review [contracts.toml](contracts.toml) against the product requirement before c
 
 A new recognized Rust effect requires a distinct mediation entry. The entry names the actual source function, call, layer law and directly invoked contracted function in a registered Verus module. The guard checks that the binding resolves and the site is unique. This is a syntactic check. It cannot establish that the call dominates the effect, that the return value is used correctly or that a callee enforces its advertised semantics. A renamed or ambiguous site requires review. Only production Rust syntax in the module scan is inspected. Indirect calls, generated code, macro bodies, arbitrary external libraries and target-specific linking still need correspondence evidence.
 
+## Changing a formal control
+
+The guard compares [formal-controls.json](formal-controls.json) with the base by name. Additions need nothing else.
+
+- A control keeps its name, law and module. It may test another function only when the module no longer declares the old one.
+- Its `before` and `after` may change only when the old edit no longer applies to the source. The new edit has to apply and can't repeat another control of that module.
+- A handoff or local composition keeps its `path`, `link`, `failure_kind`, queries and query modes. Each fault keeps its query and its target function, even if that function is renamed. Faults follow the same rule for edits, where a new edit can't repeat another fault of its query.
+- A control leaves only with its retired module, and a handoff or composition only with its retired path. Removing a control from a module that stays, including by a revert, needs a reviewed change to the guard.
+
 ## Retiring a surface
 
 A route, command, SDK operation, hosted actor callback or proof module leaves together with its code. Name it in [contracts.toml](contracts.toml):
