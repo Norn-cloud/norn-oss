@@ -372,6 +372,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         };
         debug_assert!(asked.is_subset(&types), "a plan names known types");
         let one_by_one = matches!(asks, Asks::Listed(..) | Asks::One(..));
+        let needs_all = !matches!(asks, Asks::Artifact(_));
         let reached = plan_lineage.reach(&asked);
         let tested = match &asks {
             Asks::Listed(object_type, query) => {
@@ -395,8 +396,10 @@ impl<E: SqlEngine> CellRuntime<E> {
                 operation,
                 sources,
                 every_type: reached.contains(EVERY_SOURCE),
+                one_by_one,
             },
             reading: Reading {
+                needs_all,
                 asked,
                 one_by_one,
                 tested,
@@ -441,12 +444,12 @@ impl<E: SqlEngine> CellRuntime<E> {
             return Err(crate::object_routes::snapshot_moved());
         }
         let digest = question.digest(self.scope(), &person.user_id)?;
-        let view = judge(&plan, &digest, answer)?;
+        let (view, usable) = judge(&plan, &digest, answer)?;
         let (names, planned) = {
             let cell = self.host().cell()?;
             let reader = cell.owner().read();
             let planned = (question.operation != ForkOperation::Define)
-                .then(|| roots(&reader, plan.reading.asked.iter().cloned()));
+                .then(|| roots(&reader, usable));
             (
                 Arc::new(reader.type_names().map_err(Refusal::host)?),
                 planned,

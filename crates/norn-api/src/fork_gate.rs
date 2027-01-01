@@ -26,6 +26,7 @@ thread_local! {
 pub(crate) struct MainView {
     operation: ForkOperation,
     permitted: bool,
+    reads_definitions: bool,
     audits: bool,
     explains: bool,
     reveals: BTreeSet<String>,
@@ -37,6 +38,7 @@ pub(crate) struct MainView {
 pub(crate) struct Reading {
     pub(crate) asked: BTreeSet<String>,
     pub(crate) one_by_one: bool,
+    pub(crate) needs_all: bool,
     pub(crate) tested: Option<BTreeSet<String>>,
 }
 
@@ -102,10 +104,15 @@ impl Lineage {
     }
 }
 
-fn certified(plan: &Plan, reached: &BTreeSet<String>, whole: impl Fn(&str) -> bool) -> bool {
+fn certified(
+    plan: &Plan,
+    asked: &BTreeSet<String>,
+    reached: &BTreeSet<String>,
+    whole: impl Fn(&str) -> bool,
+) -> bool {
     let names: Vec<&str> = reached.iter().map(String::as_str).collect();
     let node = |name: &str| names.binary_search(&name).unwrap_or(names.len());
-    let asked: Vec<usize> = plan.reading.asked.iter().map(|name| node(name)).collect();
+    let asked: Vec<usize> = asked.iter().map(|name| node(name)).collect();
     let edges: Vec<(usize, usize)> = names
         .iter()
         .flat_map(|name| {
@@ -141,19 +148,22 @@ fn told(answer: &ForkAnswer, name: &str) -> MainSight {
     }
 }
 
-pub(crate) fn judge(plan: &Plan, digest: &str, answer: ForkAnswer) -> Result<MainView, Refusal> {
-    if answer.question != digest || !answer.permitted {
-        return Err(not_permitted());
-    }
-    let reached = plan.lineage.reach(&plan.reading.asked);
-    let sights: BTreeMap<String, MainSight> = reached
+type Sights = BTreeMap<String, MainSight>;
+
+fn uses(
+    plan: &Plan,
+    answer: &ForkAnswer,
+    asked: &BTreeSet<String>,
+) -> Result<(Sights, bool), Refusal> {
+    let reached = plan.lineage.reach(asked);
+    let sights: Sights = reached
         .iter()
-        .map(|name| (name.clone(), told(&answer, name)))
+        .map(|name| (name.clone(), told(answer, name)))
         .collect();
     let changed = reached
         .iter()
         .any(|name| plan.lineage.changed.contains(name));
-    let whole = certified(plan, &reached, |name| {
+    let whole = certified(plan, asked, &reached, |name| {
         sights.get(name).map(grade) == Some(Sight::Whole)
     });
     if changed && !whole {
@@ -183,18 +193,44 @@ pub(crate) fn judge(plan: &Plan, digest: &str, answer: ForkAnswer) -> Result<Mai
             Verdict::Refused => return Err(not_permitted()),
         }
     }
+    Ok((sights, is_behind))
+}
+
+pub(crate) fn judge(
+    plan: &Plan,
+    digest: &str,
+    answer: ForkAnswer,
+) -> Result<(MainView, BTreeSet<String>), Refusal> {
+    if answer.question != digest || !answer.permitted {
+        return Err(not_permitted());
+    }
+    let asked = &plan.reading.asked;
+    let usable: BTreeSet<String> = asked
+        .iter()
+        .filter(|name| {
+            plan.reading.needs_all
+                || uses(plan, &answer, &BTreeSet::from([(*name).clone()])).is_ok()
+        })
+        .cloned()
+        .collect();
+    if usable.is_empty() && !asked.is_empty() {
+        return Err(not_permitted());
+    }
+    let (sights, is_behind) = uses(plan, &answer, &usable)?;
     if is_behind {
         return Err(behind());
     }
-    Ok(MainView {
+    let view = MainView {
         operation: plan.question.operation.clone(),
         permitted: answer.permitted,
+        reads_definitions: answer.reads_definitions,
         audits: answer.audits,
         explains: answer.explains,
         reveals: answer.reveals,
         declassifies: answer.declassifies,
         sights,
-    })
+    };
+    Ok((view, usable))
 }
 
 struct Previous(Option<Arc<MainView>>);
@@ -299,12 +335,13 @@ impl MainView {
 
     fn admits(&self, operation: &Operation) -> bool {
         match operation {
-            Operation::ReadDefinitions | Operation::QueryStorage => self.permitted,
+            Operation::ReadDefinitions => self.reads_definitions,
             Operation::CallAction(action_id) => self.acts(action_id),
             Operation::WriteDefinitions => {
                 self.permitted && self.operation == ForkOperation::Define
             }
-            Operation::ManageStorage
+            Operation::QueryStorage
+            | Operation::ManageStorage
             | Operation::StartRun(_)
             | Operation::ProvisionCell
             | Operation::SyncSource(_)

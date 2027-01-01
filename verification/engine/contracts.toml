@@ -234,7 +234,7 @@ gap = "Credential and policy translation, release authorization and two-run cove
 [layers.authority.callers]
 "crates/norn-api/src/fork_access_core.rs#releases" = ["crates/norn-api/src/fork_gate.rs::both"]
 "crates/norn-api/src/fork_access_core.rs#sources_are_whole" = ["crates/norn-api/src/fork_gate.rs::certified"]
-"crates/norn-api/src/fork_access_core.rs#usable" = ["crates/norn-api/src/fork_gate.rs::judge"]
+"crates/norn-api/src/fork_access_core.rs#usable" = ["crates/norn-api/src/fork_gate.rs::uses"]
 "crates/norn-api/src/privacy/projection_core.rs#project_fields" = ["crates/norn-api/src/privacy.rs::project"]
 "crates/norn-api/src/privacy/projection_core.rs#reveal_permitted" = ["crates/norn-api/src/privacy.rs::reveal"]
 "crates/norn-api/src/privacy/read_binding.rs#mapped_read_matches" = ["crates/norn-api/src/object_routes.rs::mapped"]

@@ -9,12 +9,12 @@ use crate::{
     authz::{
         AccessRequest, Operation,
         ReadCapability::{Population, Values},
-        RefusalDetailRequest, read_denied,
+        ReadRequest, RefusalDetailRequest, read_denied,
     },
     host::DevHost,
     object_routes::{
         ObjectAccess, RowVisibilityCache, SCAN_BATCH, Version, grid_visibility_cached,
-        held_marked_disclosed, locked, question_sources_permitted, rows_with_sources,
+        held_marked_disclosed, locked, mapped, question_sources_permitted, rows_with_sources,
     },
     policy::{LocalActor, PolicyObjectAccess, with_actor},
     privacy::disclosure::{DisclosedListed, project_listed_row},
@@ -62,6 +62,8 @@ pub struct ForkQuestion {
     pub operation: ForkOperation,
     #[doc = "`pub every_type: bool`"]
     pub every_type: bool,
+    #[doc = "`pub one_by_one: bool`"]
+    pub one_by_one: bool,
     #[doc = "`pub sources: BTreeMap<String, Option<BTreeSet<String>>>`"]
     pub sources: BTreeMap<String, Option<BTreeSet<String>>>,
 }
@@ -104,6 +106,8 @@ pub struct ForkAnswer {
     pub definitions: Option<(u64, String)>,
     #[doc = "`pub permitted: bool`"]
     pub permitted: bool,
+    #[doc = "`pub reads_definitions: bool`"]
+    pub reads_definitions: bool,
     #[doc = "`pub every_type: bool`"]
     pub every_type: bool,
     #[doc = "`pub audits: bool`"]
@@ -157,6 +161,23 @@ enum Standing {
 }
 
 impl<E: SqlEngine> Main<'_, E> {
+    fn opens(&self, object_type: &str) -> bool {
+        mapped(
+            self.host.scope(),
+            self.access,
+            self.actor,
+            Population,
+            object_type,
+            None,
+        )
+        .is_ok_and(|access| {
+            self.host.read_permitted(&ReadRequest {
+                capability: Population,
+                access: &access,
+            })
+        })
+    }
+
     fn reads_all(&self, kinds: &BTreeSet<String>) -> bool {
         let sources: Vec<_> = kinds
             .iter()
@@ -332,24 +353,28 @@ impl<E: SqlEngine> Main<'_, E> {
     }
 }
 
+fn holds<E: SqlEngine>(host: &DevHost<E>, actor: &str, operation: Operation) -> bool {
+    host.authorizer
+        .authorize(&AccessRequest {
+            scope: host.scope(),
+            actor: Some(actor),
+            operation,
+        })
+        .is_ok()
+}
+
 fn allowed<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     operation: &ForkOperation,
 ) -> Result<bool, Refusal> {
-    let asked = match operation {
-        ForkOperation::Read => Operation::QueryStorage,
-        ForkOperation::Define => Operation::WriteDefinitions,
-        ForkOperation::Act { action_id, .. } => Operation::CallAction(action_id.clone()),
+    let admitted = match operation {
+        ForkOperation::Read => true,
+        ForkOperation::Define => holds(host, actor, Operation::WriteDefinitions),
+        ForkOperation::Act { action_id, .. } => {
+            holds(host, actor, Operation::CallAction(action_id.clone()))
+        }
     };
-    let admitted = host
-        .authorizer
-        .authorize(&AccessRequest {
-            scope: host.scope(),
-            actor: Some(actor),
-            operation: asked,
-        })
-        .is_ok();
     let ForkOperation::Act {
         action_id,
         target: (object_type, key),
@@ -423,7 +448,16 @@ pub fn answer<E: SqlEngine>(
                 }
                 Standing::Redefined => MainSight::Nothing,
                 Standing::Whole(whole) => whole,
-                Standing::RowByRow => main.listed(object_type, named.as_ref(), &mut start)?,
+                Standing::RowByRow if !question.one_by_one => MainSight::Nothing,
+                Standing::RowByRow => {
+                    let listed = main.listed(object_type, named.as_ref(), &mut start)?;
+                    let none = matches!(&listed, MainSight::Listed { ids, .. } if ids.is_empty());
+                    if none && !main.opens(object_type) {
+                        MainSight::Nothing
+                    } else {
+                        listed
+                    }
+                }
             };
             sources.insert(object_type.clone(), sight);
         }
@@ -442,6 +476,7 @@ pub fn answer<E: SqlEngine>(
             question: question.digest(host.scope(), person)?,
             definitions,
             permitted: allowed(host, person, &question.operation)?,
+            reads_definitions: holds(host, person, Operation::ReadDefinitions),
             every_type: asks_every_type && main.every_type(&mut start)?,
             audits: host.audits(person),
             explains,
