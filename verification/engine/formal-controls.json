@@ -2095,8 +2095,8 @@
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/change_core.rs",
       "function": "decide_change",
-      "before": "if append_only && (deleted || changed)",
-      "after": "if append_only && changed"
+      "before": "if append_only && (deleted || altered)",
+      "after": "if append_only && altered"
     },
     {
       "name": "delete-a-record-in-an-immutable-state",

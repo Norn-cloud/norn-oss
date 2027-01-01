@@ -223,14 +223,14 @@ pub(crate) fn decide_change(
     changes: &[FieldChange],
 ) -> ChangeVerdict {
     let mut index: usize = 0;
-    let mut changed = false;
+    let mut altered = false;
     let mut frozen = false;
     let mut moves_only = true;
     let mut rewritten: Option<usize> = None;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             index <= changes@.len(),
-            changed == exists|i: int| 0 <= i < index as int && differs(#[trigger] changes@[i]),
+            altered == exists|i: int| 0 <= i < index as int && differs(#[trigger] changes@[i]),
             frozen == exists|i: int| 0 <= i < index as int && rests_frozen(#[trigger] changes@[i]),
             moves_only == forall|i: int| 0 <= i < index as int && differs(#[trigger] changes@[i])
                 ==> follows_transition(changes@[i]),
@@ -247,7 +247,7 @@ pub(crate) fn decide_change(
         let differs = !same(change.before, change.after);
         let rests = is_frozen(change);
         let moves = is_transition(change);
-        changed = changed || differs;
+        altered = altered || differs;
         frozen = frozen || rests;
         moves_only = moves_only && (!differs || moves);
         if differs && change.create_only && rewritten.is_none() {
@@ -255,7 +255,7 @@ pub(crate) fn decide_change(
         }
         index = index.saturating_add(1);
     }
-    if append_only && (deleted || changed) {
+    if append_only && (deleted || altered) {
         return ChangeVerdict::AppendOnly;
     }
     if frozen && (deleted || !moves_only) {

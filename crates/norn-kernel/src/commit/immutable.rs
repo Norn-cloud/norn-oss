@@ -163,7 +163,7 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
             .concrete(stored_as)
             .map_err(CommitError::Host)?
             .unwrap_or_else(|| write.key.object_type.clone());
-        let key = FactKey::new(object_type, write.key.key.clone());
+        let key = FactKey::new(object_type.0, write.key.key.clone());
         let unreadable = |reason: String| CommitError::EffectiveValues {
             key: write.key.clone(),
             reason,

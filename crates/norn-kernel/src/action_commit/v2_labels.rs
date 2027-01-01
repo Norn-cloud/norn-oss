@@ -42,9 +42,9 @@ pub struct Traced {
     pub beyond: Beyond,
 }
 
-#[must_use]
 pub(crate) const WHOLE_ROW: &str = "*";
 
+#[must_use]
 pub fn occurrences(
     path: &ReadPath,
     mut parts: Vec<LabelExpr>,
