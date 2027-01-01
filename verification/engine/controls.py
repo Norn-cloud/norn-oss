@@ -650,7 +650,7 @@ def _keep_a_slot(outside, inside):
             "    resolve::attempt(|attempt| {\n"
             f"        {inside}\n"
             "        if let Ok(read) = slot.read(attempt, host) {\n"
-            "            kept.push(read.resolve(host, record, delta));\n"
+            "            kept.push(read.resolve(host, record, delta, delta));\n"
             "        }\n"
             "    });\n"
             "}\n")

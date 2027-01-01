@@ -9,7 +9,7 @@ use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{
     ActionSight, HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine,
 };
-use norn_cell_wasm::ActionMsg;
+use norn_cell_wasm::{ActionMsg, call_input};
 use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
     ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, ActionRefusal,
@@ -564,17 +564,6 @@ fn call_scope<E: SqlEngine>(host: &DevHost<E>) -> BTreeMap<String, String> {
             "environmentId".to_owned(),
             host.scope().environment_id.clone(),
         ),
-    ])
-}
-
-fn call_input(ids: BTreeMap<String, String>, input: RuntimeObject) -> RuntimeObject {
-    let ids = ids
-        .into_iter()
-        .map(|(name, id)| (name, RuntimeValue::String(id)))
-        .collect();
-    RuntimeObject::from([
-        ("ids".to_owned(), RuntimeValue::Object(ids)),
-        ("input".to_owned(), RuntimeValue::Object(input)),
     ])
 }
 

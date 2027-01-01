@@ -1,0 +1,64 @@
+const CLEARS: Bool;
+const LOWERS: Bool;
+const RAISES: Bool;
+type Version = 0..3;
+type Story = | Fresh | Deleted | Compacted | Late | Reborn
+struct Stored { zero: Bool, one: Bool, two: Bool }
+struct State { stored: Stored, marker: Int, erased: Int, latest: Int, story: Story }
+fn greatest(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+fn live(stored: Bool, version: Int, marker: Int) -> Bool { stored && version > marker }
+fn shown(s: Stored, marker: Int) -> Int {
+    if live(s.two, 2, marker) { 2 } else if live(s.one, 1, marker) { 1 }
+        else if live(s.zero, 0, marker) { 0 } else { -1 }
+}
+fn expected(latest: Int, erased: Int) -> Int { if latest > erased { latest } else { -1 } }
+impl State {
+    action init() -> State {
+        State { stored: Stored { zero: false, one: false, two: false },
+            marker: -1, erased: -1, latest: -1, story: Fresh }
+    }
+    action write(self, v: Version) -> State {
+        let s = self.stored;
+        let compacted = self.story == Compacted || self.story == Late;
+        State { stored: Stored { zero: s.zero || v == 0, one: s.one || v == 1, two: s.two || v == 2 },
+            marker: self.marker, erased: self.erased, latest: greatest(self.latest, v),
+            story: if !compacted { self.story } else if v > self.erased { Reborn } else { Late } }
+    }
+    action delete(self, v: Version) -> State {
+        State { stored: self.stored, marker: if LOWERS { v } else { greatest(self.marker, v) },
+            erased: greatest(self.erased, v), latest: self.latest, story: Deleted }
+    }
+    action compact(self) -> State {
+        let kept = shown(self.stored, self.marker);
+        State { stored: Stored { zero: kept == 0, one: kept == 1, two: kept == 2 },
+            marker: if CLEARS { -1 } else if RAISES { 2 } else { self.marker },
+            erased: self.erased, latest: self.latest,
+            story: if self.story == Deleted { Compacted } else { self.story } }
+    }
+    action next(self) -> State {
+        any { any v: Version { self.write(v) }, any v: Version { self.delete(v) }, self.compact() }
+    }
+    fn exact_marker(self) -> Bool { self.marker == self.erased }
+    fn answers(self) -> Bool {
+        shown(self.stored, self.marker) == expected(self.latest, self.erased)
+    }
+    fn kept(self, n: State) -> Bool { n.marker >= self.marker }
+    fn late_write() -> Temporal { possibly(fn(s: State) { s.story == Late && shown(s.stored, s.marker) == -1 }) }
+    fn late_zero() -> Temporal { possibly(fn(s: State) { s.story == Late && s.marker == 0 && s.stored.zero }) }
+    fn newer_write() -> Temporal { possibly(fn(s: State) { s.story == Reborn && shown(s.stored, s.marker) > s.erased }) }
+}
+model search_deletions {
+    const CLEARS = false;
+    const LOWERS = false;
+    const RAISES = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::exact_marker, State::answers];
+    inductive = [State::exact_marker, State::answers];
+    step_properties = [State::kept];
+    deadlock = false;
+}
+model deletion_paths { ..search_deletions; properties = [State::late_write, State::late_zero, State::newer_write]; }
+model cleared_marker { ..search_deletions; const CLEARS = true; invariants = [State::answers]; inductive = [State::answers]; step_properties = []; expect = invariant(State::answers); }
+model lowered_marker { ..search_deletions; const LOWERS = true; invariants = [State::answers]; inductive = [State::answers]; step_properties = []; expect = invariant(State::answers); }
+model raised_marker { ..search_deletions; const RAISES = true; invariants = [State::answers]; inductive = [State::answers]; step_properties = []; expect = invariant(State::answers); }

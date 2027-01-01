@@ -460,6 +460,7 @@ sources = [
     "crates/norn-cell-rivet/src/search_actor.rs",
     "crates/norn-cell/src/export.rs",
     "crates/norn-cell/src/lake_store/manifest.rs",
+    "crates/norn-cell/src/search/manifest.rs",
     "crates/norn-cell/src/search/scoring.rs",
     "crates/norn-cell/src/search/store.rs",
     "crates/norn-cell/src/search/types.rs",
@@ -473,11 +474,14 @@ units = [
     "crates/norn-cell/src/search/revision_core.rs",
     "crates/norn-cell/src/search/visibility_core.rs",
     "spock:projection",
+    "spock:prove:search-deletions",
 ]
 gap = "Index, incremental maintenance, top-k, aggregate and mirror observations at the authorized revision"
 
 [layers.derived.callers]
-"crates/norn-cell/src/search/revision_core.rs#selects_live_revision" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
+"crates/norn-cell/src/search/revision_core.rs#advance_deletion" = ["crates/norn-cell/src/search/manifest.rs::SearchManifest::record_tombstone", "crates/norn-cell/src/search/manifest.rs::recorded_deletions"]
+"crates/norn-cell/src/search/revision_core.rs#retains_deletion" = ["crates/norn-cell/src/search/manifest.rs::SearchManifest::validate_advance"]
+"crates/norn-cell/src/search/revision_core.rs#selects_live_revision" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized", "crates/norn-cell/src/search/store.rs::resolve_live_doc_refs"]
 "crates/norn-cell/src/search/visibility_core.rs#include_bound_document" = ["crates/norn-cell/src/search/scoring.rs::resolve_latest_authorized"]
 "crates/norn-cell/src/search/visibility_core.rs#scan_complete" = ["crates/norn-cell/src/search/scoring.rs::Bm25WandPlanner::can_prune"]
 "crates/norn-cell/src/search/visibility_core.rs#projected_fields_valid" = ["crates/norn-cell/src/search/types.rs::VisibilitySet::bind_projection"]
