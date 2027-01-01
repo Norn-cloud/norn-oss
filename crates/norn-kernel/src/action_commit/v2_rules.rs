@@ -6,6 +6,7 @@ use norn_checker::ifc::v2::{
     lattice::LabelCatalog,
     summary::{DeclassifyGuard, WriteTarget},
 };
+use norn_checker::judged_fields::JudgedFields;
 use norn_checker::v2_ext::coverage::{Sources, sources};
 use norn_checker::v2_ext::law_flow::{self, Bindings, Writes};
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
@@ -45,6 +46,8 @@ use super::values::{decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
 use norn_core::persisted::core;
 
+#[path = "v2_fits.rs"]
+mod fits;
 #[path = "v2_write_laws.rs"]
 mod write_laws;
 
@@ -57,6 +60,7 @@ pub struct V2Policy {
     pub objects: BTreeMap<ObjectTypeName, Vec<MarkingId>>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     field_types: BTreeMap<ObjectTypeName, BTreeMap<String, CoreType>>,
+    judged: JudgedFields,
     pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub declassifies: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
@@ -262,6 +266,7 @@ impl V2Policy {
         crate::normative::bind_norms(artifacts)?;
         let mut policy = Self {
             evidence_fields: super::review::evidence_fields(artifacts)?,
+            judged: JudgedFields::of_artifacts(artifacts),
             sources: sources(artifacts)
                 .map_err(|(id, path, code)| format!("{id}{path}: {code}"))?,
             ..Self::default()
@@ -871,6 +876,47 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Some(catalog.closed_label(self.policy.declared(start, read)?))
     }
 
+    fn stored_label(
+        &self,
+        catalog: &LabelCatalog,
+        path: &ReadPath,
+        (rows, links, traced): &Snapshot,
+    ) -> LabelExpr {
+        let every = || catalog.label(self.policy.markings.iter().map(|marking| &marking.id));
+        let label = self.path_label(catalog, path);
+        let parts = vec![LabelExpr::Static {
+            label: label.unwrap_or_else(|| every().unwrap_or_default()),
+        }];
+        occurrences(path, parts, rows, links, traced)
+    }
+
+    const fn fits<'f>(&'f self, types: &'f TypeCatalog<'f>) -> fits::Fits<'f> {
+        fits::Fits {
+            types,
+            policy: self.policy,
+            starts: &self.types,
+        }
+    }
+
+    pub(super) fn misread<'r>(
+        &self,
+        (types, catalog): (&TypeCatalog<'_>, &LabelCatalog),
+        rules: impl Iterator<Item = &'r Rule>,
+        snapshot: &Snapshot,
+    ) -> Vec<ImplicitRead> {
+        if self.policy.markings.is_empty() {
+            return Vec::new();
+        }
+        let fits = self.fits(types);
+        rules
+            .flat_map(|rule| fits.misread(rule))
+            .map(|path| ImplicitRead {
+                guard: ValueId::from_raw(0),
+                label: self.stored_label(catalog, path, snapshot),
+            })
+            .collect()
+    }
+
     fn declared(&self, path: &ReadPath) -> Option<BTreeSet<String>> {
         let start = self.types.get(path.alias.as_str())?;
         self.declared_from(start, (path.hops.as_slice(), path.property.as_str()))
@@ -1110,8 +1156,9 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     view: &View<'_, H>,
     writes: &[Rule],
     guards: &[Guard],
-    (governing, compared, (rows, links, traced), delta, bound): Facts<'_>,
+    (governing, compared, snapshot, delta, bound): Facts<'_>,
 ) -> Result<Summaries, Refused<H::Error>> {
+    let rows = &snapshot.0;
     let policy = view.policy;
     let declared: BTreeMap<&str, &MarkingIr> = policy
         .markings
@@ -1201,18 +1248,8 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
             refusals.push(part(rule, std::slice::from_ref(&target), member == "when"));
         }
     }
-    let every = catalog
-        .label(policy.markings.iter().map(|marking| &marking.id))
-        .unwrap_or_default();
     let guard = ValueId::from_raw(0);
-    let from_store = |path: &ReadPath| {
-        let parts = vec![LabelExpr::Static {
-            label: view
-                .path_label(catalog, path)
-                .unwrap_or_else(|| every.clone()),
-        }];
-        occurrences(path, parts, rows, links, traced)
-    };
+    let from_store = |path: &ReadPath| view.stored_label(catalog, path, snapshot);
     let mut implicit: Vec<ImplicitRead> = governing
         .iter()
         .map(|path| {
@@ -1260,6 +1297,18 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         guard,
         label: liveness,
     });
+    let fits = view.fits(types);
+    let has_markings = !policy.markings.is_empty();
+    let rules = decl.writes.iter().zip(writes).filter(|_| has_markings);
+    let told = rules.filter(|(write, rule)| {
+        let object_type = view.types.get(write.binding.as_str());
+        object_type.is_none_or(|held| fits.can_refuse(held, write.property.as_str(), rule))
+    });
+    let told = told.filter_map(|(write, _)| stored.get(&(write.binding.as_str(), &write.property)));
+    implicit.extend(told.flatten().map(|label| ImplicitRead {
+        guard,
+        label: label.clone(),
+    }));
     if let Some(rule) = flagged {
         return Err(typed(
             "ifc.v2.flow",
