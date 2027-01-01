@@ -216,6 +216,10 @@ pub(super) fn same_as_full_scan<'a>(
             let scanned = scanned(rows, &plan, &reads)?;
             let tally = store.permitted_tally(authority, reveals, &plan, reads)?;
             let kept = tally.is_some();
+            assert!(
+                kept || scanned.is_none() || !filled || at >= ALWAYS_KEPT,
+                "{plan:?} is not kept"
+            );
             let mut told = vec![tally];
             for (reader, authority, current) in beside {
                 let tally = reader.permitted_tally(authority, reveals, &plan, reads)?;
@@ -233,10 +237,7 @@ pub(super) fn same_as_full_scan<'a>(
                 match (tally, &scanned) {
                     (Some(tally), Some(scanned)) => same_totals(tally, scanned)?,
                     (Some(_), None) => return Err("a tally of values nobody can add".into()),
-                    (None, Some(_)) => {
-                        assert!(!filled || at >= ALWAYS_KEPT, "{plan:?} is not kept");
-                    }
-                    (None, None) => {}
+                    (None, _) => {}
                 }
             }
         }
