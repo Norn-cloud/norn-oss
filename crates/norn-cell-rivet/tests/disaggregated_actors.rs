@@ -518,6 +518,13 @@ async fn assert_search_revocation_and_compaction(
     let after_compact = svc.governed_query(query, &viewer_headers).await?;
     assert_eq!(after_compact.total_hits, 3);
 
+    assert_late_writes_keep_the_deletion(svc, update).await
+}
+
+async fn assert_late_writes_keep_the_deletion(
+    svc: &SearchActorService,
+    mut update: SearchIndexRequest,
+) -> Result<()> {
     update.frontier_commit_seq = 2;
     update.tombstones.clear();
     for (segment, version, live) in [("seg-late", 1, 4), ("seg-newer", 2, 5)] {
