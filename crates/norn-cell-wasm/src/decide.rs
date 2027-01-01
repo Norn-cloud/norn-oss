@@ -300,7 +300,7 @@ fn run<H: CellHost + ?Sized>(
     let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(stop_refusal)?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
-    check_named((ctx.defs, action), catalog, &after, &rows)?;
+    check_fields((ctx.defs, action), catalog, &after, &rows)?;
     let write_laws = evaluate_write_laws(ctx, &clearance, &after, &rows)?;
     let final_admitted = if write_laws.is_empty() {
         admitted
@@ -548,7 +548,7 @@ fn evaluate_law(law: &LocalLaw, values: &RuntimeObject) -> Evaluated {
     }
 }
 
-fn check_named(
+fn check_fields(
     (defs, action): (&Definitions, &Action),
     catalog: Option<&TypeCatalog<'_>>,
     after: &BTreeMap<&str, RuntimeObject>,
@@ -572,19 +572,14 @@ fn check_named(
             }
             continue;
         };
-        let lookup = |id: &str| defs.types.get(&(name.clone(), id.to_owned()));
+        let lookup = |id: &str| defs.field_type(name, id);
         if (declared.is_none() && !catalog.contains(name))
-            || !catalog.named_fields_in_range(
-                name,
-                (values, &kept),
-                declared,
-                declared.map(|_| &lookup),
-            )
+            || !catalog.fields_in_range(name, (values, &kept), declared, declared.map(|_| &lookup))
         {
             return Err(Box::new(fail(
                 "core.out_of_range",
                 RefusalCategory::Precondition,
-                "a named property is outside its contract",
+                "a field is outside its stated limits",
             )));
         }
     }

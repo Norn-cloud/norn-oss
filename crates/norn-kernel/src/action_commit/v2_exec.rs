@@ -1018,7 +1018,7 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
-        policy.check_named(catalog, &pending, |key, id, value| {
+        policy.check_fields(catalog, &pending, |key, id, value| {
             let unwritten = !owned.rows.iter().any(|row| row.key == *key)
                 && written_props
                     .get(key)
