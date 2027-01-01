@@ -22,12 +22,12 @@ struct Held {
     settled: bool,
 }
 
-pub(crate) struct HeldTime {
+pub(crate) struct HeldTime<'a> {
     before: Option<Held>,
-    on_this_thread: PhantomData<*const ()>,
+    on_this_thread: PhantomData<(&'a ManualClock, *const ())>,
 }
 
-impl Drop for HeldTime {
+impl Drop for HeldTime<'_> {
     fn drop(&mut self) {
         let held = HELD.get();
         let goes_on = held.map(|held| held.place) == self.before.map(|before| before.place);
@@ -50,7 +50,7 @@ impl ManualClock {
     }
 
     #[must_use]
-    pub(crate) fn hold(&self) -> HeldTime {
+    pub(crate) fn hold(&self) -> HeldTime<'_> {
         let held = self.held().unwrap_or_else(|| Held {
             place: self.place(),
             at: self.now(),
@@ -74,6 +74,10 @@ impl ManualClock {
         held.at
     }
 
+    pub(crate) fn present(&self) -> LogicalTime {
+        LogicalTime::from_millis(self.0.load(Ordering::SeqCst))
+    }
+
     fn held(&self) -> Option<Held> {
         HELD.get().filter(|held| held.place == self.place())
     }
@@ -85,10 +89,7 @@ impl ManualClock {
 
 impl Clock for ManualClock {
     fn now(&self) -> LogicalTime {
-        self.held().map_or_else(
-            || LogicalTime::from_millis(self.0.load(Ordering::SeqCst)),
-            |held| held.at,
-        )
+        self.held().map_or_else(|| self.present(), |held| held.at)
     }
 }
 

@@ -517,15 +517,15 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn advance_clock(&self, delta_ms: u64) -> u64 {
-        let next = self.clock.now().as_millis().saturating_add(delta_ms);
+        let next = self.clock.present().as_millis().saturating_add(delta_ms);
         self.clock.advance_to(next);
-        self.clock.now().as_millis()
+        self.clock.present().as_millis()
     }
 
     #[must_use]
     pub fn advance_clock_to(&self, target_ms: u64) -> u64 {
         self.clock.advance_to(target_ms);
-        self.clock.now().as_millis()
+        self.clock.present().as_millis()
     }
 
     pub fn next_due_timer(&self) -> Result<Option<u64>, Refusal> {

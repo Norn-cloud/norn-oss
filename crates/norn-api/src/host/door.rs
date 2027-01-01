@@ -17,6 +17,9 @@ use crate::policy::{self, LocalActor, PolicyObjectAccess};
 use crate::principal::is_reserved_principal;
 use crate::refusal::{Refusal, codes};
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod law;
+
 const EMERGENCY_MS: u64 = 8 * 60 * 60 * 1_000;
 const LONGEST_ENTRY_TEXT: usize = 500;
 

@@ -2393,7 +2393,9 @@ fn relabelling(key: &str) -> Value {
     json!({"ids": {"card": "c1"}, "input": {"label": key}, "idempotencyKey": key})
 }
 
-fn leaving(days: std::ops::Range<u64>) -> Result<(Vec<Value>, Vec<FactWriteRow>), Failure> {
+fn leaving_and_joining(
+    days: std::ops::Range<u64>,
+) -> Result<(Vec<Value>, Vec<FactWriteRow>), Failure> {
     let mut documents: Vec<Value> = serde_json::from_str(include_str!("fixtures/members.json"))?;
     documents.push(declaration("1.0.0", &["active"], &["keeper"], &[]));
     let mut rows = vec![
@@ -2402,16 +2404,19 @@ fn leaving(days: std::ops::Range<u64>) -> Result<(Vec<Value>, Vec<FactWriteRow>)
     ];
     for day in days {
         let at = DEFAULT_LOCAL_CLOCK_MS.saturating_add(day.saturating_mul(DAY_MS));
-        rows.push(put_row(
-            MEMBER,
-            &format!("m{day}"),
-            [
-                ("person", format!("user:m{day}").as_str().into()),
-                ("role", "clerk".into()),
-                ("status", "active".into()),
-                ("ends", day_in(at, ZONE)?.as_str().into()),
-            ],
-        ));
+        let tomorrow = at.saturating_add(DAY_MS);
+        for (name, limit, on) in [("m", "ends", at), ("j", "starts", tomorrow)] {
+            rows.push(put_row(
+                MEMBER,
+                &format!("{name}{day}"),
+                [
+                    ("person", format!("user:{name}{day}").as_str().into()),
+                    ("role", "clerk".into()),
+                    ("status", "active".into()),
+                    (limit, day_in(on, ZONE)?.as_str().into()),
+                ],
+            ));
+        }
     }
     Ok((documents, rows))
 }
@@ -2423,7 +2428,7 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
     let stored = directory.path().join("sample.sqlite");
     let now = DEFAULT_LOCAL_CLOCK_MS;
     let days = 0_u64..6;
-    let (documents, rows) = leaving(days.clone())?;
+    let (documents, rows) = leaving_and_joining(days.clone())?;
     let batch = writes(demo_scope().key(), now.saturating_add(10), rows);
     filled(&stored, &documents, &batch)?;
     let native = NativeEngine::open_unsynced(&stored, StoreOptions::default())?;
@@ -2445,7 +2450,8 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
     let saving = Some(("POST", SAVING.to_owned()));
     let nothing = Some(("GET", "/v1/nothing".to_owned()));
     for day in days {
-        let actor = person(&format!("m{day}")).attested();
+        let joins = tc.draw(gs::booleans());
+        let actor = person(&format!("{}{day}", if joins { "j" } else { "m" })).attested();
         let at = tc.draw(crate::ints(0, routes.len().saturating_add(4)));
         let route = routes.get(at).unwrap_or(&saving);
         let saves = *route == saving;
@@ -2458,19 +2464,16 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
             (answer, next_day.asked.get())
         };
         let (before, _statements) = ask(route, "before");
-        if saves
+        let answers = saves
             || route.as_ref().is_some_and(|(method, path)| {
                 *method == "GET" && path.starts_with("/v1/objects/sample.Card")
-            })
-        {
-            assert_eq!(before.0, 200, "{route:?} {before:?}");
-        }
+            });
         let (again, statements) = ask(route, "before");
         assert!(!reads || before == again, "{route:?} {before:?} {again:?}");
         let (_missing, admission) = ask(&nothing, "");
         let last = if reads {
             statements.saturating_sub(1)
-        } else if saves {
+        } else if saves && !joins {
             admission
         } else {
             0
@@ -2480,13 +2483,23 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
         let (during, _statements) = ask(route, if reads { "before" } else { "during" });
         assert_eq!(next_day.comes_at.take(), None, "{route:?} {comes_at}");
         let (after, _statements) = ask(route, "after");
+        let (inside, outside) = if joins {
+            (&after, &before)
+        } else {
+            (&before, &after)
+        };
+        assert!(!answers || inside.0 == 200, "{route:?} {inside:?}");
         if route.is_some() {
-            assert_eq!(after.0, 403, "{route:?} {after:?}");
-            assert!(after.1.contains("authz.no_active_access"), "{after:?}");
+            assert_eq!(outside.0, 403, "{route:?} {outside:?}");
+            assert!(outside.1.contains("authz.no_active_access"), "{outside:?}");
         }
         assert_ne!(before, after, "{route:?}");
         let wanted = if reads { &before } else { &after };
-        assert_eq!(&during, wanted, "{route:?} {comes_at} of {statements}");
+        if saves && joins {
+            assert_eq!(during.0, wanted.0, "{route:?} {during:?}");
+        } else {
+            assert_eq!(&during, wanted, "{route:?} {comes_at} of {statements}");
+        }
     }
     Ok(())
 }
@@ -2511,7 +2524,7 @@ fn last_of_the_day() -> Result<u64, Failure> {
 fn both_answers(ahead: u64, installs: u64) -> Result<(u16, u16), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("sample.sqlite");
-    let (documents, rows) = leaving(0..1)?;
+    let (documents, rows) = leaving_and_joining(0..1)?;
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     filled(&stored, &documents, &writes(demo_scope().key(), time, rows))?;
     let runtime = opened(&stored, &[])?;

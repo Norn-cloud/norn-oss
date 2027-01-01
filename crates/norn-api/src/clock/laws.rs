@@ -27,7 +27,7 @@ fn a_held_time_stays_for_its_own_thread_and_clock_until_it_is_let_go(tc: TestCas
     let clocks = [ManualClock::at(10), ManualClock::at(20)];
     let mut present = [10_u64, 20];
     let mut kept: Vec<Kept> = Vec::new();
-    let mut held: Vec<HeldTime> = Vec::new();
+    let mut held: Vec<HeldTime<'_>> = Vec::new();
     for _ in 0..tc.draw(ints(1, 24_usize)) {
         let which = tc.draw(ints(0, 1_usize));
         let time = tc.draw(ints(0, 60_u64));
@@ -82,6 +82,8 @@ fn a_held_time_stays_for_its_own_thread_and_clock_until_it_is_let_go(tc: TestCas
                 assert_eq!(told.as_millis(), wanted, "{step:?} {which} {time}");
             }
         }
+        let told = clocks.each_ref().map(|clock| clock.present().as_millis());
+        assert_eq!(told, present, "{step:?} {which} {time}");
         let now = || clocks.each_ref().map(|clock| clock.now().as_millis());
         let mut here = present;
         if let Some(last) = kept.last() {
