@@ -162,6 +162,13 @@
     "proof:quarantine_is_monotone_when_adding_subject": "proof fn quarantine_is_monotone_when_adding_subject(\n        object_type: Seq<char>,\n        chain: Seq<String>,\n        aliases: Seq<&str>,\n        subjects: Seq<String>,\n        added: String,\n    )\n        ensures\n            any_subject_applies(object_type, chain, aliases, subjects)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),\n            subject_applies(object_type, chain, aliases, added@)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),",
     "quarantined_for_subjects": "result => ensures\n    result == any_subject_applies(object_type@, chain@, aliases@, subjects@),"
   },
+  "crates/norn-cell/src/search/bits_core.rs": {
+    "@specification": "PENDING",
+    "has_bit": "result => ensures\n    result == (bit < 64 && marked(word, bit)),",
+    "in_both": "result => ensures\n    forall |bit: u64| bit < 64 ==> #[trigger] marked(result, bit) == (marked(left, bit) && marked(right, bit)),",
+    "in_either": "result => ensures\n    forall |bit: u64| bit < 64 ==> #[trigger] marked(result, bit) == (marked(left, bit) || marked(right, bit)),",
+    "with_bit": "result => ensures\n    forall |other: u64| other < 64 ==> #[trigger] marked(result, other) == (marked(word, other) || other == bit),"
+  },
   "crates/norn-cell/src/search/revision_core.rs": {
     "@specification": "c0272800d9e7964364e5b0f74c3d1adc787d0595a23e63d04405a12e0789acc6",
     "advance_deletion": "result => ensures\n    keeps_deletion(prior, Some(result)),\n    result >= deleted,\n    result == deleted || prior == Some(result),",
