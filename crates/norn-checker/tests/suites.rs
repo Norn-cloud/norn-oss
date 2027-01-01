@@ -18,6 +18,7 @@ mod extension_scope;
 #[path = "incremental.rs"]
 mod incremental;
 mod inherited_rules;
+mod interface_links;
 #[path = "support/ir_fixture.rs"]
 mod ir_fixture;
 mod law_preservation;

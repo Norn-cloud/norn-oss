@@ -523,7 +523,7 @@ impl RuleContracts {
         Some(found)
     }
 
-    fn contracts_of(&self, owner: &str) -> Vec<&InterfaceDef> {
+    pub(crate) fn contracts_of(&self, owner: &str) -> Vec<&InterfaceDef> {
         let lookup = |name: &InterfaceName| self.interfaces.get(name);
         if let Some(interface) = lookup(&InterfaceName(owner.to_owned())) {
             return interface.contract_owners(lookup);

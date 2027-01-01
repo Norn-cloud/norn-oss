@@ -213,6 +213,16 @@
           ],
           "tests": "suites::linked_laws::",
           "source": "crates/norn-cell/tests/linked_laws.rs"
+        },
+        "interface_links": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "interface_links::",
+          "source": "crates/norn-checker/src/v2_ext/interface_links.rs"
         }
       },
       "faults": {
@@ -1826,6 +1836,54 @@
               "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
               "before": "others.iter().any(|other| other.key == row.key)",
               "after": "others.iter().any(|other| other.key == row.key && row.name.is_empty())"
+            }
+          ]
+        },
+        "missing-interface-link-is-accepted": {
+          "suite": "interface_links",
+          "test": "a_link_stays_within_the_link_its_interface_asks_for",
+          "failure": "the type is judged: Direct None",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "if asked.ends.required && holder.form == \"objectType\" {",
+              "after": "if asked.ends.required && holder.form == \"interface\" {"
+            }
+          ]
+        },
+        "interface-link-to-many-is-accepted": {
+          "suite": "interface_links",
+          "test": "a_link_stays_within_the_link_its_interface_asks_for",
+          "failure": "the type is judged: Direct Some(Own) sample.Item sample.Item 1 0",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "(self.to_one || !asked.to_one)",
+              "after": "(self.to_one || !asked.to_one || asked.to_one)"
+            }
+          ]
+        },
+        "interface-target-needs-the-same-name": {
+          "suite": "interface_links",
+          "test": "a_link_stays_within_the_link_its_interface_asks_for",
+          "failure": "the type is judged: Direct Some(Own) sample.SubTag sample.Tag",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": ".any(|contract| contract.name.as_str() == asked)",
+              "after": ".any(|contract| contract.name.as_str() == target && target == asked)"
+            }
+          ]
+        },
+        "disjoint-interfaces-count-one-way": {
+          "suite": "interface_links",
+          "test": "nothing_has_two_disjoint_interfaces",
+          "failure": "both at once: 1 ",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "if contracts.contains_key(other) && told.insert(pair) {",
+              "after": "if *one > other && contracts.contains_key(other) && told.insert(pair) {"
             }
           ]
         }

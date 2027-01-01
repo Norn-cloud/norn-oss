@@ -453,6 +453,7 @@ pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Di
                         | crate::object_types::codes::INTERFACE_PROPERTY_TYPE_MISMATCH
                         | crate::object_types::codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY
                 )
+                || crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.code.as_str())
                 || STATE_FINDINGS.contains(&diagnostic.code.as_str())
                 || diagnostic.witness.is_some())
             .then(|| diagnostic.message.clone()),

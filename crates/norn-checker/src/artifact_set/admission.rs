@@ -219,6 +219,7 @@ impl<'a> SetPasses<'a> {
         early.extend(observe.run(CheckPhase::V2Programs, || {
             let mut findings = crate::v2_ext::check_all_scoped(artifacts, base, views);
             findings.extend(crate::v2_ext::standing_laws::check(artifacts, base));
+            findings.extend(crate::v2_ext::interface_links::check(artifacts, base));
             findings
         }));
         early.extend(observe.when(

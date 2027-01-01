@@ -38,6 +38,7 @@ pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
 mod fuel;
 mod goal;
+pub(crate) mod interface_links;
 pub mod interfaces;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
@@ -103,6 +104,12 @@ pub mod codes {
         MARKING_UNKNOWN,
     ];
     pub const LAW_NOT_APPLIED: &str = "law.validation.not_applied";
+    pub const INTERFACE_NOT_MET: [&str; 4] = [
+        crate::interfaces::codes::DISJOINT_VIOLATION,
+        crate::object_types::codes::INTERFACE_LINK_TARGET_MISMATCH,
+        crate::object_types::codes::INTERFACE_LINK_WIDENS_CARDINALITY,
+        crate::object_types::codes::MISSING_INTERFACE_LINK,
+    ];
     pub const MC_CLAIM_FAULT: &str = "v2.mc.claim_fault";
     pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
     pub const MC_STRANDED_LINEAR: &str = "v2.mc.stranded_linear";
