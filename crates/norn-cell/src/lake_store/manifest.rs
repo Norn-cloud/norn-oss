@@ -466,6 +466,192 @@ impl ColumnBounds {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundsPredicate {
+    Eq(BoundScalar),
+    Lt(BoundScalar),
+    Le(BoundScalar),
+    Gt(BoundScalar),
+    Ge(BoundScalar),
+    IsNull,
+    IsNotNull,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedBounds {
+    row_count: u64,
+    columns: BTreeMap<String, ColumnBounds>,
+}
+
+impl VerifiedBounds {
+    pub fn compute_from_columns(
+        row_count: u64,
+        columns: &BTreeMap<String, Vec<Option<BoundScalar>>>,
+    ) -> Result<Self, LakeStoreError> {
+        let mut verified = BTreeMap::new();
+        for (column, values) in columns {
+            validate_ascii_token(column, "verified_bounds.column")?;
+            let actual_rows = u64::try_from(values.len()).map_err(|_err| {
+                LakeStoreError::InvalidManifest(format!("bounds.{column} row count overflows u64"))
+            })?;
+            if actual_rows != row_count {
+                return Err(LakeStoreError::InvalidManifest(format!(
+                    "bounds.{column} has {actual_rows} rows, expected {row_count}"
+                )));
+            }
+            let bounds = compute_column_bounds(column, values)?;
+            bounds.validate(column, row_count)?;
+            verified.insert(column.clone(), bounds);
+        }
+        Ok(Self {
+            row_count,
+            columns: verified,
+        })
+    }
+
+    pub fn verify_against_columns(
+        declared: &BTreeMap<String, ColumnBounds>,
+        row_count: u64,
+        actual_columns: &BTreeMap<String, Vec<Option<BoundScalar>>>,
+    ) -> Result<Self, LakeStoreError> {
+        let actual = Self::compute_from_columns(row_count, actual_columns)?;
+        for (column, decl) in declared {
+            decl.validate(column, row_count)?;
+            let observed = actual.columns.get(column).ok_or_else(|| {
+                LakeStoreError::InvalidManifest(format!(
+                    "bounds.{column} declared in manifest is missing from segment data"
+                ))
+            })?;
+            verify_declared_encloses(column, decl, observed)?;
+        }
+        Ok(actual)
+    }
+
+    #[must_use]
+    pub const fn row_count(&self) -> u64 {
+        self.row_count
+    }
+
+    #[must_use]
+    pub fn column(&self, name: &str) -> Option<&ColumnBounds> {
+        self.columns.get(name)
+    }
+
+    pub fn may_satisfy(
+        &self,
+        column: &str,
+        predicate: &BoundsPredicate,
+    ) -> Result<bool, LakeStoreError> {
+        let Some(bounds) = self.columns.get(column) else {
+            return Ok(true);
+        };
+        match predicate {
+            BoundsPredicate::IsNull => Ok(bounds.null_count > 0),
+            BoundsPredicate::IsNotNull => Ok(bounds.null_count < self.row_count),
+            BoundsPredicate::Eq(value) => {
+                value.validate(column)?;
+                let Some(range) = &bounds.range else {
+                    return Ok(false);
+                };
+                Ok(range.min.try_cmp(value, column)? != Ordering::Greater
+                    && range.max.try_cmp(value, column)? != Ordering::Less)
+            }
+            BoundsPredicate::Lt(value) => {
+                value.validate(column)?;
+                let Some(range) = &bounds.range else {
+                    return Ok(false);
+                };
+                Ok(range.min.try_cmp(value, column)? == Ordering::Less)
+            }
+            BoundsPredicate::Le(value) => {
+                value.validate(column)?;
+                let Some(range) = &bounds.range else {
+                    return Ok(false);
+                };
+                Ok(range.min.try_cmp(value, column)? != Ordering::Greater)
+            }
+            BoundsPredicate::Gt(value) => {
+                value.validate(column)?;
+                let Some(range) = &bounds.range else {
+                    return Ok(false);
+                };
+                Ok(range.max.try_cmp(value, column)? == Ordering::Greater)
+            }
+            BoundsPredicate::Ge(value) => {
+                value.validate(column)?;
+                let Some(range) = &bounds.range else {
+                    return Ok(false);
+                };
+                Ok(range.max.try_cmp(value, column)? != Ordering::Less)
+            }
+        }
+    }
+}
+
+fn compute_column_bounds(
+    column: &str,
+    values: &[Option<BoundScalar>],
+) -> Result<ColumnBounds, LakeStoreError> {
+    let mut null_count = 0_u64;
+    let mut min: Option<BoundScalar> = None;
+    let mut max: Option<BoundScalar> = None;
+    for entry in values {
+        let Some(scalar) = entry else {
+            null_count = null_count.saturating_add(1);
+            continue;
+        };
+        scalar.validate(column)?;
+        if let (Some(lo), Some(hi)) = (&mut min, &mut max) {
+            if scalar.try_cmp(lo, column)? == Ordering::Less {
+                lo.clone_from(scalar);
+            }
+            if scalar.try_cmp(hi, column)? == Ordering::Greater {
+                hi.clone_from(scalar);
+            }
+        } else {
+            min = Some(scalar.clone());
+            max = Some(scalar.clone());
+        }
+    }
+    let range = match (min, max) {
+        (Some(lo), Some(hi)) => Some(ColumnRange { min: lo, max: hi }),
+        _ => None,
+    };
+    Ok(ColumnBounds { range, null_count })
+}
+
+fn verify_declared_encloses(
+    column: &str,
+    declared: &ColumnBounds,
+    observed: &ColumnBounds,
+) -> Result<(), LakeStoreError> {
+    if declared.null_count != observed.null_count {
+        return Err(LakeStoreError::InvalidManifest(format!(
+            "bounds.{column} declared null_count {} disagrees with observed {}",
+            declared.null_count, observed.null_count
+        )));
+    }
+    match (&declared.range, &observed.range) {
+        (None, None) => Ok(()),
+        (Some(decl), Some(obs)) => {
+            if decl.min.try_cmp(&obs.min, column)? == Ordering::Greater {
+                return Err(LakeStoreError::InvalidManifest(format!(
+                    "bounds.{column} declared min excludes observed minimum"
+                )));
+            }
+            if decl.max.try_cmp(&obs.max, column)? == Ordering::Less {
+                return Err(LakeStoreError::InvalidManifest(format!(
+                    "bounds.{column} declared max excludes observed maximum"
+                )));
+            }
+            Ok(())
+        }
+        (Some(_), None) | (None, Some(_)) => Err(LakeStoreError::InvalidManifest(format!(
+            "bounds.{column} declared range presence disagrees with observed data"
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SegmentLayout {

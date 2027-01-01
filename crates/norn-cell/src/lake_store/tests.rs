@@ -652,3 +652,147 @@ fn streaming_sidecar_hasher_matches_inline_oracle_and_refuses_tampering() {
         ));
     });
 }
+
+#[test]
+fn verified_bounds_reject_forged_bounds_and_prune_soundly() {
+    use super::{BoundsPredicate, VerifiedBounds};
+
+    let mut actual = BTreeMap::new();
+    actual.insert(
+        "amount".to_owned(),
+        vec![
+            Some(BoundScalar::Int(10)),
+            None,
+            Some(BoundScalar::Int(50)),
+            Some(BoundScalar::Int(25)),
+        ],
+    );
+    actual.insert("empty_col".to_owned(), vec![None, None, None, None]);
+
+    let valid_declared = BTreeMap::from([(
+        "amount".to_owned(),
+        ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Int(0),
+                max: BoundScalar::Int(100),
+            }),
+            null_count: 1,
+        },
+    )]);
+    let verified =
+        VerifiedBounds::verify_against_columns(&valid_declared, 4, &actual).expect("valid bounds");
+    assert_eq!(verified.row_count(), 4);
+    assert_eq!(
+        verified.column("amount"),
+        Some(&ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Int(10),
+                max: BoundScalar::Int(50),
+            }),
+            null_count: 1,
+        })
+    );
+
+    assert!(
+        !verified
+            .may_satisfy("amount", &BoundsPredicate::Eq(BoundScalar::Int(5)))
+            .expect("eq")
+    );
+    assert!(
+        verified
+            .may_satisfy("amount", &BoundsPredicate::Eq(BoundScalar::Int(25)))
+            .expect("eq")
+    );
+    assert!(
+        !verified
+            .may_satisfy("amount", &BoundsPredicate::Lt(BoundScalar::Int(10)))
+            .expect("lt")
+    );
+    assert!(
+        verified
+            .may_satisfy("amount", &BoundsPredicate::Le(BoundScalar::Int(10)))
+            .expect("le")
+    );
+    assert!(
+        !verified
+            .may_satisfy("amount", &BoundsPredicate::Gt(BoundScalar::Int(50)))
+            .expect("gt")
+    );
+    assert!(
+        verified
+            .may_satisfy("amount", &BoundsPredicate::Ge(BoundScalar::Int(50)))
+            .expect("ge")
+    );
+    assert!(
+        verified
+            .may_satisfy("amount", &BoundsPredicate::IsNull)
+            .expect("null")
+    );
+    assert!(
+        verified
+            .may_satisfy("amount", &BoundsPredicate::IsNotNull)
+            .expect("not null")
+    );
+    assert!(
+        verified
+            .may_satisfy("empty_col", &BoundsPredicate::IsNull)
+            .expect("null")
+    );
+    assert!(
+        !verified
+            .may_satisfy("empty_col", &BoundsPredicate::IsNotNull)
+            .expect("not null")
+    );
+    assert!(
+        !verified
+            .may_satisfy("empty_col", &BoundsPredicate::Eq(BoundScalar::Int(0)))
+            .expect("eq")
+    );
+    assert!(
+        verified
+            .may_satisfy("unknown_col", &BoundsPredicate::Eq(BoundScalar::Int(999)))
+            .expect("fail-safe")
+    );
+
+    let forged_max = BTreeMap::from([(
+        "amount".to_owned(),
+        ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Int(10),
+                max: BoundScalar::Int(49),
+            }),
+            null_count: 1,
+        },
+    )]);
+    assert!(matches!(
+        VerifiedBounds::verify_against_columns(&forged_max, 4, &actual),
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
+
+    let forged_nulls = BTreeMap::from([(
+        "amount".to_owned(),
+        ColumnBounds {
+            range: Some(ColumnRange {
+                min: BoundScalar::Int(10),
+                max: BoundScalar::Int(50),
+            }),
+            null_count: 0,
+        },
+    )]);
+    assert!(matches!(
+        VerifiedBounds::verify_against_columns(&forged_nulls, 4, &actual),
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
+
+    let missing_col = BTreeMap::from([(
+        "ghost".to_owned(),
+        ColumnBounds {
+            range: None,
+            null_count: 4,
+        },
+    )]);
+    assert!(matches!(
+        VerifiedBounds::verify_against_columns(&missing_col, 4, &actual),
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
+}
