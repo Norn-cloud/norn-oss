@@ -20,6 +20,9 @@ mod exact_values;
 mod fork_reopen;
 #[path = "../tests/held_texts.rs"]
 mod held_texts;
+#[cfg(feature = "native")]
+#[path = "../tests/interrupted_saves.rs"]
+mod interrupted_saves;
 #[path = "../tests/kept_counts.rs"]
 mod kept_counts;
 #[path = "../tests/ledger_export.rs"]
