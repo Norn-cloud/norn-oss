@@ -75,7 +75,7 @@ jobs:
               folder.mkdir()
               file = folder / "unit.rs"
               file.write_text(text, encoding="utf-8")
-              run = subprocess.run(["verus", "--crate-type=lib", "--edition=2024", "--no-cheating", "--multiple-errors=8", str(file)],
+              run = subprocess.run(["verus", "--crate-type=lib", "--edition=2024", "--no-cheating", "-Zcrate-attr=verus::untrusted", str(file)],
                                    capture_output=True, text=True, cwd=folder)
               return run.returncode, run.stdout + run.stderr
           jobs = []
