@@ -641,9 +641,10 @@ fn a_list_that_changed_after_it_was_read_stops_the_save() -> TestResult {
         let mut cell = Stock::of(1, &[open(1), open(1)]).stocked(&definitions, Stored::OnMember)?;
         let set = |cell: &mut Cell, wanted: usize| -> TestResult {
             let held = sources(cell)?;
-            for (at, key) in keys.into_iter().enumerate() {
+            let wanted = [wanted % 2 == 1, wanted / 2 == 1];
+            for (key, wanted) in keys.into_iter().zip(wanted) {
                 let edge = held.iter().find(|held| held.key.source.key == key);
-                let mutation = match (edge.is_some(), (wanted >> at) % 2 == 1) {
+                let mutation = match (edge.is_some(), wanted) {
                     (true, false) => LinkMutation::Remove,
                     (false, true) => LinkMutation::Add {
                         values: JsonObject::new(),
@@ -961,6 +962,39 @@ fn a_marking_on_one_record_counts_when_the_law_reads_it() -> TestResult {
         }
         let told = if read { 1 } else { 2 };
         assert_eq!(answers.len(), told, "{record} {field} {sum:?} {answers:?}");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_hidden_value_that_a_save_writes_again_does_not_change_the_answer() -> TestResult {
+    let definitions = definitions(false, Stored::OnMember);
+    let steps = [
+        (Step::Total(1), "bin", [(1, 1), (2, 1)]),
+        (Step::Note(1), "c0", [(1, 1), (1, 2)]),
+    ];
+    let domain = steps
+        .into_iter()
+        .flat_map(|step| SUMS.map(|sum| (step, sum)));
+    check_oracle(domain, |((step, record, stored), sum)| {
+        let policy = policy_of(&definitions, sum.law(BIN)?)?;
+        let mut answers = BTreeSet::new();
+        for (total, note) in stored {
+            let cell = Stock::of(total, &[open(note)]).stocked(&definitions, Stored::OnMember)?;
+            let model = cell.owner().model().clone();
+            let mut marked = Raced {
+                cell,
+                before_commit: Vec::new(),
+                marked: Some((record, "note")),
+            };
+            let (action, ids) = saving(step)?;
+            let input = json!({"ids": ids, "input": {"qty": 1}});
+            let given = (&model.action_catalog(), input);
+            answers.insert(commit_given(&mut marked, &policy, ("pick", action), given)?);
+        }
+        assert_eq!(answers.len(), 1, "{step:?} {sum:?} {answers:?}");
+        let refused = answers.iter().all(Result::is_err);
+        assert!(refused, "{step:?} {sum:?} {answers:?}");
         Ok(())
     })
 }

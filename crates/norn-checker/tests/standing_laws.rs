@@ -48,8 +48,11 @@ fn shapes() -> impl Iterator<Item = Shape> {
 }
 
 impl Shape {
-    const fn has(self, bit: usize) -> bool {
-        self.bits & (1 << bit) != 0
+    const fn has(self, bit: u32) -> bool {
+        match self.bits.checked_shr(bit) {
+            Some(rest) => rest % 2 == 1,
+            None => false,
+        }
     }
 
     const fn integrity(self) -> bool {

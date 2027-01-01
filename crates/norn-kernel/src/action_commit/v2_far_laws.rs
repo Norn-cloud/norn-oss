@@ -155,8 +155,26 @@ impl super::V2Policy {
         reads
             .filter(|read| self.can_be(reached).any(|held| read.ends_at(held)))
             .flat_map(|read| &read.fields)
+            .chain(self.listed_fields(reached))
             .map(String::as_str)
             .collect()
+    }
+
+    #[must_use]
+    pub fn types_read_from_afar(&self) -> BTreeSet<&ObjectTypeName> {
+        let reads = self.far_laws.iter().flat_map(|law| &law.reads);
+        let reached = reads
+            .flat_map(|read| &read.hops)
+            .flat_map(|hop| &hop.reached);
+        let reached: BTreeSet<_> = reached.collect();
+        let mut named = reached.clone();
+        named.extend(
+            self.types
+                .iter()
+                .filter(|(_, held)| held.iter().any(|held| reached.contains(held)))
+                .map(|(name, _)| name),
+        );
+        named
     }
 
     pub(super) fn read_from_afar(&self, held: &ObjectTypeName) -> bool {

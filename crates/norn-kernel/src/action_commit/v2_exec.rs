@@ -864,8 +864,9 @@ where
     )?;
     owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
     let rows = owned.others().into_iter().map(|row| &row.key.object_type);
-    let whole: BTreeSet<_> = rows.chain(owned.replaced()).collect();
+    let whole: BTreeSet<_> = rows.collect();
     let touched = governed.iter().map(|row| &row.key.object_type);
+    let touched = touched.chain(owned.replaced());
     let listed = policy.lists_touched(labels, touched.chain(whole.iter().copied()))?;
     let stored = |name: &str| {
         let mut rows = bound.iter().filter(|row| row.state.exists());
@@ -885,6 +886,7 @@ where
             .linked()
             .filter_map(|(binding, link)| Some((stored(binding)?, link)))
             .chain(implied)
+            .chain(owned.lists.iter().map(|(held, list)| (held, list.as_str())))
             .collect(),
     };
     let far = policy.far_laws_touched(labels, &touched);

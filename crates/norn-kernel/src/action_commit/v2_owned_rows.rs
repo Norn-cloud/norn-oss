@@ -81,6 +81,7 @@ pub(super) struct Owned {
     implicit: Vec<LabelExpr>,
     pub(super) through: Vec<ReadPath>,
     parents: BTreeSet<String>,
+    pub(super) lists: BTreeSet<(ObjectTypeName, String)>,
     staged: (Vec<FactWrite>, Vec<LinkWrite>),
 }
 
@@ -103,6 +104,7 @@ impl Owned {
             implicit: Vec::new(),
             through: Vec::new(),
             parents: BTreeSet::new(),
+            lists: BTreeSet::new(),
             staged: (Vec::new(), Vec::new()),
         };
         let mut total_inputs = 0_usize;
@@ -122,6 +124,8 @@ impl Owned {
             if !sources.insert((parent.key.clone(), decl.collection.clone())) {
                 return Err(unwired(&format!("{} is replaced twice", decl.collection)));
             }
+            let list = (parent.key.object_type.clone(), decl.collection.clone());
+            owned.lists.insert(list);
             let ends = [&parent.key.object_type, &decl.child_type];
             owned.replaced.extend(ends.into_iter().cloned());
             let written = owned.collection(

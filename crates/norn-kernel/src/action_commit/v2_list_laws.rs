@@ -137,6 +137,23 @@ impl super::V2Policy {
         left.key == right.key && (covers(left, right) || covers(right, left))
     }
 
+    pub(super) fn listed_fields<'t>(
+        &'t self,
+        named: &ObjectTypeName,
+    ) -> impl Iterator<Item = &'t String> {
+        self.laws_on_lists().flat_map(move |(_, owner, law)| {
+            let owns = self.can_be(named).any(|held| held == owner);
+            let belongs = self.can_be(named).any(|held| {
+                let mut relations = law.relations.iter();
+                relations.any(|relation| relation.members.contains(held))
+            });
+            let fields = owns.then_some(&law.owner_fields).into_iter();
+            fields
+                .chain(belongs.then_some(&law.member_fields))
+                .flatten()
+        })
+    }
+
     fn lists_read(&self, named: &ObjectTypeName) -> bool {
         self.can_be(named).any(|held| {
             self.laws_on_lists().any(|(_, owner, law)| {
@@ -227,6 +244,9 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         let forward = from_member == (relation.held_by == HeldBy::Member);
         let held_by = (!forward).then(|| relation.holder.clone());
         let id = (turn.model.canonical_key(at), link.to_owned(), held_by);
+        if lists.is_refused() {
+            return Ok(Vec::new());
+        }
         if let Some((_, edges)) = lists.edges.get(&id) {
             return Ok(edges.clone());
         }

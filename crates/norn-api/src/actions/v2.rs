@@ -408,6 +408,36 @@ fn declares_change_rules(envelope: &Value) -> bool {
         })
 }
 
+fn stated_types(envelopes: &[Value]) -> BTreeSet<String> {
+    envelopes
+        .iter()
+        .flat_map(|envelope| {
+            ["/payload/objectType/name", "/payload/interface/name"]
+                .map(|name| envelope.pointer(name).and_then(Value::as_str))
+        })
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn states_own_law(envelope: &Value) -> bool {
+    let extensions = envelope.pointer("/payload/extensions");
+    let extension =
+        extensions.and_then(|held| held.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION));
+    let laws = extension.and_then(|held| held.get("laws")?.as_array());
+    laws.is_some_and(|laws| !laws.is_empty())
+}
+
+fn types_read_from_afar(envelopes: &[Value], artifacts: &[ArtifactEnvelope]) -> BTreeSet<String> {
+    V2Policy::from_artifacts(artifacts).map_or_else(
+        |_| stated_types(envelopes),
+        |policy| {
+            let read = policy.types_read_from_afar().into_iter();
+            read.map(|name| name.as_str().to_owned()).collect()
+        },
+    )
+}
+
 fn change_ruled_types<'a>(
     envelopes: &[Value],
     artifacts: &impl Fn() -> Result<Cow<'a, [ArtifactEnvelope]>, String>,
@@ -416,15 +446,7 @@ fn change_ruled_types<'a>(
         return Ok(BTreeSet::new());
     }
     let Ok(model) = crate::kernel_set::kernel_model(&artifacts()?) else {
-        return Ok(envelopes
-            .iter()
-            .flat_map(|envelope| {
-                ["/payload/objectType/name", "/payload/interface/name"]
-                    .map(|name| envelope.pointer(name).and_then(Value::as_str))
-            })
-            .flatten()
-            .map(str::to_owned)
-            .collect());
+        return Ok(stated_types(envelopes));
     };
     let catalog = model.type_catalog();
     let ruled = model.object_types().filter(|object| {
@@ -563,11 +585,14 @@ impl SharedV2Pack {
         }
         let ruled = change_ruled_types(envelopes, &artifacts)?;
         let states_law = |envelope: &Value| envelope.get("kind") == Some(&json!("law"));
-        let listed = if envelopes.iter().any(states_law) {
+        let mut listed = if envelopes.iter().any(states_law) {
             norn_checker::v2_ext::list_laws::touched_types(&artifacts()?)
         } else {
             BTreeSet::new()
         };
+        if envelopes.iter().any(states_own_law) || envelopes.iter().any(declares_laws) {
+            listed.extend(types_read_from_afar(envelopes, &artifacts()?));
+        }
         if !ruled.is_empty() || !listed.is_empty() {
             definitions.push(json!({
                 "kind": norn_cell_wasm::CHANGE_RULES,
