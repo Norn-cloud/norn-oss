@@ -2297,6 +2297,12 @@ impl<E: SqlEngine> HostStore<E> {
                 let quantity_result = writer.apply_quantity()?;
                 probe(CommitPoint::FactsApplied)?;
                 let linked = writer.apply_links(matches!(origin, CommitOrigin::Host { .. }))?;
+                let mut touches =
+                    crate::type_heads::of_commit(effective_batch, &written, &linked);
+                if let Some(install) = installation.as_ref() {
+                    crate::type_heads::redefine(&mut touches, &self.model, install.candidate_model);
+                }
+                crate::type_heads::record(&self.conn, commit_seq, &touches)?;
                 probe(CommitPoint::LinksApplied)?;
                 crate::identity::validate_commit(
                     &writer.reader(),

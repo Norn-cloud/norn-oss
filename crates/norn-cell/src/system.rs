@@ -38,6 +38,7 @@ table_consts! {
     MERKLE_NODE = "_norn_merkle_node";
     PACK_DICT = "_norn_pack_dict";
     NORM_KEY = "_norn_norm_key";
+    TYPE_HEAD = "_norn_type_head";
 }
 
 pub(crate) const EVENT_KIND_QTY_TRANSITION: i64 = 1;
@@ -462,6 +463,7 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_pack_dict" ("dict_id" INTEGER NOT NULL PRIMARY KEY, "dict" BLOB NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_norm_key" ("world" TEXT NOT NULL, "owner" TEXT NOT NULL, "key_name" TEXT NOT NULL, "id" TEXT NOT NULL, "scope" TEXT NOT NULL, "norm_tuple" TEXT NOT NULL, PRIMARY KEY ("world", "owner", "key_name", "id"))"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_norm_key/unique" ON "_norn_norm_key" ("world", "owner", "key_name", "scope", "norm_tuple")"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_type_head" ("object_type" TEXT NOT NULL PRIMARY KEY, "written" INTEGER NOT NULL, "removed" INTEGER NOT NULL, "defined" INTEGER NOT NULL)"#,
 ];
 
 fn table_has_column<E: SqlEngine>(conn: &E, table: &str, column: &str) -> Result<bool, CellError> {

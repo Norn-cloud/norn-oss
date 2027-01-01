@@ -103,6 +103,7 @@ mod suites;
 #[cfg(test)]
 mod test_door;
 pub mod transparency;
+pub mod type_heads;
 mod write;
 
 pub use definition_scope::{
