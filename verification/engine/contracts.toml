@@ -561,7 +561,8 @@ sources = [
     "crates/norn-cell-wasm/src/wasm.rs",
     "packages/norn-reconcile/src/apply.ts",
 ]
-units = []
+units = [
+]
 gap = "Role-specific interaction, rendering, local storage and offline reconciliation"
 
 [layers.simulation]
