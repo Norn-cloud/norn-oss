@@ -68,13 +68,16 @@ fn signed(issuer: &TestHostIssuer, subject: &str, standing: &str, role: &str) ->
 }
 
 fn saved<'a>(snapshot: &'a Value, property: &str) -> Option<&'a Value> {
+    recorded(snapshot, "values")?.get(property)
+}
+
+fn recorded<'a>(snapshot: &'a Value, part: &str) -> Option<&'a Value> {
     snapshot
         .get("rows")?
         .as_array()?
         .iter()
         .find(|row| row.get("objectType") == Some(&json!("norn.ActionCall")))?
-        .get("values")?
-        .get(property)
+        .get(part)
 }
 
 type Ask<'a> = &'a dyn Fn(&LocalCell, &str, &str, &str, &Value) -> Test<Value>;
@@ -180,8 +183,10 @@ fn a_result_protected_later_is_withheld_from_the_caller_who_resubmits_its_input(
                 saved(&own, "input").and_then(|input| input.pointer("/input/price")),
                 Some(&json!(4242))
             );
-            let recorded = json!("stocked");
-            assert_eq!(saved(&own, "to"), shown.then_some(&recorded));
+            let stocked = json!("stocked");
+            assert_eq!(saved(&own, "to"), shown.then_some(&stocked));
+            let markings = recorded(&own, "markings").ok_or("no markings")?;
+            assert!(markings.get("to").is_some(), "{markings}");
         }
         Ok(())
     })

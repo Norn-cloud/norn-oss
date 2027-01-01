@@ -3,6 +3,8 @@ use std::marker::PhantomData;
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{Date, Value};
+use norn_ir::canonical::CanonicalJsonError;
+use norn_ir::function::Digest;
 use norn_ir::v2::claims::ClaimDelta;
 use norn_ir::v2::label::LabelSet;
 use norn_ir::{ObjectTypeName, TraceContext};
@@ -90,14 +92,17 @@ impl<'id> ReadSlot<'_, 'id> {
         host: &H,
         record: &ActionCallRecord,
         delta: &ClaimDelta,
+        as_named: &ClaimDelta,
     ) -> Result<VacantSlot<'id>, V2Stop<H::Error>> {
         if !host.supports_v2_commit() {
             return Err(V2Stop::Unwired);
         }
+        let older = earlier_form(&self.state, delta, as_named)
+            .map_err(|_err| V2Stop::DeltaDigestUnbound)?;
         let asked = Asked::Named {
             record,
             delta,
-            earlier: None,
+            earlier: older.as_ref(),
         };
         match decide(&self.state, &asked) {
             V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt, Form::Named)),
@@ -106,6 +111,17 @@ impl<'id> ReadSlot<'_, 'id> {
             V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
         }
     }
+}
+
+pub(super) fn earlier_form(
+    recorded: &FactState,
+    delta: &ClaimDelta,
+    as_named: &ClaimDelta,
+) -> Result<Option<Digest>, CanonicalJsonError> {
+    if !recorded.exists() || as_named == delta {
+        return Ok(None);
+    }
+    claim_delta_digest(as_named).map(Some)
 }
 
 #[derive(Clone, Copy)]
@@ -182,7 +198,7 @@ enum Asked<'a> {
     Named {
         record: &'a ActionCallRecord,
         delta: &'a ClaimDelta,
-        earlier: Option<&'a norn_ir::function::Digest>,
+        earlier: Option<&'a Digest>,
     },
     Generated {
         action_id: &'a str,

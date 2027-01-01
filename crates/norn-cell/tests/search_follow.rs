@@ -341,6 +341,51 @@ fn a_followed_index_holds_every_unmarked_text_and_nothing_else() {
     });
 }
 
+#[test]
+fn a_record_back_under_another_type_is_found_unless_its_type_has_marked_fields() {
+    assert_hegel(24, |tc| {
+        let run = || -> Outcome<()> {
+            let mut world = World::new()?;
+            let (marked, back) = (draw(&tc, 0..2_u8) == 0, draw(&tc, 0..2_usize));
+            let mut kinds = if marked {
+                ["shelf.Note", "shelf.Memo"]
+            } else {
+                TAGS
+            };
+            kinds.rotate_left(back);
+            let [first, second] = kinds;
+            let note = |kind: &str| {
+                let named: &[(&str, &str)] = match kind {
+                    "shelf.Note" => &[("pay", "xyz"), ("state", "open")],
+                    "shelf.Memo" => &[("pay", "xyz"), ("state", "open"), ("body", "abc")],
+                    _ => &[],
+                };
+                let all = named.iter().chain(&[("title", "abc")]);
+                let fields = all.map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
+                std::iter::once(("n".to_owned(), fields.collect::<Texts>()))
+            };
+            let mut index = Index::default();
+            save_notes(&mut world.store, 2, first, note(first))?;
+            index.catch_up(&world.store, limits(&tc))?;
+            assert_eq!(index.found().len(), 1);
+            let mut gone = writes_batch(SCOPE, 3, vec![delete_row(first, "n")]);
+            gone.idempotency_key = Some("gone".to_owned());
+            let _gone = world.store.commit(&gone)?;
+            if draw(&tc, 0..2_u8) == 0 {
+                index.catch_up(&world.store, limits(&tc))?;
+                assert!(index.found().is_empty());
+            }
+            save_notes(&mut world.store, 4, second, note(second))?;
+            index.catch_up(&world.store, limits(&tc))?;
+            let found: Vec<String> = index.found().into_keys().map(|(kind, _)| kind).collect();
+            let wanted: Vec<String> = (!marked).then(|| second.to_owned()).into_iter().collect();
+            assert_eq!(found, wanted);
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 fn save_notes(
     store: &mut HostStore,
     at: u64,

@@ -55,14 +55,16 @@ because the disk is full, the code is `search.index_unavailable` and the log
 names the reason. `search.snapshot_moved` means that records changed during the
 search; send it again. A first search, new definitions, a restored workspace, a
 new version of the word rules, damaged index files or many deletions start a
-full rebuild, and large workspaces answer 503 until it is done. A query can
-take longer while small parts of the index are being merged or an admin runs
-`POST /v2/search/compact`.
+full rebuild, and large workspaces answer 503 until it is done. A query that
+finds a damaged file gets a 500, and the next one starts the rebuild. A query
+can take longer while small parts of the index are being merged or an admin
+runs `POST /v2/search/compact`.
 
 Text fields are searched, and choice fields can be used in filters. Marked
-fields, and records that only some people may know about, stay out of the index.
-A record without text fields is not found. One record adds at most 256 KB,
-counting its field names; fields beyond that are not found.
+fields, and records that only some people may know about, stay out of the
+index. A record without text fields is not found, and neither is one that was
+deleted and saved again under another type with marked fields. One record adds
+at most 256 KB, counting its field names; fields beyond that are not found.
 Filters match values up to 256 bytes. Text that is changed, deleted or marked
 later is no longer found, but its old copy can stay in `NORN_LAKE_DIR` until
 the index is rebuilt or compacted. Words match in any letter case and with or

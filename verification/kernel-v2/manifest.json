@@ -117,8 +117,9 @@
       "formal/spock/backup.spock": "613edd0e4537acafc6c06a06b245e76355681983b64a6da81dc7ed61310dcc63",
       "verification/kernel-v2/models/quantity-ledger.spock": "df426cdce5dbb2c7ba145174c5840a93f93603c835f04f785319974ab620430a",
       "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
-      "verification/kernel-v2/replay.mjs": "c8c7d268eef94aea78ad3a4ce5edc96500e41f51efda6f4f3846c6362addea9e",
+      "verification/kernel-v2/replay.mjs": "69182d3459764848a832266c28dfa6a34219585f2e8a9580b5efca3810066127",
       "verification/kernel-v2/models/outbox.spock": "6151aee6959e7da41fb6facd083eabdf97ff9587a1635dd327a226013545a74b",
+      "verification/kernel-v2/models/search-deletions.spock": "3e20ab9ac0216b613e27ff5f18e8ab6ca681b037505ff3bc4a9108bdba258ccd",
       "verification/kernel-v2/models/visibility.spock": "8e2c4b344483f84bfdbfbb7b5a271437b0d66f10113dd539bdb996f204f73f57",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
@@ -151,7 +152,7 @@
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "d846f46de3839252daa00104f3b359a057571cab72319c4658ad9f73b6a516f9",
       "crates/norn-kernel/src/action_commit/v2_replay_core.rs": "ee91dee5b4ed92139901c4079539657cceb07d1c024f1a13173586942df6ba73",
-      "crates/norn-kernel/src/action_commit/resolve.rs": "1a6e25fdc570a9a0cf6eaa94d7942722f52886e16d9c6dcddd34e0de73436ed7",
+      "crates/norn-kernel/src/action_commit/resolve.rs": "3fe11b6405e6b8ed201451dc3d128d09cdaae567be000377114105d8c91301b1",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
