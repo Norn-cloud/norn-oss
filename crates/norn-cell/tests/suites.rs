@@ -32,6 +32,9 @@ mod extraction_review;
 #[cfg(feature = "native")]
 #[path = "interface_laws.rs"]
 mod interface_laws;
+#[cfg(feature = "native")]
+#[path = "link_limits.rs"]
+mod link_limits;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]
