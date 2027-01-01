@@ -215,10 +215,14 @@ fn classified_projection(file: &syn::File) -> bool {
         })?)
     }",
         )
-        && same_body(
-            file,
-            "project_classified",
-            r"{
+        && projected_row(file)
+}
+
+fn projected_row(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "project_classified",
+        r"{
         if check.held || !self.permits_identity(check)? {
             return Ok(None);
         }
@@ -252,7 +256,7 @@ fn classified_projection(file: &syn::File) -> bool {
                 .collect(),
         }))
     }",
-        )
+    )
 }
 
 fn queried_withheld(file: &syn::File) -> bool {
