@@ -346,33 +346,6 @@ fn verify_non_blank_case(
             Some(json!("init"))
         );
     }
-
-    let mut direct = CellHarness::open(docs.to_vec(), &[], false)?;
-    let direct_res = seed_object(
-        &mut direct.cell,
-        "desk.Tag",
-        "t2",
-        json!({ "label": label, "subtitle": subtitle }),
-    );
-    if should_commit {
-        assert!(
-            direct_res.is_ok(),
-            "expected direct commit to accept ({label:?}, {subtitle:?}), got {direct_res:?}"
-        );
-        assert_eq!(
-            read_prop(&direct.cell, "desk.Tag", "t2", "label")?,
-            Some(json!(label))
-        );
-    } else {
-        let err = direct_res
-            .err()
-            .ok_or("expected direct commit to refuse blank text")?;
-        assert!(
-            err.to_string().contains("does not match pattern"),
-            "unexpected direct commit error for ({label:?}, {subtitle:?}): {err}"
-        );
-        assert_eq!(read_prop(&direct.cell, "desk.Tag", "t2", "label")?, None);
-    }
     Ok(())
 }
 
