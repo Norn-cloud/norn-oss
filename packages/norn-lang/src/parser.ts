@@ -48,6 +48,7 @@ import { lex, RESERVED_EXPR_WORDS, RESERVED_VARIANTS, type Token, type TokenKind
 import { MAX_EXPR_DEPTH, mergeSpans, NornLangError, type Diagnostic, type Span } from "./span.ts"
 
 const MAX_DECIMAL_SCALE = 18
+const MAX_SAFE_INT_BIG = 9_007_199_254_740_991n
 
 const REFUSAL_CATEGORIES: ReadonlySet<string> = new Set([
   "precondition",
@@ -149,6 +150,43 @@ class Parser {
       this.fail("NORN-LANG-RESERVED", `'${tok.text}' is a reserved expression keyword and cannot be used as an identifier`, tok.span)
     }
     return tok
+  }
+
+  private parseSafeInt(
+    raw: string,
+    span: Span,
+    label: string,
+    opts?: { readonly min?: number; readonly max?: number; readonly code?: string },
+  ): number {
+    let big: bigint
+    try {
+      big = BigInt(raw)
+    } catch {
+      this.fail(opts?.code ?? "NORN-LANG-INT-RANGE", `invalid integer ${label} '${raw}'`, span)
+    }
+    if (big < -MAX_SAFE_INT_BIG || big > MAX_SAFE_INT_BIG) {
+      this.fail(
+        opts?.code ?? "NORN-LANG-INT-RANGE",
+        `integer ${label} '${raw}' exceeds safe integer range (-9007199254740991..9007199254740991)`,
+        span,
+      )
+    }
+    const n = Number(big)
+    if (opts?.min !== undefined && n < opts.min) {
+      this.fail(
+        opts?.code ?? "NORN-LANG-INT-RANGE",
+        `integer ${label} '${raw}' must be at least ${opts.min}`,
+        span,
+      )
+    }
+    if (opts?.max !== undefined && n > opts.max) {
+      this.fail(
+        opts?.code ?? "NORN-LANG-INT-RANGE",
+        `integer ${label} '${raw}' must be at most ${opts.max}`,
+        span,
+      )
+    }
+    return n
   }
 
   private parseSemver(): { readonly text: string; readonly span: Span } {
@@ -483,7 +521,7 @@ class Parser {
     return {
       name: name.text,
       of: target.text,
-      max: Number.parseInt(maxTok.text, 10),
+      max: this.parseSafeInt(maxTok.text, maxTok.span, "owned rows max", { min: 1 }),
       cascade,
       span: mergeSpans(start.span, endSpan),
     }
@@ -700,7 +738,7 @@ class Parser {
       const bytes = this.expect("IDENT", "bytes")
       base = {
         kind: "text",
-        maxBytes: Number.parseInt(n.text, 10),
+        maxBytes: this.parseSafeInt(n.text, n.span, "text maxBytes", { min: 1 }),
         span: mergeSpans(tok.span, bytes.span),
       }
     } else if (
@@ -752,6 +790,8 @@ class Parser {
           span: mergeSpans(lo.span, endSpan),
         }
       } else {
+        this.parseSafeInt(lo.text, lo.span, "integer lower bound")
+        this.parseSafeInt(hi.text, hi.span, "integer upper bound")
         base = {
           kind: "int",
           lo: lo.text,
@@ -820,14 +860,11 @@ class Parser {
       this.expect("LPAREN")
       const scaleTok = this.expect("INT")
       const rp = this.expect("RPAREN")
-      const scale = Number.parseInt(scaleTok.text, 10)
-      if (!Number.isSafeInteger(scale) || scale < 0 || scale > MAX_DECIMAL_SCALE) {
-        this.fail(
-          "NORN-LANG-DECIMAL-SCALE",
-          `decimal scale must be between 0 and ${MAX_DECIMAL_SCALE} (got ${scaleTok.text})`,
-          scaleTok.span,
-        )
-      }
+      const scale = this.parseSafeInt(scaleTok.text, scaleTok.span, "decimal scale", {
+        min: 0,
+        max: MAX_DECIMAL_SCALE,
+        code: "NORN-LANG-DECIMAL-SCALE",
+      })
       let currencySource: string | undefined
       let endSpan = rp.span
       if (this.match("IDENT", "in")) {
@@ -1313,11 +1350,17 @@ class Parser {
       if (this.at("DEDENT") || this.at("EOF")) break
 
       if (this.match("IDENT", "from")) {
+        if (from !== null) {
+          this.fail("NORN-LANG-DUPLICATE-CLAUSE", "view declaration cannot contain more than one 'from' clause", this.tokens[this.pos - 1]!.span)
+        }
         const target = this.parseDottedName()
         from = target.text
         endSpan = target.span
         this.expectNewlineOrEof()
       } else if (this.match("IDENT", "access")) {
+        if (access !== undefined) {
+          this.fail("NORN-LANG-DUPLICATE-CLAUSE", "view declaration cannot contain more than one 'access' clause", this.tokens[this.pos - 1]!.span)
+        }
         const acc = this.parseDottedName()
         access = acc.text
         endSpan = acc.span
@@ -1325,6 +1368,13 @@ class Parser {
       } else if (this.match("PIPE_GT")) {
         const step = this.expect("IDENT")
         if (step.text === "only") {
+          if (only !== undefined) {
+            this.fail(
+              "NORN-LANG-DUPLICATE-CLAUSE",
+              "view declaration cannot contain more than one '|> only' filter clause; combine predicates with 'and'",
+              step.span,
+            )
+          }
           only = this.parseExpr(0)
           endSpan = only.span
           this.expectNewlineOrEof()
@@ -1386,12 +1436,15 @@ class Parser {
           }
           this.expectNewlineOrEof()
         } else if (step.text === "limit") {
+          if (limitDefault !== undefined) {
+            this.fail("NORN-LANG-DUPLICATE-CLAUSE", "view declaration cannot contain more than one '|> limit' clause", step.span)
+          }
           const n = this.expect("INT")
-          limitDefault = Number.parseInt(n.text, 10)
+          limitDefault = this.parseSafeInt(n.text, n.span, "view limit", { min: 1 })
           endSpan = n.span
           if (this.match("IDENT", "max")) {
             const m = this.expect("INT")
-            limitMax = Number.parseInt(m.text, 10)
+            limitMax = this.parseSafeInt(m.text, m.span, "view max limit", { min: 1 })
             endSpan = m.span
           } else {
             limitMax = limitDefault
@@ -1501,9 +1554,9 @@ class Parser {
             unit: unitTok.text,
             per: perNum.text,
             direction: dirTok.text,
-            weight: Number.parseInt(weightTok.text, 10),
-            minWeight: Number.parseInt(minTok.text, 10),
-            maxWeight: Number.parseInt(maxTok.text, 10),
+            weight: this.parseSafeInt(weightTok.text, weightTok.span, "objective weight"),
+            minWeight: this.parseSafeInt(minTok.text, minTok.span, "objective minWeight"),
+            maxWeight: this.parseSafeInt(maxTok.text, maxTok.span, "objective maxWeight"),
             span: mergeSpans(pipe.span, maxTok.span),
           })
           endSpan = maxTok.span
@@ -1815,11 +1868,19 @@ class Parser {
     const tok = this.peek()
     if (tok.kind === "MINUS") {
       this.advance()
+      if (this.at("INT")) {
+        const num = this.advance()
+        const raw = `-${num.text}`
+        const span = mergeSpans(tok.span, num.span)
+        this.parseSafeInt(raw, span, "integer literal")
+        return { kind: "unary", op: "neg", arg: { kind: "int", value: num.text, span: num.span }, span }
+      }
       const arg = this.parsePostfix(depth + 1)
       return { kind: "unary", op: "neg", arg, span: mergeSpans(tok.span, arg.span) }
     }
     if (tok.kind === "INT") {
       this.advance()
+      this.parseSafeInt(tok.text, tok.span, "integer literal")
       return { kind: "int", value: tok.text, span: tok.span }
     }
     if (tok.kind === "DEC") {

@@ -757,12 +757,18 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         }
         const rawCode = asStr(ro?.["code"])
         if (rawCode === undefined) continue
-        const cat = asStr(ro?.["category"])
+        const cat = ro?.["category"]
+        let category: RefusalCategory | undefined
+        if (cat !== undefined) {
+          if (cat === "precondition" || cat === "permission" || cat === "conflict" || cat === "invalid" || cat === "limit") {
+            category = cat
+          } else {
+            throw new Error(`cannot print IR refusal '${rawCode}': unsupported category '${String(cat)}'`)
+          }
+        }
         refusals.push({
           code: validateIdent(stripNamespace(rawCode, namespace), "refusal code"),
-          ...(cat === "precondition" || cat === "permission" || cat === "conflict" || cat === "invalid" || cat === "limit"
-            ? { category: cat as RefusalCategory }
-            : {}),
+          ...(category !== undefined ? { category } : {}),
           span: ZERO_SPAN,
         })
       }
@@ -778,7 +784,8 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
   for (const env of envelopes) {
     const payload = asObj(env["payload"])
     const objType = asObj(payload?.["objectType"])
-    const objName = asStr(objType?.["name"])
+    if (objType === undefined) continue
+    const objName = asStr(objType["name"]) ?? asStr(asObj(v2Ext(env)?.["object"])?.["name"])
     if (objName === undefined) continue
     if (asArr(objType?.["invariants"]).length > 0) {
       throw new Error(`cannot print IR object '${objName}': inline objectType.invariants is unsupported without semantic loss`)
@@ -795,6 +802,9 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
     linksByObjectFqn.set(objName, linkMap)
     const lcs = asArr(objType?.["lifecycles"])
     if (lcs.length === 0) continue
+    if (lcs.length > 1) {
+      throw new Error(`cannot print IR object '${objName}': multiple lifecycles (${lcs.length}) are not supported`)
+    }
     const lc = asObj(lcs[0])
     const trs: TransitionNode[] = []
     for (const tr of asArr(lc?.["transitions"])) {
@@ -999,9 +1009,15 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         })
       }
 
-      const consumptionRaw = asStr(obj["consumption"])
-      const consumption: ConsumptionKind =
-        consumptionRaw === "affine" || consumptionRaw === "linear" ? consumptionRaw : "unrestricted"
+      const consumptionRaw = obj["consumption"]
+      let consumption: ConsumptionKind = "unrestricted"
+      if (consumptionRaw !== undefined) {
+        if (consumptionRaw === "unrestricted" || consumptionRaw === "affine" || consumptionRaw === "linear") {
+          consumption = consumptionRaw
+        } else {
+          throw new Error(`cannot print IR object '${name}': unsupported consumption '${String(consumptionRaw)}'`)
+        }
+      }
 
       objects.push({
         kind: "object",

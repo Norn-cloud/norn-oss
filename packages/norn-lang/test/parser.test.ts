@@ -115,6 +115,73 @@ action run
 `,
             code: "NORN-LANG-ONE-REFUSAL-RAIL",
           },
+          {
+            source: `domain a version 1.0.0
+  access desk
+object Record
+  channel as Text up to 16 bytes?
+  position as 0 to 100
+view located
+  from Record
+  |> only channel is present
+  |> only position > 0
+  |> show position
+`,
+            code: "NORN-LANG-DUPLICATE-CLAUSE",
+          },
+          {
+            source: `domain a version 1.0.0
+  access desk
+object Record
+  position as 0 to 100
+view capped
+  from Record
+  |> show position
+  |> limit 10
+  |> limit 20
+`,
+            code: "NORN-LANG-DUPLICATE-CLAUSE",
+          },
+          {
+            source: `domain a version 1.0.0
+  access desk
+object Record
+  note as Text up to 9007199254740993 bytes
+`,
+            code: "NORN-LANG-INT-RANGE",
+          },
+          {
+            source: `domain a version 1.0.0
+  access desk
+object Record
+  position as 0 to 9007199254740993
+`,
+            code: "NORN-LANG-INT-RANGE",
+          },
+          {
+            source: `domain a version 1.0.0
+  access desk
+object Record
+  position as 0 to 100
+view huge
+  from Record
+  |> show position
+  |> limit 9007199254740993
+`,
+            code: "NORN-LANG-INT-RANGE",
+          },
+          {
+            source: `domain a version 1.0.0
+  access desk
+object Record
+  position as 0 to 100
+action bump
+  pins r as Record
+  set
+    | r.position = 9007199254740993
+`,
+            code: "NORN-LANG-INT-RANGE",
+          },
         ] as const,
         ({ source, code }) => Effect.sync(() => expectParseErrorCode(source, code)),
       ),
@@ -1058,6 +1125,47 @@ object Measure
           },
         ],
         pattern: /unsupported IR type kind/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.MultiLc.entity",
+            kind: "entity",
+            payload: {
+              objectType: {
+                name: "d.MultiLc",
+                lifecycles: [
+                  { transitions: [{ id: "go", from: ["a"], to: "b" }] },
+                  { transitions: [{ id: "next", from: ["x"], to: "y" }] },
+                ],
+              },
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: { name: "d.MultiLc", properties: {} },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /multiple lifecycles/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.BadCons.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: { name: "d.BadCons", consumption: "quantum", properties: {} },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /unsupported consumption/,
       },
     ]
 
