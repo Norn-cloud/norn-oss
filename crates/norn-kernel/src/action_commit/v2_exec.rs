@@ -871,7 +871,10 @@ where
     let started: BTreeMap<_, _> = started
         .map(|row| (row.name.as_str(), &row.key.object_type))
         .collect();
-    for path in governing.iter().chain(&owned.through) {
+    let of_owners = governing
+        .iter()
+        .filter(|path| BTreeSet::contains(&row_owners, path.alias.as_str()));
+    for path in of_owners.chain(&owned.through) {
         let from = started.get(path.alias.as_str());
         let Some((label, types)) = from.and_then(|from| policy.reachable(labels, from, path))
         else {

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
-use norn_cell::test_door::TestCommit as _;
+use norn_cell::test_door::{TestCommit as _, with_earlier_link_markings};
 use norn_cell::{FactWriteRow, HostStore, LinkChange, SqliteCell};
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
@@ -149,7 +149,8 @@ fn stocked_with(
     }
     writes.extend(more);
     links.extend(led);
-    store.commit(&writes_links_batch(SCOPE, 2, writes, links))?;
+    let batch = writes_links_batch(SCOPE, 2, writes, links);
+    with_earlier_link_markings(|| store.commit(&batch))?;
     let mut cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
     cell.advance_to(LogicalTime::from_millis(NOW_MS));
     Ok(cell)
