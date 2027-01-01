@@ -37,7 +37,7 @@ use super::{Bound, Refused, authorized, invalid, transitions, typed, unwired};
 mod guard;
 
 const MAX_ROWS: usize = 100;
-const MAX_KEY_BYTES: u64 = 65_536;
+pub(super) const MAX_KEY_BYTES: u64 = 65_536;
 const ROW_KEY_HEX: usize = 32;
 const ROW_KEY_DOMAIN: &[u8] = b"norn.v2-owned-row-key.v1\0";
 

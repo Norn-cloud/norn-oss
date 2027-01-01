@@ -448,6 +448,7 @@ fn ask(
     let caller = Allow { policy, cleared };
     let model = cell.owner().model().clone();
     let catalog = model.action_catalog();
+    let short: String = bin.chars().take(32).collect();
     let mut ids = json!({"bin": bin});
     if action
         .extensions
@@ -469,11 +470,11 @@ fn ask(
             actor: "user:picker".to_owned(),
             approved_intent: None,
             input: from_value(json!({"ids": ids, "input": given}))?,
-            idempotency_key: format!("pick-{bin}"),
+            idempotency_key: format!("pick-{short}"),
             object_type: None,
             trace: None,
             turn: DecisionTurn {
-                id: format!("turn-{bin}-{turn}"),
+                id: format!("turn-{short}-{turn}"),
                 now: LogicalTime::from_millis(NOW_MS),
                 world: World::Main,
                 consumes: None,
@@ -1130,8 +1131,9 @@ const GENERAL: &str = "stock.Holder";
 fn a_more_general_name_does_not_open_a_fixed_record() -> TestResult {
     let domain = RULES
         .into_iter()
-        .flat_map(|rule| [false, true].map(|hidden| (rule, hidden)));
-    check_oracle(domain, |(rule, hidden)| {
+        .flat_map(|rule| [(false, 3), (true, 3), (true, 2_100)].map(|held| (rule, held)));
+    check_oracle(domain, |(rule, (hidden, length))| {
+        let name = "b".repeat(length);
         let marked = Marked {
             note: false,
             held: false,
@@ -1158,10 +1160,10 @@ fn a_more_general_name_does_not_open_a_fixed_record() -> TestResult {
                 held: "first",
                 phase,
             };
-            let case = format!("{rule:?} {hidden} {phase}");
-            let rows = beside_shelves(vec![(BIN.to_owned(), "bin".to_owned(), row.values())]);
+            let case = format!("{rule:?} {hidden} {length} {phase}");
+            let rows = beside_shelves(vec![(BIN.to_owned(), name.clone(), row.values())]);
             let key = LinkKey::new(
-                FactKey::new(GENERAL, "bin"),
+                FactKey::new(GENERAL, name.as_str()),
                 "shelf",
                 FactKey::new(SHELF, "new"),
             );
@@ -1182,7 +1184,7 @@ fn a_more_general_name_does_not_open_a_fixed_record() -> TestResult {
 
             let mut cell = stocked(&definitions, &rows, Vec::new())?;
             let given = json!({"qty": 1});
-            let asked = ask(&mut cell, &policy, (&action, false), ("bin", &given))?;
+            let asked = ask(&mut cell, &policy, (&action, false), (&name, &given))?;
             let [checked, saved] = asked.first;
             assert_eq!(checked, saved, "{case}");
             let linked = cell.load_link(&key)?.version != FactVersion::ABSENT;
@@ -1271,17 +1273,21 @@ fn an_action_leaves_the_links_of_a_fixed_record() -> TestResult {
 fn a_fixed_record_keeps_the_rows_it_owns() -> TestResult {
     let domain = RULES.into_iter().flat_map(|rule| {
         PHASES.into_iter().flat_map(move |phase| {
-            [(0, 1), (1, 0), (1, 1), (1, 2)].map(|(held, given)| (rule, phase, held, given))
+            [BIN, GENERAL].into_iter().flat_map(move |named| {
+                [(0, 1), (1, 0), (1, 1), (1, 2)].map(|rows| (rule, phase, named, rows))
+            })
         })
     });
-    check_oracle(domain, |(rule, phase, held, given)| {
+    check_oracle(domain, |(rule, phase, named, (held, given))| {
         let mut entities = ruled(BIN, (rule, Declared::Own), Marked::default(), &[]);
         let bin = entities.first_mut().ok_or("no bin")?;
-        bin["objectType"]["links"] = json!([{"id": "crates", "target": CRATE,
-            "cardinality": {"from": "one", "to": "many"}}]);
-        bin["objectType"]["ownedCollections"] = json!([{"id": "crates", "childType": CRATE,
-            "rowIdProperty": "row_id", "orderingKey": "position",
-            "cascadeOnParentDelete": true, "maxRows": 3}]);
+        bin["objectType"]["extends"] = json!(GENERAL);
+        entities.push(object(&json!({"name": GENERAL, "properties": [],
+            "links": [{"id": "crates", "target": CRATE,
+                "cardinality": {"from": "one", "to": "many"}}],
+            "ownedCollections": [{"id": "crates", "childType": CRATE,
+                "rowIdProperty": "row_id", "orderingKey": "position",
+                "cascadeOnParentDelete": true, "maxRows": 3}]})));
         entities.push(object(&json!({"name": CRATE, "properties": [
             {"id": "note", "type": {"kind": "integer"}},
             {"id": "held", "type": {"kind": "text"}},
@@ -1304,27 +1310,34 @@ fn a_fixed_record_keeps_the_rows_it_owns() -> TestResult {
                 ("position".to_owned(), RuntimeValue::from(1_i64)),
             ]);
             rows.push((CRATE.to_owned(), "crate".to_owned(), values));
-            links.push(add_link(BIN, "crates", "bin", "crate"));
+            links.push(add_link(GENERAL, "crates", "bin", "crate"));
         }
         let mut cell = stocked(&definitions, &rows, links)?;
         let mut action = saving_rows()?;
         action["extensions"][V2_EXTENSION_SLOT]["action"]["writes"] = json!([]);
+        action["extensions"][V2_EXTENSION_SLOT]["action"]["contract"]["bindings"][0]["objectType"] =
+            json!(named);
         let crates = vec![json!({"note": 2, "held": "second"}); given];
         let sent = json!({"qty": 1, "crates": crates});
         let policy = policy_of(&definitions)?;
         let asked = ask(&mut cell, &policy, (&action, false), ("bin", &sent))?;
         let [_, saved] = asked.first;
-        let case = format!("{rule:?} {phase} {held} {crates:?} {saved:?}");
+        let case = format!("{rule:?} {phase} {named} {held} {crates:?} {saved:?}");
         let code = saved.as_ref().err().map(|(code, _)| code.as_str());
         let broken = broken_by_link(rule, phase, Step::Added);
-        assert_eq!(code, broken, "{case}");
+        let unstated = named == GENERAL && matches!(rule, Rule::AppendOnly | Rule::Frozen);
+        if unstated {
+            assert!(code.is_some(), "{case}");
+        } else {
+            assert_eq!(code, broken, "{case}");
+        }
         let reader = cell.owner().read();
         let mut notes = Vec::new();
         for edge in reader.links_touching("main", BIN, "bin")? {
             let record = reader.object("main", CRATE, &edge.target)?;
             notes.push(record.and_then(|record| record.values.get("note").cloned()));
         }
-        let expected = if broken.is_some() {
+        let expected = if broken.is_some() || unstated {
             vec![Some(RuntimeValue::from(1_i64)); held]
         } else {
             vec![Some(RuntimeValue::from(2_i64)); crates.len()]
