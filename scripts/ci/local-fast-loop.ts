@@ -37,10 +37,10 @@ export const VERUS_ASSET = `verus-${VERUS_VERSION}-x86-linux.zip`
 export const VERUS_URL = `https://github.com/verus-lang/verus/releases/download/release/${VERUS_VERSION}/${VERUS_ASSET}`
 export const VERUS_SHA256 = "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db"
 
-export const SPOCK_VERSION = "v0.20.0"
+export const SPOCK_VERSION = "v0.21.0"
 export const SPOCK_ASSET = "spock-x86_64-unknown-linux-musl.tar.gz"
 export const SPOCK_URL = `https://github.com/leostera/spock/releases/download/${SPOCK_VERSION}/${SPOCK_ASSET}`
-export const SPOCK_SHA256 = "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151"
+export const SPOCK_SHA256 = "735e19ce51277a69734e5b82c624c7e7667764cb0902d307bb719e52c4b69516"
 
 export const Z3_PIP_VERSION = "4.15.4.0"
 export const Z3_DISPLAY_VERSION = "4.15.4"

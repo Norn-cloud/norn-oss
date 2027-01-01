@@ -993,7 +993,7 @@ jobs:
                  (.partial_handoff_checks.evolution_source.rejected_mutants | length) == 9 and
                  (.partial_handoff_checks.evolution_execution.queries | length) == 9 and
                  (.partial_handoff_checks.evolution_execution.rejected_mutants | length) == 14 and
-                 (.runtime_mutations.rejected_mutants | length) == 8 and
+                 (.runtime_mutations.rejected_mutants | length) == 50 and
                  (.match_runtime.rejected_mutants | length) == 6 and
                  (.batch_runtime.rejected_mutants | length) == 11 and
                  (.evolution_engine_runtime.rejected_mutants | length) == 8 and
@@ -1171,8 +1171,8 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/spock"
           mkdir "$dir"
-          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.20.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
-          echo "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151  $dir/spock.tgz" | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.21.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "735e19ce51277a69734e5b82c624c7e7667764cb0902d307bb719e52c4b69516  $dir/spock.tgz" | sha256sum -c -
           tar -xzf "$dir/spock.tgz" -C "$dir" spock
           curl -fsSL --retry 3 https://files.pythonhosted.org/packages/21/c9/bb51a96af0091324c81b803f16c49f719f9f6ea0b0bb52200f5c97ec4892/z3_solver-4.15.4.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl -o "$dir/z3.zip"
           echo "7e103a6f203f505b8b8b8e5c931cc407c95b61556512d4921c1ddc0b3f41b08e  $dir/z3.zip" | sha256sum -c -
@@ -1321,8 +1321,8 @@ jobs:
                  (.handoffs.evolution_source.rejected_mutants | length) == 9 and
                  (.handoffs.evolution_execution.queries | length) == 9 and
                  (.handoffs.evolution_execution.rejected_mutants | length) == 14 and
-                 (.controls | length) == 270 and
-                 (.modules | length) == 27' "$RUNNER_TEMP/controls.json"
+                 (.controls | length) == 301 and
+                 (.modules | length) == 32' "$RUNNER_TEMP/controls.json"
       - name: Record the Verus reports
         id: verus-digests
         if: ${{ !cancelled() && steps.verus.outcome != 'failure' && steps.formal-controls.outcome == 'success' }}
@@ -1518,7 +1518,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/control-reports"
-          jq -e '(.runtime.rejected_mutants | length) == 8' runtime-controls.json
+          jq -e '(.runtime.rejected_mutants | length) == 50' runtime-controls.json
           jq -e '(.match_runtime.rejected_mutants | length) == 6' match-runtime-controls.json
           jq -e '(.batch_runtime.rejected_mutants | length) == 11' batch-runtime-controls.json
           jq -e '(.evolution_engine_runtime.rejected_mutants | length) == 8' evolution-engine-runtime-controls.json

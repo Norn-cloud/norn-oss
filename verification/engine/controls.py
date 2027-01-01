@@ -234,6 +234,11 @@ def check_match(work, files):
 
 
 SUITES = {
+    "direct": (("-p", "norn-core", "--lib"), "check::tests::", "crates/norn-core/src/check.rs"),
+    "grants": (("-p", "norn-authz", "--lib"), "grants::differential_tests::", "crates/norn-authz/src/grants.rs"),
+    "labels": (("-p", "norn-checker", "--lib"), "ifc::v2::lattice::tests::", "crates/norn-checker/src/ifc/v2/lattice.rs"),
+    "observations": (("-p", "norn-tests-core", "--test", "suites"), "norn_core::soundness::observations::",
+                     "crates/norn-core/tests/observations.rs"),
     "packed": (("-p", "norn-tests-core", "--test", "suites"), "norn_mc::", "crates/norn-mc/tests/suites.rs"),
     "search": (("-p", "norn-cell", "--lib"), "search::tests::", "crates/norn-cell/src/search/tests.rs"),
 }
@@ -251,14 +256,182 @@ KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
+    "loop-confuse-left-binding": (
+        "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
+        (("crates/norn-core/src/predicate_core.rs", "binding.name == lhs",
+          "binding.name == rhs"),)),
+    "loop-forget-predicate-read": (
+        "direct", "direct_predicates_keep_unused_input_observations", "direct comparison expected",
+        (("crates/norn-core/src/predicate_core.rs", "reads | (1_u64 << bit)",
+          "reads"),)),
+    "loop-omit-result-weight": (
+        "direct", "direct_predicates_keep_unused_input_observations", "plan.evaluate(&data, 9).is_none()",
+        (("crates/norn-core/src/predicate_core.rs", "let mut fuel = 4_u64;",
+          "let mut fuel = 2_u64;"),)),
+    "loop-drop-input-charge": (
+        "direct", "direct_predicates_keep_unused_input_observations", "plan.evaluate(&data, 9).is_none()",
+        (("crates/norn-core/src/predicate_core.rs", "fuel.saturating_add(2)",
+          "fuel.saturating_add(1)"),)),
+    "skip-predicate-dispatch": (
+        "direct", "direct_predicates_keep_unused_input_observations", "direct observation missing",
+        (("crates/norn-core/src/eval.rs", "predicate.evaluate(inputs, budget)",
+          "predicate.evaluate(inputs, budget).filter(|_| false)"),)),
+    "accept-optional-input": (
+        "direct", "direct_predicates_keep_unused_input_observations", "unsupported direct predicate",
+        (("crates/norn-core/src/predicate.rs", "let CoreType::Int(range) = &binding.ty else {\n                return None;\n            };",
+          "let ty = if let CoreType::Option { inner } = &binding.ty { inner.as_ref() } else { &binding.ty };\n            let CoreType::Int(range) = ty else { return None; };"),)),
+    "skip-intermediate-operation": (
+        "direct", "direct_predicates_keep_unused_input_observations", "unsupported direct predicate",
+        (("crates/norn-core/src/predicate.rs", "            } else {\n                return None;\n            };\n            sources.push",
+          "            } else {\n                Operand::Literal(0)\n            };\n            sources.push"),)),
+    "accept-narrow-parameter": (
+        "direct", "direct_predicates_keep_unused_input_observations", "unsupported direct predicate",
+        (("crates/norn-core/src/predicate.rs", "if program.params.get(*param)?.ty != binding.ty {",
+          "if false {"),)),
+    "accept-narrow-literal": (
+        "direct", "direct_predicates_keep_unused_input_observations", "unsupported direct predicate",
+        (("crates/norn-core/src/predicate.rs", "if !(range.lo..=range.hi).contains(value) {",
+          "if false {"),)),
+    "reuse-first-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", ".get(pos)",
+          ".get(0)"),)),
+    "drop-marking-level": (
+        "labels", "normalization_keeps_exactly_the_uncovered_paths", "assertion `left == right` failed",
+        (("crates/norn-checker/src/ifc/v2/lattice.rs", "level: label.level,\n                overflow: BTreeSet::new(),",
+          "level: 0,\n                overflow: BTreeSet::new(),"),)),
+    "reverse-comparison-operands": (
+        "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
+        (("crates/norn-core/src/predicate.rs", "&sources, lhs.raw(), rhs.raw(), relation",
+          "&sources, rhs.raw(), lhs.raw(), relation"),)),
+    "inflate-comparison-budget": (
+        "direct", "direct_predicates_keep_unused_input_observations", "plan.evaluate(&data, 9).is_none()",
+        (("crates/norn-core/src/predicate.rs", "            budget,",
+          "            u64::MAX,"),)),
+
+    "allow-repeated-ordered-path": (
+        "observations", "ordered_input_slots_reject_wrong_missing_and_repeated_values", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval/inputs.rs", "prev.borrow() >= path",
+          "prev.borrow() > path"),)),
+    "decline-direct-predicate": (
+        "direct", "direct_predicates_keep_unused_input_observations", "direct comparison expected",
+        (("crates/norn-core/src/predicate.rs", "let full = complete?;",
+          "let full = complete.filter(|_| false)?;"),)),
+    "ignore-comparison-result-id": (
+        "direct", "direct_predicates_keep_unused_input_observations", "other.compiled().predicate.is_none()",
+        (("crates/norn-core/src/predicate.rs", "|| last.id != program.body.result",
+          ""),)),
+    "choose-wrong-comparison": (
+        "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
+        (("crates/norn-core/src/predicate.rs", "BinOp::Gt => Relation::Greater",
+          "BinOp::Gt => Relation::Less"),)),
+    "load-same-operand-twice": (
+        "direct", "direct_predicates_keep_unused_input_observations", "assertion `left == right` failed",
+        (("crates/norn-core/src/predicate.rs", "self.code.right.load(inputs)?",
+          "self.code.left.load(inputs)?"),)),
+    "grant-unknown-name": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "let Some(&id) = self.names.get(query.capability) else {\n            return false;\n        };",
+          "let id = self.names.get(query.capability).copied().unwrap_or(0);"),)),
+    "merge-permission-sets": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "                    ids.clear();",
+          ""),)),
+    "drop-session-from-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "&& self.agent_session_id.as_deref() == query.agent_session_id",
+          ""),)),
+    "drop-scope-from-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "&& self.scope == *scope",
+          ""),)),
+    "drop-binding-from-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "&& self.binding.as_ref() == query.binding",
+          ""),)),
+    "drop-subject-from-grant": (
+        "grants", "permission_names_stay_with_their_exact_grant", "assertion `left == right` failed",
+        (("crates/norn-authz/src/grants.rs", "&& self.subject_id == query.subject_id",
+          ""),)),
+    "ignore-marking-overflow": (
+        "labels", "normalization_keeps_exactly_the_uncovered_paths", "assertion `left == right` failed",
+        (("crates/norn-checker/src/ifc/v2/lattice.rs", "if label.overflow.is_empty() {",
+          "if true {"),)),
+    "ignore-marking-parents": (
+        "labels", "normalization_keeps_exactly_the_uncovered_paths", "assertion `left == right` failed",
+        (("crates/norn-checker/src/ifc/v2/lattice.rs", "super::normalize_core::normalize_bits(label.bits, &self.closure)",
+          "label.bits"),)),
+    "drop-marking-locality": (
+        "labels", "normalization_keeps_exactly_the_uncovered_paths", "assertion `left == right` failed",
+        (("crates/norn-checker/src/ifc/v2/lattice.rs", "                local_only: label.local_only,\n                integrity: label.integrity,",
+          "                local_only: false,\n                integrity: label.integrity,"),)),
+    "ignore-caller-limit": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval.rs", "core.budget().min(limit),\n        tzdb,",
+          "core.budget(),\n        tzdb,"),)),
+    "reverse-scalar-branch": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/vm.rs", "if !cond {\n                    pc = usize::from(instr.b);",
+          "if cond {\n                    pc = usize::from(instr.b);"),)),
+    "reverse-batch-branch": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "let then_mask = active & cond_bits;",
+          "let then_mask = active & !cond_bits;"),)),
+    "exchange-lane-components": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "ExecutedMask::from_words(r_mask, e_mask)",
+          "ExecutedMask::from_words(e_mask, r_mask)"),)),
+    "decline-complete-observations": (
+        "observations", "complete_observations_require_both_components", "complete observations must share storage",
+        (("crates/norn-core/src/eval.rs", "if let Some(full) = &compiled.complete",
+          "if let Some(full) = compiled.complete.as_ref().filter(|_| false)"),)),
+    "disable-batch-spill-gate": (
+        "observations", "divergent_paths_exceed_one_observation_word", "assertion `left == right` failed",
+        (("crates/norn-core/src/vm.rs", "&& compiled.read_paths.len() <= 64",
+          "&& compiled.read_paths.len() <= 128"),)),
+    "swap-path-index": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/compiled.rs", ".binary_search(path)",
+          ".binary_search(path).map(|i| if i == 0 { 2 } else if i == 2 { 0 } else { i })"),)),
+    "swap-value-binding": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval/inputs.rs", ".get_mut(index)",
+          ".get_mut(if index == 0 { 2 } else if index == 2 { 0 } else { index })"),)),
+    "observe-presence-as-read": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/vm.rs", "executed.mark_exists(read_id);",
+          "executed.mark_read(read_id);"),)),
+    "reuse-first-lane-observations": (
+        "observations", "branch_observations_follow_the_selected_source_path", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "let r_mask = read_masks.get(lane)",
+          "let r_mask = read_masks.first()"),)),
+    "ignore-presence-on-share": (
+        "observations", "complete_observations_require_both_components", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval.rs", "                full.exists,",
+          "                self.exists_lo,"),)),
+    "omit-presence-from-catalog": (
+        "observations", "complete_observations_require_both_components", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval.rs", "if all.exists.contains(path) {",
+          "if false {"),)),
+    "ignore-batch-budget": (
+        "observations", "complete_observations_require_both_components", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "&& core.budget() >= core.report().cost_bound",
+          "&& core.report().cost_bound > 0"),)),
+    "resume-overflowed-lane": (
+        "observations", "overflow_in_a_branch_stops_before_the_merge", "assertion `left == right` failed",
+        (("crates/norn-core/src/batch.rs", "state.if_stack.pop();\n                active = saved_active & !trapped;",
+          "state.if_stack.pop();\n                active = saved_active;"),)),
+    "omit-spilled-observations": (
+        "observations", "missing_values_and_presence_probes_have_separate_masks", "assertion `left == right` failed",
+        (("crates/norn-core/src/eval.rs", "for (word_idx, &word) in hi.iter().enumerate() {",
+          "for (word_idx, &word) in hi.iter().enumerate().skip(1) {"),)),
     "write-fields-in-sequence": (
         "packed", "packed_swap_reads_the_old_state", "a write read an earlier write of the same step",
-        (("crates/norn-mc/src/state.rs", "values.push(compute(action.action, write, &next)?);",
-          "let value = compute(action.action, write, &next)?;\n"
-          "        if let Some(instance) = next.instance_mut(write.object) {\n"
-          "            instance.fields.insert(write.property.clone(), value.clone());\n"
+        (("crates/norn-mc/src/packed.rs", "        write_codes.push(computed);",
+          "        if let (Some(field_span), Some(val)) = (write.field_span, computed) {\n"
+          "            write_bits_in_place(next, field_span, val);\n"
           "        }\n"
-          "        values.push(value);"),)),
+          "        write_codes.push(computed);"),)),
     "unencodable-successor": (
         "packed", "packed_swap_reads_the_old_state", 'Invalid("one is outside its state layout")',
         (("crates/norn-mc/src/state.rs", "Some(instance) if write.domain.admits(&value) => {",

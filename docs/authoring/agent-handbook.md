@@ -133,6 +133,8 @@ Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).
 
 Use `T.prose({ maxBytes })` for text that people write and revise, such as a note or a description. It holds up to 32,768 bytes. Use `T.text` for names, codes and keys. `T.option(T.prose(...))` and `T.protected(marking, T.prose(...))` work as for other types.
 
+An action refuses with `core.out_of_range` if it writes a value outside the limits of the field: its type, `min`, `max`, `minLength`, `maxLength`, `pattern`, and the largest size in `maxBytes`. This holds for every field it writes, whether the field states its type itself or uses a shared one. Email and URI text and decimals that take their scale from another place are checked only for the kind of value, the length and `maxBytes`. If a field's type contains free JSON, the parts inside it are not checked. A saved value that the action leaves alone is not checked again, but a copy of it is, and so is every field of a row that the action saves through `ownedRows`. Before you narrow a limit, check the saved values: an action that reads one outside the new limit can refuse.
+
 ```ts
 export const Ticket = Norn.object(desk, {
   name: "Ticket",

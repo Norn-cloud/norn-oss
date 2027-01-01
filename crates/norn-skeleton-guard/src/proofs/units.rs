@@ -15,10 +15,10 @@ use crate::production_ast::normalize;
 pub(crate) const VERUS_VERSION: &str = "0.2026.11.22.1ce6a59";
 pub(crate) const VERUS_DIGEST: &str =
     "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db";
-pub(crate) const SPOCK_RELEASE: &str = "v0.20.0";
+pub(crate) const SPOCK_RELEASE: &str = "v0.21.0";
 pub(crate) const SPOCK_DIGEST: &str =
-    "1a340d6e62b2861c67018a0dba00c7e1afe1aaca6a65d5e81927e3b14e1d0151";
-const SPOCK_VERSION: &str = "spock 0.20.0";
+    "735e19ce51277a69734e5b82c624c7e7667764cb0902d307bb719e52c4b69516";
+const SPOCK_VERSION: &str = "spock 0.21.0";
 const VERUS_FLAGS: [&str; 8] = [
     "--time",
     "--output-json",
@@ -34,14 +34,14 @@ const KERNEL: &str = "verification/kernel-v2";
 const KERNEL_MODELS: &str = "verification/kernel-v2/models";
 const PROTOCOLS: [(&str, &str, &str, u64); 9] = [
     (TRACES, "commitment", "transfer", 51),
-    (TRACES, "reconciliation", "reconcile", 12),
-    (TRACES, "handoff", "handoff", 18),
-    (KERNEL_MODELS, "quantity-ledger", "quantity", 36),
-    (KERNEL_MODELS, "approval", "approval", 22),
+    (TRACES, "reconciliation", "reconcile", 13),
+    (TRACES, "handoff", "handoff", 19),
+    (KERNEL_MODELS, "quantity-ledger", "quantity", 37),
+    (KERNEL_MODELS, "approval", "approval", 23),
     (KERNEL_MODELS, "visibility", "visibility", 22),
-    (KERNEL_MODELS, "timers", "timers", 32),
-    (KERNEL_MODELS, "overlay", "overlay", 12),
-    (KERNEL_MODELS, "outbox", "outbox", 10),
+    (KERNEL_MODELS, "timers", "timers", 33),
+    (KERNEL_MODELS, "overlay", "overlay", 13),
+    (KERNEL_MODELS, "outbox", "outbox", 11),
 ];
 const SCRIPTS: [&str; 3] = ["quantity", "admission", "projection"];
 

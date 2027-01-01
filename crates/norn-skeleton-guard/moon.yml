@@ -8,7 +8,7 @@ tasks:
       - "**/*"
       - "/rustfmt.toml"
   doctest:
-    command: "cargo test --locked --doc"
+    command: "bun ../../scripts/ci/task-env.ts doc-tests cargo test --locked --doc"
     inputs:
       - "**/*"
       - "/verification/**/*"

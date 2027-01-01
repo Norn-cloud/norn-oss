@@ -1,6 +1,6 @@
 {
   "schemaVersion": "norn.verification.kernel-v2/1",
-  "backend": "spock-0.20.0",
+  "backend": "spock-0.21.0",
   "baseline": "baff794c75dabd2eb908854d072d90ce67da1c37",
   "quantityPrerequisite": {
     "pr": 3356,
@@ -74,7 +74,7 @@
     },
     {
       "path": "models/projection-trust.spock",
-      "backend": "spock-0.20.0",
+      "backend": "spock-0.21.0",
       "replay": "node verification/kernel-v2/projection.mjs spock",
       "historicalTraceSource": "44aae7333525485c3368537ba97913aedca87051:verification/kernel-v2/models/projection-trust.qnt",
       "test": null,
@@ -104,13 +104,13 @@
   "modelReplayCorrespondence": {
     "scope": "Nightly conformance replays generated and targeted traces against the compiled Rust drivers for timers, overlay and outbox. Drivers for approval, visibility/migration and historical kernel_quint replay (admission, quantity, projection) are not currently compiled. These are sampled checks, not a proof of Rust refinement. The parked approval fixture is pinned as historical input only.",
     "sha256": {
-      "verification/kernel-v2/admission.mjs": "db2211260d2b242de6a530630d90988e471cb3b16215ea84fac08cc1cc218edc",
+      "verification/kernel-v2/admission.mjs": "7213d50b3cac8f554910605c6a282b1e7d21c7d8472e9f00f969e1cf81386e4b",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad",
       "verification/kernel-v2/projection.mjs": "76d2c8ad5494bbcf7f5a2ba6b917f3b84315810a7cef1968957c71e6a96f7493",
       "verification/kernel-v2/models/projection-trust.spock": "1e034881b41f2eb1bb5c2d630a96b5e8c84d554b60760b7df3c028e537bb0c9b",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
       "formal/spock/handoff.spock": "21f3473e2371ecdd49a5db6b10e7aa38acbaf525e4d170db778fba4b2418a28c",
-      "formal/spock/reconciliation.mjs": "02e9945e721e38a3000c8c2b58589f410e48ebce5490cfc0018ee211be5b04da",
+      "formal/spock/reconciliation.mjs": "b5e85beb6ad82946a40d4912726bc1f4ceb587f6c47ae7152a91e870a68df4f8",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "23ad8ca026a34c8595dd82d9d30ccb080c2c6dcceda17e0b6770850930c2e9ad",
       "crates/norn-checker/tests/fixtures/composition-bindings.json": "0439af864753d6be7a50ae897547dd8fe8c0a9241da00d2d30ba9628bc98ddd3",
       "formal/spock/reconciliation.spock": "9ef8447752e35c034e81d87eb82c4375893ce0dc99ae54b71acf3147e49a8165",
@@ -123,7 +123,7 @@
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
-      "verification/kernel-v2/conformance.mjs": "440d00e42289676861120a5f54234012ec6b28d517cd7917a6ae00f2fa445d2a",
+      "verification/kernel-v2/conformance.mjs": "467e4cda4e5895eaf971973f74984047919da217e83e56ad5fec593e7fb011f9",
       "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
       "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
       "verification/kernel-v2/drivers/migration.rs": "74b4c8c88f581c80b9acb03313c4b45b4a3ab89d1a880d556c0cd6d74a99bc5f",
@@ -168,8 +168,8 @@
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
       "crates/norn-kernel/src/action_commit/review.rs": "5b8da4ff56d30ae864d3c713b16d4fd3f027f53343a2891e099d4b3ae2063284",
-      "crates/norn-kernel/src/action_commit/v2_exec.rs": "c8c08e644a152703efb2c8c20e5c946b948ff21830f9e766324897838906bace",
-      "crates/norn-api/src/actions/v2/native/review.rs": "e3ee2c0fbc9d4f61a75934e627c5d22ab3f853cabcc9ee4b070201cf20828846",
+      "crates/norn-kernel/src/action_commit/v2_exec.rs": "cdd35bcf376c58f5f743d25fdb32788f1aa632be449cfb3bf77694e3de03f097",
+      "crates/norn-api/src/actions/v2/native/review.rs": "0c43ad1cfdedebf98d689343478a579d8a8525cf5b0466bc15818eec5d3670d8",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
     }
@@ -195,8 +195,8 @@
       "formal/spock/upload_worker.spock": "f0ff5487136fe74e318ff71ca7d43501664041395589092463bd6cb118f986f5",
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
-      "formal/spock/native.mjs": "00d5a733a1742d3d967f2e837019551c766700b346ac9740db062d9e40e1e970",
-      "formal/spock/validate_traces.mjs": "2a23bb17567bcdabfe2d9e59e85470e3e6b188f410e15ff91371c93186a1270e"
+      "formal/spock/native.mjs": "ab7f537f230947949ff8210a5c9a446c9a0498444319e65c47aa66ba900c6290",
+      "formal/spock/validate_traces.mjs": "f86c98abd25eb319d8326797ba4146ead1f2ce43fb3fdd5832405d4749afd134"
     }
   },
   "timerRetryCorrespondence": {
@@ -216,7 +216,7 @@
   "exactArithmeticCorrespondence": {
     "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",
     "sha256": {
-      "crates/norn-checker/src/entity_instance.rs": "149ebc7d781ddf006aaf0ffcb5cd2224217aa2a1de1ffc18fbfd61a0aa831297",
+      "crates/norn-checker/src/entity_instance.rs": "e1198065ebcccd1301285bac86d724bdf5ef3fda5af43a39b19962140ff49999",
       "crates/norn-core/src/num.rs": "7cb3247371d5f65325e4f2ecfe52bac00ea0a3412e01f08e40a9d8ab0135f133",
       "crates/norn-ir/src/rounding.rs": "7fef9960fabd402c9a81770cf6b366196d6f78f6e8e7567b2697cc6de010864e",
       "crates/norn-ir/src/runtime.rs": "fe988f91d187582cc23691a312b34d58e8859cc9dc1465ac3882e8dc35329b1b",

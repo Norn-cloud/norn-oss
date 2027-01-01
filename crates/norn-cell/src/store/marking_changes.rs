@@ -9,7 +9,7 @@ use crate::error::CellError;
 use crate::migration::{StorageChains, storage_chains};
 use crate::model::{MarkedObjects, Model};
 use crate::read::{HostReader, to_i64, to_u64};
-use crate::system::{DEFINITION_VERSION, FACT_VALUES, LINK_VERSIONS, MARKING_OCCURRENCE, VERSIONS};
+use crate::system::{DEFINITION_VERSION, LINK_VERSIONS, MARKING_OCCURRENCE};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
 };
@@ -366,15 +366,7 @@ fn ever_saved<E: SqlEngine>(
         .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
     Ok(engine
         .query_optional(
-            &format!(
-                r#"WITH RECURSIVE held(world) AS (
-                    SELECT MIN(world) FROM "{VERSIONS}"
-                    UNION ALL SELECT (SELECT MIN(world) FROM "{VERSIONS}" WHERE world > held.world)
-                    FROM held WHERE held.world IS NOT NULL)
-                SELECT 1 FROM held CROSS JOIN "{FACT_VALUES}" AS fv ON fv.world = held.world
-                    AND fv.root_type = ?1
-                WHERE fv.object_type = ?2 LIMIT 1"#
-            ),
+            &crate::saved_versions::any_of_type(),
             params![root, object_type],
             |row| row.get::<i64>(0),
         )?
@@ -425,17 +417,7 @@ fn saved_worlds<E: SqlEngine>(
 ) -> Result<Vec<String>, CellError> {
     let root = crate::history_selection::storage_root(name, model.chain(name)?)
         .ok_or_else(|| CellError::UnknownObjectType(name.to_owned()))?;
-    let rows = engine.query(
-        &format!(
-            r#"WITH RECURSIVE held(world) AS (
-                SELECT MIN(world) FROM "{VERSIONS}"
-                UNION ALL SELECT (SELECT MIN(world) FROM "{VERSIONS}" WHERE world > held.world)
-                FROM held WHERE held.world IS NOT NULL)
-            SELECT held.world FROM held WHERE EXISTS (SELECT 1 FROM "{FACT_VALUES}" AS fv
-                WHERE fv.world = held.world AND fv.root_type = ?1)"#
-        ),
-        params![root],
-    )?;
+    let rows = engine.query(&crate::saved_versions::worlds(), params![root])?;
     rows.into_iter().map(|row| SqlRow(row).get(0)).collect()
 }
 
@@ -448,12 +430,7 @@ fn saved_after<E: SqlEngine>(
 ) -> Result<Vec<(String, u64, SavedRow)>, CellError> {
     let newest = to_i64(newest, "commit_seq")?;
     let rows = engine.query(
-        &format!(
-            r#"SELECT "object_type", "commit_seq", "id", "version" FROM "{FACT_VALUES}"
-            WHERE "world" = ?1 AND "root_type" = ?2
-                AND ("commit_seq", "id", "version") > (?3, ?4, ?5)
-            ORDER BY "commit_seq", "id", "version" LIMIT ?6"#
-        ),
+        &crate::saved_versions::after(),
         params![
             world,
             root,

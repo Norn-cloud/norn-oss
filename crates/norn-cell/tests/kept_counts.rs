@@ -8,10 +8,9 @@ use crate::codec::canonical_json_and_hash;
 use crate::compression::decode_payload;
 use crate::hegel_support::{TestCase, assert_hegel, draw};
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
-use crate::record_proof::{Checked, Place, Receipted, older_hashes, older_records, take_turn};
-use crate::system::{
-    DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, MARKING_SNAPSHOT, VERSIONS,
-};
+use crate::record_proof::{Checked, Place, Receipted, take_turn};
+use crate::saved_versions::{TABLE as FACT_VALUES, older_hashes, older_records};
+use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, MARKING_SNAPSHOT, VERSIONS};
 use crate::test_door::{BatchBudgets, RECORD_READ_EVIDENCE_BYTES, with_batch_budgets_charged};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -644,18 +643,25 @@ impl Desk {
                             classified =
                                 Some(store.classified_for_read(&authority, &reveals, &rows)?);
                         }
-                        let mut full = KeptTotal { listed: 0, held: 0 };
+                        let mut full = KeptTotal {
+                            listed: 0,
+                            held: 0,
+                            marked: false,
+                        };
                         for row in classified.iter().flatten() {
                             let (counts, values) =
                                 reads(&row.record.object_type, &row.record.scope);
-                            if row.markings.is_none() {
+                            let Some(markings) = &row.markings else {
                                 continue;
-                            }
+                            };
                             if row.held && values {
                                 full.held = full.held.saturating_add(1);
                             } else if !row.held && counts {
                                 full.listed = full.listed.saturating_add(1);
+                            } else {
+                                continue;
                             }
+                            full.marked |= !markings.deciding().is_empty();
                         }
                         assert_eq!(kept, full, "{object_type} {scope} {reveals:?} {hidden:?}");
                     }

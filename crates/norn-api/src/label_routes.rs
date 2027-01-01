@@ -470,19 +470,23 @@ fn select_locale<'a, V>(
     locale: &str,
     primary: &str,
 ) -> Option<&'a V> {
-    if let Some(exact) = map.get(locale) {
-        return Some(exact);
-    }
-    let mut primary_match = None;
-    for (tag, value) in map {
-        if tag.eq_ignore_ascii_case(locale) {
-            return Some(value);
-        }
-        if primary_match.is_none() && tag.eq_ignore_ascii_case(primary) {
-            primary_match = Some(value);
-        }
-    }
-    primary_match
+    let entries: Vec<(&String, &V)> = map.iter().collect();
+    let kinds: Vec<norn_ir::labels_core::LocaleMatchKind> = entries
+        .iter()
+        .map(|(tag, _)| {
+            if tag.as_str() == locale {
+                norn_ir::labels_core::LocaleMatchKind::Exact
+            } else if tag.eq_ignore_ascii_case(locale) {
+                norn_ir::labels_core::LocaleMatchKind::CaseFoldExact
+            } else if tag.eq_ignore_ascii_case(primary) {
+                norn_ir::labels_core::LocaleMatchKind::Primary
+            } else {
+                norn_ir::labels_core::LocaleMatchKind::None
+            }
+        })
+        .collect();
+    let index = norn_ir::labels_core::select_locale_index(&kinds)?;
+    entries.get(index).map(|(_, value)| *value)
 }
 
 fn plural_to_map(forms: &PluralForms) -> BTreeMap<String, String> {
