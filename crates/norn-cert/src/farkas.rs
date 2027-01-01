@@ -88,11 +88,7 @@ fn lcm(a: i128, b: i128) -> Result<i128, CertError> {
         .ok_or(CertError::ArithmeticOverflow)
 }
 
-pub(crate) fn check(
-    multipliers: &[String],
-    inequalities: &[LinearInequality],
-    variables: usize,
-) -> Result<(), CertError> {
+pub(crate) fn scale_multipliers(multipliers: &[String]) -> Result<(i128, Vec<i128>), CertError> {
     let parsed = multipliers
         .iter()
         .enumerate()
@@ -121,6 +117,15 @@ pub(crate) fn check(
         };
         scaled.push(value);
     }
+    Ok((common, scaled))
+}
+
+pub(crate) fn check(
+    multipliers: &[String],
+    inequalities: &[LinearInequality],
+    variables: usize,
+) -> Result<(), CertError> {
+    let (_common, scaled) = scale_multipliers(multipliers)?;
     let rows: Vec<Vec<i128>> = inequalities
         .iter()
         .map(|inequality| {

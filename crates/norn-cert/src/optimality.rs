@@ -11,13 +11,31 @@ pub struct LinearOptProblem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CertifiedOptimum {
+pub struct CertifiedExactOptimum {
+    objective: i64,
+    certificate: VerifiedCertificate,
+}
+
+impl CertifiedExactOptimum {
+    #[must_use]
+    pub const fn objective(&self) -> i64 {
+        self.objective
+    }
+
+    #[must_use]
+    pub const fn certificate(&self) -> VerifiedCertificate {
+        self.certificate
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CertifiedGapBound {
     objective: i64,
     gap: i64,
     certificate: VerifiedCertificate,
 }
 
-impl CertifiedOptimum {
+impl CertifiedGapBound {
     #[must_use]
     pub const fn objective(&self) -> i64 {
         self.objective
@@ -86,16 +104,16 @@ pub fn format_dyadic_multipliers(numerators: &[i64], shift: u32) -> Result<Vec<S
     Ok(out)
 }
 
-pub fn verify_linear_optimality(
+fn verify_primal_and_cutoff(
     ctx: CertContext,
     problem: &LinearOptProblem,
     candidate: &[i64],
-    claimed_gap: i64,
+    gap: i64,
     multipliers: Vec<String>,
     budget: &CertBudget,
-) -> Result<CertifiedOptimum, CertError> {
+) -> Result<(i64, VerifiedCertificate), CertError> {
     let vars = usize::try_from(problem.variables).map_err(|_ovf| CertError::MalformedShape)?;
-    if claimed_gap < 1 || candidate.len() != vars || problem.objective.len() != vars {
+    if gap < 1 || candidate.len() != vars || problem.objective.len() != vars {
         return Err(CertError::MalformedShape);
     }
     for (case_index, constraint) in problem.constraints.iter().enumerate() {
@@ -107,7 +125,7 @@ pub fn verify_linear_optimality(
     let obj_i128 = dot_i128(&problem.objective, candidate)?;
     let objective = i64::try_from(obj_i128).map_err(|_ovf| CertError::ArithmeticOverflow)?;
     let cutoff = objective
-        .checked_sub(claimed_gap)
+        .checked_sub(gap)
         .ok_or(CertError::ArithmeticOverflow)?;
 
     let mut inequalities = Vec::with_capacity(problem.constraints.len().saturating_add(1));
@@ -132,9 +150,108 @@ pub fn verify_linear_optimality(
         certificate: Certificate::FarkasLra { multipliers },
     };
     let certificate = verify(&goal, &bound, budget)?;
-    Ok(CertifiedOptimum {
+    Ok((objective, certificate))
+}
+
+pub fn verify_exact_integer_optimum(
+    ctx: CertContext,
+    problem: &LinearOptProblem,
+    candidate: &[i64],
+    multipliers: Vec<String>,
+    budget: &CertBudget,
+) -> Result<CertifiedExactOptimum, CertError> {
+    let (objective, certificate) =
+        verify_primal_and_cutoff(ctx, problem, candidate, 1, multipliers, budget)?;
+    Ok(CertifiedExactOptimum {
         objective,
-        gap: claimed_gap,
+        certificate,
+    })
+}
+
+pub fn verify_objective_gap_bound(
+    ctx: CertContext,
+    problem: &LinearOptProblem,
+    candidate: &[i64],
+    gap: i64,
+    multipliers: Vec<String>,
+    budget: &CertBudget,
+) -> Result<CertifiedGapBound, CertError> {
+    let (objective, certificate) =
+        verify_primal_and_cutoff(ctx, problem, candidate, gap, multipliers, budget)?;
+    Ok(CertifiedGapBound {
+        objective,
+        gap,
+        certificate,
+    })
+}
+
+pub fn verify_exact_lp_optimum(
+    ctx: CertContext,
+    problem: &LinearOptProblem,
+    candidate: &[i64],
+    dual_multipliers: Vec<String>,
+    budget: &CertBudget,
+) -> Result<CertifiedExactOptimum, CertError> {
+    let vars = usize::try_from(problem.variables).map_err(|_ovf| CertError::MalformedShape)?;
+    if candidate.len() != vars
+        || problem.objective.len() != vars
+        || dual_multipliers.len() != problem.constraints.len()
+    {
+        return Err(CertError::MalformedShape);
+    }
+    for (case_index, constraint) in problem.constraints.iter().enumerate() {
+        let lhs = dot_i128(&constraint.coefficients, candidate)?;
+        if lhs > i128::from(constraint.constant) {
+            return Err(CertError::CounterexampleFound { case_index });
+        }
+    }
+    let (common, scaled_dual) = crate::farkas::scale_multipliers(&dual_multipliers)?;
+    for (index, &y) in scaled_dual.iter().enumerate() {
+        if y < 0 {
+            return Err(CertError::NegativeMultiplier { index });
+        }
+    }
+    for variable in 0..vars {
+        let mut col_sum = i128::from(*problem.objective.get(variable).ok_or(CertError::MalformedShape)?)
+            .checked_mul(common)
+            .ok_or(CertError::ArithmeticOverflow)?;
+        for (constraint, &y) in problem.constraints.iter().zip(&scaled_dual) {
+            let a = *constraint
+                .coefficients
+                .get(variable)
+                .ok_or(CertError::MalformedShape)?;
+            let term = i128::from(a)
+                .checked_mul(y)
+                .ok_or(CertError::ArithmeticOverflow)?;
+            col_sum = col_sum
+                .checked_add(term)
+                .ok_or(CertError::ArithmeticOverflow)?;
+        }
+        if col_sum != 0 {
+            return Err(CertError::VariableNotCancelled { variable });
+        }
+    }
+    let primal_obj = dot_i128(&problem.objective, candidate)?;
+    let mut dual_sum = primal_obj
+        .checked_mul(common)
+        .ok_or(CertError::ArithmeticOverflow)?;
+    for (constraint, &y) in problem.constraints.iter().zip(&scaled_dual) {
+        let term = i128::from(constraint.constant)
+            .checked_mul(y)
+            .ok_or(CertError::ArithmeticOverflow)?;
+        dual_sum = dual_sum
+            .checked_add(term)
+            .ok_or(CertError::ArithmeticOverflow)?;
+    }
+    if dual_sum != 0 {
+        return Err(CertError::NonNegativeConstant);
+    }
+    let mut farkas_mults = dual_multipliers;
+    farkas_mults.push("1".to_owned());
+    let (objective, certificate) =
+        verify_primal_and_cutoff(ctx, problem, candidate, 1, farkas_mults, budget)?;
+    Ok(CertifiedExactOptimum {
+        objective,
         certificate,
     })
 }
@@ -305,24 +422,31 @@ mod tests {
             "2".to_owned(),
             "1".to_owned(),
         ];
-        let certified = verify_linear_optimality(
+        let certified = verify_exact_integer_optimum(
             test_ctx(),
             &problem,
             &[10, 0],
-            1,
             multipliers.clone(),
             &CertBudget::default(),
         )
         .expect("exact integer optimum certifies");
         assert_eq!(certified.objective(), 30);
-        assert_eq!(certified.gap(), 1);
+
+        let lp_certified = verify_exact_lp_optimum(
+            test_ctx(),
+            &problem,
+            &[10, 0],
+            vec!["3".to_owned(), "0".to_owned(), "2".to_owned()],
+            &CertBudget::default(),
+        )
+        .expect("exact continuous LP optimum certifies via strong duality");
+        assert_eq!(lp_certified.objective(), 30);
 
         assert_eq!(
-            verify_linear_optimality(
+            verify_exact_integer_optimum(
                 test_ctx(),
                 &problem,
                 &[9, 0],
-                1,
                 multipliers.clone(),
                 &CertBudget::default(),
             ),
@@ -330,16 +454,45 @@ mod tests {
         );
 
         assert_eq!(
-            verify_linear_optimality(
+            verify_exact_integer_optimum(
                 test_ctx(),
                 &problem,
                 &[8, 2],
-                1,
                 multipliers,
                 &CertBudget::default(),
             ),
             Err(CertError::NonNegativeConstant)
         );
+
+        let one_var = LinearOptProblem {
+            variables: 1,
+            objective: vec![1],
+            constraints: vec![LinearInequality {
+                coefficients: vec![-1],
+                constant: 0,
+            }],
+        };
+        assert_eq!(
+            verify_exact_integer_optimum(
+                test_ctx(),
+                &one_var,
+                &[1],
+                vec!["1".to_owned(), "1".to_owned()],
+                &CertBudget::default(),
+            ),
+            Err(CertError::NonNegativeConstant)
+        );
+        let bounded_gap = verify_objective_gap_bound(
+            test_ctx(),
+            &one_var,
+            &[1],
+            2,
+            vec!["1".to_owned(), "1".to_owned()],
+            &CertBudget::default(),
+        )
+        .expect("gap bound explicitly records gap=2 without claiming exact optimum");
+        assert_eq!(bounded_gap.objective(), 1);
+        assert_eq!(bounded_gap.gap(), 2);
 
         let dyadic = format_dyadic_multipliers(&[0, 1, 2, 4, 6], 3).expect("dyadic");
         assert_eq!(dyadic, vec!["0", "1/8", "1/4", "1/2", "3/4"]);
