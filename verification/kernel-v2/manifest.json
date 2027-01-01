@@ -125,7 +125,7 @@
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
-      "verification/kernel-v2/conformance.mjs": "aad453c8b3b66e1a9420d4db75888070bd6132a1778b65382ed83eb95d678cf9",
+      "verification/kernel-v2/conformance.mjs": "7356a257eb80d4ff0007232af9649191eb068c6d85e5a12bfe526fbba8064acd",
       "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
       "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
       "verification/kernel-v2/drivers/migration.rs": "74b4c8c88f581c80b9acb03313c4b45b4a3ab89d1a880d556c0cd6d74a99bc5f",

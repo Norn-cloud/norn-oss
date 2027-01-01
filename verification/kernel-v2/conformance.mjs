@@ -98,7 +98,8 @@ const LIVE_DRIVERS = {
       ...[0, 1, 2, 3, 4, 5].map(stops => ["fill", "fill", ...saved(1, 1),
         ...Array.from({ length: stops + 1 }, () => [step("begin", 0, 0), "undo"]).flat(), "read", ...saved(1, 0), "read"]),
       ["fill", step("begin", 1, 1), "undo", "fill", "read"],
-      ["fill", "fail", "read", "fill", "fill", "read"],
+      [...saved(1, 1), "fill", "fail", "read", "fill", "fill", "read"],
+      [...saved(1, 1), "fill", "fail", "fail", ...saved(0, 1), "fill", "fill", "read"],
       ["fail", "fill", "fail", ...saved(1, 1), "fill", "fill", "read"],
       ...[false, true].flatMap(second => [
         ["fill", "fill", step("outside", second, 1, true), "read", "fill", "fill", "read"],
