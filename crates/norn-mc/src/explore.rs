@@ -247,6 +247,14 @@ pub struct PreparedModel<'m> {
     compiled: Compiled<'m>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeadsToReport {
+    pub satisfied: bool,
+    pub complete: bool,
+    pub counterexample: Option<CounterexampleTrace>,
+    pub stats: McStats,
+}
+
 impl<'m> PreparedModel<'m> {
     pub fn new(model: &'m McModel) -> Result<Self, McError> {
         Ok(Self {
@@ -300,6 +308,102 @@ impl<'m> PreparedModel<'m> {
         }
         let initial = self.compiled.materialize_initial(initial_overrides)?;
         run_compiled(&self.compiled, initial, config, safety_before_stuck)
+    }
+
+    pub fn check_production_trace(
+        &self,
+        initial_overrides: &BTreeMap<ClaimRef, BTreeMap<PropertyId, FieldValue>>,
+        events: &[crate::conformance::ObservedStep],
+    ) -> Result<crate::conformance::ConformanceReport, McError> {
+        let initial = self.compiled.materialize_initial(initial_overrides)?;
+        Ok(crate::conformance::check_production_trace(
+            &self.compiled,
+            initial,
+            events,
+        ))
+    }
+
+    pub fn canonicalize_symmetry(
+        &self,
+        symmetric_types: &[&str],
+        state: &McState,
+    ) -> Result<Vec<u64>, McError> {
+        let plan =
+            crate::symmetry::SymmetryPlan::from_layout(&self.compiled.layout, symmetric_types);
+        let words = self.compiled.layout.encode(state)?;
+        Ok(plan.canonicalize(&self.compiled.layout, words))
+    }
+
+    pub fn check_leads_to(
+        &self,
+        name: &str,
+        bindings: &BTreeMap<String, ClaimRef>,
+        trigger: &crate::model::McProgram,
+        response: &crate::model::McProgram,
+        config: &McConfig,
+    ) -> Result<LeadsToReport, McError> {
+        let initial = self.compiled.initial.clone();
+        let words_per_state = self.compiled.layout.words_per_state();
+        let mut search = Search {
+            compiled: &self.compiled,
+            initial,
+            config: McConfig {
+                enable_por: false,
+                ..*config
+            },
+            por: false,
+            safety_before_stuck: false,
+            first_stuck: None,
+            depth_truncated: false,
+            graph: Graph::new(words_per_state, true),
+            index: StateIndex::new(),
+            memo: MemoState::for_pool(&self.compiled.packed.pool),
+            scratch_current: vec![0_u64; words_per_state],
+            scratch_next: vec![0_u64; words_per_state],
+            scratch_write_codes: Vec::new(),
+            scratch_succ_words: Vec::new(),
+            scratch_successors: Vec::new(),
+        };
+        let explored = search.run()?;
+        let graph = search.graph;
+        let initial = search.initial;
+        let max_depth_reached = graph
+            .depth
+            .iter()
+            .copied()
+            .max()
+            .and_then(|d| usize::try_from(d).ok())
+            .unwrap_or_default();
+        let stats = McStats {
+            states_explored: graph.len(),
+            edges_explored: graph.edge_count,
+            max_depth_reached,
+            por_applied: false,
+            depth_truncated: search.depth_truncated,
+        };
+        let complete = matches!(explored, Explored::Done { complete: true });
+        let spec = liveness::LeadsToSpec {
+            name,
+            bindings,
+            trigger,
+            response,
+        };
+        if let Some(trace) =
+            liveness::leads_to(&self.compiled, &initial, &graph, &spec, config.fairness)?
+        {
+            return Ok(LeadsToReport {
+                satisfied: false,
+                complete,
+                counterexample: Some(trace),
+                stats,
+            });
+        }
+        Ok(LeadsToReport {
+            satisfied: true,
+            complete,
+            counterexample: None,
+            stats,
+        })
     }
 
     pub fn replay_trace(&self, trace: &CounterexampleTrace) -> Result<(), McError> {

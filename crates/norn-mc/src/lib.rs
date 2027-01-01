@@ -4,6 +4,7 @@
 mod bitset;
 mod compact;
 mod compact_core;
+pub mod conformance;
 mod explore;
 mod liveness;
 mod memo;
@@ -11,9 +12,11 @@ mod model;
 mod packed;
 mod por;
 mod state;
+mod symmetry;
 mod trace;
 
-pub use explore::{McOutcome, McReport, McStats, PreparedModel, check};
+pub use conformance::{ConformanceReport, ConformanceVerdict, ObservedStep};
+pub use explore::{LeadsToReport, McOutcome, McReport, McStats, PreparedModel, check};
 pub use model::{
     ActionFrame, ActionModel, CORE_FUEL, ClaimFrame, FairnessMode, FieldDomain, FieldSpec,
     FieldValue, LawSpec, LifecycleModel, McConfig, McError, McModel, McProgram, ObjectTypeModel,

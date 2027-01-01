@@ -9,8 +9,9 @@ mod fixtures;
 use self::fixtures::{Escrow, Order, Payout, config, escrow, orders, payout, switch_job, verdict};
 use norn_ir::Lifecycle;
 use norn_mc::{
-    ClaimFault, FairnessMode, FieldDomain, FieldValue, LawSpec, LifecycleModel, McConfig, McError,
-    McModel, McOutcome, PreparedModel, Property, Update, ViolationKind, check, replay,
+    ClaimFault, ConformanceVerdict, FairnessMode, FieldDomain, FieldValue, LawSpec, LifecycleModel,
+    McConfig, McError, McModel, McOutcome, ObservedStep, PreparedModel, Property, Update,
+    ViolationKind, check, replay,
 };
 use serde_json::json;
 
@@ -357,4 +358,206 @@ fn lifecycle_timer_matches_integer_ceiling() {
             assert_eq!(got.ok(), expected.map(Some));
         }
     });
+}
+
+#[test]
+fn symmetry_canonicalization_and_live_trace_conformance_and_leads_to()
+-> Result<(), Box<dyn std::error::Error>> {
+    let model = orders(&[("o1", Order::Sound), ("o2", Order::Sound)]);
+    let prepared = PreparedModel::new(&model)?;
+    let o1 = model
+        .initial
+        .keys()
+        .find(|claim| claim.object_id == "o1")
+        .cloned()
+        .unwrap();
+    let o2 = model
+        .initial
+        .keys()
+        .find(|claim| claim.object_id == "o2")
+        .cloned()
+        .unwrap();
+
+    let mut s_ab = model.initial.clone();
+    s_ab.entry(o1.clone())
+        .or_default()
+        .insert(norn_ir::PropertyId("units".to_owned()), FieldValue::Int(1));
+    s_ab.entry(o2.clone())
+        .or_default()
+        .insert(norn_ir::PropertyId("units".to_owned()), FieldValue::Int(2));
+    let mut s_ba = model.initial.clone();
+    s_ba.entry(o1.clone())
+        .or_default()
+        .insert(norn_ir::PropertyId("units".to_owned()), FieldValue::Int(2));
+    s_ba.entry(o2.clone())
+        .or_default()
+        .insert(norn_ir::PropertyId("units".to_owned()), FieldValue::Int(1));
+
+    let state_ab = prepared.check_production_trace(&s_ab, &[])?;
+    assert_eq!(state_ab.verdict, ConformanceVerdict::Conforming);
+
+    let bad_trace = prepared.check_production_trace(
+        &model.initial,
+        &[ObservedStep {
+            action: "nonexistent_action".to_owned(),
+            observed_after: None,
+        }],
+    )?;
+    assert!(matches!(
+        bad_trace.verdict,
+        ConformanceVerdict::UnknownAction { step_index: 0, .. }
+    ));
+
+    let single = orders(&[("o1", Order::Sound)]);
+    let single_prep = PreparedModel::new(&single)?;
+    let first_action = single.actions[0].name.clone();
+    let ok_trace = single_prep.check_production_trace(
+        &single.initial,
+        &[ObservedStep {
+            action: first_action,
+            observed_after: None,
+        }],
+    )?;
+    assert_eq!(ok_trace.verdict, ConformanceVerdict::Conforming);
+    assert_eq!(ok_trace.steps_checked, 1);
+
+    let full_a = check(
+        &model,
+        &McConfig {
+            max_depth: 1,
+            max_states: 16,
+            enable_por: false,
+            fairness: FairnessMode::None,
+        },
+    )?;
+    assert!(matches!(
+        full_a.outcome,
+        McOutcome::BoundedExhausted { .. } | McOutcome::VerifiedBounded { .. }
+    ));
+    let mc_s1 = norn_mc::McState {
+        objects: std::collections::BTreeMap::from([
+            (
+                o1.object_type.clone(),
+                std::collections::BTreeMap::from([
+                    (
+                        "o1".to_owned(),
+                        norn_mc::Instance {
+                            claim: norn_mc::ClaimStatus::Live,
+                            clock: 0,
+                            fields: std::collections::BTreeMap::from([
+                                (
+                                    norn_ir::PropertyId("status".to_owned()),
+                                    FieldValue::Enum("draft".to_owned()),
+                                ),
+                                (norn_ir::PropertyId("units".to_owned()), FieldValue::Int(1)),
+                            ]),
+                        },
+                    ),
+                    (
+                        "o2".to_owned(),
+                        norn_mc::Instance {
+                            claim: norn_mc::ClaimStatus::Live,
+                            clock: 0,
+                            fields: std::collections::BTreeMap::from([
+                                (
+                                    norn_ir::PropertyId("status".to_owned()),
+                                    FieldValue::Enum("draft".to_owned()),
+                                ),
+                                (norn_ir::PropertyId("units".to_owned()), FieldValue::Int(2)),
+                            ]),
+                        },
+                    ),
+                ]),
+            ),
+            (
+                model
+                    .initial
+                    .keys()
+                    .find(|c| c.object_type != o1.object_type)
+                    .unwrap()
+                    .object_type
+                    .clone(),
+                std::collections::BTreeMap::from([(
+                    model
+                        .initial
+                        .keys()
+                        .find(|c| c.object_type != o1.object_type)
+                        .unwrap()
+                        .object_id
+                        .clone(),
+                    norn_mc::Instance {
+                        claim: norn_mc::ClaimStatus::Live,
+                        clock: 0,
+                        fields: std::collections::BTreeMap::from([(
+                            norn_ir::PropertyId("qty".to_owned()),
+                            FieldValue::Int(2),
+                        )]),
+                    },
+                )]),
+            ),
+        ]),
+    };
+    let mut mc_s2 = mc_s1.clone();
+    mc_s2
+        .objects
+        .get_mut(&o1.object_type)
+        .unwrap()
+        .get_mut("o1")
+        .unwrap()
+        .fields
+        .insert(norn_ir::PropertyId("units".to_owned()), FieldValue::Int(2));
+    mc_s2
+        .objects
+        .get_mut(&o1.object_type)
+        .unwrap()
+        .get_mut("o2")
+        .unwrap()
+        .fields
+        .insert(norn_ir::PropertyId("units".to_owned()), FieldValue::Int(1));
+    let ty_name = o1.object_type.0.as_str();
+    assert_eq!(
+        prepared.canonicalize_symmetry(&[ty_name], &mc_s1)?,
+        prepared.canonicalize_symmetry(&[ty_name], &mc_s2)?
+    );
+
+    let sw = switch_job(true);
+    let sw_prep = PreparedModel::new(&sw)?;
+    let job_ref = sw.initial.keys().next().cloned().unwrap();
+    let true_prog = fixtures::admit(
+        vec![(
+            norn_ir::v2::ty::CoreType::Bool,
+            norn_ir::v2::core::Op::Const {
+                value: norn_ir::v2::core::Literal::Bool(true),
+            },
+        )],
+        &["j"],
+    );
+    let false_prog = fixtures::admit(
+        vec![(
+            norn_ir::v2::ty::CoreType::Bool,
+            norn_ir::v2::core::Op::Const {
+                value: norn_ir::v2::core::Literal::Bool(false),
+            },
+        )],
+        &["j"],
+    );
+    let bindings = std::collections::BTreeMap::from([("j".to_owned(), job_ref)]);
+    let violated = sw_prep.check_leads_to(
+        "never_reaches_false",
+        &bindings,
+        &true_prog,
+        &false_prog,
+        &config(FairnessMode::None, false),
+    )?;
+    assert!(!violated.satisfied);
+    assert!(violated.counterexample.is_some());
+    let satisfied = sw_prep.check_leads_to(
+        "trivially_holds",
+        &bindings,
+        &true_prog,
+        &true_prog,
+        &config(FairnessMode::None, false),
+    )?;
+    assert!(satisfied.satisfied);
+    Ok(())
 }
