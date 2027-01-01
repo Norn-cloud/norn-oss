@@ -18,9 +18,8 @@ const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DICT_BYTES: usize = 16 * 1024;
 const MAX_OFFSET: usize = 65_535;
 const MIN_MATCH: usize = 4;
-const HASH_BITS: u32 = 12;
-const HASH_SIZE: usize = 1_usize << HASH_BITS;
-const HASH_MASK: usize = HASH_SIZE - 1;
+const WINDOW: usize = MAX_OFFSET + 1;
+const MAX_SEARCHED_BYTES: usize = 1024 * 1024;
 const DICT_ID_MASK: u64 = 0x001F_FFFF_FFFF_FFFF;
 const DICT_CACHE_CAP: usize = 64;
 const JOURNAL_TEXT: &str = concat!(
@@ -72,6 +71,92 @@ impl PayloadLimit {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Search {
+    Newest,
+    Longest,
+}
+
+impl Search {
+    const fn hash_bits(self) -> u32 {
+        match self {
+            Self::Newest => 12,
+            Self::Longest => 14,
+        }
+    }
+
+    const fn tries(self) -> usize {
+        match self {
+            Self::Newest => 1,
+            Self::Longest => 8,
+        }
+    }
+}
+
+struct Seen {
+    search: Search,
+    newest: Vec<u32>,
+    earlier: Vec<u32>,
+}
+
+impl Seen {
+    fn new(search: Search, bytes: usize) -> Self {
+        let earlier = match search {
+            Search::Newest => 0,
+            Search::Longest => bytes.min(WINDOW),
+        };
+        Self {
+            search,
+            newest: vec![u32::MAX; 1_usize.checked_shl(search.hash_bits()).unwrap_or(1)],
+            earlier: vec![u32::MAX; earlier],
+        }
+    }
+
+    fn add(&mut self, buf: &[u8], pos: usize) {
+        let slot = hash4(buf, pos, self.search.hash_bits()).and_then(|at| self.newest.get_mut(at));
+        let Some(slot) = slot else {
+            return;
+        };
+        let before = std::mem::replace(slot, u32::try_from(pos).unwrap_or(u32::MAX));
+        if let Some(earlier) = self.earlier.get_mut(pos & MAX_OFFSET) {
+            *earlier = before;
+        }
+    }
+
+    fn longest(&self, buf: &[u8], pos: usize) -> Option<(usize, usize)> {
+        let mut next = self
+            .newest
+            .get(hash4(buf, pos, self.search.hash_bits())?)
+            .copied();
+        let mut best: Option<(usize, usize)> = None;
+        for _ in 0..self.search.tries() {
+            let Some(place) = next.and_then(|place| usize::try_from(place).ok()) else {
+                break;
+            };
+            let Some(offset) = pos
+                .checked_sub(place)
+                .filter(|at| (1..=MAX_OFFSET).contains(at))
+            else {
+                break;
+            };
+            let length = same_bytes(buf, place, pos);
+            if length >= MIN_MATCH && best.is_none_or(|(_, longest)| length > longest) {
+                best = Some((offset, length));
+            }
+            next = self.earlier.get(place & MAX_OFFSET).copied();
+        }
+        best
+    }
+}
+
+fn same_bytes(buf: &[u8], earlier: usize, later: usize) -> usize {
+    let (earlier, later) = (buf.get(earlier..), buf.get(later..));
+    let pairs = earlier.unwrap_or(&[]).iter().zip(later.unwrap_or(&[]));
+    pairs
+        .take_while(|(earlier, later)| earlier == later)
+        .count()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,14 +353,23 @@ pub(crate) fn encode_payload(
     dict: Option<&PackDictionary>,
     limit: PayloadLimit,
 ) -> Result<SqlValue, CellError> {
+    encode_searched(canonical_utf8, dict, limit, Search::Newest)
+}
+
+fn encode_searched(
+    canonical_utf8: &str,
+    dict: Option<&PackDictionary>,
+    limit: PayloadLimit,
+    search: Search,
+) -> Result<SqlValue, CellError> {
     let input = canonical_utf8.as_bytes();
     limit.admit(input.len())?;
     if input.len() < dict.map_or(MIN_COMPRESS_BYTES, |d| d.shortest) {
         return Ok(SqlValue::Text(canonical_utf8.to_owned()));
     }
     let compressed = match dict {
-        Some(d) => compress_with_dict(input, d.id, &d.bytes),
-        None => compress_plain(input),
+        Some(d) => compress_with_dict(input, d, search),
+        None => compress_plain(input, search),
     };
     Ok(
         if compressed.len().saturating_add(MIN_SAVINGS_BYTES) <= input.len() {
@@ -291,7 +385,8 @@ pub(crate) fn encode_payload_with_conn<E: SqlEngine>(
     canonical_utf8: &str,
     dict: Option<&PackDictionary>,
 ) -> Result<SqlValue, CellError> {
-    encode_within(conn, canonical_utf8, dict, conn.payload_limit())
+    let value = encode_payload(canonical_utf8, dict, conn.payload_limit())?;
+    with_dictionary(conn, value, dict)
 }
 
 pub(crate) fn stored_bytes(
@@ -311,16 +406,20 @@ pub(crate) fn encode_entry<E: SqlEngine>(
     text: &str,
     dict: Option<&PackDictionary>,
 ) -> Result<SqlValue, CellError> {
-    encode_within(conn, text, dict, PayloadLimit::ENTRY)
+    let search = if text.len() > MAX_SEARCHED_BYTES {
+        Search::Newest
+    } else {
+        Search::Longest
+    };
+    let value = encode_searched(text, dict, PayloadLimit::ENTRY, search)?;
+    with_dictionary(conn, value, dict)
 }
 
-fn encode_within<E: SqlEngine>(
+fn with_dictionary<E: SqlEngine>(
     conn: &E,
-    text: &str,
+    value: SqlValue,
     dict: Option<&PackDictionary>,
-    limit: PayloadLimit,
 ) -> Result<SqlValue, CellError> {
-    let value = encode_payload(text, dict, limit)?;
     if let (SqlValue::Blob(bytes), Some(d)) = (&value, dict)
         && bytes.get(..4) == Some(MAGIC_DICT.as_slice())
     {
@@ -406,13 +505,15 @@ pub(crate) fn decode_blob(
 }
 
 #[inline]
-fn hash4(buf: &[u8], pos: usize) -> Option<usize> {
+fn hash4(buf: &[u8], pos: usize, bits: u32) -> Option<usize> {
     let slice = buf.get(pos..pos.saturating_add(4))?;
     let mut arr = [0_u8; 4];
     arr.copy_from_slice(slice);
     let v = u32::from_le_bytes(arr);
-    let h = v.wrapping_mul(2_654_435_761_u32) >> (32_u32.saturating_sub(HASH_BITS));
-    usize::try_from(h).ok().map(|idx| idx & HASH_MASK)
+    let hash = v
+        .wrapping_mul(2_654_435_761_u32)
+        .checked_shr(32_u32.saturating_sub(bits))?;
+    usize::try_from(hash).ok()
 }
 
 fn push_ext_len(out: &mut Vec<u8>, mut extra: usize) {
@@ -423,26 +524,26 @@ fn push_ext_len(out: &mut Vec<u8>, mut extra: usize) {
     out.push(u8::try_from(extra).unwrap_or(254));
 }
 
-pub(crate) fn compress_plain(input: &[u8]) -> Vec<u8> {
+fn compress_plain(input: &[u8], search: Search) -> Vec<u8> {
     let raw_len = u32::try_from(input.len()).unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(input.len().min(4096).saturating_add(16));
     out.extend_from_slice(MAGIC_PLAIN);
     out.extend_from_slice(&raw_len.to_le_bytes());
-    compress_lz77_into(input, &[], &mut out);
+    compress_lz77_into(input, &[], search, &mut out);
     out
 }
 
-pub(crate) fn compress_with_dict(input: &[u8], dict_id: i64, dict: &[u8]) -> Vec<u8> {
+fn compress_with_dict(input: &[u8], dict: &PackDictionary, search: Search) -> Vec<u8> {
     let raw_len = u32::try_from(input.len()).unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(input.len().min(4096).saturating_add(24));
     out.extend_from_slice(MAGIC_DICT);
     out.extend_from_slice(&raw_len.to_le_bytes());
-    out.extend_from_slice(&dict_id.to_le_bytes());
-    compress_lz77_into(input, dict, &mut out);
+    out.extend_from_slice(&dict.id.to_le_bytes());
+    compress_lz77_into(input, &dict.bytes, search, &mut out);
     out
 }
 
-fn compress_lz77_into(input: &[u8], dict: &[u8], out: &mut Vec<u8>) {
+fn compress_lz77_into(input: &[u8], dict: &[u8], search: Search, out: &mut Vec<u8>) {
     if input.is_empty() {
         return;
     }
@@ -454,48 +555,17 @@ fn compress_lz77_into(input: &[u8], dict: &[u8], out: &mut Vec<u8>) {
 
     let total_len = combined.len();
     let match_limit = total_len.saturating_sub(MIN_MATCH);
-    let mut table = vec![u32::MAX; HASH_SIZE];
-
-    let mut dpos = 0_usize;
-    while dpos.saturating_add(MIN_MATCH) <= dict_len {
-        if let Some(h) = hash4(&combined, dpos)
-            && let Some(slot) = table.get_mut(h)
-        {
-            *slot = u32::try_from(dpos).unwrap_or(u32::MAX);
-        }
-        dpos = dpos.saturating_add(1);
+    let mut seen = Seen::new(search, total_len);
+    for pos in 0..dict_len.saturating_sub(MIN_MATCH - 1) {
+        seen.add(&combined, pos);
     }
 
     let mut anchor = dict_len;
     let mut pos = dict_len;
 
     while pos <= match_limit {
-        let Some(h) = hash4(&combined, pos) else {
-            break;
-        };
-        let prev = table.get(h).copied().unwrap_or(u32::MAX);
-        if let Some(slot) = table.get_mut(h) {
-            *slot = u32::try_from(pos).unwrap_or(u32::MAX);
-        }
-        let candidate = usize::try_from(prev).ok();
-        let matched = candidate.and_then(|cand| {
-            let offset = pos.checked_sub(cand)?;
-            if offset == 0 || offset > MAX_OFFSET {
-                return None;
-            }
-            if combined.get(cand..cand.saturating_add(MIN_MATCH))
-                != combined.get(pos..pos.saturating_add(MIN_MATCH))
-            {
-                return None;
-            }
-            let mut mlen = MIN_MATCH;
-            while pos.saturating_add(mlen) < total_len
-                && combined.get(cand.saturating_add(mlen)) == combined.get(pos.saturating_add(mlen))
-            {
-                mlen = mlen.saturating_add(1);
-            }
-            Some((offset, mlen))
-        });
+        let matched = seen.longest(&combined, pos);
+        seen.add(&combined, pos);
 
         if let Some((offset, mlen)) = matched {
             let lit_len = pos.saturating_sub(anchor);
@@ -514,8 +584,14 @@ fn compress_lz77_into(input: &[u8], dict: &[u8], out: &mut Vec<u8>) {
             if enc_mlen >= 15 {
                 push_ext_len(out, enc_mlen.saturating_sub(15));
             }
-            pos = pos.saturating_add(mlen);
-            anchor = pos;
+            let end = pos.saturating_add(mlen);
+            if search == Search::Longest {
+                for inside in pos.saturating_add(1)..end {
+                    seen.add(&combined, inside);
+                }
+            }
+            pos = end;
+            anchor = end;
         } else {
             pos = pos.saturating_add(1);
         }
@@ -683,7 +759,11 @@ mod tests {
     #[test]
     fn a_text_is_saved_exactly_when_it_can_be_read_back() {
         assert_hegel(128, |tc| {
-            let limit_bytes = draw(&tc, 0..6_000_usize);
+            let limit_bytes = if draw(&tc, 0..8_u8) == 0 {
+                draw(&tc, MAX_OFFSET..150_000_usize)
+            } else {
+                draw(&tc, 0..6_000_usize)
+            };
             let limit = PayloadLimit::at_most(limit_bytes);
             let length = match draw(&tc, 0..4_u8) {
                 0 => limit_bytes,
@@ -698,7 +778,12 @@ mod tests {
                 shortest: draw(&tc, 0..600_usize),
             };
             let chosen = (draw(&tc, 0..2_u8) == 0).then_some(&dict);
-            match encode_payload(&text, chosen, limit) {
+            let search = if draw(&tc, 0..2_u8) == 0 {
+                Search::Newest
+            } else {
+                Search::Longest
+            };
+            match encode_searched(&text, chosen, limit, search) {
                 Ok(saved) => {
                     assert!(length <= limit_bytes);
                     assert_eq!(reads_back(&saved, limit, &dict), Some(text));
@@ -706,7 +791,7 @@ mod tests {
                 Err(refused) => {
                     assert!(length > limit_bytes);
                     assert_eq!(refused.payload_limit(), Some(limit_bytes));
-                    let larger = compress_plain(text.as_bytes());
+                    let larger = compress_plain(text.as_bytes(), search);
                     assert!(decode_blob(&larger, limit, |_| Ok(Arc::clone(&dict.bytes))).is_err());
                     assert_eq!(
                         reads_back(&SqlValue::Text(text.clone()), limit, &dict),
@@ -740,13 +825,13 @@ mod tests {
                 .join(","),
         ];
         for sample in cases {
-            let plain_blob = compress_plain(sample.as_bytes());
+            let plain_blob = compress_plain(sample.as_bytes(), Search::Newest);
             let plain_back = decode_blob(&plain_blob, PayloadLimit::default(), |_| {
                 Err(CellError::Encoding("unexpected dict lookup".to_owned()))
             });
             assert_eq!(plain_back.ok().as_deref(), Some(sample.as_str()));
 
-            let dict_blob = compress_with_dict(sample.as_bytes(), dict.id, &dict.bytes);
+            let dict_blob = compress_with_dict(sample.as_bytes(), &dict, Search::Newest);
             let dict_back = decode_blob(&dict_blob, PayloadLimit::default(), |id| {
                 if id == dict.id {
                     Ok(Arc::clone(&dict.bytes))
