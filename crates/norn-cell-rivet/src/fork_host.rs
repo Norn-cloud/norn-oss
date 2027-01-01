@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ use crate::home::{FORK_SEGMENT, HOME_PATH, HomeCertificate, HomeProbe, is_world}
 const PATIENCE: Duration = Duration::from_secs(90);
 const PAUSE: Duration = Duration::from_millis(250);
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(40);
+const ONE_CELL: Duration = Duration::from_secs(10);
 const PAGE: usize = 100;
 
 #[doc = "`pub struct HomeSigner`"]
@@ -109,6 +110,19 @@ pub trait ForkHost {
     async fn status(&self, scope: &CellScope) -> Result<Vec<ForkRecord>>;
     #[doc = "`async fn discard(&self, scope: &CellScope, world: &str) -> Result<ForkRecord>`\n\n# Errors\n\n`Result<ForkRecord>`"]
     async fn discard(&self, scope: &CellScope, world: &str) -> Result<ForkRecord>;
+}
+
+#[derive(Debug, Default)]
+#[doc = "`pub struct Known`"]
+pub struct Known {
+    certified: BTreeSet<String>,
+    settled: BTreeMap<String, Settled>,
+}
+
+#[derive(Debug)]
+struct Settled {
+    present: BTreeSet<String>,
+    until_ms: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -436,8 +450,8 @@ impl RivetForkHost {
         Ok(())
     }
 
-    #[doc = "`pub async fn sweep(&self, known: &mut BTreeSet<String>) -> Result<Swept>`\n\n# Errors\n\n`Result<Swept>`"]
-    pub async fn sweep(&self, known: &mut BTreeSet<String>) -> Result<Swept> {
+    #[doc = "`pub async fn sweep(&self, known: &mut Known) -> Result<Swept>`\n\n# Errors\n\n`Result<Swept>`"]
+    pub async fn sweep(&self, known: &mut Known) -> Result<Swept> {
         let mut swept = Swept::default();
         let cells = self.every(CELL_ACTOR).await?;
         let agents = self.every(AGENT_ACTOR).await?;
@@ -450,12 +464,16 @@ impl RivetForkHost {
             else {
                 continue;
             };
-            if known.contains(&actor.actor_id) {
+            if known.certified.contains(&actor.actor_id) {
                 continue;
             }
-            match self.keep_certified(name, actor, &scope).await {
+            let asked = self.keep_certified(name, actor, &scope);
+            match tokio::time::timeout(ONE_CELL, asked)
+                .await
+                .unwrap_or_else(|_late| Err(anyhow!("the cell did not answer in time")))
+            {
                 Ok(issued) => {
-                    known.insert(actor.actor_id.clone());
+                    known.certified.insert(actor.actor_id.clone());
                     if issued {
                         swept.certified.push(actor.key.clone());
                     }
@@ -464,10 +482,22 @@ impl RivetForkHost {
             }
         }
         for main in &cells {
-            if let (Some(Address::Main(scope)), None) = (address(&main.key), &main.forked_from)
-                && let Err(error) = self.tidy_forks(&scope, &cells, &mut swept).await
-            {
-                swept.failed.push(format!("{}: {error:#}", main.key));
+            let (Some(Address::Main(scope)), None) = (address(&main.key), &main.forked_from) else {
+                continue;
+            };
+            let present = forks_of(&scope, &cells);
+            if known.settled.get(&main.actor_id).is_some_and(|last| {
+                last.present == present && last.until_ms.is_none_or(|until| until > now_ms())
+            }) {
+                continue;
+            }
+            known.settled.remove(&main.actor_id);
+            match self.tidy_forks(&scope, present, &mut swept).await {
+                Ok(Some(settled)) => {
+                    known.settled.insert(main.actor_id.clone(), settled);
+                }
+                Ok(None) => {}
+                Err(error) => swept.failed.push(format!("{}: {error:#}", main.key)),
             }
         }
         Ok(swept)
@@ -485,43 +515,43 @@ impl RivetForkHost {
     async fn tidy_forks(
         &self,
         scope: &CellScope,
-        cells: &[Found],
+        present: BTreeSet<String>,
         swept: &mut Swept,
-    ) -> Result<()> {
+    ) -> Result<Option<Settled>> {
         let held = self.status(scope).await?;
-        let mut present = BTreeSet::new();
-        for cell in cells {
-            if let Some(Address::Fork(home, world)) = address(&cell.key)
-                && &home == scope
-            {
-                if !held.iter().any(|fork| fork.world == world) {
-                    swept.unasked.push(cell.key.clone());
-                }
-                present.insert(world);
+        let home = cell_key(scope);
+        for world in &present {
+            if !held.iter().any(|fork| &fork.world == world) {
+                swept.unasked.push(format!("{home}#{world}"));
             }
         }
+        let mut settled = true;
+        let mut until_ms = None;
         for fork in held {
             let expired = fork.keep_until_ms.is_some_and(|until| until <= now_ms());
-            let name = format!("{}#{}", cell_key(scope), fork.world);
+            let name = format!("{home}#{}", fork.world);
             let done = match tidy(fork.stage, present.contains(&fork.world), expired) {
-                Tidy::Keep => continue,
+                Tidy::Keep => {
+                    if fork.stage == Stage::Ready {
+                        until_ms = until_ms.into_iter().chain(fork.keep_until_ms).min();
+                    }
+                    continue;
+                }
                 Tidy::Lost => {
                     swept.lost.push(name);
                     continue;
                 }
                 Tidy::Resume => self.fork(&resumed(scope, &fork)).await.map(drop),
                 Tidy::Discard => self.discard(scope, &fork.world).await.map(drop),
-                Tidy::Destroy => {
-                    let home = cell_key(scope);
-                    self.destroy(&[&home, FORK_SEGMENT, &fork.world]).await
-                }
+                Tidy::Destroy => self.destroy(&[&home, FORK_SEGMENT, &fork.world]).await,
             };
+            settled = false;
             match done {
                 Ok(()) => swept.finished.push(name),
                 Err(error) => swept.failed.push(format!("{name}: {error:#}")),
             }
         }
-        Ok(())
+        Ok(settled.then_some(Settled { present, until_ms }))
     }
 }
 
@@ -594,6 +624,16 @@ fn resumed(scope: &CellScope, fork: &ForkRecord) -> ForkRequest {
         creator: fork.creator.clone(),
         keep_until_ms: fork.keep_until_ms,
     }
+}
+
+fn forks_of(scope: &CellScope, cells: &[Found]) -> BTreeSet<String> {
+    cells
+        .iter()
+        .filter_map(|cell| match address(&cell.key) {
+            Some(Address::Fork(home, world)) if &home == scope => Some(world),
+            Some(Address::Fork(..) | Address::Main(_)) | None => None,
+        })
+        .collect()
 }
 
 fn address(key: &str) -> Option<Address> {

@@ -1,13 +1,14 @@
 #![doc = module_path!()]
 
-use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::config::parse_scope_pair;
-use norn_cell_rivet::fork_host::{ForkHost as _, ForkRequest, HomeSigner, RivetForkHost, Swept};
+use norn_cell_rivet::fork_host::{
+    ForkHost as _, ForkRequest, HomeSigner, Known, RivetForkHost, Swept,
+};
 use serde::{Deserialize, Serialize};
 
 const USAGE: &str = "norn-homes SETTINGS key | sweep | watch | list ORG/ENV | fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS] | discard ORG/ENV WORLD";
@@ -64,7 +65,7 @@ impl Settings {
 }
 
 async fn watch(host: &RivetForkHost) -> Result<()> {
-    let mut known = BTreeSet::new();
+    let mut known = Known::default();
     loop {
         match host.sweep(&mut known).await {
             Ok(swept) => report(&swept)?,
@@ -85,7 +86,7 @@ async fn main() -> Result<()> {
     match words {
         ["key"] => say(&settings.signer()?.public_key()),
         ["sweep"] => {
-            let swept = settings.host()?.sweep(&mut BTreeSet::new()).await?;
+            let swept = settings.host()?.sweep(&mut Known::default()).await?;
             report(&swept)?;
             if swept.failed.is_empty() {
                 Ok(())
