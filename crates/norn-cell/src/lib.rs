@@ -21,6 +21,7 @@ pub mod due_retry;
 pub mod engine;
 #[cfg(feature = "native")]
 pub use engine::WalCheckpoint;
+mod commit_log;
 #[cfg(feature = "native")]
 mod companion;
 pub mod engine_release;
@@ -80,12 +81,16 @@ mod review_subjects;
 mod scrub;
 pub use scrub::ScrubStatus;
 mod saved_versions;
+#[cfg(feature = "native")]
+pub use saved_versions::{ConversionStep, Converted, convert_store, convert_store_with};
 pub(crate) mod sealed_fields;
 pub mod search;
 mod shown_seal;
 mod sight_core;
 #[cfg(feature = "native")]
 mod sight_restore;
+#[cfg(all(feature = "native", any(test, feature = "fault-injection")))]
+pub use sight_restore::recorded_sights;
 #[cfg(feature = "native")]
 pub use sight_restore::{SightGap, StoredSights};
 pub(crate) mod snapshot;

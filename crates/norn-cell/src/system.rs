@@ -11,7 +11,6 @@ macro_rules! table_consts { ($($name:ident = $val:literal;)*) => { $(pub(crate) 
 
 table_consts! {
     LEDGER = "_norn_ledger";
-    RECEIPT = "_norn_receipt";
     OUTBOX = "_norn_outbox";
     OUTBOX_RECORD = "_norn_outbox_record";
     PERFORM_CLAIM = "_norn_perform_claim";
@@ -415,14 +414,11 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_quantity_posting/reversal" ON "_norn_quantity_posting" ("world", "ledger", "reverses")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_quantity_posting/commit_seq" ON "_norn_quantity_posting" ("commit_seq", "world", "ledger", "id")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_meta" ("key" TEXT NOT NULL PRIMARY KEY, "value" TEXT NOT NULL)"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_ledger" ("seq" INTEGER NOT NULL PRIMARY KEY, "commit_seq" INTEGER NOT NULL, "world" TEXT NOT NULL, "event" TEXT NOT NULL, "prev_hash" TEXT NOT NULL, "hash" TEXT NOT NULL, "event_kind" INTEGER, "qty_ledger" TEXT, "qty_original_id" TEXT, "fact_type" TEXT, "fact_key" TEXT)"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_ledger" ("seq" INTEGER NOT NULL PRIMARY KEY, "commit_seq" INTEGER NOT NULL, "world" TEXT NOT NULL, "event_kind" INTEGER, "qty_ledger" TEXT, "qty_original_id" TEXT, "fact_type" TEXT, "fact_key" TEXT)"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/commit" ON "_norn_ledger" ("commit_seq")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_latest" ON "_norn_ledger" ("world", "qty_ledger", "seq" DESC) WHERE "event_kind" IN (1, 2)"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/quantity_reversal" ON "_norn_ledger" ("world", "qty_ledger", "qty_original_id") WHERE "event_kind" = 2"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_ledger/fact_lifecycle" ON "_norn_ledger" ("world", "fact_type", "fact_key", "commit_seq") WHERE "event_kind" IN (3, 4)"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_receipt" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "world" TEXT NOT NULL, "idempotency_key" TEXT, "request_hash" TEXT NOT NULL, "receipt" TEXT NOT NULL, "receipt_hash" TEXT NOT NULL, "first_event_seq" INTEGER, "has_quantity" INTEGER NOT NULL DEFAULT 0)"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_receipt/quantity_boundary" ON "_norn_receipt" ("first_event_seq") WHERE "has_quantity" = 1"#,
-    r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_receipt/idempotency" ON "_norn_receipt" ("world", "idempotency_key")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_outbox" ("command_id" TEXT NOT NULL PRIMARY KEY, "position" INTEGER NOT NULL, "generation" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "idempotency_key" TEXT NOT NULL, "deadline" INTEGER, "command" TEXT NOT NULL, "result" TEXT, "consumed_commit_seq" INTEGER, "queue" TEXT NOT NULL DEFAULT 'fifo' CHECK ("queue" IN ('fifo', 'parked')))"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_outbox/position" ON "_norn_outbox" ("position")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_outbox/queue" ON "_norn_outbox" ("queue", "position") WHERE "consumed_commit_seq" IS NULL"#,
@@ -435,7 +431,7 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_run" ("command_id" TEXT NOT NULL, "generation" INTEGER NOT NULL, "attempt" INTEGER NOT NULL, "outcome" TEXT NOT NULL, "consumed_commit_seq" INTEGER, PRIMARY KEY ("command_id", "generation", "attempt"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_inbox" ("position" INTEGER NOT NULL PRIMARY KEY, "observation_id" TEXT NOT NULL, "observed" TEXT NOT NULL, "consumed_commit_seq" INTEGER)"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_inbox/id" ON "_norn_inbox" ("observation_id")"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "root_type", "id"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "subject" INTEGER NOT NULL UNIQUE, PRIMARY KEY ("world", "root_type", "id"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_link_version" ("world" TEXT NOT NULL, "link_table" TEXT NOT NULL, "source" TEXT NOT NULL, "target" TEXT NOT NULL, "link" TEXT NOT NULL, "source_type" TEXT NOT NULL, "target_type" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "link_table", "source", "target"))"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/source_order" ON "_norn_link_version" ("world", "source", "link_table", "target", "link", "source_type", "target_type")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/target_order" ON "_norn_link_version" ("world", "target", "link_table", "source", "link", "source_type", "target_type")"#,
@@ -448,10 +444,6 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_definition_registry" ("version" INTEGER NOT NULL PRIMARY KEY, "registry" TEXT NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_definition_admission_receipt" ("version" INTEGER NOT NULL PRIMARY KEY, "receipt" TEXT NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_definition_active" ("id" INTEGER NOT NULL PRIMARY KEY, "version" INTEGER NOT NULL)"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_fact_values" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "snapshot" TEXT NOT NULL, "hash" TEXT NOT NULL, PRIMARY KEY ("world", "root_type", "id", "version"))"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_values/commit" ON "_norn_fact_values" ("world", "commit_seq", "root_type", "id", "version")"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_values/key_frontier" ON "_norn_fact_values" ("world", "id", "commit_seq", "root_type", "version")"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_values/root_frontier" ON "_norn_fact_values" ("world", "root_type", "commit_seq", "id", "version")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_marking_subject" ("subject" INTEGER NOT NULL PRIMARY KEY, "world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL)"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_marking_subject/identity" ON "_norn_marking_subject" ("world", "object_type", "id")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_marking_current" ("world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "subject" INTEGER NOT NULL, "property" TEXT NOT NULL, "version" INTEGER NOT NULL, "markings" TEXT NOT NULL, PRIMARY KEY ("world", "object_type", "subject", "property"))"#,
@@ -465,81 +457,6 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_norm_key/unique" ON "_norn_norm_key" ("world", "owner", "key_name", "scope", "norm_tuple")"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_type_head" ("object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "written" INTEGER NOT NULL, "unlinked" INTEGER NOT NULL, "defined" INTEGER NOT NULL, PRIMARY KEY ("object_type", "id"))"#,
 ];
-
-fn table_has_column<E: SqlEngine>(conn: &E, table: &str, column: &str) -> Result<bool, CellError> {
-    let rows = conn.query(&format!("PRAGMA table_info(\"{table}\")"), params![])?;
-    for raw in rows {
-        if SqlRow(raw).get::<String>(1)? == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn upgrade_typed_index_columns<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
-    let has_ledger_kind = table_has_column(conn, LEDGER, "event_kind")?;
-    if !has_ledger_kind {
-        for col in [
-            r#"ALTER TABLE "_norn_ledger" ADD COLUMN "event_kind" INTEGER"#,
-            r#"ALTER TABLE "_norn_ledger" ADD COLUMN "qty_ledger" TEXT"#,
-            r#"ALTER TABLE "_norn_ledger" ADD COLUMN "qty_original_id" TEXT"#,
-            r#"ALTER TABLE "_norn_ledger" ADD COLUMN "fact_type" TEXT"#,
-            r#"ALTER TABLE "_norn_ledger" ADD COLUMN "fact_key" TEXT"#,
-            r#"DROP INDEX IF EXISTS "_norn_ledger/quantity_latest""#,
-            r#"DROP INDEX IF EXISTS "_norn_ledger/quantity_reversal""#,
-        ] {
-            conn.execute_batch(col)?;
-        }
-        for raw in conn.query(
-            &format!("SELECT \"seq\", \"event\" FROM \"{LEDGER}\" ORDER BY \"seq\""),
-            params![],
-        )? {
-            let row = SqlRow(raw);
-            let seq: i64 = row.get(0)?;
-            let ev_text = crate::compression::decode_payload(conn, row.get_ref(1)?)?;
-            if let Ok(val) = norn_ir::RuntimeValue::from_json_text(&ev_text) {
-                let idx = classify_ledger_event(&val);
-                if idx.event_kind.is_some() {
-                    conn.execute_ref(
-                        &format!("UPDATE \"{LEDGER}\" SET \"event_kind\"=?1, \"qty_ledger\"=?2, \"qty_original_id\"=?3, \"fact_type\"=?4, \"fact_key\"=?5 WHERE \"seq\"=?6"),
-                        params_ref![idx.event_kind, idx.qty_ledger, idx.qty_original_id, idx.fact_type, idx.fact_key, seq],
-                    )?;
-                }
-            }
-        }
-    }
-    let has_receipt_qty = table_has_column(conn, RECEIPT, "has_quantity")?;
-    if !has_receipt_qty {
-        for col in [
-            r#"ALTER TABLE "_norn_receipt" ADD COLUMN "first_event_seq" INTEGER"#,
-            r#"ALTER TABLE "_norn_receipt" ADD COLUMN "has_quantity" INTEGER NOT NULL DEFAULT 0"#,
-            r#"DROP INDEX IF EXISTS "_norn_receipt/quantity_boundary""#,
-            r#"DROP INDEX IF EXISTS "_norn_receipt/quantity_group_boundary""#,
-        ] {
-            conn.execute_batch(col)?;
-        }
-        for raw in conn.query(
-            &format!(
-                "SELECT \"commit_seq\", \"receipt\" FROM \"{RECEIPT}\" ORDER BY \"commit_seq\""
-            ),
-            params![],
-        )? {
-            let row = SqlRow(raw);
-            let commit_seq: i64 = row.get(0)?;
-            let rec_text = crate::compression::decode_payload(conn, row.get_ref(1)?)?;
-            if let Ok(body) = serde_json::from_str::<crate::store::ReceiptBody>(&rec_text) {
-                let first_seq = i64::try_from(body.first_event_seq)
-                    .map_err(|_err| CellError::OutOfRange("first_event_seq"))?;
-                let has_qty = i64::from(body.quantity.is_some());
-                conn.execute_ref(
-                    &format!("UPDATE \"{RECEIPT}\" SET \"first_event_seq\"=?1, \"has_quantity\"=?2 WHERE \"commit_seq\"=?3"),
-                    params_ref![first_seq, has_qty, commit_seq],
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
 
 fn check_marking_slot_schema<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
     for (table, version_key) in [(MARKING_CURRENT, 0), (MARKING_VERSION, 5)] {
@@ -585,22 +502,13 @@ fn check_marking_slot_schema<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
 }
 
 pub(crate) fn init_core_tables<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
-    let ledger_exists = conn
-        .query_optional(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
-            params![LEDGER],
-            |r| r.get::<i64>(0),
-        )?
-        .is_some();
-    if ledger_exists {
-        upgrade_typed_index_columns(conn)?;
-    }
     for stmt in SYSTEM_DDL
         .iter()
+        .chain(&crate::saved_versions::DDL)
         .chain(&crate::due_retry::DDL)
         .chain(&crate::timer_hold::DDL)
         .chain(&crate::function_receipt::DDL)
-        .chain(&crate::action_sight::DDL)
+        .chain(&crate::commit_log::DDL)
     {
         conn.execute_batch(stmt)?;
     }

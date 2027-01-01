@@ -21,10 +21,10 @@ use crate::store::{
     Receipt, ReceiptBody, TimerEntry, WrittenRow,
 };
 use crate::system::{
-    INBOX, LEDGER, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE,
-    MARKING_SNAPSHOT, META, MarkingSlot, MarkingTarget, OUTBOX, RECEIPT, RUN, SlotEdit, TIMER,
-    VERSIONS, apply_sparse_declassification, edit_marking_slot, ensure_marking_subject,
-    has_marking_snapshot, marking_subject, persist_sparse_marking_rows, query_marking_slot,
+    INBOX, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT,
+    META, MarkingSlot, MarkingTarget, OUTBOX, RUN, SlotEdit, TIMER, apply_sparse_declassification,
+    edit_marking_slot, ensure_marking_subject, has_marking_snapshot, marking_subject,
+    persist_sparse_marking_rows, query_marking_slot,
 };
 
 type DestinationMarkings = BTreeMap<(String, String), BTreeSet<String>>;
@@ -137,6 +137,11 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     keeps: Option<crate::store::KeptValues>,
     pub(crate) keeps_values: bool,
 }
+
+type KnownSnapshot = (
+    Option<(String, Option<BTreeMap<String, Value>>)>,
+    Option<usize>,
+);
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
     pub(crate) fn new(
@@ -295,7 +300,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 .len()
                 .saturating_add(self.batch.facts.len()),
         );
-        for write in &self.batch.writes {
+        for (place, write) in self.batch.writes.iter().enumerate() {
             let (ty, key) = write.target();
             let derived: BTreeSet<String> = self
                 .batch
@@ -307,15 +312,23 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             let prepared = self.prepare_write_put(write)?;
             let created = matches!(write, FactWriteRow::Put { .. })
                 && self.reader().version(self.world, ty, key)? == 0;
+            let kept_scope = match write {
+                FactWriteRow::Delete { .. } => self.proven_scope(ty, key)?,
+                FactWriteRow::Put { .. } => None,
+            };
             let mut row = self.write_with_effective(write, prepared.as_ref())?;
-            let (changed, cached_snapshot) = prepared.map_or_else(Default::default, |put| {
-                (put.changed, Some((self.batch.scope.clone(), put.saved)))
-            });
+            let (changed, cached_snapshot) = match prepared {
+                Some(put) => (
+                    put.changed,
+                    Some((self.batch.scope.clone(), Some(put.saved))),
+                ),
+                None => (BTreeSet::new(), kept_scope.map(|scope| (scope, None))),
+            };
             self.finalize_written_row(
                 &mut row,
                 created,
                 matches!(write, FactWriteRow::Put { .. }),
-                cached_snapshot,
+                (cached_snapshot, Some(place)),
                 (&changed, &derived),
                 (&inherited, &occ_inherited),
                 (&split, &destinations),
@@ -340,7 +353,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &mut row,
                 created,
                 matches!(fact, FactChange::Set { .. }),
-                None,
+                (None, None),
                 (&changed, &BTreeSet::new()),
                 (&inherited, &occ_inherited),
                 (&split, &destinations),
@@ -420,7 +433,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         row: &mut WrittenRow,
         created: bool,
         in_place: bool,
-        cached_snapshot: Option<(String, BTreeMap<String, Value>)>,
+        cached_snapshot: KnownSnapshot,
         (changed, derived): (&BTreeSet<String>, &BTreeSet<String>),
         (inherited, occ_inherited): (&BTreeSet<String>, &BTreeSet<String>),
         (split, destinations): (&SplitLineage, &DestinationMarkings),
@@ -987,7 +1000,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     fn record_version(&self, object_type: &str, key: &str, version: u64) -> Result<(), CellError> {
         let root = self.reader().root_type(object_type)?;
         self.conn.execute(
-            &format!("INSERT INTO \"{VERSIONS}\" (\"world\",\"root_type\",\"id\",\"version\") VALUES (?1,?2,?3,?4) ON CONFLICT (\"world\",\"root_type\",\"id\") DO UPDATE SET \"version\"=excluded.\"version\""),
+            &crate::saved_versions::keep_version(),
             params![self.world, root, key, to_i64(version, "version")?],
         )
     }
@@ -1465,14 +1478,31 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(())
     }
 
+    pub(crate) fn pending_snapshots(&self) -> Vec<&crate::history::FactSnapshot> {
+        self.pending_snapshot_digests
+            .values()
+            .filter_map(|pending| pending.snapshot.as_ref())
+            .collect()
+    }
+
+    fn proven_scope(&self, object_type: &str, key: &str) -> Result<Option<String>, CellError> {
+        let reader = self.reader();
+        let Some(record) = reader.object(self.world, object_type, key)? else {
+            return Ok(None);
+        };
+        Ok(reader
+            .live_record_is_receipted(self.world, &record)?
+            .then_some(record.scope))
+    }
+
     fn capture_value_commitment(
         &mut self,
         row: &WrittenRow,
-        cached_snapshot: Option<(String, BTreeMap<String, Value>)>,
+        (cached_snapshot, place): KnownSnapshot,
     ) -> Result<String, CellError> {
         let root = self.reader().root_type(&row.object_type)?.to_owned();
-        let (scope, values) = if let Some((scope, vals)) = cached_snapshot {
-            (scope, Some(vals))
+        let (scope, values) = if let Some(known) = cached_snapshot {
+            known
         } else {
             let record = self
                 .reader()
@@ -1500,30 +1530,33 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             version: row.version,
             values,
         };
-        let (encoded, hash) = canonical_json_and_hash(&snapshot)?;
-        let stored_snap = crate::compression::encode_payload_with_conn(
-            self.conn,
-            &encoded,
-            Some(self.model.pack_dictionary()),
-        )?;
-        let ver_sql = to_i64(snapshot.version, "snapshot version")?;
-        let cseq_sql = self.commit_seq_sql()?;
+        let version = to_i64(snapshot.version, "snapshot version")?;
+        let new = self.new_row(snapshot, place)?;
         self.conn.execute_ref(
             &crate::saved_versions::insert(),
             params_ref![
-                snapshot.world,
-                snapshot.root_type,
-                snapshot.object_type,
-                snapshot.key,
-                ver_sql,
-                cseq_sql,
-                stored_snap,
-                hash
+                self.world,
+                root,
+                row.key,
+                version,
+                new.kind,
+                new.root,
+                self.commit_seq_sql()?,
+                new.place,
+                new.charge,
+                new.hash,
+                new.rest
             ],
         )?;
-        self.pending_snapshot_digests
-            .insert((root, row.key.clone(), row.version), hash.clone());
-        Ok(hash)
+        crate::saved_versions::keep_name(self.conn, (self.world, &root, &row.key), version)?;
+        self.pending_snapshot_digests.insert(
+            (root, row.key.clone(), row.version),
+            crate::saved_versions::Pending {
+                hash: new.hash.clone(),
+                snapshot: new.pending,
+            },
+        );
+        Ok(new.hash)
     }
 
     fn extend_marking_snapshot(
@@ -2097,12 +2130,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             &self.batch.events,
         )?;
         let (mut seq, mut prev) = self.reader().ledger_tail()?;
-        let (first, commit_seq, mut entries) = (
+        let (first, mut entries) = (
             next(seq, "seq")?,
-            self.commit_seq_sql()?,
             Vec::with_capacity(self.batch.events.len()),
         );
-        let dict = self.model.pack_dictionary();
         for ev in &self.batch.events {
             seq = next(seq, "seq")?;
             let encoded = canonical_json(ev)?;
@@ -2116,14 +2147,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &prev,
                 fork_pin,
             )?;
-            let idx = crate::system::classify_ledger_event(&stored);
-            let stored_event =
-                crate::compression::encode_payload_with_conn(self.conn, &encoded, Some(dict))?;
-            let seq_sql = to_i64(seq, "seq")?;
-            self.conn.execute_ref(
-                &format!("INSERT INTO \"{LEDGER}\" (\"seq\",\"commit_seq\",\"world\",\"event\",\"prev_hash\",\"hash\",\"event_kind\",\"qty_ledger\",\"qty_original_id\",\"fact_type\",\"fact_key\") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"),
-                params_ref![seq_sql, commit_seq, self.world, stored_event, prev, hash, idx.event_kind, idx.qty_ledger, idx.qty_original_id, idx.fact_type, idx.fact_key],
-            )?;
             let entry = LedgerEntry {
                 seq,
                 commit_seq: self.commit_seq,
@@ -2133,6 +2156,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 hash: hash.clone(),
                 fork_pin: fork_pin.cloned(),
             };
+            crate::commit_log::index_event(self.conn, &entry)?;
             prev = hash;
             entries.push(entry);
         }
@@ -2239,25 +2263,22 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         )
     }
 
-    pub(crate) fn write_receipt(&mut self, body: ReceiptBody) -> Result<Receipt, CellError> {
+    pub(crate) fn write_receipt(&mut self, body: ReceiptBody) -> Result<(Receipt, u32), CellError> {
         let key = body.idempotency_key.as_deref();
         if !in_one_form(&body.world) || !key.is_none_or(in_one_form) {
             return Err(CellError::ReceiptForm);
         }
         let (encoded, hash) = canonical_json_and_hash(&body)?;
-        let stored_receipt = crate::compression::encode_payload_with_conn(
-            self.conn,
+        let charge = crate::compression::stored_bytes(
             &encoded,
-            Some(self.model.pack_dictionary()),
-        )?;
-        let cseq_sql = to_i64(body.commit_seq, "commit_seq")?;
-        let first_event_sql = to_i64(body.first_event_seq, "first_event_seq")?;
-        let has_quantity = i64::from(body.quantity.is_some());
-        self.conn.execute_ref(
-            &format!("INSERT INTO \"{RECEIPT}\" (\"commit_seq\",\"world\",\"idempotency_key\",\"request_hash\",\"receipt\",\"receipt_hash\",\"first_event_seq\",\"has_quantity\") VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"),
-            params_ref![cseq_sql, body.world, body.idempotency_key, body.request_hash, stored_receipt, hash, first_event_sql, has_quantity],
-        )?;
-        Ok(Receipt { body, hash })
+            self.model.pack_dictionary(),
+            self.conn.payload_limit(),
+        )?
+        .saturating_add(hash.len());
+        let charge =
+            u32::try_from(charge).map_err(|_err| CellError::OutOfRange("receipt bytes"))?;
+        crate::commit_log::index_receipt(self.conn, &body)?;
+        Ok((Receipt { body, hash }, charge))
     }
 }
 

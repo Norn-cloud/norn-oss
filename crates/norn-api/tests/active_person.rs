@@ -26,7 +26,7 @@ use norn_api::scope::CellScope;
 use norn_cell::engine::{
     CallbackEngine, CallbackStorageEmulator, NativeEngine, SqlEngine, SqlValue,
 };
-use norn_cell::engine_release::{EngineStamp, MEMBERSHIP_VERSION, StoredVersion, stored_version};
+use norn_cell::engine_release::{EngineStamp, LAYOUT_VERSION, StoredVersion, stored_version};
 use norn_cell::{
     CellError, CommitBatch, EmergencyAccess, FactWriteRow, ObjectRecord, StoreOptions, day_in,
 };
@@ -960,7 +960,7 @@ fn every_copy_of_a_workspace_opens_to_the_same_people() -> Result<(), Failure> {
             return Err(format!("{copy} has no engine stamp").into());
         };
         let stamp: EngineStamp = serde_json::from_str(&stamp)?;
-        assert_eq!(stamp.storage, MEMBERSHIP_VERSION, "{copy}");
+        assert_eq!(stamp.storage, LAYOUT_VERSION, "{copy}");
         let runtime = opened(&path, &[])?;
         for (actor, allowed) in &callers {
             let who = format!("{copy} {} {:?}", actor.user_id, actor.responsible);

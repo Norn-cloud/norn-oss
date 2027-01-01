@@ -340,6 +340,7 @@ sources = [
     "crates/norn-cell-rivet/src/fork_registry.rs",
     "crates/norn-cell-rivet/src/home.rs",
     "crates/norn-cell/src/added_fields.rs",
+    "crates/norn-cell/src/commit_log.rs",
     "crates/norn-cell/src/companion.rs",
     "crates/norn-cell/src/engine.rs",
     "crates/norn-cell/src/engine_release.rs",
@@ -364,6 +365,8 @@ sources = [
     "crates/norn-cell/src/read/objects.rs",
     "crates/norn-cell/src/record_proof.rs",
     "crates/norn-cell/src/restore.rs",
+    "crates/norn-cell/src/saved_versions.rs",
+    "crates/norn-cell/src/saved_versions/older_layout.rs",
     "crates/norn-cell/src/sight_restore.rs",
     "crates/norn-cell/src/store.rs",
     "crates/norn-cell/src/store/checked.rs",
@@ -390,7 +393,7 @@ units = [
     "crates/norn-cell/src/type_head_core.rs",
     "spock:traces",
 ]
-gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
+gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, and recovery correspondence"
 
 [layers.durable.callers]
 "crates/norn-cell/src/promotion_core.rs#approved" = ["crates/norn-cell/src/promotion.rs::HostStore::approve_change", "crates/norn-cell/src/promotion.rs::admit_install", "crates/norn-cell/src/promotion.rs::judged"]
@@ -761,6 +764,162 @@ unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "reconnect"
 guard = "crate::live_delivery::names_one_cell"
 
+[mediation."crates/norn-cell/src/commit_log.rs::store_row -> execute_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/commit_log.rs::stored_rows -> query_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/history.rs::HostReader::listed_commit -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::HostReader::saved_header -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::Writer::check_versions -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::context_model -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::keep_name -> execute_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::kind_id -> execute_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::kind_id -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::no_name_is_lost -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::root_id -> execute_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::root_id -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions.rs::save_whole -> execute_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::change -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::new_stamp -> serde_json::to_string"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::one -> query_row"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::removed -> std::fs::remove_file"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::renamed -> std::fs::rename"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::rows -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::run -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::synced -> sync_all"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::Moving::without_sidecars -> std::fs::read"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "migration"
+guard = "crate::marking_evidence::raised_version"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::insert -> execute_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::older -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::reads_back -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/store/marking_changes.rs::definitions_in_force -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
+
 [mediation."crates/norn-cell/src/history.rs::HostReader::load_snapshot_row -> query_optional"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
@@ -887,24 +1046,6 @@ unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::same_fact"
 
-[mediation."crates/norn-cell/src/action_sight.rs::HostStore::record_sight -> execute"]
-layer = "commit"
-unit = "crates/norn-cell/src/sight_core.rs"
-law = "atomic-publication"
-guard = "crate::sight_core::writes_call"
-
-[mediation."crates/norn-cell/src/sight_restore.rs::read_sights -> query"]
-layer = "durable"
-unit = "crates/norn-cell/src/companion_core.rs"
-law = "restore"
-guard = "crate::companion_core::within"
-
-[mediation."crates/norn-cell/src/sight_restore.rs::restore_sights -> execute"]
-layer = "commit"
-unit = "crates/norn-cell/src/sight_core.rs"
-law = "atomic-publication"
-guard = "crate::sight_core::writes_call"
-
 [mediation."crates/norn-cell/src/store.rs::HostStore::init_schema -> execute"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
@@ -922,12 +1063,6 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "migration"
 guard = "crate::marking_evidence::raised_version"
-
-[mediation."crates/norn-cell/src/read/ledger.rs::HostReader::receipts_together -> query_ref"]
-layer = "durable"
-unit = "crates/norn-cell/src/history_selection.rs"
-law = "classification-version"
-guard = "crate::history_selection::decode_high_water"
 
 [mediation."crates/norn-cell/src/read/ledger.rs::HostReader::saved_at -> query_row"]
 layer = "durable"
@@ -1000,12 +1135,6 @@ layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "migration"
 guard = "crate::history_selection::storage_root"
-
-[mediation."crates/norn-cell/src/store/marking_changes.rs::holds_commit -> query_optional"]
-layer = "durable"
-unit = "crates/norn-cell/src/history_selection.rs"
-law = "migration"
-guard = "crate::history_selection::decode_high_water"
 
 [mediation."crates/norn-cell/src/store/marking_changes.rs::saved_after -> query"]
 layer = "durable"
@@ -1209,7 +1338,7 @@ success = "Plan or apply a bounded store update, backup, restore, or proof verif
 forbid = "Opening incompatible state, losing acknowledged commits, or treating a simulation as a write"
 profiles = ["native"]
 layers = ["delivery", "durable", "evolution", "simulation"]
-entries = ["cli cell apply", "cli cell backup", "cli cell plan", "cli cell restore", "cli cell verify-proof", "cli cell verify-proof consistency", "cli cell verify-proof inclusion", "cli serve backup", "cli serve init-systemd"]
+entries = ["cli cell apply", "cli cell backup", "cli cell convert", "cli cell plan", "cli cell restore", "cli cell verify-proof", "cli cell verify-proof consistency", "cli cell verify-proof inclusion", "cli serve backup", "cli serve init-systemd"]
 
 [features.local-metadata]
 role = "Local pack or integration author"
