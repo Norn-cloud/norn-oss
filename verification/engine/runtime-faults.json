@@ -1,0 +1,2149 @@
+{
+  "schema": 1,
+  "groups": {
+    "runtime": {
+      "suites": {
+        "direct": {
+          "cargo": [
+            "-p",
+            "norn-core",
+            "--lib"
+          ],
+          "tests": "check::tests::",
+          "source": "crates/norn-core/src/check.rs"
+        },
+        "grants": {
+          "cargo": [
+            "-p",
+            "norn-authz",
+            "--lib"
+          ],
+          "tests": "grants::differential_tests::",
+          "source": "crates/norn-authz/src/grants.rs"
+        },
+        "labels": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--lib"
+          ],
+          "tests": "ifc::v2::lattice::tests::",
+          "source": "crates/norn-checker/src/ifc/v2/lattice.rs"
+        },
+        "observations": {
+          "cargo": [
+            "-p",
+            "norn-tests-core",
+            "--test",
+            "suites"
+          ],
+          "tests": "norn_core::soundness::observations::",
+          "source": "crates/norn-core/tests/observations.rs"
+        },
+        "packed": {
+          "cargo": [
+            "-p",
+            "norn-tests-core",
+            "--test",
+            "suites"
+          ],
+          "tests": "norn_mc::",
+          "source": "crates/norn-mc/tests/suites.rs"
+        },
+        "search": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "search::tests::",
+          "source": "crates/norn-cell/src/search/tests.rs"
+        },
+        "conversion": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::kept_counts::older_layout::",
+          "source": "crates/norn-cell/tests/older_layout.rs"
+        },
+        "damaged_history": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::kept_counts::damaged_history::",
+          "source": "crates/norn-cell/tests/damaged_history.rs"
+        },
+        "recovery": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::recovery::",
+          "source": "crates/norn-cell/tests/recovery.rs"
+        },
+        "interrupted_saves": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::interrupted_saves::",
+          "source": "crates/norn-cell/tests/interrupted_saves.rs"
+        },
+        "repeats": {
+          "cargo": [
+            "-p",
+            "norn-kernel",
+            "--test",
+            "suites"
+          ],
+          "tests": "repeat_answers::",
+          "source": "crates/norn-kernel/tests/repeat_answers.rs"
+        },
+        "call_plan": {
+          "cargo": [
+            "-p",
+            "norn-kernel",
+            "--lib"
+          ],
+          "tests": "action_commit::v2_commit::tests::",
+          "source": "crates/norn-kernel/src/action_commit/v2_commit.rs"
+        },
+        "observation_cache": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "observation_quality::",
+          "source": "crates/norn-cell/src/observation_quality.rs"
+        },
+        "cached_laws": {
+          "cargo": [
+            "-p",
+            "norn-kernel",
+            "--lib"
+          ],
+          "tests": "action_commit::v2_exec::rules::",
+          "source": "crates/norn-kernel/src/action_commit/v2_rules.rs"
+        },
+        "warm_store": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--test",
+            "suites"
+          ],
+          "tests": "woken_stores::",
+          "source": "crates/norn-api/tests/woken_stores.rs"
+        },
+        "residency": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--lib"
+          ],
+          "tests": "pack_registry::tests::",
+          "source": "crates/norn-api/src/pack_registry/tests.rs"
+        },
+        "tenant_open": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--lib"
+          ],
+          "tests": "runtime::changes::",
+          "source": "crates/norn-api/src/runtime/changes.rs"
+        },
+        "action_mount": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--lib"
+          ],
+          "tests": "actions::v2::",
+          "source": "crates/norn-api/src/actions/v2.rs"
+        },
+        "entities": {
+          "cargo": [
+            "-p",
+            "norn-authz",
+            "--lib"
+          ],
+          "tests": "tests::pdp::",
+          "source": "crates/norn-authz/src/tests.rs"
+        }
+      },
+      "faults": {
+        "loop-confuse-left-binding": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate_core.rs",
+              "before": "binding.name == lhs",
+              "after": "binding.name == rhs"
+            }
+          ]
+        },
+        "loop-forget-predicate-read": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "direct comparison expected",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate_core.rs",
+              "before": "reads | (1_u64 << bit)",
+              "after": "reads"
+            }
+          ]
+        },
+        "loop-omit-result-weight": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "plan.evaluate(&data, 9).is_none()",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate_core.rs",
+              "before": "let mut fuel = 4_u64;",
+              "after": "let mut fuel = 2_u64;"
+            }
+          ]
+        },
+        "loop-drop-input-charge": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "plan.evaluate(&data, 9).is_none()",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate_core.rs",
+              "before": "fuel.saturating_add(2)",
+              "after": "fuel.saturating_add(1)"
+            }
+          ]
+        },
+        "skip-predicate-dispatch": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "direct observation missing",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/eval.rs",
+              "before": "predicate.evaluate(inputs, budget)",
+              "after": "predicate.evaluate(inputs, budget).filter(|_| false)"
+            }
+          ]
+        },
+        "accept-optional-input": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "unsupported direct predicate",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "let CoreType::Int(range) = &binding.ty else {\n                return None;\n            };",
+              "after": "let ty = if let CoreType::Option { inner } = &binding.ty { inner.as_ref() } else { &binding.ty };\n            let CoreType::Int(range) = ty else { return None; };"
+            }
+          ]
+        },
+        "skip-intermediate-operation": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "unsupported direct predicate",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "            } else {\n                return None;\n            };\n            sources.push",
+              "after": "            } else {\n                Operand::Literal(0)\n            };\n            sources.push"
+            }
+          ]
+        },
+        "accept-narrow-parameter": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "unsupported direct predicate",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "if program.params.get(*param)?.ty != binding.ty {",
+              "after": "if false {"
+            }
+          ]
+        },
+        "accept-narrow-literal": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "unsupported direct predicate",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "if !(range.lo..=range.hi).contains(value) {",
+              "after": "if false {"
+            }
+          ]
+        },
+        "reuse-first-grant": {
+          "suite": "grants",
+          "test": "permission_names_stay_with_their_exact_grant",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/grants.rs",
+              "before": ".get(pos)",
+              "after": ".get(0)"
+            }
+          ]
+        },
+        "drop-marking-level": {
+          "suite": "labels",
+          "test": "normalization_keeps_exactly_the_uncovered_paths",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/ifc/v2/lattice.rs",
+              "before": "level: label.level,\n                overflow: BTreeSet::new(),",
+              "after": "level: 0,\n                overflow: BTreeSet::new(),"
+            }
+          ]
+        },
+        "reverse-comparison-operands": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "&sources, lhs.raw(), rhs.raw(), relation",
+              "after": "&sources, rhs.raw(), lhs.raw(), relation"
+            }
+          ]
+        },
+        "inflate-comparison-budget": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "plan.evaluate(&data, 9).is_none()",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "            budget,",
+              "after": "            u64::MAX,"
+            }
+          ]
+        },
+        "allow-repeated-ordered-path": {
+          "suite": "observations",
+          "test": "ordered_input_slots_reject_wrong_missing_and_repeated_values",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/eval/inputs.rs",
+              "before": "prev.borrow() >= path",
+              "after": "prev.borrow() > path"
+            }
+          ]
+        },
+        "decline-direct-predicate": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "direct comparison expected",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "let full = complete?;",
+              "after": "let full = complete.filter(|_| false)?;"
+            }
+          ]
+        },
+        "ignore-comparison-result-id": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "other.compiled().predicate.is_none()",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "|| last.id != program.body.result",
+              "after": ""
+            }
+          ]
+        },
+        "choose-wrong-comparison": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "BinOp::Gt => Relation::Greater",
+              "after": "BinOp::Gt => Relation::Less"
+            }
+          ]
+        },
+        "load-same-operand-twice": {
+          "suite": "direct",
+          "test": "direct_predicates_keep_unused_input_observations",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/predicate.rs",
+              "before": "self.code.right.load(inputs)?",
+              "after": "self.code.left.load(inputs)?"
+            }
+          ]
+        },
+        "grant-unknown-name": {
+          "suite": "grants",
+          "test": "permission_names_stay_with_their_exact_grant",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/grants.rs",
+              "before": "let Some(&id) = self.names.get(query.capability) else {\n            return false;\n        };",
+              "after": "let id = self.names.get(query.capability).copied().unwrap_or(0);"
+            }
+          ]
+        },
+        "merge-permission-sets": {
+          "suite": "grants",
+          "test": "permission_names_stay_with_their_exact_grant",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/grants.rs",
+              "before": "                    ids.clear();",
+              "after": ""
+            }
+          ]
+        },
+        "drop-session-from-grant": {
+          "suite": "grants",
+          "test": "permission_names_stay_with_their_exact_grant",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/grants.rs",
+              "before": "&& self.agent_session_id.as_deref() == query.agent_session_id",
+              "after": ""
+            }
+          ]
+        },
+        "drop-scope-from-grant": {
+          "suite": "grants",
+          "test": "permission_names_stay_with_their_exact_grant",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/grants.rs",
+              "before": "&& self.scope == *scope",
+              "after": ""
+            }
+          ]
+        },
+        "drop-binding-from-grant": {
+          "suite": "grants",
+          "test": "permission_names_stay_with_their_exact_grant",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/grants.rs",
+              "before": "&& self.binding.as_ref() == query.binding",
+              "after": ""
+            }
+          ]
+        },
+        "drop-subject-from-grant": {
+          "suite": "grants",
+          "test": "permission_names_stay_with_their_exact_grant",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/grants.rs",
+              "before": "&& self.subject_id == query.subject_id",
+              "after": ""
+            }
+          ]
+        },
+        "ignore-marking-overflow": {
+          "suite": "labels",
+          "test": "normalization_keeps_exactly_the_uncovered_paths",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/ifc/v2/lattice.rs",
+              "before": "if label.overflow.is_empty() {",
+              "after": "if true {"
+            }
+          ]
+        },
+        "ignore-marking-parents": {
+          "suite": "labels",
+          "test": "normalization_keeps_exactly_the_uncovered_paths",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/ifc/v2/lattice.rs",
+              "before": "super::normalize_core::normalize_bits(label.bits, &self.closure)",
+              "after": "label.bits"
+            }
+          ]
+        },
+        "drop-marking-locality": {
+          "suite": "labels",
+          "test": "normalization_keeps_exactly_the_uncovered_paths",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/ifc/v2/lattice.rs",
+              "before": "                local_only: label.local_only,\n                integrity: label.integrity,",
+              "after": "                local_only: false,\n                integrity: label.integrity,"
+            }
+          ]
+        },
+        "ignore-caller-limit": {
+          "suite": "observations",
+          "test": "branch_observations_follow_the_selected_source_path",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/eval.rs",
+              "before": "core.budget().min(limit),\n        tzdb,",
+              "after": "core.budget(),\n        tzdb,"
+            }
+          ]
+        },
+        "reverse-scalar-branch": {
+          "suite": "observations",
+          "test": "branch_observations_follow_the_selected_source_path",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/vm.rs",
+              "before": "if !cond {\n                    pc = usize::from(instr.b);",
+              "after": "if cond {\n                    pc = usize::from(instr.b);"
+            }
+          ]
+        },
+        "reverse-batch-branch": {
+          "suite": "observations",
+          "test": "branch_observations_follow_the_selected_source_path",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/batch.rs",
+              "before": "let then_mask = active & cond_bits;",
+              "after": "let then_mask = active & !cond_bits;"
+            }
+          ]
+        },
+        "exchange-lane-components": {
+          "suite": "observations",
+          "test": "branch_observations_follow_the_selected_source_path",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/batch.rs",
+              "before": "ExecutedMask::from_words(r_mask, e_mask)",
+              "after": "ExecutedMask::from_words(e_mask, r_mask)"
+            }
+          ]
+        },
+        "decline-complete-observations": {
+          "suite": "observations",
+          "test": "complete_observations_require_both_components",
+          "failure": "complete observations must share storage",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/eval.rs",
+              "before": "if let Some(full) = &compiled.complete",
+              "after": "if let Some(full) = compiled.complete.as_ref().filter(|_| false)"
+            }
+          ]
+        },
+        "disable-batch-spill-gate": {
+          "suite": "observations",
+          "test": "divergent_paths_exceed_one_observation_word",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/vm.rs",
+              "before": "&& compiled.read_paths.len() <= 64",
+              "after": "&& compiled.read_paths.len() <= 128"
+            }
+          ]
+        },
+        "swap-path-index": {
+          "suite": "observations",
+          "test": "branch_observations_follow_the_selected_source_path",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/compiled.rs",
+              "before": ".binary_search(path)",
+              "after": ".binary_search(path).map(|i| if i == 0 { 2 } else if i == 2 { 0 } else { i })"
+            }
+          ]
+        },
+        "swap-value-binding": {
+          "suite": "observations",
+          "test": "branch_observations_follow_the_selected_source_path",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/eval/inputs.rs",
+              "before": ".get_mut(index)",
+              "after": ".get_mut(if index == 0 { 2 } else if index == 2 { 0 } else { index })"
+            }
+          ]
+        },
+        "observe-presence-as-read": {
+          "suite": "observations",
+          "test": "branch_observations_follow_the_selected_source_path",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/vm.rs",
+              "before": "executed.mark_exists(read_id);",
+              "after": "executed.mark_read(read_id);"
+            }
+          ]
+        },
+        "reuse-first-lane-observations": {
+          "suite": "observations",
+          "test": "branch_observations_follow_the_selected_source_path",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/batch.rs",
+              "before": "let r_mask = read_masks.get(lane)",
+              "after": "let r_mask = read_masks.first()"
+            }
+          ]
+        },
+        "ignore-presence-on-share": {
+          "suite": "observations",
+          "test": "complete_observations_require_both_components",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/eval.rs",
+              "before": "                full.exists,",
+              "after": "                self.exists_lo,"
+            }
+          ]
+        },
+        "omit-presence-from-catalog": {
+          "suite": "observations",
+          "test": "complete_observations_require_both_components",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/eval.rs",
+              "before": "if all.exists.contains(path) {",
+              "after": "if false {"
+            }
+          ]
+        },
+        "ignore-batch-budget": {
+          "suite": "observations",
+          "test": "complete_observations_require_both_components",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/batch.rs",
+              "before": "&& core.budget() >= core.report().cost_bound",
+              "after": "&& core.report().cost_bound > 0"
+            }
+          ]
+        },
+        "resume-overflowed-lane": {
+          "suite": "observations",
+          "test": "overflow_in_a_branch_stops_before_the_merge",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/batch.rs",
+              "before": "state.if_stack.pop();\n                active = saved_active & !trapped;",
+              "after": "state.if_stack.pop();\n                active = saved_active;"
+            }
+          ]
+        },
+        "omit-spilled-observations": {
+          "suite": "observations",
+          "test": "missing_values_and_presence_probes_have_separate_masks",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-core/src/eval.rs",
+              "before": "for (word_idx, &word) in hi.iter().enumerate() {",
+              "after": "for (word_idx, &word) in hi.iter().enumerate().skip(1) {"
+            }
+          ]
+        },
+        "write-fields-in-sequence": {
+          "suite": "packed",
+          "test": "packed_swap_reads_the_old_state",
+          "failure": "a write read an earlier write of the same step",
+          "edits": [
+            {
+              "path": "crates/norn-mc/src/packed.rs",
+              "before": "        write_codes.push(computed);",
+              "after": "        if let (Some(field_span), Some(val)) = (write.field_span, computed) {\n            write_bits_in_place(next, field_span, val);\n        }\n        write_codes.push(computed);"
+            }
+          ]
+        },
+        "unencodable-successor": {
+          "suite": "packed",
+          "test": "packed_swap_reads_the_old_state",
+          "failure": "Invalid(\"one is outside its state layout\")",
+          "edits": [
+            {
+              "path": "crates/norn-mc/src/state.rs",
+              "before": "Some(instance) if write.domain.admits(&value) => {",
+              "after": "Some(instance) if write.domain.admits(&value) => { instance.clock = u32::MAX;"
+            }
+          ]
+        },
+        "drop-frontier-at-budget": {
+          "suite": "packed",
+          "test": "packed_budget_keeps_the_frontier",
+          "failure": "a frontier state was dropped",
+          "edits": [
+            {
+              "path": "crates/norn-mc/src/explore.rs",
+              "before": "return Ok(Some(Explored::Budget));",
+              "after": "continue;"
+            }
+          ]
+        },
+        "count-undisclosed-documents": {
+          "suite": "search",
+          "test": "search_totals_count_only_disclosed_documents",
+          "failure": "the total counted an undisclosed document",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/scoring.rs",
+              "before": "let total_hits = u64::try_from(candidates.len()).unwrap_or(u64::MAX);",
+              "after": "let total_hits = term_summaries.iter().flatten().map(|(_, block)| block.doc_ids.len()).sum::<usize>();\n        let total_hits = u64::try_from(total_hits).unwrap_or(u64::MAX);"
+            }
+          ]
+        },
+        "match-withheld-field": {
+          "suite": "search",
+          "test": "search_never_matches_a_withheld_field",
+          "failure": "a withheld field decided a match",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/scoring.rs",
+              "before": "if !visibility.permits_field(object_type, object_id, field) {",
+              "after": "if !visibility.permits_field(object_type, object_id, field) && value.is_empty() {"
+            }
+          ]
+        },
+        "return-deleted-document": {
+          "suite": "search",
+          "test": "cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones",
+          "failure": "tombstoned d2 excluded, d1 deduplicated",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/scoring.rs",
+              "before": "tombstones.get(&key).copied()",
+              "after": "tombstones.get(&key).copied().filter(|_| false)"
+            }
+          ]
+        },
+        "share-cache-across-scopes": {
+          "suite": "search",
+          "test": "search_scopes_do_not_share_cached_blocks",
+          "failure": "reused a block from another scope",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/store.rs",
+              "before": "let key = format!(\"{object_path}@{start}..{end}:{expected_sha256}\");",
+              "after": "let key = format!(\"{}@{start}..{end}:{expected_sha256}\", object_path.rsplit('/').next().unwrap_or(object_path));"
+            }
+          ]
+        },
+        "accept-unverified-cache-bytes": {
+          "suite": "search",
+          "test": "corrupt_disk_cache_is_rejected_without_promoting_to_memory",
+          "failure": "tampered disk file must fail verification",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/store.rs",
+              "before": "        if actual != expected_sha256 {\n            if let Err(_err)",
+              "after": "        if actual != expected_sha256 && bytes.is_empty() {\n            if let Err(_err)"
+            }
+          ]
+        },
+        "convert-a-store-with-a-lost-version": {
+          "suite": "conversion",
+          "test": "a_store_with_a_damaged_older_history_is_not_converted",
+          "failure": "after DELETE FROM \"_norn_version\" WHERE \"id\" = ?1; DELETE FROM \"_norn_fact_values\" ",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/saved_versions/older_layout.rs",
+              "before": "    if listed.is_empty() {\n",
+              "after": "    if listed.is_empty() || !listed.is_empty() {\n"
+            }
+          ]
+        },
+        "convert-a-version-with-another-hash": {
+          "suite": "conversion",
+          "test": "a_store_with_a_damaged_older_history_is_not_converted",
+          "failure": "after UPDATE \"_norn_fact_values\" SET \"snapshot\" = ?3 WHERE ",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/saved_versions/older_layout.rs",
+              "before": " || hash_json(&snapshot)? != hash\n",
+              "after": "\n"
+            }
+          ]
+        },
+        "share-the-copies-of-a-conversion": {
+          "suite": "conversion",
+          "test": "a_store_moved_to_the_new_layout_answers_as_before_wherever_the_move_stopped",
+          "failure": "644 instead of 600",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/saved_versions/older_layout.rs",
+              "before": "        .map(|_file| ())\n",
+              "after": "        .and_then(|file| file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644)))\n"
+            }
+          ]
+        },
+        "answer-from-a-changed-version": {
+          "suite": "damaged_history",
+          "test": "a_changed_saved_text_gives_an_error",
+          "failure": "a changed text gave another answer",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/history.rs",
+              "before": "            || snapshot.hash() != hash\n",
+              "after": ""
+            }
+          ]
+        },
+        "answer-without-a-lost-newer-version": {
+          "suite": "damaged_history",
+          "test": "a_moved_or_missing_version_gives_an_error",
+          "failure": "\"_norn_saved_row\"",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/history.rs",
+              "before": "            match none_between {",
+              "after": "            match none_between.map(|_| true) {"
+            }
+          ]
+        },
+        "call-a-renamed-record-missing": {
+          "suite": "damaged_history",
+          "test": "a_moved_or_missing_version_gives_an_error",
+          "failure": "UPDATE \"_norn_version\" SET \"",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/history.rs",
+              "before": "        if known_root.is_some() {\n            saved_versions::no_name",
+              "after": "        if known_root.is_some() && false {\n            saved_versions::no_name"
+            }
+          ]
+        },
+        "create-a-lost-record-again": {
+          "suite": "damaged_history",
+          "test": "a_record_whose_name_was_lost_cannot_be_created_again",
+          "failure": "created again after DELETE FROM \"_norn_version\"",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/saved_versions.rs",
+              "before": "    no_name_is_lost(engine, world, key)?;\n    engine.execute_ref(",
+              "after": "    engine.execute_ref("
+            }
+          ]
+        },
+        "answer-for-a-type-the-record-never-had": {
+          "suite": "damaged_history",
+          "test": "a_moved_or_missing_version_gives_an_error",
+          "failure": "UPDATE \"_norn_saved_kind\" SET \"lineage\"",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/history.rs",
+              "before": "if header.object_type != object_type {",
+              "after": "if header.object_type != object_type && false {"
+            }
+          ]
+        },
+        "keep-another-export-hash": {
+          "suite": "recovery",
+          "test": "an_entry_is_compared_with_everything_written",
+          "failure": "another export hash was accepted",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/export_journal.rs",
+              "before": "if entry.head.export != hash {",
+              "after": "if entry.head.export != hash && false {"
+            }
+          ]
+        },
+        "read-a-commit-under-another-number": {
+          "suite": "recovery",
+          "test": "a_commits_row_holds_only_for_its_own_number_and_sight",
+          "failure": " reads as ",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/commit_log.rs",
+              "before": "digest.update(commit_seq.to_le_bytes());",
+              "after": "digest.update((commit_seq & 0).to_le_bytes());"
+            }
+          ]
+        },
+        "open-a-store-with-another-ledger-head": {
+          "suite": "recovery",
+          "test": "either_commit_rejects_a_forged_event_at_both_validation_layers",
+          "failure": "receipt head does not match the ledger",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/commit_log.rs",
+              "before": "if prev != self.head.ledger {",
+              "after": "if prev != self.head.ledger && false {"
+            }
+          ]
+        },
+        "skip-a-missing-ledger-event": {
+          "suite": "recovery",
+          "test": "a_page_of_the_ledger_notices_a_missing_event",
+          "failure": "without event ",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/read/ledger.rs",
+              "before": "if row.seq != next(before.seq, \"seq\")? {",
+              "after": "if row.seq != next(before.seq, \"seq\")? && false {"
+            }
+          ]
+        },
+        "save-one-commit-in-two-transactions": {
+          "suite": "interrupted_saves",
+          "test": "a_save_stopped_at_any_row_leaves_nothing_and_can_be_repeated",
+          "failure": "a part of a stopped save was kept in ",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/commit_log.rs",
+              "before": "    let stored = encode_entry(engine, &kept, dictionary)?;\n",
+              "after": "    let stored = encode_entry(engine, &kept, dictionary)?;\n    engine.execute_batch(\"COMMIT; BEGIN IMMEDIATE\")?;\n"
+            },
+            {
+              "path": "crates/norn-cell/src/engine.rs",
+              "before": "if refused || txn {",
+              "after": "if refused || (txn && false) {"
+            }
+          ]
+        },
+        "repeat-answers-with-the-new-record": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: price Same -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "V2ReplayDecision::Replayed(record) => V2ReplayDecision::Replayed(record.clone()),",
+              "after": "V2ReplayDecision::Replayed(record) => V2ReplayDecision::Replayed(match *asked {\n            Asked::Named { record, .. } => record.clone(),\n            Asked::Generated { .. } => record.clone(),\n        }),"
+            }
+          ]
+        },
+        "repeat-compares-one-input-with-itself": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: price OtherInput -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "(exact_text(&record.input), exact_text(asked.input()))",
+              "after": "(exact_text(asked.input()), exact_text(asked.input()))"
+            }
+          ]
+        },
+        "repeat-compares-the-computed-input": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note_on Same -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "(exact_text(&record.input), exact_text(asked.input()))",
+              "after": "(exact_text(record.effective_input.as_ref().unwrap_or(&record.input)), exact_text(asked.input()))"
+            }
+          ]
+        },
+        "repeat-compares-one-identity-with-itself": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: price OtherActor -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "identity: call_identity(record),\n                    effect_kind",
+              "after": "identity: call_identity(match *asked {\n                        Asked::Named { record, .. } => record,\n                        Asked::Generated { .. } => record,\n                    }),\n                    effect_kind"
+            }
+          ]
+        },
+        "repeat-reads-a-damaged-record-as-none": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note Damaged -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "Recorded::Unreadable => StoredCall::Unreadable,",
+              "after": "Recorded::Unreadable => StoredCall::Empty,"
+            }
+          ]
+        },
+        "named-repeat-reads-a-failure-as-none": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: price Same Read(1) -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": ".map_err(super::super::host_failure)?;\n    let earlier",
+              "after": ".unwrap_or(FactState { version: FactVersion::ABSENT, values: None });\n    let earlier"
+            }
+          ]
+        },
+        "generated-repeat-reads-a-failure-as-none": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note Same Read(1) -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": ".map_err(super::super::host_failure)?;\n    let fixed_trigger",
+              "after": ".unwrap_or(FactState { version: FactVersion::ABSENT, values: None });\n    let fixed_trigger"
+            }
+          ]
+        },
+        "lost-race-reads-a-failure-as-none": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: price Empty RaceThenRead -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": ".map_err(super::super::host_failure)?;\n    let record",
+              "after": ".unwrap_or(FactState { version: FactVersion::ABSENT, values: None });\n    let record"
+            }
+          ]
+        },
+        "named-repeat-skips-the-created-rows": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: pack Same GivenForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "named.request.gate.admit_created(named.bound)?;",
+              "after": ""
+            }
+          ]
+        },
+        "generated-repeat-skips-the-created-rows": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note_on Same GivenForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "gate.admit_created(&bound)?;",
+              "after": "let _ = (gate, &bound);"
+            }
+          ]
+        },
+        "named-repeat-skips-the-access-decision": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: price Same ReadThenForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "caller\n                    .authorize_request(&named.request, named.record)\n                    .map_err(denied)?;",
+              "after": ""
+            }
+          ]
+        },
+        "generated-repeat-skips-the-access-decision": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note Same ReadThenForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "gate.admit_created(&bound)?;\n                caller.authorize_recorded(host, &record)?;",
+              "after": "gate.admit_created(&bound)?;"
+            }
+          ]
+        },
+        "generated-race-skips-the-access-decision": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note Empty RaceThenForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "Path::GeneratedRace => {\n                caller.authorize_recorded(host, &record)?;",
+              "after": "Path::GeneratedRace => {"
+            }
+          ]
+        },
+        "authority-race-answers-without-a-new-attempt": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: settle Empty RaceThenForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+              "before": "LostRace::Repeat(_) if decl.authority.is_some() => Ok(None),\n",
+              "after": ""
+            }
+          ]
+        },
+        "repeat-skips-the-current-guards": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: settle Same TargetChanged -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "authority::still_holds(\n                    host,\n                    (caller.decl, holding.guards),\n                    (named.bound, holding.inputs, holding.today),\n                    (holding.policy, holding.labels, holding.clearance),\n                )?;",
+              "after": "let _ = holding;"
+            }
+          ]
+        },
+        "ended-access-ignores-the-actor": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: settle OtherActor TargetForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "record.actor == call.actor && record.input == call.input",
+              "after": "record.input == call.input"
+            }
+          ]
+        },
+        "ended-access-ignores-the-input": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: settle OtherInput TargetForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "record.actor == call.actor && record.input == call.input",
+              "after": "record.actor == call.actor"
+            }
+          ]
+        },
+        "repeat-leaves-a-closed-outcome-closed": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: pay_too_much cleared Same -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "        caller.project(host, *record, known_version)",
+              "after": "        let _ = known_version;\n        Ok(ActionOutcome::Replayed { record: *record })"
+            }
+          ]
+        },
+        "lost-race-leaves-a-closed-outcome-closed": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: pay_too_much cleared Empty Race { rival: Same, at: 1 } -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "Path::RefusalRace if caller.opening.asked == OutcomeClearance::Uncleared => {",
+              "after": "Path::RefusalRace => {"
+            }
+          ]
+        },
+        "retry-after-any-conflict": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note_on Empty Race { rival: TargetChange, at: 1 } -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "if attempted.series_conflict_keys.contains(key) =>",
+              "after": "if attempted.series_conflict_keys.contains(key) || !key.key.is_empty() =>"
+            }
+          ]
+        },
+        "number-before-the-repeat": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note Same NumbersUsedUp -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_bind.rs",
+              "before": "    let (vacant, mut slots) = match resolve_generated(",
+              "after": "    allocate_series_slots(\n        host,\n        catalog,\n        (caller.call, decl, &series_indices, inputs),\n        &mut std::iter::repeat_with(|| None).take(slots.len()).collect::<Vec<_>>(),\n        (clearance, log, today),\n    )?;\n    let (vacant, mut slots) = match resolve_generated("
+            }
+          ]
+        },
+        "generated-repeat-asks-about-another-record": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: note Same RecordedForbidden -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "self.authorize(&record.object, state.values.as_ref())",
+              "after": "self.authorize(&FactKey::new(record.object.object_type.as_str(), \"\"), state.values.as_ref())"
+            }
+          ]
+        },
+        "named-repeat-uses-the-stored-mandate": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: finish Same MandateRenewed -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": ".authorize_request(&named.request, named.record)",
+              "after": ".authorize_request(&named.request, &record)"
+            }
+          ]
+        },
+        "repeat-forgets-the-earlier-claims": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: trim EarlierClaims -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+              "before": "earlier: earlier.as_ref(),",
+              "after": "earlier: earlier.as_ref().filter(|_| false),"
+            }
+          ]
+        },
+        "earlier-claims-ignore-the-mode": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: trim ForgedMode -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_bind.rs",
+              "before": "            (row.mode, claim)\n        })\n        .collect();\n    let as_named",
+              "after": "            (BindingMode::Consume, claim)\n        })\n        .collect();\n    let as_named"
+            }
+          ]
+        },
+        "marked-field-refuses-a-repeat": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: finish Same FieldMarked -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+              "before": "        && !resolve::holds_the_same_request(\n            &host.load(slot.key()).map_err(super::host_failure)?,\n            call,\n        )\n",
+              "after": ""
+            }
+          ]
+        },
+        "marked-field-reads-a-failure-as-none": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: finish Same FieldMarked Read(1) -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+              "before": "&host.load(slot.key()).map_err(super::host_failure)?,",
+              "after": "&host.load(slot.key()).unwrap_or_default(),"
+            }
+          ]
+        },
+        "ended-access-answers-a-failed-read": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: settle Same TargetForbidden Read(1) -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_authority.rs",
+              "before": "let Ok(state) = host.load(record_key) else {\n        return error;\n    };",
+              "after": "let Ok(state) = host.load(record_key) else {\n        return typed(ACCESS_ENDED, RefusalCategory::Permission, ACCESS_ENDED_MESSAGE);\n    };"
+            }
+          ]
+        },
+        "opened-outcome-is-not-told": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: pay_too_much cleared Same -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_confidential.rs",
+              "before": "    if told.is_err() {\n        opening.authorizer.tells_refused_outcome();\n    }\n",
+              "after": ""
+            }
+          ]
+        },
+        "projection-reads-a-failure-as-the-first-version": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: pay_too_much cleared Empty RaceThenProjectionRead -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_confidential.rs",
+              "before": ".or_else(|| host.load(record_key).ok().map(|state| state.version))",
+              "after": ".or_else(|| Some(host.load(record_key).map_or(crate::cell_host::FactVersion(1), |state| state.version)))"
+            }
+          ]
+        },
+        "retry-forgets-a-saved-repeat": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: open Empty IdTaken SavedBeforeRetry -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+              "before": "Ok(Some(_)) | Err(_) if !vacant.reached()",
+              "after": "Err(_) if !vacant.reached()"
+            }
+          ]
+        },
+        "retry-answers-after-reaching-the-store": {
+          "suite": "repeats",
+          "test": "repeated_calls_keep_their_answers",
+          "failure": "changed: open Empty IdTaken -> ",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+              "before": "Ok(Some(_)) | Err(_) if !vacant.reached() && captured.is_none()",
+              "after": "Ok(Some(_)) | Err(_) if captured.is_none()"
+            }
+          ]
+        },
+        "plan-skips-its-claims": {
+          "suite": "call_plan",
+          "test": "exact_retries_replay_before_authorization_and_stale_coverage_refuses",
+          "failure": "right: Err(DeltaDigestUnbound)",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_commit.rs",
+              "before": "            delta,\n            earlier: None,",
+              "after": "            delta: ClaimDeltaShape { consume: 0, produce: 0, pin: 0 },\n            earlier: None,"
+            }
+          ]
+        },
+        "plan-publishes-over-a-used-slot": {
+          "suite": "call_plan",
+          "test": "a_call_is_published_only_in_its_own_slot_and_with_an_exact_text",
+          "failure": "a used slot at 1",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_publication.rs",
+              "before": "if call.expected != FactVersion::ABSENT\n                || call.mutation",
+              "after": "if call.mutation"
+            }
+          ]
+        },
+        "pool-observe-local-cache": {
+          "suite": "observation_cache",
+          "test": "observation_entries_belong_to_one_handle",
+          "failure": "shared local observations",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/model.rs",
+              "before": "OnceLock<Box<crate::observation_quality::ObservationCache>>",
+              "after": "OnceLock<Arc<crate::observation_quality::ObservationCache>>"
+            },
+            {
+              "path": "crates/norn-cell/src/model.rs",
+              "before": "self.observations.get_or_init(Box::default)",
+              "after": "self.observations.get_or_init(Arc::default)"
+            },
+            {
+              "path": "crates/norn-cell/src/model.rs",
+              "before": "inner: Arc::clone(&self.inner),\n            observations: std::sync::OnceLock::new()",
+              "after": "inner: Arc::clone(&self.inner), observations: self.observations.clone()"
+            }
+          ]
+        },
+        "pool-keep-stale-law": {
+          "suite": "cached_laws",
+          "test": "law_preparation_is_lazy_and_bound_to_each_policy_revision",
+          "failure": "stale law",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_rules.rs",
+              "before": "self.prepared = Arc::default();",
+              "after": ""
+            }
+          ]
+        },
+        "pool-accept-stale-selection": {
+          "suite": "warm_store",
+          "test": "warm_opens_recheck_receipt_scope_seal_and_selected_version",
+          "failure": "accepted stale selection",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/store.rs",
+              "before": "selected.is_some() && selected != active.as_ref()",
+              "after": "selected.is_some() && active.is_none()"
+            }
+          ]
+        },
+        "pool-accept-oversized-locale": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "oversized locale",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "label_reserve(self.world.canonical.as_ref().len()).checked_sub(charge)",
+              "after": "usize::MAX.checked_sub(charge)"
+            }
+          ]
+        },
+        "pool-keep-duplicate-on-open": {
+          "suite": "tenant_open",
+          "test": "concurrent_tenants_share_unscoped_compilation",
+          "failure": "store kept own model",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/runtime.rs",
+              "before": "store.reuse_compilation(pack.model());",
+              "after": "store.reuse_compilation(&store.model().clone());"
+            }
+          ]
+        },
+        "pool-keep-duplicate-on-install": {
+          "suite": "tenant_open",
+          "test": "shared_definitions_do_not_share_an_install_or_an_authorization",
+          "failure": "store kept own model",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/runtime.rs",
+              "before": "cell.reuse_compilation(pack.model());",
+              "after": "let own = cell.owner().model().clone(); cell.reuse_compilation(&own);"
+            }
+          ]
+        },
+        "pool-split-world": {
+          "suite": "residency",
+          "test": "separate_receipts_racing_to_publish_share_only_the_world",
+          "failure": "split world",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "&& !Arc::ptr_eq(&shared.world, &pack.world)",
+              "after": "&& Arc::ptr_eq(&shared.world, &pack.world)"
+            }
+          ]
+        },
+        "pool-refresh-bypassed-projection": {
+          "suite": "residency",
+          "test": "exact_sources_select_the_overlay_even_when_the_selector_collides",
+          "failure": "bypass reordered residents",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "let retired = pool.insert(&pack);",
+              "after": "if let Some(source) = pool.peek(|p| Arc::ptr_eq(&p.world, &pack.world)) { pool.touch(&source); } let retired = pool.insert(&pack);"
+            }
+          ]
+        },
+        "pool-discard-pinned-label": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "lost pinned locale",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "Arc::get_mut(cached).map(|_| key.clone())",
+              "after": "Some(key.clone()).or_else(|| Arc::get_mut(cached).map(|_| key.clone()))"
+            }
+          ]
+        },
+        "pool-evict-live-catalog": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "retired live catalog",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/model.rs",
+              "before": "Arc::get_mut(&mut inner.definition_work).is_none()",
+              "after": "Arc::get_mut(&mut inner.definition_work).is_some_and(|_| false)"
+            }
+          ]
+        },
+        "pool-evict-live-source": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "retired live source",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/model.rs",
+              "before": "Arc::strong_count(&source.0) > local",
+              "after": "Arc::strong_count(&source.0) > local.saturating_add(1)"
+            }
+          ]
+        },
+        "pool-reuse-other-mount": {
+          "suite": "action_mount",
+          "test": "action_mount_uses_version_and_receipt_for_cached_outcomes",
+          "failure": "mount reused other receipt",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/actions/v2.rs",
+              "before": "&known.identity == identity",
+              "after": "known.identity.0 == identity.0"
+            }
+          ]
+        },
+        "pool-accept-old-binding": {
+          "suite": "residency",
+          "test": "an_installation_binds_both_source_and_revision",
+          "failure": "obsolete binding",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "self.version == version && self.pack.receipt_sha256() == receipt",
+              "after": "self.version <= version && self.pack.receipt_sha256() == receipt"
+            }
+          ]
+        },
+        "pool-evict-live-policy": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "retired live policy",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "Arc::get_mut(&mut pack.policy_snapshot).is_none()",
+              "after": "Arc::get_mut(&mut pack.policy_snapshot).is_some_and(|_| false)"
+            }
+          ]
+        },
+        "pool-evict-live-markings": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "retired live markings",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "Arc::get_mut(&mut pack.markings).is_none()",
+              "after": "Arc::get_mut(&mut pack.markings).is_some_and(|_| false)"
+            }
+          ]
+        },
+        "pool-evict-live-views": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "retired live views",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "Arc::get_mut(&mut pack.views).is_none()",
+              "after": "Arc::get_mut(&mut pack.views).is_some_and(|_| false)"
+            }
+          ]
+        },
+        "pool-evict-live-labels": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "retired live labels",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "Arc::get_mut(label).is_none()",
+              "after": "Arc::get_mut(label).is_some_and(|_| false)"
+            }
+          ]
+        },
+        "pool-evict-live-actions": {
+          "suite": "residency",
+          "test": "retained_components_prevent_retirement_and_eviction",
+          "failure": "retired live actions",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "Arc::get_mut(v2).is_none()",
+              "after": "Arc::get_mut(v2).is_some_and(|_| false)"
+            }
+          ]
+        },
+        "pool-ignore-cell-scope": {
+          "suite": "warm_store",
+          "test": "warm_opens_recheck_receipt_scope_seal_and_selected_version",
+          "failure": "wrong scope accepted",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/definition_scope.rs",
+              "before": ".is_none_or(|bound| bound == scope)",
+              "after": ".is_none_or(|bound| bound == scope || bound != scope)"
+            }
+          ]
+        },
+        "pool-reuse-other-scope": {
+          "suite": "entities",
+          "test": "reusing_entities_still_checks_the_current_request_and_grant",
+          "failure": "reused scope",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/pdp.rs",
+              "before": "&& &entry.scope == scope",
+              "after": ""
+            }
+          ]
+        },
+        "pool-reuse-other-entitlements": {
+          "suite": "entities",
+          "test": "reusing_entities_still_checks_the_current_request_and_grant",
+          "failure": "reused kinds",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/pdp.rs",
+              "before": "&& entry.kinds.as_ref() == kinds",
+              "after": ""
+            }
+          ]
+        },
+        "pool-forget-model-pin": {
+          "suite": "residency",
+          "test": "ownership_survives_pressure_and_releasing_a_handle_does_not_refresh_it",
+          "failure": "partial eviction",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "usize::from(world.model.has_external_handles(&world.canonical))",
+              "after": "0"
+            }
+          ]
+        },
+        "pool-evict-pinned-prefix": {
+          "suite": "residency",
+          "test": "ownership_survives_pressure_and_releasing_a_handle_does_not_refresh_it",
+          "failure": "interleaved pins",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "if row.owners == 0 {",
+              "after": "if row.owners <= 1 {"
+            }
+          ]
+        },
+        "pool-ignore-canonical-set": {
+          "suite": "residency",
+          "test": "exact_sources_select_the_overlay_even_when_the_selector_collides",
+          "failure": "wrong overlay",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "&& self.canonical.as_ref() == active.canonical_set",
+              "after": ""
+            }
+          ]
+        },
+        "pool-ignore-registry": {
+          "suite": "residency",
+          "test": "exact_sources_select_the_overlay_even_when_the_selector_collides",
+          "failure": "wrong overlay",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry.rs",
+              "before": "&& self.registry.as_ref() == active.registry.as_slice()",
+              "after": ""
+            }
+          ]
+        },
+        "pool-ignore-pinned-weight": {
+          "suite": "residency",
+          "test": "the_shortest_eligible_prefix_matches_all_victim_subsets",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry/eviction.rs",
+              "before": "if row.owners != 0 {",
+              "after": "if row.owners > 1 {"
+            }
+          ]
+        },
+        "pool-reject-exact-cap": {
+          "suite": "residency",
+          "test": "the_shortest_eligible_prefix_matches_all_victim_subsets",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/pack_registry/eviction.rs",
+              "before": "if incoming > budget {",
+              "after": "if incoming >= budget {"
+            }
+          ]
+        },
+        "pool-reuse-other-schema": {
+          "suite": "entities",
+          "test": "reusing_entities_still_checks_the_current_request_and_grant",
+          "failure": "reused schema",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/pdp.rs",
+              "before": "self.access.shares_schema(&entry.access)",
+              "after": "self.access.shares_schema(&self.access)"
+            }
+          ]
+        },
+        "pool-reuse-other-principal": {
+          "suite": "entities",
+          "test": "reusing_entities_still_checks_the_current_request_and_grant",
+          "failure": "intruder",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/pdp.rs",
+              "before": "&& entry.principal == request.principal",
+              "after": ""
+            }
+          ]
+        },
+        "pool-reuse-other-resource": {
+          "suite": "entities",
+          "test": "reusing_entities_still_checks_the_current_request_and_grant",
+          "failure": "no total",
+          "edits": [
+            {
+              "path": "crates/norn-authz/src/pdp.rs",
+              "before": "&& entry.resource == request.resource",
+              "after": ""
+            }
+          ]
+        }
+      },
+      "probes": {
+        "plan-takes-a-slot-nobody-read": {
+          "code": "E0308",
+          "refused": {
+            "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+            "text": "\nfn _plan_with_another_slot<'a, H: CellHost + ?Sized>(\n    plan: V2CommitPlan<'a, H>, slot: &'a CallSlot,\n) -> V2CommitPlan<'a, H> {\n    V2CommitPlan { slot, ..plan }\n}\n"
+          },
+          "accepted": {
+            "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+            "text": "\nfn _plan_with_another_slot<'a, H: CellHost + ?Sized>(\n    plan: V2CommitPlan<'a, H>, slot: &'a resolve::VacantSlot<'a>,\n) -> V2CommitPlan<'a, H> {\n    V2CommitPlan { slot, ..plan }\n}\n"
+          }
+        },
+        "slot-outlives-its-attempt": {
+          "code": "E0521",
+          "refused": {
+            "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+            "text": "\nfn _keep_a_slot<H: CellHost + ?Sized>(\n    slot: &CallSlot, host: &H, record: &ActionCallRecord, delta: &norn_ir::v2::claims::ClaimDelta,\n) {\n    let mut kept = Vec::new();\n    resolve::attempt(|attempt| {\n        \n        if let Ok(read) = slot.read(attempt, host) {\n            kept.push(read.resolve(host, record, delta, delta));\n        }\n    });\n}\n"
+          },
+          "accepted": {
+            "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+            "text": "\nfn _keep_a_slot<H: CellHost + ?Sized>(\n    slot: &CallSlot, host: &H, record: &ActionCallRecord, delta: &norn_ir::v2::claims::ClaimDelta,\n) {\n    \n    resolve::attempt(|attempt| {\n        let mut kept = Vec::new();\n        if let Ok(read) = slot.read(attempt, host) {\n            kept.push(read.resolve(host, record, delta, delta));\n        }\n    });\n}\n"
+          }
+        },
+        "repeat-read-before-its-release": {
+          "code": "E0616",
+          "refused": {
+            "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+            "text": "\nfn _read_a_repeat<'a>(repeat: &'a resolve::PendingRepeat<'_>) -> &'a ActionCallRecord {\n    &repeat.record\n}\n"
+          },
+          "accepted": {
+            "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+            "text": "\nfn _read_a_repeat<'a>(repeat: &'a PendingRepeat<'_>) -> &'a ActionCallRecord {\n    &repeat.record\n}\n"
+          }
+        },
+        "repeat-released-twice": {
+          "code": "E0382",
+          "refused": {
+            "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+            "text": "\nfn _release<H: CellHost + ?Sized>(repeat: resolve::PendingRepeat<'_>, host: &H) -> bool {\n    repeat.release(host).is_ok() && repeat.release(host).is_ok()\n}\n"
+          },
+          "accepted": {
+            "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+            "text": "\nfn _release<H: CellHost + ?Sized>(repeat: resolve::PendingRepeat<'_>, host: &H) -> bool {\n    repeat.release(host).is_ok()\n}\n"
+          }
+        },
+        "slot-made-outside-its-module": {
+          "code": "E0451",
+          "refused": {
+            "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+            "text": "\nfn _make_a_slot<'id>(slot: CallSlot) -> resolve::VacantSlot<'id> {\n    resolve::VacantSlot { slot, form: loop {}, attempt: std::marker::PhantomData }\n}\n"
+          },
+          "accepted": {
+            "path": "crates/norn-kernel/src/action_commit/resolve.rs",
+            "text": "\nfn _make_a_slot<'id>(slot: CallSlot) -> VacantSlot<'id> {\n    VacantSlot { slot, form: loop {}, attempt: std::marker::PhantomData }\n}\n"
+          }
+        }
+      }
+    },
+    "match_runtime": {
+      "faults": {
+        "drop-default": {
+          "test": "interval_default",
+          "failure": "wrong route for",
+          "edits": [
+            {
+              "path": "crates/norn-match/src/compile.rs",
+              "function": "compile_match",
+              "before": "(0..matrix.rows.len()).collect()",
+              "after": "(0..matrix.rows.len()).filter(|&i| matrix.rows.get(i) != Some(&matrix.full())).collect()"
+            }
+          ]
+        },
+        "invert-bool": {
+          "test": "enum_routing",
+          "failure": "wrong route for",
+          "edits": [
+            {
+              "path": "crates/norn-match/src/compile.rs",
+              "function": "split",
+              "before": "targets.get_mut(idx)",
+              "after": "targets.get_mut(if dom_len == 2 { idx ^ 1 } else { idx })"
+            }
+          ]
+        },
+        "last-match": {
+          "test": "priority",
+          "failure": "wrong route for",
+          "edits": [
+            {
+              "path": "crates/norn-match/src/compile.rs",
+              "function": "compile_match",
+              "before": "(0..matrix.rows.len()).collect()",
+              "after": "(0..matrix.rows.len()).rev().collect()"
+            }
+          ]
+        },
+        "hide-gap": {
+          "test": "missing_variant",
+          "failure": "missing variant omitted",
+          "edits": [
+            {
+              "path": "crates/norn-match/src/analyze.rs",
+              "function": "missing",
+              "before": "if found.is_empty()",
+              "after": "if found.len() <= 1"
+            }
+          ]
+        },
+        "skip-shadow": {
+          "test": "priority",
+          "failure": "shadowed arm omitted",
+          "edits": [
+            {
+              "path": "crates/norn-match/src/analyze.rs",
+              "function": "overlaps",
+              "before": ".skip(at.saturating_add(1))",
+              "after": ".skip(at.saturating_add(2))"
+            }
+          ]
+        }
+      },
+      "examples": {
+        "forge-root": {
+          "path": "crates/norn-match/src/compile.rs",
+          "code": "E0451",
+          "contains": "let forged = CompiledMatch { root: u32::MAX, ..seed };"
+        }
+      }
+    },
+    "batch_runtime": {
+      "faults": {
+        "submission": {
+          "failure": "unbound submission accepted",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/store/checked.rs",
+              "before": "proof.validate(submitted, base)?;",
+              "after": ""
+            }
+          ]
+        },
+        "receipt": {
+          "failure": "wrong receipt accepted",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/store/checked.rs",
+              "before": "proof.check_receipt(body)?;",
+              "after": ""
+            }
+          ]
+        },
+        "internal": {
+          "failure": "internal writes accepted",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/store/checked.rs",
+              "before": "retained || (!host && recordless)",
+              "after": "true"
+            }
+          ]
+        },
+        "operations": {
+          "failure": "substituted writes accepted",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/store/checked.rs",
+              "before": "ops.writes == submitted.writes",
+              "after": "true"
+            }
+          ]
+        },
+        "snapshot": {
+          "failure": "intervening commit ignored",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/host.rs",
+              "before": "decision::fresh(self.base, base)",
+              "after": "decision::fresh(base, base)"
+            }
+          ]
+        },
+        "rollback": {
+          "failure": "partial write escaped",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/write.rs",
+              "before": "let (ty, key) = write.target();\n            let derived:",
+              "after": "if written.len() == 1 { return Err(CellError::Engine(\"write fault\".into())); }\n            let (ty, key) = write.target();\n            let derived:"
+            },
+            {
+              "path": "crates/norn-cell/src/engine.rs",
+              "before": "tx.rollback().map_err(CellError::from)?;",
+              "after": "tx.commit().map_err(CellError::from)?;"
+            }
+          ]
+        },
+        "retry": {
+          "failure": "retry changed store",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/host.rs",
+              "before": "let linked = if matches!(outcome, CommitOutcome::Replayed(_)) {",
+              "after": "let linked = if matches!(outcome, CommitOutcome::Replayed(_)) {\n                    let mut duplicate = commit;\n                    for write in &mut duplicate.writes {\n                        write.expected = version_of(&self.store.read(), &write.key).map_err(CommitError::Host)?;\n                    }\n                    self.commit_admitted(duplicate, CommitOptions::default())?;"
+            }
+          ]
+        },
+        "conflict": {
+          "failure": "wrong digest accepted",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/store/decision.rs",
+              "before": "if recorded == incoming {",
+              "after": "if recorded == incoming || recorded != incoming {"
+            }
+          ]
+        },
+        "stale": {
+          "failure": "stale overwrite accepted",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit_versions.rs",
+              "before": "Ok(current) if current != expected",
+              "after": "Ok(current) if current != expected && current == expected"
+            }
+          ]
+        }
+      },
+      "examples": {
+        "E0451": {
+          "path": "crates/norn-cell/src/store/checked.rs",
+          "code": "E0451",
+          "contains": "fn forge(raw: Vec<FactWriteRow>) -> CheckedBatch {"
+        },
+        "E0616": {
+          "path": "crates/norn-cell/src/store/checked.rs",
+          "code": "E0616",
+          "contains": "fn change(mut checked: CheckedBatch) {"
+        }
+      }
+    },
+    "evolution_engine_runtime": {
+      "suites": {
+        "cell_engine_release": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "-p",
+            "norn-kernel",
+            "--lib"
+          ],
+          "tests": "engine_release::tests::",
+          "source": "crates/norn-cell/src/engine_release.rs"
+        },
+        "evolution_bounds": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "-p",
+            "norn-kernel",
+            "--lib"
+          ],
+          "tests": "limits::tests::",
+          "source": "crates/norn-kernel/src/limits.rs"
+        }
+      },
+      "faults": {
+        "cell-engine-release-skip-downgrade-gate": {
+          "suite": "cell_engine_release",
+          "test": "engine_release_admit_and_export_delegate_to_verified_kernel_gate",
+          "failure": "export admit must refuse engine downgrade",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/engine_release.rs",
+              "before": "let admitted = AdmittedEngineRelease::order(cell, to_window(engine))",
+              "after": "let effective = if cell > engine.reads_through { engine.storage } else { cell };\n    let admitted = AdmittedEngineRelease::order(effective, to_window(engine))"
+            }
+          ]
+        },
+        "cell-engine-release-skip-stamp-format-gate": {
+          "suite": "cell_engine_release",
+          "test": "engine_release_admit_and_export_delegate_to_verified_kernel_gate",
+          "failure": "store open must refuse unknown stamp format",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/engine_release.rs",
+              "before": "format: &s.format,",
+              "after": "format: STAMP_FORMAT,"
+            }
+          ]
+        },
+        "kernel-admitted-release-skip-downgrade-check": {
+          "suite": "evolution_bounds",
+          "test": "admitted_engine_release_agrees_with_window_order",
+          "failure": "engine downgrade must be refused",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/limits.rs",
+              "before": "match order_engine_storage(cell, engine.to_core()) {",
+              "after": "let effective = if cell > engine.reads_through { engine.storage } else { cell };\n        match order_engine_storage(effective, engine.to_core()) {"
+            }
+          ]
+        },
+        "kernel-envelope-bytes-skip-core-bound": {
+          "suite": "evolution_bounds",
+          "test": "envelope_bytes_and_slice_meter_enforce_bounds_and_sticky_refusal",
+          "failure": "oversized envelope must be refused",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/limits.rs",
+              "before": "match check_envelope_bound(limits.max_output_bytes, serialized_bytes) {",
+              "after": "match check_envelope_bound(u64::MAX, serialized_bytes) {"
+            }
+          ]
+        }
+      },
+      "examples": {
+        "evolution-compile-fail-0-E0451": {
+          "path": "crates/norn-kernel/src/limits.rs",
+          "code": "E0451",
+          "contains": "fn forge() -> SliceMeter {"
+        },
+        "evolution-compile-fail-1-E0616": {
+          "path": "crates/norn-kernel/src/limits.rs",
+          "code": "E0616",
+          "contains": "fn tamper(mut meter: SliceMeter) {"
+        },
+        "evolution-compile-fail-2-E0451": {
+          "path": "crates/norn-kernel/src/limits.rs",
+          "code": "E0451",
+          "contains": "fn forge() -> AdmittedEngineRelease {"
+        },
+        "evolution-compile-fail-3-E0616": {
+          "path": "crates/norn-kernel/src/limits.rs",
+          "code": "E0616",
+          "contains": "fn tamper(mut admitted: AdmittedEngineRelease) {"
+        }
+      }
+    },
+    "evolution_cli_runtime": {
+      "suites": {
+        "pack_lock": {
+          "cargo": [
+            "-p",
+            "norn-pack-lock",
+            "--lib"
+          ],
+          "tests": "tests::",
+          "source": "crates/norn-pack-lock/src/tests.rs"
+        }
+      },
+      "faults": {
+        "pack-lock-skip-format-check": {
+          "suite": "pack_lock",
+          "test": "compatible_source_bundle_enforces_format_and_pack_receipt",
+          "failure": "an incoming pack lock with another format must be refused",
+          "edits": [
+            {
+              "path": "crates/norn-pack-lock/src/store.rs",
+              "before": "if document.get(\"format\").and_then(Value::as_str) != Some(LOCK_FORMAT) {\n        return Err(format!(\"{LOCK_FILE} is not {LOCK_FORMAT}\"));\n    }",
+              "after": "let _ = document.get(\"format\");"
+            }
+          ]
+        },
+        "pack-lock-skip-pack-receipt-digest-check": {
+          "suite": "pack_lock",
+          "test": "compatible_source_bundle_enforces_format_and_pack_receipt",
+          "failure": "drifted pack entry digest must be refused",
+          "edits": [
+            {
+              "path": "crates/norn-pack-lock/src/store.rs",
+              "before": "if actual != expected_entry_digest {\n            return Err(format!(\n                \"{LOCK_FILE}: pack `{pack}` digest `{actual}` does not match receipt digest `{expected_entry_digest}`\"\n            ));\n        }",
+              "after": "let _ = (actual, expected_entry_digest);"
+            }
+          ]
+        },
+        "pack-lock-skip-apply-receipt-revalidation": {
+          "suite": "pack_lock",
+          "test": "compatible_source_bundle_enforces_format_and_pack_receipt",
+          "failure": "apply must verify staged pack receipt format before writing files",
+          "edits": [
+            {
+              "path": "crates/norn-pack-lock/src/lib.rs",
+              "before": "let current_bundle = store::CompatibleSourceBundle::read_required(root, store::LOCK_FORMAT)?;\n    current_bundle.verify_pack_receipt(pack, &pending.lock_format, &pending.entry)?;\n    let staged = pending.staged_tree(root)?;\n    let local = root.read_tree(&entry.target)?;",
+              "after": "let staged = pending.staged_tree(root)?;\n    let local = root.read_tree(&entry.target)?;"
+            }
+          ]
+        },
+        "pack-lock-skip-resume-receipt-revalidation": {
+          "suite": "pack_lock",
+          "test": "compatible_source_bundle_enforces_format_and_pack_receipt",
+          "failure": "resume must verify staged pack receipt format before updating lock",
+          "edits": [
+            {
+              "path": "crates/norn-pack-lock/src/lib.rs",
+              "before": "let current_bundle = store::CompatibleSourceBundle::read_required(root, store::LOCK_FORMAT)?;\n    current_bundle.verify_pack_receipt(pack, &pending.lock_format, &pending.entry)?;\n    let staged = pending.staged_tree(root)?;\n    if pending.installed.as_deref()",
+              "after": "let staged = pending.staged_tree(root)?;\n    if pending.installed.as_deref()"
+            }
+          ]
+        }
+      },
+      "probes": {
+        "pack-lock-compile-fail-0-E0451": {
+          "code": "E0451",
+          "refused": {
+            "path": "crates/norn-pack-lock/src/lib.rs",
+            "text": "\n#[cfg(test)]\nfn _pack_lock_compatible_source_bundle_privacy_probe() -> store::CompatibleSourceBundle {\n    store::CompatibleSourceBundle {\n        format: store::LOCK_FORMAT,\n        entry_digests: std::collections::BTreeMap::<String, String>::new(),\n        sources: Vec::<PathBuf>::new(),\n    }\n}\n"
+          }
+        },
+        "pack-lock-compile-fail-1-E0616": {
+          "code": "E0616",
+          "refused": {
+            "path": "crates/norn-pack-lock/src/lib.rs",
+            "text": "\n#[cfg(test)]\nfn _pack_lock_compatible_source_bundle_field_privacy_probe(\n    bundle: &store::CompatibleSourceBundle,\n) -> usize {\n    bundle.entry_digests.len()\n}\n"
+          }
+        }
+      }
+    }
+  }
+}

@@ -937,7 +937,7 @@ style.PerfRoofline("kpi_incremental_tenant_ram") {
 
 style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     title = "SQLite database storage growth per commit"
-    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just _norn_fact_values)."
+    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just the record history). Ceilings for the layout that keeps one log entry per commit, the whole file per save of an action, creates and edits mixed: 2,600 B narrow records, 5,500 B wide records, 5,550 B purchase requests."
     kpi_group = "storage"
     gate = "exact"
     tolerance = 0.01
@@ -948,7 +948,7 @@ style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     physical_floor = "200-550 B (coalesced binary commit frame + 32B hash + live-state projection)"
     report_path = "live.usedBytesPerCommit"
     direction = "lower_is_better"
-    disposable_repr = "Full JSON snapshots across _norn_fact_values, journal, receipt, markings, versions, action rows, and sight + 64B hex hashes"
+    disposable_repr = "Values repeated across journal, receipt, markings, action rows and sight + 64B hex hashes"
     proof_shield = "Verus lossless binary round-trip + canonical hash parity + delta replay equivalence"
     status = "target"
     scope = [ref.component("cell"), ref.component("canonical")]
@@ -967,7 +967,7 @@ style.PerfRoofline("kpi_write_io_amplification") {
     physical_floor = "4,120 B/commit unbatched 4 KiB WAL floor; < 4 KiB/commit amortized when grouped"
     report_path = "live.writePhaseIO.write_bytes"
     direction = "lower_is_better"
-    disposable_repr = "Redundant _norn_fact_values indexes + full JSON snapshot writes on 1-field edits + unbatched WAL syncs"
+    disposable_repr = "Index pages of six tables written per save + unbatched WAL syncs"
     proof_shield = "SQLite WAL crash/reopen DST + lossless state/history replay equivalence"
     status = "target"
     scope = [ref.component("cell")]

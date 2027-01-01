@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+use crate::action_sight::Sight;
+use crate::commit_log::kept_entries;
 use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::test_door::TestCommit as _;
@@ -18,7 +20,6 @@ use super::builders::{put_row, writes_batch};
 type Checked<T = ()> = Result<T, Box<dyn Error>>;
 
 const SCOPE: &str = "org_demo/dev";
-const SIGHTS: &str = "_norn_action_sight";
 const HEADER_AND_FIRST_BLOCK: usize = 512;
 
 #[derive(Debug, Clone, Copy)]
@@ -86,10 +87,9 @@ fn append(path: &Path, steps: &[Step], from: u64) -> Checked {
     Ok(())
 }
 
-fn sights(path: &Path) -> Checked<Vec<String>> {
-    let store = HostStore::open(path, model()?, StoreOptions::default())?;
-    let image = store.read().dump()?;
-    image.get(SIGHTS).cloned().ok_or_else(|| SIGHTS.into())
+fn sights(path: &Path) -> Checked<Vec<(u64, String, String)>> {
+    let engine = NativeEngine::open_read_only(path)?;
+    Ok(crate::sight_restore::recorded_sights(&engine)?)
 }
 
 fn key(byte: u8) -> Checked<CompanionKey> {
@@ -263,20 +263,17 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
 
 fn carries_up_to_its_cut(place: &Place, gaps: &[SightGap], commits: usize) -> Checked {
     let held = sights(&place.at("without"))?;
-    let beyond = i64::try_from(commits.saturating_add(1))?;
-    NativeEngine::open(&place.at("without"), StoreOptions::default())?.execute(
-        r#"INSERT INTO "_norn_action_sight" ("commit_seq","call","body") VALUES (?1,?2,?3)"#,
-        &[
-            SqlValue::Integer(beyond),
-            SqlValue::Text("act/beyond".to_owned()),
-            SqlValue::Blob(vec![0]),
-        ],
+    let cut = u64::try_from(commits)?;
+    append(
+        &place.at("without"),
+        &[Step::Call(Some(1))],
+        cut.saturating_add(1),
     )?;
     let carried = HostStore::restore_proven_prefix_sync(
         &place.at("without"),
         &place.at("carried"),
         &place.at("staging"),
-        None,
+        Some(cut),
         StoreOptions::default(),
         None,
     )?;
@@ -313,8 +310,6 @@ enum Damage {
     Nothing,
     ReceiptKey,
     Gaps,
-    SightOfWrongType(u64),
-    SightWithBrokenText(u64),
     SightWithoutCall(u64),
     LostHistory(u64),
     UnreadableHistory(u64),
@@ -332,24 +327,18 @@ impl Damage {
                 r#"INSERT INTO "_norn_meta" ("key","value") VALUES ('restore:action_sight_gaps','{')"#,
                 None,
             ),
-            Self::SightOfWrongType(at) => (
-                r#"UPDATE "_norn_action_sight" SET "body"=x'00' WHERE "commit_seq"=?1"#,
-                Some(at),
-            ),
-            Self::SightWithBrokenText(at) => (
-                r#"UPDATE "_norn_action_sight" SET "body"=CAST(x'ff' AS TEXT) WHERE "commit_seq"=?1"#,
-                Some(at),
-            ),
-            Self::SightWithoutCall(at) => (
-                r#"UPDATE "_norn_action_sight" SET "call"='act/absent' WHERE "commit_seq"=?1"#,
-                Some(at),
-            ),
+            Self::SightWithoutCall(at) => {
+                let engine = NativeEngine::open(path, StoreOptions::default())?;
+                let absent = Sight::kept("act/absent".to_owned(), "{}".to_owned())?;
+                kept_entries::replace(&engine, at, |kept| kept.sight = absent)?;
+                return Ok(());
+            }
             Self::LostHistory(at) => (
-                r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq">=?1"#,
+                r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq">=?1"#,
                 Some(at),
             ),
             Self::UnreadableHistory(at) => (
-                r#"UPDATE "_norn_export_journal" SET "record"='{' WHERE "commit_seq"=?1"#,
+                r#"UPDATE "_norn_commit_log" SET "body"='{' WHERE "commit_seq"=?1"#,
                 Some(at),
             ),
         };
@@ -362,9 +351,7 @@ impl Damage {
 
     const fn sight(self) -> Option<u64> {
         match self {
-            Self::SightOfWrongType(at)
-            | Self::SightWithBrokenText(at)
-            | Self::SightWithoutCall(at) => Some(at),
+            Self::SightWithoutCall(at) => Some(at),
             Self::Nothing
             | Self::ReceiptKey
             | Self::Gaps
@@ -376,19 +363,11 @@ impl Damage {
     const fn restorable(self, commits: u64, without: Option<WithoutSights>) -> u64 {
         match self {
             Self::Nothing => commits,
-            Self::Gaps
-            | Self::SightOfWrongType(_)
-            | Self::SightWithBrokenText(_)
-            | Self::SightWithoutCall(_)
-                if without.is_some() =>
-            {
-                commits
+            Self::Gaps | Self::SightWithoutCall(_) if without.is_some() => commits,
+            Self::ReceiptKey | Self::Gaps => 0,
+            Self::SightWithoutCall(at) | Self::LostHistory(at) | Self::UnreadableHistory(at) => {
+                at.saturating_sub(1)
             }
-            Self::ReceiptKey | Self::Gaps | Self::UnreadableHistory(_) => 0,
-            Self::SightOfWrongType(at)
-            | Self::SightWithBrokenText(at)
-            | Self::SightWithoutCall(at)
-            | Self::LostHistory(at) => at.saturating_sub(1),
         }
     }
 }
@@ -472,8 +451,6 @@ fn trials_agree(without: Option<WithoutSights>) -> Checked {
     for commits in 1..=3 {
         let placed = (1..=commits).flat_map(|at| {
             [
-                Damage::SightOfWrongType(at),
-                Damage::SightWithBrokenText(at),
                 Damage::SightWithoutCall(at),
                 Damage::LostHistory(at),
                 Damage::UnreadableHistory(at),

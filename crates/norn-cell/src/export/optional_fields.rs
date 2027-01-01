@@ -66,6 +66,14 @@ impl<'a> ExportInitialModelRef<'a> {
         matches!(self, Self::None)
     }
 }
+impl ExportInitialModelRef<'_> {
+    pub(crate) fn kept(self) -> ExportInitialModel {
+        match self {
+            Self::None => ExportInitialModel::None,
+            Self::Snapshot(model) => ExportInitialModel::Snapshot(model.clone()),
+        }
+    }
+}
 impl Serialize for ExportInitialModelRef<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {

@@ -1,9 +1,6 @@
-use norn_ir::RuntimeValue;
-
 use crate::codec::hash_json;
 use crate::error::CellError;
 use crate::export::ExportRecord;
-use crate::read::entry_hash_with_pin;
 use crate::store::{MAIN_WORLD, Receipt, ReceiptBody};
 
 pub fn verify_main_receipt(receipt: &Receipt) -> Result<(), CellError> {
@@ -30,23 +27,6 @@ pub fn refuse_fork_bound_export_record(record: &ExportRecord) -> Result<(), Cell
 pub fn verify_main_export_record(record: &ExportRecord) -> Result<(), CellError> {
     refuse_fork_bound_export_record(record)?;
     verify_main_receipt(&record.receipt)
-}
-
-pub(crate) fn receipt_entry_hash_ok(
-    receipt: &ReceiptBody,
-    seq: u64,
-    event: &RuntimeValue,
-    prev: &str,
-    expected_hash: &str,
-) -> Result<bool, CellError> {
-    Ok(entry_hash_with_pin(
-        seq,
-        receipt.commit_seq,
-        &receipt.world,
-        event,
-        prev,
-        receipt.fork_pin.as_ref(),
-    )? == expected_hash)
 }
 
 pub(crate) fn verify_receipt_fork_binding(

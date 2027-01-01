@@ -19,6 +19,7 @@ from controls import (
     FORMAL_MANIFEST,
     LOCAL_COMPOSITIONS,
     ROOT,
+    RUNTIME_MANIFEST,
     RUNTIME_PROFILE,
     _cargo_test_command,
     bridge_material,
@@ -389,13 +390,37 @@ class RuntimeRegistrationTests(unittest.TestCase):
             self.assertIn(f"fn {test}(", source.read_text(encoding="utf-8"), name)
 
 
+def read_manifest(path):
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError(f"{path}: repeated key in {[key for key, _ in pairs]}")
+        return dict(pairs)
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+
+
+class RuntimeManifestTests(unittest.TestCase):
+    def test_every_listed_fault_probe_and_example_reaches_its_report(self):
+        raw = read_manifest(RUNTIME_MANIFEST)
+        self.assertEqual(raw["schema"], 1)
+        reports = {
+            "runtime": controls.runtime_material,
+            "match_runtime": controls.match_material,
+            "batch_runtime": controls.batch_material,
+            "evolution_engine_runtime": controls.evolution_engine_runtime_material,
+            "evolution_cli_runtime": controls.evolution_cli_runtime_material,
+        }
+        self.assertEqual(set(raw["groups"]), set(reports))
+        for group, material in reports.items():
+            listed = raw["groups"][group]
+            names = [name for kind in ("faults", "probes", "examples") for name in listed.get(kind, {})]
+            self.assertTrue(listed["faults"], group)
+            self.assertEqual(sorted(material()[0]["rejected_mutants"]), sorted(names), group)
+
+
 class FormalManifestTests(unittest.TestCase):
     def test_manifest_names_and_every_control_and_bridge_mutates(self):
-        def unique(pairs):
-            self.assertEqual(len(dict(pairs)), len(pairs), [key for key, _ in pairs])
-            return dict(pairs)
-
-        raw = json.loads(FORMAL_MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique)
+        raw = read_manifest(FORMAL_MANIFEST)
         self.assertEqual(raw["schema"], 1)
         names = [control["name"] for control in raw["controls"]]
         self.assertTrue(names)
