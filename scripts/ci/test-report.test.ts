@@ -181,8 +181,10 @@ describe("tests run and left out", () => {
         const listCmd = buildNextestListArgs("shard-2", fakePlan, null)
         assert(listCmd.includes("list") && listCmd.includes("--message-format") && listCmd.includes("json"))
         assert(!listCmd.some(arg => arg.startsWith("--no-tests")), "nextest list must not pass --no-tests")
-        const buildCmd = buildNextestBuildArgs("shard-2", fakePlan, null)
-        assert(buildCmd.includes("--no-run") && buildCmd.includes("--no-tests=fail"))
+        const buildCmd = buildNextestBuildArgs("shard-2", fakePlan)
+        assert.deepEqual(buildCmd, [
+          "cargo", "nextest", "--profile", "ci", "list", "--list-type", "binaries-only", "--locked", ...fakePlan.scope,
+        ])
         const partRunCmd = buildNextestRunArgs("shard-2", fakePlan, null, { index: 2, total: 3 })
         assert(partRunCmd.includes("--no-tests=pass") && partRunCmd.includes("--partition") && partRunCmd.includes("hash:2/3"))
 
@@ -221,6 +223,39 @@ describe("tests run and left out", () => {
               },
             })
             assert(missingTwo.shardErrors.some(e => e.includes("missing JUnit record for shard 4/4")))
+          }),
+        )
+
+        yield* withTempDir("report-attempts-", root =>
+          Effect.gen(function* () {
+            const selection = { crates: "norn-api", targets: { "native-tests-1": ["rust:tests-2"] } }
+            const tests = ["norn-api::suites t1", "norn-api::suites t2"]
+            const save = (job: string, ran: readonly string[] | null) =>
+              Effect.gen(function* () {
+                const folder = join(root, job)
+                yield* writeFileText(
+                  join(folder, "rust-tests-2-expected-1-of-1.json"),
+                  JSON.stringify({ shard: 1, total: 1, tests }),
+                )
+                if (ran === null) return
+                yield* writeFileText(
+                  join(folder, "rust-tests-2-shard-1-of-1.xml"),
+                  `<testsuites><testsuite>${ran.map(name => `<testcase classname="norn-api::suites" name="${name}" time="0.1"/>`).join("")}</testsuite></testsuites>`,
+                )
+              })
+            yield* save("tests-native-tests-1-2", ["t1"])
+            yield* save("tests-native-tests-1-10", ["t1", "t2"])
+            assert.deepEqual((yield* readRecordsDetailed(root, selection)).shardErrors, [])
+            yield* save("tests-native-tests-1-11", null)
+            const stale = yield* readRecordsDetailed(root, selection)
+            assert(stale.shardErrors.some(e => e.includes("missing JUnit record for shard 1/1")))
+            yield* writeFileText(join(root, "tests-native-tests-1-12/attempt-native-tests-1.txt"), "12\n")
+            const empty = yield* readRecordsDetailed(root, selection)
+            assert(empty.shardErrors.some(e => e.includes("missing JUnit record for shard 1/1")))
+            yield* save("tests-native-tests-1-13", ["t1", "t2"])
+            yield* save("tests-core-1", ["t1", "t2"])
+            const twice = yield* readRecordsDetailed(root, selection)
+            assert(twice.shardErrors.some(e => e.includes("a second job wrote rust-tests-2-expected-1-of-1.json")))
           }),
         )
       }),

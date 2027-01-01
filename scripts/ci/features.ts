@@ -11,7 +11,7 @@ import {
   writeErrLine,
   writeLine,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, ensureNextest, prepareInterop, withNativeCache } from "./task-env.ts"
+import { defaultCargoTargetDir, ensureNextest, nextestBuildOnly, prepareInterop, runDocTests, testRunEnv, withNativeCache } from "./task-env.ts"
 
 const CANONICAL_PKGS = ["norn-canonical", "norn-ir", "norn-checker"] as const
 const DATAFUSION_PKGS = ["norn-olap-datafusion", "norn-api", "norn-cell"] as const
@@ -91,26 +91,21 @@ export function runFeatures(argv: readonly string[]): Effect.Effect<number, AppE
           yield* ensureNextest(taskEnv)
           const fixtureDir = yield* prepareInterop(upstream, { cwd, env: taskEnv })
           const runEnv = { ...taskEnv, NORN_UPSTREAM_FIXTURE_DIR: fixtureDir }
-          yield* runInheritChecked(
-            [
-              "cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", "--no-fail-fast",
-              "-p", "norn-canonical", "-p", "norn-checker",
-              "--features", "norn-canonical/preserve-order-probe",
-            ],
-            { cwd, env: runEnv },
-          )
-          yield* runInheritChecked(
-            [
-              "cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", "--no-fail-fast",
-              "-p", "norn-canonical", "-p", "norn-ir", "-p", "norn-checker",
-              "--features", "serde_json/arbitrary_precision",
-            ],
-            { cwd, env: runEnv },
-          )
-          yield* runInheritChecked(
+          for (const selection of [
+            ["-p", "norn-canonical", "-p", "norn-checker", "--features", "norn-canonical/preserve-order-probe"],
+            ["-p", "norn-canonical", "-p", "norn-ir", "-p", "norn-checker", "--features", "serde_json/arbitrary_precision"],
+          ]) {
+            yield* runInheritChecked(nextestBuildOnly("ci", selection), { cwd, env: runEnv })
+            yield* runInheritChecked(
+              ["cargo", "nextest", "--profile", "ci", "run", "--locked", "--ignore-default-filter", "--no-fail-fast", ...selection],
+              { cwd, env: testRunEnv(runEnv) },
+            )
+          }
+          const docCode = yield* runDocTests(
             ["cargo", "test", "--locked", "--doc", "-p", "norn-ir", "--features", "serde_json/arbitrary_precision"],
             { cwd, env: runEnv },
           )
+          if (docCode !== 0) return docCode
         }
 
         if (runDatafusion) {

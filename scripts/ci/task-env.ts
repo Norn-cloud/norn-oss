@@ -4,17 +4,22 @@ import {
   Effect,
   type EnvMap,
   ScriptError,
+  chmodSync,
   cpuCount,
   currentEnv,
   currentProcess,
   getEnv,
   isExecutableFile,
+  readFileText,
   runCapture,
   runInherit,
   runInheritChecked,
   runMain,
   which,
+  withTempDir,
   writeErrLine,
+  writeFileText,
+  writeLine,
 } from "./lib/runtime.ts"
 
 let reportCounter = 0
@@ -44,6 +49,49 @@ export function stripCacheCredentials(env: EnvMap): EnvMap {
     delete cleaned[key]
   }
   return cleaned
+}
+
+export function nextestBuildOnly(profile: string, selection: readonly string[]): readonly [string, ...string[]] {
+  return ["cargo", "nextest", "--profile", profile, "list", "--list-type", "binaries-only", "--locked", ...selection]
+}
+
+export function testRunEnv(env: EnvMap): EnvMap {
+  const cleaned: EnvMap = { ...stripCacheCredentials(env) }
+  delete cleaned.MBX_STATS_REPORT
+  return cleaned
+}
+
+export function docTestWrapper(rustdoc: string, log: string): string {
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
+  return [
+    "#!/bin/sh",
+    `case " $* " in *" --test "*) echo run >> ${quote(log)} ;; esac`,
+    `exec env ${[...CACHE_CREDENTIAL_KEYS, "MBX_SOCKET"].map(key => `-u ${key}`).join(" ")} ${quote(rustdoc)} "$@"`,
+    "",
+  ].join("\n")
+}
+
+export function runDocTests(
+  cmd: readonly [string, ...string[]],
+  opts?: { readonly cwd?: string; readonly env?: EnvMap },
+): Effect.Effect<number, AppError> {
+  return withTempDir("norn-rustdoc.", dir =>
+    Effect.gen(function* () {
+      const env = opts?.env ?? currentEnv()
+      const wrapper = join(dir, "rustdoc")
+      const log = join(dir, "runs")
+      yield* writeFileText(log, "")
+      yield* writeFileText(wrapper, docTestWrapper(env.RUSTDOC || "rustdoc", log))
+      yield* Effect.sync(() => chmodSync(wrapper, 0o755))
+      const code = yield* runInherit(cmd, {
+        ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
+        env: { ...env, RUSTDOC: wrapper },
+      })
+      const runs = (yield* readFileText(log)).split("\n").filter(line => line !== "").length
+      yield* writeLine(`rustdoc --test calls in a separate environment: ${runs}`)
+      return code
+    }),
+  )
 }
 
 export function compilerReportEnv(lane: string, env: EnvMap = currentEnv()): EnvMap {
@@ -407,9 +455,23 @@ export function main(argv: readonly string[]): Effect.Effect<number, AppError> {
       const env = compilerReportEnv(lane, currentEnv())
       return yield* runInherit([prog, ...cmdArgs], { env })
     }
+    if (sub === "doc-tests") {
+      const [prog, ...cmdArgs] = rest
+      if (!prog) {
+        return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts doc-tests <cmd...>", exitCode: 2 }))
+      }
+      return yield* runDocTests([prog, ...cmdArgs])
+    }
+    if (sub === "without-cache-credentials") {
+      const [prog, ...cmdArgs] = rest
+      if (!prog) {
+        return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts without-cache-credentials <cmd...>", exitCode: 2 }))
+      }
+      return yield* runInherit([prog, ...cmdArgs], { env: stripCacheCredentials(currentEnv()) })
+    }
     return yield* Effect.fail(
       new ScriptError({
-        message: `usage: task-env.ts <gate|clippy|with-checks-cache|with-native-cache|set-compiler-report> ... (got ${sub ?? "none"}, CARGO_TARGET_DIR=${getEnv("CARGO_TARGET_DIR") ?? ""})`,
+        message: `usage: task-env.ts <gate|clippy|with-checks-cache|with-native-cache|set-compiler-report|doc-tests|without-cache-credentials> ... (got ${sub ?? "none"}, CARGO_TARGET_DIR=${getEnv("CARGO_TARGET_DIR") ?? ""})`,
         exitCode: 2,
       }),
     )
