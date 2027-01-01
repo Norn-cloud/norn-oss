@@ -143,6 +143,7 @@ const READERS: &[(&str, Option<&'static str>)] = &[
         "crates/norn-kernel/src/action_commit/v2_rules.rs",
         Some("stored_label"),
     ),
+    ("crates/norn-kernel/src/action_commit/review.rs", None),
 ];
 
 const IDS_BODY: &str = "{

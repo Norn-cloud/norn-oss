@@ -285,7 +285,7 @@ fn visible(call: &ActionCall<'_>, auth: &dyn ActionAuthorizer, markings: &[Marki
         return false;
     };
     labels
-        .label(markings)
+        .reading_label(markings)
         .is_ok_and(|label| labels.flows_to(&label, &clearance))
 }
 
@@ -352,7 +352,7 @@ fn read_fact<H: CellHost + ?Sized>(
         || !visible(call, auth, &labels)
         || trusted
             && !catalog
-                .label(&labels)
+                .reading_label(&labels)
                 .is_ok_and(|label| label.integrity == norn_ir::v2::label::IntegrityLevel::Trusted)
     {
         return Err(Finding::Unavailable);
@@ -929,7 +929,7 @@ impl Admission<'_> {
             return Err(super::invalid("review.path"));
         }
         let label = labels
-            .label(self.markings)
+            .reading_label(self.markings)
             .map_err(|_error| ActionRefusal::TargetNotFound)?;
         summary.write_set_pc = LabelExpr::Join {
             parts: vec![
