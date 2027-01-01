@@ -23,7 +23,6 @@ use utoipa::ToSchema;
 use crate::{
     host::{ActionCell, DevHost},
     refusal::Refusal,
-    scope::CellScope,
 };
 
 pub const REDACTED_TEXT: &str = "•••";
@@ -67,23 +66,22 @@ impl std::fmt::Debug for PseudonymKey {
     }
 }
 
-pub const MIN_PSEUDONYM_SECRET_BYTES: usize = 32;
-
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 impl PseudonymKey {
+    #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
     #[must_use]
-    pub fn derive(secret: &[u8], scope: &CellScope) -> Option<Self> {
-        if secret.len() < MIN_PSEUDONYM_SECRET_BYTES {
-            return None;
-        }
+    pub fn derive(
+        secret: &crate::pseudonym_secret::PseudonymSecret,
+        scope: &crate::scope::CellScope,
+    ) -> Self {
         let mut info = b"norn.pseudonym.cell/1\0".to_vec();
         info.extend_from_slice(scope.org_id.as_bytes());
         info.push(0);
         info.extend_from_slice(scope.environment_id.as_bytes());
         let mut key = [0_u8; 32];
-        key.copy_from_slice(&crate::uploads::hmac(secret, &info));
-        Some(Self(key))
+        key.copy_from_slice(&crate::uploads::hmac(secret.bytes(), &info));
+        Self(key)
     }
 
     #[must_use]

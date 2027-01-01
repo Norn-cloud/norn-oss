@@ -31,6 +31,8 @@ pub mod pack_registry;
 pub mod policy;
 pub mod principal;
 pub mod privacy;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod pseudonym_secret;
 pub mod provision;
 pub mod refusal;
 pub mod refusal_disclosure;

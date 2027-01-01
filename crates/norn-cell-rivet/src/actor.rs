@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use norn_api::http_server::PrincipalResolver;
 use norn_api::live::LiveCell as _;
+use norn_api::pseudonym_secret::PseudonymSecret;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
@@ -30,6 +31,7 @@ const TURNS_PER_WAKE: usize = 64;
 
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
 static LIVE_UPDATES: OnceLock<bool> = OnceLock::new();
+static PSEUDONYMS: OnceLock<PseudonymSecret> = OnceLock::new();
 
 #[doc = "`pub fn install_resolver(resolver: Arc<PrincipalResolver>)`"]
 pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
@@ -39,6 +41,11 @@ pub fn install_resolver(resolver: Arc<PrincipalResolver>) {
 #[doc = "`pub fn install_live_updates(enabled: bool)`"]
 pub fn install_live_updates(enabled: bool) {
     let _installed = LIVE_UPDATES.set(enabled);
+}
+
+#[doc = "`pub fn install_pseudonym_secret(secret: PseudonymSecret)`"]
+pub fn install_pseudonym_secret(secret: PseudonymSecret) {
+    let _installed = PSEUDONYMS.set(secret);
 }
 
 pub(crate) fn live_updates() -> bool {
@@ -424,13 +431,10 @@ pub(crate) fn runtime_on_slot(
             base_artifacts,
             ..LocalCellPacks::default()
         };
-        slot.runtime = Some(CellRuntime::open_engine(
-            slot.open_engine(),
-            scope,
-            now,
-            &packs,
-            None,
-        )?);
+        slot.runtime = Some(
+            CellRuntime::open_engine(slot.open_engine(), scope, now, &packs, None)?
+                .with_pseudonym_secret(PSEUDONYMS.get()),
+        );
     }
     let runtime = slot
         .runtime
