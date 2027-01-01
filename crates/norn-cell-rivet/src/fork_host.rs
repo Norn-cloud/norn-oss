@@ -160,8 +160,8 @@ pub trait ForkHost {
     async fn fork(&self, request: &ForkRequest) -> Result<ForkRecord>;
     #[doc = "`async fn status(&self, scope: &CellScope) -> Result<Vec<ForkRecord>>`\n\n# Errors\n\n`Result<Vec<ForkRecord>>`"]
     async fn status(&self, scope: &CellScope) -> Result<Vec<ForkRecord>>;
-    #[doc = "`async fn discard(&self, scope: &CellScope, world: &str) -> Result<ForkRecord>`\n\n# Errors\n\n`Result<ForkRecord>`"]
-    async fn discard(&self, scope: &CellScope, world: &str) -> Result<ForkRecord>;
+    #[doc = "`async fn discard(&self, scope: &CellScope, world: &str) -> Result<Option<ForkRecord>>`\n\n# Errors\n\n`Result<Option<ForkRecord>>`"]
+    async fn discard(&self, scope: &CellScope, world: &str) -> Result<Option<ForkRecord>>;
 }
 
 #[derive(Debug)]
@@ -169,6 +169,7 @@ pub trait ForkHost {
 pub struct Known {
     certified: BTreeSet<String>,
     settled: BTreeMap<String, Settled>,
+    reported: BTreeSet<String>,
     every_ms: u64,
 }
 
@@ -185,6 +186,7 @@ impl Known {
         Self {
             certified: BTreeSet::new(),
             settled: BTreeMap::new(),
+            reported: BTreeSet::new(),
             every_ms,
         }
     }
@@ -205,6 +207,8 @@ pub struct Swept {
     pub finished: Vec<String>,
     #[doc = "`pub unasked: Vec<String>`"]
     pub unasked: Vec<String>,
+    #[doc = "`pub orphaned: Vec<String>`"]
+    pub orphaned: Vec<String>,
     #[doc = "`pub lost: Vec<String>`"]
     pub lost: Vec<String>,
     #[doc = "`pub failed: Vec<String>`"]
@@ -528,6 +532,20 @@ impl RivetForkHost {
         Ok(())
     }
 
+    async fn destroy_orphan(&self, parts: &[&str]) -> Result<()> {
+        let key = slash::serialize(parts);
+        let cells = self.every(CELL_ACTOR).await?;
+        let fork = cells
+            .iter()
+            .find(|cell| cell.key == key)
+            .context("there is no such fork")?;
+        ensure!(
+            orphaned(fork, &ids(&cells)),
+            "the cell this copy came from still exists and has no such fork"
+        );
+        self.destroy(parts).await
+    }
+
     #[doc = "`pub async fn sweep(&self, known: &mut Known) -> Result<Swept>`\n\n# Errors\n\n`Result<Swept>`"]
     pub async fn sweep(&self, known: &mut Known) -> Result<Swept> {
         let mut swept = Swept::default();
@@ -559,6 +577,9 @@ impl RivetForkHost {
                 Err(error) => swept.failed.push(format!("{}: {error:#}", actor.key)),
             }
         }
+        for (name, actors) in [(CELL_ACTOR, &cells), (AGENT_ACTOR, &agents)] {
+            report_strays(name, actors, known, &mut swept);
+        }
         for main in &cells {
             let (Some(Address::Main(scope)), None) = (address(&main.key), &main.forked_from) else {
                 continue;
@@ -588,7 +609,7 @@ impl RivetForkHost {
 
     async fn keep_certified(&self, name: &str, actor: &Found, scope: &CellScope) -> Result<bool> {
         let probe = self.probe(name, &actor.actor_id).await?;
-        if probe.certified {
+        if probe.certified && probe.standing == "main" {
             return Ok(false);
         }
         self.certify(name, &actor.actor_id, scope, None).await?;
@@ -671,7 +692,7 @@ impl ForkHost for RivetForkHost {
                 "the copy could not become this fork and was removed"
             ));
         }
-        if !probe.certified {
+        if !probe.certified || probe.standing != "preview" {
             self.certify(
                 CELL_ACTOR,
                 &fork.actor_id,
@@ -691,19 +712,25 @@ impl ForkHost for RivetForkHost {
         Ok(listed.forks)
     }
 
-    async fn discard(&self, scope: &CellScope, world: &str) -> Result<ForkRecord> {
+    async fn discard(&self, scope: &CellScope, world: &str) -> Result<Option<ForkRecord>> {
+        let home = cell_key(scope);
+        let parts = [home.as_str(), FORK_SEGMENT, world];
+        if self.find(&[home.as_str()]).await?.is_none() {
+            self.destroy_orphan(&parts).await?;
+            return Ok(None);
+        }
         let main = self.main_of(scope).await?;
-        let fork = self
-            .status(scope)
-            .await?
-            .into_iter()
-            .find(|fork| fork.world == world)
-            .context("this cell has no such fork")?;
+        let held = self.status(scope).await?;
+        let Some(fork) = held.into_iter().find(|fork| fork.world == world) else {
+            self.destroy_orphan(&parts).await?;
+            return Ok(None);
+        };
         let request = resumed(scope, &fork);
         self.order(&main, Step::Discard, &request, None).await?;
-        let home = cell_key(scope);
-        self.destroy(&[&home, FORK_SEGMENT, world]).await?;
-        self.order(&main, Step::Discarded, &request, None).await
+        self.destroy(&parts).await?;
+        self.order(&main, Step::Discarded, &request, None)
+            .await
+            .map(Some)
     }
 }
 
@@ -719,6 +746,34 @@ fn resumed(scope: &CellScope, fork: &ForkRecord) -> ForkRequest {
         world: fork.world.clone(),
         creator: fork.creator.clone(),
         keep_until_ms: fork.keep_until_ms,
+    }
+}
+
+fn ids(actors: &[Found]) -> BTreeSet<&str> {
+    actors.iter().map(|actor| actor.actor_id.as_str()).collect()
+}
+
+fn orphaned(actor: &Found, present: &BTreeSet<&str>) -> bool {
+    actor
+        .forked_from
+        .as_deref()
+        .is_some_and(|source| !present.contains(source))
+}
+
+fn report_strays(name: &str, actors: &[Found], known: &mut Known, swept: &mut Swept) {
+    let present = ids(actors);
+    for actor in actors.iter().filter(|actor| actor.forked_from.is_some()) {
+        let is_fork = name == CELL_ACTOR && matches!(address(&actor.key), Some(Address::Fork(..)));
+        let list = if !is_fork {
+            &mut swept.unasked
+        } else if orphaned(actor, &present) {
+            &mut swept.orphaned
+        } else {
+            continue;
+        };
+        if known.reported.insert(actor.actor_id.clone()) {
+            list.push(actor.key.clone());
+        }
     }
 }
 

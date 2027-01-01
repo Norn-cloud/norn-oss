@@ -29,6 +29,7 @@ fn report(swept: &Swept) -> Result<()> {
         ("certified", &swept.certified),
         ("finished", &swept.finished),
         ("nobody asked for", &swept.unasked),
+        ("source is gone", &swept.orphaned),
         ("lost", &swept.lost),
         ("failed", &swept.failed),
     ] {
@@ -89,7 +90,12 @@ async fn main() -> Result<()> {
             };
             show(&settings.host()?.fork(&request).await?)
         }
-        ["discard", cell, world] => show(&settings.host()?.discard(&scope(cell)?, world).await?),
+        ["discard", cell, world] => {
+            match settings.host()?.discard(&scope(cell)?, world).await? {
+                Some(fork) => show(&fork),
+                None => say(&format!("discarded: {cell}#{world}")),
+            }
+        }
         _ => bail!("{USAGE}"),
     }
 }

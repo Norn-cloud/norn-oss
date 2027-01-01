@@ -123,7 +123,7 @@ const actors = async () => {
 const person = {
   authorization: `Bearer ${token}`,
   "content-type": "application/json",
-  "x-norn-actor": "ana",
+  "x-norn-actor": "operator-1",
   "x-norn-roles": "clerk,member,admin",
 }
 const main = (path, body) =>
@@ -149,7 +149,7 @@ const sealed = (parts) =>
     return [size, bytes]
   }))
 const requested = (source, fork) => {
-  const order = { deployment: "conformance", namespace: "default", sourceActorId: source, world: fork, step: "request", creator: "ana", forkActorId: null, keepUntilMs: null }
+  const order = { deployment: "conformance", namespace: "default", sourceActorId: source, world: fork, step: "request", creator: "operator-1", forkActorId: null, keepUntilMs: null }
   const message = sealed(["norn.fork/1", order.deployment, order.namespace, source, fork, order.step, order.creator, "", ""])
   return inside(source, "/_norn/forks", {
     method: "POST",
@@ -202,9 +202,9 @@ const scenario = async () => {
   const source = (await actors()).find((actor) => !actor.forked_from)
   const atFork = (await probe(source.actor_id)).commits
   const first = world()
-  const made = JSON.parse(told("fork", cell, first, "ana"))
+  const made = JSON.parse(told("fork", cell, first, "operator-1"))
   ok("a fork becomes ready", made.stage === "ready" && made.forkActorId, made)
-  const again = JSON.parse(told("fork", cell, first, "ana"))
+  const again = JSON.parse(told("fork", cell, first, "operator-1"))
   ok("asking again returns the same fork", again.forkActorId === made.forkActorId, again)
   const standing = await probe(made.forkActorId)
   ok("the fork stands as a preview at main's head", standing.standing === "preview" && standing.commits === atFork, standing)
@@ -223,14 +223,16 @@ const scenario = async () => {
   ok("a copy under another organisation's key is refused", other.standing === "refused", other)
   const taken = await rivet("POST", `/actors/${source.actor_id}/fork`, { key: keyOf(first) })
   ok("one key never holds two forks", taken.status >= 400 && taken.body.code === "duplicate_key", taken)
-  ok("the sweep reports the stray copy", told("sweep").includes("nobody asked for"))
+  const reported = told("sweep")
+  ok("the sweep reports the stray copy", reported.includes(wild), reported)
+  ok("the sweep reports the copy under another key", reported.includes("nobody asked for: org_other"), reported)
 
   const times = []
   const many = []
   for (let n = 0; n < 7; n += 1) {
     const next = world()
     const begun = performance.now()
-    many.push(JSON.parse(told("fork", cell, next, "ana")))
+    many.push(JSON.parse(told("fork", cell, next, "operator-1")))
     times.push(performance.now() - begun)
   }
   ok("seven more forks are ready", many.every((fork) => fork.stage === "ready"), many)
@@ -239,7 +241,7 @@ const scenario = async () => {
   for (const delay of [15, 40, 80, 130]) {
     const next = world()
     broken.push(next)
-    const asking = spawn(homesBin, [settings, "fork", cell, next, "ana"], { stdio: "ignore" })
+    const asking = spawn(homesBin, [settings, "fork", cell, next, "operator-1"], { stdio: "ignore" })
     await sleep(delay)
     asking.kill("SIGKILL")
   }
@@ -288,13 +290,13 @@ const scenario = async () => {
   ok("a fork can be discarded", gone.stage === "discarded", gone)
   ok("its actor is gone", !(await actors()).some((actor) => actor.actor_id === made.forkActorId))
   ok("discarding again changes nothing", JSON.parse(told("discard", cell, first)).stage === "discarded")
-  ok("a discarded fork cannot come back", homes("fork", cell, first, "ana").status !== 0)
+  ok("a discarded fork cannot come back", homes("fork", cell, first, "operator-1").status !== 0)
   const late = await rivet("POST", `/actors/${source.actor_id}/fork`, { key: keyOf(first) })
   ok("a copy that lands after its discard is made", late.status === 200, late)
   told("sweep")
   ok("the sweep removes the late copy", !(await actors()).some((actor) => actor.key === keyOf(first)))
   const brief = world()
-  told("fork", cell, brief, "ana", `${Date.now() + 1500}`)
+  told("fork", cell, brief, "operator-1", `${Date.now() + 1500}`)
   await sleep(1600)
   told("sweep")
   ok("a fork past its keeping time is discarded", JSON.parse(told("list", cell)).find((fork) => fork.world === brief).stage === "discarded")
@@ -304,7 +306,7 @@ const scenario = async () => {
   running = runner({ ...runnerEnv, NORN_HOME_ENFORCED: "false" })
   await until("main without enforcement", async () => (await main("/v1/objects/bench.Order/o2")).status === 200, 60)
   const loose = world()
-  const refusal = homes("fork", cell, loose, "ana")
+  const refusal = homes("fork", cell, loose, "operator-1")
   ok("no fork is made while certificates are optional", refusal.status !== 0 && refusal.stderr.includes("NORN_HOME_ENFORCED"), refusal)
   const direct = await requested(source.actor_id, loose)
   ok("main itself refuses such a request", direct.status === 403, direct)
@@ -321,6 +323,10 @@ const scenario = async () => {
     return seen.standing === "preview" && seen
   }, 60)
   ok("a fork stays whole after its source is removed", orphan.commits >= atFork, orphan)
+  const stranded = told("sweep")
+  ok("the sweep reports a fork whose source is gone", stranded.includes("source is gone") && stranded.includes(many[0].world), stranded)
+  told("discard", cell, many[0].world)
+  ok("such a fork can still be discarded", !(await actors()).some((actor) => actor.actor_id === child))
   console.log(`fork to ready, whole command: median ${median(times).toFixed(0)} ms, slowest ${Math.max(...times).toFixed(0)} ms, 7 forks, small cell`)
   console.log(`${checks} checks passed`)
 }

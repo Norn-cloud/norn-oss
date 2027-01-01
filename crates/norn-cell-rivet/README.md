@@ -120,7 +120,10 @@ sha256sum --check SHA256SUMS
 tar -xzf norn-cell-rivet-linux-x86_64.tar.gz norn-cell-rivet
 ```
 
-For a source build, run `cargo build --locked --release --bin norn-cell-rivet`
+The same archive holds `norn-homes`, the operator program for certificates and
+forks. Extract it on the operator machine only.
+
+For a source build, run `cargo build --locked --release --bins`
 inside `crates/norn-cell-rivet`. That workspace selects Rivet's SQLite library
 and loads the VFS flags from its own `.cargo/config.toml`.
 
@@ -181,7 +184,10 @@ runner that does not enforce certificates refuses to fork.
 
 `watch` also finishes forks that were cut off half way and deletes those past
 their keeping time. It asks an unchanged cell again every ten minutes
-(`askAgainMs`), so a request whose client died early is finished within that time. It reports copies nobody asked for and leaves them in place.
+(`askAgainMs`), so a request whose client died early is finished within that time. It reports
+copies nobody asked for, and forks whose source cell was deleted, and leaves them
+in place. Keeping times are stored in the source, so a fork whose source is gone
+stays until you discard it.
 Nobody can read or write a hosted fork yet.
 
 ## RivetKit upgrades

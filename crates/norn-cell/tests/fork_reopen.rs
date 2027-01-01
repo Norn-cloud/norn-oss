@@ -182,7 +182,7 @@ fn adopts_only_its_own_starting_point(store: &HostStore) -> Run<()> {
     drop(engine);
     let adopted = HostStore::open(&path, model()?, StoreOptions::default())?;
     assert_eq!(adopted.fork_pin(), Some(&right));
-    adopts_the_copied_head(store, &head)
+    Ok(())
 }
 
 fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
@@ -228,6 +228,7 @@ fn forks_answer_and_reopen(tc: &TestCase) -> Run<()> {
         assert_eq!(reopens(&store.fork("untouched", &head)?, rows)?, head);
         adopts_only_its_own_starting_point(store)?;
     }
+    adopts_the_copied_head(live.owner(), &live.owner().verified_head()?)?;
     for (store, rows) in [(fork.owner(), &fork_rows), (nested.owner(), &nested_rows)] {
         let head = reopens(store, rows)?;
         let refused = |commit: u64, part: &str, reason: &str| -> Run<()> {
