@@ -263,7 +263,7 @@ enum Execution {
     Commit,
 }
 
-type Snapshot = (u64, Option<(u64, u64)>);
+type Snapshot = crate::object_routes::Version;
 
 fn execute<E: SqlEngine>(
     host: &DevHost<E>,

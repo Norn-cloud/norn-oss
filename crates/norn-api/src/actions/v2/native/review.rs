@@ -255,7 +255,10 @@ fn review<E: SqlEngine>(
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let mut cell = host.cell()?;
     let mut snapshot = version_of(&cell.owner().read())?;
-    if access.read_version().is_some_and(|pin| pin != snapshot) {
+    if access
+        .read_version()
+        .is_some_and(|pin| pin != snapshot.told())
+    {
         return Err(snapshot_moved());
     }
     access.within_snapshot();
