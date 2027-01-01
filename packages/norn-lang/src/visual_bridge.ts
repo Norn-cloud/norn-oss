@@ -427,6 +427,224 @@ const ALLOWED_FIELDS_BY_NODE_KIND: ReadonlyMap<string, ReadonlySet<string>> = ne
   ["labelEntry", new Set(["targetKind", "target", "translations"])],
 ])
 
+const ALLOWED_CONFINED_TS_IMPORTS: ReadonlySet<string> = new Set(["@norn/authoring/v2"])
+const MAX_CONFINED_TS_BYTES = 512 * 1024
+
+type TsScanToken =
+  | { readonly kind: "ident"; readonly value: string }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "punct"; readonly value: string }
+
+function decodeJsStringLiteral(src: string, start: number): { readonly ok: true; readonly value: string; readonly next: number } | { readonly ok: false } {
+  const quote = src[start]!
+  let i = start + 1
+  let out = ""
+  while (i < src.length) {
+    const ch = src[i]!
+    if (ch === quote) {
+      return { ok: true, value: out, next: i + 1 }
+    }
+    if (ch === "\n" || ch === "\r") {
+      return { ok: false }
+    }
+    if (ch === "\\") {
+      i += 1
+      if (i >= src.length) return { ok: false }
+      const esc = src[i]!
+      if (esc === "u") {
+        if (src[i + 1] === "{") {
+          const close = src.indexOf("}", i + 2)
+          if (close < 0) return { ok: false }
+          const hex = src.slice(i + 2, close)
+          if (!/^[0-9a-fA-F]+$/.test(hex)) return { ok: false }
+          const cp = Number.parseInt(hex, 16)
+          if (!Number.isFinite(cp) || cp > 0x10ffff) return { ok: false }
+          out += String.fromCodePoint(cp)
+          i = close + 1
+          continue
+        }
+        const hex = src.slice(i + 1, i + 5)
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) return { ok: false }
+        out += String.fromCharCode(Number.parseInt(hex, 16))
+        i += 5
+        continue
+      }
+      if (esc === "x") {
+        const hex = src.slice(i + 1, i + 3)
+        if (!/^[0-9a-fA-F]{2}$/.test(hex)) return { ok: false }
+        out += String.fromCharCode(Number.parseInt(hex, 16))
+        i += 3
+        continue
+      }
+      if (esc === "\r") {
+        i += src[i + 1] === "\n" ? 2 : 1
+        continue
+      }
+      if (esc === "\n") {
+        i += 1
+        continue
+      }
+      const simple: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0", "\\": "\\", "'": "'", '"': '"' }
+      out += simple[esc] ?? esc
+      i += 1
+      continue
+    }
+    out += ch
+    i += 1
+  }
+  return { ok: false }
+}
+
+function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens: readonly TsScanToken[] } | { readonly ok: false; readonly error: string } {
+  const tokens: TsScanToken[] = []
+  let i = 0
+  const templateBraceStack: number[] = []
+  let braceDepth = 0
+
+  const scanTemplateChunk = (): boolean => {
+    while (i < src.length) {
+      const ch = src[i]!
+      if (ch === "\\") {
+        i += 2
+        continue
+      }
+      if (ch === "`") {
+        i += 1
+        return true
+      }
+      if (ch === "$" && src[i + 1] === "{") {
+        i += 2
+        braceDepth += 1
+        templateBraceStack.push(braceDepth)
+        tokens.push({ kind: "punct", value: "{" })
+        return true
+      }
+      i += 1
+    }
+    return false
+  }
+
+  while (i < src.length) {
+    const ch = src[i]!
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
+      i += 1
+      continue
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      const nl = src.indexOf("\n", i + 2)
+      i = nl < 0 ? src.length : nl + 1
+      continue
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2)
+      if (end < 0) return { ok: false, error: "unterminated block comment in TypeScript source" }
+      i = end + 2
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      const lit = decodeJsStringLiteral(src, i)
+      if (!lit.ok) return { ok: false, error: "invalid or unterminated string literal in TypeScript source" }
+      tokens.push({ kind: "string", value: lit.value })
+      i = lit.next
+      continue
+    }
+    if (ch === "`") {
+      i += 1
+      tokens.push({ kind: "punct", value: "`" })
+      if (!scanTemplateChunk()) return { ok: false, error: "unterminated template literal in TypeScript source" }
+      continue
+    }
+    if (ch === "{") {
+      braceDepth += 1
+      tokens.push({ kind: "punct", value: "{" })
+      i += 1
+      continue
+    }
+    if (ch === "}") {
+      const top = templateBraceStack[templateBraceStack.length - 1]
+      if (top !== undefined && top === braceDepth) {
+        templateBraceStack.pop()
+        braceDepth -= 1
+        i += 1
+        tokens.push({ kind: "punct", value: "}" })
+        if (!scanTemplateChunk()) return { ok: false, error: "unterminated template literal in TypeScript source" }
+        continue
+      }
+      braceDepth = Math.max(0, braceDepth - 1)
+      tokens.push({ kind: "punct", value: "}" })
+      i += 1
+      continue
+    }
+    if (ch === "\\") {
+      return { ok: false, error: "backslash escapes outside string literals are not permitted in confined TypeScript source" }
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1
+      while (end < src.length && /[A-Za-z0-9_$]/.test(src[end]!)) end += 1
+      tokens.push({ kind: "ident", value: src.slice(i, end) })
+      i = end
+      continue
+    }
+    tokens.push({ kind: "punct", value: ch })
+    i += 1
+  }
+  return { ok: true, tokens }
+}
+
+function validateConfinedTsSource(source: string): string | null {
+  if (Buffer.byteLength(source, "utf8") > MAX_CONFINED_TS_BYTES) {
+    return `TypeScript source exceeds ${MAX_CONFINED_TS_BYTES} bytes`
+  }
+  if (/\/\/\/\s*<reference\b/i.test(source)) {
+    return "triple-slash reference directives are not allowed in confined TypeScript source"
+  }
+  try {
+    const transpiler = new Bun.Transpiler({ loader: "ts" })
+    const scanned = transpiler.scanImports(source)
+    for (const imp of scanned) {
+      if (!ALLOWED_CONFINED_TS_IMPORTS.has(imp.path)) {
+        return `disallowed import '${imp.path}'; only '@norn/authoring/v2' is permitted`
+      }
+    }
+  } catch {
+    return "invalid TypeScript syntax"
+  }
+
+  const lexed = scanConfinedTsTokens(source)
+  if (!lexed.ok) return lexed.error
+  const toks = lexed.tokens
+  for (let i = 0; i < toks.length; i++) {
+    const cur = toks[i]!
+    const next = toks[i + 1]
+    if (cur.kind === "ident" && cur.value === "from" && next !== undefined && next.kind === "string") {
+      if (!ALLOWED_CONFINED_TS_IMPORTS.has(next.value)) {
+        return `disallowed import '${next.value}'; only '@norn/authoring/v2' is permitted`
+      }
+    }
+    if (cur.kind === "ident" && cur.value === "import" && next !== undefined) {
+      if (next.kind === "string" && !ALLOWED_CONFINED_TS_IMPORTS.has(next.value)) {
+        return `disallowed import '${next.value}'; only '@norn/authoring/v2' is permitted`
+      }
+      if (next.kind === "punct" && next.value === "(") {
+        return "dynamic import() is not permitted in confined TypeScript source"
+      }
+    }
+    if (cur.kind === "ident" && cur.value === "require" && next !== undefined && next.kind === "punct" && next.value === "(") {
+      return "require() is not permitted in confined TypeScript source"
+    }
+  }
+  return null
+}
+
+function sanitizeCompilerMessage(msg: string, tempDir: string): string {
+  return msg
+    .replaceAll(tempDir, "<ts-source>")
+    .replace(/(?:^|[\s"'(:])(?:\/[A-Za-z0-9._-]+){2,}/g, (match) => {
+      const prefix = match[0] === "/" ? "" : match[0]!
+      return `${prefix}<redacted-path>`
+    })
+}
+
 const VALID_COLLECTIONS: ReadonlySet<string> = new Set([
   "declarations",
   "entries",
@@ -3064,6 +3282,28 @@ export class VisualBuilderSession {
           }
         }
 
+        const confineErr = validateConfinedTsSource(op.source)
+        if (confineErr !== null) {
+          return {
+            ok: true,
+            nextDraft: this.draft,
+            changedNodeIds: [],
+            draftSource: { norn: null, ts: null, rawInvalidSource: op.source },
+            diagnostics: [
+              {
+                code: "NORN-BRIDGE-TS-IMPORT-REFUSED",
+                severity: "error",
+                message: confineErr,
+                nodeId: null,
+                fieldPath: null,
+                artifactId: null,
+                pointer: null,
+              },
+            ],
+            selectionMap: this.selectionMap,
+          }
+        }
+
         const dir = mkdtempSync(join(tmpdir(), "norn-bridge-ts-"))
         try {
           const tsPath = join(dir, "input.ts")
@@ -3076,7 +3316,7 @@ export class VisualBuilderSession {
           const compiled = await compileTsFile(tsPath, mergedOpts)
           const printed = printIrToNorn(compiled.artifacts)
           const ast = parseNorn(printed, this.draft.file)
-          const nextDraft = astToVisualDocument(ast, this.idGen, this.draft)
+          const nextDraft = normalizeDocument(astToVisualDocument(ast, this.idGen, this.draft))
           const synced = this.syncDraftOutputs(nextDraft)
           return {
             ok: true,
@@ -3085,7 +3325,7 @@ export class VisualBuilderSession {
             ...synced,
           }
         } catch (err) {
-          const sanitize = (msg: string): string => msg.replaceAll(dir, "<ts-source>")
+          const sanitize = (msg: string): string => sanitizeCompilerMessage(msg, dir)
           const diags: VisualDiagnostic[] =
             err instanceof NornLangError
               ? err.diagnostics.map((d) => ({
@@ -3518,7 +3758,14 @@ export class VisualBuilderSession {
       ])
     }
     if (captured.source === null || captured.revision === null) {
-      throw new Error(target === "admitted" ? "no admitted snapshot exists yet" : "current draft has no valid .norn source")
+      throw new NornLangError([
+        {
+          code: "NORN-BRIDGE-SCENARIO-UNAVAILABLE",
+          severity: "error",
+          message: target === "admitted" ? "no admitted snapshot exists yet" : "current draft has no valid .norn source",
+          span: ZERO_SPAN,
+        },
+      ])
     }
     const result = await testNorn(captured.source, cloneSafe(scenario), { ...this.runOptions, ...options, file: captured.file })
     return {
