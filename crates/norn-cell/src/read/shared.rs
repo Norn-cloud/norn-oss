@@ -16,6 +16,7 @@ const ENTRY_BYTES: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stamp {
     revision: (u64, u64),
+    commit: u64,
     model_hash: String,
     evidence: usize,
 }
@@ -210,14 +211,16 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         else {
             return Ok(None);
         };
-        Ok(self.conn.read_cache_revision()?.map(|revision| {
-            let stamp = Stamp {
-                revision,
-                model_hash: self.model.model_hash().to_owned(),
-                evidence: evidence_budget(),
-            };
-            (shared, stamp)
-        }))
+        let Some(revision) = self.conn.read_cache_revision()? else {
+            return Ok(None);
+        };
+        let stamp = Stamp {
+            revision,
+            commit: self.head_commit_seq()?,
+            model_hash: self.model.model_hash().to_owned(),
+            evidence: evidence_budget(),
+        };
+        Ok(Some((shared, stamp)))
     }
 
     fn keep(

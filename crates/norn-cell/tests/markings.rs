@@ -1276,6 +1276,7 @@ fn reads_shared_between_connections_equal_reads_made_afresh_after_every_change(t
     let mut store = HostStore::open(&path, model(&both), options).expect("store");
     store.bind("scope", SCOPE).expect("scope");
     let beside = NativeEngine::open(&path, options).expect("engine");
+    let mut other = HostStore::open(&path, model(&both), options).expect("other store");
     let source = store.snapshots().expect("snapshots");
     let connect = || source.connect::<NativeEngine>().expect("reader");
     let (mut pinned, mut fresh) = (connect(), connect());
@@ -1287,7 +1288,8 @@ fn reads_shared_between_connections_equal_reads_made_afresh_after_every_change(t
         }
         let id = format!("c{}", draw(&tc, 0..6_u8));
         let known = versions.get(&id).copied();
-        match (draw(&tc, 0..5_u8), known) {
+        let change = draw(&tc, 0..5_u8);
+        match (change, known) {
             (0, Some(version)) => {
                 let change = declass(CONTACT_TYPE, &id, "email", version, &[CONTACT]);
                 let _released = store.commit(&declassify(time, vec![change]));
@@ -1307,8 +1309,13 @@ fn reads_shared_between_connections_equal_reads_made_afresh_after_every_change(t
                 .expect("change beside the store"),
             _ => {
                 let mail = format!("{time}@b");
+                let saving = if draw(&tc, 0..3_u8) == 0 {
+                    &mut other
+                } else {
+                    &mut store
+                };
                 write(
-                    &mut store,
+                    saving,
                     time,
                     vec![
                         put(CONTACT_TYPE, &id, &[("email", &mail)]),
@@ -1325,6 +1332,11 @@ fn reads_shared_between_connections_equal_reads_made_afresh_after_every_change(t
             }
         }
         let limit = draw(&tc, 1..6_usize);
+        if change != 2 && draw(&tc, 0..2_u8) == 0 {
+            let _definitions = source.begin(&mut fresh, long).expect("fresh");
+            let page = (CONTACT_TYPE, None, 4);
+            assert_eq!(seen(&fresh.read(), page), seen(&fresh.verifier(), page));
+        }
         for page in [
             (CONTACT_TYPE, None, 4),
             (other_type, None, 4),
@@ -1348,7 +1360,7 @@ fn reads_shared_between_connections_equal_reads_made_afresh_after_every_change(t
                     .read()
                     .governed_objects_after(MAIN_WORLD, object_type, after, limit)
                     .expect("page");
-                assert_eq!(norn_ir::counters::take().sql_statements, 0);
+                assert_eq!(norn_ir::counters::take().sql_statements, 1);
             }
         }
     }
