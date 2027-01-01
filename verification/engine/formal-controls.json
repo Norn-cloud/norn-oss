@@ -1924,7 +1924,7 @@
     },
     {
       "name": "reuse-unknown-authority",
-      "law": "cache-invalidation",
+      "law": "information-flow",
       "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
       "function": "reusable",
       "before": "_ => false",
@@ -1932,7 +1932,7 @@
     },
     {
       "name": "reuse-after-authority-change",
-      "law": "cache-invalidation",
+      "law": "information-flow",
       "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
       "function": "reusable",
       "before": "same(before, current)",
@@ -1940,7 +1940,7 @@
     },
     {
       "name": "reuse-across-cells",
-      "law": "cache-invalidation",
+      "law": "information-flow",
       "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
       "function": "reusable",
       "before": "same(held.scope, now.scope)",
@@ -1948,7 +1948,7 @@
     },
     {
       "name": "reuse-across-manifests",
-      "law": "cache-invalidation",
+      "law": "information-flow",
       "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
       "function": "reusable",
       "before": "same(held.manifest, now.manifest)",
@@ -1956,7 +1956,7 @@
     },
     {
       "name": "compare-half-a-digest",
-      "law": "cache-invalidation",
+      "law": "information-flow",
       "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
       "function": "same",
       "before": "held.high == now.high && held.low == now.low",
