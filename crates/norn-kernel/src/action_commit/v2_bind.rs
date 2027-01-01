@@ -7,7 +7,7 @@ use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
 use norn_ir::function::Digest;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{ReadPath, ReadSource};
-use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
+use norn_ir::v2::label::{LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ActionRoot, JsonValue, LinkId, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
@@ -438,11 +438,7 @@ pub(super) fn resolve_clearance<X>(
         .map(|marking| marking.id.clone())
         .collect();
     catalog
-        .label(&allowed)
-        .map(|label| LabelSet {
-            integrity: IntegrityLevel::Untrusted,
-            ..label
-        })
+        .clearance_label(&allowed)
         .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
 }
 
@@ -864,7 +860,7 @@ fn series_scope_values<H: CellHost + ?Sized>(
         today,
     };
     let every = labels
-        .label(policy.markings.iter().map(|m| &m.id))
+        .reading_label(policy.markings.iter().map(|m| &m.id))
         .unwrap_or_default();
     let needed: BTreeSet<&PropertyId> = scope_fields.iter().collect();
     let mut proposed = JsonObject::new();

@@ -392,9 +392,9 @@ impl Owned {
         let mut paths = Vec::new();
         for (row, _, rule) in child.written_laws(self.rows.iter())? {
             let alias = row.name.clone();
-            paths.extend(rule.reads.into_keys().map(|path| ReadPath {
+            paths.extend(rule.reads.keys().map(|path| ReadPath {
                 alias: alias.clone(),
-                ..path
+                ..path.clone()
             }));
         }
         self.through = paths
@@ -445,7 +445,7 @@ impl Owned {
         }));
         child.snapshot(catalog, paths.iter(), snapshot)?;
         child.name_reached(self.through.iter(), &BTreeSet::new(), snapshot)?;
-        let all = || labels.label(view.policy.markings.iter().map(|marking| &marking.id));
+        let all = || labels.reading_label(view.policy.markings.iter().map(|marking| &marking.id));
         let mut implicit = Vec::new();
         for path in &paths {
             let label = child

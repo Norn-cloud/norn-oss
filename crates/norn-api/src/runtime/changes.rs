@@ -474,6 +474,91 @@ fn a_sent_plan_waits() -> Test {
 }
 
 #[test]
+fn concurrent_tenants_share_unscoped_compilation() -> Test {
+    norn_testkit::finite::check_oracle(["Shared", "Common"], |name| -> Test {
+        let mut item = entity(name);
+        item["scope"] = json!({});
+        let artifacts = [serde_json::value::to_raw_value(&item)?];
+        let packs = LocalCellPacks {
+            base_artifacts: &artifacts,
+            ..LocalCellPacks::default()
+        };
+        let barrier = std::sync::Barrier::new(2);
+        let open = |org: &str| -> Test<_> {
+            let scope = CellScope {
+                org_id: org.into(),
+                environment_id: "dev".into(),
+            };
+            barrier.wait();
+            let cell = said(Cell::open_engine(
+                NativeEngine::open_in_memory()?,
+                scope,
+                1_000,
+                &packs,
+                None,
+            ))?;
+            let pack = cell.host.compiled_pack().ok_or("pack")?;
+            let store = said(cell.host.cell())?.owner().model().clone();
+            assert!(
+                store.shares_compilation(pack.model()),
+                "store kept own model"
+            );
+            Ok((pack, store))
+        };
+        std::thread::scope(|s| -> Test {
+            let peer = s.spawn(|| open("org_other").map_err(|error| error.to_string()));
+            let (first, left) = open("org_demo")?;
+            let (second, right) = peer.join().expect("provisioned")?;
+            assert!(left.shares_compilation(&right));
+            assert!(first.model().shares_compilation(second.model()));
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn shared_definitions_do_not_share_an_install_or_an_authorization() -> Test {
+    norn_testkit::finite::check_oracle(["Desk", "Inbox"], |name| -> Test {
+        let first = Fixture::new()?;
+        let second = Fixture::new()?;
+        let original = first.cell.host.compiled_pack().ok_or("first pack")?;
+        let peer = second.cell.host.compiled_pack().ok_or("second pack")?;
+        assert!(std::sync::Arc::ptr_eq(&original, &peer));
+        for fixture in [&first, &second] {
+            assert!(
+                said(fixture.cell.host.cell())?
+                    .owner()
+                    .model()
+                    .shares_compilation(original.model()),
+                "initial store kept own model"
+            );
+        }
+        let stranger = LocalActor::new("other", Vec::new());
+        assert_ne!(second.sent(Route::Apply, &stranger, name).0, 200);
+        assert_eq!(first.sent(Route::Apply, &first.owner, name).0, 200);
+        let changed = first.cell.host.compiled_pack().ok_or("new pack")?;
+        assert!(!std::sync::Arc::ptr_eq(&original, &changed));
+        assert_eq!(
+            said(second.cell.active_definitions_version())?,
+            Some(second.version)
+        );
+        let still = second.cell.host.compiled_pack().ok_or("peer pack")?;
+        assert!(std::sync::Arc::ptr_eq(&peer, &still));
+        assert_eq!(second.sent(Route::Apply, &second.owner, name).0, 200);
+        for fixture in [&first, &second] {
+            assert!(
+                said(fixture.cell.host.cell())?
+                    .owner()
+                    .model()
+                    .shares_compilation(changed.model()),
+                "updated store kept own model"
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn a_sent_plan_stops_waiting_after_its_limit() {
     let settings = crate::hegel_cases(1).test_cases(1);
     hegel::Hegel::new(|_| {

@@ -279,7 +279,7 @@ fn run<H: CellHost + ?Sized>(
     let clearance = ctx
         .defs
         .catalog
-        .label(effective_clearance)
+        .clearance_label(effective_clearance)
         .map_err(|_error| internal())?;
     let grants = ctx
         .defs
@@ -438,7 +438,7 @@ fn check_law_clearance<H: CellHost + ?Sized>(
 ) -> Result<(), Box<RefusalV2>> {
     for path in law.rule.facts.admitted().program().read_paths() {
         let property = path.property.as_str();
-        let static_label = ctx.defs.label(&row.key.object_type, property);
+        let static_label = ctx.defs.field_label(&row.key.object_type, property);
         if !ctx.defs.catalog.flows_to(&static_label, clearance) {
             return Err(fail(
                 "ifc.uncleared",
@@ -464,7 +464,7 @@ fn check_law_clearance<H: CellHost + ?Sized>(
             let runtime_label = ctx
                 .defs
                 .catalog
-                .label(&ids)
+                .reading_label(&ids)
                 .map_err(|_error| fail("ifc.lineage", RefusalCategory::Internal, ""))?;
             if !ctx.defs.catalog.flows_to(&runtime_label, clearance) {
                 return Err(fail(
@@ -982,7 +982,7 @@ fn masking(
     clearance: &[MarkingId],
     catalog: Option<&TypeCatalog<'_>>,
 ) -> (Vec<MaskedField>, Option<RevealPrompt>) {
-    let clearance_label = defs.catalog.label(clearance).ok();
+    let clearance_label = defs.catalog.reading_label(clearance).ok();
     let mut masked = Vec::new();
     let mut reveal = None;
     for write in &action.def.writes {
@@ -997,7 +997,7 @@ fn masking(
         for marking in local.into_iter().flatten().chain(effective) {
             let is_cleared = clearance_label.as_ref().is_some_and(|allowed| {
                 defs.catalog
-                    .label([marking])
+                    .reading_label([marking])
                     .is_ok_and(|required| defs.catalog.flows_to(&required, allowed))
             });
             if is_cleared || !seen.insert(marking) {

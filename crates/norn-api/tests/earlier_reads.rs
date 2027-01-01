@@ -15,10 +15,10 @@ use crate::carried_markings::{Failure, filled, kept, opened};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::later_markings::{Place, documents as marked_documents, without_target_marking};
 
-const RECORD: &str = r#"SELECT "hash", "record" FROM "_norn_export_journal""#;
+const RECORD: &str = r#"FROM "_norn_commit_log" WHERE "commit_seq" = ?1"#;
 const SET: &str = r#"SELECT "version","receipt_sha256","canonical_set""#;
 const ONE: &str = r#"WHERE "version"=?1"#;
-const SAVED: &str = r#"SELECT "object_type", "commit_seq", "id", "version""#;
+const SAVED: &str = r#"SELECT k."object_type", r."commit_seq", r."subject", r."version""#;
 
 #[derive(Debug, Default)]
 struct Reads {
@@ -47,7 +47,7 @@ impl SqlEngine for Counting {
     }
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         let mut reads = self.reads.borrow_mut();
-        if sql.starts_with(RECORD)
+        if sql.ends_with(RECORD)
             && let Some(SqlValue::Integer(commit)) = params.first()
         {
             let count = reads.records.entry(*commit).or_default();
@@ -500,7 +500,7 @@ fn an_earlier_version_that_cannot_be_read_is_named() -> Result<(), Failure> {
         if damaged {
             let other = NativeEngine::open(&stored, StoreOptions::default())?;
             other.execute(
-                r#"UPDATE "_norn_export_journal" SET "hash" = 'other' WHERE "commit_seq" = ?1"#,
+                r#"UPDATE "_norn_commit_log" SET "body" = 'other' WHERE "commit_seq" = ?1"#,
                 &[SqlValue::Integer(*second)],
             )?;
         }

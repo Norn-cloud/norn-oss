@@ -74,7 +74,7 @@ impl super::V2Policy {
     pub(in crate::action_commit::v2_exec) fn index_far_laws(&mut self, contracts: &RuleContracts) {
         let target = |from: &ObjectTypeName, link: &LinkId| self.link_target(from, link);
         let (mut found, mut unbound) = (Vec::new(), Vec::new());
-        for (owner, payloads) in &self.laws {
+        for (owner, payloads) in self.laws.iter() {
             for rule in payloads {
                 let mut reads = Vec::<FarRead>::new();
                 let linked = law_flow::linked_reads(&rule.program, owner, &self.types, &target);

@@ -319,20 +319,20 @@ pub(crate) fn bound_clearance(
     principal: &[MarkingId],
     token: &[MarkingId],
 ) -> Vec<MarkingId> {
-    let Ok(token_label) = catalog.label(token) else {
+    let Ok(token_label) = catalog.reading_label(token) else {
         return Vec::new();
     };
     let principal_known: Vec<&MarkingId> = principal
         .iter()
-        .filter(|id| catalog.label([*id]).is_ok())
+        .filter(|id| catalog.reading_label([*id]).is_ok())
         .collect();
-    let Ok(principal_label) = catalog.label(principal_known.iter().copied()) else {
+    let Ok(principal_label) = catalog.reading_label(principal_known.iter().copied()) else {
         return Vec::new();
     };
     let mut bounded = BTreeSet::new();
     for id in principal_known {
         if catalog
-            .label([id])
+            .reading_label([id])
             .is_ok_and(|label| catalog.flows_to(&label, &token_label))
         {
             bounded.insert(id.clone());
@@ -340,7 +340,7 @@ pub(crate) fn bound_clearance(
     }
     for id in token {
         if catalog
-            .label([id])
+            .reading_label([id])
             .is_ok_and(|label| catalog.flows_to(&label, &principal_label))
         {
             bounded.insert(id.clone());

@@ -630,20 +630,20 @@ style.PerfRoofline("kpi_cold_cell_wake_hosted") {
 
 style.PerfRoofline("kpi_core_rule_eval") {
     title = "Pure Ring-0 Core rule evaluation throughput"
-    statement = "Compiled u16-slot bytecode and u64 bitsets push Core rule throughput toward the 50 ns L1 floor (20M+ eval/s)."
+    statement = "The simple rule benchmark measures a direct integer comparison with observed reads. The baseline predates the predicate_core extraction and is the median of 31 runs of 20,000 evaluations on the recorded CPU."
     kpi_group = "throughput"
     gate = "same_cpu_ratio"
     tolerance = 0.25
-    baseline_rev = "77bc009c78"
-    baseline_num = 7039710.0
+    baseline_rev = "a0735c4de7"
+    baseline_num = 53311582.0
     unit = "ops/s"
     target_value = "> 20M eval/s (<= 50 ns/rule)"
-    physical_floor = "50 ns/rule (20M eval/s L1-resident branchless slot dispatch)"
+    physical_floor = "The workload needs one field read, an integer comparison and an observed-read result."
     report_path = "core.simple_rule_evaluations_per_second"
     direction = "higher_is_better"
-    disposable_repr = "Tree-walking CoreProgram AST + String-keyed BTreeMap lookups + heap label sets"
-    proof_shield = "CompCert-style Verus simulation theorem eval_bytecode(lower(p)) == eval_ref(p)"
-    status = "target"
+    disposable_repr = "Generic VM dispatch and materialized read sets for direct comparisons"
+    proof_shield = "Verus simulation of direct integer predicates, with caller mutations and differential read checks"
+    status = "measured"
     scope = [ref.component("core"), ref.component("expr"), ref.component("authz")]
 }
 
@@ -937,7 +937,7 @@ style.PerfRoofline("kpi_incremental_tenant_ram") {
 
 style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     title = "SQLite database storage growth per commit"
-    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just _norn_fact_values)."
+    statement = "Packing history, journal, receipt, markings, versions, action rows, and sight cuts DB growth ~5x-10x (measured 3,793-3,936 B/commit spans 6 tables, not just the record history). Ceilings for the layout that keeps one log entry per commit, the whole file per save of an action, creates and edits mixed: 2,600 B narrow records, 5,500 B wide records, 5,550 B purchase requests."
     kpi_group = "storage"
     gate = "exact"
     tolerance = 0.01
@@ -948,7 +948,7 @@ style.PerfRoofline("kpi_sqlite_growth_per_commit") {
     physical_floor = "200-550 B (coalesced binary commit frame + 32B hash + live-state projection)"
     report_path = "live.usedBytesPerCommit"
     direction = "lower_is_better"
-    disposable_repr = "Full JSON snapshots across _norn_fact_values, journal, receipt, markings, versions, action rows, and sight + 64B hex hashes"
+    disposable_repr = "Values repeated across journal, receipt, markings, action rows and sight + 64B hex hashes"
     proof_shield = "Verus lossless binary round-trip + canonical hash parity + delta replay equivalence"
     status = "target"
     scope = [ref.component("cell"), ref.component("canonical")]
@@ -967,7 +967,7 @@ style.PerfRoofline("kpi_write_io_amplification") {
     physical_floor = "4,120 B/commit unbatched 4 KiB WAL floor; < 4 KiB/commit amortized when grouped"
     report_path = "live.writePhaseIO.write_bytes"
     direction = "lower_is_better"
-    disposable_repr = "Redundant _norn_fact_values indexes + full JSON snapshot writes on 1-field edits + unbatched WAL syncs"
+    disposable_repr = "Index pages of six tables written per save + unbatched WAL syncs"
     proof_shield = "SQLite WAL crash/reopen DST + lossless state/history replay equivalence"
     status = "target"
     scope = [ref.component("cell")]

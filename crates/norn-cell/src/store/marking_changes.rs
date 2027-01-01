@@ -22,7 +22,7 @@ const SAVED_ROWS_AT_ONCE: usize = 2_000;
 type MarkedPlaces = BTreeMap<String, Vec<(String, bool)>>;
 type MarkedTypes = BTreeMap<String, Arc<MarkedPlaces>>;
 type FirstSaved = BTreeMap<String, u64>;
-type SavedRow = (i64, String, i64);
+type SavedRow = (i64, i64, i64);
 
 #[derive(Debug)]
 struct EarlierVersion {
@@ -246,6 +246,27 @@ pub(super) fn installing_commit<E: SqlEngine>(
         .transpose()
 }
 
+pub(crate) fn definitions_in_force<E: SqlEngine>(
+    engine: &E,
+    commit_seq: i64,
+) -> Result<Vec<norn_ir::ObjectTypeDef>, CellError> {
+    let version = engine.query_optional(
+        &format!(
+            r#"SELECT "version", "commit_seq" FROM "{DEFINITION_VERSION}" WHERE "commit_seq"<=?1 ORDER BY "commit_seq" DESC LIMIT 1"#
+        ),
+        params![commit_seq],
+        |row| {
+            crate::history_selection::decode_high_water(Some(row.get(1)?), commit_seq)
+                .ok_or(CellError::OutOfRange("definitions commit_seq"))?;
+            to_u64(row.get(0)?, "definitions version")
+        },
+    )?;
+    Ok(match version {
+        Some(version) => installed_in(engine, version)?.1.model.object_types,
+        None => crate::export_journal::initial_model(engine)?.1.object_types,
+    })
+}
+
 pub(super) fn installed_in<E: SqlEngine>(
     engine: &E,
     version: u64,
@@ -385,12 +406,8 @@ pub(super) fn holds_commit<E: SqlEngine>(
     if crate::history_selection::decode_high_water(Some(known), newest).is_none() {
         return Ok(false);
     }
-    let held = engine.query_optional(
-        r#"SELECT "hash" FROM "_norn_export_journal" WHERE "commit_seq" = ?1"#,
-        params![known],
-        |row| row.get::<String>(0),
-    )?;
-    Ok(held.as_ref() == Some(hash))
+    let held = crate::commit_log::head_at(engine, *commit_seq)?;
+    Ok(held.is_some_and(|head| head.export == *hash))
 }
 
 fn follow_head<E: SqlEngine>(engine: &E, earlier: &mut EarlierMarkings) -> Result<u64, CellError> {
@@ -424,7 +441,7 @@ fn saved_worlds<E: SqlEngine>(
 fn saved_after<E: SqlEngine>(
     engine: &E,
     (world, root): (&str, &str),
-    (commit_seq, id, version): &SavedRow,
+    (commit_seq, subject, version): SavedRow,
     newest: u64,
     most: usize,
 ) -> Result<Vec<(String, u64, SavedRow)>, CellError> {
@@ -434,9 +451,9 @@ fn saved_after<E: SqlEngine>(
         params![
             world,
             root,
-            *commit_seq,
-            id,
-            *version,
+            commit_seq,
+            subject,
+            version,
             i64::try_from(most).unwrap_or(i64::MAX)
         ],
     )?;
@@ -475,7 +492,7 @@ fn read_saved<E: SqlEngine>(
                 return Ok(0);
             }
             let asked = left.min(SAVED_ROWS_AT_ONCE);
-            let rows = saved_after(engine, (&world, root), &read.last, newest, asked)?;
+            let rows = saved_after(engine, (&world, root), read.last, newest, asked)?;
             let found = rows.len();
             if found < asked {
                 read.through = Some(newest);

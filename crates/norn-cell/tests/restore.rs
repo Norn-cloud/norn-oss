@@ -8,7 +8,9 @@
 
 use super::builders::{add_link, delete_row, install_input, links_batch, put_row, writes_batch};
 use super::common::{export_all, with_gap};
+use crate::commit_log::kept_entries;
 use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
+use norn_cell::engine::NativeEngine;
 use norn_cell::engine_release;
 use norn_cell::test_door::{
     TestCommit as _, with_earlier_deletion_types, with_earlier_install_checks,
@@ -163,7 +165,7 @@ async fn check_legacy_restore(
     assert_eq!(legacy_report.manifest, legacy_head);
     let mut actual = legacy_restored.read().dump().expect("legacy state");
     for image in [&mut expected, &mut actual] {
-        let journal = image.remove("_norn_export_journal").expect("journal");
+        let journal = image.remove("_norn_commit_log").expect("commits");
         assert_eq!(journal.len(), records.len());
     }
     for record in records {
@@ -502,19 +504,16 @@ fn assert_changed_install_refused(
     );
     assert!(!target.exists());
     let source = dir.join("source.sqlite");
-    let raw = rusqlite::Connection::open(&source)?;
-    let changed = raw.execute(
-        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = 3",
-        rusqlite::params![String::from_utf8(record.bytes()?)?, record.hash()?],
-    )?;
-    drop(raw);
-    assert_eq!(changed, 1);
+    let engine = NativeEngine::open(&source, StoreOptions::default())?;
+    assert_eq!(record.receipt.body.commit_seq, 3);
+    kept_entries::replace_record(&engine, &record)?;
+    drop(engine);
     let target = dir.join("changed-cell");
     let restored = HostStore::restore_proven_prefix_sync(
         &source,
         &target,
         &dir.join("changed-staging"),
-        None,
+        Some(3),
         StoreOptions::default(),
         None,
     );
@@ -1065,22 +1064,18 @@ fn link_store() -> Result<(Model, HostStore), Box<dyn std::error::Error>> {
 
 const WITHOUT_OPENED_REPORTS: engine_release::EngineVersion = engine_release::EngineVersion {
     reads_through: engine_release::OPENED_REPORTS_VERSION.saturating_sub(1),
-    ..engine_release::THIS_ENGINE
+    ..engine_release::EXPORTS
 };
 
-fn refuses_newer(path: &std::path::Path) -> Result<bool, Box<dyn std::error::Error>> {
-    let engine = norn_cell::engine::NativeEngine::open_read_only(path)?;
-    let stamp = engine_release::stored_version(&engine)?;
-    engine_release::admit(&stamp, engine_release::THIS_ENGINE)?;
-    match engine_release::admit(&stamp, WITHOUT_OPENED_REPORTS) {
-        Ok(_) => Ok(false),
-        Err(CellError::EngineDowngrade { cell, engine, .. }) => {
-            assert_eq!(cell, engine_release::OPENED_REPORTS_VERSION);
-            assert_eq!(engine, WITHOUT_OPENED_REPORTS.reads_through);
-            Ok(true)
-        }
-        Err(other) => Err(other.into()),
+fn needs_opened_reports(store: &HostStore) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut needed = false;
+    for seq in 1..=store.export_commit_count()? {
+        let record = store.export_record(seq)?.ok_or("a saved commit")?;
+        let storage = record.storage_version.as_option();
+        engine_release::admit_export(storage, engine_release::EXPORTS)?;
+        needed |= engine_release::admit_export(storage, WITHOUT_OPENED_REPORTS).is_err();
     }
+    Ok(needed)
 }
 
 fn check_opened_reports(openings: &[bool]) -> Result<(), Box<dyn std::error::Error>> {
@@ -1124,7 +1119,7 @@ fn check_opened_reports(openings: &[bool]) -> Result<(), Box<dyn std::error::Err
             .export_record(store.export_commit_count()?)?
             .ok_or("the commit has no export record")?;
         let storage = record.storage_version.as_option();
-        engine_release::admit_export(storage, engine_release::THIS_ENGINE)?;
+        engine_release::admit_export(storage, engine_release::EXPORTS)?;
         assert_eq!(
             engine_release::admit_export(storage, WITHOUT_OPENED_REPORTS).is_err(),
             *opens
@@ -1149,17 +1144,15 @@ fn check_opened_reports(openings: &[bool]) -> Result<(), Box<dyn std::error::Err
     })?;
     drop(store);
     for path in [&source, &target] {
-        assert_eq!(refuses_newer(path)?, !expected.is_empty());
         let kept = HostStore::open(path, model(), StoreOptions::default())?;
+        assert_eq!(needs_opened_reports(&kept)?, !expected.is_empty());
         assert_eq!(entries(&kept)?, expected);
-        drop(kept);
-        assert_eq!(refuses_newer(path)?, !expected.is_empty());
     }
     Ok(())
 }
 
 #[hegel::test(cases(24))]
-fn only_a_store_with_an_opened_report_needs_the_engine_that_knows_it(tc: TestCase) {
+fn only_a_store_with_an_opened_report_holds_a_commit_that_needs_it(tc: TestCase) {
     let openings: Vec<bool> = (0..draw(&tc, 1_usize..5))
         .map(|_| draw(&tc, 0_u8..3) == 0)
         .collect();
@@ -1399,7 +1392,7 @@ fn check_partly_proven(commits: u64, lost: u64) -> Result<(), Box<dyn std::error
     let proven = commits.saturating_sub(lost);
     let raw = rusqlite::Connection::open(at("source"))?;
     raw.execute(
-        "DELETE FROM _norn_export_journal WHERE commit_seq > ?1",
+        "DELETE FROM _norn_commit_log WHERE commit_seq > ?1",
         [i64::try_from(proven)?],
     )?;
     drop(raw);
@@ -1644,7 +1637,7 @@ fn a_restore_stops_at_the_first_link_change_that_used_marked_data(tc: TestCase) 
 
 const WITHOUT_LINK_ORDER: engine_release::EngineVersion = engine_release::EngineVersion {
     reads_through: engine_release::JOINED_MARKINGS_VERSION,
-    ..engine_release::THIS_ENGINE
+    ..engine_release::EXPORTS
 };
 
 fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std::error::Error>> {
@@ -1705,7 +1698,7 @@ fn check_link_history(history: &[(bool, Vec<Change>)]) -> Result<(), Box<dyn std
                 engine_release::STORAGE_VERSION
             };
             assert_eq!(storage, Some(written));
-            engine_release::admit_export(storage, engine_release::THIS_ENGINE)?;
+            engine_release::admit_export(storage, engine_release::EXPORTS)?;
             assert_eq!(
                 engine_release::admit_export(storage, WITHOUT_LINK_ORDER).is_err(),
                 reordered
@@ -1840,21 +1833,11 @@ fn check_newer_record(commits: u64, above: u32) -> Result<(), Box<dyn std::error
     }
     let mut record = store.export_record(commits)?.ok_or("no last record")?;
     drop(store);
-    let newer = engine_release::THIS_ENGINE
-        .reads_through
-        .saturating_add(above);
+    let newer = engine_release::EXPORTS.reads_through.saturating_add(above);
     record.storage_version = norn_cell::export::ExportStorageVersion::from_option(Some(newer));
-    let raw = rusqlite::Connection::open(&source)?;
-    let changed = raw.execute(
-        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = ?3",
-        rusqlite::params![
-            String::from_utf8(record.bytes()?)?,
-            record.hash()?,
-            i64::try_from(commits)?
-        ],
-    )?;
-    drop(raw);
-    assert_eq!(changed, 1);
+    let engine = NativeEngine::open(&source, StoreOptions::default())?;
+    kept_entries::replace_record(&engine, &record)?;
+    drop(engine);
     let restored = HostStore::restore_proven_prefix_sync(
         &source,
         &target,

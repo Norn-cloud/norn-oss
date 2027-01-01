@@ -1,15 +1,15 @@
 use hegel::generators as gs;
 use norn_api::runtime::DEFAULT_LOCAL_CLOCK_MS;
-use norn_cell::engine_release::{self, EngineVersion, RESULT_SOURCES_VERSION, THIS_ENGINE};
+use norn_cell::engine_release::{self, EXPORTS, EngineVersion, RESULT_SOURCES_VERSION};
 use norn_cell::{FactWriteRow, HostStore, MAIN_WORLD};
 use norn_ir::RuntimeValue;
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
 
 use super::{
-    AMOUNTS, AUDIT, BOTH, BTreeMap, CALL, Choice, Failure, HOLDER, NativeEngine, Path, RULES,
-    StoreOptions, TREASURY, Told, asked, call, code, demo_scope, kept, marked, opened, part, put,
-    put_row, settled, state, truth, vaults, writes,
+    AMOUNTS, AUDIT, BOTH, BTreeMap, CALL, Choice, Failure, HOLDER, Path, RULES, StoreOptions,
+    TREASURY, Told, asked, call, code, demo_scope, kept, marked, opened, part, put, put_row,
+    settled, state, truth, vaults, writes,
 };
 use crate::query_support::governed::commit_owned;
 
@@ -59,7 +59,7 @@ impl Later {
 
 const WITHOUT_SOURCES: EngineVersion = EngineVersion {
     reads_through: RESULT_SOURCES_VERSION.saturating_sub(1),
-    ..THIS_ENGINE
+    ..EXPORTS
 };
 
 fn stated(
@@ -178,10 +178,15 @@ fn changed(stored: &Path, later: Later, keys: &[String]) -> Result<(), Failure> 
 }
 
 fn knows_sources(stored: &Path) -> Result<bool, Failure> {
-    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
-    let stamp = engine_release::stored_version(&engine)?;
-    engine_release::admit(&stamp, THIS_ENGINE)?;
-    Ok(engine_release::admit(&stamp, WITHOUT_SOURCES).is_err())
+    let store = kept(stored)?;
+    let mut known = false;
+    for seq in 1..=store.export_commit_count()? {
+        let record = store.export_record(seq)?.ok_or("a saved commit")?;
+        let storage = record.storage_version.as_option();
+        engine_release::admit_export(storage, EXPORTS)?;
+        known |= engine_release::admit_export(storage, WITHOUT_SOURCES).is_err();
+    }
+    Ok(known)
 }
 
 fn unopened(told: Told, label: &str) -> Value {

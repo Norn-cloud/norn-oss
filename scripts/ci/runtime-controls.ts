@@ -42,6 +42,7 @@ export const SHARED_INPUTS: readonly string[] = [
   "verification/engine/controls.py",
   "verification/engine/formal-controls.json",
   "verification/engine/report.py",
+  "verification/engine/runtime-faults.json",
 ]
 const CELL_FIXTURES: readonly string[] = [
   "crates/norn-api/tests/fixtures/v2_confidential_treasury.json",
@@ -65,8 +66,13 @@ export const CONTROL_SUITES = {
   "engine-runtime": {
     report: "runtime-controls.json",
     section: "runtime",
-    roots: ["norn-cell", "norn-tests-core"],
-    extra: CELL_FIXTURES,
+    roots: ["norn-api", "norn-cell", "norn-tests-core"],
+    extra: [
+      ...CELL_FIXTURES,
+      "fixtures/demo/explorer/three-systems.definitions.json",
+      "fixtures/demo/scrap-yield-k1.csv",
+      "verification/assurance/treasury-release.json",
+    ],
   },
   "match-runtime": {
     report: "match-runtime-controls.json",

@@ -162,24 +162,13 @@ impl RestoreSights<'_> {
         }
     }
 
-    fn resolve(
-        self,
-        history: &History,
-        replaying: &mut Option<u64>,
-    ) -> Result<StoredSights, RestoreError> {
+    fn resolve(self, history: &History) -> Result<StoredSights, RestoreError> {
         let manifest = &history.manifest;
         match self {
             Self::Companion { file, key } => crate::companion::open(key, &history.exported, file)
                 .map(|content| content.action_sight.through(manifest.head_commit_seq))
                 .ok_or(RestoreError::CompanionRefused),
-            Self::Carried(sights) => {
-                let sights = sights.through(manifest.head_commit_seq);
-                *replaying = sights.unread_at();
-                if replaying.is_some() {
-                    return Err(RestoreError::VersionRecordsUnproven);
-                }
-                Ok(sights)
-            }
+            Self::Carried(sights) => Ok(sights.through(manifest.head_commit_seq)),
             Self::Without(WithoutSights { restored_at }) => Ok(StoredSights::missing(SightGap {
                 from_commit: 1,
                 through_commit: manifest.head_commit_seq,
@@ -579,7 +568,7 @@ impl HostStore<NativeEngine> {
             return Err(RestoreError::IdentityMismatch);
         }
         let refused = kept.sights.refusal();
-        let sights = kept.sights.resolve(history, &mut attempt.replaying)?;
+        let sights = kept.sights.resolve(history)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -602,7 +591,9 @@ impl HostStore<NativeEngine> {
             first_installed,
             manifest.head_commit_seq,
         ));
+        store.restored_sights = sights.by_commit();
         let replayed = Self::replay_records(&mut store, records, &mut attempt.replaying);
+        store.restored_sights.clear();
         if let Some(defaults) = store.replayed.take() {
             if replayed.is_ok() {
                 defaults.compare(&store.conn, &store.model)?;
@@ -789,11 +780,6 @@ impl HostStore<NativeEngine> {
             let sights = companion
                 .map(|_given| crate::sight_restore::read_sights(&engine, found.0.proven_through))
                 .transpose()?;
-            if let Some(at) = sights.as_ref().and_then(StoredSights::unread_at) {
-                return Err(CellError::HistoricalValueUnproven(format!(
-                    "the record of which version a person had open at commit {at} can't be read"
-                )));
-            }
             let tables = if found.0.proven_through == 0 {
                 Ok(StatedTables::new())
             } else {
@@ -879,7 +865,7 @@ fn admit_records(records: &[ExportRecord]) -> Result<(), CellError> {
     for record in records {
         crate::engine_release::admit_export(
             record.storage_version.as_option(),
-            crate::engine_release::THIS_ENGINE,
+            crate::engine_release::EXPORTS,
         )?;
     }
     Ok(())
@@ -910,29 +896,73 @@ fn first_records(records: &[ExportRecord], count: u64) -> Result<&[ExportRecord]
         .ok_or(RestoreError::EmptyExport)
 }
 
+const fn is_damage(error: &CellError) -> bool {
+    matches!(
+        error,
+        CellError::LedgerCorrupt { .. } | CellError::HistoricalValueUnproven(_)
+    )
+}
+
+fn readable_records(
+    engine: &NativeEngine,
+) -> Result<(Vec<ExportRecord>, Option<UnprovenEntry>), CellError> {
+    let mut records: Vec<ExportRecord> = Vec::new();
+    for commit_seq in 1_u64.. {
+        match crate::export_journal::read_record(engine, commit_seq) {
+            Ok(Some(record)) => records.push(record),
+            Ok(None) => break,
+            Err(error) if is_damage(&error) => {
+                let last = records.last().map(|record| &record.receipt.body);
+                let unreadable = UnprovenEntry {
+                    seq: last.map_or(1, |body| {
+                        body.first_event_seq.saturating_add(body.event_count)
+                    }),
+                    commit_seq,
+                    op: None,
+                    reason: error.to_string(),
+                };
+                return Ok((records, Some(unreadable)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((records, None))
+}
+
+fn first_unproven(
+    reader: &crate::read::HostReader<'_, NativeEngine>,
+    records: &[ExportRecord],
+) -> Result<Option<UnprovenEntry>, CellError> {
+    for entry in records.iter().flat_map(|record| &record.entries) {
+        let found = reader.verify_durable_event(&entry.world, entry.commit_seq, &entry.event);
+        let Err(error) = found else { continue };
+        if !is_damage(&error) {
+            return Err(error);
+        }
+        let op = entry
+            .event
+            .get("op")
+            .and_then(norn_ir::RuntimeValue::as_str);
+        return Ok(Some(UnprovenEntry {
+            seq: entry.seq,
+            commit_seq: entry.commit_seq,
+            op: op.map(str::to_owned),
+            reason: error.to_string(),
+        }));
+    }
+    Ok(None)
+}
+
 fn diagnose(engine: &NativeEngine) -> Result<(HistoryDiagnosis, Vec<ExportRecord>), CellError> {
     engine.read_snapshot(|| {
         crate::engine_release::admission(engine)?;
-        let mut records = Vec::new();
-        while let Some(r) = crate::export_journal::read_record(
-            engine,
-            u64::try_from(records.len())
-                .unwrap_or(u64::MAX)
-                .saturating_add(1),
-        )? {
-            records.push(r);
-        }
+        let (records, unreadable) = readable_records(engine)?;
         let model = latest_model(&records)?;
         let pass = std::cell::RefCell::default();
         let reader =
             crate::read::HostReader::new(engine, &model).with_transaction_verified_receipts(&pass);
         let mut head_commit = 0_u64;
-        for table in [
-            crate::system::RECEIPT,
-            crate::system::LEDGER,
-            "_norn_export_journal",
-            "_norn_clock",
-        ] {
+        for table in [crate::commit_log::LOG, crate::system::LEDGER, "_norn_clock"] {
             let max: Option<i64> = engine.query_optional(
                 &format!("SELECT COALESCE(MAX(\"commit_seq\"),0) FROM \"{table}\""),
                 params![],
@@ -941,22 +971,12 @@ fn diagnose(engine: &NativeEngine) -> Result<(HistoryDiagnosis, Vec<ExportRecord
             head_commit = head_commit.max(crate::read::to_u64(max.unwrap_or(0), "commit_seq")?);
         }
         let journal_commits = u64::try_from(records.len()).unwrap_or(u64::MAX);
-        let (raw_through, first_unproven) = match reader.first_unproven_entry()? {
-            None => (head_commit.min(journal_commits), None),
-            Some((entry, err)) => (
-                entry.commit_seq.saturating_sub(1).min(journal_commits),
-                Some(UnprovenEntry {
-                    seq: entry.seq,
-                    commit_seq: entry.commit_seq,
-                    op: entry
-                        .event
-                        .get("op")
-                        .and_then(norn_ir::RuntimeValue::as_str)
-                        .map(str::to_owned),
-                    reason: err.to_string(),
-                }),
-            ),
-        };
+        let first_unproven = first_unproven(&reader, &records)?;
+        let raw_through = first_unproven
+            .as_ref()
+            .map_or(head_commit, |entry| entry.commit_seq.saturating_sub(1))
+            .min(journal_commits);
+        let first_unproven = first_unproven.or(unreadable);
         let proven_through = before_open_group(&records, raw_through);
         Ok((
             HistoryDiagnosis {
@@ -980,7 +1000,7 @@ fn latest_model(records: &[ExportRecord]) -> Result<Model, CellError> {
         })?
 }
 
-fn retained_model(record: &ExportRecord) -> Option<Result<Model, CellError>> {
+pub(crate) fn retained_model(record: &ExportRecord) -> Option<Result<Model, CellError>> {
     let installed = record.definition_install.as_ref();
     installed.map(Model::from_retained_install).or_else(|| {
         let initial = record.initial_model.as_ref();

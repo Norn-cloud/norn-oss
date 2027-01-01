@@ -465,15 +465,14 @@ mod tests {
         })
     }
 
-    fn check_newer_store(above: u32) -> Test {
+    fn check_other_store(stored: u32, code: &str, advice: &str) -> Test {
         use norn_cell::engine::{SqlEngine as _, SqlValue};
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("cell.db");
         let pack = pack("1.0.0", &[rule("item", "demo.Item")]);
         drop(open_at(&path, &pack)?.map_err(|refusal| refusal.explanation)?);
         let engine = norn_cell::engine_release::THIS_ENGINE.reads_through;
-        let newer = engine.checked_add(above).ok_or("no newer version")?;
-        let stamp = serde_json::to_string(&norn_cell::engine_release::EngineStamp::of(newer))?;
+        let stamp = serde_json::to_string(&norn_cell::engine_release::EngineStamp::of(stored))?;
         let store =
             norn_cell::engine::NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
         store.execute(
@@ -487,11 +486,11 @@ mod tests {
         let before = std::fs::read(&path)?;
         let refusal = open_at(&path, &pack)?
             .err()
-            .ok_or("the newer store opened")?;
-        assert_eq!(refusal.code, norn_checker::ENGINE_DOWNGRADE);
-        for number in [newer, engine] {
+            .ok_or("the store of another engine opened")?;
+        assert_eq!(refusal.code, code);
+        for part in [&stored.to_string(), &engine.to_string(), advice] {
             assert!(
-                refusal.explanation.contains(&number.to_string()),
+                refusal.explanation.contains(part),
                 "{}",
                 refusal.explanation
             );
@@ -501,10 +500,22 @@ mod tests {
     }
 
     #[hegel::test(crate::hegel_cases(8))]
-    fn a_store_from_a_newer_engine_is_left_unchanged_and_names_both_versions(tc: hegel::TestCase) {
+    fn a_store_from_another_engine_is_left_unchanged_and_names_both_versions(tc: hegel::TestCase) {
+        use norn_cell::engine_release::{EXPORTS, THIS_ENGINE};
         let above = tc.draw(crate::ints(1_u32, 1_000));
-        if let Err(error) = check_newer_store(above) {
-            panic!("{error}");
+        let newer = THIS_ENGINE.reads_through.saturating_add(above);
+        let older = tc.draw(crate::ints(EXPORTS.upgrades_from, EXPORTS.reads_through));
+        for (stored, code, advice) in [
+            (newer, norn_checker::ENGINE_DOWNGRADE, "open it with"),
+            (
+                older,
+                norn_checker::ENGINE_UPGRADE_UNSUPPORTED,
+                "norn cell convert",
+            ),
+        ] {
+            if let Err(error) = check_other_store(stored, code, advice) {
+                panic!("{error}");
+            }
         }
     }
 

@@ -118,15 +118,15 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         });
         let mut laws = Vec::new();
         for (row, alias, rule) in self.written_laws(written)? {
-            let coverage = self.law_coverage(&row.key.object_type, &rule, now_ms);
-            let unchanged = is_framed(framed, row, &rule);
+            let coverage = self.law_coverage(&row.key.object_type, rule, now_ms);
+            let unchanged = is_framed(framed, row, rule);
             if unchanged && coverage == SliceCoverage::Native {
                 continue;
             }
             if unchanged {
-                laws.push(observed(&rule, false, coverage));
+                laws.push(observed(rule, false, coverage));
             } else {
-                laws.push(self.judge((&alias, &row.key, &rule), coverage, now_ms)?);
+                laws.push(self.judge((alias, &row.key, rule), coverage, now_ms)?);
             }
         }
         Ok(laws)

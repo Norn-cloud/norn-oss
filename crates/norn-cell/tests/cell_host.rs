@@ -1081,7 +1081,7 @@ fn interrupted_perform(
     }))
 }
 
-fn interrupted_claim_history() -> [CellOp; 12] {
+fn interrupted_claim_history(at_statement: u8) -> [CellOp; 12] {
     let put = |n, version, value| fw_put(law_key(n), FactVersion(version), law_values(value));
     let owner = |source, target| {
         lk(
@@ -1128,14 +1128,27 @@ fn interrupted_claim_history() -> [CellOp; 12] {
         CellOp::Perform,
         CellOp::Inject { id: 2, payload: 43 },
         CellOp::Perform,
-        interrupted_perform(FaultKind::Crash, 0, 14, Some(enqueue(1, 0, 16))),
+        interrupted_perform(FaultKind::Crash, 0, at_statement, Some(enqueue(1, 0, 16))),
         CellOp::Commit(CellCommit {
             writes: vec![put(1, 0, 129), put(2, 0, 129)],
             links: vec![owner(1, 2)],
             ..CellCommit::empty()
         }),
-        interrupted_perform(FaultKind::IoError, 0, 15, None),
+        interrupted_perform(FaultKind::IoError, 0, at_statement, None),
     ]
+}
+
+fn last_statement_of_a_claim() -> u8 {
+    let leaks = |at_statement: &u8| {
+        let history = interrupted_claim_history(*at_statement);
+        let (through_claim, _) = history.split_at(10);
+        run_cell_host_sequence::<FaultHost<CommitsAfterFault<NativeEngine>>>(through_claim.to_vec())
+            .is_err()
+    };
+    (0..32)
+        .rev()
+        .find(leaks)
+        .expect("a claim has a last statement")
 }
 
 fn assert_leak_at_claim<H: SimulatedCell>(history: &[CellOp; 12]) {
@@ -1155,7 +1168,8 @@ fn assert_leak_at_claim<H: SimulatedCell>(history: &[CellOp; 12]) {
 
 #[test]
 fn failed_claims_are_distinct_from_claims_with_a_lost_result() {
-    let history = interrupted_claim_history();
+    let last = last_statement_of_a_claim();
+    let history = interrupted_claim_history(last);
     run_cell_host_sequence::<FaultHost<NativeEngine>>(history.to_vec()).expect("native history");
     run_cell_host_sequence::<FaultHost<CallbackLawEngine>>(history.to_vec())
         .expect("callback history");
@@ -1166,8 +1180,8 @@ fn failed_claims_are_distinct_from_claims_with_a_lost_result() {
     };
     let mut trace = vec![
         CellOp::Commit(enqueue(1, 0, 16)),
-        attempt(FaultKind::Crash, 0, 14),
-        attempt(FaultKind::IoError, 0, 15),
+        attempt(FaultKind::Crash, 0, last),
+        attempt(FaultKind::IoError, 0, last),
         attempt(FaultKind::Crash, 1, u8::MAX),
         CellOp::Perform,
     ];

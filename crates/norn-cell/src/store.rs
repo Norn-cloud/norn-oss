@@ -42,7 +42,7 @@ pub use held_texts::HeldTexts;
 pub(crate) use install::preflight_definition_install;
 pub use install::{DefinitionSnapshot, readable_dates};
 pub use marking_changes::{DroppedMarking, MOST_LINKS_COUNTED, MarkingChanges, SavesGoal};
-pub(crate) use marking_changes::{EarlierMarkings, last_version};
+pub(crate) use marking_changes::{EarlierMarkings, definitions_in_force, last_version};
 pub(crate) use marking_changes::{
     active_model, links_marked_by_this_release, markings_to_state_again,
 };
@@ -888,6 +888,8 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) export_notify: Arc<Notify>,
     #[cfg(feature = "native")]
     pub(crate) replayed: Option<crate::added_fields::ReplayedDefaults>,
+    #[cfg(feature = "native")]
+    pub(crate) restored_sights: BTreeMap<u64, (String, String)>,
     verified: RefCell<LedgerHead>,
     tail: RefCell<Option<LedgerHead>>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
@@ -1282,13 +1284,15 @@ impl<E: SqlEngine> HostStore<E> {
             conn,
             transparency: RefCell::new(crate::transparency::ReceiptLog::new()),
             instance_identity: Arc::new(()),
-            model,
+            model: model.for_store(),
             action_definitions_version: Arc::default(),
             action_sight: Arc::default(),
             #[cfg(feature = "native")]
             export_notify: Arc::new(Notify::new()),
             #[cfg(feature = "native")]
             replayed: None,
+            #[cfg(feature = "native")]
+            restored_sights: BTreeMap::new(),
             verified: RefCell::new(LedgerHead::genesis()),
             tail: RefCell::new(Some(LedgerHead::genesis())),
             verified_receipts: RefCell::default(),
@@ -1544,7 +1548,21 @@ impl<E: SqlEngine> HostStore<E> {
         model: Model,
         mut source: impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
     ) -> Result<Self, CellError> {
-        Self::open_admitted(conn, model, &mut source, None)
+        Self::open_admitted(conn, model, &mut source, None, None)
+    }
+
+    pub fn from_engine_for_install(
+        conn: E,
+        model: Model,
+        selected: &InstalledDefinitionSet,
+    ) -> Result<Self, CellError> {
+        Self::open_admitted(
+            conn,
+            model,
+            &mut crate::cell_identity::generate,
+            None,
+            Some(selected),
+        )
     }
 
     fn as_recorded(conn: &E, model: Model) -> Result<Model, CellError> {
@@ -1562,6 +1580,7 @@ impl<E: SqlEngine> HostStore<E> {
         model: Model,
         source: &mut impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
         expected: Option<&norn_ir::cell_id::CellId>,
+        selected: Option<&InstalledDefinitionSet>,
     ) -> Result<Self, CellError> {
         model.validate_identity_profile()?;
         validate_store_format(&conn)?;
@@ -1577,10 +1596,13 @@ impl<E: SqlEngine> HostStore<E> {
                 Some(resumed) => resumed,
                 None => store.verify_history(&pass)?,
             };
-            let installed = match Self::read_active_definitions(&store.conn)? {
+            let active = Self::read_active_definitions(&store.conn)?;
+            if selected.is_some() && selected != active.as_ref() {
+                return Err(CellError::ComputeRefused("object.snapshot_moved"));
+            }
+            let installed = match active {
                 Some(active) => {
-                    crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
-                    store.model.marked_as_installed(&active)?
+                    crate::definition_scope::open_active(&store.conn, &store.model, &active)?
                 }
                 None => None,
             };
@@ -1649,6 +1671,15 @@ impl<E: SqlEngine> HostStore<E> {
     pub const fn model(&self) -> &Model {
         &self.model
     }
+
+    pub fn reuse_compilation(&mut self, shared: &Model) {
+        self.model.reuse_compilation(shared);
+    }
+
+    pub fn refuse_writes(&self, refuse: bool) {
+        self.conn.refuse_writes(refuse);
+    }
+
     #[must_use]
     pub fn read(&self) -> HostReader<'_, E> {
         self.served_reader()
@@ -1902,7 +1933,7 @@ impl<E: SqlEngine> HostStore<E> {
             Ok(())
         }) {
             Ok(((), CommitOutcome::Committed(receipt))) => {
-                self.model = candidate_model;
+                self.model = candidate_model.for_store();
                 *self.disclosure_catalog.borrow_mut() = None;
                 self.conn.shrink_memory();
                 committed
@@ -2385,7 +2416,7 @@ impl<E: SqlEngine> HostStore<E> {
                 let next_ledger_seq =
                     crate::history_selection::receipt_last_sequence(first_event_seq, event_count)
                         .ok_or(CellError::OutOfRange("ledger head sequence"))?;
-                let receipt = writer.write_receipt(ReceiptBody {
+                let (receipt, charge) = writer.write_receipt(ReceiptBody {
                     commit_seq,
                     definitions_version: version,
                     world: effective_batch.world.clone(),
@@ -2446,11 +2477,12 @@ impl<E: SqlEngine> HostStore<E> {
                     params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
                 )?;
                 crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
-                self.record_sight(effective_batch, commit_seq)?;
-                let export_head_hash = export_journal::record(
+                let sight = self.record_sight(effective_batch, commit_seq)?;
+                let (export_head_hash, entry) = export_journal::record(
                     &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
-                    &receipt, consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries,
+                    (&receipt, charge), consumed_input.as_ref(), install_record.as_ref(), record_storage_version, &entries, &sight,
                 )?;
+                writer.check_versions(&entry)?;
                 moved_counts.replace(counted.and_then(|before| {
                     let written = writer.counting_reader(commit_model);
                     self.groups_after_write(&written, before)

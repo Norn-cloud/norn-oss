@@ -2,6 +2,17 @@
   "schema": "norn.performance/2",
   "revision": "77bc009c785074d279a87dc30b44427c710595f4",
   "date": "2026-12-31T17:15:51.719Z",
+  "metricRevisions": {
+    "core.simple_rule_evaluations_per_second": "a0735c4de7c5c54b0f66654fa8f23221c977cd4e",
+    "reads.fresh.region.warmMs.p50": "304360803c4683b26e53b63fd5034fcaf135dba2",
+    "reads.fresh.region.eightReadersMs.p50": "304360803c4683b26e53b63fd5034fcaf135dba2",
+    "live.payloadBytes.list": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "live.payloadBytes.wsChange": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "live.payloadBytes.wsInsert": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "crowd.samePage.0.frameBytes": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "crowd.pagePerPerson.0.frameBytes": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
+    "slowLink.bytesPerWrite": "bb5b1bdbf17be7f345704a230b10b1a703951ebd"
+  },
   "machine": {
     "os": "linux",
     "arch": "x64",
@@ -49,7 +60,14 @@
     "settledRssKiB": 91016
   },
   "core": {
-    "simple_rule_evaluations_per_second": 7039710
+    "simple_rule_evaluations": 20000,
+    "simple_rule_evaluations_per_second": 53311582,
+    "simple_rule_rates": [
+      52748319, 42372163, 52805559, 52664979, 53672687, 54076854, 52823690, 54402228,
+      57078277, 53672687, 54784314, 54031273, 36927417, 52696895, 36985599, 53740471,
+      52847418, 53828990, 53789757, 52644047, 56737749, 52795662, 53727622, 54464599,
+      53311582, 50938672, 53763729, 40695237, 35651132, 52786047, 54309160
+    ]
   },
   "checker": {
     "octagon_domains_per_second": 26736,
