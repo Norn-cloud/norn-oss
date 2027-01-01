@@ -9,9 +9,9 @@ fn is_framed(framed: &Framed, row: &Bound, rule: &Rule) -> bool {
     framed.contains(&(row.key.clone(), rule.id.clone()))
 }
 
-fn observed(rule: Rule, counterexample: bool, coverage: SliceCoverage) -> WriteLaw {
+fn observed(rule: &Rule, counterexample: bool, coverage: SliceCoverage) -> WriteLaw {
     WriteLaw {
-        id: rule.id,
+        id: rule.id.clone(),
         observation: LawObservation::Forall { counterexample },
         coverage,
         policy: rule.on_unknown,
@@ -92,9 +92,9 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 continue;
             }
             if unchanged {
-                laws.push(observed(rule, false, coverage));
+                laws.push(observed(&rule, false, coverage));
             } else {
-                laws.push(self.judge((&alias, &row.key, rule), coverage, now_ms)?);
+                laws.push(self.judge((&alias, &row.key, &rule), coverage, now_ms)?);
             }
         }
         Ok(laws)
@@ -102,17 +102,26 @@ impl<H: CellHost + ?Sized> View<'_, H> {
 
     pub(super) fn judge_linked(
         &self,
-        (owner, law): &super::far_laws::Judged<'_>,
+        linked: &[super::far_laws::Judged<'_>],
         now_ms: u64,
-    ) -> Result<WriteLaw, Refused<H::Error>> {
-        let (alias, rule) = super::admitted_law(&law.rule)?;
-        let coverage = self.law_coverage(law.owner(), &rule, now_ms);
-        self.judge((&alias, owner, rule), coverage, now_ms)
+    ) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
+        let mut laws = Vec::with_capacity(linked.len());
+        for group in linked.chunk_by(|(_, left), (_, right)| std::ptr::eq(*left, *right)) {
+            let Some((_, law)) = group.first() else {
+                continue;
+            };
+            let (alias, rule) = super::admitted_law(&law.rule)?;
+            let coverage = self.law_coverage(law.owner(), &rule, now_ms);
+            for (owner, _) in group {
+                laws.push(self.judge((&alias, owner, &rule), coverage, now_ms)?);
+            }
+        }
+        Ok(laws)
     }
 
     fn judge(
         &self,
-        (alias, key, rule): (&str, &FactKey, Rule),
+        (alias, key, rule): (&str, &FactKey, &Rule),
         mut coverage: SliceCoverage,
         now_ms: u64,
     ) -> Result<WriteLaw, Refused<H::Error>> {
@@ -120,9 +129,9 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         let tz = self.policy.timezones.get(&key.object_type);
         let day = super::super::effects::today_in(now_ms, tz.map(String::as_str))?;
         let counterexample =
-            match self.evaluate_at(&rule, &BTreeMap::new(), &aliases, day, Some(coverage))? {
+            match self.evaluate_at(rule, &BTreeMap::new(), &aliases, day, Some(coverage))? {
                 Some(Value::Bool(holds)) => !holds,
-                Some(_) => return Err(rule_refusal(&rule, "core.contract")),
+                Some(_) => return Err(rule_refusal(rule, "core.contract")),
                 None => {
                     if coverage == SliceCoverage::Native {
                         coverage = SliceCoverage::Partial;

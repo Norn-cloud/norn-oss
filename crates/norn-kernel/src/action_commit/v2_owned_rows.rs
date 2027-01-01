@@ -249,14 +249,20 @@ impl Owned {
             .read_link_targets(&child.key, id, MAX_ROWS, MAX_KEY_BYTES)
             .map_err(super::super::host_failure)?
             .ok_or_else(|| unwired("the host cannot read the row owner"))?;
-        let expected = match targets.as_slice() {
+        let leads_to_parent = |held: &LinkKey| {
+            let policy = view.policy;
+            policy.may_be_one(&held.source, &key.source)
+                && policy.may_be_one(&held.target, &key.target)
+        };
+        let (key, expected) = match targets.as_slice() {
             [] if !child.state.exists() => {
-                view.host
-                    .load_link(&key)
-                    .map_err(super::super::host_failure)?
-                    .version
+                let stored = view.host.load_link(&key);
+                let version = stored.map_err(super::super::host_failure)?.version;
+                (key, version)
             }
-            [target] if child.state.exists() && target.key == key => target.version,
+            [target] if child.state.exists() && leads_to_parent(&target.key) => {
+                (target.key.clone(), target.version)
+            }
             _ => return Err(detached(&child.key, decl)),
         };
         let path = ReadPath {

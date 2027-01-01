@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::inherited_rules::RuleContracts;
-use norn_checker::v2_ext::list_laws::{HeldBy, Relation};
+use norn_checker::v2_ext::list_laws::{HeldBy, Relation, Unbound};
 use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::v2::label::{IfcSummary, LabelExpr};
 
-use super::list_laws::{Changed, Lists, Turn, differs};
+use super::list_laws::{Changed, Consulted, Lists, Turn, differs};
 use super::{
     CellHost, FactKey, LabelCatalog, LinkId, ObjectTypeName, ReadPath, Refused, Snapshot,
     TypeCatalog, View, law_flow,
@@ -68,18 +68,43 @@ impl FarRead {
             .map(|(index, _)| index.saturating_add(1))
             .collect()
     }
+
+    fn starts_with(&self, link: &str) -> bool {
+        self.hops
+            .first()
+            .is_some_and(|hop| hop.link.as_str() == link)
+    }
 }
 
 impl super::V2Policy {
+    fn named_above(&self, law: &FarLaw, named: &ObjectTypeName, held: &ObjectTypeName) -> bool {
+        *held == law.owner
+            && named != held
+            && !self
+                .laws
+                .get(named)
+                .is_some_and(|laws| laws.contains(&law.rule))
+    }
+
     pub(in crate::action_commit::v2_exec) fn index_far_laws(&mut self, contracts: &RuleContracts) {
         let target = |from: &ObjectTypeName, link: &LinkId| self.link_target(from, link);
-        let mut found = Vec::new();
+        let (mut found, mut unbound) = (Vec::new(), Vec::new());
         for (owner, payloads) in &self.laws {
             for rule in payloads {
                 let mut reads = Vec::<FarRead>::new();
                 let linked = law_flow::linked_reads(&rule.program, owner, &self.types, &target);
                 for (path, stages) in linked {
-                    let Some(stages) = stages else { continue };
+                    let Some(stages) = stages else {
+                        unbound.push(Unbound {
+                            types: BTreeSet::from([owner.clone()]),
+                            reason: format!(
+                                "{} reads through a link that {} doesn't lead on",
+                                rule.rule_id,
+                                owner.as_str()
+                            ),
+                        });
+                        continue;
+                    };
                     let mut from = BTreeSet::from([owner.clone()]);
                     let mut hops = Vec::new();
                     for (link, reached) in path.hops.iter().zip(stages) {
@@ -119,6 +144,7 @@ impl super::V2Policy {
             }
         }
         self.far_laws = found;
+        self.list_laws.unbound.extend(unbound);
     }
 
     pub(in crate::action_commit::v2_exec) fn linked_fields(
@@ -142,8 +168,8 @@ impl super::V2Policy {
         &self,
         labels: &LabelCatalog,
         touched: &Touched<'_>,
-    ) -> Option<LabelExpr> {
-        let meets = |read: &FarRead| {
+    ) -> Option<Consulted<'_>> {
+        let meets = |law: &FarLaw, read: &FarRead| {
             let mut whole = touched.whole.iter();
             let mut fields = touched.fields.iter();
             let mut links = touched.links.iter();
@@ -151,20 +177,24 @@ impl super::V2Policy {
                 || fields.any(|(held, field)| {
                     read.fields.contains(*field) && self.can_be(held).any(|held| read.ends_at(held))
                 })
-                || links.any(|(held, link)| {
-                    self.can_be(held)
-                        .any(|held| !read.leads_on(held, link).is_empty())
+                || links.any(|(named, link)| {
+                    self.can_be(named).any(|held| {
+                        !read.leads_on(held, link).is_empty()
+                            || read.starts_with(link) && self.named_above(law, named, held)
+                    })
                 })
         };
-        let mut parts = Vec::new();
+        let (mut parts, mut types) = (Vec::new(), BTreeSet::new());
         for law in &self.far_laws {
-            if !law.reads.iter().any(meets) {
+            if !law.reads.iter().any(|read| meets(law, read)) {
                 continue;
             }
+            types.insert(&law.owner);
             parts.push(self.object_label(labels, &law.owner));
             let own = law.fields.iter();
             parts.extend(own.map(|field| self.label(labels, &law.owner, field)));
             for read in &law.reads {
+                types.extend(read.hops.iter().flat_map(|hop| &hop.reached));
                 let passed = read.hops.iter().flat_map(|hop| &hop.reached);
                 parts.extend(passed.map(|held| self.object_label(labels, held)));
                 for held in read.hops.last().into_iter().flat_map(|hop| &hop.reached) {
@@ -177,7 +207,7 @@ impl super::V2Policy {
             .into_iter()
             .map(|label| LabelExpr::Static { label })
             .collect();
-        (!parts.is_empty()).then_some(LabelExpr::Join { parts })
+        (!parts.is_empty()).then_some((LabelExpr::Join { parts }, types))
     }
 }
 
@@ -202,7 +232,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                 members: BTreeSet::new(),
                 held_by: HeldBy::Member,
             };
-            let edges = self.stored_edges((at, false), &relation, lists)?;
+            let edges = self.stored_edges(turn, (at, false), &relation, lists)?;
             for edge in &edges {
                 let edge = turn.model.canonical_link(&edge.key);
                 let removed = writes.clone().any(|write| {
@@ -213,7 +243,6 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                     found.push(edge.source);
                 }
             }
-            lists.edges.push((at.clone(), relation, edges));
         }
         let added = writes.filter(|write| {
             matches!(write.mutation, LinkMutation::Add { .. })
@@ -234,7 +263,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         &self,
         turn: &Turn<'_>,
         changes: &[Changed],
-        read: &FarRead,
+        (law, read): (&FarLaw, &FarRead),
     ) -> Result<Vec<(FactKey, usize)>, Refused<H::Error>> {
         let mut starts = Vec::new();
         for change in changes {
@@ -253,6 +282,12 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         }
         for write in self.links {
             let source = self.exact(&turn.named(&write.key.source))?;
+            let named = &write.key.source.object_type;
+            if read.starts_with(&write.key.link)
+                && self.policy.named_above(law, named, &source.object_type)
+            {
+                starts.push((source.clone(), 0));
+            }
             let places = read.leads_on(&source.object_type, &write.key.link);
             starts.extend(places.into_iter().map(|at| (source.clone(), at)));
         }
@@ -269,7 +304,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         for (index, law) in self.policy.far_laws.iter().enumerate() {
             let owner = BTreeSet::from([law.owner.clone()]);
             for read in &law.reads {
-                for (start, place) in self.far_starts(turn, changes, read)? {
+                for (start, place) in self.far_starts(turn, changes, (law, read))? {
                     let mut reached = vec![start];
                     for at in (0..place).rev() {
                         let Some(hop) = read.hops.get(at) else {

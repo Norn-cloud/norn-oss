@@ -385,11 +385,15 @@ fn check_base(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<
         RuleContracts::readable(base),
         RuleContracts::readable(base.iter().chain(artifacts)),
     );
+    let (types_before, types_after) = (before.types_by_kind(), after.types_by_kind());
     let mut out = Vec::new();
     for law in stated {
         let payload = payload_json(law);
-        let reach = |rules: &RuleContracts| super::list_laws::of_document(&payload, rules);
-        if let (Some(Err(reason)), Some(Ok(_))) = (reach(&after), reach(&before)) {
+        let reach = |rules, types| of_document(&payload, Contracts { rules, types });
+        let was_applied = !matches!(reach(&before, &types_before), LawReach::Nowhere(_));
+        if let LawReach::Nowhere(reason) = reach(&after, &types_after)
+            && was_applied
+        {
             let mut site = Site {
                 artifact: &law.artifact_id,
                 out: &mut out,

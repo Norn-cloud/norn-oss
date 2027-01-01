@@ -769,15 +769,9 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     fn walk(&self, start: &FactKey, path: &ReadPath) -> Result<Walked, Refused<H::Error>> {
         let mut at = start.clone();
         let (mut links, mut visits) = (Vec::new(), Vec::new());
-        let pending: BTreeMap<(&FactKey, &String), &FactKey> = self
-            .links
-            .iter()
-            .filter(|write| matches!(write.mutation, crate::cell_host::LinkMutation::Add { .. }))
-            .map(|write| ((&write.key.source, &write.key.link), &write.key.target))
-            .collect();
         for hop in &path.hops {
             visits.push(at.clone());
-            if let Some(&next) = pending.get(&(&at, &hop.0)) {
+            if let Some(next) = self.adds(&at, &hop.0) {
                 at = next.clone();
                 continue;
             }
@@ -818,6 +812,16 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             visits,
             empty: None,
         })
+    }
+
+    fn adds(&self, source: &FactKey, link: &str) -> Option<&FactKey> {
+        let mut writes = self.links.iter();
+        let write = writes.rfind(|write| {
+            matches!(write.mutation, crate::cell_host::LinkMutation::Add { .. })
+                && write.key.link == link
+                && self.policy.may_be_one(&write.key.source, source)
+        });
+        write.map(|write| &write.key.target)
     }
 
     fn removes(&self, source: &FactKey, (link, target): (&str, &FactKey)) -> bool {
@@ -1059,7 +1063,12 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         key: &FactKey,
         property: &str,
     ) -> Result<Option<RuntimeValue>, Refused<H::Error>> {
-        let values = match self.pending.get(key) {
+        let related = || {
+            let mut pending = self.pending.iter();
+            let held = pending.find(|(held, _)| self.policy.may_be_one(held, key));
+            held.map(|(_, values)| values)
+        };
+        let values = match self.pending.get(key).or_else(related) {
             Some(values) => Some(values.clone()),
             None => {
                 self.host

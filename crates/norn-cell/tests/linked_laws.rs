@@ -26,11 +26,14 @@ const CRATE: &str = "stock.Crate";
 const SCOPE: &str = "org_demo/dev";
 const NOW_MS: u64 = 10_000;
 
-struct Allow<'a>(&'a V2Policy);
+struct Allow<'a> {
+    policy: &'a V2Policy,
+    unread: Option<&'a str>,
+}
 
 impl ActionAuthorizer for Allow<'_> {
     fn v2_policy(&self) -> Option<&V2Policy> {
-        Some(self.0)
+        Some(self.policy)
     }
 
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -41,7 +44,13 @@ impl ActionAuthorizer for Allow<'_> {
         Ok(())
     }
 
-    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
+    fn authorize_read_type(
+        &self,
+        asked: &ActionReadTypeAuthzRequest<'_>,
+    ) -> Result<(), ActionDenial> {
+        if self.unread == Some(asked.object_type.as_str()) {
+            return Err(ActionDenial::Invisible);
+        }
         Ok(())
     }
 }
@@ -155,6 +164,23 @@ fn commit_given(
     action: &Value,
     given: &Value,
 ) -> TestResult<Result<(), String>> {
+    commit_as(
+        cell,
+        &Allow {
+            policy,
+            unread: None,
+        },
+        action,
+        given,
+    )
+}
+
+fn commit_as(
+    cell: &mut Cell,
+    caller: &Allow<'_>,
+    action: &Value,
+    given: &Value,
+) -> TestResult<Result<(), String>> {
     let action: ActionRoot = from_value(action.clone())?;
     let model = cell.owner().model().clone();
     let call = ActionCall {
@@ -179,7 +205,7 @@ fn commit_given(
         },
         seen: norn_kernel::SeenRecords::NotGiven,
     };
-    let saved = commit_action(cell, &model.action_catalog(), &call, &Allow(policy));
+    let saved = commit_action(cell, &model.action_catalog(), &call, caller);
     Ok(saved.map(|_| ()).map_err(|refused| format!("{refused:?}")))
 }
 
@@ -285,7 +311,7 @@ fn moving(step: Move) -> TestResult<(Value, Value)> {
             stated["writes"] = json!([]);
             stated["contract"]["bindings"] = json!([
                 {"mode": "pin", "name": "bin", "objectType": CRATE},
-                {"mode": "pin", "name": "place", "objectType": BIN}
+                {"mode": "pin", "name": "place", "objectType": PLACE}
             ]);
             stated["linkWrites"] = json!([{"alias": "bin", "link": "bin", "objectType": CRATE,
                 "targetType": PLACE, "targetBinding": "place"}]);
@@ -300,6 +326,10 @@ fn moving(step: Move) -> TestResult<(Value, Value)> {
 }
 
 fn with_tags(definitions: &[Value], tags: &[i64], other: i64) -> TestResult<Cell> {
+    holding(definitions, CRATE, (tags, other))
+}
+
+fn holding(definitions: &[Value], holder: &str, (tags, other): (&[i64], i64)) -> TestResult<Cell> {
     let (model, install) = installing(definitions, 1)?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     store.bind("scope", SCOPE)?;
@@ -308,7 +338,7 @@ fn with_tags(definitions: &[Value], tags: &[i64], other: i64) -> TestResult<Cell
     let mut writes = vec![
         put_row(BIN, "bin", note(1)),
         put_row(BIN, "other", note(other)),
-        put_row(CRATE, "crate", note(1)),
+        put_row(holder, "crate", note(1)),
     ];
     let mut links = vec![add_link(CRATE, "bin", "crate", "bin")];
     for (at, held) in tags.iter().enumerate() {
@@ -387,7 +417,78 @@ fn a_hidden_record_that_a_change_reaches_does_not_decide_the_answer() -> TestRes
         }
         answers.dedup();
         assert_eq!(answers.len(), 1, "{step:?} {answers:?}");
-        assert!(answers.iter().all(Result::is_err), "{step:?} {answers:?}");
+        let uncleared = |answer: &Result<(), String>| {
+            let refused = answer.as_ref().err();
+            refused.is_some_and(|refused| refused.contains("ncleared"))
+        };
+        assert!(answers.iter().all(uncleared), "{step:?} {answers:?}");
+        Ok(())
+    })
+}
+
+const BOX: &str = "stock.Box";
+
+#[test]
+fn a_link_changed_under_a_general_name_keeps_the_law_of_the_record() -> TestResult {
+    let mut definitions = tagged(false);
+    let mut boxes = object(&json!({"name": BOX, "extends": CRATE, "properties": []}));
+    boxes["extensions"] = json!({(V2_EXTENSION_SLOT): {"laws": [same_note(BOX, &["bin"])]}});
+    let mut added = documents(vec![boxes]);
+    for entity in &mut added {
+        entity["artifactId"] = json!("stock.box.entity");
+        entity["name"] = json!("box");
+    }
+    definitions.extend(added);
+    let policy = policy_of(&definitions)?;
+    let domain = [CRATE, BOX]
+        .into_iter()
+        .flat_map(|holder| [1, 2].map(|other| (holder, other)));
+    check_oracle(domain, |(holder, other)| {
+        let mut cell = holding(&definitions, holder, (&[], other))?;
+        let (action, given) = moving(Move::Point)?;
+        let saved = commit_given(&mut cell, &policy, &action, &given)?;
+        let holds = holder == CRATE || other == 1;
+        assert_eq!(saved.is_ok(), holds, "{holder} {other} {saved:?}");
+        let edges = cell
+            .owner()
+            .read()
+            .links_touching("main", holder, "crate")?;
+        let held = edges.into_iter().find(|edge| edge.link == "bin");
+        let expected = if holds { "other" } else { "bin" };
+        assert_eq!(held.map(|edge| edge.target).as_deref(), Some(expected));
+        Ok(())
+    })
+}
+
+#[test]
+fn an_action_that_needs_read_grants_needs_them_for_the_laws_it_touches() -> TestResult {
+    let definitions = tagged(false);
+    let policy = policy_of(&definitions)?;
+    let kinds = [None, Some(TAG), Some(CRATE), Some(BIN)];
+    let domain = ["action_governed", "explicit_grant"]
+        .into_iter()
+        .flat_map(|reads| kinds.map(|unread| (reads, unread)));
+    check_oracle(domain, |(reads, unread)| {
+        let mut answers = Vec::new();
+        let stored: [&[i64]; 3] = [&[], &[1], &[2]];
+        for tags in stored {
+            let mut cell = with_tags(&definitions, tags, 1)?;
+            let (mut action, given) = moving(Move::Write(2))?;
+            action["sliceReadPolicy"] = json!(reads);
+            let caller = Allow {
+                policy: &policy,
+                unread,
+            };
+            answers.push(commit_as(&mut cell, &caller, &action, &given)?);
+        }
+        if reads == "explicit_grant" && unread.is_some() {
+            answers.dedup();
+            assert_eq!(answers.len(), 1, "{unread:?} {answers:?}");
+            assert!(answers.iter().all(Result::is_err), "{unread:?} {answers:?}");
+        } else {
+            let told: Vec<_> = answers.iter().map(Result::is_ok).collect();
+            assert_eq!(told, [true, false, true], "{unread:?} {answers:?}");
+        }
         Ok(())
     })
 }

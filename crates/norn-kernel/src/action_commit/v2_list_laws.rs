@@ -18,6 +18,9 @@ use crate::limits::{MAX_LIST_EDGES, MAX_LIST_KEY_BYTES};
 type Owners<'p> = BTreeMap<(CanonicalKey, usize), (FactKey, &'p ListLaw)>;
 type Held<'p> = (usize, &'p ObjectTypeName, &'p ListLaw);
 type Members = BTreeMap<CanonicalKey, FactKey>;
+type Edge = (CanonicalKey, String, Option<ObjectTypeName>);
+pub(in crate::action_commit::v2_exec) type Consulted<'p> =
+    (LabelExpr, BTreeSet<&'p ObjectTypeName>);
 pub(in crate::action_commit::v2_exec) type Judged = (Vec<WriteLaw>, Vec<LinkReadExpectation>);
 
 pub(super) struct Changed {
@@ -36,7 +39,7 @@ struct Counted<'p, X> {
 pub(in crate::action_commit::v2_exec) struct Lists<'p, X> {
     counted: Vec<Counted<'p, X>>,
     far: Vec<far_laws::Judged<'p>>,
-    pub(super) edges: Vec<(FactKey, Relation, Vec<LinkReadTarget>)>,
+    edges: BTreeMap<Edge, (FactKey, Vec<LinkReadTarget>)>,
     read: usize,
     refused: Option<Refused<X>>,
 }
@@ -147,14 +150,14 @@ impl super::V2Policy {
         &'t self,
         labels: &LabelCatalog,
         types: impl Iterator<Item = &'t ObjectTypeName>,
-    ) -> Result<Option<LabelExpr>, Refused<X>> {
+    ) -> Result<Option<Consulted<'t>>, Refused<X>> {
         let types: BTreeSet<&ObjectTypeName> = types.flat_map(|held| self.can_be(held)).collect();
         for law in &self.list_laws.unbound {
             if law.types.iter().any(|held| types.contains(held)) {
                 return Err(unwired(&format!("a law can't be applied: {}", law.reason)));
             }
         }
-        let mut parts = Vec::new();
+        let (mut parts, mut read) = (Vec::new(), BTreeSet::new());
         for (_, owner, law) in self.laws_on_lists() {
             let members = || law.relations.iter().flat_map(|held| &held.members);
             if !types.contains(owner) && !members().any(|member| types.contains(member)) {
@@ -164,6 +167,7 @@ impl super::V2Policy {
             let fields = fields.chain(
                 members().flat_map(|member| law.member_fields.iter().map(move |f| (member, f))),
             );
+            read.extend(members().chain([owner]));
             parts.extend(fields.map(|(held, field)| LabelExpr::Static {
                 label: self.label(labels, held, field),
             }));
@@ -171,7 +175,7 @@ impl super::V2Policy {
                 label: self.object_label(labels, held),
             }));
         }
-        Ok((!parts.is_empty()).then_some(LabelExpr::Join { parts }))
+        Ok((!parts.is_empty()).then_some((LabelExpr::Join { parts }, read)))
     }
 }
 
@@ -214,12 +218,18 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
 
     pub(super) fn stored_edges(
         &self,
+        turn: &Turn<'_>,
         (at, from_member): (&FactKey, bool),
         relation: &Relation,
         lists: &mut Lists<'p, H::Error>,
     ) -> Result<Vec<LinkReadTarget>, Refused<H::Error>> {
         let link = relation.link.as_str();
         let forward = from_member == (relation.held_by == HeldBy::Member);
+        let held_by = (!forward).then(|| relation.holder.clone());
+        let id = (turn.model.canonical_key(at), link.to_owned(), held_by);
+        if let Some((_, edges)) = lists.edges.get(&id) {
+            return Ok(edges.clone());
+        }
         let read = if forward {
             self.host
                 .read_link_targets(at, link, MAX_LIST_EDGES, MAX_LIST_KEY_BYTES)
@@ -236,12 +246,13 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
             )));
             return Ok(Vec::new());
         };
-        lists.read = lists.read.saturating_add(edges.len());
+        lists.read = lists.read.saturating_add(edges.len().max(1));
         if lists.read > MAX_LIST_EDGES {
             lists.refuse(unwired(&format!(
                 "one save can't read more than {MAX_LIST_EDGES} linked records to check its laws"
             )));
         }
+        lists.edges.insert(id, (at.clone(), edges.clone()));
         Ok(edges)
     }
 
@@ -263,7 +274,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                     continue;
                 }
                 for relation in law.relations.iter().filter(member) {
-                    let edges = self.stored_edges((&change.key, true), relation, lists)?;
+                    let edges = self.stored_edges(turn, (&change.key, true), relation, lists)?;
                     for edge in &edges {
                         let end = match relation.held_by {
                             HeldBy::Member => &edge.key.target,
@@ -271,9 +282,6 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                         };
                         found.push((end.clone(), (at, owner, law)));
                     }
-                    lists
-                        .edges
-                        .push((change.key.clone(), reversed(relation), edges));
                 }
             }
         }
@@ -321,7 +329,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                 HeldBy::Member => (key.target.clone(), key.source.clone()),
                 HeldBy::Owner => (key.source.clone(), key.target.clone()),
             };
-            let edges = self.stored_edges((owner, false), relation, lists)?;
+            let edges = self.stored_edges(turn, (owner, false), relation, lists)?;
             let changed: BTreeMap<LinkKey, bool> = self
                 .links
                 .iter()
@@ -348,7 +356,6 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                     found.entry(canonical(&member)).or_insert(member);
                 }
             }
-            lists.edges.push((owner.clone(), relation.clone(), edges));
         }
         found.retain(|member, _| !turn.deleted.contains(member));
         Ok(found)
@@ -394,7 +401,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         let mut lists = Lists {
             counted: Vec::new(),
             far: Vec::new(),
-            edges: Vec::new(),
+            edges: BTreeMap::new(),
             read: 0,
             refused: None,
         };
@@ -461,7 +468,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                 records,
             });
         }
-        for (at, (_, _, edges)) in lists.edges.iter().enumerate() {
+        for (at, (_, edges)) in lists.edges.values().enumerate() {
             if edges.is_empty() {
                 continue;
             }
@@ -532,10 +539,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         if let Some(refused) = lists.refused {
             return Err(refused);
         }
-        let far = lists.far.iter();
-        let mut laws = far
-            .map(|held| self.judge_linked(held, now_ms))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut laws = self.judge_linked(&lists.far, now_ms)?;
         for counted in lists.counted {
             let law = counted.law;
             let members = law.relations.iter().flat_map(|held| &held.members);
@@ -550,32 +554,15 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                 policy: law.rule.on_unknown.effective(),
             });
         }
-        let mut reads = Vec::<LinkReadExpectation>::new();
-        for (at, relation, targets) in lists.edges {
-            let held_by = (relation.held_by == HeldBy::Member).then_some(relation.holder);
-            let link = relation.link.as_str().to_owned();
-            let known = |held: &LinkReadExpectation| {
-                held.source == at && held.link == link && held.held_by == held_by
-            };
-            if !reads.iter().any(known) {
-                reads.push(LinkReadExpectation {
-                    source: at,
-                    link,
-                    held_by,
-                    targets,
-                });
-            }
-        }
-        Ok((laws, reads))
-    }
-}
-
-fn reversed(relation: &Relation) -> Relation {
-    Relation {
-        held_by: match relation.held_by {
-            HeldBy::Member => HeldBy::Owner,
-            HeldBy::Owner => HeldBy::Member,
-        },
-        ..relation.clone()
+        let reads = lists.edges.into_iter();
+        let reads = reads.map(
+            |((_, link, held_by), (source, targets))| LinkReadExpectation {
+                source,
+                link,
+                held_by,
+                targets,
+            },
+        );
+        Ok((laws, reads.collect()))
     }
 }

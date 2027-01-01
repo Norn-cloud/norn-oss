@@ -11,6 +11,7 @@ use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
 
 use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactWrite, JsonObject,
+    LinkReadExpectation,
 };
 use crate::commit::{CanonicalKey, CommitModel, KeyScope};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
@@ -887,12 +888,13 @@ where
             .collect(),
     };
     let far = policy.far_laws_touched(labels, &touched);
-    for label in listed.into_iter().chain(far) {
+    for (label, types) in listed.into_iter().chain(far) {
         if outcome_label.is_some() {
             return Err(unwired(
                 "a confidential outcome can't be decided by a law over linked records",
             ));
         }
+        gate.consults(types)?;
         let guard = ValueId::from_raw(0);
         let read = ImplicitRead { guard, label };
         summaries.main.implicit_reads.push(read);
@@ -1254,22 +1256,24 @@ where
     commit.writes = fact_writes;
     commit.links = link_writes;
     lineage::fence(&mut commit, &commit_model, &snapshot, &bound, &log);
+    let id = |read: &LinkReadExpectation| {
+        let source = commit_model.canonical_key(&read.source);
+        (source, read.link.clone(), read.held_by.clone())
+    };
+    let mut known: BTreeSet<_> = commit.link_reads.iter().map(id).collect();
     for edge in edges {
-        let known = commit.link_reads.iter().any(|read| {
-            read.source == edge.source && read.link == edge.link && read.held_by == edge.held_by
-        });
-        if !known {
+        if known.insert(id(&edge)) {
             commit.link_reads.push(edge);
         }
     }
-    let mut held: BTreeSet<FactKey> = commit
-        .writes
-        .iter()
-        .map(|write| write.key.clone())
+    let writes = commit.writes.iter().map(|write| &write.key);
+    let reads = commit.reads.iter().map(|read| &read.key);
+    let mut held: BTreeSet<CanonicalKey> = writes
+        .chain(reads)
+        .map(|key| commit_model.canonical_key(key))
         .collect();
-    held.extend(commit.reads.iter().map(|read| read.key.clone()));
     for read in staged.reads.into_iter().chain(skipped_reads) {
-        if held.insert(read.key.clone()) {
+        if held.insert(commit_model.canonical_key(&read.key)) {
             commit.reads.push(read);
         }
     }

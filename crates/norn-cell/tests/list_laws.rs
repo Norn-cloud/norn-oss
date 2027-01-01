@@ -566,7 +566,8 @@ fn a_save_keeps_the_law_over_every_list_it_changes() -> TestResult {
         let mut cell = before.stocked(definitions, stored)?;
         let saved = commit(&mut cell, &policy, step)?;
         let case = format!("{stored:?} {sum:?} {subject} {before:?} {step:?} {saved:?}");
-        let keeps = before.keeps(&after, sum);
+        let named_exactly = !matches!(step, Step::TotalAsPlace(_));
+        let keeps = named_exactly && before.keeps(&after, sum);
         assert_eq!(saved.is_ok(), keeps, "{case}");
         let expected = if keeps { after } else { before };
         assert_eq!(Stock::read(&cell)?, expected, "{case}");

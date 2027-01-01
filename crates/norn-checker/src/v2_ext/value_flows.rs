@@ -298,7 +298,7 @@ impl World {
                     continue;
                 }
                 let read = self.places(&law.slice_aliases, &path);
-                if let Some(read) = read.and_then(|mut places| places.pop()) {
+                for read in read.into_iter().flatten() {
                     fields.extend(self.written_into(&read, derived, found));
                 }
                 if decides {
