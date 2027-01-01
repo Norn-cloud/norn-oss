@@ -19,8 +19,9 @@ use serde_json::json;
 use crate::alarm::{
     Alarm, Arming, WAKE_ACTION, forget_copied_alarm, next_known, wait_for_certificate,
 };
-use crate::home::{Home, MainExecution, Standing};
 use crate::config::parse_scope_pair;
+use crate::fork_registry::{FORKS_PATH, ForkRegistry};
+use crate::home::{Home, MainExecution, Standing};
 use crate::live::{Live, follow};
 use crate::thread::{CellThread, global_ingress_budget};
 
@@ -92,6 +93,7 @@ pub struct CellActor {
     pub(crate) cell: CellThread,
     alarm: Arc<Alarm>,
     home: Home,
+    forks: ForkRegistry,
     failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
     live: Option<Arc<Live>>,
@@ -118,6 +120,7 @@ impl Actor for CellActor {
             cell,
             alarm: Arc::default(),
             home: Home::default(),
+            forks: ForkRegistry::default(),
             failed_wakes: AtomicU32::new(0),
             resolver,
             live: live_updates().then(Arc::default),
@@ -131,23 +134,19 @@ impl Actor for CellActor {
     ) -> Result<()> {
         forget_copied_alarm(&ctx).await?;
         crate::home::forget_source(&ctx).await?;
-        let adoption = match crate::home::adoption_of(
-            &ctx,
-            &fork.link.actor_id,
-            &fork.link.key,
-            fork.input.as_deref(),
-        ) {
-            Ok(adoption) => adoption,
+        let world = match crate::home::asked_world(&ctx, &fork.link).await? {
+            Ok(world) => world,
             Err(reason) => return crate::home::quarantine(&ctx, reason).await,
         };
-        let (world, seen) = (adoption.world.clone(), adoption.seen.clone());
         let adopted = self
             .cell
-            .call(move |slot| norn_cell::adopt_hosted_fork(&slot.open_engine(), &world, &seen))
+            .call(move |slot| norn_cell::adopt_hosted_fork(&slot.open_engine(), &world))
             .await?;
         match adopted {
-            Ok(_pin) => crate::home::keep_adoption(&ctx, &adoption).await,
-            Err(norn_cell::CellError::Engine(error)) => Err(anyhow::anyhow!("adopt the fork: {error}")),
+            Ok(_pin) => crate::home::keep_source(&ctx, &fork.link.actor_id).await,
+            Err(norn_cell::CellError::Engine(error)) => {
+                Err(anyhow::anyhow!("adopt the fork: {error}"))
+            }
             Err(refused) => {
                 tracing::warn!(error = %refused, "a fork was set aside");
                 crate::home::quarantine(&ctx, "the copied cell cannot become this fork").await
@@ -268,36 +267,34 @@ impl CellActor {
             .await
     }
 
-    async fn serve_home(self: &Arc<Self>, ctx: &Ctx<Self>, req: Request) -> Result<Response> {
+    async fn serve_home(self: &Arc<Self>, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
         let before = self.home.now().await;
-        if req.method() == http::Method::POST {
-            let accepted = match std::str::from_utf8(req.body()) {
-                Ok(raw) => crate::home::accept(ctx, raw).await?,
-                Err(_error) => false,
-            };
-            if !accepted {
-                return Ok(into_rivet_response(HttpResponse::refusal(
-                    &norn_api::authz::read_denied(),
-                )));
-            }
-            let after = self.home.settle(ctx).await?;
-            if let (Standing::Uncertified(_), Standing::Main(main)) =
-                (before.as_ref(), after.as_ref())
-            {
-                self.watch_timers(ctx, main).await?;
-            }
+        let answer = match home_certificate(req).await {
+            Ok(certificate) => self.home.answer(ctx, certificate).await?,
+            Err(refused) => return Ok(*refused),
+        };
+        if let (false, Standing::Main(main)) = (
+            matches!(before.as_ref(), Standing::Main(_)),
+            self.home.now().await.as_ref(),
+        ) {
+            self.watch_timers(ctx, main).await?;
         }
-        let standing = self.home.now().await;
-        Ok(into_rivet_response(HttpResponse::json(
-            200,
-            json!({
-                "format": "norn/home@1",
-                "actorId": ctx.actor_id(),
-                "namespace": ctx.namespace(),
-                "standing": standing.name(),
-            })
-            .to_string(),
-        )))
+        host_answer(answer.as_ref())
+    }
+
+    async fn serve_forks(
+        &self,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        req: &mut Request,
+    ) -> Result<Response> {
+        if req.method() == http::Method::GET {
+            return host_answer(Some(&self.forks.list(ctx, main).await?));
+        }
+        if let Some(refused) = collect_body(req, HOST_BODY_BYTES).await {
+            return Ok(refused);
+        }
+        host_answer(self.forks.take(ctx, main, req.body()).await?.as_ref())
     }
 
     async fn resolve_alarm_scope(&self, ctx: &Ctx<Self>) -> Result<Option<CellScope>> {
@@ -393,13 +390,9 @@ impl CellActor {
         worked
     }
 
-    async fn serve_http(
-        self: &Arc<Self>,
-        ctx: &Ctx<Self>,
-        mut req: Request,
-    ) -> ActorHttpResponse {
+    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
         if req.uri().path() == crate::home::HOME_PATH {
-            return match self.serve_home(ctx, req).await {
+            return match self.serve_home(ctx, &mut req).await {
                 Ok(response) => response.into(),
                 Err(error) => {
                     tracing::warn!(error = %format!("{error:#}"), "failed answering for the cell's home");
@@ -418,6 +411,15 @@ impl CellActor {
                     .into();
             }
         };
+        if req.uri().path() == FORKS_PATH {
+            return match self.serve_forks(ctx, main, &mut req).await {
+                Ok(response) => response.into(),
+                Err(error) => {
+                    tracing::warn!(error = %format!("{error:#}"), "failed answering for the cell's forks");
+                    unavailable_rivet("the cell cannot answer for its forks").into()
+                }
+            };
+        }
         let method = req.method().as_str().to_owned();
         let raw_path = req.uri().path().to_owned();
         let query = req.uri().query().unwrap_or_default().to_owned();
@@ -723,6 +725,25 @@ pub(crate) fn parse_cell_header(
     };
     scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
     Ok(scope)
+}
+
+const HOST_BODY_BYTES: usize = 16 * 1024;
+
+pub(crate) async fn home_certificate(req: &mut Request) -> Result<Option<&[u8]>, Box<Response>> {
+    if req.method() != http::Method::POST {
+        return Ok(None);
+    }
+    match collect_body(req, HOST_BODY_BYTES).await {
+        Some(refused) => Err(Box::new(refused)),
+        None => Ok(Some(req.body())),
+    }
+}
+
+pub(crate) fn host_answer(answer: Option<&impl Serialize>) -> Result<Response> {
+    Ok(into_rivet_response(match answer {
+        Some(answer) => HttpResponse::json(200, serde_json::to_string(answer)?),
+        None => HttpResponse::refusal(&norn_api::authz::read_denied()),
+    }))
 }
 
 async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {

@@ -190,29 +190,9 @@ fn adopts_the_copied_head(store: &HostStore, head: &LedgerHead) -> Run<()> {
     let path = dir.path().join("hosted.sqlite");
     store.backup_to_file(&path)?;
     let engine = NativeEngine::open(&path, StoreOptions::default())?;
-    for commits in 0..=head.commits {
-        let hash = match store.read().receipt_at(commits)? {
-            Some(receipt) => receipt.body.ledger_head,
-            None => LedgerHead::genesis().hash,
-        };
-        let seen = LedgerHead {
-            seq: 0,
-            hash,
-            commits,
-        };
-        let mut foreign = seen.clone();
-        foreign.hash = "f".repeat(64);
-        assert!(matches!(
-            adopt_hosted_fork(&engine, "hosted", &foreign),
-            Err(CellError::ForkStaleBase { .. })
-        ));
-        if commits == 0 {
-            let pin = adopt_hosted_fork(&engine, "hosted", &seen)?;
-            assert_eq!((&pin.base, pin.main_horizon), (head, head.commits));
-        } else {
-            assert!(adopt_hosted_fork(&engine, "hosted", &seen).is_err());
-        }
-    }
+    let pin = adopt_hosted_fork(&engine, "hosted")?;
+    assert_eq!((&pin.base, pin.main_horizon), (head, head.commits));
+    assert!(adopt_hosted_fork(&engine, "hosted").is_err());
     drop(engine);
     let adopted = HostStore::open(&path, model()?, StoreOptions::default())?;
     assert_eq!(&adopted.verified_head()?, head);

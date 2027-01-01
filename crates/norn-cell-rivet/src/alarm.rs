@@ -562,11 +562,7 @@ impl Alarm {
         Ok(())
     }
 
-    pub(crate) async fn delete<A: Actor>(
-        &self,
-        ctx: &Ctx<A>,
-        main: &MainExecution,
-    ) -> Result<()> {
+    pub(crate) async fn delete<A: Actor>(&self, ctx: &Ctx<A>, main: &MainExecution) -> Result<()> {
         self.delete_on(&self.host(ctx, main)).await
     }
 
@@ -583,11 +579,7 @@ impl Alarm {
         Ok(())
     }
 
-    pub(crate) async fn resync<A: Actor>(
-        &self,
-        ctx: &Ctx<A>,
-        main: &MainExecution,
-    ) -> Result<()> {
+    pub(crate) async fn resync<A: Actor>(&self, ctx: &Ctx<A>, main: &MainExecution) -> Result<()> {
         self.resync_on(&self.host(ctx, main), None).await
     }
 
@@ -622,7 +614,8 @@ impl Alarm {
         F: FnOnce(Delivery) -> Fut,
         Fut: Future<Output = Result<Option<i64>>>,
     {
-        self.fire_on(&self.host(ctx, main), wake, now, handler).await
+        self.fire_on(&self.host(ctx, main), wake, now, handler)
+            .await
     }
 
     async fn fire_on<F, Fut>(

@@ -15,8 +15,8 @@ use tokio::sync::Mutex;
 
 use crate::actor::{WakeNow, now_ms};
 use crate::alarm::{Alarm, Arming, wait_for_certificate};
-use crate::home::{Home, Standing};
 use crate::blob_store::{json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key};
+use crate::home::{Home, Standing};
 use crate::router::{RouteTarget, scope_part};
 
 #[doc = "`pub const AGENT_ACTOR: &str`"]
@@ -2015,6 +2015,21 @@ impl AgentActor {
         self.load(db, 0).await.map(|_status| ())
     }
 
+    async fn serve_home(&self, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
+        let before = self.home.now().await;
+        let answer = match crate::actor::home_certificate(req).await {
+            Ok(certificate) => self.home.answer(ctx, certificate).await?,
+            Err(refused) => return Ok(*refused),
+        };
+        if let (false, Standing::Main(main)) = (
+            matches!(before.as_ref(), Standing::Main(_)),
+            self.home.now().await.as_ref(),
+        ) {
+            self.alarm.start(ctx, main, || async { Ok(None) }).await?;
+        }
+        crate::actor::host_answer(answer.as_ref())
+    }
+
     async fn serve(
         &self,
         ctx: &Ctx<Self>,
@@ -2128,6 +2143,9 @@ impl Actor for AgentActor {
         ctx: Ctx<Self>,
         mut req: Request,
     ) -> Result<ActorHttpResponse> {
+        if req.uri().path() == crate::home::HOME_PATH {
+            return self.serve_home(&ctx, &mut req).await.map(Into::into);
+        }
         let target = RouteTarget::Agent(self.scope.clone());
         let caller = match crate::access::admit(
             &target,

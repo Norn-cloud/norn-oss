@@ -359,27 +359,9 @@ pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellErr
     engine.transaction(|| write_pin(engine, pin))
 }
 
-pub fn adopt_hosted_fork<E: SqlEngine>(
-    engine: &E,
-    world: &str,
-    seen: &LedgerHead,
-) -> Result<ForkPin, CellError> {
+pub fn adopt_hosted_fork<E: SqlEngine>(engine: &E, world: &str) -> Result<ForkPin, CellError> {
     let model = crate::Model::from_definitions(&[], &[])?;
-    let reader = crate::HostReader::new(engine, &model);
     let (commits, hash) = copied_head(engine, &model)?;
-    let found = if seen.commits == 0 {
-        Some(crate::system::GENESIS_HASH.to_owned())
-    } else {
-        reader
-            .receipt_at(seen.commits)?
-            .map(|receipt| receipt.body.ledger_head)
-    };
-    if found.as_ref() != Some(&seen.hash) {
-        return Err(CellError::ForkStaleBase {
-            expected: seen.commits,
-            head: commits,
-        });
-    }
     let last = engine.query_optional(
         &format!("SELECT COALESCE(MAX(\"seq\"),0) FROM \"{LEDGER}\""),
         params![],

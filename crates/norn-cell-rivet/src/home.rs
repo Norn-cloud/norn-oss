@@ -10,11 +10,17 @@ use serde::{Deserialize, Serialize};
 use crate::seat_core::{Facts, Kind, Lineage, Paper, Pin, Seat, seat};
 
 const DOMAIN: &[u8] = b"norn.home/1";
-pub(crate) const HOME_PATH: &str = "/_norn/home";
-const FORK_SEGMENT: &str = "fork";
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_home (id INTEGER PRIMARY KEY CHECK (id = 1), certificate TEXT, adoption TEXT, quarantine TEXT)";
+#[doc = "`pub const HOME_PATH: &str`"]
+pub const HOME_PATH: &str = "/_norn/home";
+#[doc = "`pub const FORK_SEGMENT: &str`"]
+pub const FORK_SEGMENT: &str = "fork";
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_home (id INTEGER PRIMARY KEY CHECK (id = 1), certificate TEXT, source TEXT, quarantine TEXT)";
 
 static TRUST: OnceLock<HomeTrust> = OnceLock::new();
+
+pub(crate) fn trust() -> Option<&'static HomeTrust> {
+    TRUST.get()
+}
 
 #[derive(Debug, Clone)]
 #[doc = "`pub struct HomeTrust`"]
@@ -55,6 +61,27 @@ impl HomeTrust {
             enforced: value("NORN_HOME_ENFORCED").as_deref() == Some("true"),
         }))
     }
+
+    pub(crate) fn deployment(&self) -> &str {
+        &self.deployment
+    }
+
+    pub(crate) fn signed(&self, message: &[u8], signature: &[u8]) -> bool {
+        Signature::from_slice(signature).is_ok_and(|signature| {
+            self.keys
+                .iter()
+                .any(|key| key.verify_strict(message, &signature).is_ok())
+        })
+    }
+}
+
+pub(crate) fn sealed(parts: &[&[u8]]) -> Vec<u8> {
+    let mut message = Vec::new();
+    for part in parts {
+        message.extend_from_slice(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+        message.extend_from_slice(part);
+    }
+    message
 }
 
 #[doc = "`pub fn install_home_trust(trust: HomeTrust)`"]
@@ -78,8 +105,6 @@ pub struct HomeCertificate {
     pub environment_id: String,
     #[doc = "`pub world: Option<String>`"]
     pub world: Option<String>,
-    #[doc = "`pub generation: u64`"]
-    pub generation: u64,
     #[doc = "`pub signature: String`"]
     pub signature: String,
 }
@@ -89,9 +114,12 @@ impl HomeCertificate {
     #[doc = "`pub fn message(&self) -> Vec<u8>`"]
     pub fn message(&self) -> Vec<u8> {
         let world = self.world.as_deref().unwrap_or_default();
-        let kind: &[u8] = if self.world.is_some() { b"fork" } else { b"main" };
-        let mut message = Vec::new();
-        for part in [
+        let kind: &[u8] = if self.world.is_some() {
+            b"fork"
+        } else {
+            b"main"
+        };
+        sealed(&[
             DOMAIN,
             self.deployment.as_bytes(),
             self.namespace.as_bytes(),
@@ -100,27 +128,13 @@ impl HomeCertificate {
             self.environment_id.as_bytes(),
             kind,
             world.as_bytes(),
-            &self.generation.to_be_bytes(),
-        ] {
-            message.extend_from_slice(&(part.len() as u64).to_be_bytes());
-            message.extend_from_slice(part);
-        }
-        message
+        ])
     }
 
     fn signed(&self, trust: &HomeTrust) -> bool {
-        let Some(signature) = STANDARD
+        STANDARD
             .decode(&self.signature)
-            .ok()
-            .and_then(|bytes| Signature::from_slice(&bytes).ok())
-        else {
-            return false;
-        };
-        let message = self.message();
-        trust
-            .keys
-            .iter()
-            .any(|key| key.verify_strict(&message, &signature).is_ok())
+            .is_ok_and(|signature| trust.signed(&self.message(), &signature))
     }
 
     fn paper(&self, trust: &HomeTrust, place: &Place) -> Paper {
@@ -139,20 +153,6 @@ impl HomeCertificate {
             (true, Some(_)) => Paper::Own(Kind::Fork),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[doc = "`pub struct Adoption`"]
-pub struct Adoption {
-    #[doc = "`pub operation: String`"]
-    pub operation: String,
-    #[doc = "`pub world: String`"]
-    pub world: String,
-    #[doc = "`pub source_actor_id: String`"]
-    pub source_actor_id: String,
-    #[doc = "`pub seen: norn_cell::LedgerHead`"]
-    pub seen: norn_cell::LedgerHead,
 }
 
 struct Place {
@@ -175,7 +175,7 @@ pub(crate) fn place_of_key(key: &[ActorKeySegment]) -> (Option<CellScope>, Optio
     }
 }
 
-fn is_world(text: &str) -> bool {
+pub(crate) fn is_world(text: &str) -> bool {
     text.len() == 32
         && text
             .bytes()
@@ -210,12 +210,12 @@ impl Standing {
 #[derive(Debug, Default)]
 struct Stored {
     certificate: Option<String>,
-    adoption: Option<String>,
+    source: Option<String>,
     quarantined: bool,
     pinned: Option<String>,
 }
 
-fn text(value: Option<&ColumnValue>) -> Option<String> {
+pub(crate) fn text(value: Option<&ColumnValue>) -> Option<String> {
     match value {
         Some(ColumnValue::Text(text)) => Some(text.clone()),
         Some(
@@ -245,13 +245,13 @@ async fn stored<A: Actor>(ctx: &Ctx<A>) -> Result<Stored> {
         let found = ctx
             .sql()
             .query(
-                "SELECT certificate, adoption, quarantine FROM _norn_host_home WHERE id = 1",
+                "SELECT certificate, source, quarantine FROM _norn_host_home WHERE id = 1",
                 None,
             )
             .await?;
         if let Some(row) = found.rows.first() {
             stored.certificate = text(row.first());
-            stored.adoption = text(row.get(1));
+            stored.source = text(row.get(1));
             stored.quarantined = text(row.get(2)).is_some();
         }
     }
@@ -273,11 +273,7 @@ fn lineage<A: Actor>(ctx: &Ctx<A>, place: &Place, stored: &Stored) -> Lineage {
     match chain.as_slice() {
         [] => Lineage::Origin,
         [link] => {
-            let adopted = stored
-                .adoption
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<Adoption>(raw).ok());
-            if adopted.is_some_and(|adoption| adoption.source_actor_id == link.actor_id)
+            if stored.source.as_ref() == Some(&link.actor_id)
                 && is_home_key(&link.key, place.scope.as_ref())
             {
                 Lineage::Source
@@ -294,6 +290,17 @@ fn is_home_key(key: &[ActorKeySegment], scope: Option<&CellScope>) -> bool {
     world.is_none() && found.is_some() && found.as_ref() == scope
 }
 
+impl Stored {
+    fn paper(&self, place: &Place) -> Paper {
+        self.certificate.as_deref().map_or(Paper::Missing, |raw| {
+            serde_json::from_str::<HomeCertificate>(raw)
+                .ok()
+                .zip(TRUST.get())
+                .map_or(Paper::Foreign, |(paper, trust)| paper.paper(trust, place))
+        })
+    }
+}
+
 fn place<A: Actor>(ctx: &Ctx<A>) -> Place {
     let (scope, world) = place_of_key(ctx.key());
     Place {
@@ -302,6 +309,26 @@ fn place<A: Actor>(ctx: &Ctx<A>) -> Place {
         scope,
         world,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[doc = "`pub struct HomeProbe`"]
+pub struct HomeProbe {
+    #[doc = "`pub format: String`"]
+    pub format: String,
+    #[doc = "`pub actor_id: String`"]
+    pub actor_id: String,
+    #[doc = "`pub namespace: String`"]
+    pub namespace: String,
+    #[doc = "`pub standing: String`"]
+    pub standing: String,
+    #[doc = "`pub certified: bool`"]
+    pub certified: bool,
+    #[doc = "`pub adopted: bool`"]
+    pub adopted: bool,
+    #[doc = "`pub quarantined: bool`"]
+    pub quarantined: bool,
 }
 
 #[derive(Debug, Default)]
@@ -313,6 +340,30 @@ impl Home {
         let found = Arc::new(standing(ctx).await?);
         *held = Some(Arc::clone(&found));
         Ok(found)
+    }
+
+    pub(crate) async fn answer<A: Actor>(
+        &self,
+        ctx: &Ctx<A>,
+        certificate: Option<&[u8]>,
+    ) -> Result<Option<HomeProbe>> {
+        if let Some(raw) = certificate {
+            if !accept(ctx, raw).await? {
+                return Ok(None);
+            }
+            self.settle(ctx).await?;
+        }
+        let place = place(ctx);
+        let stored = stored(ctx).await?;
+        Ok(Some(HomeProbe {
+            format: "norn/home@1".to_owned(),
+            actor_id: place.actor_id.clone(),
+            namespace: place.namespace.clone(),
+            standing: self.now().await.name().to_owned(),
+            certified: matches!(stored.paper(&place), Paper::Own(_)),
+            adopted: stored.source.is_some() && stored.pinned == place.world,
+            quarantined: stored.quarantined,
+        }))
     }
 
     pub(crate) async fn now(&self) -> Arc<Standing> {
@@ -327,12 +378,6 @@ impl Home {
 async fn standing<A: Actor>(ctx: &Ctx<A>) -> Result<Standing> {
     let place = place(ctx);
     let stored = stored(ctx).await?;
-    let certificate = stored.certificate.as_deref().map(|raw| {
-        serde_json::from_str::<HomeCertificate>(raw)
-            .ok()
-            .zip(TRUST.get())
-            .map_or(Paper::Foreign, |(paper, trust)| paper.paper(trust, &place))
-    });
     let facts = Facts {
         key: place.scope.as_ref().map(|_scope| {
             if place.world.is_some() {
@@ -341,7 +386,7 @@ async fn standing<A: Actor>(ctx: &Ctx<A>) -> Result<Standing> {
                 Kind::Main
             }
         }),
-        paper: certificate.unwrap_or(Paper::Missing),
+        paper: stored.paper(&place),
         pin: match (&stored.pinned, &place.world) {
             (None, _) => Pin::Absent,
             (Some(pinned), Some(world)) if pinned == world => Pin::Named,
@@ -361,22 +406,22 @@ async fn standing<A: Actor>(ctx: &Ctx<A>) -> Result<Standing> {
     })
 }
 
-pub(crate) async fn accept<A: Actor>(ctx: &Ctx<A>, raw: &str) -> Result<bool> {
+async fn accept<A: Actor>(ctx: &Ctx<A>, raw: &[u8]) -> Result<bool> {
     let Some(trust) = TRUST.get() else {
         return Ok(false);
     };
-    let Ok(certificate) = serde_json::from_str::<HomeCertificate>(raw) else {
+    let Ok(certificate) = serde_json::from_slice::<HomeCertificate>(raw) else {
         return Ok(false);
     };
     if !matches!(certificate.paper(trust, &place(ctx)), Paper::Own(_)) {
         return Ok(false);
     }
-    keep(ctx, "certificate", raw).await?;
+    keep(ctx, "certificate", &serde_json::to_string(&certificate)?).await?;
     Ok(true)
 }
 
-pub(crate) async fn keep_adoption<A: Actor>(ctx: &Ctx<A>, adoption: &Adoption) -> Result<()> {
-    keep(ctx, "adoption", &serde_json::to_string(adoption)?).await
+pub(crate) async fn keep_source<A: Actor>(ctx: &Ctx<A>, actor_id: &str) -> Result<()> {
+    keep(ctx, "source", actor_id).await
 }
 
 pub(crate) async fn quarantine<A: Actor>(ctx: &Ctx<A>, reason: &str) -> Result<()> {
@@ -405,23 +450,22 @@ async fn keep<A: Actor>(ctx: &Ctx<A>, column: &'static str, value: &str) -> Resu
     Ok(())
 }
 
-pub(crate) fn adoption_of<A: Actor>(
+pub(crate) async fn asked_world<A: Actor>(
     ctx: &Ctx<A>,
-    source_actor_id: &str,
-    source_key: &[ActorKeySegment],
-    input: Option<&[u8]>,
-) -> Result<Adoption, &'static str> {
+    source: &rivetkit_core::ForkLink,
+) -> Result<Result<String, &'static str>> {
     let place = place(ctx);
-    let adoption: Adoption = input
-        .and_then(|raw| serde_json::from_slice(raw).ok())
-        .ok_or("the fork input is unreadable")?;
-    if place.world.as_ref() != Some(&adoption.world) {
-        return Err("the fork input names another world");
+    let Some(world) = place.world else {
+        return Ok(Err("this key is not a fork's"));
+    };
+    if !is_home_key(&source.key, place.scope.as_ref()) {
+        return Ok(Err("the fork was made from another cell"));
     }
-    if adoption.source_actor_id != source_actor_id
-        || !is_home_key(source_key, place.scope.as_ref())
+    if has_table(ctx, "_norn_host_fork").await?
+        && crate::fork_registry::is_asked(ctx, &world, &source.actor_id).await?
     {
-        return Err("the fork was made from another cell");
+        Ok(Ok(world))
+    } else {
+        Ok(Err("the source never asked for this fork"))
     }
-    Ok(adoption)
 }
