@@ -272,9 +272,6 @@ impl EffectiveProperty {
         };
         let is_open = match kind {
             PropertyType::Text { format } => *format != Some(TextFormat::Uuid),
-            PropertyType::Record { .. } => {
-                self.record_members.iter().all(Self::states_only_a_length)
-            }
             PropertyType::Boolean {}
             | PropertyType::Integer { .. }
             | PropertyType::Date {}
@@ -282,6 +279,7 @@ impl EffectiveProperty {
             | PropertyType::Duration { .. }
             | PropertyType::JsonExt { .. } => true,
             PropertyType::Enum { .. }
+            | PropertyType::Record { .. }
             | PropertyType::Decimal { .. }
             | PropertyType::DecimalBinding { .. }
             | PropertyType::Ref { .. } => false,

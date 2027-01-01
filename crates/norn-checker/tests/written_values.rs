@@ -961,3 +961,19 @@ fn a_stored_text_is_sure_to_fit_a_field_that_states_only_the_same_length() {
         }
     });
 }
+
+#[test]
+fn a_copied_record_is_judged_by_each_of_its_members() {
+    let kind = json!({"kind": "record", "members": [{"id": "part", "type": {"kind": "text"}}]});
+    let record = |part: &Value| json!({"kind": "record", "members": {"part": part}});
+    let forms = [(text_of(8), false), (optional(&text_of(8)), true)];
+    check_property(forms, |(part, refuses)| {
+        for marked in [false, true] {
+            let source = object(SOURCE, "from", &kind, &json!({}), marked);
+            let target = object(TARGET, "held", &kind, &json!({}), true);
+            let found = told(&[source, target], &writes(&record(&part)));
+            let named = marked && refuses;
+            assert_eq!(found.len(), usize::from(named), "{marked} {part} {found:?}");
+        }
+    });
+}
