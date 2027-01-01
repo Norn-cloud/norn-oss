@@ -20,7 +20,7 @@ use super::rules::{LinkLog, Rule, Snapshot, V2Policy};
 
 pub(super) fn fence<E, C, I>(
     commit: &mut CellCommit<E, C, I>,
-    model: &CommitModel<'_, '_>,
+    model: CommitModel<'_, '_>,
     (rows, ..): &Snapshot,
     bound: &[Bound],
     log: &LinkLog,

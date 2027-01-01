@@ -1257,7 +1257,7 @@ where
     commit.events = events.into_iter().map(H::Event::from).collect();
     commit.writes = fact_writes;
     commit.links = link_writes;
-    lineage::fence(&mut commit, &commit_model, &snapshot, &bound, &log);
+    lineage::fence(&mut commit, commit_model, &snapshot, &bound, &log);
     let id = |read: &LinkReadExpectation| {
         let source = commit_model.canonical_key(&read.source);
         (source, read.link.clone(), read.held_by.clone())
