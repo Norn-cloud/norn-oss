@@ -265,7 +265,7 @@ fn known<E>(
         .ok_or_else(|| LabelRefusal::LineageUnavailable { path: path.clone() })?;
     let ids: Vec<MarkingId> = markings.into_iter().map(MarkingId).collect();
     catalog
-        .label(&ids)
+        .reading_label(&ids)
         .map_err(|unknown| LabelRefusal::UnknownMarking { marking: unknown.0 })
 }
 
@@ -334,7 +334,7 @@ pub(crate) fn check_link_edge_visible<H: CellHost + ?Sized>(
                 let mut edge_label = endpoint_label.clone();
                 for (idx, marking) in found.into_iter().enumerate() {
                     let mark_label = catalog
-                        .label([&MarkingId(marking)])
+                        .reading_label([&MarkingId(marking)])
                         .map_err(|unknown| LabelRefusal::UnknownMarking { marking: unknown.0 })?;
                     let cleared = catalog.flows_to(&mark_label, clearance);
                     edge_label = catalog.join(&edge_label, &mark_label);
@@ -442,17 +442,26 @@ pub fn clear_with_outcome<S: SnapshotMarkings + ?Sized>(
         },
         None => clearance.clone(),
     };
-    let mut commit = instantiate(&summary.commit_pc, snapshot, catalog)?;
+    let compared = |label: &LabelSet| match outcome {
+        Some(_) => catalog.writing_label(label),
+        None => label.clone(),
+    };
+    let mut commit_pc = instantiate(&summary.commit_pc, snapshot, catalog)?;
     for read in &summary.implicit_reads {
-        commit = catalog.join(&commit, &instantiate(&read.label, snapshot, catalog)?);
+        commit_pc = catalog.join(&commit_pc, &instantiate(&read.label, snapshot, catalog)?);
     }
-    let commit_pc = bounded(catalog, ClearanceStage::CommitPc, commit, &commit_bound)?;
+    bounded(
+        catalog,
+        ClearanceStage::CommitPc,
+        compared(&commit_pc),
+        &commit_bound,
+    )?;
     let write_set = instantiate(&summary.write_set_pc, snapshot, catalog)?;
-    let write_set = catalog.join(&write_set, &commit_pc);
-    let write_set_pc = bounded(
+    let write_set_pc = catalog.join(&write_set, &commit_pc);
+    bounded(
         catalog,
         ClearanceStage::WriteSetPc,
-        write_set,
+        compared(&write_set_pc),
         &commit_bound,
     )?;
     for site in &summary.declassify {
@@ -478,7 +487,7 @@ pub fn clear_with_outcome<S: SnapshotMarkings + ?Sized>(
             bounded(catalog, ClearanceStage::Write, l_out.clone(), sink)?;
         }
         let label = instantiate(&write.label, snapshot, catalog)?;
-        let label = catalog.join(&label, &write_set_pc);
+        let label = catalog.writing_label(&catalog.join(&label, &write_set_pc));
         writes.push(bounded(catalog, ClearanceStage::Write, label, sink)?);
     }
     Ok(ClearedLabels {
@@ -524,7 +533,7 @@ fn released<S: SnapshotMarkings + ?Sized>(
         });
     };
     let covered = catalog
-        .label([&MarkingId(marking.to_owned())])
+        .reading_label([&MarkingId(marking.to_owned())])
         .is_ok_and(|allowed| catalog.flows_to(&from, &catalog.join(&allowed, &site.to)));
     if !covered {
         return Err(LabelRefusal::DeclassifyUncovered {
@@ -539,11 +548,11 @@ mod tests {
     use super::super::{stub::Stub, v2_exec::V2Policy};
     use super::{
         ClearanceStage as S, HostSnapshot, LabelRefusal, SnapshotMarkings, clear,
-        clear_with_declassify, instantiate, visited,
+        clear_with_declassify, clear_with_outcome, instantiate, visited,
     };
     use crate::cell_host::{FactKey, FactVersion};
     use norn_checker::ifc::v2::lattice::LabelCatalog;
-    use norn_checker::ifc::v2::summary::{SummaryInput, WriteTarget, summarize};
+    use norn_checker::ifc::v2::summary::{DeclassifyGuard, SummaryInput, WriteTarget, summarize};
     use norn_ir::entity_v2::{
         link::LinkId,
         object::{ObjectTypeName, PropertyId},
@@ -748,6 +757,214 @@ mod tests {
             );
         }
     }
+    const MARKS: [(&str, &str, &str, u8, bool); 4] = [
+        ("untrusted.a", "desk", "low", 1, true),
+        ("yard", "yard", "moderate", 2, false),
+        ("yard.b", "untrusted", "high", 3, true),
+        ("yard.c", "yard", "critical", 4, false),
+    ];
+
+    fn marks() -> LabelCatalog {
+        let marks = MARKS.map(|(id, category, severity, _, _)| {
+            from_value::<norn_ir::MarkingIr>(json!({"id": id, "label": id, "severity": severity, "category": category, "mask": {"kind": "null"}})).expect("marking")
+        });
+        LabelCatalog::new(&marks)
+    }
+
+    fn chosen(picked: u8) -> impl Iterator<Item = (&'static str, u8, bool)> {
+        MARKS
+            .into_iter()
+            .enumerate()
+            .filter(move |(index, _)| picked & (1_u8 << index) != 0)
+            .map(|(_, (id, _, _, level, untrusted))| (id, level, untrusted))
+    }
+
+    fn ids(picked: u8) -> Vec<norn_ir::MarkingId> {
+        chosen(picked)
+            .map(|(id, ..)| norn_ir::MarkingId(id.into()))
+            .collect()
+    }
+
+    fn named(needed: u8, held: u8, skips_untrusted: bool) -> bool {
+        chosen(needed).all(|(id, level, untrusted)| {
+            let covered = chosen(held).any(|(grant, _, other)| {
+                (untrusted || !other)
+                    && id
+                        .strip_prefix(grant)
+                        .is_some_and(|tail| tail.is_empty() || tail.starts_with('.'))
+            });
+            chosen(held).any(|(_, most, _)| most >= level)
+                && ((skips_untrusted && untrusted) || covered)
+        })
+    }
+
+    fn trusts(needed: u8, held: u8) -> bool {
+        chosen(held).any(|(.., untrusted)| untrusted) || chosen(needed).all(|(.., other)| !other)
+    }
+
+    fn deciding(commit_pc: LabelExpr) -> IfcSummary {
+        IfcSummary {
+            commit_pc,
+            write_set_pc: LabelExpr::Static {
+                label: LabelSet::default(),
+            },
+            writes: vec![],
+            implicit_reads: vec![],
+            declassify: vec![],
+            endorse: vec![],
+        }
+    }
+
+    #[test]
+    fn a_decision_and_a_release_need_each_marking_by_name() {
+        let cat = marks();
+        let (none, declared) = (LabelSet::default(), 0b0010_u8);
+        let public = || LabelExpr::Static {
+            label: LabelSet::default(),
+        };
+        let read = || LabelExpr::RowMarkings {
+            path: ReadPath {
+                alias: "page".into(),
+                hops: vec![],
+                property: PropertyId("body".into()),
+            },
+        };
+        let endorsed = || LabelExpr::Endorsed {
+            label: Box::new(read()),
+        };
+        let target = (ObjectTypeName("hr.E".into()), PropertyId("note".into()));
+        let writes = IfcSummary {
+            writes: vec![WriteSite {
+                object_type: target.0.clone(),
+                property: target.1.clone(),
+                value: ValueId::from_raw(0),
+                label: read(),
+            }],
+            ..deciding(public())
+        };
+        let outcome = cat.label(&ids(declared)).expect("outcome");
+        let pairs = (0_u8..16).flat_map(|needed| (0_u8..16).map(move |held| (needed, held)));
+        norn_testkit::finite::check_property(pairs, |(needed, held)| {
+            let row = Snap(Some(ids(needed).into_iter().map(|id| id.0).collect()));
+            let rights = cat.clearance_label(&ids(held)).expect("rights");
+            let sinks = BTreeMap::from([(target.clone(), cat.closed_label(&ids(held)))]);
+            let accepted = |summary: &IfcSummary, opens: &LabelSet, releases: &LabelSet| {
+                clear_with_declassify(summary, &row, &cat, opens, releases, &sinks).is_ok()
+            };
+            let field = cat.reading_label(&ids(needed)).expect("field");
+            let vouched = LabelCatalog::endorse(&field);
+            for (read, label, trusted) in [
+                (read(), field, trusts(needed, 0)),
+                (endorsed(), vouched, true),
+            ] {
+                let decides = deciding(read);
+                assert_eq!(
+                    accepted(&decides, &rights, &none),
+                    named(needed, held, false),
+                    "decides {needed:04b} {held:04b} {trusted}"
+                );
+                let kept = clear_with_outcome(
+                    &decides,
+                    &row,
+                    &cat,
+                    &rights,
+                    &none,
+                    Some(&outcome),
+                    &sinks,
+                );
+                assert_eq!(
+                    kept.ok().map(|kept| (kept.commit_pc, kept.write_set_pc)),
+                    (trusted && named(needed, held | declared, true))
+                        .then(|| (label.clone(), label)),
+                    "decides with an outcome {needed:04b} {held:04b} {trusted}"
+                );
+            }
+            assert_eq!(
+                accepted(&writes, &none, &none),
+                named(needed, held, true) && trusts(needed, held),
+                "writes {needed:04b} {held:04b}"
+            );
+            for (index, (rule, ..)) in MARKS.iter().enumerate() {
+                let releases = IfcSummary {
+                    declassify: vec![DeclassifySite {
+                        at: ValueId::from_raw(0),
+                        rule: format!("{rule}/review"),
+                        from: read(),
+                        to: LabelSet::default(),
+                    }],
+                    ..deciding(public())
+                };
+                let ruled = 1_u8 << index;
+                assert_eq!(
+                    accepted(&releases, &none, &rights),
+                    named(needed, held, false)
+                        && named(needed, ruled, false)
+                        && trusts(needed, ruled),
+                    "releases {needed:04b} {held:04b} {rule}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_summary_releases_by_name_and_writes_by_trust() {
+        let cat = marks();
+        let path = json!({"alias": "page", "property": "body"});
+        let program = |rule: &str, result: u32| -> CoreProgram {
+            let ty = json!({"kind": "int", "lo": 0, "hi": 9});
+            let mut lets = vec![json!({"id": 0, "ty": ty, "op": {"kind": "read", "path": path}})];
+            if result > 0 {
+                let op = json!({"kind": "declassify", "rule": rule, "value": 0});
+                lets.push(json!({"id": 1, "ty": ty, "op": op}));
+            }
+            from_value(json!({"params": [], "body": {"result": result, "lets": lets}}))
+                .expect("program")
+        };
+        let total: TotalityReport =
+            from_value(json!({"traps": [], "costBound": 2})).expect("total");
+        let dims = ["org".to_owned()];
+        let pairs = (0_u8..16).flat_map(|needed| (0_u8..16).map(move |held| (needed, held)));
+        norn_testkit::finite::check_property(pairs, |(needed, held)| {
+            let field = cat.reading_label(&ids(needed)).expect("field");
+            let schema = BTreeMap::from([(from_value(path.clone()).expect("path"), field)]);
+            let fits = |rule: &str, value: u32, sink: LabelSet| {
+                let rules = BTreeMap::from([(rule.to_owned(), LabelSet::default())]);
+                let program = program(rule, value);
+                let target = WriteTarget {
+                    object_type: ObjectTypeName("hr.E".into()),
+                    property: PropertyId("note".into()),
+                    value: ValueId::from_raw(value),
+                    sink,
+                };
+                let input = SummaryInput {
+                    schema: &schema,
+                    declassify: DeclassifyGuard {
+                        ledger_category: Some("audit"),
+                        access_policy: Some("desk"),
+                        scope_required: &dims,
+                        rules: &rules,
+                        endorse_granted: false,
+                    },
+                    ..SummaryInput::new(&program, &total, std::slice::from_ref(&target))
+                };
+                summarize(&cat, &input).findings.is_empty()
+            };
+            for (index, (rule, ..)) in MARKS.iter().enumerate() {
+                let ruled = 1_u8 << index;
+                assert_eq!(
+                    fits(&format!("{rule}/review"), 1, LabelSet::default()),
+                    named(needed, ruled, false) && trusts(needed, ruled),
+                    "{rule} {needed:04b}"
+                );
+            }
+            assert_eq!(
+                fits("", 0, cat.closed_label(&ids(held))),
+                named(needed, held, true) && trusts(needed, held),
+                "{needed:04b} {held:04b}"
+            );
+        });
+    }
+
     #[test]
     fn declassify_respects_severity_and_role_less_reveals_grant_nothing() {
         Hegel::new(|tc| {

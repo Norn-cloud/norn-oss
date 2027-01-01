@@ -551,16 +551,16 @@ impl Definitions {
         };
         let ids = roles.iter().filter_map(|role| grants.get(role)).flatten();
         self.catalog
-            .label(ids)
+            .clearance_label(ids)
             .map_err(|e| error("declassify grant", format!("{e:?}")))
     }
 
     pub fn from_json(text: &str) -> Result<Self, DefsError> {
         let wire: Wire = serde_json::from_str(text).map_err(|e| error("definitions", e))?;
         let catalog = LabelCatalog::new(&wire.markings);
-        let label = |ids: &[MarkingId]| {
+        let marked = |ids: &[MarkingId]| {
             catalog
-                .label(ids)
+                .reading_label(ids)
                 .map_err(|e| error("marking", format!("{e:?}")))
         };
         let mut properties = BTreeMap::new();
@@ -623,7 +623,7 @@ impl Definitions {
         }
         let mut declassify = BTreeMap::new();
         for (rule, ids) in &wire.declassify.rules {
-            declassify.insert(rule.clone(), label(ids)?);
+            declassify.insert(rule.clone(), marked(ids)?);
         }
         if !wire.scope.contains_key("org") {
             return Err(error("scope", "org is required"));
@@ -737,10 +737,10 @@ impl Definitions {
     }
 
     #[must_use]
-    pub fn label(&self, object_type: &ObjectTypeName, property: &str) -> LabelSet {
+    pub fn field_label(&self, object_type: &ObjectTypeName, property: &str) -> LabelSet {
         self.properties
             .get(&(object_type.clone(), property.to_owned()))
-            .and_then(|ids| self.catalog.label(ids).ok())
+            .and_then(|ids| self.catalog.reading_label(ids).ok())
             .unwrap_or_default()
     }
 
@@ -793,7 +793,7 @@ impl Definitions {
             .map(|write| {
                 (
                     (write.object_type.clone(), write.property.clone()),
-                    self.label(&write.object_type, write.property.as_str()),
+                    self.field_label(&write.object_type, write.property.as_str()),
                 )
             })
             .collect();
@@ -822,7 +822,7 @@ impl Definitions {
                 object_type: write.object_type.clone(),
                 property: write.property.clone(),
                 value: rule.facts.admitted().program().body.result,
-                sink: self.label(&write.object_type, write.property.as_str()),
+                sink: self.field_label(&write.object_type, write.property.as_str()),
             });
             parts.push(self.summary_of(action, rule, target.as_slice(), false, audit));
         }
@@ -852,7 +852,7 @@ impl Definitions {
                 action.binding_type(&path.alias).map(|object_type| {
                     (
                         path.clone(),
-                        self.label(object_type, path.property.as_str()),
+                        self.field_label(object_type, path.property.as_str()),
                     )
                 })
             })
