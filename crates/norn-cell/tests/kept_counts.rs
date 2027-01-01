@@ -1925,6 +1925,8 @@ fn a_portion_stops_after_slow_reads_and_moves_on_exactly_as_far_as_it_checked() 
     });
 }
 
+const WRONG_HASH: u8 = 1;
+
 struct Damage {
     set: String,
     id: SqlValue,
@@ -1943,7 +1945,7 @@ impl Damage {
         };
         let [table, column, key] = match kind {
             0 => paper_body(desk)?,
-            1 => facts("hash"),
+            WRONG_HASH => facts("hash"),
             _ => facts("commit_seq"),
         };
         let id = SqlValue::from(desk.id(record));
@@ -1995,14 +1997,14 @@ impl Unchecked {
         };
         if draw(tc, 0..4_u8) == 0 {
             let kind = draw(tc, 0..3_u8);
-            for record in older {
-                left.damaged
-                    .insert(*record, Damage::done(desk, *record, kind)?);
-            }
             left.waiting.clear();
+            for record in older {
+                left.damage(desk, *record, kind)?;
+            }
             return Ok(left);
         }
         let mut at = 0_usize;
+        let mut chosen = BTreeSet::new();
         for _ in 0..draw(tc, 0..12_usize) {
             at = if draw(tc, 0..2_u8) == 0 {
                 at.saturating_add(1)
@@ -2010,14 +2012,24 @@ impl Unchecked {
                 draw(tc, 0..older.len())
             };
             if let Some(record) = older.get(at)
-                && !left.damaged.contains_key(record)
+                && chosen.insert(*record)
             {
-                let damage = Damage::done(desk, *record, draw(tc, 0..3_u8))?;
-                left.damaged.insert(*record, damage);
-                left.waiting.remove(record);
+                left.damage(desk, *record, draw(tc, 0..3_u8))?;
             }
         }
         Ok(left)
+    }
+
+    fn damage(&mut self, desk: &mut Desk, record: usize, kind: u8) -> Outcome<()> {
+        let damage = Damage::done(desk, record, kind)?;
+        if kind == WRONG_HASH {
+            self.waiting.insert(record);
+            self.passed.push(damage);
+        } else {
+            self.waiting.remove(&record);
+            self.damaged.insert(record, damage);
+        }
+        Ok(())
     }
 
     fn lose(&mut self, desk: &mut Desk, record: usize) -> Outcome<()> {
