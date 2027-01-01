@@ -83,13 +83,10 @@ pub(super) fn values(domain: &FieldDomain) -> Vec<FieldValue> {
     }
 }
 
-pub(super) fn program(
-    rule: &Value,
+fn closed_program(
+    mut core: CoreProgram,
     classify_read: &dyn Fn(&ReadPath) -> Result<(), SkipReason>,
 ) -> Result<CoreProgram, SkipReason> {
-    let mut core = decode(rule)
-        .map_err(|_err| SkipReason::UnsupportedRuleShape)?
-        .program;
     let mut skip = None;
     core.each_op(&mut |op| {
         if skip.is_some() {
@@ -112,6 +109,16 @@ pub(super) fn program(
     }
     core.params = IdxVec::default();
     Ok(core)
+}
+
+pub(super) fn program(
+    rule: &Value,
+    classify_read: &dyn Fn(&ReadPath) -> Result<(), SkipReason>,
+) -> Result<CoreProgram, SkipReason> {
+    let core = decode(rule)
+        .map_err(|_err| SkipReason::UnsupportedRuleShape)?
+        .program;
+    closed_program(core, classify_read)
 }
 
 pub(super) fn constant(rule: &Value) -> Option<String> {
@@ -162,7 +169,7 @@ pub(super) fn law(
     let Some(kind) = kinds.get(&entry.object_type) else {
         return Err(skipped(object_type, SkipReason::UnsupportedField));
     };
-    let core = program(rule, &|path| {
+    let core = closed_program(payload.program, &|path| {
         if path.alias != entry.name {
             Err(SkipReason::LinkedRead)
         } else if !kind.fields.contains_key(&path.property) {
@@ -177,7 +184,7 @@ pub(super) fn law(
     Ok(Law {
         artifact: artifact.to_owned(),
         pointer: pointer.to_owned(),
-        id: payload.rule_id.clone(),
+        id: payload.rule_id,
         object_type: entry.object_type.clone(),
         alias: entry.name.clone(),
         program: admitted,
