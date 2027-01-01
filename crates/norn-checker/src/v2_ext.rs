@@ -22,6 +22,7 @@ mod prose;
 pub mod value_flows;
 pub(crate) use obligations::laws;
 mod view;
+mod written_fields;
 
 use flow_text::{blame, describe, release};
 
@@ -41,6 +42,7 @@ use norn_ir::v2::core::{
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet, grants_endorse};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId, SliceKey};
 use serde_json::Value;
 
@@ -50,6 +52,7 @@ use crate::ifc::v2::admission::{ActionFlows, AdmissionRefusal, ProgramFacts};
 use crate::ifc::v2::lattice::LabelCatalog;
 use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 use crate::inherited_rules::{AddedRules, RuleContracts, UnreadRule};
+use crate::judged_fields::JudgedFields;
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, RemediationHint, Span};
 
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
@@ -266,6 +269,7 @@ pub(crate) fn check_scoped(
         check_refusals(&mut site, ext, artifact, &mut refusal_owners);
         if let Some(action) = ext.get("action") {
             world.action(&mut site, payload, action, None);
+            written_fields::check(&world, &mut site, payload, &views.every());
         }
         for (index, view) in array(at(ext, "/views")).iter().enumerate() {
             world.view(
@@ -397,6 +401,8 @@ struct World {
     governed: BTreeMap<String, Vec<GovernedLaw>>,
     added: BTreeMap<String, AddedRules>,
     rules: RuleContracts,
+    judged: JudgedFields,
+    forms: BTreeMap<String, BTreeMap<String, CoreType>>,
     compared: BTreeSet<String>,
     policies: BTreeMap<String, Grants>,
     declassifies: BTreeMap<String, Grants>,
@@ -486,6 +492,14 @@ fn compared_types<'a>(
         .collect()
 }
 
+fn forms_of(object: &Value) -> impl Iterator<Item = (String, CoreType)> {
+    let fields = at(object, "/properties").as_object().into_iter().flatten();
+    fields.filter_map(|(id, field)| {
+        let form = serde_json::from_value(field.get("type")?.clone()).ok()?;
+        Some((id.clone(), form))
+    })
+}
+
 impl World {
     fn new(pool: &[&ArtifactEnvelope]) -> Self {
         let declared: Vec<_> = pool.iter().map(|a| (*a, payload_json(a))).collect();
@@ -495,6 +509,7 @@ impl World {
     fn from_declared(declared: &[(&ArtifactEnvelope, Value)]) -> Self {
         let markings = crate::markings::marking_catalog(declared.iter().map(|(a, _)| *a));
         let mut objects = BTreeMap::new();
+        let mut forms: BTreeMap<String, BTreeMap<String, CoreType>> = BTreeMap::new();
         let mut actions = BTreeMap::new();
         let mut governed: BTreeMap<String, Vec<GovernedLaw>> = BTreeMap::new();
         let mut policies = BTreeMap::new();
@@ -505,6 +520,10 @@ impl World {
                 && let Some(name) = at(object, "/name").as_str()
             {
                 objects.insert(name.to_owned(), object.clone());
+                forms
+                    .entry(name.to_owned())
+                    .or_default()
+                    .extend(forms_of(object));
                 let rules: Vec<_> = laws(payload)
                     .into_iter()
                     .map(|(_, rule)| GovernedLaw::from_value(&rule))
@@ -536,6 +555,7 @@ impl World {
             }
         }
         let rules = RuleContracts::readable(declared.iter().map(|(artifact, _)| *artifact));
+        let judged = JudgedFields::of_artifacts(declared.iter().map(|(artifact, _)| *artifact));
         let added = add_inherited(&rules, objects.keys(), &mut governed);
         let catalog = LabelCatalog::new(markings.values());
         let every = catalog.label(markings.keys()).unwrap_or_default();
@@ -581,6 +601,8 @@ impl World {
             governed,
             added,
             rules,
+            judged,
+            forms,
             compared,
             policies,
             declassifies,
