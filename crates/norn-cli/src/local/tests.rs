@@ -9,7 +9,7 @@ use super::serve_auth::{ServeAuth, StaticToken, check_auth_config, read_token_fi
 use super::serve_live::{Connection, send_live_messages};
 use super::{BootFailure, boot_durable_cell, format_refusal};
 use crate::test_support::{TempWorkspace, range, repo_root, rx};
-use norn_api::live::Outgoing;
+use norn_api::live::{Outgoing, Text};
 use norn_api::local_cell::LocalCell;
 use norn_ir::RuntimeValue;
 use norn_testkit::hegel::generators as gs;
@@ -933,8 +933,8 @@ impl Connection for SignsOut {
         self.arrived.len() < self.after
     }
 
-    fn write(&mut self, text: &str) -> bool {
-        self.arrived.push(text.to_owned());
+    fn write(&mut self, text: &Text) -> bool {
+        self.arrived.push(text.to_string());
         true
     }
 
@@ -954,7 +954,7 @@ fn nothing_arrives_after_signing_out_between_two_messages_of_a_batch() {
         let middle = before.saturating_add(renewed);
         let total = middle.saturating_add(last);
         let after = range(&tc, 0, total.saturating_add(1));
-        let message = |place: usize| Outgoing::Message(place.to_string());
+        let message = |place: usize| Outgoing::Message(place.to_string().into());
         let mut batch: Vec<_> = (0..before).map(message).collect();
         batch.push(Outgoing::Renew {
             id: "r".to_owned(),

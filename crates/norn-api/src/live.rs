@@ -8,6 +8,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::policy::{LocalActor, with_actor};
+use crate::privacy::disclosure::noting_marked_records;
 use crate::refusal::{Refusal, codes};
 use crate::route_table::{self, RouteEffect};
 use crate::runtime::{CellRuntime, HttpRequest, HttpResponse};
@@ -30,6 +31,7 @@ pub const QUIET_MS: u64 = 15;
 pub const TOO_SLOW_MS: u64 = 60_000;
 pub const TOO_SLOW: (u16, &str) = (4408, "reader too slow");
 
+const COMPRESS_FROM: usize = 256;
 const MAX_PATH: usize = 512;
 const MAX_FIELDS: usize = 128;
 const SHARED_FOR_MS: u64 = 250;
@@ -61,6 +63,7 @@ pub struct Question {
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    pub marked: bool,
 }
 
 impl Reply {
@@ -115,8 +118,55 @@ pub trait LiveCell {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text {
+    text: String,
+    unmarked: bool,
+}
+
+impl Text {
+    #[must_use]
+    pub const fn is_unmarked(&self) -> bool {
+        self.unmarked
+    }
+
+    #[must_use]
+    pub const fn may_be_compressed(&self) -> bool {
+        self.unmarked && self.text.len() >= COMPRESS_FROM
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl From<String> for Text {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            unmarked: false,
+        }
+    }
+}
+
+impl From<Text> for String {
+    fn from(message: Text) -> Self {
+        message.text
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outgoing {
-    Message(String),
+    Message(Text),
     Renew { id: String, token: String },
     Close { code: u16, reason: &'static str },
 }
@@ -156,6 +206,7 @@ fn closes(out: &[Outgoing]) -> bool {
 struct Answer {
     status: u16,
     ended: bool,
+    marked: bool,
     digest: String,
     keep: &'static str,
     at: u64,
@@ -170,7 +221,11 @@ fn short_digest(text: &str) -> String {
 impl Answer {
     fn new(reply: Reply, question: &Question, at: u64) -> Self {
         let ended = reply.refuses(403, codes::NO_ACTIVE_ACCESS);
-        let Reply { status, mut body } = reply;
+        let Reply {
+            status,
+            mut body,
+            marked,
+        } = reply;
         let mut document = Document::parse(&body);
         if let Some(fields) = &question.fields
             && let Some(document) = &mut document
@@ -180,22 +235,23 @@ impl Answer {
             document.write(&mut body);
         }
         body.shrink_to_fit();
+        let readable = document.is_some() || serde_json::from_str::<&RawValue>(&body).is_ok();
         let records = question.pathname.starts_with("/v1/objects/");
-        let keep = match document {
-            _ if status != 200 => "none",
-            Some(document) if records && !document.holds_restricted_values() => "device",
-            Some(_) | None => "memory",
+        let restricted = document.is_none_or(|document| document.holds_restricted_values());
+        let keep = match status {
+            200 if records && !restricted => "device",
+            200 => "memory",
+            _ => "none",
         };
         let scope = &question.scope;
         Self {
             status,
             ended,
+            marked: marked || restricted || status != 200,
             digest: short_digest(&format!("{scope}\n{status}\n{body}")),
             keep,
             at,
-            body: serde_json::from_str::<&RawValue>(&body)
-                .is_ok()
-                .then_some(body),
+            body: readable.then_some(body),
         }
     }
 
@@ -335,7 +391,8 @@ impl Line {
         self.held()
             .answers
             .iter()
-            .find(|answer| answer.digest == digest)
+            .filter(|answer| answer.digest == digest)
+            .max_by_key(|answer| answer.marked)
             .map(Arc::clone)
     }
 }
@@ -595,6 +652,7 @@ impl LiveReads {
             line.used.store(now, Ordering::Release);
             if let Some(latest) = held.answers.back()
                 && latest.digest == answer.digest
+                && latest.marked == answer.marked
             {
                 return Some((Arc::clone(latest), seq));
             }
@@ -671,8 +729,13 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
             headers: BTreeMap::new(),
             body: String::new(),
         };
-        let HttpResponse { status, body, .. } = self.dispatch(&request, question.actor.as_ref());
-        Reply { status, body }
+        let (HttpResponse { status, body, .. }, marked) =
+            noting_marked_records(|| self.dispatch(&request, question.actor.as_ref()));
+        Reply {
+            status,
+            body,
+            marked: marked || !question.reads_records(),
+        }
     }
 }
 
@@ -703,6 +766,12 @@ pub struct LiveSession {
 }
 
 impl Question {
+    fn reads_records(&self) -> bool {
+        self.pathname
+            .strip_prefix("/v1/objects/")
+            .is_some_and(|route| route.split('/').count() <= 2)
+    }
+
     fn likely_changed_by(&self, written: &[Written]) -> bool {
         let Some(route) = self
             .pathname
@@ -731,7 +800,9 @@ struct Subscribe {
 
 fn refused(id: Option<&str>, code: &str, message: &str) -> Vec<Outgoing> {
     vec![Outgoing::Message(
-        json!({ "type": "refused", "id": id, "code": code, "message": message }).to_string(),
+        json!({ "type": "refused", "id": id, "code": code, "message": message })
+            .to_string()
+            .into(),
     )]
 }
 
@@ -856,7 +927,7 @@ impl LiveSession {
         let access = json!({ "type": "access", "scope": &*self.scope, "model": rules.model });
         self.rules = Some(rules);
         if self.changes {
-            vec![Outgoing::Message(access.to_string())]
+            vec![Outgoing::Message(access.to_string().into())]
         } else {
             Vec::new()
         }
@@ -871,7 +942,7 @@ impl LiveSession {
         let kind = message.get("type").and_then(Value::as_str);
         if self.changes && kind == Some("confirmed") {
             self.asked = false;
-            let ask = self.sent(0).map(str::to_owned);
+            let ask = self.sent(0).map(|ask| Text::from(ask.to_owned()));
             return ask.map(Outgoing::Message).into_iter().collect();
         }
         let Some(id) = message
@@ -938,9 +1009,9 @@ impl LiveSession {
             return out;
         }
         let id = quoted(id);
-        out.push(Outgoing::Message(format!(
-            r#"{{"type":"caughtUp","id":{id}}}"#
-        )));
+        out.push(Outgoing::Message(
+            format!(r#"{{"type":"caughtUp","id":{id}}}"#).into(),
+        ));
         out
     }
 
@@ -1005,7 +1076,9 @@ impl LiveSession {
             && out.is_empty()
             && let Some(held) = &subscription.sent
         {
-            out.push(Outgoing::Message(held.change(&id, &held.digest, "[]")));
+            out.push(Outgoing::Message(
+                held.change(&id, &held.digest, "[]").into(),
+            ));
         }
         self.subscriptions.insert(id, subscription);
         out
@@ -1046,9 +1119,11 @@ impl LiveSession {
                 .map(|ops| answer.change(id, &held.digest, &ops)),
             Some(_) | None => None,
         };
-        vec![Outgoing::Message(
-            ops.unwrap_or_else(|| answer.snapshot(id, self.changes)),
-        )]
+        let marked = answer.marked || (ops.is_some() && sent.is_some_and(|held| held.marked));
+        vec![Outgoing::Message(Text {
+            text: ops.unwrap_or_else(|| answer.snapshot(id, self.changes)),
+            unmarked: !marked,
+        })]
     }
 
     pub fn begin_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
@@ -1147,9 +1222,9 @@ impl LiveSession {
             if again || (long && !behind.told) {
                 behind.told = true;
                 let (id, since) = (quoted(id), behind.since);
-                out.push(Outgoing::Message(format!(
-                    r#"{{"type":"behind","id":{id},"since":{since}}}"#
-                )));
+                out.push(Outgoing::Message(
+                    format!(r#"{{"type":"behind","id":{id},"since":{since}}}"#).into(),
+                ));
             }
         }
     }
@@ -1233,9 +1308,9 @@ impl LiveSession {
         let mut out = self.update_where((reads, cell), Ask::Now, |_| true);
         self.tell_behind(cell, true, &mut out);
         if self.changes && !self.behind() && !closes(&out) {
-            out.push(Outgoing::Message(format!(
-                r#"{{"type":"current","at":{at}}}"#
-            )));
+            out.push(Outgoing::Message(
+                format!(r#"{{"type":"current","at":{at}}}"#).into(),
+            ));
         }
         out
     }

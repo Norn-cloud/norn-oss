@@ -60,7 +60,7 @@ disclosure_types! {
     #[derive(Debug, Clone, PartialEq, Serialize)] #[serde(rename_all = "camelCase")]
     pub struct DisclosedRow { object_type: String, id: String, fields: BTreeMap<String, DisclosedField> }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct KeptTotal { pub listed: u64, pub held: u64 }
+    pub struct KeptTotal { pub listed: u64, pub held: u64, pub marked: bool }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum TotalState { Counted(KeptTotal), Counting, NotKept }
     #[derive(Debug, Clone)]
@@ -119,22 +119,29 @@ impl<E: SqlEngine> HostStore<E> {
                 role: DisclosureRole::Read,
             };
             let mut decided = Vec::with_capacity(groups.len());
+            let mut marked = false;
             for (group, records) in groups {
                 let (counted, values) = reads(&group.object_type, &group.scope);
                 let known = projection.permits_group(&group)?;
                 let held = held.contains(&group.object_type);
-                decided.push((records, known && counted && !held, known && values && held));
+                let (listed, held) = (known && counted && !held, known && values && held);
+                marked |= (listed || held) && !group.markings.is_empty();
+                decided.push((records, listed, held));
             }
             let total = |permitted: fn(&(u64, bool, bool)) -> bool| {
                 crate::kept_count::permitted_records(
                     decided.iter().map(|group| (group.0, permitted(group))),
                 )
             };
-            Ok(total(|group| group.1)
-                .zip(total(|group| group.2))
-                .map_or(TotalState::NotKept, |(listed, held)| {
-                    TotalState::Counted(KeptTotal { listed, held })
-                }))
+            let totals = total(|group| group.1).zip(total(|group| group.2));
+            let Some((listed, held)) = totals else {
+                return Ok(TotalState::NotKept);
+            };
+            Ok(TotalState::Counted(KeptTotal {
+                listed,
+                held,
+                marked,
+            }))
         })
     }
     pub fn classified_for_read<'r>(
