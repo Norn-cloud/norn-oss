@@ -144,7 +144,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )?;
         rows.into_iter()
             .map(|row| {
-                let seq = to_u64(SqlRow(row).get(0)?, "seq")?;
+                let stored = Some(SqlRow(row).get(0)?);
+                let seq = crate::history_selection::decode_high_water(stored, MAX_SAFE_INTEGER)
+                    .ok_or(CellError::OutOfRange("seq"))?;
                 let found = self.ledger_page(seq.saturating_sub(1), 1)?;
                 let ended = found
                     .first()

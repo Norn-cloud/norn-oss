@@ -31,7 +31,7 @@ fn wall_clock_secs() -> u64 {
 }
 
 pub(super) struct LiveHub {
-    room: Arc<LiveRoom<Arc<Outbox>>>,
+    room: Arc<LiveRoom<Outbox>>,
     resolver: Arc<PrincipalResolver>,
     began: Instant,
 }
@@ -257,6 +257,22 @@ pub(super) fn open_live_socket(
             "close an existing live socket before opening another",
         ));
     };
+    if let Err(refusal) = complete_handshake(stream, &accept, protocol) {
+        inbox.end(1000, "done");
+        return Err(refusal);
+    }
+    Ok(LiveSocket {
+        seat,
+        inbox,
+        outbox,
+    })
+}
+
+fn complete_handshake(
+    stream: &mut TcpStream,
+    accept: &str,
+    protocol: Option<&str>,
+) -> Result<(), HttpResponse> {
     let proto_line = protocol.map_or_else(String::new, |protocol| {
         format!("sec-websocket-protocol: {protocol}\r\n")
     });
@@ -264,7 +280,6 @@ pub(super) fn open_live_socket(
         "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n{proto_line}\r\n"
     );
     if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
-        inbox.end(1000, "done");
         return Err(synthetic_refusal(
             500,
             "host.io",
@@ -273,11 +288,7 @@ pub(super) fn open_live_socket(
             "client disconnected during upgrade",
         ));
     }
-    Ok(LiveSocket {
-        seat,
-        inbox,
-        outbox,
-    })
+    Ok(())
 }
 
 struct Hangup(TcpStream);
@@ -575,32 +586,23 @@ fn write_ws_frame(
     [first, second]: [IoSlice<'_>; 2],
 ) -> std::io::Result<()> {
     let length = first.len().saturating_add(second.len());
-    let mut head = Vec::with_capacity(10);
-    head.push(0x80 | (opcode & 0x0f));
+    let mut frame = Vec::with_capacity(length.saturating_add(10));
+    frame.push(0x80 | (opcode & 0x0f));
     if let Ok(len) = u8::try_from(length)
         && len <= 125
     {
-        head.push(len);
+        frame.push(len);
     } else if let Ok(len) = u16::try_from(length) {
-        head.push(126);
-        head.extend_from_slice(&len.to_be_bytes());
+        frame.push(126);
+        frame.extend_from_slice(&len.to_be_bytes());
     } else {
         let len = u64::try_from(length).unwrap_or(u64::MAX);
-        head.push(127);
-        head.extend_from_slice(&len.to_be_bytes());
+        frame.push(127);
+        frame.extend_from_slice(&len.to_be_bytes());
     }
-    let mut parts = [IoSlice::new(&head), first, second];
-    let mut left = parts.as_mut_slice();
-    IoSlice::advance_slices(&mut left, 0);
-    while !left.is_empty() {
-        match stream.write_vectored(left) {
-            Ok(0) => return Err(ErrorKind::WriteZero.into()),
-            Ok(written) => IoSlice::advance_slices(&mut left, written),
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
+    frame.extend_from_slice(&first);
+    frame.extend_from_slice(&second);
+    stream.write_all(&frame)
 }
 
 fn write_ws_close(stream: &mut TcpStream, code: u16, reason: &str) -> std::io::Result<()> {
