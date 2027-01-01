@@ -240,11 +240,7 @@ enum Rehome {
     Move(HomeCertificate),
 }
 
-fn rehome(
-    probe: HomeProbe,
-    from: &str,
-    wanted: &HomeCertificate,
-) -> Rehome {
+fn rehome(probe: HomeProbe, from: &str, wanted: &HomeCertificate) -> Rehome {
     if probe.certified {
         return Rehome::Standing;
     }
@@ -560,12 +556,7 @@ impl RivetForkHost {
         self.seat((name, actor_id), world, written(&paper)?).await
     }
 
-    async fn seat(
-        &self,
-        actor: (&str, &str),
-        world: Option<&str>,
-        paper: String,
-    ) -> Result<()> {
+    async fn seat(&self, actor: (&str, &str), world: Option<&str>, paper: String) -> Result<()> {
         let after: HomeProbe = self.ask(actor, HOME_PATH, Some(paper)).await?;
         let due = if world.is_some() { "preview" } else { "main" };
         ensure!(
@@ -652,10 +643,7 @@ impl RivetForkHost {
                 continue;
             }
             known.settled.remove(&main.actor_id);
-            match self
-                .tidy_forks(&scope, present, known, &mut swept)
-                .await
-            {
+            match self.tidy_forks(&scope, present, known, &mut swept).await {
                 Ok(Some(settled)) => {
                     known.settled.insert(main.actor_id.clone(), settled);
                 }
@@ -720,12 +708,9 @@ impl RivetForkHost {
             if only.is_some_and(|only| only != &scope) {
                 continue;
             }
-            let wanted = self.signer.certificate(
-                &self.namespace,
-                &actor.actor_id,
-                &scope,
-                world.as_deref(),
-            );
+            let wanted =
+                self.signer
+                    .certificate(&self.namespace, &actor.actor_id, &scope, world.as_deref());
             let asked = self.rehome_one((name, &actor.actor_id), from, wanted, apply);
             match tokio::time::timeout(ONE_CELL, asked)
                 .await
@@ -1505,15 +1490,7 @@ mod laws {
         ensure!(discarded.stage == Stage::Discarded);
         ensure!(discarded.creator == creator);
         let steps = engine.order_steps.lock().await.clone();
-        ensure!(
-            steps
-                == vec![
-                    Step::Request,
-                    Step::Ready,
-                    Step::Discard,
-                    Step::Discarded
-                ]
-        );
+        ensure!(steps == vec![Step::Request, Step::Ready, Step::Discard, Step::Discarded]);
         ensure!(engine.cells.lock().await.len() == 1);
         server.abort();
         Ok(())

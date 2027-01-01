@@ -571,9 +571,10 @@ impl Home {
             commits: commits(ctx).await?,
             current: Some(
                 certified
-                    && paper.as_ref().zip(trust()).is_some_and(|(paper, trust)| {
-                        paper.signer(trust) == Some(Signer::Current)
-                    }),
+                    && paper
+                        .as_ref()
+                        .zip(trust())
+                        .is_some_and(|(paper, trust)| paper.signer(trust) == Some(Signer::Current)),
             ),
             paper,
         }))
@@ -603,7 +604,11 @@ fn standing(facts: Facts) -> Standing {
     }
 }
 
-fn offer(trust: &HomeTrust, held: Option<&HomeCertificate>, raw: &[u8]) -> Option<(Offer, HomeCertificate)> {
+fn offer(
+    trust: &HomeTrust,
+    held: Option<&HomeCertificate>,
+    raw: &[u8],
+) -> Option<(Offer, HomeCertificate)> {
     if let Ok(order) = serde_json::from_slice::<HomeMove>(raw) {
         return order
             .replaces(trust, held)
@@ -709,8 +714,8 @@ mod laws {
     use tokio::sync::Mutex;
 
     use super::{
-        HomeCertificate, HomeMove, HomeTrust, Kind, Lineage, Paper, Place, SCHEMA, Stored, accepted,
-        read_home_row,
+        HomeCertificate, HomeMove, HomeTrust, Kind, Lineage, Paper, Place, SCHEMA, Stored,
+        accepted, read_home_row,
     };
 
     const DEPLOYMENT: &str = "prod";
@@ -1134,8 +1139,15 @@ mod laws {
             };
             let cert = incoming_certs.get(incoming_idx).context("incoming cert")?;
             let raw = serde_json::to_string(cert)?.into_bytes();
-            let actual =
-                accepted(Some(trust), place, &current, case.chain, case.enforced, &raw).is_some();
+            let actual = accepted(
+                Some(trust),
+                place,
+                &current,
+                case.chain,
+                case.enforced,
+                &raw,
+            )
+            .is_some();
             let existing_allowed = matches!(
                 case.existing,
                 ExistingCert::Missing | ExistingCert::OwnCurrent | ExistingCert::OwnPrevious
