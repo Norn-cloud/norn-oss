@@ -1015,7 +1015,7 @@ mod tests {
                 ("keys.is_empty()", "false"),
                 ("keys.len() > MAX_PROJECTION_KEYS", "false"),
                 ("!valid_projection_key(ty, id)", "false"),
-                ("self.head_commit_seq().ok_or_else(unavailable)?", "0"),
+                ("head.map_err(|_err| unavailable())?", "0"),
                 ("rules.model.ok_or_else(unavailable)?", "0"),
                 ("rules.policy.ok_or_else(unavailable)?", "other"),
                 (
