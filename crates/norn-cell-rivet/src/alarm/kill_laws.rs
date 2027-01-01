@@ -65,6 +65,14 @@ impl World {
         }
     }
 
+    fn restarted(&self) -> Self {
+        Self {
+            start: self.start,
+            facts: std::sync::Mutex::new(std::mem::take(&mut *self.facts())),
+            ..Self::new()
+        }
+    }
+
     fn facts(&self) -> MutexGuard<'_, Facts> {
         self.facts.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -412,6 +420,7 @@ async fn one_life(plan: Plan, kill_at: usize, refuse_at: usize) -> Result<(usize
     };
     let wait = engine.saturating_sub(world.time());
     sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
+    let world = Arc::new(world.restarted());
     let mut tasks = JoinSet::new();
     let _alarm = begin(&world, &mut tasks).await?;
     let wait = end.saturating_sub(world.time()).saturating_add(5 * SECOND);
