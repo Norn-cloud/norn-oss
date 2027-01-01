@@ -17,7 +17,19 @@ const ACTION_WRITES: &str = "/payload/extensions/norn.v2~11.0.0/action/writes";
 fn compile_and_check(
     source: &str,
 ) -> ResultOf<(Vec<ArtifactEnvelope>, Vec<norn_checker::Diagnostic>)> {
-    let docs = documents(source)?;
+    let v2::Outcome::Ok(output) =
+        v2::compile_source("/fixture.ts", source, &v2::Options::default())
+            .map_err(|e| format!("{e:?}"))?
+    else {
+        return Err("fixture rejected".into());
+    };
+    let docs = v2::envelopes(
+        &output,
+        &EnvelopeOptions {
+            source_path: "fixture.ts".to_owned(),
+            ..EnvelopeOptions::default()
+        },
+    )?;
     let (_, artifacts, _) = installable(docs)?;
     let registry = BTreeSet::new();
     let context = EntityArtifactSetContext {
