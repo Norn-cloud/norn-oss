@@ -1638,7 +1638,7 @@ impl Shelf {
     }
 
     fn segment_id(&mut self) -> String {
-        self.segments += 1;
+        self.segments = self.segments.saturating_add(1);
         format!("seg-{}", self.segments)
     }
 
@@ -1654,7 +1654,7 @@ impl Shelf {
 
     async fn write(&mut self, doc: &SearchDocument) {
         let encoded = SegmentBuilder::build(
-            &self.segment_id(),
+            self.segment_id(),
             AnalyzerPin::default(),
             Some(default_embedding_pin()),
             std::slice::from_ref(doc),
@@ -1701,7 +1701,7 @@ impl Shelf {
             let decoded = EncodedSegment::decode_from_bytes(bytes.to_vec()).expect("decode");
             let (block, _entry) = decoded
                 .toc
-                .find_block(BlockKind::DocMeta, &doc_meta_label())
+                .find_block(BlockKind::DocMeta, doc_meta_label())
                 .expect("document block");
             let metas: DocMetaBlock = decoded.decode_block_json(block).expect("documents");
             for meta in metas.docs {
