@@ -5,7 +5,7 @@ mod indexed_grid;
 pub mod lineage;
 mod snapshot;
 
-pub(crate) use snapshot::{StoreState, locked, locked_store, version_of};
+pub(crate) use snapshot::{StoreState, Version, locked, locked_store, version_of};
 
 use crate::{
     authz::{
@@ -329,7 +329,7 @@ pub(crate) struct Scan {
     pub(crate) listed: Vec<DisclosedListed>,
     pub(crate) quarantined: u64,
     pub(crate) exhausted: bool,
-    version: (u64, Option<(u64, u64)>),
+    version: Version,
 }
 
 pub(crate) fn permitted<E: SqlEngine>(
@@ -385,7 +385,7 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
     actor: &str,
     ceiling: Option<&BTreeSet<String>>,
     seen: Vec<(bool, ObjectRecord)>,
-    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    start: &mut Option<Version>,
 ) -> Result<RowDisclosures, Refusal> {
     locked_store(host, access, start, |store, reader| {
         let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
@@ -529,7 +529,7 @@ fn kept_total_within<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
-    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    start: &mut Option<Version>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<TotalState, Refusal> {
     locked_store(host, access, start, |store, reader| {
@@ -634,7 +634,7 @@ fn quarantine_count_within<E: SqlEngine>(
 }
 
 type ScanContext<'scan, 'request, E> = (
-    &'scan mut Option<(u64, Option<(u64, u64)>)>,
+    &'scan mut Option<Version>,
     &'scan mut RowVisibilityCache<'request, E>,
 );
 
@@ -798,7 +798,9 @@ pub fn get_object_query_within<E: SqlEngine>(
             &Cursor::actor_digest(&actor),
         ],
     )?;
-    let mut start = cursor.as_ref().map(|cursor| (cursor.c, cursor.r));
+    let mut start = cursor
+        .as_ref()
+        .map(|cursor| Version::told_by((cursor.c, cursor.r)));
     let mut visibility_cache = RowVisibilityCache::new(host, access, &actor);
     let full = query.needs_full_scan();
     if full
@@ -846,7 +848,7 @@ pub fn get_object_query_within<E: SqlEngine>(
         (&mut start, &mut visibility_cache),
     )?;
     if let Some(cursor) = &cursor
-        && (cursor.c, cursor.r) != scan.version
+        && (cursor.c, cursor.r) != scan.version.told()
     {
         return Err(snapshot_moved());
     }
@@ -900,8 +902,8 @@ fn finish_scan_page<E: SqlEngine>(
             q: digest,
             s: Cursor::scope_digest(&host.scope().key()),
             a: Cursor::actor_digest(actor),
-            c: scan.version.0,
-            r: scan.version.1,
+            c: scan.version.commit,
+            r: scan.version.revision,
             p: if full {
                 Cursor::row_digest(last.id())
             } else {
