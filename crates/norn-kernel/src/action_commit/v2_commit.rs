@@ -605,7 +605,7 @@ mod tests {
             attempt(|attempt| {
                 let slot = CallSlot::of(&record.action_id, &record.turn)
                     .read(attempt, &host)?
-                    .resolve(&host, &opening, &delta)?;
+                    .resolve(&host, &opening, &delta, &delta)?;
                 let slot = if generated { slot.generated() } else { slot };
                 check_v2_commit(&V2CommitPlan {
                     host: &host,
@@ -724,7 +724,7 @@ mod tests {
             attempt(|attempt| {
                 let slot = CallSlot::of("t.pay", "t1")
                     .read(attempt, &host)?
-                    .resolve(&host, &opening, &delta)?;
+                    .resolve(&host, &opening, &delta, &delta)?;
                 let value = (1..levels).fold(RuntimeValue::Null, |value, _| {
                     RuntimeValue::Array(vec![value])
                 });

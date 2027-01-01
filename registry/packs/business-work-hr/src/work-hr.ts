@@ -17,7 +17,7 @@ const code = Norn.ref("core.code")
 const instant = Norn.ref("core.time.instant")
 const date = Norn.ref("iso8601.date")
 const money = Norn.decimal(6)
-const netPay = Norn.ref("core.money_amount", { unitSource: ["currency"], additivity: { kind: "additive" } })
+const netPay = Norn.decimal(6, { currency: "currency", additivity: { kind: "additive" } })
 const hours = Norn.decimal(4, { unit: { system: "ucum", code: "h" }, additivity: { kind: "additive" } })
 const leaveDays = Norn.decimal(4, { unit: { system: "ucum", code: "d" }, additivity: { kind: "additive" } })
 
@@ -153,7 +153,7 @@ const PayrollRunFields = Schema.Struct({
   due_at: Norn.ref("iso8601.timestamp"),
   quantity: Norn.ref("core.quantity"),
   unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
-  currency: Schema.NullOr(code),
+  currency: Schema.NullOr(Norn.ref("iso4217.currency_code")),
   prepared_by: Schema.String,
   approved_by: Schema.String,
 })
@@ -226,7 +226,7 @@ export const Payslip = Norn.type({
     commission_amount: money,
     advance_recovery_amount: money,
     amount: netPay,
-    currency: code,
+    currency: Norn.ref("iso4217.currency_code"),
     due_date: date,
     status: Schema.Literals(["draft", "approved", "paid"]),
   }),
