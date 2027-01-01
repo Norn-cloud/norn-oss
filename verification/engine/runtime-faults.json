@@ -735,13 +735,8 @@
           "edits": [
             {
               "path": "crates/norn-cell/src/search/ranking.rs",
-              "before": "return Ok(dense.count_shared(allowed));",
-              "after": "return Ok(dense.count());"
-            },
-            {
-              "path": "crates/norn-cell/src/search/ranking.rs",
-              "before": "count.saturating_add(u64::from(allowed.contains(*ordinal)))",
-              "after": "count.saturating_add(1 | u64::from(allowed.contains(*ordinal)))"
+              "before": "return Ok(dense.count_shared(allowed));\n        }\n        let mut count = 0_u64;\n        self.each(|ordinals| {\n            for ordinal in ordinals {\n                count = count.saturating_add(u64::from(allowed.contains(*ordinal)));",
+              "after": "return Ok(dense.count());\n        }\n        let mut count = 0_u64;\n        self.each(|ordinals| {\n            for ordinal in ordinals {\n                count = count.saturating_add(1 | u64::from(allowed.contains(*ordinal)));"
             }
           ]
         },
@@ -790,7 +785,14 @@
               "path": "crates/norn-cell/src/search/segment_reader.rs",
               "before": "if actual != entry.toc_sha256 {",
               "after": "if actual != entry.toc_sha256 && header.is_empty() {"
-            },
+            }
+          ]
+        },
+        "accept-unverified-page-bytes": {
+          "suite": "search",
+          "test": "corrupt_posting_block_fails_closed_with_digest_mismatch",
+          "failure": "tampered segment bytes must fail verification",
+          "edits": [
             {
               "path": "crates/norn-cell/src/search/packed.rs",
               "before": "|| *expected != *actual {",

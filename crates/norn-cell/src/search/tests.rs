@@ -1465,7 +1465,7 @@ fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
                     .await;
                 assert!(
                     matches!(answer, Err(SearchError::DigestMismatch { .. })),
-                    "byte {at}: {answer:?}"
+                    "tampered segment bytes must fail verification, byte {at}: {answer:?}"
                 );
                 assert!(reader.stats().corrupt_rejections >= 1);
             }
