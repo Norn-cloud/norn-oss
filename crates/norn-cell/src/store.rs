@@ -1638,9 +1638,11 @@ impl<E: SqlEngine> HostStore<E> {
             .with_quantity_boundary(self.quantity_boundary.get())
     }
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
+        self.unshared_reader().with_shared_reads(&self.shared_reads)
+    }
+    pub(crate) fn unshared_reader(&self) -> HostReader<'_, E> {
         self.verifier()
             .with_record_proofs(&self.record_proofs)
-            .with_shared_reads(&self.shared_reads)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
     }
     #[must_use]
