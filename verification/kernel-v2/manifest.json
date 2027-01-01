@@ -183,7 +183,7 @@
       "crates/norn-cell/src/federation/actor.rs": "98745f1e6a48cebcd003c1aa5fcf444903de70b449c7eb3f2fa851a5263a58a5",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "b23bcb3e525feb2f171c8b7119b94e3a9c7ee926b36132bda533c28b9f7af56d",
+      "crates/norn-cell-rivet/src/actor.rs": "09aa7a83196beb550adf0c723f42dad77a919e1cac41e57ee3c66a533429f420",
       "crates/norn-cell-rivet/src/config.rs": "247cf5df155602c1f140322cb03fa24dc2b539b14d5255b25065034343644d9f",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -206,7 +206,7 @@
       "crates/norn-cell/src/due_retry.rs": "df645ad4351fe3bbf4e8124770e4cd5a377362d7a50c07c51726a524dd9f4eb7",
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "e5265393c3bc37bad97afea5d7a4cc2d9a3e27c1a5da4159de389ae571e452cd",
-      "crates/norn-cell-rivet/src/alarm.rs": "18e4c1b497f03da5413f81b7c43e2db102e8e207a3adfec561eb0c394b8d769d",
+      "crates/norn-cell-rivet/src/alarm.rs": "c3b1f315f6a109da92534e6661aff9b5c0622fbecd3ca6f5d4c9554bc99a80ee",
       "crates/norn-api/src/actions/timers.rs": "b3ea82e3733f7b868be70486b5ea00bf9e253aea9981e070131a05b5d896b254",
       "crates/norn-cell/src/host/helpers.rs": "5745f43a35daaeb02f16b5f49d3ac346e5f3fe828aea0704d6eec0fd7c305782",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0"

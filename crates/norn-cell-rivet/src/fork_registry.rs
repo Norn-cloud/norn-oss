@@ -49,8 +49,7 @@ impl ForkOrder {
         };
         let keep = self
             .keep_until_ms
-            .map(|at| at.to_be_bytes().to_vec())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |at| at.to_be_bytes().to_vec());
         sealed(&[
             DOMAIN,
             self.deployment.as_bytes(),

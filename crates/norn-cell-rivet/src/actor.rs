@@ -420,6 +420,15 @@ impl CellActor {
                 }
             };
         }
+        self.serve_people(ctx, main, req).await
+    }
+
+    async fn serve_people(
+        self: &Arc<Self>,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        mut req: Request,
+    ) -> ActorHttpResponse {
         let method = req.method().as_str().to_owned();
         let raw_path = req.uri().path().to_owned();
         let query = req.uri().query().unwrap_or_default().to_owned();

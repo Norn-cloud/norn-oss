@@ -579,10 +579,6 @@ impl Alarm {
         Ok(())
     }
 
-    pub(crate) async fn resync<A: Actor>(&self, ctx: &Ctx<A>, main: &MainExecution) -> Result<()> {
-        self.resync_on(&self.host(ctx, main), None).await
-    }
-
     pub(crate) async fn resync_after_write<A: Actor>(
         &self,
         ctx: &Ctx<A>,
