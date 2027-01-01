@@ -4123,7 +4123,7 @@
           "mode": "proof",
           "faults": {}
         },
-        "skipping_is_exact": {
+        "sweep_is_exact": {
           "mode": "proof",
           "faults": {
             "search-model-skip-below-the-bound": {
@@ -4132,6 +4132,10 @@
               "after": "bound(row) - 1"
             }
           }
+        },
+        "skipping_is_exact": {
+          "mode": "proof",
+          "faults": {}
         },
         "withheld_match_is_absent": {
           "mode": "proof",
