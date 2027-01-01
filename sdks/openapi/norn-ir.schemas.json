@@ -5701,7 +5701,7 @@
     },
     "InterfaceLink": {
       "additionalProperties": false,
-      "description": "One required link of an interface: every implementing type has a link\nwith this id whose target and cardinality narrow the requirement's.\n\nA requirement names no inverse and no link properties: an interface is a\nread contract on the implementing type, and cannot add members to the\ntarget.",
+      "description": "One required link of an interface: every implementing type has a link\nwith this id whose target and cardinality narrow the requirement's.\n\nA requirement names no link properties: an interface is a read contract\non the implementing type, and cannot add members to the target.",
       "properties": {
         "cardinality": {
           "$ref": "#/$defs/LinkCardinality",
@@ -5713,6 +5713,10 @@
         "id": {
           "$ref": "#/$defs/LinkId",
           "description": "Unique id among the interface's requirements; never contains `__`."
+        },
+        "inverse": {
+          "$ref": "#/$defs/LinkId",
+          "description": "The role of the target that lists the sources of this link. An\nimplementing link that names no inverse has this one. It adds no\nmember to the target."
         },
         "target": {
           "$ref": "#/$defs/ObjectTypeName",
