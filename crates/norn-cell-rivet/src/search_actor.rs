@@ -604,23 +604,30 @@ impl SearchActorService {
                     Err(err) => search_error_response(&err),
                 }
             }
-            ("GET", "/v2/search/manifest") => match self.load_manifest().await {
-                Ok(Some(loaded)) => json_rivet_response(
-                    200,
-                    json!({
-                        "manifest": without_records(loaded.manifest),
-                        "sha256": loaded.sha256,
-                        "eTag": loaded.version.e_tag,
-                    })
-                    .to_string(),
-                ),
-                Ok(None) => json_refusal_rivet_response(
-                    404,
-                    "search.manifest_not_found",
-                    "no search manifest exists for this tenant",
-                ),
-                Err(err) => search_error_response(&err),
-            },
+            ("POST", "/v2/search/index") if !body.is_empty() => json_refusal_rivet_response(
+                400,
+                "search.invalid_request",
+                "the search index reads its workspace itself; send this request without a body",
+            ),
+            ("GET", "/v2/search/manifest") | ("POST", "/v2/search/index") => {
+                match self.load_manifest().await {
+                    Ok(Some(loaded)) => json_rivet_response(
+                        200,
+                        json!({
+                            "manifest": without_records(loaded.manifest),
+                            "sha256": loaded.sha256,
+                            "eTag": loaded.version.e_tag,
+                        })
+                        .to_string(),
+                    ),
+                    Ok(None) => json_refusal_rivet_response(
+                        404,
+                        "search.manifest_not_found",
+                        "no search manifest exists for this tenant",
+                    ),
+                    Err(err) => search_error_response(&err),
+                }
+            }
             _ => json_refusal_rivet_response(
                 404,
                 "search.route_not_found",
@@ -1491,7 +1498,12 @@ impl Actor for SearchActor {
             Ok(actor) => actor,
             Err(refused) => return Ok((*refused).into()),
         };
-        if req.uri().path() != "/v2/search/query" {
+        let follows = match req.uri().path() {
+            "/v2/search/query" => true,
+            "/v2/search/index" => req.body().is_empty(),
+            _ => false,
+        };
+        if !follows {
             let compacts = req.uri().path() == "/v2/search/compact";
             let _following = if compacts {
                 Some(self.turns.follow.lock().await)
@@ -1504,7 +1516,7 @@ impl Actor for SearchActor {
             let (code, message) = match behind {
                 Behind::StillCatchingUp => (
                     "search.catching_up",
-                    "the search index is catching up with the latest saves; send the search again",
+                    "the search index is catching up with the latest saves; send the request again",
                 ),
                 Behind::Failed => (
                     "search.index_unavailable",

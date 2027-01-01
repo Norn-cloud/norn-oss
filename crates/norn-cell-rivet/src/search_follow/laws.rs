@@ -343,16 +343,14 @@ async fn every_stop(before: &[Save], after: &[Save], later: &[Save]) -> Result<u
 
 type Plan = (Vec<Save>, Vec<Save>);
 
-fn every_plan(plans: Vec<Plan>, later: &[Save]) -> Result<()> {
-    let mut stops = 0_usize;
-    crate::check_oracle(plans, |(before, after)| {
-        stops = stops.saturating_add(now(every_stop(&before, &after, later))?);
-        anyhow::Ok(())
-    })?;
-    crate::check_oracle([stops], |stops| {
-        ensure!(stops > 500, "only {stops} stops");
-        anyhow::Ok(())
-    })
+fn stop_everywhere(stops: &mut usize, (before, after): &Plan, later: &[Save]) -> Result<()> {
+    *stops = stops.saturating_add(now(every_stop(before, after, later))?);
+    Ok(())
+}
+
+fn enough(stops: usize) -> Result<()> {
+    ensure!(stops > 500, "only {stops} stops");
+    Ok(())
 }
 
 fn short_plans() -> Vec<Plan> {
@@ -375,17 +373,29 @@ fn short_plans() -> Vec<Plan> {
 
 #[test]
 fn an_index_stopped_at_any_call_follows_its_cell_after_another_save() -> Result<()> {
-    every_plan(short_plans(), &[Save::Put(1)])
+    let mut stops = 0_usize;
+    crate::check_oracle(short_plans(), |plan| {
+        stop_everywhere(&mut stops, &plan, &[Save::Put(1)])
+    })?;
+    enough(stops)
 }
 
 #[test]
 fn an_index_stopped_at_any_call_follows_its_cell_after_new_definitions() -> Result<()> {
-    every_plan(short_plans(), &[Save::NewDefinitions])
+    let mut stops = 0_usize;
+    crate::check_oracle(short_plans(), |plan| {
+        stop_everywhere(&mut stops, &plan, &[Save::NewDefinitions])
+    })?;
+    enough(stops)
 }
 
 #[test]
 fn an_index_stopped_at_any_call_follows_its_cell_after_a_restore() -> Result<()> {
-    every_plan(short_plans(), &[Save::Restore(1), Save::Put(2)])
+    let mut stops = 0_usize;
+    crate::check_oracle(short_plans(), |plan| {
+        stop_everywhere(&mut stops, &plan, &[Save::Restore(1), Save::Put(2)])
+    })?;
+    enough(stops)
 }
 
 #[test]
@@ -411,7 +421,9 @@ fn an_index_stopped_while_its_files_are_merged_follows_its_cell_again() -> Resul
         (many(0, 20).collect(), restored.collect()),
         (many(0, 4).collect(), lost.to_vec()),
     ];
-    every_plan(plans, &[])
+    let mut stops = 0_usize;
+    crate::check_oracle(plans, |plan| stop_everywhere(&mut stops, &plan, &[]))?;
+    enough(stops)
 }
 
 #[test]

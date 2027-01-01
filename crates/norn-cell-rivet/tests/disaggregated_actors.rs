@@ -118,7 +118,7 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
             assert!(parse_route_target(path, query).is_err(), "{path}?{query}");
         }
     }
-    for path in ["/v2/search/compact", "/v2/analytics/range"] {
+    for path in ["/v2/search/index", "/v2/analytics/range"] {
         assert!(parse_route_target(path, "orgId=manifest.json&environmentId=prod").is_err());
     }
     for bad_path in [
@@ -1668,7 +1668,8 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         ("viewer", "query", "prod", true),
         ("viewer", "compact", "prod", false),
         ("admin", "compact", "prod", true),
-        ("admin", "index", "prod", false),
+        ("viewer", "index", "prod", false),
+        ("admin", "index", "prod", true),
         ("admin", "query", "dev", false),
         ("admin", "unknown", "prod", false),
         ("admin", "projections", "prod", false),

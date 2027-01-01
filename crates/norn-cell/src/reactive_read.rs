@@ -9,7 +9,7 @@ use crate::codec::{DecodeContext, ValueOwner, decode_stored_value};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::reactive::{BudgetedIdentityRead, BudgetedRead, DecodeBudget, Dependency};
-use crate::read::{HostReader, ObjectRecord, query_expressions, read_projection, to_u64};
+use crate::read::{HostReader, IdPage, ObjectRecord, query_expressions, read_projection, to_u64};
 
 const IDENTITY_QUERY_BYTES: u64 = 48;
 const IDENTITY_ROW_BYTES: u64 = 64;
@@ -343,7 +343,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         limit: usize,
         budget: &mut DecodeBudget,
     ) -> Result<Option<Vec<ObjectRecord>>, CellError> {
-        let ids = self.type_ids_after(world, object_type, None, limit)?;
+        let ids = self.type_ids_after(world, object_type, IdPage::After(None, limit))?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             match self.object_with_budget(world, object_type, &id, budget)? {

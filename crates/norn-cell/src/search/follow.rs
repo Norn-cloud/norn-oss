@@ -6,12 +6,24 @@ use serde::{Deserialize, Serialize};
 use super::types::SearchDocument;
 use crate::disclosure::CallerAuthority;
 use crate::engine::SqlEngine;
+use crate::read::IdPage;
 use crate::{CellError, HostReader, HostStore, MAIN_WORLD, ObjectRecord};
 
 const RECORDS_TOGETHER: usize = 32;
 const BYTES_PER_RECORD: usize = 262_144;
 const RECEIPTS_TOGETHER: usize = 32;
 const FILTER_BYTES: usize = 256;
+const BYTES_AROUND_A_RECORD: usize = 256;
+
+fn written(text: &str) -> usize {
+    text.bytes().fold(3, |sum, byte| {
+        sum.saturating_add(match byte {
+            b'"' | b'\\' => 2,
+            0..=31 => 6,
+            _ => 1,
+        })
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,7 +139,7 @@ impl<E: SqlEngine> Gathering<'_, E> {
                 continue;
             };
             let filters = value.len() <= FILTER_BYTES;
-            let named = serde_json::to_string(&(&field, value))?.len();
+            let named = written(&field).saturating_add(written(value));
             let copies = usize::from(text).saturating_add(usize::from(filters));
             let with = bytes.saturating_add(named.saturating_mul(copies));
             if value.is_empty() || with > BYTES_PER_RECORD || !unmarked(&field) {
@@ -144,6 +156,10 @@ impl<E: SqlEngine> Gathering<'_, E> {
         if text_fields.is_empty() {
             return Ok(None);
         }
+        let bytes = bytes
+            .saturating_add(written(&record.object_type))
+            .saturating_add(written(&record.id))
+            .saturating_add(BYTES_AROUND_A_RECORD);
         let document = SearchDocument {
             doc_id: u32::MAX,
             object_type: record.object_type.clone(),
@@ -154,7 +170,6 @@ impl<E: SqlEngine> Gathering<'_, E> {
             filter_fields,
             embedding: None,
         };
-        let bytes = serde_json::to_string(&document)?.len();
         Ok(Some((document, bytes)))
     }
 
@@ -206,7 +221,9 @@ impl<E: SqlEngine> Gathering<'_, E> {
                 .transpose()?;
                 let bytes = match (&document, &removed) {
                     (Some((_, bytes)), _) => *bytes,
-                    (None, Some(removed)) => serde_json::to_string(removed)?.len(),
+                    (None, Some(removed)) => written(&removed.object_type)
+                        .saturating_add(written(&removed.object_id))
+                        .saturating_add(BYTES_AROUND_A_RECORD),
                     (None, None) => 0,
                 }
                 .saturating_add(1);
@@ -304,7 +321,10 @@ impl<E: SqlEngine> Gathering<'_, E> {
             let mut after = from.map(|from| from.after.clone());
             let until = match from {
                 Some(from) => Some(from.until.clone()),
-                None => self.reader.last_type_id(MAIN_WORLD, root)?,
+                None => self
+                    .reader
+                    .type_ids_after(MAIN_WORLD, root, IdPage::Last)?
+                    .pop_last(),
             };
             let Some(until) = until else {
                 continue;
@@ -312,7 +332,11 @@ impl<E: SqlEngine> Gathering<'_, E> {
             loop {
                 let rows: Vec<Row> = self
                     .reader
-                    .type_ids_after(MAIN_WORLD, root, after.as_deref(), RECORDS_TOGETHER)?
+                    .type_ids_after(
+                        MAIN_WORLD,
+                        root,
+                        IdPage::After(after.as_deref(), RECORDS_TOGETHER),
+                    )?
                     .into_iter()
                     .filter(|id| *id <= until)
                     .map(|object_id| Row {

@@ -73,7 +73,9 @@ later is no longer found, but its old copy can stay in `NORN_LAKE_DIR` until
 the index is rebuilt or compacted. Words match in any letter case and with or
 without Latin accents and Arabic vowel marks.
 
-`POST /v2/search/index` is gone, because nothing else writes to the index.
+An admin can run `POST /v2/search/index` without a body to bring the index up
+to date before anyone searches. It takes no documents, because nothing but the
+workspace itself writes to the index.
 `GET /v2/search/manifest` no longer names records.
 
 Agent requests require explicit `orgId` and `environmentId` and the rooms

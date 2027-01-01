@@ -354,6 +354,13 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "POST",
+        template: "/v2/search/index",
+        max_body_bytes: DISAGGREGATED_BULK_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
         template: "/v2/search/query",
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,

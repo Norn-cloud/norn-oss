@@ -23,6 +23,7 @@ const MOST_DELETIONS: usize = 4_096;
 const MOST_MERGED_BYTES: u64 = 33_554_432;
 
 #[derive(Debug, Serialize, Deserialize)]
+#[doc = "`pub struct ReadSearchChanges`"]
 pub struct ReadSearchChanges {
     followed: Option<Followed>,
 }
