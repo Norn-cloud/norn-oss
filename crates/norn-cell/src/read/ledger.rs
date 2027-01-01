@@ -79,6 +79,17 @@ impl<E: SqlEngine> HostReader<'_, E> {
         next(crate::commit_log::newest_commit(self.conn)?, "commit_seq")
     }
 
+    pub fn saved_at(&self) -> Result<u64, CellError> {
+        self.check_live()?;
+        let saved: i64 = self.conn.query_row(
+            r#"SELECT "logical_time" FROM "_norn_clock" WHERE "id"=1"#,
+            params![],
+            |r| r.get(0),
+        )?;
+        crate::history_selection::decode_high_water(Some(saved), MAX_SAFE_INTEGER)
+            .ok_or(CellError::OutOfRange("cell clock"))
+    }
+
     pub(crate) fn ledger_tail(&self) -> Result<(u64, String), CellError> {
         let newest = crate::commit_log::newest_commit(self.conn)?;
         let (_, hash) = crate::commit_log::hashes_before(self.conn, next(newest, "commit_seq")?)?;
