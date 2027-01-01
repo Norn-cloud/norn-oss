@@ -424,9 +424,9 @@ fn parse_jwk(key: Jwk) -> Option<(String, TrustedKey)> {
             };
             TrustedKey {
                 pin: key_pin("RS256", &[&plain(&n_bytes), &plain(&e_bytes)]),
-                key: VerifyingKeyKind::Rs256(Box::new(
-                    RsaVerifyingKey::<rsa::sha2::Sha256>::new(public_key),
-                )),
+                key: VerifyingKeyKind::Rs256(Box::new(RsaVerifyingKey::<rsa::sha2::Sha256>::new(
+                    public_key,
+                ))),
             }
         }
         _ => return None,
@@ -528,13 +528,7 @@ impl TokenVerifier {
         self.keys.get(kid).map(|trusted| trusted.pin)
     }
 
-    fn verify(
-        &self,
-        token: &str,
-        cell: &CellScope,
-        now: u64,
-        end: End,
-    ) -> Option<VerifiedToken> {
+    fn verify(&self, token: &str, cell: &CellScope, now: u64, end: End) -> Option<VerifiedToken> {
         let untrusted = UntrustedToken::new(token).ok()?;
         let header_alg = untrusted.algorithm();
         if header_alg.eq_ignore_ascii_case("none") {

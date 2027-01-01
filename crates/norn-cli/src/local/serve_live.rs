@@ -28,7 +28,7 @@ fn wall_clock_secs() -> u64 {
 }
 
 pub(super) struct LiveHub {
-    room: Arc<LiveRoom<Arc<Outbox>>>,
+    room: Arc<LiveRoom<Outbox>>,
     resolver: Arc<PrincipalResolver>,
     began: Instant,
 }

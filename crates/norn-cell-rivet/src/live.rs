@@ -6,8 +6,8 @@ use norn_api::auth_lease::{AuthLease, LeaseEnd};
 use norn_api::http_server::PrincipalResolver;
 use norn_api::live::{
     CHANGES_PROTOCOL, Doorway, Frame, Inbox, LiveCell, LiveRoom, LiveSession, MAX_MESSAGE,
-    MAX_PERSON_CONNECTIONS, Moment, Opened, Outlet, Pause, Position, Purpose, Renewal, SIGNED_OUT,
-    Seats, SignIn, Slice,
+    MAX_PERSON_CONNECTIONS, Moment, Opened, Pause, Position, Purpose, SIGNED_OUT, Seats, SignIn,
+    Slice,
 };
 use norn_api::scope::CellScope;
 use rivetkit::{WebSocket, WsMessage};
@@ -37,7 +37,7 @@ pub(crate) struct Hello {
 }
 
 pub(crate) struct Live {
-    room: Arc<LiveRoom<Link>>,
+    room: Arc<LiveRoom<Outlet>>,
     rung: Arc<Notify>,
     doorway: Doorway<CancellationToken>,
     began: Instant,
@@ -73,6 +73,11 @@ impl Live {
             ms: u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX),
             wall_ms: now_ms(),
         }
+    }
+
+    fn subscribe(&self, opened: Opened, inbox: &Arc<Inbox>, outlet: Outlet) -> Option<u64> {
+        self.room
+            .sit(opened, inbox, Arc::new(outlet), self.moment())
     }
 
     fn greet(self: &Arc<Self>) -> Stranger {
@@ -122,8 +127,13 @@ fn listen(socket: &WebSocket) -> Arrivals {
         } else {
             MAX_MESSAGE
         };
+        let (is_text, bytes) = match &message {
+            WsMessage::Text(text) => (true, text.len()),
+            WsMessage::Binary(bytes) => (false, bytes.len()),
+        };
+        let passes = crate::live_delivery::passes(is_text, bytes, longest);
         match message {
-            WsMessage::Text(text) if text.len() <= longest => {
+            WsMessage::Text(text) if passes => {
                 let full = match first {
                     Some(first) => first.send(text).is_err(),
                     None => arrived.push(text).is_err(),
@@ -148,34 +158,40 @@ fn listen(socket: &WebSocket) -> Arrivals {
     Arrivals { inbox, hello, gone }
 }
 
-struct Link {
+struct Outlet {
     socket: WebSocket,
     person: Option<Box<str>>,
     tasks: Handle,
 }
 
-impl Outlet for Link {
-    fn send(&self, lease: &Arc<AuthLease>, _purpose: Purpose, frame: Frame) -> bool {
-        if !crate::live_delivery::same_reader(self.person.as_deref(), lease.person()) {
+impl Outlet {
+    fn deliver(&self, message: WsMessage, current: Option<&str>) -> bool {
+        if !crate::live_delivery::same_reader(self.person.as_deref(), current) {
             return false;
         }
-        let message = frame
-            .joined()
-            .map_or_else(WsMessage::Binary, WsMessage::Text);
         self.socket.send(message);
         true
     }
+}
+
+impl norn_api::live::Outlet for Outlet {
+    fn send(&self, lease: &Arc<AuthLease>, _purpose: Purpose, frame: Frame) -> bool {
+        let message = frame
+            .joined()
+            .map_or_else(WsMessage::Binary, WsMessage::Text);
+        self.deliver(message, lease.person())
+    }
 
     fn close(&self, code: u16, reason: &'static str) {
+        if let Some(reason) = crate::live_delivery::failure(code, reason) {
+            tracing::error!(reason, "a live connection stopped unexpectedly");
+        }
         self.tasks
             .spawn(hang_up(self.socket.clone(), (code, reason)));
     }
 }
 
 async fn hang_up(socket: WebSocket, (code, reason): Closing) {
-    if let Some(reason) = crate::live_delivery::failure(code, reason) {
-        tracing::error!(reason, "a live connection stopped unexpectedly");
-    }
     socket.close(Some(code), Some(reason.to_owned())).await;
 }
 
@@ -188,15 +204,18 @@ pub(crate) fn follow(
     let arrivals = listen(&socket);
     let stranger = live.greet();
     tokio::spawn(async move {
-        let opening = tokio::spawn(open(
+        let opening = tokio::spawn(serve(
             (actor, live),
             socket.clone(),
             scope,
             arrivals,
             stranger,
         ));
-        if let Err(closing) = opening.await.unwrap_or(Err(BROKEN)) {
-            hang_up(socket, closing).await;
+        if let Err((code, reason)) = opening.await.unwrap_or(Err(BROKEN)) {
+            if let Some(reason) = crate::live_delivery::failure(code, reason) {
+                tracing::error!(reason, "a live connection could not open");
+            }
+            hang_up(socket, (code, reason)).await;
         }
     });
 }
@@ -227,7 +246,7 @@ fn signing_time() -> (u64, LeaseEnd) {
     )
 }
 
-async fn open(
+async fn serve(
     (actor, live): (Arc<CellActor>, Arc<Live>),
     socket: WebSocket,
     bound: Option<CellScope>,
@@ -253,7 +272,7 @@ async fn open(
     }
     drop(stranger);
     let reader = lease.actor().map(|actor| (**actor).clone());
-    let outlet = Link {
+    let outlet = Outlet {
         socket,
         person: lease.person().map(Box::from),
         tasks: Handle::current(),
@@ -263,11 +282,14 @@ async fn open(
         lease: Arc::new(lease),
         asserted: sign_in.asserted(),
     };
-    live.room
-        .sit(opened, &inbox, outlet, live.moment())
-        .ok_or(TOO_MANY)?;
+    live.subscribe(opened, &inbox, outlet).ok_or(TOO_MANY)?;
     if live.room.needs_driver() {
-        tokio::spawn(drive(actor, live, bound));
+        let follower = Follower {
+            actor,
+            live,
+            scope: bound,
+        };
+        tokio::spawn(drive(follower));
     }
     Ok(())
 }
@@ -285,41 +307,57 @@ impl Drop for Driving {
     }
 }
 
-async fn renew(actor: Arc<CellActor>, live: Arc<Live>, scope: CellScope, renewal: Renewal) {
-    let request = renewal.sign_in.request();
-    let lease = actor
-        .resolver
-        .lease_async(request, &scope, signing_time())
-        .await;
-    live.room.renewed(renewal.seat, lease.ok());
+struct Follower {
+    actor: Arc<CellActor>,
+    live: Arc<Live>,
+    scope: CellScope,
 }
 
-async fn drive(actor: Arc<CellActor>, live: Arc<Live>, scope: CellScope) {
-    let mut driving = Driving {
-        live: Arc::clone(&live),
-        rested: false,
-    };
-    loop {
-        actor.resolver.keep_keys();
-        for renewal in live.room.renewals() {
-            let (actor, live) = (Arc::clone(&actor), Arc::clone(&live));
-            tokio::spawn(renew(actor, live, scope.clone(), renewal));
+impl Follower {
+    async fn take_turn(&self) -> Option<Pause> {
+        self.actor.resolver.keep_keys();
+        for renewal in self.live.room.renewals() {
+            let (actor, live) = (Arc::clone(&self.actor), Arc::clone(&self.live));
+            let scope = self.scope.clone();
+            tokio::spawn(async move {
+                let request = renewal.sign_in.request();
+                let lease = actor
+                    .resolver
+                    .lease_async(request, &scope, signing_time())
+                    .await;
+                let lease = lease.ok().filter(|lease| {
+                    crate::live_delivery::same_reader(renewal.person.as_deref(), lease.person())
+                });
+                live.room.renewed(renewal.seat, lease);
+            });
         }
-        let (turning, scope) = (Arc::clone(&live), scope.clone());
-        let paused = actor
+        let (live, scope) = (Arc::clone(&self.live), self.scope.clone());
+        let paused = self
+            .actor
             .cell
             .call(move |slot| {
-                slot.tell_when_counted(&turning);
+                slot.tell_when_counted(&live);
                 let runtime = runtime_on_slot(slot, scope, now_ms()).ok()?;
-                let clock = || turning.moment();
-                let paused = turning.room.turn(runtime, &clock, SLICE);
+                let clock = || live.moment();
+                let paused = live.room.turn(runtime, &clock, SLICE);
                 if paused == Pause::Broken {
                     slot.runtime = None;
                 }
                 Some(paused)
             })
             .await;
-        match paused.ok().flatten() {
+        paused.ok().flatten()
+    }
+}
+
+async fn drive(follower: Follower) {
+    let live = &follower.live;
+    let mut driving = Driving {
+        live: Arc::clone(live),
+        rested: false,
+    };
+    loop {
+        match follower.take_turn().await {
             Some(Pause::More | Pause::Broken) => continue,
             Some(Pause::Until(at)) => {
                 let wakes = live.began.checked_add(Duration::from_millis(at));

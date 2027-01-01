@@ -195,7 +195,7 @@ struct Reader {
 struct Hall {
     fragile: Fragile,
     door: Door,
-    room: Arc<LiveRoom<Arc<Outbox>>>,
+    room: Arc<LiveRoom<Outbox>>,
     now: Held<u64>,
     secs: u64,
     broke: Held<usize>,

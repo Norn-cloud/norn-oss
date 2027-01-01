@@ -9,7 +9,7 @@ use norn_kernel::authz::ActorKind;
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
-use crate::auth_lease::{AuthLease, Authority, LeaseEnd};
+use crate::auth_lease::{AuthLease, Authority, Evidence, LeaseEnd};
 use crate::policy::{LEGACY_STATIC_KEY_AUTH_METHOD, LocalActor};
 use crate::principal::{STUDIO_ROLES, SignedPrincipal, TokenVerifier};
 use crate::refusal::Refusal;
@@ -659,6 +659,10 @@ impl PrincipalResolver {
 
     #[must_use]
     pub fn stands(&self, lease: &AuthLease, now_secs: u64) -> bool {
+        self.evidence(lease).stands(now_secs)
+    }
+
+    pub(crate) fn evidence<'a>(&self, lease: &'a AuthLease) -> Evidence<'a> {
         let keys = self
             .jwks
             .as_ref()
@@ -672,7 +676,7 @@ impl PrincipalResolver {
                 (keys.as_ref(), age_ms)
             }),
         };
-        lease.stands(now_secs, &authority)
+        lease.evidence(&authority)
     }
 
     pub fn keep_keys(&self) {

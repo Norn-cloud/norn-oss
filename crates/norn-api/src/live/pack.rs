@@ -1,5 +1,6 @@
 use std::io::IoSlice;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::num::NonZero;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use flate2::{Compress, Compression, FlushCompress, Status};
 
@@ -122,24 +123,35 @@ fn split(head: &str, tail: &Arc<Shared>) -> Option<Frame> {
     })
 }
 
-fn compressors() -> &'static Mutex<Vec<Compress>> {
-    static IDLE: OnceLock<Mutex<Vec<Compress>>> = OnceLock::new();
-    IDLE.get_or_init(Mutex::default)
+struct Compressors {
+    idle: Mutex<Vec<Compress>>,
+    most: usize,
+}
+
+impl Compressors {
+    fn idle(&self) -> MutexGuard<'_, Vec<Compress>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn compressors() -> &'static Compressors {
+    static COMPRESSORS: OnceLock<Compressors> = OnceLock::new();
+    COMPRESSORS.get_or_init(|| Compressors {
+        idle: Mutex::default(),
+        most: std::thread::available_parallelism().map_or(1, NonZero::get),
+    })
 }
 
 fn deflated(parts: &[&[u8]]) -> Option<Vec<u8>> {
-    let idle = compressors()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .pop();
+    let compressors = compressors();
+    let idle = compressors.idle().pop();
     let mut compress = idle.unwrap_or_else(|| Compress::new(Compression::default(), false));
     let length = parts.iter().map(|part| part.len()).sum::<usize>();
     let mut packed = Vec::with_capacity(length.saturating_add(16));
     let done = fill(&mut compress, parts, &mut packed);
     compress.reset();
-    let most = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let mut idle = compressors().lock().unwrap_or_else(PoisonError::into_inner);
-    if idle.len() < most {
+    let mut idle = compressors.idle();
+    if idle.len() < compressors.most {
         idle.push(compress);
     }
     drop(idle);

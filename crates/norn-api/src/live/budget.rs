@@ -123,12 +123,12 @@ impl HeldBudget {
 
     #[must_use]
     pub fn bytes_used(&self) -> usize {
-        self.queues().ledger.used()
+        Ledger::used(&self.queues().ledger)
     }
 
     fn admit(&self, shelf: &Arc<Shelf>, hash: u64) -> Option<Ticket> {
         let mut queues = self.queues();
-        let ticket = queues.ledger.admit(Held::default().size())?;
+        let ticket = Ledger::admit(&mut queues.ledger, Held::default().size())?;
         let entry = Entry {
             ticket,
             hash,
@@ -146,11 +146,11 @@ impl HeldBudget {
     }
 
     fn reweigh(&self, ticket: Ticket, bytes: usize) {
-        let _before = self.queues().ledger.reweigh(ticket, bytes);
+        let _before = Ledger::reweigh(&mut self.queues().ledger, ticket, bytes);
     }
 
     fn forget(&self, ticket: Ticket) {
-        let _before = self.queues().ledger.forget(ticket);
+        let _before = Ledger::forget(&mut self.queues().ledger, ticket);
     }
 
     pub(super) fn stay_within(&self) {

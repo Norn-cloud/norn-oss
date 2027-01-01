@@ -16,10 +16,29 @@ enum Proof {
     Signed { kid: Box<str>, signed: Signed },
 }
 
+pub(crate) enum Evidence<'a> {
+    Local {
+        accepted: bool,
+    },
+    Signed {
+        signed: &'a Signed,
+        key: Option<CurrentKey>,
+    },
+}
+
 pub(crate) struct Authority<'a> {
     pub(crate) dev: bool,
     pub(crate) shared: Option<u64>,
     pub(crate) keys: Option<(&'a TokenVerifier, u64)>,
+}
+
+impl Evidence<'_> {
+    pub(crate) const fn stands(&self, now: u64) -> bool {
+        match self {
+            Self::Local { accepted } => *accepted,
+            Self::Signed { signed, key } => stands(signed, now, *key),
+        }
+    }
 }
 
 impl AuthLease {
@@ -72,16 +91,20 @@ impl AuthLease {
         }
     }
 
-    pub(crate) fn stands(&self, now: u64, authority: &Authority<'_>) -> bool {
+    pub(crate) fn evidence(&self, authority: &Authority<'_>) -> Evidence<'_> {
         match &self.proof {
-            Proof::Dev { .. } => authority.dev,
-            Proof::Shared { version, .. } => authority.shared == Some(*version),
+            Proof::Dev { .. } => Evidence::Local {
+                accepted: authority.dev,
+            },
+            Proof::Shared { version, .. } => Evidence::Local {
+                accepted: authority.shared == Some(*version),
+            },
             Proof::Signed { kid, signed } => {
-                let current = authority
+                let key = authority
                     .keys
                     .and_then(|(keys, age_ms)| Some((keys.pin(kid)?, age_ms)))
                     .map(|(pin, age_ms)| CurrentKey { pin, age_ms });
-                stands(signed, now, current)
+                Evidence::Signed { signed, key }
             }
         }
     }

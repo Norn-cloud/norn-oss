@@ -13,7 +13,7 @@ use super::{
     ACCESS_UNKNOWN, Inbox, LiveCell, LiveReads, LiveSession, Outgoing, PULSE_MS, Position,
     QUIET_MS, SIGNED_OUT, TOO_SLOW, TOO_SLOW_MS,
 };
-use crate::auth_lease::AuthLease;
+use crate::auth_lease::{AuthLease, Evidence};
 use crate::http_server::PrincipalResolver;
 
 const SETTLE_MS: u64 = 50;
@@ -77,7 +77,7 @@ enum Place {
 struct Seat<O> {
     person: Option<Box<str>>,
     inbox: Arc<Inbox>,
-    outlet: O,
+    outlet: Arc<O>,
     asserted: Asserted,
     lease: Mutex<Arc<AuthLease>>,
     state: Mutex<State>,
@@ -129,6 +129,7 @@ struct Table<O> {
 
 pub struct Renewal {
     pub seat: u64,
+    pub person: Option<Box<str>>,
     pub sign_in: SignIn,
 }
 
@@ -163,7 +164,8 @@ impl<O> Table<O> {
 
     fn next_ready(&mut self) -> Option<u64> {
         let others_wait = !self.ready.is_empty();
-        self.first_had_a_turn = !self.first.is_empty() && !(self.first_had_a_turn && others_wait);
+        let waits = self.first_had_a_turn && others_wait;
+        self.first_had_a_turn = !(waits || self.first.is_empty());
         if self.first_had_a_turn {
             self.first.pop_front()
         } else {
@@ -274,7 +276,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         self: &Arc<Self>,
         opened: Opened,
         inbox: &Arc<Inbox>,
-        outlet: O,
+        outlet: Arc<O>,
         now: Moment,
     ) -> Option<u64> {
         let Opened {
@@ -725,6 +727,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                     state.awaits_renewal = true;
                     self.table().renewals.push(Renewal {
                         seat: id,
+                        person: seat.person.clone(),
                         sign_in: seat.asserted.with_token(&token),
                     });
                     token.zeroize();
@@ -752,7 +755,13 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         now: Moment,
     ) -> Result<(), (u16, &'static str)> {
         let lease = seat.lease();
-        if self.resolver.stands(&lease, now.secs()) && seat.outlet.send(&lease, purpose, frame) {
+        let signed_in = match self.resolver.evidence(&lease) {
+            Evidence::Local { accepted } => accepted,
+            Evidence::Signed { signed, key } => {
+                crate::auth_lease_core::stands(signed, now.secs(), key)
+            }
+        };
+        if signed_in && seat.outlet.send(&lease, purpose, frame) {
             Ok(())
         } else {
             Err(SIGNED_OUT)

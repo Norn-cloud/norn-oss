@@ -162,9 +162,7 @@ fn live_cache() -> Result<usize> {
 }
 
 fn send_at_once(link: &mut tokio::net::TcpStream) {
-    if let Err(error) = link.set_nodelay(true) {
-        tracing::debug!(%error, "a connection keeps its write delay");
-    }
+    let _kept_delay = link.set_nodelay(true);
 }
 
 fn configured_router(client: Client, services: StorageServices) -> Result<Router> {

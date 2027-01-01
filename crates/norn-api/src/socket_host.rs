@@ -16,7 +16,7 @@ use crate::http_wire::{
 use crate::live::{Frame, Inbox, MAX_MESSAGE, Next, Outbox};
 use crate::runtime::{HttpRequest, HttpResponse};
 use crate::socket_io::{read_some, write_all};
-use crate::ws_frame::{BINARY, CLOSE, Ending, Messages, PONG, Said, TEXT, write_head};
+use crate::ws_frame::{BINARY, CLOSE, Ending, Messages, PONG, Said, TEXT};
 
 pub const MOST_REQUESTS: usize = 256;
 
@@ -101,7 +101,7 @@ async fn write_frame(
     let length = first.len().saturating_add(second.len());
     let head = u64::try_from(length)
         .ok()
-        .and_then(|length| write_head(true, opcode, length))
+        .and_then(|length| crate::ws_frame_core::write_head(true, opcode, length))
         .ok_or(ErrorKind::InvalidInput)?;
     let mut parts = [IoSlice::new(head.bytes()), first, second];
     write_all(stream, &mut parts, WRITE_WITHIN).await

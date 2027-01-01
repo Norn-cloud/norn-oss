@@ -47,14 +47,14 @@ pub mod scope;
 #[cfg(not(target_arch = "wasm32"))]
 mod seen;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod socket_host;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod socket_io;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod store_share;
 pub mod timer_service;
 pub mod uploads;
 pub mod view_routes;
-#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
-pub mod socket_host;
-#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
-mod socket_io;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod ws_frame;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]

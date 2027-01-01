@@ -24,28 +24,6 @@ pub trait Outlet: Send + Sync {
     }
 }
 
-impl<T: Outlet> Outlet for Arc<T> {
-    fn send(&self, lease: &Arc<AuthLease>, purpose: Purpose, frame: Frame) -> bool {
-        (**self).send(lease, purpose, frame)
-    }
-
-    fn close(&self, code: u16, reason: &'static str) {
-        (**self).close(code, reason);
-    }
-
-    fn renew(&self, lease: &Arc<AuthLease>) {
-        (**self).renew(lease);
-    }
-
-    fn restart(&self, lease: &Arc<AuthLease>) -> Vec<String> {
-        (**self).restart(lease)
-    }
-
-    fn has_room(&self) -> bool {
-        (**self).has_room()
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
     Pong(Vec<u8>),
