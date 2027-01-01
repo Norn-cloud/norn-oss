@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use hegel::generators as gs;
 use norn_api::live::{HeldBudget, LiveReads, Outgoing};
 use serde_json::json;
 
@@ -56,6 +57,20 @@ impl Shop {
         screen.settle(&self.cell, out);
         screen
     }
+
+    fn save(&mut self, pick: usize) {
+        let mut world = self.cell.0.borrow_mut();
+        let row = pick % world.rows.len();
+        world.rows[row].edits += 1;
+        world.seq += 1;
+        drop(world);
+        self.reads.committed(&self.cell, None);
+        for screen in &mut self.screens {
+            let out = screen.session.pulse(&self.reads, &self.cell);
+            pack(&out);
+            screen.settle(&self.cell, out);
+        }
+    }
 }
 
 #[hegel::test(crate::hegel_cases(150))]
@@ -85,19 +100,7 @@ fn cells_share_one_budget_without_sharing_an_answer(tc: hegel::TestCase) {
                     let place = pick % shop.screens.len();
                     shop.screens.swap_remove(place);
                 }
-                _ => {
-                    let mut world = shop.cell.0.borrow_mut();
-                    let row = pick % world.rows.len();
-                    world.rows[row].edits += 1;
-                    world.seq += 1;
-                    drop(world);
-                    shop.reads.committed(&shop.cell, None);
-                    for screen in &mut shop.screens {
-                        let out = screen.session.pulse(&shop.reads, &shop.cell);
-                        pack(&out);
-                        screen.settle(&shop.cell, out);
-                    }
-                }
+                _ => shop.save(pick),
             }
         }
         let held = shops.iter().map(|shop: &Shop| shop.reads.held_bytes());
@@ -134,6 +137,9 @@ fn readers_may_leave_in_any_order(tc: hegel::TestCase) {
         );
         let screen = shops[place].open(who, page);
         shops[place].screens.push(screen);
+        if tc.draw(gs::booleans()) {
+            shops[place].save(page);
+        }
     }
     while shops.iter().any(|shop| !shop.screens.is_empty()) {
         let place = tc.draw(crate::ints(0_usize, shops.len() - 1));

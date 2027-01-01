@@ -288,7 +288,7 @@ impl Walk<'_> {
                     }
                     drop(queues);
                     drop(line);
-                    shelf.let_changes_go(false);
+                    shelf.let_changes_go(shelf.is_empty());
                 }
             }
         }
@@ -453,7 +453,13 @@ impl Shelf {
         to: (&Arc<Shared>, &str),
     ) -> Option<Arc<Shared>> {
         let weigh = |bytes| self.weigh_changes(bytes);
-        self.memory.change(from, to, &weigh)
+        let change = self.memory.change(from, to, &weigh);
+        self.budget.stay_within();
+        change
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lines().is_empty()
     }
 
     fn let_changes_go(&self, all: bool) {
