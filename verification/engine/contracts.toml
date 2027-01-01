@@ -248,13 +248,13 @@ units = ["crates/norn-api/src/live/budget_core.rs", "crates/norn-api/src/live/fr
 gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
 
 [layers.delivery.callers]
-"crates/norn-api/src/live/budget_core.rs#Ledger::admit" = ["crates/norn-api/src/live/budget.rs::HeldBudget::admit"]
-"crates/norn-api/src/live/budget_core.rs#Ledger::forget" = ["crates/norn-api/src/live/budget.rs::HeldBudget::forget", "crates/norn-api/src/live/budget.rs::HeldBudget::walk", "crates/norn-api/src/live/budget.rs::Shelf::drop"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::admit" = ["crates/norn-api/src/live/budget.rs::HeldBudget::admit", "crates/norn-api/src/live/budget.rs::HeldBudget::admit_changes"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::forget" = ["crates/norn-api/src/live/budget.rs::HeldBudget::forget", "crates/norn-api/src/live/budget.rs::Walk::lets_go", "crates/norn-api/src/live/budget.rs::Shelf::drop"]
 "crates/norn-api/src/live/budget_core.rs#Ledger::new" = ["crates/norn-api/src/live/budget.rs::HeldBudget::new"]
 "crates/norn-api/src/live/budget_core.rs#Ledger::reweigh" = ["crates/norn-api/src/live/budget.rs::HeldBudget::reweigh"]
 "crates/norn-api/src/live/budget_core.rs#Ledger::weighed" = ["crates/norn-api/src/live/budget.rs::Queues::sweep", "crates/norn-api/src/live/budget.rs::HeldBudget::let_go"]
-"crates/norn-api/src/live/budget_core.rs#Ledger::used" = ["crates/norn-api/src/live/budget.rs::HeldBudget::bytes_used", "crates/norn-api/src/live/budget.rs::HeldBudget::stay_within", "crates/norn-api/src/live/budget.rs::HeldBudget::next"]
-"crates/norn-api/src/live/frames_core.rs#packing" = ["crates/norn-api/src/live/pack.rs::Text::packing", "crates/norn-api/src/live/text.rs::Shared::most_packed"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::used" = ["crates/norn-api/src/live/budget.rs::HeldBudget::bytes_used", "crates/norn-api/src/live/budget.rs::HeldBudget::begins_walk", "crates/norn-api/src/live/budget.rs::HeldBudget::next", "crates/norn-api/src/live/budget.rs::Walk::drop"]
+"crates/norn-api/src/live/frames_core.rs#packing" = ["crates/norn-api/src/live/pack.rs::Text::packing", "crates/norn-api/src/live/pack.rs::Shared::most_packed"]
 "crates/norn-api/src/live/frames_core.rs#stored_head" = ["crates/norn-api/src/live/pack.rs::split"]
 "crates/norn-api/src/wire_order_core.rs#between_frames" = ["crates/norn-api/src/wire.rs::Wire::is_between_frames"]
 "crates/norn-api/src/wire_order_core.rs#opened" = ["crates/norn-api/src/wire.rs::Wire::opened"]

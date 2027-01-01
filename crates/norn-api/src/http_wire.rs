@@ -50,6 +50,7 @@ const TOO_LONG: &str = "HTTP request head exceeds 16 KiB bound";
 pub struct Arrived {
     pub request: HttpRequest,
     pub keeps_open: bool,
+    pub bytes: usize,
 }
 
 #[derive(Debug)]
@@ -196,6 +197,7 @@ impl RequestReader {
         if body.len() < *length {
             return Ok(Progress::More);
         }
+        let bytes = self.held_bytes();
         let Self {
             start,
             headers,
@@ -221,6 +223,7 @@ impl RequestReader {
         });
         Ok(Progress::Done(Arrived {
             keeps_open: start.keeps_open && !closes,
+            bytes,
             request: HttpRequest {
                 path: path.to_owned(),
                 query: query.to_owned(),

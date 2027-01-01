@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use sha2::{Digest as _, Sha256};
 
 use super::budget_core::{Ledger, Ticket};
+use super::text::{Memory, Shared};
 use super::{Held, Line, Question};
 
 const MAX_LINES: usize = 1_024;
@@ -36,6 +37,7 @@ struct Queues {
     trimmed: usize,
     let_go: usize,
     sweep_at: usize,
+    walking: bool,
 }
 
 impl Queues {
@@ -82,6 +84,8 @@ struct Pin {
 pub(super) struct Shelf {
     id: u64,
     lines: Mutex<Lines>,
+    memory: Memory,
+    changes: Option<Ticket>,
     budget: Arc<HeldBudget>,
 }
 
@@ -94,7 +98,8 @@ enum Queue {
 enum Fate {
     Gone(Arc<Line>),
     Unknown,
-    Waits(Queue),
+    Held,
+    Again,
 }
 
 fn in_use(line: &Arc<Line>) -> bool {
@@ -121,6 +126,7 @@ impl HeldBudget {
                 trimmed: 0,
                 let_go: 0,
                 sweep_at: SWEEP_FROM,
+                walking: false,
             }),
         }
     }
@@ -185,6 +191,10 @@ impl HeldBudget {
         Some(ticket)
     }
 
+    fn admit_changes(&self) -> Option<Ticket> {
+        Ledger::admit(&mut self.queues().ledger, 0)
+    }
+
     fn reweigh(&self, ticket: Ticket, bytes: usize) {
         let _before = Ledger::reweigh(&mut self.queues().ledger, ticket, bytes);
     }
@@ -193,61 +203,38 @@ impl HeldBudget {
         let _before = Ledger::forget(&mut self.queues().ledger, ticket);
     }
 
-    fn let_go(&self, ticket: Ticket) {
+    fn let_go(&self, ticket: Ticket, changes: usize) {
         let mut queues = self.queues();
         let bytes = Ledger::weighed(&queues.ledger, ticket).unwrap_or(0);
+        let bytes = bytes.saturating_add(changes);
         queues.let_go = queues.let_go.saturating_add(bytes);
     }
 
-    pub(super) fn stay_within(&self) {
+    fn begins_walk(&self) -> Option<usize> {
         let mut queues = self.queues();
         let over = Ledger::used(&queues.ledger).saturating_sub(self.limit);
         let grown = Ledger::used(&queues.ledger).saturating_sub(queues.trimmed);
-        if over == 0 || (grown <= TRIM_STEP.min(self.limit) && queues.let_go < TRIM_STEP.min(over))
-        {
-            return;
+        let little = grown <= TRIM_STEP.min(self.limit) && queues.let_go < TRIM_STEP.min(over);
+        if queues.walking || over == 0 || little {
+            return None;
         }
         queues.let_go = 0;
-        let entries = queues.entries();
-        drop(queues);
-        let rounds = usize::from(MOST_HITS).saturating_add(2);
-        let within = self.walk(entries.saturating_mul(rounds), false) || self.walk(entries, true);
-        let mut queues = self.queues();
-        queues.trimmed = if within {
-            0
-        } else {
-            Ledger::used(&queues.ledger)
-        };
+        queues.walking = true;
+        Some(queues.entries())
     }
 
-    fn walk(&self, visits: usize, shortens: bool) -> bool {
-        for _ in 0..visits {
-            let Some((entry, queue)) = self.next() else {
-                break;
+    pub(super) fn stay_within(&self) {
+        while let Some(entries) = self.begins_walk() {
+            let mut walk = Walk {
+                budget: self,
+                aside: Vec::new(),
             };
-            let Some(shelf) = entry.shelf.upgrade() else {
-                continue;
-            };
-            let fate = shelf.judge(&entry, queue, shortens);
-            let mut queues = self.queues();
-            match fate {
-                Fate::Unknown => {}
-                Fate::Waits(Queue::Small) => queues.small.push_back(entry),
-                Fate::Waits(Queue::Main) => queues.main.push_back(entry),
-                Fate::Gone(line) => {
-                    let _bytes = Ledger::forget(&mut queues.ledger, entry.ticket);
-                    if queue == Queue::Small {
-                        queues.remembered.push_back((shelf.id, entry.hash));
-                        if queues.remembered.len() > MAX_REMEMBERED {
-                            queues.remembered.pop_front();
-                        }
-                    }
-                    drop(queues);
-                    drop(line);
-                }
+            let rounds = usize::from(MOST_HITS).saturating_add(2);
+            if !walk.lets_go(entries.saturating_mul(rounds), false) {
+                walk.put_back(&mut self.queues());
+                let _within = walk.lets_go(entries, true);
             }
         }
-        self.bytes_used() <= self.limit
     }
 
     fn next(&self) -> Option<(Entry, Queue)> {
@@ -267,12 +254,76 @@ impl HeldBudget {
     }
 }
 
+struct Walk<'a> {
+    budget: &'a HeldBudget,
+    aside: Vec<(Entry, Queue)>,
+}
+
+impl Walk<'_> {
+    fn lets_go(&mut self, visits: usize, shortens: bool) -> bool {
+        for _ in 0..visits {
+            let Some((entry, queue)) = self.budget.next() else {
+                break;
+            };
+            let Some(shelf) = entry.shelf.upgrade() else {
+                continue;
+            };
+            match shelf.judge(&entry, queue, shortens) {
+                Fate::Unknown => {}
+                Fate::Held => {
+                    if shortens {
+                        shelf.let_changes_go(true);
+                    }
+                    self.aside.push((entry, queue));
+                }
+                Fate::Again => self.budget.queues().main.push_back(entry),
+                Fate::Gone(line) => {
+                    let mut queues = self.budget.queues();
+                    let _bytes = Ledger::forget(&mut queues.ledger, entry.ticket);
+                    if queue == Queue::Small {
+                        queues.remembered.push_back((shelf.id, entry.hash));
+                        if queues.remembered.len() > MAX_REMEMBERED {
+                            queues.remembered.pop_front();
+                        }
+                    }
+                    drop(queues);
+                    drop(line);
+                    shelf.let_changes_go(false);
+                }
+            }
+        }
+        self.budget.bytes_used() <= self.budget.limit
+    }
+
+    fn put_back(&mut self, queues: &mut Queues) {
+        for (entry, queue) in self.aside.drain(..) {
+            match queue {
+                Queue::Small => queues.small.push_back(entry),
+                Queue::Main => queues.main.push_back(entry),
+            }
+        }
+    }
+}
+
+impl Drop for Walk<'_> {
+    fn drop(&mut self) {
+        let budget = self.budget;
+        let mut queues = budget.queues();
+        self.put_back(&mut queues);
+        let used = Ledger::used(&queues.ledger);
+        queues.trimmed = if used <= budget.limit { 0 } else { used };
+        queues.walking = false;
+    }
+}
+
 impl Shelf {
     pub(super) fn new(budget: Arc<HeldBudget>) -> Arc<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Arc::new(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             lines: Mutex::default(),
+            memory: Memory::default(),
+            changes: budget.admit_changes(),
             budget,
         })
     }
@@ -303,7 +354,7 @@ impl Shelf {
         let idle = line.is_some_and(|line| !in_use(line));
         drop(lines);
         if idle {
-            self.budget.let_go(ticket);
+            self.budget.let_go(ticket, self.memory.changes_size());
             self.budget.stay_within();
         }
     }
@@ -365,7 +416,7 @@ impl Shelf {
                 held.keep_latest();
                 self.budget.reweigh(entry.ticket, held.size());
             }
-            return Fate::Waits(queue);
+            return Fate::Held;
         }
         let hits = line.hits.load(Ordering::Relaxed);
         let (waits, left) = match queue {
@@ -374,7 +425,7 @@ impl Shelf {
         };
         if waits {
             line.hits.store(left, Ordering::Relaxed);
-            return Fate::Waits(Queue::Main);
+            return Fate::Again;
         }
         take(&mut lines, entry.hash, Some(entry.ticket)).map_or(Fate::Unknown, Fate::Gone)
     }
@@ -388,7 +439,32 @@ impl Shelf {
     pub(super) fn held_bytes(&self) -> usize {
         let lines = self.lines();
         let all = lines.values().flatten();
-        all.map(|line| line.held().size()).sum()
+        let lines = all.map(|line| line.held().size()).sum::<usize>();
+        lines.saturating_add(self.memory.changes_size())
+    }
+
+    pub(super) const fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    pub(super) fn change(
+        &self,
+        from: (&Arc<Shared>, &str),
+        to: (&Arc<Shared>, &str),
+    ) -> Option<Arc<Shared>> {
+        let weigh = |bytes| self.weigh_changes(bytes);
+        self.memory.change(from, to, &weigh)
+    }
+
+    fn let_changes_go(&self, all: bool) {
+        let weigh = |bytes| self.weigh_changes(bytes);
+        self.memory.let_changes_go(all, &weigh);
+    }
+
+    fn weigh_changes(&self, bytes: usize) {
+        if let Some(ticket) = self.changes {
+            self.budget.reweigh(ticket, bytes);
+        }
     }
 }
 
@@ -431,7 +507,8 @@ impl Drop for Shelf {
     fn drop(&mut self) {
         let lines = self.lines.get_mut().unwrap_or_else(PoisonError::into_inner);
         let mut queues = self.budget.queues();
-        for ticket in lines.values().flatten().filter_map(|line| line.ticket) {
+        let tickets = lines.values().flatten().filter_map(|line| line.ticket);
+        for ticket in tickets.chain(self.changes) {
             let _bytes = Ledger::forget(&mut queues.ledger, ticket);
         }
         queues.small.retain(|entry| entry.shelf.strong_count() > 0);

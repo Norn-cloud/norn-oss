@@ -89,7 +89,7 @@ mod host_perimeter;
 mod later_markings;
 #[cfg(not(target_arch = "wasm32"))]
 mod live_batches;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 mod live_budget;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 mod live_frames;

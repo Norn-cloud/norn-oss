@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
 use std::hash::{BuildHasher as _, RandomState};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::changes::{between, quoted};
-use super::frames_core::Packing;
 
 const MAX_KNOWN_TAILS: usize = 256;
 const MAX_KNOWN_CHANGES: usize = 64;
@@ -13,6 +14,7 @@ const MAX_CHANGE_BYTES: usize = 2 * 1_024 * 1_024;
 pub struct Shared {
     text: String,
     marked: bool,
+    #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
     pub(super) packed: OnceLock<Option<Arc<[u8]>>>,
 }
 
@@ -25,10 +27,11 @@ impl PartialEq for Shared {
 impl Eq for Shared {}
 
 impl Shared {
-    fn new(text: String, marked: bool) -> Self {
+    const fn new(text: String, marked: bool) -> Self {
         Self {
             text,
             marked,
+            #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
             packed: OnceLock::new(),
         }
     }
@@ -41,13 +44,9 @@ impl Shared {
         self.marked
     }
 
-    pub(super) fn most_packed(&self) -> usize {
-        let packing = crate::live::frames_core::packing(self.marked, 0, self.text.len());
-        if packing == Packing::Split {
-            self.text.len().div_ceil(2)
-        } else {
-            0
-        }
+    #[cfg(not(all(feature = "http-server", not(target_arch = "wasm32"))))]
+    const fn most_packed(&self) -> usize {
+        0
     }
 
     pub(super) fn size(&self) -> usize {
@@ -123,6 +122,10 @@ struct Change {
 }
 
 impl Change {
+    fn may_be_asked_for(&self) -> bool {
+        self.before.strong_count() > 0 && self.after.strong_count() > 0
+    }
+
     fn bytes(&self) -> usize {
         self.ops.as_ref().map_or(0, |ops| ops.size())
     }
@@ -132,6 +135,12 @@ impl Change {
 struct Known {
     tails: VecDeque<(u64, Weak<Shared>)>,
     changes: VecDeque<Change>,
+}
+
+impl Known {
+    fn size(&self) -> usize {
+        self.changes.iter().map(Change::bytes).sum()
+    }
 }
 
 #[derive(Default)]
@@ -168,6 +177,7 @@ impl Memory {
         &self,
         (from, before): (&Arc<Shared>, &str),
         (to, after): (&Arc<Shared>, &str),
+        weigh: &dyn Fn(usize),
     ) -> Option<Arc<Shared>> {
         let same = |change: &Change| {
             std::ptr::eq(change.before.as_ptr(), Arc::as_ptr(from))
@@ -186,21 +196,32 @@ impl Memory {
         if let Some(change) = known.changes.iter().find(|change| same(change)) {
             return change.ops.as_ref().map(Arc::clone);
         }
-        known
-            .changes
-            .retain(|change| change.before.strong_count() > 0 && change.after.strong_count() > 0);
+        known.changes.retain(Change::may_be_asked_for);
         known.changes.push_back(Change {
             before: Arc::downgrade(from),
             after: Arc::downgrade(to),
             ops: ops.as_ref().map(Arc::clone),
         });
         while known.changes.len() > MAX_KNOWN_CHANGES
-            || (known.changes.len() > 1
-                && known.changes.iter().map(Change::bytes).sum::<usize>() > MAX_CHANGE_BYTES)
+            || (known.changes.len() > 1 && known.size() > MAX_CHANGE_BYTES)
         {
             known.changes.pop_front();
         }
+        weigh(known.size());
         drop(known);
         ops
+    }
+
+    pub(super) fn changes_size(&self) -> usize {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        known.size()
+    }
+
+    pub(super) fn let_changes_go(&self, all: bool, weigh: &dyn Fn(usize)) {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        known
+            .changes
+            .retain(|change| !all && change.may_be_asked_for());
+        weigh(known.size());
     }
 }

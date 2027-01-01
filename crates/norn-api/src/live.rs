@@ -442,7 +442,7 @@ impl LiveReads {
             return None;
         }
         let (before, after) = from.body().zip(to.body())?;
-        self.memory.change((&from.tail, before), (&to.tail, after))
+        self.shelf.change((&from.tail, before), (&to.tail, after))
     }
 }
 
@@ -490,7 +490,6 @@ pub struct LiveReads {
     recent: Mutex<Recent>,
     turn: Mutex<()>,
     writers: Mutex<Writers>,
-    memory: Memory,
 }
 
 impl Default for LiveReads {
@@ -508,7 +507,6 @@ impl LiveReads {
             recent: Mutex::default(),
             turn: Mutex::default(),
             writers: Mutex::default(),
-            memory: Memory::default(),
         }
     }
 
@@ -650,7 +648,11 @@ impl LiveReads {
                 });
                 return None;
             }
-            let answer = Arc::new(Answer::new(reply, &line.question, (now, &self.memory)));
+            let answer = Arc::new(Answer::new(
+                reply,
+                &line.question,
+                (now, self.shelf.memory()),
+            ));
             held.missed = None;
             let read = Read {
                 epoch,
@@ -768,12 +770,12 @@ struct Behind {
 }
 
 struct Subscription {
-    line: Pinned,
     sent: Option<Arc<Answer>>,
     seen: u64,
     covers: Option<u64>,
     read_at: u64,
     behind: Option<Behind>,
+    line: Pinned,
 }
 
 pub struct LiveSession {

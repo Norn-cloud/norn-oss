@@ -239,8 +239,7 @@ impl<F: Floor> Host<F> {
                     self.make_room(&mut room, held, expires).await?;
                 }
                 Heard::Request(arrived) => {
-                    let held = arrived.request.body.len();
-                    self.make_room(&mut room, held, expires).await?;
+                    self.make_room(&mut room, arrived.bytes, expires).await?;
                     let request = Arc::clone(&self.requests).try_acquire_owned();
                     let turn = Turn {
                         _request: request.map_err(|_full| busy())?,

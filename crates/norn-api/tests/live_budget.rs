@@ -120,6 +120,33 @@ fn cells_share_one_budget_without_sharing_an_answer(tc: hegel::TestCase) {
     assert_eq!(budget.bytes_used(), 0);
 }
 
+#[hegel::test(crate::hegel_cases(200))]
+fn readers_may_leave_in_any_order(tc: hegel::TestCase) {
+    let budget = Arc::new(HeldBudget::new(tc.draw(crate::ints(1_000_usize, 12_000))));
+    let mut shops: Vec<_> = (0..tc.draw(crate::ints(1_u8, 3)))
+        .map(|id| shop(&budget, id))
+        .collect();
+    for _ in 0..tc.draw(crate::ints(1_usize, 12)) {
+        let place = tc.draw(crate::ints(0_usize, shops.len() - 1));
+        let (who, page) = (
+            tc.draw(crate::ints(0_usize, PEOPLE.len() - 1)),
+            tc.draw(crate::ints(1_usize, 4)) * 4,
+        );
+        let screen = shops[place].open(who, page);
+        shops[place].screens.push(screen);
+    }
+    while shops.iter().any(|shop| !shop.screens.is_empty()) {
+        let place = tc.draw(crate::ints(0_usize, shops.len() - 1));
+        let many = shops[place].screens.len();
+        if many > 0 {
+            let leaves = tc.draw(crate::ints(0_usize, many - 1));
+            shops[place].screens.swap_remove(leaves);
+        }
+    }
+    let used = budget.in_use();
+    assert!(used.bytes_used <= used.byte_limit, "{used:?}");
+}
+
 #[hegel::test(crate::hegel_cases(3))]
 fn lines_that_come_and_go_leave_nothing_behind(tc: hegel::TestCase) {
     let budget = Arc::new(HeldBudget::new(64 * 1_024 * 1_024));

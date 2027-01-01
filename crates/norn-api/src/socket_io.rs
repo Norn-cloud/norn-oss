@@ -59,13 +59,13 @@ pub(crate) async fn write_all(
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
             Ok(written) => IoSlice::advance_slices(&mut parts, written),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                if Instant::now() >= expires {
-                    return Err(ErrorKind::TimedOut.into());
-                }
                 timeout_at(expires, stream.writable()).await??;
             }
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
+        }
+        if !parts.is_empty() && Instant::now() >= expires {
+            return Err(ErrorKind::TimedOut.into());
         }
     }
     Ok(())

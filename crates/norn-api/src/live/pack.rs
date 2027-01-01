@@ -71,6 +71,16 @@ impl Frame {
     }
 }
 
+impl Shared {
+    pub(super) fn most_packed(&self) -> usize {
+        if packing(self.is_marked(), 0, self.text().len()) == Packing::Split {
+            self.text().len().div_ceil(2)
+        } else {
+            0
+        }
+    }
+}
+
 impl Text {
     fn packing(&self) -> Packing {
         let tail = self.tail.as_ref().map_or(0, |tail| tail.text().len());
