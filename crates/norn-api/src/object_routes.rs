@@ -5,7 +5,7 @@ mod indexed_grid;
 pub mod lineage;
 mod snapshot;
 
-pub(crate) use snapshot::{StoreState, locked, locked_store, version_of};
+pub(crate) use snapshot::{StoreState, Version, locked, locked_store, version_of};
 
 use crate::{
     authz::{
@@ -330,7 +330,7 @@ pub(crate) struct Scan {
     pub(crate) listed: Vec<DisclosedListed>,
     pub(crate) quarantined: u64,
     pub(crate) exhausted: bool,
-    version: (u64, Option<(u64, u64)>),
+    version: Version,
 }
 
 pub(crate) fn permitted<E: SqlEngine>(
@@ -386,7 +386,7 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
     actor: &str,
     ceiling: Option<&BTreeSet<String>>,
     seen: Vec<(bool, ObjectRecord)>,
-    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    start: &mut Option<Version>,
 ) -> Result<RowDisclosures, Refusal> {
     locked_store(host, access, start, |store, reader| {
         let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
@@ -544,7 +544,7 @@ fn kept_total_within<E: SqlEngine>(
     host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
-    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    start: &mut Option<Version>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<TotalState, Refusal> {
     locked_store(host, access, start, |store, reader| {
@@ -642,7 +642,7 @@ fn quarantine_count_within<E: SqlEngine>(
 }
 
 type ScanContext<'scan, 'request, E> = (
-    &'scan mut Option<(u64, Option<(u64, u64)>)>,
+    &'scan mut Option<Version>,
     &'scan mut RowVisibilityCache<'request, E>,
 );
 

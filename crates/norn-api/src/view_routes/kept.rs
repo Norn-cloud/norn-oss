@@ -25,15 +25,15 @@ use crate::refusal::Refusal;
 type Snapshot =
     fn(&ViewIrV2, &str, Arc<LabelCatalog>, u64, SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>;
 
-fn summed_scale(object: &ViewObjectDescriptor, property: &str) -> Option<Option<u8>> {
+fn summed(object: &ViewObjectDescriptor, property: &str) -> Option<(String, Option<u8>)> {
     let mut ty = object.properties.get(property)?.ty.as_ref()?;
     if let CoreType::Option { inner } = ty {
         ty = inner.as_ref();
     }
-    match ty {
-        CoreType::Int(_) => Some(None),
-        CoreType::Decimal(decimal) => Some(Some(decimal.scale)),
-        CoreType::Quantity(quantity) => Some(Some(quantity.amount.scale)),
+    let scale = match ty {
+        CoreType::Int(_) => None,
+        CoreType::Decimal(decimal) => Some(decimal.scale),
+        CoreType::Quantity(quantity) => Some(quantity.amount.scale),
         CoreType::Bool
         | CoreType::Text { .. }
         | CoreType::Enum { .. }
@@ -44,8 +44,9 @@ fn summed_scale(object: &ViewObjectDescriptor, property: &str) -> Option<Option<
         | CoreType::Option { .. }
         | CoreType::List { .. }
         | CoreType::Record { .. }
-        | CoreType::JsonExt => None,
-    }
+        | CoreType::JsonExt => return None,
+    };
+    Some((property.to_owned(), scale))
 }
 
 pub(super) fn tally_plan(view: &ViewIrV2, object: &ViewObjectDescriptor) -> Option<TallyPlan> {
@@ -81,15 +82,14 @@ pub(super) fn tally_plan(view: &ViewIrV2, object: &ViewObjectDescriptor) -> Opti
             }
             ViewValue::Aggregate { fun, path } => match (fun, path) {
                 (AggFn::Count, None) => {}
-                (AggFn::Count, Some(_)) => return None,
                 (AggFn::Sum | AggFn::Avg, Some(path)) => {
-                    let name = path.property.as_str();
-                    sums.insert(name.to_owned(), summed_scale(object, name)?);
+                    sums.extend([summed(object, path.property.as_str())?]);
                 }
                 (AggFn::Min | AggFn::Max, Some(path)) => {
                     keys.insert(path.property.as_str().to_owned());
                 }
-                (AggFn::Sum | AggFn::Avg | AggFn::Min | AggFn::Max, None) => return None,
+                (AggFn::Count, Some(_))
+                | (AggFn::Sum | AggFn::Avg | AggFn::Min | AggFn::Max, None) => return None,
             },
         }
     }
@@ -131,7 +131,7 @@ fn permitted<E: SqlEngine>(
             |name, scope| visibility.whole_type(name, scope),
         )
     })?;
-    Ok(tally.zip(start.map(|(version, _)| version)))
+    Ok(tally.zip(start.map(|version| version.commit)))
 }
 
 pub(super) fn report_unanswered<E: SqlEngine>(

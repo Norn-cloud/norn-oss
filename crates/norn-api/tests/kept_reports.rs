@@ -81,73 +81,105 @@ fn follow<E: SqlEngine>(runtime: &CellRuntime<E>, may_fail: bool) -> Result<(), 
     Err("the turns do not end".into())
 }
 
+fn at<'v>(value: &'v mut Value, path: &[&str]) -> Result<&'v mut Value, Failure> {
+    path.iter()
+        .try_fold(value, |value, key| value.get_mut(*key))
+        .ok_or_else(|| format!("no {}", path.join(" ")).into())
+}
+
+fn put(value: &mut Value, path: &[&str], new: Value) -> Result<(), Failure> {
+    let (name, path) = path.split_last().ok_or("no name")?;
+    let object = at(value, path)?.as_object_mut().ok_or("no object")?;
+    object.insert((*name).to_owned(), new);
+    Ok(())
+}
+
+fn list<'v>(value: &'v mut Value, path: &[&str]) -> Result<&'v mut Vec<Value>, Failure> {
+    let found = at(value, path)?.as_array_mut();
+    found.ok_or_else(|| format!("no list {}", path.join(" ")).into())
+}
+
+fn find<'v>(documents: &'v mut [Value], id: &str) -> Result<&'v mut Value, Failure> {
+    let found = documents
+        .iter_mut()
+        .find(|one| one.get("artifactId") == Some(&json!(id)));
+    found.ok_or_else(|| format!("no {id}").into())
+}
+
 fn column(name: &str, ty: &Value, fun: Option<&str>, property: Option<&str>) -> Value {
-    let mut value = json!({"kind": fun.map_or("field", |_| "aggregate")});
-    if let Some(fun) = fun {
-        value["fun"] = json!(fun);
-    }
-    if let Some(property) = property {
-        value["path"] = json!({"property": property});
-    }
+    let kind = fun.map_or("field", |_| "aggregate");
+    let fields = [
+        ("kind", Some(json!(kind))),
+        ("fun", fun.map(|fun| json!(fun))),
+        (
+            "path",
+            property.map(|property| json!({"property": property})),
+        ),
+    ];
+    let value = fields
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+        .collect::<serde_json::Map<_, _>>();
     json!({"name": name, "ty": ty, "value": value})
 }
 
 fn with_tools(documents: &mut Vec<Value>, tools: Tools) -> Result<(), Failure> {
     let named = |id: &str| json!(format!("shelf.{id}"));
-    let find = |documents: &[Value], id: &str| {
-        let found = documents
-            .iter()
-            .position(|one| one["artifactId"] == named(id));
-        found.ok_or_else(|| Failure::from(format!("no {id}")))
-    };
-    let mut tool = documents[find(documents, "Item.entity")?].clone();
-    tool["artifactId"] = named("Tool.entity");
-    tool["name"] = json!("Tool");
-    let payload = &mut tool["payload"];
-    payload["objectType"] = json!({"name": TOOL, "extends": ITEM, "properties": []});
-    payload["extensions"][EXTENSION] = json!({"object": {"name": TOOL, "extends": ITEM,
+    let object = ["payload", "extensions", EXTENSION, "object"];
+    let access = ["extensions", EXTENSION, "access"];
+    let mut tool = find(documents, "shelf.Item.entity")?.clone();
+    put(&mut tool, &["artifactId"], named("Tool.entity"))?;
+    put(&mut tool, &["name"], json!("Tool"))?;
+    let declared = json!({"name": TOOL, "extends": ITEM, "properties": []});
+    put(&mut tool, &["payload", "objectType"], declared)?;
+    let extended = json!({"object": {"name": TOOL, "extends": ITEM,
         "scope": ["org", "environment"], "version": "1.0.0", "properties": {}}});
+    put(&mut tool, &["payload", "extensions", EXTENSION], extended)?;
     if tools == Tools::Private {
         let marks = json!(["shelf.private"]);
-        payload["objectType"]["markings"] = marks.clone();
-        payload["extensions"][EXTENSION]["object"]["markings"] = marks;
+        put(at(&mut tool, &object)?, &["markings"], marks.clone())?;
+        put(&mut tool, &["payload", "objectType", "markings"], marks)?;
     }
     documents.push(tool);
-    let desk = find(documents, "desk.policy")?;
-    let mut audit = documents[desk].clone();
+    let desk = find(documents, "shelf.desk.policy")?;
+    let mut audit = desk.clone();
     let everyone = json!({"role": {"anyOf": ROLES}});
-    let policy = &mut documents[desk]["payload"];
-    policy["extensions"][EXTENSION]["access"]["roles"] = json!(ROLES);
-    let rules = policy["rules"].as_array_mut().ok_or("no rules")?;
+    let policy = at(desk, &["payload"])?;
+    put(at(policy, &access)?, &["roles"], json!(ROLES))?;
+    let rules = list(policy, &["rules"])?;
     let read = rules.first_mut().ok_or("no read rule")?;
-    read["allOf"] = json!([everyone]);
+    put(read, &["allOf"], json!([everyone]))?;
     let mut other = read.clone();
-    other["resourceType"] = json!(TOOL);
-    other["ruleId"] = json!("read_Tool");
+    put(&mut other, &["resourceType"], json!(TOOL))?;
+    put(&mut other, &["ruleId"], json!("read_Tool"))?;
     match tools {
-        Tools::Hidden => other["allOf"] = json!([{"role": {"anyOf": ["lead"]}}]),
+        Tools::Hidden => {
+            let lead = json!([{"role": {"anyOf": ["lead"]}}]);
+            put(&mut other, &["allOf"], lead)?;
+        }
         Tools::ShownByGrade => {
             let low = json!({"resource": {"name": "grade", "op": "lt", "value": 5}});
-            other["allOf"] = json!([everyone, low]);
+            put(&mut other, &["allOf"], json!([everyone, low]))?;
         }
         Tools::Shown | Tools::Private => {}
     }
     rules.push(other);
-    audit["artifactId"] = named("audit.policy");
-    audit["name"] = json!("audit");
-    let policy = &mut audit["payload"];
-    policy["policyId"] = named("audit");
-    let access = &mut policy["extensions"][EXTENSION]["access"];
-    access["policyId"] = named("audit");
-    access["roles"] = json!(["auditor"]);
-    access["reveal"] = json!({"auditor": ["shelf.private"]});
-    policy["extensions"][EXTENSION]["domain"]["access"] = named("audit");
-    for rule in policy["rules"].as_array_mut().ok_or("no rules")? {
-        rule["allOf"][0] = json!({"role": {"anyOf": ["auditor"]}});
-        rule["ruleId"] = json!(format!(
-            "audit_{}",
-            rule["ruleId"].as_str().unwrap_or_default()
-        ));
+    put(&mut audit, &["artifactId"], named("audit.policy"))?;
+    put(&mut audit, &["name"], json!("audit"))?;
+    let policy = at(&mut audit, &["payload"])?;
+    put(policy, &["policyId"], named("audit"))?;
+    let granted = at(policy, &access)?;
+    put(granted, &["policyId"], named("audit"))?;
+    put(granted, &["roles"], json!(["auditor"]))?;
+    put(granted, &["reveal"], json!({"auditor": ["shelf.private"]}))?;
+    let domain = ["extensions", EXTENSION, "domain", "access"];
+    put(policy, &domain, named("audit"))?;
+    for rule in list(policy, &["rules"])? {
+        let asked = list(rule, &["allOf"])?.first_mut().ok_or("no condition")?;
+        *asked = json!({"role": {"anyOf": ["auditor"]}});
+        let id = rule.get("ruleId").and_then(Value::as_str);
+        let id = json!(format!("audit_{}", id.unwrap_or_default()));
+        put(rule, &["ruleId"], id)?;
     }
     documents.push(audit);
     Ok(())
@@ -157,29 +189,24 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/opened_reports.json"))?;
     with_tools(&mut documents, tools)?;
-    let item = documents
-        .iter_mut()
-        .find(|document| document["artifactId"] == json!("shelf.Item.entity"))
-        .ok_or("no item")?;
-    item["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .ok_or("no properties")?
-        .extend([
-            json!({"id": "weight", "type": {"kind": "decimal", "scale": 2},
+    let item = find(&mut documents, "shelf.Item.entity")?;
+    list(item, &["payload", "objectType", "properties"])?.extend([
+        json!({"id": "weight", "type": {"kind": "decimal", "scale": 2},
             "constraints": {"min": "0.00", "max": "1000.00"}}),
-            json!({"id": "price", "type": {"kind": "decimal", "scale": 2},
+        json!({"id": "price", "type": {"kind": "decimal", "scale": 2},
             "constraints": {"nullable": true, "min": "-1000.00", "max": "1000.00"}}),
-        ]);
-    let extension = &mut item["payload"]["extensions"][EXTENSION];
+    ]);
+    let extension = at(item, &["payload", "extensions", EXTENSION])?;
     let price = json!({"kind": "decimal", "scale": 2, "lo": "-1000.00", "hi": "1000.00"});
     let weight = json!({"kind": "decimal", "scale": 2, "lo": "0.00", "hi": "1000.00"});
-    extension["object"]["properties"]["weight"] = json!({"type": weight});
-    extension["object"]["properties"]["price"] =
-        json!({"type": {"kind": "option", "inner": price}});
-    let views = extension["views"].as_array_mut().ok_or("no views")?;
+    let properties = at(extension, &["object", "properties"])?;
+    put(properties, &["weight"], json!({"type": weight}))?;
+    let price = json!({"type": {"kind": "option", "inner": price}});
+    put(properties, &["price"], price)?;
+    let views = list(extension, &["views"])?;
     let high = views
         .iter()
-        .find(|view| view["viewId"] == json!("shelf.high"))
+        .find(|view| view.get("viewId") == Some(&json!("shelf.high")))
         .cloned()
         .ok_or("no filter")?;
     let wide =
@@ -193,9 +220,8 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
         }))),
     };
     let mean = serde_json::to_value(mean)?;
-    let sum = json!({"kind": "option", "inner": widest_decimal(2)});
-    let mut sum = sum;
-    sum["inner"]["kind"] = json!("decimal");
+    let mut sum = json!({"kind": "option", "inner": widest_decimal(2)});
+    put(&mut sum, &["inner", "kind"], json!("decimal"))?;
     let count = column("items", &wide, Some("count"), None);
     let named = column("label", &label, None, Some("label"));
     let grades = column("grades", &wide, Some("sum"), Some("grade"));
@@ -219,12 +245,13 @@ fn documents(tools: Tools) -> Result<Vec<Value>, Failure> {
         ("average", false, vec![&named, &average]),
     ] {
         let mut view = high.clone();
-        view["viewId"] = json!(format!("shelf.{report}"));
-        view["select"] = json!(select);
+        put(&mut view, &["viewId"], json!(format!("shelf.{report}")))?;
+        put(&mut view, &["select"], json!(select))?;
         let grouped = select.contains(&&named);
-        view["groupBy"] = if grouped { json!(["label"]) } else { json!([]) };
+        let keys = if grouped { json!(["label"]) } else { json!([]) };
+        put(&mut view, &["groupBy"], keys)?;
         if !grouped {
-            view["orderBy"] = json!([]);
+            put(&mut view, &["orderBy"], json!([]))?;
         }
         if !filtered && let Some(view) = view.as_object_mut() {
             view.remove("filter");
@@ -361,15 +388,18 @@ fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> 
                     "idempotencyKey": format!("{time}-{role}-{report}")
                 });
                 let (status, mut answer) = told(&runtime, role, REVEAL, Some(&asked));
-                for view in answer["views"].as_array_mut().into_iter().flatten() {
-                    view["snapshotVersion"].take();
+                let views = answer.get_mut("views").and_then(Value::as_array_mut);
+                for view in views.into_iter().flatten() {
+                    if let Some(version) = view.get_mut("snapshotVersion") {
+                        *version = Value::Null;
+                    }
                 }
                 (
                     role,
                     report,
                     status,
-                    answer["views"].clone(),
-                    answer["code"].clone(),
+                    answer.get("views").cloned(),
+                    answer.get("code").cloned(),
                 )
             })
         })

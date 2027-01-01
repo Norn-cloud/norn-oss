@@ -168,17 +168,6 @@ pub fn compile_ledger_pack(
     v.ok.then_some(compiled).ok_or(v)
 }
 
-impl CompiledLedgerPack {
-    pub fn certify_conservation(
-        &self,
-    ) -> Result<
-        crate::obligations::conservation::LedgerPackCertification,
-        crate::obligations::conservation::Failure,
-    > {
-        crate::obligations::conservation::certify_ledger_pack(self)
-    }
-}
-
 impl CompiledLedgerTemplate {
     pub fn parameter_ids(&self) -> impl Iterator<Item = &str> {
         self.parameters.keys().map(String::as_str)

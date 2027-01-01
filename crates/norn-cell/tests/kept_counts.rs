@@ -120,7 +120,11 @@ fn record_id(record: usize, accents: bool) -> String {
 
 fn measures(body: &str) -> Vec<(String, RuntimeValue)> {
     let size = body.bytes().map(i64::from).sum::<i64>();
-    let signed = if size % 2 == 0 { size } else { -size };
+    let signed = if size % 2 == 0 {
+        size
+    } else {
+        size.saturating_neg()
+    };
     let amount = format!(
         "{}{}.{:02}",
         if signed < 0 { "-" } else { "" },
@@ -128,7 +132,7 @@ fn measures(body: &str) -> Vec<(String, RuntimeValue)> {
         size % 100
     ) + if body == TOO_FINE { "5" } else { "" };
     let team = ["north", "caf\u{e9}", "cafe\u{301}"]
-        [usize::from(size % 3 == 0) + usize::from(size % 5 == 0)];
+        [usize::from(size % 3 == 0).saturating_add(usize::from(size % 5 == 0))];
     let all = [
         ("team", RuntimeValue::from(team)),
         ("hours", RuntimeValue::from(signed)),
@@ -136,7 +140,7 @@ fn measures(body: &str) -> Vec<(String, RuntimeValue)> {
     ];
     all.into_iter()
         .zip([4, 5, 7])
-        .filter(|(_, every)| size % every != 0)
+        .filter(|(_, every)| size.checked_rem(*every) != Some(0))
         .map(|((name, value), _)| (name.to_owned(), value))
         .collect()
 }

@@ -558,7 +558,7 @@ impl Trail {
     }
 }
 
-pub(super) type Pin = Option<(u64, Option<(u64, u64)>)>;
+pub(super) type Pin = Option<super::Version>;
 
 pub(super) struct History<'a, 's, 'r, E: SqlEngine> {
     pub(super) host: &'a Reads<'r, E>,

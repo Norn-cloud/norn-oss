@@ -189,7 +189,7 @@ fn disclose<E: SqlEngine>(
     access: &dyn ObjectAccess,
     actor: &str,
     candidates: Vec<super::RowWithSources>,
-    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    start: &mut Option<super::Version>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
     let visible = grid_visibility_cached(visibility_cache, candidates);
@@ -208,7 +208,7 @@ fn resume<E: SqlEngine>(
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
     (query, plan, id): (&ObjectQuery, &Plan, Option<&str>),
-    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    start: &mut Option<super::Version>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Position, Refusal> {
     let Some(id) = id else {
@@ -361,7 +361,7 @@ fn finish_page<E: SqlEngine>(
     host: &DevHost<E>,
     (actor, object_type): (&str, &str),
     (query, digest, cursor): (&ObjectQuery, &str, Option<&Cursor>),
-    version: (u64, Option<(u64, u64)>),
+    version: super::Version,
     mut page: Vec<DisclosedListed>,
     quarantine: u64,
 ) -> DisclosedObjectQueryPage {

@@ -925,14 +925,15 @@ impl Cursor {
         Some(cursor)
     }
 
-    pub(crate) fn sealed(version: (u64, Option<(u64, u64)>)) -> String {
+    pub(crate) fn sealed(version: crate::object_routes::Version) -> String {
+        let version = version.told();
         norn_cell::compute::lineage::keyed_lineage_handle(
             CURSOR_KEY,
             &format!("version:{version:?}"),
         )
     }
 
-    pub(crate) fn continues(&self, version: (u64, Option<(u64, u64)>)) -> bool {
+    pub(crate) fn continues(&self, version: crate::object_routes::Version) -> bool {
         self.r == Self::sealed(version)
     }
 

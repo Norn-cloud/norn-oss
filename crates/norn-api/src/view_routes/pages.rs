@@ -469,7 +469,8 @@ mod tests {
             let price = tc.draw(gs::from_regex("-[0-9]{30}\\.[0-9]{8}"));
             let mut row =
                 RuntimeObject::from([("label".to_owned(), RuntimeValue::from(label.as_str()))]);
-            kept.entry(label).or_insert_with(|| (row.clone(), 0)).1 += 1;
+            let (_, records) = kept.entry(label).or_insert_with(|| (row.clone(), 0));
+            *records = records.saturating_add(1);
             if priced {
                 row.insert("price".to_owned(), RuntimeValue::from(price.as_str()));
             }

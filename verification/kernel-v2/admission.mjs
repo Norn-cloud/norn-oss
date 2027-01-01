@@ -35,14 +35,14 @@ function prove(file, status = 0) {
   assert.equal(result.model, "admission");
   assert.deepEqual(result.unchecked, []);
   assert.equal(result.unknown, 0);
-  assert.equal(result.obligations, 10);
-  assert.equal(result.proved + result.failed, 10);
+  assert.equal(result.obligations, 11);
+  assert.equal(result.proved + result.failed, 11);
   return result;
 }
 
 const proof = prove(spec);
 assert.equal(proof.outcome.kind, "proved");
-assert.equal(proof.proved, 10);
+assert.equal(proof.proved, 11);
 assert.equal(proof.passed, true);
 
 const folder = mkdtempSync(join(tmpdir(), "admission-"));
@@ -112,6 +112,6 @@ for (let seed = 1; seed <= 16; seed++) {
   replay(spec, "admission", steps.slice(0, 2), true);
 }
 assert.deepEqual(seen, new Set(verdicts.values()));
-console.log("Admission: 10 obligations, 4 rejected mutants, 1280 replayed transitions, 16 rejected corruptions");
+console.log("Admission: 11 obligations, 4 rejected mutants, 1280 replayed transitions, 16 rejected corruptions");
 
 checkProtocols();

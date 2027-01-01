@@ -466,14 +466,14 @@ mod callback_native {
         }
         fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
             super::super::validate_bindings(sql, &[])?;
-            self.revision.bump();
+            self.revision.wrote();
             self.storage.exec_batch(sql)
         }
         fn transaction<T, X: From<CellError>>(
             &self,
             f: impl FnOnce() -> Result<T, X>,
         ) -> Result<T, X> {
-            super::super::run_transaction(&self.storage, &self.active, f)
+            super::super::run_transaction(&self.storage, &self.active, || self.revision.saving(f))
         }
     }
 }
