@@ -154,7 +154,7 @@ pub fn law_gaps_with_context(
     context: &EntityArtifactSetContext<'_>,
     limit: usize,
 ) -> Value {
-    let effective_limit = limit.max(1);
+    let effective_limit = limit;
     let base = context.base;
     let baseline_diags = crate::check_artifact_set(artifacts, context);
     if baseline_diags.iter().any(Diagnostic::is_error) {
@@ -289,6 +289,13 @@ fn diagnostic_key(diag: &Diagnostic) -> (String, String, String, String) {
     (severity, diag.code.as_str().to_owned(), artifact, pointer)
 }
 
+struct InventoryAcc {
+    by_owner: BTreeMap<String, Vec<EffectiveLaw>>,
+    linked_targets: BTreeMap<String, BTreeSet<String>>,
+    has_unresolved_links: bool,
+    unreadable_standalone: bool,
+}
+
 fn build_inventory(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -296,24 +303,21 @@ fn build_inventory(
     world: &World,
     solver: &mut LinearSolver,
 ) -> LawInventory {
-    let mut by_owner: BTreeMap<String, Vec<EffectiveLaw>> = BTreeMap::new();
     let mut incomplete_types: BTreeSet<String> = BTreeSet::new();
-    let mut unreadable_standalone = false;
+    let (linked_targets, has_unresolved_links) = collect_linked_laws(combined, world);
+    let mut acc = InventoryAcc {
+        by_owner: BTreeMap::new(),
+        linked_targets,
+        has_unresolved_links,
+        unreadable_standalone: false,
+    };
 
     for ((artifact_id, law_id), decl_opt) in law::declarations(artifacts) {
         let Some(decl) = decl_opt else {
-            unreadable_standalone = true;
+            acc.unreadable_standalone = true;
             continue;
         };
-        add_declaration_law(
-            &artifact_id,
-            &law_id,
-            &decl,
-            true,
-            solver,
-            &mut by_owner,
-            &mut unreadable_standalone,
-        );
+        add_declaration_law(&artifact_id, &law_id, &decl, true, solver, &mut acc);
     }
 
     let local_ids: BTreeSet<&str> = artifacts.iter().map(|a| a.artifact_id.as_str()).collect();
@@ -322,31 +326,22 @@ fn build_inventory(
             continue;
         }
         let Some(decl) = decl_opt else {
-            unreadable_standalone = true;
+            acc.unreadable_standalone = true;
             continue;
         };
-        add_declaration_law(
-            &artifact_id,
-            &law_id,
-            &decl,
-            false,
-            solver,
-            &mut by_owner,
-            &mut unreadable_standalone,
-        );
+        add_declaration_law(&artifact_id, &law_id, &decl, false, solver, &mut acc);
     }
 
-    collect_inherited_laws(world, solver, &mut by_owner, &mut incomplete_types);
+    collect_inherited_laws(world, solver, &mut acc, &mut incomplete_types);
     let subtypes = collect_subtypes(combined);
-    let (linked_targets, has_unresolved_links) = collect_linked_laws(combined, world);
 
     LawInventory {
-        by_owner,
+        by_owner: acc.by_owner,
         subtypes,
         incomplete_types,
-        linked_targets,
-        has_unresolved_links,
-        unreadable_standalone,
+        linked_targets: acc.linked_targets,
+        has_unresolved_links: acc.has_unresolved_links,
+        unreadable_standalone: acc.unreadable_standalone,
     }
 }
 
@@ -356,23 +351,34 @@ fn add_declaration_law(
     decl: &Declaration,
     local_owner: bool,
     solver: &mut LinearSolver,
-    by_owner: &mut BTreeMap<String, Vec<EffectiveLaw>>,
-    unreadable_standalone: &mut bool,
+    acc: &mut InventoryAcc,
 ) {
     let Some(rule) = decl.rule() else {
         if decl.is_standalone() {
-            *unreadable_standalone = true;
+            acc.unreadable_standalone = true;
         }
         return;
     };
     let Some(entry) = rule.slice.first() else {
         if decl.is_standalone() {
-            *unreadable_standalone = true;
+            acc.unreadable_standalone = true;
         }
         return;
     };
     let owner_type = entry.object_type.0.clone();
-    let read_properties = rule_self_read_properties(&rule);
+    let (reads_by_type, unresolved_alias) = rule_read_properties_by_type(&rule);
+    if unresolved_alias {
+        acc.has_unresolved_links = true;
+    }
+    if rule.slice.len() > 1 {
+        for (ty, props) in &reads_by_type {
+            acc.linked_targets
+                .entry(ty.clone())
+                .or_default()
+                .extend(props.iter().cloned());
+        }
+    }
+    let read_properties = reads_by_type.get(&owner_type).cloned().unwrap_or_default();
     let universal = Declaration::certify_rule(&rule, solver);
     let effective = EffectiveLaw {
         artifact_id: artifact_id.to_owned(),
@@ -384,7 +390,7 @@ fn add_declaration_law(
         standalone: decl.is_standalone(),
         universal,
     };
-    let list = by_owner.entry(owner_type).or_default();
+    let list = acc.by_owner.entry(owner_type).or_default();
     if !list.iter().any(|existing| {
         existing.artifact_id == effective.artifact_id && existing.law_id == effective.law_id
     }) {
@@ -395,7 +401,7 @@ fn add_declaration_law(
 fn collect_inherited_laws(
     world: &World,
     solver: &mut LinearSolver,
-    by_owner: &mut BTreeMap<String, Vec<EffectiveLaw>>,
+    acc: &mut InventoryAcc,
     incomplete_types: &mut BTreeSet<String>,
 ) {
     for owner in world.objects.keys() {
@@ -405,7 +411,19 @@ fn collect_inherited_laws(
         }
         for mut rule in added.rules {
             rebind_self_slice(&mut rule, owner);
-            let read_properties = rule_self_read_properties(&rule);
+            let (reads_by_type, unresolved_alias) = rule_read_properties_by_type(&rule);
+            if unresolved_alias {
+                acc.has_unresolved_links = true;
+            }
+            if rule.slice.len() > 1 {
+                for (ty, props) in &reads_by_type {
+                    acc.linked_targets
+                        .entry(ty.clone())
+                        .or_default()
+                        .extend(props.iter().cloned());
+                }
+            }
+            let read_properties = reads_by_type.get(owner).cloned().unwrap_or_default();
             let universal = Declaration::certify_rule(&rule, solver);
             let entry = EffectiveLaw {
                 artifact_id: owner.clone(),
@@ -417,7 +435,7 @@ fn collect_inherited_laws(
                 standalone: false,
                 universal,
             };
-            let list = by_owner.entry(owner.clone()).or_default();
+            let list = acc.by_owner.entry(owner.clone()).or_default();
             if !list.iter().any(|existing| {
                 existing.artifact_id == entry.artifact_id && existing.law_id == entry.law_id
             }) {
@@ -539,16 +557,31 @@ fn collect_linked_laws(
     (linked_targets, has_unresolved)
 }
 
-fn rule_self_read_properties(rule: &RulePayloadV3) -> BTreeSet<String> {
-    let mut props = BTreeSet::new();
+fn rule_read_properties_by_type(
+    rule: &RulePayloadV3,
+) -> (BTreeMap<String, BTreeSet<String>>, bool) {
+    let slice_types: BTreeMap<&str, &str> = rule
+        .slice
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.object_type.0.as_str()))
+        .collect();
+    let mut by_type: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut unresolved = false;
     rule.program.each_op(&mut |op| {
         if let Op::Read { path } | Op::Exists { path } = op
             && path.hops.is_empty()
         {
-            props.insert(path.property.0.clone());
+            if let Some(&ty) = slice_types.get(path.alias.as_str()) {
+                by_type
+                    .entry(ty.to_owned())
+                    .or_default()
+                    .insert(path.property.0.clone());
+            } else {
+                unresolved = true;
+            }
         }
     });
-    props
+    (by_type, unresolved)
 }
 
 fn build_mutant_corpus(
@@ -556,7 +589,7 @@ fn build_mutant_corpus(
     world: &World,
     limit: usize,
 ) -> (Vec<MutantSpec>, usize, CorpusSummary) {
-    let mut action_indices: Vec<(String, String, usize, Value)> = Vec::new();
+    let mut action_indices: Vec<(String, String, usize, Value, Value)> = Vec::new();
     let mut summary = CorpusSummary::default();
 
     for (index, artifact) in artifacts.iter().enumerate() {
@@ -572,21 +605,24 @@ fn build_mutant_corpus(
             .as_str()
             .unwrap_or(artifact.artifact_id.as_str())
             .to_owned();
+        let action_val = action.clone();
         action_indices.push((
             artifact.artifact_id.clone(),
             action_id,
             index,
-            action.clone(),
+            payload,
+            action_val,
         ));
     }
     action_indices.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
 
     let mut per_action: Vec<Vec<MutantSpec>> = Vec::new();
-    for (artifact_id, action_id, artifact_index, action) in action_indices {
+    for (artifact_id, action_id, artifact_index, payload, action) in action_indices {
         let mut specs = build_action_mutants(
             artifact_index,
             &artifact_id,
             &action_id,
+            &payload,
             &action,
             world,
             &mut summary,
@@ -624,6 +660,7 @@ fn build_action_mutants(
     artifact_index: usize,
     artifact_id: &str,
     action_id: &str,
+    payload: &Value,
     action: &Value,
     world: &World,
     summary: &mut CorpusSummary,
@@ -639,7 +676,9 @@ fn build_action_mutants(
         || !at(action, "/acceptReceipt").is_null()
         || !array(at(action, "/transfers")).is_empty()
         || !array(at(action, "/commands")).is_empty()
-        || !array(at(action, "/linkWrites")).is_empty();
+        || !array(at(action, "/linkWrites")).is_empty()
+        || !at(payload, "/effectProgram").is_null()
+        || !at(payload, "/synchronousRule").is_null();
 
     let mut written_fields: BTreeSet<(String, String)> = BTreeSet::new();
     for write in array(at(action, "/writes")) {
@@ -2286,6 +2325,120 @@ mod tests {
                     .unwrap_or(Value::Null);
                 assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
                 assert_eq!(drop_row["reason"], "baseline_unknown", "{drop_row}");
+            }
+        });
+    }
+
+    #[test]
+    fn zero_limit_and_multi_alias_law_fail_closed() {
+        norn_testkit::finite::check_property([false, true], |use_zero_limit| {
+            if use_zero_limit {
+                let artifacts = meter_model(true, true);
+                let report = law_gaps(&artifacts, &[], 0);
+                assert_eq!(report["status"], "complete", "{report}");
+                assert_eq!(report["summary"]["evaluatedMutants"], 0);
+                assert_eq!(report["summary"]["truncated"], true);
+                assert!(
+                    report["summary"]["totalMutants"].as_u64().unwrap_or(0) >= 2,
+                    "{report}"
+                );
+            } else {
+                let mut artifacts = meter_model(false, true);
+                let multi_slice_law = RulePayloadV3 {
+                    rule_id: "acme.pair_bound".to_owned(),
+                    rule_version: RuleVersionV3::V3,
+                    params: BTreeMap::new(),
+                    output: CoreType::Bool,
+                    slice: vec![
+                        SliceDeclaration {
+                            name: "self".to_owned(),
+                            object_type: ObjectTypeName("acme.Holder".to_owned()),
+                            key: SliceKey::TriggerObject,
+                            optional: false,
+                        },
+                        SliceDeclaration {
+                            name: "other".to_owned(),
+                            object_type: ObjectTypeName("acme.Meter".to_owned()),
+                            key: SliceKey::TriggerObject,
+                            optional: false,
+                        },
+                    ],
+                    program: CoreProgram {
+                        params: IdxVec::new(),
+                        tables: IdxVec::new(),
+                        body: Block {
+                            lets: vec![
+                                Let {
+                                    id: ValueId::from_raw(0),
+                                    ty: int_ty(-100, 100),
+                                    op: Op::Read {
+                                        path: ReadPath {
+                                            alias: "other".to_owned(),
+                                            hops: Vec::new(),
+                                            property: PropertyId("level".to_owned()),
+                                        },
+                                    },
+                                },
+                                Let {
+                                    id: ValueId::from_raw(1),
+                                    ty: int_ty(0, 0),
+                                    op: Op::Const {
+                                        value: Literal::Int(0),
+                                    },
+                                },
+                                Let {
+                                    id: ValueId::from_raw(2),
+                                    ty: CoreType::Bool,
+                                    op: Op::Bin {
+                                        fun: BinOp::Ge,
+                                        lhs: ValueId::from_raw(0),
+                                        rhs: ValueId::from_raw(1),
+                                    },
+                                },
+                            ],
+                            result: ValueId::from_raw(2),
+                        },
+                    },
+                    bound: None,
+                    on_unknown: LawPolicy::default(),
+                };
+                let holder = envelope(
+                    &ArtifactKind::Entity,
+                    "acme.Holder.entity",
+                    "Holder",
+                    json!({
+                        "entityVersion": "2.0",
+                        "objectType": {
+                            "name": "acme.Holder",
+                            "properties": [{"id": "tag", "type": {"kind": "integer"}, "constraints": {"min": "0", "max": "10"}}]
+                        },
+                        "extensions": {
+                            "norn.v2/1.0.0": {
+                                "object": {
+                                    "name": "acme.Holder",
+                                    "version": "1.0.0",
+                                    "scope": ["org", "environment"],
+                                    "timezone": "UTC",
+                                    "properties": {"tag": {"type": {"kind": "int", "lo": 0, "hi": 10}}}
+                                },
+                                "laws": [multi_slice_law]
+                            }
+                        }
+                    }),
+                );
+                artifacts.push(holder);
+                let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
+                assert_eq!(report["status"], "complete", "{report}");
+                let drop_row = report["mutants"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                assert_ne!(
+                    drop_row["reason"], "no_law_reads_written_field",
+                    "{drop_row}"
+                );
+                assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
             }
         });
     }
