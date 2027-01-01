@@ -13,6 +13,7 @@ const PUSH_MS: i64 = 50;
 const SCOPE: &str = r#"["org","env"]"#;
 const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
+const RUN_WAIT: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Copy)]
 struct Order {
@@ -370,19 +371,23 @@ async fn turn(world: &World, pause: i64) -> Result<Option<i64>> {
     Ok(next)
 }
 
-async fn pass(world: Arc<World>, alarm: Arc<Alarm>, pause: i64, due: usize, now: i64) {
+async fn run(world: Arc<World>, alarm: Arc<Alarm>, wake: Wake, pause: i64) {
     let host = Model(Arc::clone(&world));
+    if Alarm::or_call_back_on(&host, world.step()).await.is_ok() {
+        let handler = |_delivery| turn(&world, pause);
+        let _fired = alarm.fire_on(&host, wake, world.time(), handler).await;
+    }
+}
+
+async fn pass(world: Arc<World>, alarm: Arc<Alarm>, pause: i64, due: usize, now: i64) {
+    let mut runs = JoinSet::new();
     for _event in 0..due {
         let wake = alarm.enter();
-        if Alarm::or_call_back_on(&host, world.step()).await.is_err() {
-            continue;
-        }
-        let _fired = alarm
-            .fire_on(&host, wake, world.time(), |_delivery| turn(&world, pause))
-            .await;
+        runs.spawn(run(Arc::clone(&world), Arc::clone(&alarm), wake, pause));
+        let _late = tokio::time::timeout(RUN_WAIT, runs.join_next()).await;
     }
-    let mut facts = world.facts();
-    facts.say(world.time(), Told::Done(now));
+    world.facts().say(world.time(), Told::Done(now));
+    while runs.join_next().await.is_some() {}
 }
 
 async fn ring(world: Arc<World>, alarm: Arc<Alarm>, pause: i64) {
@@ -538,7 +543,17 @@ fn plans() -> Vec<Plan> {
         outage: None,
         refusals: true,
     };
-    let mut plans = Vec::new();
+    let mut plans: Vec<Plan> = (20..=90)
+        .map(|at| Plan {
+            earlier: Some(5 * SECOND),
+            begins: (5 * SECOND).saturating_sub(20),
+            requests: [Some((SECOND, 0)), None],
+            pause: 130 * SECOND,
+            outage: Some((at, 0)),
+            refusals: false,
+            ..plain
+        })
+        .collect();
     for late in [0, 100] {
         for due_in in [0, 3 * SECOND, 10 * MINUTE] {
             if late > 0 && due_in != 3 * SECOND {
@@ -587,7 +602,7 @@ fn plans() -> Vec<Plan> {
                     ..plain
                 });
             }
-            for pause in [2_500, 35 * SECOND, 70 * SECOND] {
+            for pause in [2_500, 35 * SECOND, 130 * SECOND] {
                 if late > 0 || due_in > MINUTE {
                     continue;
                 }
@@ -611,7 +626,8 @@ fn plans() -> Vec<Plan> {
 }
 
 fn latest(facts: &Facts, order: &Order, killed: i64) -> i64 {
-    let after = if facts.outage.is_some() && order.saved <= facts.refused_until {
+    let lasting = facts.outage.is_some_and(|(_, lasting)| lasting > 0);
+    let after = if lasting && order.saved <= facts.refused_until {
         LAST_MS
     } else {
         30 * SECOND
@@ -695,7 +711,7 @@ async fn one_life(
     }
     let rest = async {
         let Some(after) = plan.asleep_after else {
-            sleep(Duration::from_secs(90)).await;
+            sleep(Duration::from_secs(150)).await;
             return;
         };
         sleep(Duration::from_millis(u64::try_from(after).unwrap_or(0))).await;

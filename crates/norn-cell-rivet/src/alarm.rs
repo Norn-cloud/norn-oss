@@ -771,21 +771,25 @@ impl Alarm {
     }
 
     async fn keep_backup(&self, host: &impl AlarmHost) -> Infallible {
+        let mut backup = host.now();
         loop {
-            let left = self.lock.lock().await.map_or(0, |cur| {
-                let renew_at = cur.backup.saturating_sub(BACKUP_LEFT_MS);
-                renew_at.saturating_sub(host.now())
-            });
+            backup = self.lock.lock().await.map_or(backup, |cur| cur.backup);
+            let renew_at = backup.saturating_sub(BACKUP_LEFT_MS);
+            let left = renew_at.saturating_sub(host.now());
             let wait = Duration::from_millis(u64::try_from(left).unwrap_or(0));
             tokio::time::sleep(wait.max(WATCH_WAIT)).await;
             let mut armed = self.lock.lock().await;
             let now = host.now();
-            let Some(cur) = armed.as_mut().filter(|cur| !cur.lasts(now)) else {
+            backup = armed.map_or(backup, |cur| cur.backup);
+            if backup > now.saturating_add(BACKUP_LEFT_MS) {
                 continue;
-            };
-            let backup = now.saturating_add(BACKUP_MS);
-            if host.add_trigger(backup).await.is_ok() {
-                cur.backup = backup;
+            }
+            let renewed = now.saturating_add(BACKUP_MS);
+            if host.add_trigger(renewed).await.is_ok() {
+                backup = renewed;
+                if let Some(cur) = armed.as_mut() {
+                    cur.backup = renewed;
+                }
             }
         }
     }
