@@ -345,7 +345,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
         })?;
     }
     let sights = crate::sight_restore::recorded_sights(&store.conn)?;
-    assert!(!sights.is_empty());
+    assert_ne!(sights, Vec::new());
     let expected = answers(&mut desk)?;
     drop(desk.store.take());
     let history = proven(&desk.path)?;
@@ -411,7 +411,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
 
 fn a_long_commit_keeps_its_versions_whole(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
-    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), true)?;
     desk.install()?;
     let text = "seed".repeat(draw(tc, 300..400));
     for (many, body) in [(1, "seed"), (64, text.as_str()), (65, "seed")] {

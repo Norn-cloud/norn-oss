@@ -22,6 +22,7 @@ struct Asked {
     id: String,
     version: u64,
     commit: u64,
+    recorded_at: u64,
 }
 
 struct Damaged {
@@ -67,12 +68,15 @@ fn asked(engine: &NativeEngine) -> Outcome<Vec<Asked>> {
         else {
             return Err("a saved version".into());
         };
+        let commit = u64::try_from(*commit)?;
+        let written = crate::commit_log::entry_at(engine, commit)?.ok_or("a commit")?;
         found.push(Asked {
             world: world.clone(),
             object_type: object_type.clone(),
             id: id.clone(),
             version: u64::try_from(*version)?,
-            commit: u64::try_from(*commit)?,
+            commit,
+            recorded_at: written.receipt.body.logical_time,
         });
     }
     Ok(found)
@@ -102,10 +106,15 @@ fn told(engine: &NativeEngine, models: &[Model; 2], asked: &Asked) -> Vec<Result
                 .map_err(|error| error.to_string()),
         );
     }
-    let frontiers = [1 << 20, asked.commit, asked.commit.saturating_sub(1)];
-    for (model, frontier) in models
+    let cutoffs = [
+        (1 << 40, 1 << 20),
+        (1 << 40, asked.commit),
+        (1 << 40, asked.commit.saturating_sub(1)),
+        (asked.recorded_at, 1 << 20),
+    ];
+    for (model, (recorded_at, frontier)) in models
         .iter()
-        .flat_map(|model| frontiers.map(|frontier| (model, frontier)))
+        .flat_map(|model| cutoffs.map(|cutoff| (model, cutoff)))
     {
         let mut budget = DecodeBudget::new(&ReactiveLimits::from_profile(
             &ResourceLimitProfile::norn_limits_v1(),
@@ -115,7 +124,7 @@ fn told(engine: &NativeEngine, models: &[Model; 2], asked: &Asked) -> Vec<Result
             object_type,
             id,
             KnowledgeCutoff {
-                recorded_at: LogicalTime::from_millis(1 << 40),
+                recorded_at: LogicalTime::from_millis(recorded_at),
                 frontier,
             },
             &mut budget,
@@ -256,46 +265,51 @@ fn a_damaged_row_gives_the_same_answer_or_an_error() {
     });
 }
 
-fn a_version_moved_to_a_later_commit_is_refused(tc: &TestCase) -> Outcome<()> {
+fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
     desk.install()?;
-    for (records, body) in [(0..4, "seed"), (0..2, "sent"), (2..3, "last")] {
-        let rows = records.map(|record| desk.record(record, body)).collect();
+    for (many, body) in [(4, "seed"), (2, "sent"), (3, "last")] {
+        let rows = (0..many).map(|record| desk.record(record, body)).collect();
         let batch = desk.batch(rows);
         let _written = desk.store()?.commit(&batch)?;
     }
     drop(desk.store.take());
     let models = [model(desk.edition)?, papers_unknown()?];
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
-    let asked = asked(&engine)?;
-    let moved = asked.get(draw(tc, 0..asked.len())).ok_or("a version")?;
-    let before = told(&engine, &models, moved);
-    let later = i64::try_from(moved.commit)?.saturating_add(draw(tc, 1..1_000));
-    engine.execute(
-        r#"UPDATE "_norn_saved_row" SET "commit_seq" = ?1 WHERE "version" = ?2
-            AND "subject" = (SELECT "subject" FROM "_norn_version" WHERE "id" = ?3)"#,
-        &[
-            later.into(),
-            i64::try_from(moved.version)?.into(),
-            moved.id.as_str().into(),
-        ],
-    )?;
-    let now = told(&engine, &models, moved);
-    for (now, before) in now.iter().zip(&before) {
-        assert!(
-            now.is_err() || now == before,
-            "{now:?} instead of {before:?}"
-        );
+    let by = draw(tc, 1..1_000_u16);
+    let row = r#"WHERE "version" = ?1
+        AND "subject" = (SELECT "subject" FROM "_norn_version" WHERE "id" = ?2)"#;
+    for asked in asked(&engine)? {
+        let before = told(&engine, &models, &asked);
+        let place = [
+            i64::try_from(asked.version)?.into(),
+            asked.id.as_str().into(),
+        ];
+        for damage in [
+            format!(r#"UPDATE "_norn_saved_row" SET "commit_seq" = "commit_seq" + {by} {row}"#),
+            format!(r#"DELETE FROM "_norn_saved_row" {row}"#),
+        ] {
+            engine.conn.execute_batch("BEGIN")?;
+            engine.execute(&damage, &place)?;
+            let now = told(&engine, &models, &asked);
+            for (now, before) in now.iter().zip(&before) {
+                assert!(
+                    now.is_err() || now == before,
+                    "{damage}: {now:?} instead of {before:?}"
+                );
+            }
+            assert_ne!(now, before, "{damage}");
+            engine.conn.execute_batch("ROLLBACK")?;
+        }
     }
-    assert_ne!(now, before);
     Ok(())
 }
 
 #[test]
-fn a_version_moved_to_a_later_commit_gives_an_error() {
-    assert_hegel(24, |tc| {
-        a_version_moved_to_a_later_commit_is_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
+fn a_moved_or_missing_version_gives_an_error() {
+    assert_hegel(4, |tc| {
+        a_moved_or_missing_version_is_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
     });
 }
 
