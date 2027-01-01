@@ -411,7 +411,7 @@ impl Owned {
             property: property.clone(),
         }));
         child.snapshot(catalog, paths.iter(), snapshot)?;
-        let all = || labels.label(view.policy.markings.iter().map(|marking| &marking.id));
+        let all = || labels.reading_label(view.policy.markings.iter().map(|marking| &marking.id));
         let mut implicit = Vec::new();
         for path in &paths {
             let label = child
