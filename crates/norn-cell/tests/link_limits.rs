@@ -4,7 +4,7 @@ use std::error::Error;
 use norn_cell::{HostStore, Model, SqliteCell, kernel_record_types_recording_claim_deltas};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::{CommitError, JsonObject, LinkKey, LinkMutation, LinkWrite};
-use norn_kernel::{CellCommit, FactEvent, FactKey, FactVersion};
+use norn_kernel::{CellCommit, CellHost as _, FactEvent, FactKey, FactVersion};
 use norn_testkit::finite::check_oracle;
 use serde_json::{Value, from_value, json};
 

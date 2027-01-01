@@ -113,7 +113,7 @@ impl<'m, 'a> CommitModel<'m, 'a> {
     }
 
     fn link_limits(
-        &self,
+        self,
         object_type: &ObjectTypeName,
         declared: &norn_ir::Link,
     ) -> Result<(Multiplicity, Multiplicity), InterfaceName> {
