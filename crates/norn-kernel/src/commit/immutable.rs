@@ -114,10 +114,7 @@ impl<'v> RecordChange<'v> {
             ChangeVerdict::AppendOnly => Err(ChangeRefusal::AppendOnly),
             ChangeVerdict::FrozenState => Err(ChangeRefusal::FrozenState),
             ChangeVerdict::CreateOnly { field } => Err(ChangeRefusal::CreateOnly {
-                property: names
-                    .get(field)
-                    .map(|name| (*name).to_owned())
-                    .unwrap_or_default(),
+                property: names.get(field).copied().unwrap_or_default().to_owned(),
             }),
         }
     }

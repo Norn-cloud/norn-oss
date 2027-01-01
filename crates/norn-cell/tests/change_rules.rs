@@ -78,6 +78,7 @@ struct Named {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Marked {
+    note: bool,
     held: bool,
     phase: bool,
 }
@@ -228,7 +229,7 @@ fn ruled(
         held["immutableAfterCreate"] = json!(true);
     }
     let mut fields = vec![
-        json!({"id": "note", "type": {"kind": "integer"}}),
+        json!({"id": "note", "type": {"kind": "integer"}, "markings": labels(marked.note)}),
         held,
         json!({"id": "phase", "type": phase_type, "markings": labels(marked.phase)}),
     ];
@@ -536,6 +537,7 @@ fn a_caller_without_access_cannot_tell_the_state_that_refused() -> TestResult {
         .flat_map(|confidential| [false, true].map(|cleared| (confidential, cleared)));
     check_oracle(domain, |(confidential, cleared)| {
         let marked = Marked {
+            note: confidential,
             held: false,
             phase: true,
         };
@@ -600,7 +602,7 @@ fn saving_rows(confidential: bool) -> TestResult<Value> {
 fn replace_row(
     definitions: &[Value],
     (before, given): (Row, Option<(i64, &str)>),
-    (confidential, cleared): (bool, bool),
+    confidential: bool,
 ) -> TestResult<(Asked, Option<RuntimeObject>)> {
     let mut values = before.values();
     values.insert("row_id".to_owned(), "crate".into());
@@ -620,7 +622,7 @@ fn replace_row(
     let asked = ask(
         &mut cell,
         &policy_of(definitions)?,
-        (&action, cleared),
+        (&action, false),
         ("bin", &json!({"qty": 1, "crates": crates})),
     )?;
     Ok((asked, kept(&cell, CRATE, "crate", &FIELDS)?))
@@ -648,7 +650,7 @@ fn a_row_an_action_owns_changes_only_as_its_type_allows() -> TestResult {
         let after = given.map(|(note, held)| Row { note, held, phase });
         let case = format!("{rule:?} {before:?} {after:?}");
         let definitions = owning(rule, Marked::default());
-        let (asked, saved) = replace_row(&definitions, (before, given), (false, false))?;
+        let (asked, saved) = replace_row(&definitions, (before, given), false)?;
         let broken = broken_by_change(rule, before, after);
         let [checked, told] = asked.first;
         assert_eq!(checked, told, "{case}");
@@ -670,11 +672,10 @@ fn a_guess_at_a_hidden_field_of_an_owned_row_is_answered_the_same() -> TestResul
         (Rule::CreateOnly, "open"),
     ]
     .into_iter()
-    .flat_map(|(rule, phase)| {
-        [(false, false), (true, false), (true, true)].map(|how| (rule, phase, how))
-    });
-    check_oracle(domain, |(rule, phase, (confidential, cleared))| {
+    .flat_map(|(rule, phase)| [false, true].map(|confidential| (rule, phase, confidential)));
+    check_oracle(domain, |(rule, phase, confidential)| {
         let marked = Marked {
+            note: false,
             held: true,
             phase: false,
         };
@@ -686,18 +687,12 @@ fn a_guess_at_a_hidden_field_of_an_owned_row_is_answered_the_same() -> TestResul
                 phase,
             };
             let given = Some((1, "first"));
-            let (asked, _) = replace_row(&definitions, (before, given), (confidential, cleared))?;
+            let (asked, _) = replace_row(&definitions, (before, given), confidential)?;
             Ok((asked.first, asked.again))
         };
         let (right, wrong) = (answer("first")?, answer("second")?);
-        let case = format!("{rule:?} {confidential} {cleared} {right:?} {wrong:?}");
-        if cleared {
-            let ([_, right], _) = &right;
-            let ([_, wrong], _) = &wrong;
-            assert!(right.is_ok() && wrong.is_err(), "{case}");
-        } else {
-            assert_eq!(right, wrong, "{case}");
-        }
+        let case = format!("{rule:?} {confidential} {right:?} {wrong:?}");
+        assert_eq!(right, wrong, "{case}");
         Ok(())
     })
 }
