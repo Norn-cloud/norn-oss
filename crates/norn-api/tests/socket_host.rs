@@ -373,7 +373,7 @@ fn large_requests_never_wait_for_each_other(tc: hegel::TestCase) {
             stream.set_read_timeout(timeout).unwrap();
             stream.set_write_timeout(timeout).unwrap();
             let head = format!(
-                "POST /v1/cell/definitions:plan HTTP/1.1\r\ncontent-length: {LARGEST}\r\n\r\n"
+                "POST /v1/cell/definitions:plan?a=b HTTP/1.1\r\nauthorization: ana\r\ncontent-length: {LARGEST}\r\n\r\n"
             );
             stream.write_all(head.as_bytes()).unwrap();
             let began = stream.write_all(&body[..first]);
