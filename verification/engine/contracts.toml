@@ -598,6 +598,7 @@ gap = "Production step evaluation, hash indexing, depth truncation, partial-orde
 requires = []
 laws = ["resource-bounds", "overload", "tenant-isolation", "compatibility", "audit-continuity", "evidence-freshness"]
 sources = [
+    "crates/norn-api/src/pack_registry.rs",
     "crates/norn-cell/src/engine_release.rs",
     "crates/norn-checker/src/engine_release.rs",
     "crates/norn-kernel/src/action_commit/record_codec.rs",
@@ -605,11 +606,13 @@ sources = [
     "crates/norn-kernel/src/limits_core.rs",
 ]
 units = [
+    "crates/norn-api/src/pack_registry/eviction.rs",
     "crates/norn-kernel/src/limits_core.rs",
 ]
 gap = "Cross-version compatibility, total resources, timing and shared-resource interference"
 
 [layers.evolution.callers]
+"crates/norn-api/src/pack_registry/eviction.rs#plan" = ["crates/norn-api/src/pack_registry.rs::SharedModelPool::insert"]
 "crates/norn-kernel/src/limits_core.rs#SliceMeterCore::admit_record" = ["crates/norn-kernel/src/limits.rs::SliceMeter::admit_record"]
 "crates/norn-kernel/src/limits_core.rs#SliceMeterCore::new" = ["crates/norn-kernel/src/limits.rs::SliceMeter::new"]
 "crates/norn-kernel/src/limits_core.rs#admit_engine_release" = ["crates/norn-kernel/src/limits.rs::AdmittedEngineRelease::admit"]

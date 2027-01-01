@@ -3,6 +3,70 @@
   "policy": "crates/norn-checker/src/proof_policy.json",
   "controls": [
     {
+      "name": "pool-evict-through-pinned-tail",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/pack_registry/eviction.rs",
+      "function": "plan",
+      "before": "return Some(index.saturating_add(1));",
+      "after": "return Some(rows.len());"
+    },
+    {
+      "name": "pool-choose-one-extra-row",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/pack_registry/eviction.rs",
+      "function": "plan",
+      "before": "return Some(index.saturating_add(1));",
+      "after": "return Some(index.saturating_add(2));"
+    },
+    {
+      "name": "pool-refuse-without-pressure",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/pack_registry/eviction.rs",
+      "function": "plan",
+      "before": "prefix_eligible(rows@, 0); }\n    Some(0)",
+      "after": "prefix_eligible(rows@, 0); }\n    None"
+    },
+    {
+      "name": "pool-refuse-feasible",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/pack_registry/eviction.rs",
+      "function": "plan",
+      "before": "return Some(index.saturating_add(1));",
+      "after": "return None;"
+    },
+    {
+      "name": "pool-evict-too-few",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/pack_registry/eviction.rs",
+      "function": "plan",
+      "before": "return Some(index.saturating_add(1));",
+      "after": "return Some(index);"
+    },
+    {
+      "name": "pool-skip-victims",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/pack_registry/eviction.rs",
+      "function": "plan",
+      "before": "return Some(index.saturating_add(1));",
+      "after": "return Some(0);"
+    },
+    {
+      "name": "pool-oversize-fits",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/pack_registry/eviction.rs",
+      "function": "plan",
+      "before": "return None;\n    }\n    let mut room",
+      "after": "return Some(0);\n    }\n    let mut room"
+    },
+    {
+      "name": "pool-ignore-pinned-overflow",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/pack_registry/eviction.rs",
+      "function": "plan",
+      "before": "return None;\n            }\n            room = room.saturating_sub(row.charge);",
+      "after": "return Some(0);\n            }\n            room = room.saturating_sub(row.charge);"
+    },
+    {
       "name": "accept-wrong-certificate",
       "law": "admission-soundness",
       "module": "crates/norn-cert/src/cert_core.rs",

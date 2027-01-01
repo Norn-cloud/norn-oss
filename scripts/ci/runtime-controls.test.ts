@@ -69,6 +69,9 @@ const FILES: Readonly<Record<string, string>> = {
     SHARED_INPUTS.filter(path => /^(scripts|tools|verification)\//.test(path)).map(path => [path, "text\n"]),
   ),
   "crates/norn-api/tests/fixtures/v2_confidential_treasury.json": "{}\n",
+  "fixtures/demo/explorer/three-systems.definitions.json": "{}\n",
+  "fixtures/demo/scrap-yield-k1.csv": "{}\n",
+  "verification/assurance/treasury-release.json": "{}\n",
   "fixtures/ir/a.json": "{}\n",
   "fixtures/law-ir/a.json": "{}\n",
   "fixtures/v2_conformance/a.json": "{}\n",
@@ -87,7 +90,7 @@ const FILES: Readonly<Record<string, string>> = {
 
 const CELL = ["norn-cell", "norn-ir", "norn-kernel", "norn-testkit"]
 const CLOSURES: Readonly<Record<ControlSuite, readonly string[]>> = {
-  "engine-runtime": [...CELL, "norn-tests-core"],
+  "engine-runtime": [...CELL, "norn-api", "norn-tests-core"],
   "match-runtime": ["norn-ir", "norn-match"],
   "batch-runtime": CELL,
   "evolution-engine-runtime": CELL,
@@ -97,6 +100,7 @@ const SHARED = new Set([".cargo/config.toml", CONTROLS_WORKFLOW, ...SHARED_INPUT
 
 function affects(path: string, suite: ControlSuite): boolean {
   if (path === "docs/unrelated.md") return false
+  if (path.startsWith("fixtures/demo/") || path.startsWith("verification/assurance/")) return suite === "engine-runtime"
   if (SHARED.has(path) || path.endsWith("/Cargo.toml")) return true
   const crate = /^crates\/([\w-]+)\/src\//.exec(path)?.[1]
   return crate === undefined ? suite !== "match-runtime" && suite !== "evolution-cli-runtime" : CLOSURES[suite].includes(crate)
