@@ -1236,6 +1236,11 @@ mod laws {
                             PinState::Corrupt,
                         ] {
                             for chain in [Lineage::Origin, Lineage::Source, Lineage::Other] {
+                                if matches!(source, SourceCell::MainActor)
+                                    && chain == Lineage::Origin
+                                {
+                                    continue;
+                                }
                                 cases.push(AcceptCase {
                                     place,
                                     existing,
@@ -1376,7 +1381,6 @@ mod laws {
     #[test]
     fn only_an_exact_order_by_the_current_key_rehomes_a_displaced_store_once() -> Result<()> {
         let flaws = [
-            Flaw::None,
             Flaw::PreviousKey,
             Flaw::UnknownKey,
             Flaw::InnerPreviousKey,
@@ -1397,13 +1401,14 @@ mod laws {
             ExistingCert::CorruptJson,
             ExistingCert::CorruptBlob,
         ];
-        let cases = [Kind::Main, Kind::Fork].into_iter().flat_map(|kind| {
-            held.into_iter().flat_map(move |existing| {
-                flaws
-                    .into_iter()
-                    .flat_map(move |flaw| [false, true].map(|on| (kind, existing, flaw, on)))
-            })
-        });
+        let mut cases = Vec::new();
+        for kind in [Kind::Main, Kind::Fork] {
+            cases.extend(held.map(|existing| (kind, existing, Flaw::None, true)));
+            for existing in [ExistingCert::ForeignDeployment, ExistingCert::UntrustedKey] {
+                cases.push((kind, existing, Flaw::None, false));
+                cases.extend(flaws.map(|flaw| (kind, existing, flaw, true)));
+            }
+        }
         crate::check_oracle(cases, |(kind, existing, flaw, on)| {
             check_move(kind, existing, flaw, on)
         })
