@@ -50,7 +50,7 @@ fn clears<E: SqlEngine>(
     actor: &str,
 ) -> bool {
     let catalog = LabelCatalog::new(&policy.markings);
-    let Ok(wanted) = catalog.label(markings) else {
+    let Ok(wanted) = catalog.reading_label(markings) else {
         return false;
     };
     let revealed: Vec<MarkingId> = policy
@@ -61,7 +61,7 @@ fn clears<E: SqlEngine>(
         .collect();
     !matches!(wanted.integrity, IntegrityLevel::Untrusted)
         && catalog
-            .label(&revealed)
+            .reading_label(&revealed)
             .is_ok_and(|held| catalog.flows_to(&wanted, &held))
 }
 

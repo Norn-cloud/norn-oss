@@ -124,6 +124,7 @@ const V2_LABELS: &str = "crates/norn-kernel/src/action_commit/v2_labels.rs";
 
 const READERS: &[(&str, Option<&'static str>)] = &[
     ("crates/norn-api/src/view_routes/pages.rs", None),
+    ("crates/norn-api/src/actions/confidential.rs", None),
     ("crates/norn-cell-wasm/src/query.rs", None),
     ("crates/norn-cell-wasm/src/authz.rs", None),
     ("crates/norn-cell-wasm/src/decide.rs", None),
