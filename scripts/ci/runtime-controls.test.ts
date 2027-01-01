@@ -298,6 +298,7 @@ describe("runtime control reuse", () => {
     for (const path of [
       ".cargo", "Cargo.lock", "Cargo.toml", POLICY, "scripts/ci/install-mbx.ts", "tools/norn-ts/bun.lock",
       "verification/engine/controls.py", "verification/engine/formal-controls.json", "verification/engine/report.py",
+      "verification/engine/runtime-faults.json",
     ]) {
       assert(SHARED_INPUTS.includes(path), `${path} must be part of every key`)
     }

@@ -42,6 +42,7 @@ export const SHARED_INPUTS: readonly string[] = [
   "verification/engine/controls.py",
   "verification/engine/formal-controls.json",
   "verification/engine/report.py",
+  "verification/engine/runtime-faults.json",
 ]
 const CELL_FIXTURES: readonly string[] = [
   "crates/norn-api/tests/fixtures/v2_confidential_treasury.json",

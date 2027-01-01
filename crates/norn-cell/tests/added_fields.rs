@@ -798,7 +798,7 @@ fn check_shortened(original: &Original, cut: u64) -> TestResult {
     crash_image(&original.at("original"), &source);
     let raw = rusqlite::Connection::open(&source)?;
     raw.execute(
-        "DELETE FROM _norn_export_journal WHERE commit_seq > ?1",
+        "DELETE FROM _norn_commit_log WHERE commit_seq > ?1",
         [i64::try_from(cut)?],
     )?;
     raw.close().map_err(|(_, error)| error)?;

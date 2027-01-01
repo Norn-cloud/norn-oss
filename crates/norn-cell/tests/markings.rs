@@ -137,18 +137,20 @@ fn raw_db_state(eng: &NativeEngine) -> BTreeMap<String, Vec<Vec<SqlValue>>> {
     )]);
     for vals in eng
         .query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+            "SELECT name, wr FROM pragma_table_list WHERE schema = 'main' AND type = 'table' ORDER BY name",
             &[],
         )
         .expect("t")
     {
-        let name: String = SqlRow(vals).get(0).expect("name");
+        let row = SqlRow(vals);
+        let name: String = row.get(0).expect("name");
         let q = norn_projections::sqlite_ddl::quote_identifier(&name);
-        out.insert(
-            name,
-            eng.query(&format!("SELECT rowid, * FROM {q} ORDER BY rowid"), &[])
-                .expect("r"),
-        );
+        let read = if row.get::<i64>(1).expect("rowid") == 0 {
+            format!("SELECT rowid, * FROM {q} ORDER BY rowid")
+        } else {
+            format!("SELECT * FROM {q}")
+        };
+        out.insert(name, eng.query(&read, &[]).expect("r"));
     }
     out
 }
@@ -1044,11 +1046,11 @@ fn marking_reads_reject_fact_identity_and_scope_mismatches() {
     for (record, fault) in [
         (
             &record_a,
-            "UPDATE _norn_fact_values SET object_type = 'marking.Other' WHERE world = ?1 AND id = ?2 AND version = 1",
+            "UPDATE _norn_saved_kind SET object_type = 'marking.Other' WHERE id IN (SELECT r.kind FROM _norn_saved_row AS r JOIN _norn_version AS v ON v.subject = r.subject WHERE v.world = ?1 AND v.id = ?2 AND r.version = 1)",
         ),
         (
             &record_b,
-            "DELETE FROM _norn_fact_values WHERE world = ?1 AND id = ?2 AND version = 1",
+            "DELETE FROM _norn_saved_row WHERE version = 1 AND subject IN (SELECT subject FROM _norn_version WHERE world = ?1 AND id = ?2)",
         ),
     ] {
         engine

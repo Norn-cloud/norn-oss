@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use norn_cell::{HistoryDiagnosis, HostStore, StoreOptions, WithoutSights};
 use serde_json::{Value, json};
 
-const USAGE: &str = "usage: norn-cell-restore diagnose <cell.sqlite>\n       norn-cell-restore restore <cell.sqlite> <target.sqlite> <staging-dir> [--through N] [--without-version-records]";
+const USAGE: &str = "usage: norn-cell-restore diagnose <cell.sqlite>\n       norn-cell-restore restore <cell.sqlite> <target.sqlite> <staging-dir> [--through N] [--without-version-records]\n       norn-cell-restore convert <cell.sqlite>";
 
 fn diagnosis(found: &HistoryDiagnosis) -> Value {
     json!({
@@ -26,6 +26,9 @@ fn run(args: &[String]) -> Result<Value, String> {
                 .map(|found| diagnosis(&found))
                 .map_err(|error| error.to_string())
         }
+        [command, source] if command == "convert" => norn_cell::convert_store(Path::new(source))
+            .map(|done| json!({"versions": done.versions, "backup": done.backup}))
+            .map_err(|error| error.to_string()),
         [command, source, target, staging, rest @ ..] if command == "restore" => {
             let (rest, without) = match rest {
                 [rest @ .., flag] if flag == "--without-version-records" => {

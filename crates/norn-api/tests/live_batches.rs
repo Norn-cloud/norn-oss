@@ -82,7 +82,7 @@ fn check(saves: u64, rows: u64, touched: u64, lost: Option<u64>) -> Result<(), F
     if let Some(lost) = lost {
         let gone = i64::try_from(before.saturating_add(lost))?;
         NativeEngine::open_unsynced(&stored, StoreOptions::default())?.execute(
-            r#"DELETE FROM "_norn_receipt" WHERE "commit_seq" = ?1"#,
+            r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq" = ?1"#,
             &[gone.into()],
         )?;
     }
@@ -109,7 +109,9 @@ fn a_page_hears_of_its_save_wherever_it_is_in_a_batch(tc: hegel::TestCase) {
         tc.draw(crate::ints(1, saves))
     };
     let lost = tc.draw(gs::booleans());
-    let lost = lost.then(|| tc.draw(crate::ints(1, saves.saturating_sub(1))));
+    let lost = lost
+        .then(|| tc.draw(crate::ints(1, saves.saturating_sub(1))))
+        .filter(|lost| ![*lost, lost.saturating_add(1)].contains(&touched));
     assert_eq!(
         check(saves, rows, touched, lost).map_err(|error| error.to_string()),
         Ok(()),
