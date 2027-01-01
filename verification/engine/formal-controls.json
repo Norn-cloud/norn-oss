@@ -2895,8 +2895,8 @@
       "law": "execution-refinement",
       "module": "crates/norn-api/src/wire_order_core.rs",
       "function": "step",
-      "before": "Act::Framed { opcode: 8 }) => Place::Over",
-      "after": "Act::Framed { opcode: 8 }) => Place::Live { forwards: true }"
+      "before": " | (Place::Live { .. }, Act::Framed { opcode: 8 }) => {",
+      "after": " => {"
     },
     {
       "name": "write-own-data-between-forwarded-data",

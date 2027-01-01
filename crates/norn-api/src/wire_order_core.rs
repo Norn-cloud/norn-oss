@@ -245,7 +245,9 @@ pub(crate) const fn step(phase: Phase, act: Act) -> Option<Phase> {
         }
     }
     let place = match (phase.place, act) {
-        (Place::New, Act::TurnedAway) => Place::Over,
+        (Place::New, Act::TurnedAway) | (Place::Live { .. }, Act::Framed { opcode: 8 }) => {
+            Place::Over
+        }
         (Place::New | Place::Waiting, Act::Began) => Place::Began,
         (Place::Began, Act::Arrived { asks_upgrade }) => Place::Owing { asks_upgrade },
         (Place::Began, Act::Answered { status, last: true }) if status >= 200 => Place::Over,
@@ -264,7 +266,6 @@ pub(crate) const fn step(phase: Phase, act: Act) -> Option<Phase> {
                 Place::Live { forwards: true }
             }
         }
-        (Place::Live { .. }, Act::Framed { opcode: 8 }) => Place::Over,
         (Place::Live { forwards }, Act::Framed { opcode }) if opcode > 8 || !forwards => {
             Place::Live { forwards }
         }
