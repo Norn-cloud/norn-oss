@@ -191,8 +191,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    const MANIFEST: &str = include_str!("../../../../verification/engine/formal-controls.json");
-
     fn source(path: &str) -> Result<String, String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         crate::workspace_policy::read(&root.join(path))
@@ -224,7 +222,7 @@ mod tests {
 
     #[test]
     fn every_control_keeps_its_name_law_module_function_and_edit() -> Result<(), String> {
-        let old = parse_manifest(MANIFEST)?;
+        let old = parse_manifest(&source(MANIFEST_PATH)?)?;
         assert_eq!(found(&old, &old)?, NONE);
         assert_ne!(old.controls, []);
         for index in 0..old.controls.len() {
@@ -262,7 +260,7 @@ mod tests {
 
     #[test]
     fn every_bridge_query_and_fault_stays_as_strict() -> Result<(), String> {
-        let old = parse_manifest(MANIFEST)?;
+        let old = parse_manifest(&source(MANIFEST_PATH)?)?;
         for group in 0..2_usize {
             let mut names = old.clone();
             let specs = std::mem::take(*groups(&mut names).get_mut(group).ok_or("group")?);
@@ -333,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_control_follows_its_source_and_leaves_only_with_a_retired_module() -> Result<(), String> {
-        let old = parse_manifest(MANIFEST)?;
+        let old = parse_manifest(&source(MANIFEST_PATH)?)?;
         let first = old.controls.first().ok_or("control")?;
         let (module, function) = (first.module.clone(), first.function.clone());
         let mut edited = old.clone();
@@ -411,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_fault_follows_its_source_and_leaves_only_with_a_retired_bridge() -> Result<(), String> {
-        let old = parse_manifest(MANIFEST)?;
+        let old = parse_manifest(&source(MANIFEST_PATH)?)?;
         let (bridge, spec) = old.bridges.first_key_value().ok_or("bridge")?;
         let (symbol, fault, before) = spec
             .queries
@@ -478,8 +476,9 @@ mod tests {
 
     #[test]
     fn a_repeated_name_or_an_empty_list_is_refused() -> Result<(), String> {
+        let manifest = source(MANIFEST_PATH)?;
         let value: serde_json::Value =
-            serde_json::from_str(MANIFEST).map_err(|error| error.to_string())?;
+            serde_json::from_str(&manifest).map_err(|error| error.to_string())?;
         let empty = |key: &str| {
             let mut value = value.clone();
             if let Some(entry) = value.get_mut(key) {
@@ -501,8 +500,8 @@ mod tests {
             ("\"queries\": {", "first query"),
             ("\"faults\": {", "first fault"),
         ] {
-            let at = MANIFEST.find(marker).ok_or(entry)?;
-            let (head, tail) = MANIFEST
+            let at = manifest.find(marker).ok_or(entry)?;
+            let (head, tail) = manifest
                 .split_at_checked(at.saturating_add(marker.len()))
                 .ok_or(entry)?;
             let item = if marker.ends_with('[') {

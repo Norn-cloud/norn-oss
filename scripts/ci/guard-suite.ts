@@ -71,11 +71,6 @@ type FormalControls = {
   local_compositions: Record<string, Bridge>
 }
 
-function present<T>(value: T | undefined): T {
-  if (value === undefined) throw new Error("the formal control fixture is incomplete")
-  return value
-}
-
 export function replayGateFailures(binary: string, replayRoot: string): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const cwd = currentProcess().cwd()
@@ -414,18 +409,18 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     }
     const controlsPath = "verification/engine/formal-controls.json"
     const controlsText = yield* readFileText(join(cwd, controlsPath))
-    const written = yield* Effect.try({
-      try: () => {
-        const manifest: FormalControls = JSON.parse(controlsText)
-        const control = present(manifest.controls[0])
-        const [bridge, spec] = present(Object.entries(manifest.bridges)[0])
-        const [query, checked] = present(Object.entries(spec.queries).find(([, entry]) => Object.keys(entry.faults ?? {}).length > 0))
-        return { control, bridge, spec, query, fault: present(Object.keys(checked.faults ?? {})[0]) }
-      },
+    const formal = yield* Effect.try({
+      try: () => JSON.parse(controlsText) as FormalControls,
       catch: error => new ScriptError({ message: String(error), exitCode: 1 }),
     })
-    const { control, bridge, spec, query, fault } = written
-    const moduleControls = (manifest: FormalControls) => manifest.controls.filter(entry => entry.module === control.module).map(entry => entry.name)
+    const control = formal.controls[0]
+    const [bridge, spec] = Object.entries(formal.bridges)[0] ?? []
+    const [query, fault, edit] = Object.entries(spec?.queries ?? {})
+      .flatMap(([name, entry]) => Object.entries(entry.faults ?? {}).map(([key, value]) => [name, key, value] as const))[0] ?? []
+    if (!control || !bridge || !spec || !query || !fault || !edit) {
+      return yield* Effect.fail(new ScriptError({ message: `${controlsPath}: incomplete fixture`, exitCode: 1 }))
+    }
+    const moduleControls = formal.controls.filter(entry => entry.module === control.module).map(entry => entry.name)
     const source = yield* readFileText(join(cwd, control.module))
     for (const path of [control.module, spec.path]) {
       yield* ensureDir(join(replayRoot, path, ".."))
@@ -447,11 +442,10 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       edit(manifest)
       return JSON.stringify(manifest)
     }
-    const first = (manifest: FormalControls) => present(manifest.controls[0])
-    const bridged = (manifest: FormalControls) => present(manifest.bridges[bridge])
-    const queried = (manifest: FormalControls) => present(bridged(manifest).queries[query])
-    const faulted = (manifest: FormalControls) => present(queried(manifest).faults?.[fault])
-    const weaker = changed(manifest => { first(manifest).after += " && true" })
+    const first = (manifest: FormalControls, edit: Partial<Control>) => Object.assign(manifest.controls[0] ?? {}, edit)
+    const queried = (manifest: FormalControls) => manifest.bridges[bridge]?.queries[query]
+    const faulted = (manifest: FormalControls, edit: Partial<Fault>) => Object.assign(queried(manifest)?.faults?.[fault] ?? {}, edit)
+    const weaker = changed(manifest => { first(manifest, { after: `${control.after} && true` }) })
     const withoutModule = changed(manifest => { manifest.controls = manifest.controls.filter(entry => entry.module !== control.module) })
     const added = { ...control, name: "added-control" }
     const cases: readonly (readonly [string, string, readonly string[]])[] = [
@@ -459,23 +453,23 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       ["added control", changed(manifest => { manifest.controls.push(added) }), []],
       ["removed control", changed(manifest => { manifest.controls.shift() }), [control.name]],
       ["swapped control", changed(manifest => { manifest.controls[0] = added }), [control.name]],
-      ["removed module", withoutModule, moduleControls(JSON.parse(controlsText))],
-      ["changed law", changed(manifest => { first(manifest).law = "another" }), [control.name]],
-      ["changed module", changed(manifest => { first(manifest).module = spec.path }), [control.name]],
-      ["changed function", changed(manifest => { first(manifest).function = "another" }), [control.name]],
+      ["removed module", withoutModule, moduleControls],
+      ["changed law", changed(manifest => { first(manifest, { law: "another" }) }), [control.name]],
+      ["changed module", changed(manifest => { first(manifest, { module: spec.path }) }), [control.name]],
+      ["changed function", changed(manifest => { first(manifest, { function: "another" }) }), [control.name]],
       ["weaker edit", weaker, [control.name]],
       ["removed bridge", changed(manifest => { delete manifest.bridges[bridge] }), [bridge]],
-      ["changed failure", changed(manifest => { bridged(manifest).failure_kind = "assertion-or-postcondition" }), [bridge]],
-      ["removed query", changed(manifest => { delete bridged(manifest).queries[query] }), [`${bridge}/${query}`]],
-      ["changed mode", changed(manifest => { queried(manifest).mode = "another" }), [`${bridge}/${query}`]],
-      ["removed fault", changed(manifest => { delete queried(manifest).faults?.[fault] }), [`${bridge}/${query}/${fault}`]],
-      ["changed target", changed(manifest => { faulted(manifest).target = "another" }), [`${bridge}/${query}/${fault}`]],
-      ["weaker fault", changed(manifest => { faulted(manifest).after += " " }), [`${bridge}/${query}/${fault}`]],
+      ["changed failure", changed(manifest => { Object.assign(manifest.bridges[bridge] ?? {}, { failure_kind: "assertion-or-postcondition" }) }), [bridge]],
+      ["removed query", changed(manifest => { delete manifest.bridges[bridge]?.queries[query] }), [`${bridge}/${query}`]],
+      ["changed mode", changed(manifest => { Object.assign(queried(manifest) ?? {}, { mode: "another" }) }), [`${bridge}/${query}`]],
+      ["removed fault", changed(manifest => { delete queried(manifest)?.faults?.[fault] }), [`${bridge}/${query}/${fault}`]],
+      ["changed target", changed(manifest => { faulted(manifest, { target: "another" }) }), [`${bridge}/${query}/${fault}`]],
+      ["weaker fault", changed(manifest => { faulted(manifest, { after: `${edit.after} ` }) }), [`${bridge}/${query}/${fault}`]],
     ]
     for (const [label, text, expected] of cases) yield* checkControls(label, text, expected)
 
     yield* writeFileText(join(replayRoot, control.module), source.replaceAll(control.before, "another_expression()"))
-    yield* checkControls("edit for changed source", changed(manifest => { first(manifest).before = "another_expression()" }), [])
+    yield* checkControls("edit for changed source", changed(manifest => { first(manifest, { before: "another_expression()" }) }), [])
     yield* checkControls("edit that does not apply", weaker, [control.name])
     yield* writeFileText(join(replayRoot, control.module), source)
 
