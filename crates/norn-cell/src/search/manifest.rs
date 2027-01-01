@@ -241,8 +241,20 @@ struct TombstoneEntry {
     version: u64,
 }
 
+fn recorded_deletions(entries: Vec<TombstoneEntry>) -> BTreeMap<(String, String), u64> {
+    let mut map = BTreeMap::new();
+    for entry in entries {
+        let key = (entry.object_type, entry.object_id);
+        let deleted = advance_deletion(map.get(&key).copied(), entry.version);
+        map.insert(key, deleted);
+    }
+    map
+}
+
 mod tombstones_serde {
-    use super::{BTreeMap, Deserializer, Serialize, Serializer, TombstoneEntry, advance_deletion};
+    use super::{
+        BTreeMap, Deserializer, Serialize, Serializer, TombstoneEntry, recorded_deletions,
+    };
     use serde::Deserialize;
 
     pub(super) fn serialize<S>(
@@ -269,13 +281,6 @@ mod tombstones_serde {
     where
         D: Deserializer<'de>,
     {
-        let entries = Vec::<TombstoneEntry>::deserialize(deserializer)?;
-        let mut map = BTreeMap::new();
-        for entry in entries {
-            let key = (entry.object_type, entry.object_id);
-            let deleted = advance_deletion(map.get(&key).copied(), entry.version);
-            map.insert(key, deleted);
-        }
-        Ok(map)
+        Vec::<TombstoneEntry>::deserialize(deserializer).map(recorded_deletions)
     }
 }
