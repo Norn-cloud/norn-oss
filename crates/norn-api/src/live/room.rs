@@ -499,6 +499,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             let served = catch_unwind(AssertUnwindSafe(|| {
                 self.serve_in_a_row((id, &seat), cell, (clock, pulses), until)
             }));
+            seat.outlet.handed_over();
             let Ok(step) = served else {
                 self.settle(id, &seat, Step::Ended(BROKEN.0, BROKEN.1));
                 return Pause::Broken;
@@ -540,9 +541,15 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         until: u64,
     ) -> Step {
         let mut step = self.serve(seat, cell, (clock, pulses));
+        let mut told = clock().ms;
         for _ in 1..IN_A_ROW {
-            if step != Step::Again || clock().ms >= until {
+            let now = clock().ms;
+            if step != Step::Again || now >= until {
                 break;
+            }
+            if now > told {
+                told = now;
+                seat.1.outlet.handed_over();
             }
             step = self.serve(seat, cell, (clock, pulses));
         }
