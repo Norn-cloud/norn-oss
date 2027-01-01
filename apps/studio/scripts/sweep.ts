@@ -130,15 +130,16 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
     `<tr><th>${escape(name)}</th><td>${timingCells(metrics)}</td></tr>`).join("")
   const cards = rows.map(row => {
     const m = row.ms
-    const details = [row.error,...row.findings.map(f => [f.kind,f.source,f.detail].join(" · ")),...(row.moved ?? []).map(line => "moved · "+line)].filter(Boolean)
+    const details = [row.error,...row.findings.map(f => [f.kind,f.source,f.detail].join(" · "))].filter(Boolean)
+    const moved = row.moved?.length ? `<details><summary>${row.moved.length} moved elements</summary><pre>${escape(row.moved.join("\n"))}</pre></details>` : ""
     const timing = m && row.samples ? timingCells(summarize(row.samples).metrics) : "No timing"
-    return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details><img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
+    return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details>${moved}<img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
   })
   writeFileSync(join(out,"report.html"),`<!doctype html><meta charset="utf-8"><title>Screen sweep</title><style>body{font:15px system-ui;margin:2em;background:#f6f7f9;color:#162636}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:20px}article{padding:16px;background:white;min-width:0}h2{font-size:16px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}th,td{text-align:left;padding:.6em;border-bottom:1px solid #ccc}strong{color:#982626}img{width:100%;height:340px;object-fit:contain;margin-top:12px;cursor:zoom-in}img:active{position:fixed;inset:0;height:100%;margin:0;background:#fff}</style><h1>Screen sweep · ${rows.length} captures</h1>
 <p>${count} geometry findings · ${failed} capture errors · ${errors.length} budget, discovery or fixture errors</p>
 <p>Click to first visible change and last geometry change, followed by 200 ms of stability.
 CLS excludes recent input. Stability excludes continuously animated decorations marked aria-hidden. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
-<p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one.
+<p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one, moved elements from every pass.
 The gate compares the median of each group’s three per-pass peaks with its limit. Receipt measures action to confirmation.</p>
 <details><summary>Group medians (minimum–maximum) / limits</summary><table>${table}</table></details>
 <label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
@@ -272,6 +273,7 @@ export async function runSweep(config:SweepConfig) {
         }
         row.samples ??= []
         row.samples.push(sample.ms)
+        row.moved = [...(pass > 1 ? row.moved ?? [] : []),...(sample.moved ?? []).map(line => "pass "+pass+" · "+line)]
       }
     }
     for (const row of rows) {

@@ -120,6 +120,11 @@ sha256sum --check SHA256SUMS
 tar -xzf norn-cell-rivet-linux-x86_64.tar.gz norn-cell-rivet
 ```
 
+The runner ships without function names. To read a crash report or a profile,
+download `norn-cell-rivet.symbols.gz` from the same release, unpack it next to
+the binary and keep the name `norn-cell-rivet.symbols`. Debuggers find it there
+and refuse a file from another build.
+
 For a source build, run `cargo build --locked --release --bin norn-cell-rivet`
 inside `crates/norn-cell-rivet`. That workspace selects Rivet's SQLite library
 and loads the VFS flags from its own `.cargo/config.toml`.
