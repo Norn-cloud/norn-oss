@@ -825,7 +825,7 @@
             "id": "currency",
             "type": {
               "kind": "ref",
-              "name": "core.code"
+              "name": "iso4217.currency_code"
             }
           },
           {
@@ -1044,7 +1044,7 @@
             "id": "currency",
             "type": {
               "kind": "ref",
-              "name": "core.code"
+              "name": "iso4217.currency_code"
             }
           },
           {
