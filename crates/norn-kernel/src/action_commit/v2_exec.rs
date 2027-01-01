@@ -1108,7 +1108,7 @@ where
                 change::check_relinked(catalog, row)?;
             }
         }
-        policy.check_named(catalog, &pending, |key, id, value| {
+        policy.check_fields(catalog, &pending, |key, id, value| {
             let unwritten = !owned.rows.iter().any(|row| row.key == *key)
                 && written_props
                     .get(key)
