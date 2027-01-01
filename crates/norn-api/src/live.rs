@@ -492,11 +492,16 @@ impl LiveReads {
     }
 
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
+        self.committed_together(cell, &[(writer, cell.head())]);
+    }
+
+    pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {
         let head = cell.head();
-        self.writers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .wrote(writer, head);
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        for (writer, seq) in writes {
+            writers.wrote(*writer, *seq);
+        }
+        drop(writers);
         let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         if recent.to == 0 {
             recent.from = head.saturating_sub(1);

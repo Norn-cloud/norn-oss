@@ -333,19 +333,23 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     pub fn committed_since(&self, before: &Position, cell: &dyn LiveCell, writer: Option<&str>) {
         if self.reads.committed_since(before, cell, writer) {
             self.close_ended(cell);
-            self.tell(writer);
+            self.tell(&writer.into_iter().collect());
         }
     }
 
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
-        self.reads.committed(cell, writer);
+        self.committed_together(cell, &[(writer, cell.head())]);
+    }
+
+    pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {
+        self.reads.committed_together(cell, writes);
         self.close_ended(cell);
-        self.tell(writer);
+        self.tell(&writes.iter().filter_map(|(writer, _)| *writer).collect());
     }
 
     pub fn counted(&self) {
         self.reads.counted();
-        self.tell(None);
+        self.tell(&BTreeSet::new());
     }
 
     fn close_ended(&self, cell: &dyn LiveCell) {
@@ -369,16 +373,14 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         table.swept = table.swept.max(newest);
     }
 
-    fn tell(&self, writer: Option<&str>) {
+    fn tell(&self, writers: &BTreeSet<&str>) {
         let mut table = self.table();
         let (own, others): (Vec<_>, Vec<_>) = table
             .seats
             .iter()
             .map(|(id, taken)| {
-                (
-                    *id,
-                    writer.is_some() && taken.seat.person.as_deref() == writer,
-                )
+                let person = taken.seat.person.as_deref();
+                (*id, person.is_some_and(|person| writers.contains(person)))
             })
             .partition(|(_, own)| *own);
         for (id, _) in others {
