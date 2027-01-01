@@ -71,6 +71,18 @@
     "proof:upload_and_blob_temps_are_never_admitted_as_keys": "proof fn upload_and_blob_temps_are_never_admitted_as_keys(name: Seq<char>)\n        requires\n            (byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-upload-\"@))\n                || byte_prefix(vstd::utf8::encode_utf8(name), vstd::utf8::encode_utf8(\".norn-blob-\"@))),\n            ascii_tmp_suffix(vstd::utf8::encode_utf8(name)),\n        ensures\n            reserved_temp(name),\n            !key_segment_admissible(name),",
     "starts_with_bytes": "result => ensures\n    result == byte_prefix(bytes@, prefix@),"
   },
+  "crates/norn-cell-rivet/src/fork_core.rs": {
+    "@specification": "1d0abbb7e19373d0a9bad1162062179c524dccc628188ddf294a2a1e63bb03fe",
+    "advance": "r => ensures r == advance_spec(held, step)",
+    "proof:a_destroyed_fork_stays_destroyed": "proof fn a_destroyed_fork_stays_destroyed(steps: Seq<Step>)\n        ensures after(Some(Stage::Discarded), steps) == Some(Stage::Discarded),\n        decreases steps.len()",
+    "proof:a_discard_is_final": "proof fn a_discard_is_final(held: Option<Stage>, steps: Seq<Step>)\n        requires gone(held),\n        ensures gone(after(held, steps)),\n        decreases steps.len()",
+    "proof:a_fork_can_be_made_and_removed": "proof fn a_fork_can_be_made_and_removed()\n        ensures\n            after(None, seq![Step::Request, Step::Ready]) == Some(Stage::Ready),\n            after(None, seq![Step::Request, Step::Ready, Step::Discard, Step::Discarded])\n                == Some(Stage::Discarded),",
+    "proof:a_kept_fork_is_never_destroyed": "proof fn a_kept_fork_is_never_destroyed(present: bool)\n        ensures\n            !(tidy_spec(Stage::Ready, present, false) is Destroy),\n            !(tidy_spec(Stage::Ready, present, false) is Discard),\n            !(tidy_spec(Stage::Requested, present, false) is Destroy),\n            !(tidy_spec(Stage::Requested, present, false) is Discard),",
+    "proof:a_late_copy_is_removed": "proof fn a_late_copy_is_removed(expired: bool)\n        ensures tidy_spec(Stage::Discarded, true, expired) is Destroy,",
+    "proof:a_repeat_changes_nothing": "proof fn a_repeat_changes_nothing(held: Option<Stage>, step: Step)\n        ensures match advance_spec(held, step) {\n            Some(next) => advance_spec(Some(next), step) == Some(next),\n            None => true,\n        },",
+    "proof:nothing_is_known_before_a_request": "proof fn nothing_is_known_before_a_request(steps: Seq<Step>)\n        requires forall|i: int| 0 <= i < steps.len() ==> (#[trigger] steps[i]) != Step::Request,\n        ensures after(None, steps) is None,\n        decreases steps.len()",
+    "tidy": "r => ensures r == tidy_spec(stage, present, expired)"
+  },
   "crates/norn-cell-rivet/src/ignored_rule.rs": {
     "@specification": "9b9004ab174bd7a8291761e76c5144fbe9420c56620527d061ebf1c5aba8ded4",
     "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",
@@ -89,6 +101,13 @@
     "proof:an_opening_names_one_cell": "proof fn an_opening_names_one_cell(count: usize, named: Seq<char>, a: Seq<char>, b: Seq<char>)\n        requires one_name(count, named, a), one_name(count, named, b),\n        ensures a == b && count == 1,",
     "same_cell": "result => ensures\n    result == cell_pair(org@, env@, bound_org@, bound_env@),",
     "same_reader": "result => ensures\n    result == reader(opened, current),"
+  },
+  "crates/norn-cell-rivet/src/seat_core.rs": {
+    "@specification": "db06acf1ccc6725a927c574e66c329298d7b289fa70692c157f4cd1ea81f1def",
+    "proof:a_copy_never_acts": "proof fn a_copy_never_acts(from: Facts, to: Facts)\n        requires copied(from, to),\n        ensures !acts(to), !(seat_spec(to) is Preview),",
+    "proof:a_forked_store_has_no_effects": "proof fn a_forked_store_has_no_effects(wakes: Seq<Facts>)\n        requires forall|i: int| 0 <= i < wakes.len() ==>\n            (#[trigger] wakes[i]).pin !is Absent || wakes[i].lineage !is Origin\n                || !(wakes[i].paper is Own),\n        ensures effects(wakes) == 0,\n        decreases wakes.len()",
+    "proof:a_home_store_acts": "proof fn a_home_store_acts(facts: Facts)\n        requires\n            facts.key == Some(Kind::Main), facts.paper == Paper::Own(Kind::Main),\n            facts.pin is Absent, facts.lineage is Origin, !facts.quarantined,\n        ensures acts(facts), effects(seq![facts]) == 1,",
+    "seat": "r => ensures r == seat_spec(facts)"
   },
   "crates/norn-cell/src/companion_core.rs": {
     "@specification": "d360f2ad6dc2c5f1807a62971ab90f4d6534bcb6fa584d3aba0244f662991174",

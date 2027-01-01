@@ -8,9 +8,9 @@ use anyhow::{Context as _, Result, bail};
 use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_cell_rivet::config::parse_scope_pair;
 use norn_cell_rivet::fork_host::{ForkHost as _, ForkRequest, HomeSigner, RivetForkHost, Swept};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-const USAGE: &str = "norn-homes key | sweep | watch | list ORG/ENV | fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS] | discard ORG/ENV WORLD";
+const USAGE: &str = "norn-homes SETTINGS key | sweep | watch | list ORG/ENV | fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS] | discard ORG/ENV WORLD";
 const EVERY: Duration = Duration::from_secs(5);
 
 fn say(line: &str) -> Result<()> {
@@ -37,29 +37,30 @@ fn report(swept: &Swept) -> Result<()> {
     Ok(())
 }
 
-fn setting(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Settings {
+    endpoint: String,
+    namespace: Option<String>,
+    token: Option<String>,
+    deployment: String,
+    signing_key: String,
 }
 
-fn signer() -> Result<HomeSigner> {
-    let path = setting("NORN_HOME_SIGNING_KEY_FILE")
-        .context("NORN_HOME_SIGNING_KEY_FILE names the signing key's file")?;
-    let secret = std::fs::read_to_string(&path).with_context(|| format!("read {path}"))?;
-    let deployment =
-        setting("NORN_HOME_DEPLOYMENT").context("NORN_HOME_DEPLOYMENT names this engine")?;
-    HomeSigner::new(deployment, &secret)
-}
+impl Settings {
+    fn read(path: &str) -> Result<Self> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
+        serde_json::from_str(&text).with_context(|| format!("{path} is not a settings file"))
+    }
 
-fn host() -> Result<RivetForkHost> {
-    let endpoint = setting("RIVET_ENDPOINT").context("RIVET_ENDPOINT names the engine")?;
-    RivetForkHost::connect(
-        &endpoint,
-        setting("RIVET_NAMESPACE"),
-        setting("RIVET_TOKEN"),
-        signer()?,
-    )
+    fn signer(&self) -> Result<HomeSigner> {
+        HomeSigner::new(self.deployment.clone(), &self.signing_key)
+    }
+
+    fn host(self) -> Result<RivetForkHost> {
+        let signer = self.signer()?;
+        RivetForkHost::connect(&self.endpoint, self.namespace, self.token, signer)
+    }
 }
 
 async fn watch(host: &RivetForkHost) -> Result<()> {
@@ -79,10 +80,12 @@ async fn main() -> Result<()> {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let scope = |raw: &str| parse_scope_pair(raw).map_err(anyhow::Error::msg);
-    match words.as_slice() {
-        ["key"] => say(&signer()?.public_key()),
+    let (path, words) = words.split_first().context(USAGE)?;
+    let settings = Settings::read(path)?;
+    match words {
+        ["key"] => say(&settings.signer()?.public_key()),
         ["sweep"] => {
-            let swept = host()?.sweep(&mut BTreeSet::new()).await?;
+            let swept = settings.host()?.sweep(&mut BTreeSet::new()).await?;
             report(&swept)?;
             if swept.failed.is_empty() {
                 Ok(())
@@ -90,8 +93,8 @@ async fn main() -> Result<()> {
                 bail!("{} cells or forks failed", swept.failed.len())
             }
         }
-        ["watch"] => watch(&host()?).await,
-        ["list", cell] => show(&host()?.status(&scope(cell)?).await?),
+        ["watch"] => watch(&settings.host()?).await,
+        ["list", cell] => show(&settings.host()?.status(&scope(cell)?).await?),
         ["fork", cell, world, creator, keep @ ..] if keep.len() <= 1 => {
             let keep_until_ms = keep
                 .first()
@@ -106,9 +109,9 @@ async fn main() -> Result<()> {
                 creator: (*creator).to_owned(),
                 keep_until_ms,
             };
-            show(&host()?.fork(&request).await?)
+            show(&settings.host()?.fork(&request).await?)
         }
-        ["discard", cell, world] => show(&host()?.discard(&scope(cell)?, world).await?),
+        ["discard", cell, world] => show(&settings.host()?.discard(&scope(cell)?, world).await?),
         _ => bail!("{USAGE}"),
     }
 }

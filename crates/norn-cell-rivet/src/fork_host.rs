@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::fmt;
-use std::future::Future;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -101,18 +100,15 @@ pub struct ForkRequest {
     pub keep_until_ms: Option<u64>,
 }
 
+#[async_trait::async_trait]
 #[doc = "`pub trait ForkHost`"]
 pub trait ForkHost {
-    #[doc = "`fn fork(&self, request: &ForkRequest) -> impl Future<Output = Result<ForkRecord>> + Send`"]
-    fn fork(&self, request: &ForkRequest) -> impl Future<Output = Result<ForkRecord>> + Send;
-    #[doc = "`fn status(&self, scope: &CellScope) -> impl Future<Output = Result<Vec<ForkRecord>>> + Send`"]
-    fn status(&self, scope: &CellScope) -> impl Future<Output = Result<Vec<ForkRecord>>> + Send;
-    #[doc = "`fn discard(&self, scope: &CellScope, world: &str) -> impl Future<Output = Result<ForkRecord>> + Send`"]
-    fn discard(
-        &self,
-        scope: &CellScope,
-        world: &str,
-    ) -> impl Future<Output = Result<ForkRecord>> + Send;
+    #[doc = "`async fn fork(&self, request: &ForkRequest) -> Result<ForkRecord>`\n\n# Errors\n\n`Result<ForkRecord>`"]
+    async fn fork(&self, request: &ForkRequest) -> Result<ForkRecord>;
+    #[doc = "`async fn status(&self, scope: &CellScope) -> Result<Vec<ForkRecord>>`\n\n# Errors\n\n`Result<Vec<ForkRecord>>`"]
+    async fn status(&self, scope: &CellScope) -> Result<Vec<ForkRecord>>;
+    #[doc = "`async fn discard(&self, scope: &CellScope, world: &str) -> Result<ForkRecord>`\n\n# Errors\n\n`Result<ForkRecord>`"]
+    async fn discard(&self, scope: &CellScope, world: &str) -> Result<ForkRecord>;
 }
 
 #[derive(Debug, Default)]
@@ -529,6 +525,7 @@ impl RivetForkHost {
     }
 }
 
+#[async_trait::async_trait]
 impl ForkHost for RivetForkHost {
     async fn fork(&self, request: &ForkRequest) -> Result<ForkRecord> {
         ensure!(is_world(&request.world), "a fork is named by 32 hex digits");

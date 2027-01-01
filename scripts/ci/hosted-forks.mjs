@@ -19,8 +19,14 @@ const cell = "org_demo/dev"
 const query = "orgId=org_demo&environmentId=dev"
 const admin = randomBytes(16).toString("hex")
 const token = randomBytes(16).toString("hex")
-const signing = join(dir, "signing.key")
-writeFileSync(signing, randomBytes(32).toString("base64"), { mode: 0o600 })
+const settings = join(dir, "homes.json")
+writeFileSync(settings, JSON.stringify({
+  endpoint: api,
+  namespace: "default",
+  token: admin,
+  deployment: "conformance",
+  signingKey: randomBytes(32).toString("base64"),
+}), { mode: 0o600 })
 for (const name of ["logs", "objects"]) mkdirSync(join(dir, name))
 
 const engineEnv = {
@@ -49,7 +55,6 @@ const host = {
   RIVET_NAMESPACE: "default",
   NORN_HOME_DEPLOYMENT: "conformance",
 }
-const homesEnv = { ...host, NORN_HOME_SIGNING_KEY_FILE: signing }
 const homesBin = resolve(bin, "norn-homes")
 const children = new Set()
 let checks = 0
@@ -82,7 +87,7 @@ const until = async (what, ask, seconds = 30) => {
   }
   throw new Error(`FAILED waiting for ${what}: ${last}`)
 }
-const homes = (...words) => spawnSync(homesBin, words, { env: homesEnv, encoding: "utf8", timeout: 120_000 })
+const homes = (...words) => spawnSync(homesBin, [settings, ...words], { encoding: "utf8", timeout: 120_000 })
 const told = (...words) => {
   const ran = homes(...words)
   if (ran.status !== 0) throw new Error(`FAILED norn-homes ${words.join(" ")}: ${ran.stdout}${ran.stderr}`)
@@ -206,7 +211,7 @@ const scenario = async () => {
   for (const delay of [15, 40, 80, 130]) {
     const next = world()
     broken.push(next)
-    const asking = spawn(homesBin, ["fork", cell, next, "ana"], { env: homesEnv, stdio: "ignore" })
+    const asking = spawn(homesBin, [settings, "fork", cell, next, "ana"], { stdio: "ignore" })
     await sleep(delay)
     asking.kill("SIGKILL")
   }

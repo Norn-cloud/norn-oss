@@ -5,14 +5,14 @@ use vstd::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub enum Kind {
+pub(crate) enum Kind {
     Main,
     Fork,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub enum Paper {
+pub(crate) enum Paper {
     Missing,
     Foreign,
     Own(Kind),
@@ -20,7 +20,7 @@ pub enum Paper {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub enum Pin {
+pub(crate) enum Pin {
     Absent,
     Named,
     Other,
@@ -28,7 +28,7 @@ pub enum Pin {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub enum Lineage {
+pub(crate) enum Lineage {
     Origin,
     Source,
     Other,
@@ -36,17 +36,17 @@ pub enum Lineage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub struct Facts {
-    pub key: Option<Kind>,
-    pub paper: Paper,
-    pub pin: Pin,
-    pub lineage: Lineage,
-    pub quarantined: bool,
+pub(crate) struct Facts {
+    pub(crate) key: Option<Kind>,
+    pub(crate) paper: Paper,
+    pub(crate) pin: Pin,
+    pub(crate) lineage: Lineage,
+    pub(crate) quarantined: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub enum Seat {
+pub(crate) enum Seat {
     Main,
     Preview,
     Uncertified,
@@ -55,15 +55,15 @@ pub enum Seat {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub open spec fn copied(from: Facts, to: Facts) -> bool {
+    pub(crate) closed spec fn copied(from: Facts, to: Facts) -> bool {
         &&& to.paper == (if from.paper is Missing { Paper::Missing } else { Paper::Foreign })
         &&& from.quarantined ==> to.quarantined
         &&& from.pin is Absent || !(to.pin is Absent)
     }
 
-    pub open spec fn acts(facts: Facts) -> bool { seat_spec(facts) is Main }
+    pub(crate) closed spec fn acts(facts: Facts) -> bool { seat_spec(facts) is Main }
 
-    pub open spec fn seat_spec(facts: Facts) -> Seat {
+    pub(crate) closed spec fn seat_spec(facts: Facts) -> Seat {
         if facts.quarantined { Seat::Refused } else {
             match (facts.key, facts.paper, facts.pin, facts.lineage) {
                 (Some(Kind::Main), Paper::Own(Kind::Main), Pin::Absent, Lineage::Origin) => Seat::Main,
@@ -74,7 +74,7 @@ verus! {
         }
     }
 
-    pub open spec fn effects(wakes: Seq<Facts>) -> nat
+    pub(crate) closed spec fn effects(wakes: Seq<Facts>) -> nat
         decreases wakes.len()
     {
         if wakes.len() == 0 { 0 } else {
@@ -82,12 +82,12 @@ verus! {
         }
     }
 
-    pub proof fn a_copy_never_acts(from: Facts, to: Facts)
+    proof fn a_copy_never_acts(from: Facts, to: Facts)
         requires copied(from, to),
         ensures !acts(to), !(seat_spec(to) is Preview),
     {}
 
-    pub proof fn a_forked_store_has_no_effects(wakes: Seq<Facts>)
+    proof fn a_forked_store_has_no_effects(wakes: Seq<Facts>)
         requires forall|i: int| 0 <= i < wakes.len() ==>
             (#[trigger] wakes[i]).pin !is Absent || wakes[i].lineage !is Origin
                 || !(wakes[i].paper is Own),
@@ -104,7 +104,7 @@ verus! {
         }
     }
 
-    pub proof fn a_home_store_acts(facts: Facts)
+    proof fn a_home_store_acts(facts: Facts)
         requires
             facts.key == Some(Kind::Main), facts.paper == Paper::Own(Kind::Main),
             facts.pin is Absent, facts.lineage is Origin, !facts.quarantined,
@@ -117,7 +117,7 @@ verus! {
 
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == seat_spec(facts)))]
-pub const fn seat(facts: Facts) -> Seat {
+pub(crate) const fn seat(facts: Facts) -> Seat {
     if facts.quarantined {
         return Seat::Refused;
     }
