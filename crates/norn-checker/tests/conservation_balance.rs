@@ -915,6 +915,15 @@ fn positive_witnesses_certify_balanced_actions_and_grade_checked_proof() {
         if witness == 2 {
             assert_eq!(cert.covered_actions(), &["acme.post", "acme.split"]);
         } else {
+            if witness == 1 {
+                let mut reversed = artifacts.clone();
+                reversed.reverse();
+                let rev_report =
+                    prove_admitted_artifact_set(&reversed, &base, &BTreeSet::new(), None);
+                let rev_cert =
+                    rev_report.balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID);
+                assert_eq!(rev_cert, Some(cert));
+            }
             let receipts = report.law_receipts(&artifacts);
             let receipt = receipts.iter().find(|r| {
                 r.artifact_id == BALANCE_LAW_ARTIFACT_ID && r.law_id == EFFECTS_BALANCE_LAW_ID
@@ -1835,5 +1844,43 @@ fn event_side_effects_link_write_does_not_certify() {
                 "mode {mode}: unrelated event write should still certify"
             );
         }
+    });
+}
+
+#[test]
+fn two_pinned_events_do_not_falsely_emit_unbalanced() {
+    norn_testkit::finite::check_property([false, true], |shared_target| {
+        let mut artifacts = valued_interfaces_and_law();
+        artifacts.extend(journal_entities());
+        let d = param_rule("acme.two_ev.d", "amt", int_ty(-1_000, 1_000), Vec::new());
+        let c = neg_param_rule("acme.two_ev.c", "amt", int_ty(-1_000, 1_000), Vec::new());
+        let mut act = post_pair_action("two_ev", &d, &c, "USD", "USD");
+        mutate_payload(&mut act, |p| {
+            let action = p.pointer_mut("/extensions/norn.v2~11.0.0/action");
+            assert!(action.is_some());
+            if let Some(action) = action {
+                action["contract"]["bindings"] = json!([
+                    {"name": "ev1", "objectType": "acme.JournalEntry", "mode": "pin"},
+                    {"name": "ev2", "objectType": "acme.JournalEntry", "mode": "pin"},
+                    {"name": "debit", "objectType": "acme.LedgerLine", "mode": "produce"},
+                    {"name": "credit", "objectType": "acme.LedgerLine", "mode": "produce"}
+                ]);
+                let credit_target = if shared_target { "ev1" } else { "ev2" };
+                action["linkWrites"] = json!([
+                    {"alias": "debit", "link": "event", "targetBinding": "ev1"},
+                    {"alias": "credit", "link": "event", "targetBinding": credit_target}
+                ]);
+            }
+        });
+        artifacts.push(act);
+        artifacts.push(access_policy(&["acme.two_ev"]));
+        let errors = check_diags(&artifacts, &[]);
+        assert!(
+            !errors.iter().any(|code| code == UNBALANCED_CODE),
+            "shared_target={shared_target} must not emit {UNBALANCED_CODE}: {errors:?}"
+        );
+        let report = prove_admitted_artifact_set(&artifacts, &[], &BTreeSet::new(), None);
+        let cert = report.balance_certificate(BALANCE_LAW_ARTIFACT_ID, EFFECTS_BALANCE_LAW_ID);
+        assert_eq!(cert.is_some(), shared_target);
     });
 }

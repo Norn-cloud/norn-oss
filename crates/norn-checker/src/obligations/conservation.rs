@@ -1176,6 +1176,12 @@ fn writes_event_effects(assembly: &Assembly<'_>, payload: &Json, action: &Json) 
     has_effects_link_write || has_event_unmodeled_surface
 }
 
+fn is_produced_binding(action: &Json, binding_name: &str) -> bool {
+    array(at(action, "/contract/bindings")).iter().any(|b| {
+        at(b, "/name").as_str() == Some(binding_name) && at(b, "/mode").as_str() == Some("produce")
+    })
+}
+
 fn residual_has_feasible_nonzero(
     payload: &Json,
     action: &Json,
@@ -1183,6 +1189,14 @@ fn residual_has_feasible_nonzero(
     partition: &PartitionKey,
 ) -> bool {
     if action_has_guards(payload, action) {
+        return false;
+    }
+    if !is_produced_binding(action, &partition.event_binding)
+        && extracted.iter().any(|leg| {
+            leg.partition.event_binding != partition.event_binding
+                && !is_produced_binding(action, &leg.partition.event_binding)
+        })
+    {
         return false;
     }
     let event_currencies: BTreeSet<&CurrencyKey> = extracted
@@ -1394,8 +1408,7 @@ pub(crate) fn inspect_assembly(
         return (ConservationOutcome::Unknown, Vec::new());
     }
 
-    let mut covered_actions = Vec::new();
-    let mut witnesses = Vec::new();
+    let mut covered = Vec::new();
     let mut total_legs: usize = 0;
     let mut findings = Vec::new();
     let mut first_violation: Option<Violation> = None;
@@ -1412,8 +1425,7 @@ pub(crate) fn inspect_assembly(
                 ActionEval::NotWriter => {}
                 ActionEval::Balanced(verified) => {
                     total_legs = total_legs.saturating_add(verified.leg_count());
-                    covered_actions.push(action_id);
-                    witnesses.push(verified);
+                    covered.push((action_id, verified));
                 }
                 ActionEval::Unbalanced { partition } => {
                     let currency = format_currency(&partition.currency);
@@ -1478,11 +1490,13 @@ pub(crate) fn inspect_assembly(
     if let Some(violation) = first_violation {
         return (ConservationOutcome::Violated(violation), findings);
     }
-    if saw_unknown || covered_actions.is_empty() || witnesses.is_empty() {
+    if saw_unknown || covered.is_empty() {
         return (ConservationOutcome::Unknown, findings);
     }
 
-    covered_actions.sort();
+    covered.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let (covered_actions, witnesses): (Vec<String>, Vec<VerifiedBalance>) =
+        covered.into_iter().unzip();
     let cert = BalanceCertificate {
         law_artifact_id: law_artifact_id.to_owned(),
         law_id: law_id.to_owned(),
