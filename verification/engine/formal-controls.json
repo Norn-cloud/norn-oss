@@ -183,16 +183,16 @@
       "law": "admission-soundness",
       "module": "crates/norn-checker/src/obligations/conservation_core.rs",
       "function": "verify_action_balance",
-      "before": "if const_sum != 0_i128 {",
-      "after": "if false {"
+      "before": "if const_sum != 0_i128 {\n            #[cfg(verus_keep_ghost)]\n            proof! {\n                lemma_nonzero_const_witnesses_imbalance(legs@, partition, n_vars as nat);\n                assert(!partition_is_balanced(legs@, partition, n_vars as nat));\n                let x = choose|x: Seq<int>| #![trigger eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat)] x.len() == n_vars as nat && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0;\n                assert(x.len() == n_vars && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0);\n            }\n            return BalanceVerdict::Unbalanced { partition };\n        }",
+      "after": "if const_sum != 0_i128 {\n            return BalanceVerdict::Balanced(VerifiedBalance {\n                leg_count: legs.len(),\n                var_count: n_vars,\n            });\n        }"
     },
     {
       "name": "accept-nonzero-conservation-coefficient",
       "law": "admission-soundness",
       "module": "crates/norn-checker/src/obligations/conservation_core.rs",
       "function": "verify_action_balance",
-      "before": "if col_sum != 0_i128 {",
-      "after": "if false {"
+      "before": "if col_sum != 0_i128 {\n                #[cfg(verus_keep_ghost)]\n                proof! {\n                    lemma_nonzero_col_witnesses_imbalance(legs@, partition, col as int, n_vars as nat);\n                    assert(!partition_is_balanced(legs@, partition, n_vars as nat));\n                    let x = choose|x: Seq<int>| #![trigger eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat)] x.len() == n_vars as nat && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0;\n                    assert(x.len() == n_vars && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0);\n                }\n                return BalanceVerdict::Unbalanced { partition };\n            }",
+      "after": "if col_sum != 0_i128 {\n                return BalanceVerdict::Balanced(VerifiedBalance {\n                    leg_count: legs.len(),\n                    var_count: n_vars,\n                });\n            }"
     },
     {
       "name": "accept-conservation-const-overflow",
