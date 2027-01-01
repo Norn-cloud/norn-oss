@@ -734,12 +734,12 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
     }
     fn has_link_source(
         &self,
-        source_type: &ObjectTypeName,
+        source_types: &[ObjectTypeName],
         target: &FactKey,
         link: &str,
         excluded: &std::collections::BTreeSet<FactKey>,
     ) -> Result<Option<bool>, CellError> {
-        crate::link_guard::has_link_source(self.0, source_type, target, link, excluded)
+        crate::link_guard::has_link_source(self.0, source_types, target, link, excluded)
     }
     fn link_targets(
         &self,

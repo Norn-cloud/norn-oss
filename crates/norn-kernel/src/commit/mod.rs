@@ -138,6 +138,9 @@ impl<'m, 'a> CommitModel<'m, 'a> {
                 limits.one_target |= held.cardinality.to == Multiplicity::One;
                 if held.cardinality.from == Multiplicity::One {
                     let holders = self.catalog.interface_holders(&interface.name)?;
+                    if !holders.iter().any(|held| self.is_a(object_type, held)) {
+                        return Err(interface.name.clone());
+                    }
                     self.limit_sources(&mut limits, holders);
                 }
             }
@@ -245,7 +248,7 @@ pub trait CommitView {
 
     fn has_link_source(
         &self,
-        _source_type: &ObjectTypeName,
+        _source_types: &[ObjectTypeName],
         _target: &FactKey,
         _link: &str,
         _excluded: &BTreeSet<FactKey>,
@@ -718,12 +721,10 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
                 }
                 excluded.insert(edge.source.clone());
             }
-            for held in limited {
-                let taken = view
-                    .has_link_source(held, &key.target, &key.link, &excluded)
-                    .map_err(CommitError::Host)?;
-                one_record(taken, (&link.key, &key.target))?;
-            }
+            let taken = view
+                .has_link_source(limited, &key.target, &key.link, &excluded)
+                .map_err(CommitError::Host)?;
+            one_record(taken, (&link.key, &key.target))?;
         }
         if decl.acyclic {
             acyclic.include(owner, key);

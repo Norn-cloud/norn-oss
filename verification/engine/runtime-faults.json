@@ -127,9 +127,10 @@
           "cargo": [
             "-p",
             "norn-cell",
-            "--lib"
+            "--test",
+            "suites"
           ],
-          "tests": "suites::link_limits::",
+          "tests": "link_limits::",
           "source": "crates/norn-cell/tests/link_limits.rs"
         }
       },

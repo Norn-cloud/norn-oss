@@ -256,12 +256,15 @@ pub(crate) fn has_link_target<S: SqlEngine>(
 fn sources_within<S: SqlEngine>(
     reader: &HostReader<'_, S>,
     held: &str,
-    limited: &str,
+    limited: &[&ObjectTypeName],
 ) -> Result<String, CellError> {
     let model = reader.model();
     let kinds: Vec<_> = model
         .object_types()
-        .filter(|def| model.is_a(def.name.as_str(), limited))
+        .filter(|def| {
+            let mut above = limited.iter();
+            above.any(|above| model.is_a(def.name.as_str(), above.as_str()))
+        })
         .map(|def| format!("'{}'", def.name.as_str().replace('\'', "''")))
         .collect();
     let records = model.table(reader.root_type(held)?)?;
@@ -279,7 +282,7 @@ fn sources_within<S: SqlEngine>(
 
 pub(crate) fn has_link_source<S: SqlEngine>(
     reader: &HostReader<'_, S>,
-    source_type: &ObjectTypeName,
+    source_types: &[ObjectTypeName],
     target: &FactKey,
     link: &str,
     excluded: &BTreeSet<FactKey>,
@@ -301,9 +304,14 @@ pub(crate) fn has_link_source<S: SqlEngine>(
     );
     let (fetch_sql, mut key_bytes) = (i64::try_from(fetch).unwrap_or(i64::MAX), 0_u64);
     for table in &reader.model().schema().link_tables {
-        let (held, limited) = (table.source.as_str(), source_type.as_str());
-        let whole = reader.model().is_a(held, limited);
-        if table.link.as_str() != link || !whole && !reader.model().is_a(limited, held) {
+        let (held, model) = (table.source.as_str(), reader.model());
+        let mut types = source_types.iter();
+        let whole = types.any(|limited| model.is_a(held, limited.as_str()));
+        let below = source_types.iter();
+        let below: Vec<_> = below
+            .filter(|limited| model.is_a(limited.as_str(), held))
+            .collect();
+        if table.link.as_str() != link || !whole && below.is_empty() {
             continue;
         }
         let (decl, _) = reader.model().link(table.source.as_str(), link)?;
@@ -313,7 +321,7 @@ pub(crate) fn has_link_source<S: SqlEngine>(
         let only = if whole {
             String::new()
         } else {
-            sources_within(reader, held, limited)?
+            sources_within(reader, held, &below)?
         };
         let rows = reader.conn.query(
             &format!(
