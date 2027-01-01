@@ -93,6 +93,39 @@ pub struct PdpExplanation {
     pub entitlement_evaluation: EntitlementEvaluation,
 }
 
+#[derive(Default)]
+pub struct RequestEntities(Option<Box<PreparedEntities>>);
+
+#[cfg(test)]
+impl RequestEntities {
+    pub(crate) fn replace_scope(&mut self, scope: ScopeKey) {
+        self.0.as_mut().expect("cached entities").scope = scope;
+    }
+
+    pub(crate) fn replace_kinds(&mut self, kinds: BTreeSet<&'static str>) {
+        self.0.as_mut().expect("cached entities").kinds = Some(kinds);
+    }
+
+    pub(crate) fn identity(&self) -> Option<*const ()> {
+        self.0.as_deref().map(|v| std::ptr::from_ref(v).cast())
+    }
+}
+
+struct PreparedEntities {
+    access: ValidatedPolicySet,
+    principal: crate::request::PrincipalInput,
+    resource: ResourceInput,
+    scope: ScopeKey,
+    kinds: Option<BTreeSet<&'static str>>,
+    lowered: LoweredEntities,
+}
+
+struct LoweredEntities {
+    principal: EntityUid,
+    resource: EntityUid,
+    entities: Entities,
+}
+
 #[derive(Debug, Clone)]
 pub struct Pdp {
     access: ValidatedPolicySet,
@@ -152,7 +185,7 @@ impl Pdp {
         request: &AccessRequest,
         entitlements: &[EntitlementInput],
     ) -> PdpDecision {
-        self.decide_inner(request, entitlements, |capability, scope| {
+        self.decide_inner(request, entitlements, None, |capability, scope| {
             self.grants.allows(capability, scope)
         })
     }
@@ -163,7 +196,7 @@ impl Pdp {
         request: &AccessRequest,
         grants: &[CapabilityGrant],
     ) -> PdpDecision {
-        self.decide_inner(request, &self.entitlements, |capability, scope| {
+        self.decide_inner(request, &self.entitlements, None, |capability, scope| {
             allows_grants(grants, capability, scope)
         })
     }
@@ -177,7 +210,27 @@ impl Pdp {
         grant_scope: &ScopeKey,
         capabilities: &[&str],
     ) -> PdpDecision {
-        self.decide_inner(request, &self.entitlements, |capability, scope| {
+        self.decide_with_direct_grant_using(
+            request,
+            subject_id,
+            actor_kind,
+            grant_scope,
+            capabilities,
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn decide_with_direct_grant_using(
+        &self,
+        request: &AccessRequest,
+        subject_id: &str,
+        actor_kind: ActorKind,
+        grant_scope: &ScopeKey,
+        capabilities: &[&str],
+        memo: Option<&mut RequestEntities>,
+    ) -> PdpDecision {
+        self.decide_inner(request, &self.entitlements, memo, |capability, scope| {
             allows_direct_grant(
                 subject_id,
                 actor_kind,
@@ -193,6 +246,7 @@ impl Pdp {
         &self,
         request: &AccessRequest,
         entitlements: &[EntitlementInput],
+        memo: Option<&mut RequestEntities>,
         capability_ok: impl FnOnce(&CapabilityQuery<'_>, &ScopeKey) -> bool,
     ) -> PdpDecision {
         if !is_well_formed(request) {
@@ -215,8 +269,15 @@ impl Pdp {
             BTreeSet::new()
         };
         access_decision(
-            self.access_evaluation(request, scope, scope_expr.as_ref(), &enforced_kinds, false)
-                .outcome,
+            self.access_evaluation(
+                request,
+                scope,
+                scope_expr.as_ref(),
+                &enforced_kinds,
+                false,
+                memo,
+            )
+            .outcome,
         )
     }
 
@@ -282,6 +343,7 @@ impl Pdp {
             scope_expr.as_ref(),
             &entitlement_matches.enforced_kinds,
             true,
+            None,
         );
         explanation.access = access.outcome;
         explanation.determining_policies = access.determining_policies;
@@ -294,6 +356,7 @@ impl Pdp {
                 scope_expr.as_ref(),
                 &entitlement_matches.all_kinds,
                 false,
+                None,
             );
             explanation.entitlement_evaluation.would_allow_if_enforced = Some(
                 explanation.access != ConjunctOutcome::Error
@@ -332,21 +395,23 @@ impl Pdp {
         scope_expr: Option<&RestrictedExpression>,
         entitlement_kinds: &BTreeSet<&'static str>,
         explain: bool,
+        memo: Option<&mut RequestEntities>,
     ) -> AccessEvaluation {
-        let response = match self.cedar_response(request, scope, scope_expr, entitlement_kinds) {
-            Ok(response) => response,
-            Err(diagnostic) => {
-                return AccessEvaluation {
-                    outcome: ConjunctOutcome::Error,
-                    determining_policies: Vec::new(),
-                    diagnostics: if explain {
-                        vec![diagnostic]
-                    } else {
-                        Vec::new()
-                    },
-                };
-            }
-        };
+        let response =
+            match self.cedar_response(request, scope, scope_expr, entitlement_kinds, memo) {
+                Ok(response) => response,
+                Err(diagnostic) => {
+                    return AccessEvaluation {
+                        outcome: ConjunctOutcome::Error,
+                        determining_policies: Vec::new(),
+                        diagnostics: if explain {
+                            vec![diagnostic]
+                        } else {
+                            Vec::new()
+                        },
+                    };
+                }
+            };
 
         let outcome = if response.diagnostics().errors().next().is_none() {
             match response.decision() {
@@ -395,18 +460,15 @@ impl Pdp {
         }
     }
 
-    fn cedar_response(
+    fn lower_entities(
         &self,
         request: &AccessRequest,
         scope: &ScopeKey,
-        scope_expr: Option<&RestrictedExpression>,
-        entitlement_kinds: &BTreeSet<&'static str>,
-    ) -> Result<Response, String> {
+        scope_value: &RestrictedExpression,
+        kinds: Option<&BTreeSet<&'static str>>,
+    ) -> Result<LoweredEntities, String> {
         let authz_schema = self.access.schema();
         let schema = authz_schema.cedar();
-        let scope_value =
-            scope_expr.ok_or_else(|| "request scope could not be lowered to Cedar".to_owned())?;
-
         let principal_uid = cached_uid(&ACTOR_NAME, ACTOR_TYPE, &request.principal.subject_id)
             .ok_or_else(|| "principal could not be lowered to a Cedar entity id".to_owned())?;
         let mut entities = Vec::with_capacity(request.principal.roles.len().saturating_add(2));
@@ -422,7 +484,7 @@ impl Pdp {
             authz_schema,
             scope_value,
             &request.principal.attributes,
-            AttributeMode::Principal(self.access.uses_entitlements().then_some(entitlement_kinds)),
+            AttributeMode::Principal(kinds),
         )
         .ok_or_else(|| "principal attributes could not be lowered to Cedar".to_owned())?;
         let principal = Entity::new(principal_uid.clone(), principal_attributes, parents)
@@ -430,7 +492,6 @@ impl Pdp {
         entities.push(principal);
 
         let resource_type = resolve_entity_type(authz_schema, &request.resource.object_type)?;
-        let applicable = self.access.applicable(&resource_type);
         let resource_uid =
             EntityUid::from_type_name_and_id(resource_type, EntityId::new(&request.resource.id));
         let owned_resource_scope;
@@ -455,6 +516,58 @@ impl Pdp {
         let entities =
             Entities::from_entities(entities, Some(schema)).map_err(|error| error.to_string())?;
 
+        Ok(LoweredEntities {
+            principal: principal_uid,
+            resource: resource_uid,
+            entities,
+        })
+    }
+
+    fn cedar_response(
+        &self,
+        request: &AccessRequest,
+        scope: &ScopeKey,
+        scope_expr: Option<&RestrictedExpression>,
+        entitlement_kinds: &BTreeSet<&'static str>,
+        memo: Option<&mut RequestEntities>,
+    ) -> Result<Response, String> {
+        let authz_schema = self.access.schema();
+        let schema = authz_schema.cedar();
+        let scope_value =
+            scope_expr.ok_or_else(|| "request scope could not be lowered to Cedar".to_owned())?;
+
+        let kinds = self.access.uses_entitlements().then_some(entitlement_kinds);
+        let fresh;
+        let lowered = if let Some(cache) = memo {
+            let hit = cache.0.as_ref().is_some_and(|entry| {
+                self.access.shares_schema(&entry.access)
+                    && entry.principal == request.principal
+                    && entry.resource == request.resource
+                    && &entry.scope == scope
+                    && entry.kinds.as_ref() == kinds
+            });
+            if !hit {
+                let built = self.lower_entities(request, scope, scope_value, kinds)?;
+                cache.0 = Some(Box::new(PreparedEntities {
+                    access: self.access.clone(),
+                    principal: request.principal.clone(),
+                    resource: request.resource.clone(),
+                    scope: scope.clone(),
+                    kinds: kinds.cloned(),
+                    lowered: built,
+                }));
+            }
+            cache
+                .0
+                .as_ref()
+                .map(|entry| &entry.lowered)
+                .ok_or_else(|| "missing validated entities".to_owned())?
+        } else {
+            fresh = self.lower_entities(request, scope, scope_value, kinds)?;
+            &fresh
+        };
+        let applicable = self.access.applicable(lowered.resource.type_name());
+
         let mut pairs = Vec::with_capacity(request.context.len().saturating_add(1));
         pairs.push((SCOPE_ATTRIBUTE.to_owned(), scope_value.clone()));
         for (name, value) in &request.context {
@@ -468,11 +581,16 @@ impl Pdp {
         let context = Context::from_pairs(pairs).map_err(|error| error.to_string())?;
         let action = cached_uid(&ACTION_NAME, ACTION_TYPE, &request.action_id)
             .ok_or_else(|| "action could not be lowered to a Cedar entity id".to_owned())?;
-        let cedar_request =
-            Request::new(principal_uid, action, resource_uid, context, Some(schema))
-                .map_err(|error| error.to_string())?;
+        let cedar_request = Request::new(
+            lowered.principal.clone(),
+            action,
+            lowered.resource.clone(),
+            context,
+            Some(schema),
+        )
+        .map_err(|error| error.to_string())?;
 
-        Ok(Authorizer::new().is_authorized(&cedar_request, applicable, &entities))
+        Ok(Authorizer::new().is_authorized(&cedar_request, applicable, &lowered.entities))
     }
 }
 

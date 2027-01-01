@@ -92,6 +92,7 @@ export interface MetricDelta {
 
 export interface ComparisonSummary {
   readonly baselineRevision: string
+  readonly metricRevisions: Readonly<Record<string, string>>
   readonly candidateRevision: string
   readonly baselineCpu: string
   readonly candidateCpu: string
@@ -747,6 +748,14 @@ function isNativeExampleMetric(reportPath: string): boolean {
   return NATIVE_EXAMPLE_PREFIXES.some(prefix => reportPath.startsWith(prefix))
 }
 
+function hasCoreMedian(core: unknown): boolean {
+  if (!isPlainObject(core) || core.simple_rule_evaluations !== 20_000) return false
+  const rates = core.simple_rule_rates
+  if (!Array.isArray(rates) || rates.length !== 31) return false
+  if (!rates.every(rate => typeof rate === "number" && Number.isFinite(rate) && rate > 0)) return false
+  return [...rates].sort((a, b) => a - b)[15] === core.simple_rule_evaluations_per_second
+}
+
 export interface CompareOptions {
   readonly toleranceOverride?: number
   readonly releaseBuild?: boolean
@@ -784,6 +793,16 @@ export function comparePerformanceReports(
   const candCpu = String((candidate.machine as Record<string, unknown>).cpu)
   const sameCpu = baseCpu === candCpu
 
+  const metricRevisions: Record<string, string> = {}
+  if (baseline.metricRevisions !== undefined) {
+    if (!isPlainObject(baseline.metricRevisions)) return err("invalid baseline metric revisions")
+    for (const [path, revision] of Object.entries(baseline.metricRevisions)) {
+      if (typeof revision !== "string" || !SHA40_RE.test(revision) || !ledger.rooflines.some(t => t.reportPath === path && path !== "")) {
+        return err(`invalid baseline revision for ${path}`)
+      }
+      metricRevisions[path] = revision.slice(0, 10)
+    }
+  }
   const deltas: MetricDelta[] = []
 
   for (const target of ledger.rooflines) {
@@ -868,6 +887,11 @@ export function comparePerformanceReports(
             : "missing or non-finite candidate metric",
       })
       continue
+    }
+
+    if (target.id === "kpi_core_rule_eval") {
+      if (!hasCoreMedian(baseline.core)) return err("baseline Core rate must be the median of 31 runs of 20,000 evaluations")
+      if (!hasCoreMedian(candidate.core)) return err("candidate Core rate must be the median of 31 runs of 20,000 evaluations")
     }
 
     if (target.gate === "abs_max") {
@@ -957,6 +981,7 @@ export function comparePerformanceReports(
 
   return ok({
     baselineRevision: String(baseline.revision).slice(0, 10),
+    metricRevisions,
     candidateRevision: String(candidate.revision).slice(0, 10),
     baselineCpu: baseCpu,
     candidateCpu: candCpu,
@@ -968,18 +993,19 @@ export function comparePerformanceReports(
 
 export function formatComparisonMarkdown(summary: ComparisonSummary): string {
   const lines = [
-    `# Norn Roofline Revalidation (${summary.baselineRevision} -> ${summary.candidateRevision})`,
+    `# Norn Roofline Revalidation for ${summary.candidateRevision}`,
     `CPU match: ${summary.sameCpu ? `yes (${summary.candidateCpu})` : `no (${summary.baselineCpu} vs ${summary.candidateCpu})`}`,
     "",
-    "| KPI | Gate | Baseline | Candidate | Ratio | Status |",
-    "| --- | --- | ---: | ---: | ---: | --- |",
+    "| KPI | Gate | Baseline revision | Baseline | Candidate | Ratio | Status |",
+    "| --- | --- | --- | ---: | ---: | ---: | --- |",
   ]
   for (const d of summary.deltas) {
     const b = d.baseline === null ? "n/a" : d.baseline.toPrecision(5)
     const c = d.candidate === null ? "n/a" : d.candidate.toPrecision(5)
     const r = d.ratio === null ? "—" : `${d.ratio.toFixed(3)}x`
     const st = d.regressed ? `REGRESSED: ${d.reason}` : d.reason
-    lines.push(`| ${d.id} | ${d.gate} | ${b} | ${c} | ${r} | ${st} |`)
+    const revision = summary.metricRevisions[d.reportPath] ?? summary.baselineRevision
+    lines.push(`| ${d.id} | ${d.gate} | ${revision} | ${b} | ${c} | ${r} | ${st} |`)
   }
   return lines.join("\n")
 }
