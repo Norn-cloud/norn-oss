@@ -278,7 +278,11 @@ pub(super) fn serve_listener(
                     .is_ok(),
             ));
         }
-        if live_workers == 0 {
+        let hub = Arc::clone(&live_hub);
+        let renewing = std::thread::Builder::new()
+            .name("norn-live-renew".to_owned())
+            .spawn_scoped(scope, move || hub.serve_renewals(cell.scope()));
+        if live_workers == 0 || renewing.is_err() {
             live_hub.end();
         }
         let mut spawned = 0_usize;

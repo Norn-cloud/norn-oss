@@ -198,6 +198,7 @@ struct Hall {
     room: Arc<LiveRoom<Arc<Outbox>>>,
     now: Held<u64>,
     secs: u64,
+    broke: Held<usize>,
     readers: Vec<Reader>,
 }
 
@@ -228,6 +229,7 @@ impl Hall {
             room: Arc::new(room),
             now: Held::new(0),
             secs: 1,
+            broke: Held::new(0),
             readers: Vec::new(),
         }
     }
@@ -368,7 +370,10 @@ impl Hall {
     }
 
     fn turn(&self) -> Pause {
-        self.room.turn(&self.fragile, &|| self.moment(), SLICE)
+        let pause = self.room.turn(&self.fragile, &|| self.moment(), SLICE);
+        let broke = self.broke.get() + usize::from(pause == Pause::Broken);
+        self.broke.set(broke);
+        pause
     }
 
     fn settle(&mut self) {
@@ -377,7 +382,7 @@ impl Hall {
             self.renew();
             self.hear(true);
             match pause {
-                Pause::More => {}
+                Pause::More | Pause::Broken => {}
                 Pause::Empty => return,
                 Pause::Until(at) if at > self.now.get() + 200 => {
                     if self.turn() == pause {
@@ -507,6 +512,8 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
     hall.listen_again();
     hall.now.set(hall.now.get() + 10_001);
     hall.settle();
+    let broken_off = |reader: &&Reader| reader.closed == Some(BROKEN);
+    assert!(hall.readers.iter().filter(broken_off).count() <= hall.broke.get());
     let world = hall.fragile.cell.0.borrow();
     for reader in &hall.readers {
         let signed_out = reader.version != hall.door.version || hall.fragile.ended(reader);
@@ -645,6 +652,47 @@ fn a_reader_who_never_stops_asking_still_sees_every_change(tc: hegel::TestCase) 
         );
         hall.settle();
     }
+}
+
+#[hegel::test(crate::hegel_cases(100))]
+fn what_waited_under_old_rules_is_dropped_when_a_sign_in_is_renewed(tc: hegel::TestCase) {
+    let mut hall = Hall::new(rows(3));
+    hall.sit(0);
+    hall.settle();
+    hall.readers[0].stalled = true;
+    for _ in 0..tc.draw(crate::ints(1_u8, 4)) {
+        hall.fragile.cell.0.borrow_mut().rows[0].edits += 1;
+        hall.committed(1);
+        hall.settle();
+    }
+    let token = secret(hall.door.version);
+    let renew = json!({ "type": "renew", "id": "r", "token": token });
+    hall.readers[0].inbox.push(renew.to_string()).unwrap();
+    while hall.turn() == Pause::More {}
+    let rules_change = tc.draw(gs::booleans());
+    if rules_change {
+        hall.fragile.cell.0.borrow_mut().model += 1;
+        hall.committed(1);
+        while hall.turn() == Pause::More {}
+    }
+    hall.renew();
+    while hall.turn() == Pause::More {}
+    let resolver = &hall.door.resolver;
+    let first = hall.readers[0]
+        .outbox
+        .next(|lease| resolver.stands(lease, 0));
+    let Some(Next::Frame(frame)) = first else {
+        panic!("nothing was waiting");
+    };
+    let (text, _) = opened(frame);
+    assert_eq!(text.contains(r#""type":"access""#), rules_change, "{text}");
+    hall.readers[0].screen.hear(&text);
+    hall.listen_again();
+    let held = hall.readers[0].screen.held.as_ref().unwrap();
+    assert_eq!(
+        (held.1, held.2.clone()),
+        hall.fragile.cell.0.borrow().body(0)
+    );
 }
 
 #[hegel::test(crate::hegel_cases(50))]

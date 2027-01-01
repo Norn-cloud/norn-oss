@@ -13,6 +13,7 @@ use norn_api::live::{
     Moment, Next, Opened, Outbox, Pause, SNAPSHOTS_PROTOCOL, Seats, SignIn, Slice,
 };
 use norn_api::local_cell::LocalCell;
+use norn_api::scope::CellScope;
 
 use super::dev_server::wall_clock_ms;
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
@@ -71,21 +72,24 @@ impl LiveHub {
         self.resolver.stands(lease, wall_clock_secs())
     }
 
+    pub(super) fn serve_renewals(&self, scope: &CellScope) {
+        while !self.room.is_closed() {
+            for renewal in self.room.wait_for_renewals(LONG_REST) {
+                let at = (wall_clock_secs(), LeaseEnd::AtExpiry);
+                let lease = self.resolver.lease(renewal.sign_in.request(), scope, at);
+                self.room.renewed(renewal.seat, lease.ok());
+            }
+        }
+    }
+
     pub(super) fn serve_room(&self, cell: &LocalCell, live_clock: bool) {
         while !self.room.is_closed() {
             self.resolver.keep_keys();
-            for renewal in self.room.renewals() {
-                let at = (wall_clock_secs(), LeaseEnd::AtExpiry);
-                let lease = self
-                    .resolver
-                    .lease(renewal.sign_in.request(), cell.scope(), at);
-                self.room.renewed(renewal.seat, lease.ok());
-            }
             if live_clock && let Some(now_ms) = wall_clock_ms() {
                 let _advanced = cell.advance_clock_to(now_ms);
             }
             match self.room.turn(cell, &|| self.moment(), SLICE) {
-                Pause::More => {}
+                Pause::More | Pause::Broken => {}
                 Pause::Empty => self.room.rest(LONG_REST),
                 Pause::Until(at) => {
                     let left = at.saturating_sub(self.moment().ms);
