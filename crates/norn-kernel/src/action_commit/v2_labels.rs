@@ -42,6 +42,8 @@ pub struct Traced {
     pub beyond: Beyond,
 }
 
+pub(crate) const WHOLE_ROW: &str = "*";
+
 #[must_use]
 pub fn occurrences(
     path: &ReadPath,
@@ -131,14 +133,14 @@ impl<H: CellHost + ?Sized> HostSnapshot<'_, H> {
         (key, version): &(FactKey, FactVersion),
     ) -> Result<Option<BTreeSet<String>>, H::Error> {
         let property = [path.property.as_str()];
-        let properties: &[&str] = if path.property.as_str().is_empty() {
-            &[]
-        } else {
-            &property
+        let properties: Option<&[&str]> = match path.property.as_str() {
+            "" => Some(&[]),
+            WHOLE_ROW => None,
+            _ => Some(&property),
         };
-        let Some(mut markings) =
-            self.host
-                .fact_property_markings(key, *version, Some(properties))?
+        let Some(mut markings) = self
+            .host
+            .fact_property_markings(key, *version, properties)?
         else {
             return Ok(None);
         };

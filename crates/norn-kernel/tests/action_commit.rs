@@ -95,6 +95,7 @@ impl CellHost for V2MemoryCell {
 
 struct CapturingHost<'a> {
     inner: &'a V2MemoryCell,
+    refuses: fn(FactKey) -> CommitError<Infallible>,
     captured: Option<CellCommit<FactEvent, JsonObject, JsonObject>>,
 }
 
@@ -120,8 +121,9 @@ impl CellHost for CapturingHost<'_> {
         &mut self,
         commit: CellCommit<Self::Event, Self::Command, Self::Input>,
     ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+        let key = commit.writes.first().map(|write| write.key.clone());
         self.captured = Some(commit);
-        Err(CommitError::ObservationAuthorization)
+        Err(key.map_or(CommitError::ObservationAuthorization, self.refuses))
     }
 
     fn commit_v2(
@@ -132,8 +134,9 @@ impl CellHost for CapturingHost<'_> {
         _references: Option<ActionReferenceReads>,
         _quantity: Option<(&QuantityRequest, &str, QuantityFenceMode)>,
     ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+        let key = commit.writes.first().map(|write| write.key.clone());
         self.captured = Some(commit);
-        Err(CommitError::ObservationAuthorization)
+        Err(key.map_or(CommitError::ObservationAuthorization, self.refuses))
     }
 
     fn perform(&mut self) -> Result<Option<Performed<Self::Input>>, Self::Error> {
@@ -363,6 +366,7 @@ fn grant(
     probe.approved_intent = None;
     let mut host = CapturingHost {
         inner: cell,
+        refuses: |_| CommitError::ObservationAuthorization,
         captured: None,
     };
     assert!(commit_action(&mut host, cat, &probe, auth).is_err());
@@ -408,4 +412,39 @@ fn grant(
     let Ok(exact) = exact else { return };
     let hex = HashProfile::Norn1.hash_canonical_bytes(&[PREPARED_INTENT_DOMAIN, &exact].concat());
     req.approved_intent = Some(format!("sha256:{hex}"));
+}
+
+#[test]
+fn a_change_only_the_store_refuses_is_told_without_the_rule() {
+    let refusals: [fn(FactKey) -> CommitError<Infallible>; 3] = [
+        |key| CommitError::ImmutableObject { key },
+        |key| CommitError::ImmutableStateWrite { key },
+        |key| CommitError::CreateOnlyField {
+            key,
+            property: "so_number".to_owned(),
+        },
+    ];
+    let defs = order_types();
+    let cat = TypeCatalog::new(&defs);
+    let action = approve_cmd("input.so_number");
+    let mut told = std::collections::BTreeSet::new();
+    norn_testkit::finite::check_property(refusals, |refuses| {
+        let (cell, key) = draft_order("SO-1");
+        let before = fact_values(&cell, &key);
+        let mut host = CapturingHost {
+            inner: &cell,
+            refuses,
+            captured: None,
+        };
+        let request = call(&action, "SO-1", "a1");
+        let answer = commit_action(&mut host, &cat, &request, &AllowWithNamingSeries);
+        assert!(host.captured.is_some());
+        let Err(AR::V2Domain { refusal, .. }) = answer else {
+            std::process::abort()
+        };
+        assert_eq!(refusal.code, "commit.refused");
+        told.insert(refusal.message);
+        assert_eq!(fact_values(&cell, &key), before);
+    });
+    assert_eq!(told.len(), 1);
 }

@@ -1,5 +1,8 @@
 mod acyclic;
 mod canonical_key;
+mod change_core;
+mod change_rules;
+pub(crate) mod immutable;
 pub(crate) mod overlay_core;
 pub(crate) mod ownership_core;
 mod ownership_guard;
@@ -7,6 +10,7 @@ mod ownership_guard;
 mod ownership_tests;
 
 pub use canonical_key::{CanonicalKey, KeyScope};
+pub use change_rules::{ChangeRules, ChangeRulesUnavailable};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -480,6 +484,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             });
         }
     }
+    immutable::check_changes(commit, model, view)?;
     if !commit.links.is_empty() || has_deletes {
         check_link_cardinality(commit, model, view, &post_puts, &post_rows)?;
     }

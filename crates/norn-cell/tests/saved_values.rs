@@ -11,7 +11,9 @@ use norn_cell::{
     StoreOptions, WithoutSights,
 };
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
-use norn_ir::{ActionRoot, ArtifactEnvelope, ObjectTypeDef, PropertyTypeDef, RuntimeValue};
+use norn_ir::{
+    ActionRoot, ArtifactEnvelope, InterfaceDef, ObjectTypeDef, PropertyTypeDef, RuntimeValue,
+};
 use norn_kernel::action_commit::{preflight_action, v2_exec::V2Policy};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -147,7 +149,10 @@ pub(crate) fn installing(
     let shared = members("/payload/propertyTypes")
         .map(from_value::<Vec<PropertyTypeDef>>)
         .collect::<Result<Vec<_>, _>>()?;
-    let model = Model::from_definitions(&types, &shared.concat())?;
+    let interfaces = members("/payload/interface")
+        .map(from_value)
+        .collect::<Result<Vec<InterfaceDef>, _>>()?;
+    let model = Model::from_definitions_with_interfaces(&types, &shared.concat(), &interfaces)?;
     let set = RuntimeValue::from_json(json!(definitions))?.canonical_json()?;
     let input = install_input(String::from_utf8(set)?, format!("{at:064x}"), json!({}), at);
     Ok((model, input))
