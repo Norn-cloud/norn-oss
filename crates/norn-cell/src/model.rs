@@ -1309,17 +1309,13 @@ impl Model {
         object_type: &str,
         property: &str,
     ) -> Result<Option<&Lifecycle>, CellError> {
-        for name in self.chain(object_type)?.iter().rev() {
-            if let Some(l) = self
-                .def(name)?
-                .lifecycles
-                .iter()
-                .find(|l| l.property.as_str() == property)
-            {
-                return Ok(Some(l));
-            }
-        }
-        Ok(None)
+        self.def(object_type)?;
+        let object = self.inner.effective_objects.get(object_type);
+        Ok(object
+            .into_iter()
+            .flat_map(|object| &object.lifecycles)
+            .map(|held| &held.lifecycle)
+            .find(|lifecycle| lifecycle.property.as_str() == property))
     }
 
     pub(crate) fn canonicalize_object_value(

@@ -226,6 +226,8 @@ fn a_generated_edit_stays_in_the_ledger_of_its_record_type() {
 enum Declared {
     Own,
     Supertype,
+    Subtype,
+    Interface,
     Extension,
 }
 
@@ -274,9 +276,41 @@ fn with_change_rule(member: &str, declared: Declared) -> TestResult<Vec<Value>> 
         documents.push(other);
         return Ok(documents);
     }
+    if declared == Declared::Subtype {
+        set(&mut rule, "name", json!("stock.Ruled"));
+        set(&mut rule, "extends", json!("stock.Bin"));
+        set(&mut rule, "properties", json!([field]));
+        set(
+            &mut other,
+            "payload",
+            json!({"entityVersion": "2.0", "objectType": rule}),
+        );
+        documents.push(other);
+        return Ok(documents);
+    }
     let own = bin
         .pointer_mut("/payload/objectType")
         .ok_or("object type")?;
+    if declared == Declared::Interface {
+        let named = json!({"id": "ruled__note", "type": field.get("type")});
+        let lifecycles = rule.get("lifecycles").cloned().unwrap_or_else(|| json!([]));
+        own.get_mut("properties")
+            .and_then(Value::as_array_mut)
+            .ok_or("properties")?
+            .push(field);
+        own.get_mut("implements")
+            .and_then(Value::as_array_mut)
+            .ok_or("interfaces")?
+            .push(json!("stock.Ruled"));
+        set(
+            &mut other,
+            "payload",
+            json!({"entityVersion": "2.0", "interface": {"name": "stock.Ruled",
+                "properties": [named], "lifecycles": lifecycles}}),
+        );
+        documents.push(other);
+        return Ok(documents);
+    }
     if declared == Declared::Supertype {
         set(own, "extends", json!("stock.Ruled"));
         set(&mut rule, "name", json!("stock.Ruled"));
@@ -302,12 +336,20 @@ fn with_change_rule(member: &str, declared: Declared) -> TestResult<Vec<Value>> 
 #[test]
 fn the_browser_leaves_records_with_change_rules_to_the_server() -> TestResult {
     let rules = ["open", "immutable", "immutableAfterCreate", "lifecycle"];
-    let places = [Declared::Own, Declared::Supertype, Declared::Extension];
+    let places = [
+        Declared::Own,
+        Declared::Supertype,
+        Declared::Subtype,
+        Declared::Interface,
+        Declared::Extension,
+    ];
     let domain = rules.into_iter().flat_map(|rule| {
         places
             .into_iter()
-            .filter(move |place| {
-                *place != Declared::Extension || ["open", "immutableAfterCreate"].contains(&rule)
+            .filter(move |place| match place {
+                Declared::Own | Declared::Supertype | Declared::Subtype => true,
+                Declared::Interface => ["open", "lifecycle"].contains(&rule),
+                Declared::Extension => ["open", "immutableAfterCreate"].contains(&rule),
             })
             .map(move |place| (rule, place))
     });

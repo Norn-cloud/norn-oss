@@ -41,6 +41,8 @@ pub(super) fn stored_state(
 
 pub(super) fn rests_frozen(catalog: &TypeCatalog<'_>, row: &Bound, lifecycle: &Lifecycle) -> bool {
     let property = lifecycle.property.as_str();
+    row.state.decides(property);
+    row.state.settles(property);
     row.state.exists()
         && stored_state(catalog, row, (row.state.carried(), property))
             .is_some_and(|held| lifecycle.immutable.contains(&held))
@@ -84,8 +86,13 @@ pub(super) fn read_by_changes<'n, X>(
     let plain = written
         .iter()
         .any(|property| rules.lifecycle(property).is_none());
+    let starts = written.iter().any(|property| {
+        rules.is_lifecycle(property)
+            && stored_state(catalog, row, (row.state.carried(), property)).is_none()
+    });
     let read = rules.lifecycles().filter(|lifecycle| {
-        written.contains(lifecycle.property.as_str()) || plain && !lifecycle.immutable.is_empty()
+        written.contains(lifecycle.property.as_str())
+            || (plain || starts) && !lifecycle.immutable.is_empty()
     });
     Ok(read
         .map(|lifecycle| ReadPath {
@@ -113,8 +120,6 @@ pub(super) fn check_named<X>(
         .any(|property| rules.lifecycle(property).is_none());
     if plain {
         for lifecycle in rules.freezing() {
-            row.state.decides(lifecycle.property.as_str());
-            row.state.settles(lifecycle.property.as_str());
             if rests_frozen(catalog, row, lifecycle) {
                 return Err(refused(&ChangeRefusal::FrozenState));
             }

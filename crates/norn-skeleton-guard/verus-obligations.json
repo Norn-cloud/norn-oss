@@ -415,8 +415,8 @@
     "same_trace": "result => ensures\n    result == trace_eq(left, right),"
   },
   "crates/norn-kernel/src/commit/change_core.rs": {
-    "@specification": "92853045e6cdeddc3860284bfe55a5b83f60d98dcf8f758ea3b8c9cd6d35d99d",
-    "decide_change": "result => ensures\n    #![verifier::proof_note(\"decide_change\")]\n    result == ChangeVerdict::Allowed <==> permitted(append_only, deleted, changes@),\n    result == ChangeVerdict::AppendOnly ==> append_only && (deleted || any_differs(changes@)),\n    result == ChangeVerdict::FrozenState ==> any_frozen(changes@),\n    result matches ChangeVerdict::CreateOnly { field } ==> !deleted && field < changes@.len()\n        && changes@[field as int].create_only && differs(changes@[field as int]),",
+    "@specification": "1621c8c6d771ecc6271367c9b372c28be7398da87a746fd1254d407d7a49312c",
+    "decide_change": "result => ensures\n    #![verifier::proof_note(\"decide_change\")]\n    result == ChangeVerdict::Allowed <==> permitted(append_only, deleted, changes@),\n    result == ChangeVerdict::AppendOnly ==> append_only && (deleted || any_differs(changes@)),\n    result == ChangeVerdict::FrozenState ==> any_frozen(changes@)\n        && (deleted || !only_transitions(changes@)),\n    result matches ChangeVerdict::CreateOnly { field } ==> !deleted && field < changes@.len()\n        && changes@[field as int].create_only && differs(changes@[field as int]),",
     "is_frozen": "result => ensures\n    #![verifier::proof_note(\"is_frozen\")]\n    result == rests_frozen(*change),",
     "is_joined": "result => ensures\n    #![verifier::proof_note(\"is_joined\")]\n    result == joined(edges@, from, to),",
     "is_listed": "result => ensures\n    #![verifier::proof_note(\"is_listed\")]\n    result == listed(states@, state),",

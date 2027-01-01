@@ -18,7 +18,7 @@ use norn_cell_wasm::{
 };
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::{ArtifactEnvelope, InterfaceName, RuntimeObject};
+use norn_ir::{ArtifactEnvelope, InterfaceName, ObjectTypeName, RuntimeObject};
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellHost as _, FactEvent, FactKey, FactVersion,
@@ -392,7 +392,7 @@ fn declares_change_rules(envelope: &Value) -> bool {
     let Some(payload) = envelope.get("payload") else {
         return false;
     };
-    ["/objectType", "/objectTypeExtension"]
+    ["/objectType", "/objectTypeExtension", "/interface"]
         .into_iter()
         .filter_map(|root| payload.pointer(root))
         .any(|root| {
@@ -405,10 +405,13 @@ fn declares_change_rules(envelope: &Value) -> bool {
             set(root.get("immutable"))
                 || each("properties").any(|property| set(property.get("immutableAfterCreate")))
                 || each("lifecycles").any(|lifecycle| {
-                    lifecycle
-                        .get("immutable")
-                        .and_then(Value::as_array)
-                        .is_some_and(|states| !states.is_empty())
+                    let states = lifecycle.get("immutable").and_then(Value::as_array);
+                    let has_states = each("properties").any(|property| {
+                        property.get("id") == lifecycle.get("property")
+                            && property.pointer("/type/kind").and_then(Value::as_str)
+                                == Some("enum")
+                    });
+                    !has_states || states.is_some_and(|states| !states.is_empty())
                 })
         })
 }
@@ -423,21 +426,38 @@ fn change_ruled_types<'a>(
     let Ok(model) = crate::kernel_set::kernel_model(&artifacts()?) else {
         return Ok(envelopes
             .iter()
-            .filter_map(|envelope| envelope.pointer("/payload/objectType/name")?.as_str())
+            .flat_map(|envelope| {
+                ["/payload/objectType/name", "/payload/interface/name"]
+                    .map(|name| envelope.pointer(name).and_then(Value::as_str))
+            })
+            .flatten()
             .map(str::to_owned)
             .collect());
     };
     let catalog = model.type_catalog();
-    Ok(model
-        .object_types()
-        .filter(|object| {
-            !matches!(
-                catalog.change_rules(&object.name),
-                Ok(Some(rules)) if !rules.restrict_changes()
-            )
-        })
-        .map(|object| object.name.as_str().to_owned())
-        .collect())
+    let ruled = model.object_types().filter(|object| {
+        !matches!(
+            catalog.change_rules(&object.name),
+            Ok(Some(rules)) if !rules.restrict_changes()
+        )
+    });
+    let mut pending: Vec<&str> = ruled.map(|object| object.name.as_str()).collect();
+    let mut named = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !named.insert(name.to_owned()) {
+            continue;
+        }
+        let objects = model
+            .object_types()
+            .filter(|held| held.name.as_str() == name);
+        for object in objects {
+            pending.extend(object.extends.iter().map(ObjectTypeName::as_str));
+            pending.extend(object.implements.iter().map(InterfaceName::as_str));
+        }
+        let interfaces = model.interfaces().filter(|held| held.name.as_str() == name);
+        pending.extend(interfaces.flat_map(|held| held.extends.iter().map(InterfaceName::as_str)));
+    }
+    Ok(named)
 }
 
 pub(crate) struct SharedV2Pack {

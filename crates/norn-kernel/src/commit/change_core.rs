@@ -214,7 +214,8 @@ fn is_transition(change: &FieldChange) -> bool {
     #![verifier::proof_note("decide_change")]
     result == ChangeVerdict::Allowed <==> permitted(append_only, deleted, changes@),
     result == ChangeVerdict::AppendOnly ==> append_only && (deleted || any_differs(changes@)),
-    result == ChangeVerdict::FrozenState ==> any_frozen(changes@),
+    result == ChangeVerdict::FrozenState ==> any_frozen(changes@)
+        && (deleted || !only_transitions(changes@)),
     result matches ChangeVerdict::CreateOnly { field } ==> !deleted && field < changes@.len()
         && changes@[field as int].create_only && differs(changes@[field as int]),
 ))]

@@ -24,6 +24,7 @@ type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 const BIN: &str = "stock.Bin";
 const CRATE: &str = "stock.Crate";
 const PARENT: &str = "stock.Ruled";
+const STATED: &str = "stock.HasPhase";
 const PHASE: &str = "stock.phase";
 const RESTRICTED: &str = "stock.restricted";
 const SCOPE: &str = "org_demo/dev";
@@ -53,13 +54,15 @@ enum Declared {
     SharedStates,
     Inherited,
     Redeclared,
+    Interface,
 }
 
-const DECLARED: [Declared; 4] = [
+const DECLARED: [Declared; 5] = [
     Declared::Own,
     Declared::SharedStates,
     Declared::Inherited,
     Declared::Redeclared,
+    Declared::Interface,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -252,8 +255,17 @@ fn ruled(
             object(&json!({"name": name, "extends": PARENT, "properties": own})),
         ]
     };
+    let implementing = || {
+        let mut own = declaring(name);
+        own["objectType"]["lifecycles"] = json!([]);
+        own["objectType"]["implements"] = json!([STATED]);
+        let stated = json!({"entityVersion": "2.0", "interface": {"name": STATED,
+            "properties": [{"id": "phase", "type": states}], "lifecycles": [lifecycle]}});
+        vec![own, stated]
+    };
     let mut entities = match declared {
         Declared::Own | Declared::SharedStates => vec![declaring(name)],
+        Declared::Interface => implementing(),
         Declared::Inherited => inheriting(&json!([])),
         Declared::Redeclared => inheriting(&json!([narrower])),
     };
@@ -586,8 +598,66 @@ fn owning(rule: Rule, marked: Marked) -> Vec<Value> {
     with_markings(entities)
 }
 
-fn saving_rows(confidential: bool) -> TestResult<Value> {
-    let mut action = saving(Named::only_note(2), confidential)?;
+#[test]
+fn starting_one_lifecycle_tells_nothing_about_a_hidden_one() -> TestResult {
+    check_oracle([false, true], |hidden| {
+        let marked = Marked {
+            note: false,
+            held: false,
+            phase: hidden,
+        };
+        let approval = json!({"id": "approval", "constraints": {"nullable": true},
+            "type": {"kind": "enum", "values": PHASES.map(|phase| json!({"value": phase}))}});
+        let mut entities = ruled(BIN, (Rule::Frozen, Declared::Own), marked, &[approval]);
+        entities
+            .first_mut()
+            .and_then(|own| own.pointer_mut("/objectType/lifecycles"))
+            .and_then(Value::as_array_mut)
+            .ok_or("no lifecycles")?
+            .push(json!({"property": "approval", "initial": ["open"],
+                "terminal": ["closed"],
+                "transitions": [{"id": "approve", "from": ["open"], "to": "closed"}]}));
+        let definitions = with_markings(entities);
+        let policy = policy_of(&definitions)?;
+        let mut action = saving(
+            Named {
+                note: None,
+                held: None,
+                phase: Some("open"),
+            },
+            false,
+        )?;
+        action["extensions"][V2_EXTENSION_SLOT]["action"]["writes"][0]["property"] =
+            json!("approval");
+        let answer = |phase: &'static str| -> TestResult<([Told; 2], Told)> {
+            let row = Row {
+                note: 1,
+                held: "first",
+                phase,
+            };
+            let rows = [(BIN.to_owned(), "bin".to_owned(), row.values())];
+            let mut cell = stocked(&definitions, &rows, Vec::new())?;
+            let given = json!({"qty": 1});
+            let asked = ask(&mut cell, &policy, (&action, false), ("bin", &given))?;
+            Ok((asked.first, asked.again))
+        };
+        let (open, closed) = (answer("open")?, answer("closed")?);
+        let case = format!("{hidden} {open:?} {closed:?}");
+        if hidden {
+            assert_eq!(open, closed, "{case}");
+        } else {
+            let ([_, open], _) = &open;
+            let ([_, closed], _) = &closed;
+            assert!(open.is_ok(), "{case}");
+            let code = closed.as_ref().err().map(|(code, _)| code.as_str());
+            assert_eq!(code, Some(TRANSITION), "{case}");
+        }
+        Ok(())
+    })
+}
+
+fn saving_rows() -> TestResult<Value> {
+    let mut action = saving(Named::only_note(2), false)?;
     let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
     stated["inputSchema"]["crates"] = json!({"kind": "list", "maxLen": 3,
     "elem": {"kind": "record", "members": {
@@ -602,7 +672,6 @@ fn saving_rows(confidential: bool) -> TestResult<Value> {
 fn replace_row(
     definitions: &[Value],
     (before, given): (Row, Option<(i64, &str)>),
-    confidential: bool,
 ) -> TestResult<(Asked, Option<RuntimeObject>)> {
     let mut values = before.values();
     values.insert("row_id".to_owned(), "crate".into());
@@ -618,7 +687,7 @@ fn replace_row(
         .iter()
         .map(|(note, held)| json!({"note": note, "held": held}))
         .collect();
-    let action = saving_rows(confidential)?;
+    let action = saving_rows()?;
     let asked = ask(
         &mut cell,
         &policy_of(definitions)?,
@@ -650,7 +719,7 @@ fn a_row_an_action_owns_changes_only_as_its_type_allows() -> TestResult {
         let after = given.map(|(note, held)| Row { note, held, phase });
         let case = format!("{rule:?} {before:?} {after:?}");
         let definitions = owning(rule, Marked::default());
-        let (asked, saved) = replace_row(&definitions, (before, given), false)?;
+        let (asked, saved) = replace_row(&definitions, (before, given))?;
         let broken = broken_by_change(rule, before, after);
         let [checked, told] = asked.first;
         assert_eq!(checked, told, "{case}");
@@ -667,16 +736,16 @@ fn a_row_an_action_owns_changes_only_as_its_type_allows() -> TestResult {
 #[test]
 fn a_guess_at_a_hidden_field_of_an_owned_row_is_answered_the_same() -> TestResult {
     let domain = [
-        (Rule::AppendOnly, "open"),
-        (Rule::Frozen, "closed"),
-        (Rule::CreateOnly, "open"),
+        (Rule::AppendOnly, "open", APPEND_ONLY),
+        (Rule::Frozen, "closed", FROZEN),
+        (Rule::CreateOnly, "open", CREATE_ONLY),
     ]
     .into_iter()
-    .flat_map(|(rule, phase)| [false, true].map(|confidential| (rule, phase, confidential)));
-    check_oracle(domain, |(rule, phase, confidential)| {
+    .flat_map(|(rule, phase, code)| [false, true].map(|hidden| (rule, phase, code, hidden)));
+    check_oracle(domain, |(rule, phase, code, hidden)| {
         let marked = Marked {
             note: false,
-            held: true,
+            held: hidden,
             phase: false,
         };
         let definitions = owning(rule, marked);
@@ -687,12 +756,20 @@ fn a_guess_at_a_hidden_field_of_an_owned_row_is_answered_the_same() -> TestResul
                 phase,
             };
             let given = Some((1, "first"));
-            let (asked, _) = replace_row(&definitions, (before, given), confidential)?;
+            let (asked, _) = replace_row(&definitions, (before, given))?;
             Ok((asked.first, asked.again))
         };
         let (right, wrong) = (answer("first")?, answer("second")?);
-        let case = format!("{rule:?} {confidential} {right:?} {wrong:?}");
-        assert_eq!(right, wrong, "{case}");
+        let case = format!("{rule:?} {hidden} {right:?} {wrong:?}");
+        if hidden {
+            assert_eq!(right, wrong, "{case}");
+        } else {
+            let ([_, right], _) = &right;
+            let ([_, wrong], _) = &wrong;
+            assert!(right.is_ok(), "{case}");
+            let told = wrong.as_ref().err().map(|(code, _)| code.as_str());
+            assert_eq!(told, Some(code), "{case}");
+        }
         Ok(())
     })
 }

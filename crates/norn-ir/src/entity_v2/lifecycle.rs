@@ -341,17 +341,6 @@ impl Transition {
 }
 
 #[must_use]
-pub fn effective_lifecycles<'a>(
-    lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
-    property_types: &[PropertyTypeDef],
-    extensions: &[&ObjectTypeExtension],
-    name: &str,
-) -> BTreeMap<PropertyId, Lifecycle> {
-    let no_interfaces = |_name: &str| -> Option<&'a InterfaceDef> { None };
-    effective_lifecycles_with_interfaces(lookup, &no_interfaces, property_types, extensions, name)
-}
-
-#[must_use]
 pub fn effective_lifecycles_with_interfaces<'a>(
     lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
     interfaces: &dyn Fn(&str) -> Option<&'a InterfaceDef>,
@@ -487,15 +476,6 @@ fn lineage<'a>(
             .and_then(|parent| lookup(parent.as_str()));
     }
     chain
-}
-
-#[must_use]
-pub fn declared_lifecycle_properties<'a>(
-    lookup: &dyn Fn(&str) -> Option<&'a ObjectTypeDef>,
-    name: &str,
-) -> BTreeSet<PropertyId> {
-    let no_interfaces = |_name: &str| -> Option<&'a InterfaceDef> { None };
-    declared_lifecycle_properties_with_interfaces(lookup, &no_interfaces, name)
 }
 
 #[must_use]

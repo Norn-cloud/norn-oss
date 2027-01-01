@@ -689,15 +689,25 @@ impl<'a, 'r> State<'a, 'r> {
                 .get(&ObjectTypeName(name.to_owned()))
                 .map(|entry| entry.def)
         };
+        let interfaces = |name: &str| {
+            self.interfaces
+                .get(&InterfaceName(name.to_owned()))
+                .map(|entry| entry.def)
+        };
         let extensions: Vec<&ObjectTypeExtension> =
             self.extensions.values().flatten().copied().collect();
-        let resolved = norn_ir::effective_lifecycles(
+        let resolved = norn_ir::effective_lifecycles_with_interfaces(
             &lookup,
+            &interfaces,
             self.context.catalog,
             &extensions,
             name.as_str(),
         );
-        let mut unresolved = norn_ir::declared_lifecycle_properties(&lookup, name.as_str());
+        let mut unresolved = norn_ir::declared_lifecycle_properties_with_interfaces(
+            &lookup,
+            &interfaces,
+            name.as_str(),
+        );
         unresolved.retain(|property| !resolved.contains_key(property));
         let lifecycles = resolved
             .into_values()
