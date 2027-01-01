@@ -1,23 +1,29 @@
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use norn_api::CellRuntime;
 use norn_api::http_server::PrincipalResolver;
 #[doc = "`pub use norn_api::store_share::CellGone`"]
 pub use norn_api::store_share::CellGone;
-use norn_api::store_share::{Announced, Kept, Line, News, Turned, Workers};
+use norn_api::store_share::{Announced, Gate, Kept, Line, News, Place, Turned, Workers};
+use norn_api::{CellRuntime, LocalActor};
 use norn_cell::engine::SqlEngine as _;
 use norn_cell::{CheckedHistories, CheckedHistory, ProofStep};
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::actor::CellActor;
 use crate::alarm::HandedOver;
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
 use crate::live::Live;
 
 const MAX_CONCURRENT_EXTRA_TURNS: usize = MAX_CONCURRENT_CELL_OPS / 4;
+const MAX_PENDING_PER_PERSON: usize = 80;
+const _: () = assert!(
+    MAX_PENDING_PER_PERSON < MAX_PENDING_PER_ACTOR
+        && MAX_PENDING_PER_ACTOR < <CellActor as rivetkit::Actor>::MAX_CONCURRENT_HTTP_CALLBACKS
+);
 const MAX_KEPT_HISTORIES: usize = 4_096;
 
 #[doc = "`pub struct Slot`"]
@@ -172,6 +178,7 @@ impl Kept for Slot {
 #[doc = "`pub struct CellThread`"]
 pub struct CellThread {
     line: Line<Slot>,
+    gate: Gate,
     resolver: Arc<PrincipalResolver>,
 }
 
@@ -191,7 +198,8 @@ impl CellThread {
         let begun = Instant::now();
         let clock = Arc::new(move || begun.elapsed());
         Ok(Self {
-            line: Line::new(slot, MAX_PENDING_PER_ACTOR, workers(), clock),
+            line: Line::new(slot, Semaphore::MAX_PERMITS, workers(), clock),
+            gate: Gate::new(MAX_PENDING_PER_ACTOR, MAX_PENDING_PER_PERSON),
             resolver,
         })
     }
@@ -229,6 +237,12 @@ impl CellThread {
             }
         };
         self.line.call(f, then).await
+    }
+
+    pub(crate) fn enter(&self, actor: Option<&LocalActor>) -> Option<Place> {
+        let signed_in = actor.filter(|actor| actor.verified);
+        self.gate
+            .enter(signed_in.map(|actor| actor.user_id.as_str()))
     }
 
     #[doc = "`pub async fn call_announced<T: Send + 'static>(&self, f: impl FnOnce(&mut Slot) -> T + Send + 'static) -> Result<T, CellGone>`\n\n# Errors\n\n`Result<T, CellGone>`"]

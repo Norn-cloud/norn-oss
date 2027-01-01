@@ -8,6 +8,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::policy::{LocalActor, with_actor};
+use crate::privacy::disclosure::noting_marked_records;
 use crate::refusal::{Refusal, codes};
 use crate::route_table::{self, RouteEffect};
 use crate::runtime::{CellRuntime, HttpRequest, HttpResponse};
@@ -86,7 +87,7 @@ pub struct Question {
 pub struct Reply {
     pub status: u16,
     pub body: String,
-    pub clear: bool,
+    pub marked: bool,
 }
 
 impl Reply {
@@ -202,7 +203,7 @@ impl Answer {
         let Reply {
             status,
             mut body,
-            clear,
+            marked,
         } = reply;
         let mut document = Document::parse(&body);
         if let Some(fields) = &question.fields
@@ -214,15 +215,17 @@ impl Answer {
         }
         let readable = document.is_some() || serde_json::from_str::<&RawValue>(&body).is_ok();
         let records = question.pathname.starts_with("/v1/objects/");
-        let keep = match document {
-            _ if status != 200 => "none",
-            Some(document) if records && !document.holds_restricted_values() => "device",
-            Some(_) | None => "memory",
+        let restricted = document.is_none_or(|document| document.holds_restricted_values());
+        let keep = match status {
+            200 if records && !restricted => "device",
+            200 => "memory",
+            _ => "none",
         };
         let scope = &question.scope;
         let digest = short_digest(&format!("{scope}\n{status}\n{body}"));
         let shown = if readable { body.as_str() } else { "null" };
-        let tail = memory.share(format!("{BODY_KEY}{shown}}}"), clear);
+        let marked = marked || restricted || status != 200;
+        let tail = memory.share(format!("{BODY_KEY}{shown}}}"), marked);
         Self {
             status,
             ended,
@@ -358,7 +361,8 @@ impl Line {
         self.held()
             .answers
             .iter()
-            .find(|answer| answer.digest == digest)
+            .filter(|answer| answer.digest == digest)
+            .max_by_key(|answer| answer.tail.is_marked())
             .map(Arc::clone)
     }
 }
@@ -604,6 +608,7 @@ impl LiveReads {
             line.used.store(now, Ordering::Release);
             if let Some(latest) = held.answers.back()
                 && latest.digest == answer.digest
+                && latest.tail.is_marked() == answer.tail.is_marked()
             {
                 return Some((Arc::clone(latest), seq));
             }
@@ -680,11 +685,12 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
             headers: BTreeMap::new(),
             body: String::new(),
         };
-        let HttpResponse { status, body, .. } = self.dispatch(&request, question.actor.as_ref());
+        let (HttpResponse { status, body, .. }, marked) =
+            noting_marked_records(|| self.dispatch(&request, question.actor.as_ref()));
         Reply {
             status,
             body,
-            clear: false,
+            marked: marked || !question.reads_records(),
         }
     }
 }
@@ -718,6 +724,12 @@ pub struct LiveSession {
 }
 
 impl Question {
+    fn reads_records(&self) -> bool {
+        self.pathname
+            .strip_prefix("/v1/objects/")
+            .is_some_and(|route| route.split('/').count() <= 2)
+    }
+
     fn likely_changed_by(&self, written: &[Written]) -> bool {
         let Some(route) = self
             .pathname

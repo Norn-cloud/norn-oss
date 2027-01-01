@@ -619,9 +619,24 @@ fn followed(
                 let message = json!({"type": "subscribe", "id": format!("s{step}"), "path": path});
                 let heard = session.receive(reads, runtime, &message.to_string());
                 answers.insert(
+                    (format!("{role} unmarked {path} {place}"), step),
+                    (200, unmarked(&heard)),
+                );
+                answers.insert(
                     (format!("{role} live {path} {place}"), step),
                     (200, received(heard)),
                 );
+                if query.contains("balance") {
+                    let message = json!({
+                        "type": "subscribe", "id": format!("f{step}"), "path": path,
+                        "fields": ["label"]
+                    });
+                    let heard = session.receive(reads, runtime, &message.to_string());
+                    answers.insert(
+                        (format!("{role} unmarked labels {path} {place}"), step),
+                        (200, unmarked(&heard)),
+                    );
+                }
             }
             Ok(Followed { role, session })
         })
@@ -641,6 +656,25 @@ pub(crate) fn received(heard: Vec<Outgoing>) -> Value {
             }
         })
         .map(settled)
+        .collect()
+}
+
+const RECORD: &str = r#""version":"#;
+const CHANGE: &str = r#""ops":[{"#;
+
+fn unmarked(heard: &[Outgoing]) -> Value {
+    let unmarked = |sent: &&Outgoing| matches!(sent, Outgoing::Message(text) if text.is_unmarked());
+    received(heard.iter().filter(unmarked).cloned().collect())
+}
+
+fn unmarked_records<'a>(answers: &'a Answers, parts: &[&str]) -> Vec<&'a str> {
+    answers
+        .iter()
+        .filter(|((question, _), (_, told))| {
+            let told = told.to_string();
+            question.contains(" unmarked ") && parts.iter().any(|part| told.contains(part))
+        })
+        .map(|((question, _), _)| question.as_str())
         .collect()
 }
 
@@ -691,10 +725,14 @@ fn ask(
         }
         reads.committed(runtime, None);
         for Followed { role, session } in &mut screens {
-            let heard = received(session.refresh(&reads, runtime));
+            let heard = session.refresh(&reads, runtime);
+            answers.insert(
+                (format!("{role} unmarked after {path} {place}"), step),
+                (200, unmarked(&heard)),
+            );
             answers.insert(
                 (format!("{role} live after {path} {place}"), step),
-                (200, heard),
+                (200, received(heard)),
             );
         }
     }
@@ -714,7 +752,7 @@ fn ask(
 
 fn content(question: &str, answer: &Value) -> Value {
     let mut content = answer.clone();
-    if question.contains(" live ") {
+    if question.contains(" live ") || question.contains(" unmarked ") {
         for message in content.as_array_mut().into_iter().flatten() {
             if let Some(fields) = message.as_object_mut() {
                 fields.remove("status");
@@ -801,6 +839,32 @@ fn check(statements: &Statements, direct: bool, secret: i64, amount: i64) -> Res
         paid,
     )?;
     assert_ne!(told(&open, "operator", secret), Vec::<String>::new());
+    for answers in [&carried, &own] {
+        assert_eq!(
+            unmarked_records(answers, &[RECORD, CHANGE]),
+            Vec::<&str>::new()
+        );
+        let on_the_balance = statements.iter().any(|statement| !statement.whole);
+        for (question, (_, told)) in answers {
+            let compared = question.0.contains(" unmarked labels ");
+            assert!(
+                !on_the_balance || !compared || *told == json!([]),
+                "{question:?} {told}"
+            );
+        }
+    }
+    for (way, part) in [
+        ("/v1/objects/", RECORD),
+        ("labels", RECORD),
+        ("after", CHANGE),
+    ] {
+        let way = format!("operator unmarked {way}");
+        let sent = unmarked_records(&open, &[part]);
+        assert!(
+            sent.iter().any(|question| question.starts_with(&way)),
+            "{way}"
+        );
+    }
     for (way, value) in [
         ("operator live /v1", secret),
         ("operator live after", paid),

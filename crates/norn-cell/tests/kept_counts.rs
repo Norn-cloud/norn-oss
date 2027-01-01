@@ -644,18 +644,25 @@ impl Desk {
                             classified =
                                 Some(store.classified_for_read(&authority, &reveals, &rows)?);
                         }
-                        let mut full = KeptTotal { listed: 0, held: 0 };
+                        let mut full = KeptTotal {
+                            listed: 0,
+                            held: 0,
+                            marked: false,
+                        };
                         for row in classified.iter().flatten() {
                             let (counts, values) =
                                 reads(&row.record.object_type, &row.record.scope);
-                            if row.markings.is_none() {
+                            let Some(markings) = &row.markings else {
                                 continue;
-                            }
+                            };
                             if row.held && values {
                                 full.held = full.held.saturating_add(1);
                             } else if !row.held && counts {
                                 full.listed = full.listed.saturating_add(1);
+                            } else {
+                                continue;
                             }
+                            full.marked |= !markings.deciding().is_empty();
                         }
                         assert_eq!(kept, full, "{object_type} {scope} {reveals:?} {hidden:?}");
                     }

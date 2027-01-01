@@ -6,7 +6,6 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 use super::frames_core::stored_head;
 use super::text::{Shared, Text};
 
-const COMPRESS_FROM: usize = 256;
 const SPLIT_FROM: usize = 1_024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -89,10 +88,7 @@ impl Text {
         let Some(tail) = &self.tail else {
             return self.plain();
         };
-        let length = self.head.len().saturating_add(tail.text().len());
-        let packed = if length < COMPRESS_FROM {
-            None
-        } else if tail.text().len() < SPLIT_FROM {
+        let packed = if tail.text().len() < SPLIT_FROM {
             deflated(&[self.head.as_bytes(), tail.text().as_bytes()])
                 .map(|head| Frame::Packed { head, tail: None })
         } else {

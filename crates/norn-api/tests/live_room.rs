@@ -69,14 +69,13 @@ impl LiveCell for Fragile {
         let who = person(question);
         assert_ne!(self.breaks.get(), Some(who), "a broken answer");
         let world = self.cell.0.borrow();
-        let clear = !world.barred.contains(&who)
-            && world
-                .rows
-                .iter()
-                .all(|row| !row.readers.contains(&who) || !is_marked(row));
+        let marked = world
+            .rows
+            .iter()
+            .any(|row| row.readers.contains(&who) && is_marked(row));
         drop(world);
         Reply {
-            clear,
+            marked,
             ..self.cell.ask(question)
         }
     }

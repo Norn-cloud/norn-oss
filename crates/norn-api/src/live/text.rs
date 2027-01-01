@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use super::changes::{between, quoted};
 
+const COMPRESS_FROM: usize = 256;
 const MAX_KNOWN_TAILS: usize = 256;
 const MAX_KNOWN_CHANGES: usize = 64;
 const MAX_CHANGE_BYTES: usize = 2 * 1_024 * 1_024;
@@ -11,29 +12,33 @@ const MAX_CHANGE_BYTES: usize = 2 * 1_024 * 1_024;
 #[derive(Debug)]
 pub struct Shared {
     text: String,
-    clear: bool,
+    marked: bool,
     pub(super) packed: OnceLock<Option<Arc<[u8]>>>,
 }
 
 impl PartialEq for Shared {
     fn eq(&self, other: &Self) -> bool {
-        self.clear == other.clear && self.text == other.text
+        self.marked == other.marked && self.text == other.text
     }
 }
 
 impl Eq for Shared {}
 
 impl Shared {
-    fn new(text: String, clear: bool) -> Self {
+    fn new(text: String, marked: bool) -> Self {
         Self {
             text,
-            clear,
+            marked,
             packed: OnceLock::new(),
         }
     }
 
     pub(super) fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(super) const fn is_marked(&self) -> bool {
+        self.marked
     }
 
     pub(super) fn size(&self) -> usize {
@@ -91,8 +96,18 @@ impl Text {
     }
 
     #[must_use]
+    pub fn is_unmarked(&self) -> bool {
+        self.tail.as_ref().is_some_and(|tail| !tail.marked)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        let tail = self.tail.as_ref().map_or(0, |tail| tail.text.len());
+        self.head.len().saturating_add(tail)
+    }
+
+    #[must_use]
     pub fn may_be_compressed(&self) -> bool {
-        self.tail.as_ref().is_some_and(|tail| tail.clear)
+        self.is_unmarked() && self.len() >= COMPRESS_FROM
     }
 }
 
@@ -128,7 +143,7 @@ pub(super) struct Memory {
 }
 
 impl Memory {
-    pub(super) fn share(&self, text: String, clear: bool) -> Arc<Shared> {
+    pub(super) fn share(&self, text: String, marked: bool) -> Arc<Shared> {
         let hash = self.hasher.hash_one(&text);
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let found = known
@@ -136,7 +151,7 @@ impl Memory {
             .iter()
             .filter(|(at, _)| *at == hash)
             .filter_map(|(_, tail)| tail.upgrade())
-            .find(|tail| tail.clear == clear && tail.text == text);
+            .find(|tail| tail.marked == marked && tail.text == text);
         if let Some(found) = found {
             return found;
         }
@@ -146,7 +161,7 @@ impl Memory {
                 known.tails.pop_front();
             }
         }
-        let shared = Arc::new(Shared::new(text, clear));
+        let shared = Arc::new(Shared::new(text, marked));
         known.tails.push_back((hash, Arc::downgrade(&shared)));
         shared
     }
@@ -166,8 +181,8 @@ impl Memory {
         }
         drop(known);
         let ops = between(before, after).map(|ops| {
-            let clear = from.clear && to.clear;
-            Arc::new(Shared::new(format!(r#""ops":{ops}}}"#), clear))
+            let marked = from.marked || to.marked;
+            Arc::new(Shared::new(format!(r#""ops":{ops}}}"#), marked))
         });
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         known.changes.retain(|change| {
