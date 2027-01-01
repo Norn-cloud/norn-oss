@@ -58,7 +58,7 @@ impl State<'_> {
             let old_id = binding.id;
             let ty = binding.ty;
             let (op, shareable) = self.rewrite_op(binding.op, &local)?;
-            if shareable && let Ok(key) = serde_json::to_vec(&(&ty, &op)) {
+            if shareable && let Ok(key) = norn_canonical::canonical_json_exact_of(&(&ty, &op)) {
                 if let Some(&existing) = local.get(&key) {
                     self.remap.insert(old_id, existing);
                     continue;
