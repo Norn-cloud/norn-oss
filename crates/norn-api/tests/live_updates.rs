@@ -928,11 +928,12 @@ fn a_page_stays_open_only_while_its_reader_is_admitted(tc: hegel::TestCase) {
 #[hegel::test(crate::hegel_cases(100))]
 fn a_screen_hears_at_once_when_its_answer_may_no_longer_stay(tc: hegel::TestCase) {
     let cell = Cell(RefCell::default(), RefCell::default());
-    cell.0.borrow_mut().rows.push(Row {
-        id: 0,
+    cell.0.borrow_mut().named = true;
+    cell.0.borrow_mut().rows.extend((0..16).map(|id| Row {
+        id,
         edits: 1,
         readers: [0].into(),
-    });
+    }));
     let reads = LiveReads::default();
     let [mut changes, mut snapshots] = [CHANGES_PROTOCOL, SNAPSHOTS_PROTOCOL].map(|protocol| {
         let actor = LocalActor::new(PEOPLE[0], vec![]);
