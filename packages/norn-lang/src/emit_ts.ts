@@ -11,6 +11,13 @@ import type {
   ViewNode,
   ViewSelectExpr,
 } from "./ast.ts"
+import {
+  assertSafeFiniteNumber,
+  assertSafeIdent,
+  assertSafeIntegerLiteral,
+  safeParamIdent,
+  TsNameScope,
+} from "./names.ts"
 import { NornLangError, type Diagnostic, type Span } from "./span.ts"
 
 export interface EmittedTs {
@@ -22,22 +29,6 @@ export interface EmittedTs {
 const SAFE_INT_MAX = "1000000000000"
 const SAFE_DEC_MAX_INT = "999999999999"
 const MAX_DECIMAL_SCALE = 18
-
-function refusalVar(code: string): string {
-  return `Refusal_${code}`
-}
-
-function ledgerVar(id: string): string {
-  return `Ledger_${id}`
-}
-
-function lawVar(id: string): string {
-  return `Law_${id}`
-}
-
-function noOverlapVar(id: string): string {
-  return `NoOverlap_${id}`
-}
 
 function decimalBoundsForNamed(sign: "any" | "non_negative" | "positive", scale: number): { readonly lo: string; readonly hi: string } {
   if (!Number.isSafeInteger(scale) || scale < 0 || scale > MAX_DECIMAL_SCALE) {
@@ -52,7 +43,7 @@ function decimalBoundsForNamed(sign: "any" | "non_negative" | "positive", scale:
   return { lo: `-${hi}`, hi }
 }
 
-function emitType(ty: TypeNode): string {
+function emitType(ty: TypeNode, scope: TsNameScope): string {
   switch (ty.kind) {
     case "bool":
       return "T.bool()"
@@ -61,12 +52,22 @@ function emitType(ty: TypeNode): string {
     case "instant":
       return "T.instant()"
     case "int":
-      return `T.int({ lo: ${ty.lo}, hi: ${ty.hi} })`
+      return `T.int({ lo: ${assertSafeIntegerLiteral(ty.lo, "int.lo", ty.span)}, hi: ${assertSafeIntegerLiteral(ty.hi, "int.hi", ty.span)} })`
     case "namedInt": {
       const lo = ty.sign === "positive" ? "1" : ty.sign === "non_negative" ? "0" : `-${SAFE_INT_MAX}`
       return `T.int({ lo: ${lo}, hi: ${SAFE_INT_MAX} })`
     }
     case "decimal": {
+      if (!Number.isSafeInteger(ty.scale) || ty.scale < 0 || ty.scale > MAX_DECIMAL_SCALE) {
+        throw new NornLangError([
+          {
+            code: "NORN-LANG-UNSAFE-LITERAL",
+            severity: "error",
+            message: `decimal scale out of bounds: ${String(ty.scale)}`,
+            span: ty.span,
+          },
+        ])
+      }
       const parts = [`scale: ${ty.scale}`, `lo: ${JSON.stringify(ty.lo)}`, `hi: ${JSON.stringify(ty.hi)}`]
       if (ty.unit !== undefined) {
         if (ty.unit.kind === "qualified") {
@@ -96,23 +97,24 @@ function emitType(ty: TypeNode): string {
       return `T.decimal({ ${parts.join(", ")} })`
     }
     case "text":
-      return `T.text({ maxBytes: ${ty.maxBytes} })`
+      return `T.text({ maxBytes: ${assertSafeFiniteNumber(ty.maxBytes, "text.maxBytes", ty.span)} })`
     case "enum":
       return `T.enum([${ty.values.map((v) => JSON.stringify(v)).join(", ")}])`
     case "option":
-      return `T.option(${emitType(ty.inner)})`
+      return `T.option(${emitType(ty.inner, scope)})`
     case "link": {
-      const targetExpr = ty.target.includes(".") ? JSON.stringify(ty.target) : ty.target
+      const targetExpr = ty.target.includes(".") ? JSON.stringify(ty.target) : scope.ref("object", ty.target, ty.span)
       return `T.link(${targetExpr}, ${JSON.stringify(ty.cardinality)})`
     }
     case "propRef":
-      return `${ty.object}.properties.${ty.property}`
+      return `${scope.ref("object", ty.object, ty.span)}.properties.${assertSafeIdent(ty.property, "propRef property", ty.span)}`
   }
 }
 
 interface ExprContext {
   readonly mode: "action" | "view" | "law"
   readonly lawAlias?: string
+  readonly lawParam?: string
   readonly bindings: ReadonlySet<string>
   readonly inputs: ReadonlySet<string>
   readonly enumsByBindingProp: ReadonlyMap<string, ReadonlySet<string>>
@@ -133,68 +135,72 @@ function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
     case "bool":
       return expr.value ? "true" : "false"
     case "int":
-      return `E.int(${expr.value})`
+      return `E.int(${assertSafeIntegerLiteral(expr.value, "int expression", expr.span)})`
     case "decimal":
       return `E.dec(${JSON.stringify(expr.value)})`
     case "string":
       return JSON.stringify(expr.value)
     case "ident": {
+      const safeName = assertSafeIdent(expr.name, "expression identifier", expr.span)
       if (ctx.mode === "view") {
-        return `r.${expr.name}`
+        return `r.${safeName}`
       }
       if (ctx.mode === "law") {
         const alias = ctx.lawAlias ?? "self"
-        return expr.name === alias || expr.name === "self" ? alias : `${alias}.${expr.name}`
+        const param = ctx.lawParam ?? alias
+        return safeName === alias || safeName === "self" ? param : `${param}.${safeName}`
       }
-      if (expr.name === "now") {
+      if (safeName === "now") {
         return "ctx.now"
       }
-      if (expr.name === "actor") {
+      if (safeName === "actor") {
         return "ctx.actor"
       }
-      if (expectedEnum !== undefined && expectedEnum.has(expr.name)) {
-        return JSON.stringify(expr.name)
+      if (expectedEnum !== undefined && expectedEnum.has(safeName)) {
+        return JSON.stringify(safeName)
       }
-      if (ctx.inputs.has(expr.name)) {
-        return `ctx.input.${expr.name}`
+      if (ctx.inputs.has(safeName)) {
+        return `ctx.input.${safeName}`
       }
-      if (ctx.bindings.has(expr.name)) {
-        return `ctx.${expr.name}`
+      if (ctx.bindings.has(safeName)) {
+        return `ctx.${safeName}`
       }
       ctx.diagnostics.push({
         code: "NORN-LANG-UNKNOWN-IDENT",
         severity: "error",
-        message: `unresolved identifier '${expr.name}' (not a declared binding, input, or enum variant; quote string literals)`,
+        message: `unresolved identifier '${safeName}' (not a declared binding, input, or enum variant; quote string literals)`,
         span: expr.span,
       })
       return "undefined"
     }
     case "field": {
+      const safeProp = assertSafeIdent(expr.property, "field property", expr.span)
       if (expr.object.kind === "ident" && expr.object.name === "input" && ctx.mode === "action") {
-        if (!ctx.inputs.has(expr.property)) {
+        if (!ctx.inputs.has(safeProp)) {
           ctx.diagnostics.push({
             code: "NORN-LANG-UNKNOWN-INPUT",
             severity: "error",
-            message: `unknown action input 'input.${expr.property}'`,
+            message: `unknown action input 'input.${safeProp}'`,
             span: expr.span,
           })
         }
-        return `ctx.input.${expr.property}`
+        return `ctx.input.${safeProp}`
       }
       if (expr.object.kind === "ident" && expr.object.name === "actor" && ctx.mode === "action") {
-        return `ctx.actor.${expr.property}`
+        return `ctx.actor.${safeProp}`
       }
       if (expr.object.kind === "ident" && ctx.bindings.has(expr.object.name) && ctx.mode === "action") {
-        return `ctx.${expr.object.name}.${expr.property}`
+        return `ctx.${assertSafeIdent(expr.object.name, "binding reference", expr.object.span)}.${safeProp}`
       }
-      return `${emitActionExpr(expr.object, ctx)}.${expr.property}`
+      return `${emitActionExpr(expr.object, ctx)}.${safeProp}`
     }
     case "unary": {
       if (expr.op === "not") {
         return `E.not(${emitActionExpr(expr.arg, ctx)})`
       }
       if (expr.arg.kind === "int") {
-        return `E.int(-${expr.arg.value})`
+        const canonical = assertSafeIntegerLiteral(expr.arg.value, "negated int", expr.arg.span)
+        return `E.int(${(-BigInt(canonical)).toString(10)})`
       }
       if (expr.arg.kind === "decimal") {
         return `E.dec(${JSON.stringify(`-${expr.arg.value}`)})`
@@ -205,7 +211,7 @@ function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
       const l = emitActionExpr(expr.left, ctx)
       const r = emitActionExpr(expr.right, ctx)
       if (ctx.mode === "law") {
-        const rawR = expr.right.kind === "int" ? expr.right.value : r
+        const rawR = expr.right.kind === "int" ? assertSafeIntegerLiteral(expr.right.value, "law int", expr.right.span) : r
         switch (expr.op) {
           case "and":
             return `E.and(${l}, ${r})`
@@ -312,10 +318,11 @@ function emitNegatedGuard(cond: ExprNode, ctx: ExprContext): string {
 
 function emitWriteValue(expr: ExprNode, ctx: ExprContext, expectedEnum?: ReadonlySet<string>): string {
   if (expr.kind === "int") {
-    return expr.value
+    return assertSafeIntegerLiteral(expr.value, "write int", expr.span)
   }
   if (expr.kind === "unary" && expr.op === "neg" && expr.arg.kind === "int") {
-    return `-${expr.arg.value}`
+    const canonical = assertSafeIntegerLiteral(expr.arg.value, "write negated int", expr.arg.span)
+    return (-BigInt(canonical)).toString(10)
   }
   if (expr.kind === "bool") {
     return expr.value ? "true" : "false"
@@ -323,9 +330,21 @@ function emitWriteValue(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
   return emitActionExpr(expr, ctx, expectedEnum)
 }
 
+const VALID_VIEW_AGG_FNS: ReadonlySet<string> = new Set(["count", "sum", "min", "max"])
+
 function emitViewSelectExpr(expr: ViewSelectExpr): string {
   if (expr.kind === "field") {
-    return `(r) => r.${expr.name}`
+    return `(r) => r.${assertSafeIdent(expr.name, "view select field", expr.span)}`
+  }
+  if (!VALID_VIEW_AGG_FNS.has(expr.fn)) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-UNSAFE-LITERAL",
+        severity: "error",
+        message: `unsupported view aggregate function '${String(expr.fn)}'`,
+        span: expr.span,
+      },
+    ])
   }
   if (expr.fn === "count") {
     return "Agg.count()"
@@ -613,6 +632,27 @@ export function emitTs(ast: NornFile): EmittedTs {
 
   const ns = ast.domain.namespace
   const domVar = "__domain"
+  const nameScope = new TsNameScope()
+  for (const decl of ast.declarations) {
+    if (decl.kind === "refusals") {
+      for (const entry of decl.entries) nameScope.declare("refusal", entry.code, entry.span)
+    } else if (decl.kind === "object") {
+      nameScope.declare("object", decl.name, decl.span)
+      for (const ledger of decl.ledgers) nameScope.declare("ledger", ledger.id, ledger.span)
+      for (const no of decl.noOverlaps) nameScope.declare("noOverlap", no.id, no.span)
+      for (const law of decl.laws) nameScope.declare("law", law.name, law.span)
+    } else if (decl.kind === "action") {
+      nameScope.declare("action", decl.name, decl.span)
+    } else if (decl.kind === "view") {
+      nameScope.declare("view", decl.name, decl.span)
+    } else if (decl.kind === "goal") {
+      nameScope.declare("goal", decl.id, decl.span)
+    } else if (decl.kind === "permissions") {
+      nameScope.declare("permissions", decl.id, decl.span)
+    } else if (decl.kind === "labels") {
+      nameScope.declare("labels", decl.id, decl.span)
+    }
+  }
   const declaredObjectsSoFar = new Set<string>()
   const needsAgg = ast.declarations.some((d) => d.kind === "view" && d.show.some((s) => s.expr.kind === "agg"))
   const needsMarking = ast.declarations.some(
@@ -638,20 +678,20 @@ export function emitTs(ast: NornFile): EmittedTs {
   for (const decl of ast.declarations) {
     push("", decl.span)
     if (decl.kind === "refusals") {
-      emitRefusals(decl, domVar, push)
+      emitRefusals(decl, domVar, nameScope, push)
     } else if (decl.kind === "object") {
-      emitObject(decl, ns, domVar, declaredObjectsSoFar, push, pointerSpans, diagnostics)
+      emitObject(decl, ns, domVar, nameScope, declaredObjectsSoFar, push, pointerSpans, diagnostics)
       declaredObjectsSoFar.add(decl.name)
     } else if (decl.kind === "action") {
-      emitAction(decl, ns, domVar, objectByName, push, pointerSpans, diagnostics)
+      emitAction(decl, ns, domVar, nameScope, objectByName, push, pointerSpans, diagnostics)
     } else if (decl.kind === "view") {
-      emitView(decl, ns, domVar, push, pointerSpans, diagnostics)
+      emitView(decl, ns, domVar, nameScope, push, pointerSpans, diagnostics)
     } else if (decl.kind === "goal") {
-      emitGoal(decl, ns, domVar, push, pointerSpans)
+      emitGoal(decl, ns, domVar, nameScope, push, pointerSpans)
     } else if (decl.kind === "permissions") {
-      emitPermissions(decl, ns, domVar, actionNames, push, pointerSpans, diagnostics)
+      emitPermissions(decl, ns, domVar, nameScope, actionNames, push, pointerSpans, diagnostics)
     } else if (decl.kind === "labels") {
-      emitLabels(decl, ns, domVar, push, pointerSpans, diagnostics)
+      emitLabels(decl, ns, domVar, nameScope, push, pointerSpans, diagnostics)
     }
   }
 
@@ -666,13 +706,18 @@ export function emitTs(ast: NornFile): EmittedTs {
   }
 }
 
-function emitRefusals(decl: RefusalsNode, domVar: string, push: (line: string, span: Span) => void): void {
+function emitRefusals(
+  decl: RefusalsNode,
+  domVar: string,
+  nameScope: TsNameScope,
+  push: (line: string, span: Span) => void,
+): void {
   for (const entry of decl.entries) {
     const fields = [`code: ${JSON.stringify(entry.code)}`]
     if (entry.category !== undefined) {
       fields.push(`status: ${JSON.stringify(entry.category)}`)
     }
-    push(`export const ${refusalVar(entry.code)} = Norn.refusal(${domVar}, { ${fields.join(", ")} })`, entry.span)
+    push(`export const ${nameScope.ref("refusal", entry.code, entry.span)} = Norn.refusal(${domVar}, { ${fields.join(", ")} })`, entry.span)
   }
 }
 
@@ -680,18 +725,20 @@ function emitObject(
   decl: ObjectNode,
   ns: string,
   domVar: string,
+  nameScope: TsNameScope,
   declaredObjectsSoFar: ReadonlySet<string>,
   push: (line: string, span: Span) => void,
   pointerSpans: Map<string, Span>,
   diagnostics: Diagnostic[],
 ): void {
   const artifactId = `${ns}.${decl.name}.entity`
+  const objVar = nameScope.ref("object", decl.name, decl.span)
   pointerSpans.set(artifactId, decl.span)
   pointerSpans.set(`${artifactId}#/payload/objectType`, decl.span)
-  push(`export const ${decl.name} = Norn.object(${domVar}, {`, decl.span)
+  push(`export const ${objVar} = Norn.object(${domVar}, {`, decl.span)
   push(`  name: ${JSON.stringify(decl.name)},`, decl.span)
   if (decl.extends !== undefined) {
-    push(`  extends: ${decl.extends},`, decl.span)
+    push(`  extends: ${nameScope.ref("object", decl.extends, decl.span)},`, decl.span)
   }
   if (decl.implements.length > 0) {
     push(`  implements: [${decl.implements.map((i) => JSON.stringify(i)).join(", ")}],`, decl.span)
@@ -704,34 +751,38 @@ function emitObject(
   }
   push("  properties: {", decl.span)
   for (const prop of decl.properties) {
-    pointerSpans.set(`${artifactId}#/payload/objectType/properties/${prop.name}`, prop.span)
-    let tyExpr = emitType(prop.ty)
+    const safeProp = assertSafeIdent(prop.name, "object property", prop.span)
+    pointerSpans.set(`${artifactId}#/payload/objectType/properties/${safeProp}`, prop.span)
+    let tyExpr = emitType(prop.ty, nameScope)
     for (const m of prop.markings) {
       tyExpr = `marking(${JSON.stringify(m)}, ${tyExpr})`
     }
     if (prop.protectedBy !== undefined) {
       tyExpr = `T.protected(${JSON.stringify(prop.protectedBy)}, ${tyExpr})`
     }
-    push(`    ${prop.name}: ${tyExpr},`, prop.span)
+    push(`    ${safeProp}: ${tyExpr},`, prop.span)
   }
   push("  },", decl.span)
   if (decl.links.length > 0) {
     push("  links: {", decl.span)
     for (const link of decl.links) {
+      const safeLink = assertSafeIdent(link.name, "object link", link.span)
       const targetExpr = link.target.includes(".")
         ? JSON.stringify(link.target)
         : declaredObjectsSoFar.has(link.target)
-          ? link.target
+          ? nameScope.ref("object", link.target, link.span)
           : JSON.stringify(`${ns}.${link.target}`)
-      push(`    ${link.name}: T.link(${targetExpr}, ${JSON.stringify(link.cardinality)}),`, link.span)
+      push(`    ${safeLink}: T.link(${targetExpr}, ${JSON.stringify(link.cardinality)}),`, link.span)
     }
     push("  },", decl.span)
   }
   if (decl.ownedRows.length > 0) {
     const entries = decl.ownedRows.map((o) => {
-      const fields = [`of: ${o.of}`, `max: ${o.max}`]
+      const safeName = assertSafeIdent(o.name, "object ownedRows", o.span)
+      const maxVal = assertSafeFiniteNumber(o.max, "ownedRows.max", o.span)
+      const fields = [`of: ${nameScope.ref("object", o.of, o.span)}`, `max: ${maxVal}`]
       if (!o.cascade) fields.push("cascade: false")
-      return `${o.name}: { ${fields.join(", ")} }`
+      return `${safeName}: { ${fields.join(", ")} }`
     })
     push(`  ownedRows: { ${entries.join(", ")} },`, decl.ownedRows[0]!.span)
   }
@@ -749,7 +800,7 @@ function emitObject(
   for (const ledger of decl.ledgers) {
     const fields = [
       `id: ${JSON.stringify(ledger.id)}`,
-      `on: ${decl.name}`,
+      `on: ${objVar}`,
       `quantity: ${JSON.stringify(ledger.property)}`,
     ]
     if (ledger.unit !== undefined) {
@@ -758,26 +809,28 @@ function emitObject(
     if (ledger.negative) {
       fields.push("negative: true")
     }
-    push(`export const ${ledgerVar(ledger.id)} = Norn.ledger(${domVar}, { ${fields.join(", ")} })`, ledger.span)
+    push(`export const ${nameScope.ref("ledger", ledger.id, ledger.span)} = Norn.ledger(${domVar}, { ${fields.join(", ")} })`, ledger.span)
   }
 
   for (const no of decl.noOverlaps) {
     const fields = [
       `id: ${JSON.stringify(no.id)}`,
-      `on: ${decl.name}`,
+      `on: ${objVar}`,
       `start: ${JSON.stringify(no.start)}`,
       `end: ${JSON.stringify(no.end)}`,
     ]
     if (no.groupBy.length > 0) {
       fields.push(`groupBy: [${no.groupBy.map((g) => JSON.stringify(g)).join(", ")}]`)
     }
-    push(`export const ${noOverlapVar(no.id)} = Norn.noOverlap(${domVar}, { ${fields.join(", ")} })`, no.span)
+    push(`export const ${nameScope.ref("noOverlap", no.id, no.span)} = Norn.noOverlap(${domVar}, { ${fields.join(", ")} })`, no.span)
   }
 
   for (const law of decl.laws) {
+    const lawParam = safeParamIdent(law.alias, "law alias", law.span)
     const ctx: ExprContext = {
       mode: "law",
       lawAlias: law.alias,
+      lawParam,
       bindings: new Set(),
       inputs: new Set(),
       enumsByBindingProp: new Map(),
@@ -788,7 +841,7 @@ function emitObject(
         ? `E.or(E.not(${emitActionExpr(law.condition, ctx)}), ${emitActionExpr(law.body, ctx)})`
         : emitActionExpr(law.body, ctx)
     push(
-      `export const ${lawVar(law.name)} = Norn.law(${domVar}, { id: ${JSON.stringify(law.name)}, on: ${decl.name}, invariant: (${law.alias}) => ${bodyExpr} })`,
+      `export const ${nameScope.ref("law", law.name, law.span)} = Norn.law(${domVar}, { id: ${JSON.stringify(law.name)}, on: ${objVar}, invariant: (${lawParam}) => ${bodyExpr} })`,
       law.span,
     )
   }
@@ -798,6 +851,7 @@ function emitAction(
   decl: ActionNode,
   ns: string,
   domVar: string,
+  nameScope: TsNameScope,
   objectByName: ReadonlyMap<string, ObjectNode>,
   push: (line: string, span: Span) => void,
   pointerSpans: Map<string, Span>,
@@ -834,7 +888,7 @@ function emitAction(
     diagnostics,
   }
 
-  push(`export const ${decl.name} = Norn.action(${domVar}, {`, decl.span)
+  push(`export const ${nameScope.ref("action", decl.name, decl.span)} = Norn.action(${domVar}, {`, decl.span)
   push(`  id: ${JSON.stringify(decl.name)},`, decl.span)
   if (decl.access !== undefined) {
     const acc = decl.access.includes(".") ? decl.access : `${ns}.${decl.access}`
@@ -847,20 +901,31 @@ function emitAction(
     )
   }
   if (consumes.length > 0) {
-    push(`  consumes: { ${consumes.map((b) => `${b.name}: ${b.objectType}`).join(", ")} },`, consumes[0]!.span)
+    push(
+      `  consumes: { ${consumes.map((b) => `${assertSafeIdent(b.name, "action binding", b.span)}: ${nameScope.ref("object", b.objectType, b.span)}`).join(", ")} },`,
+      consumes[0]!.span,
+    )
   }
   if (pins.length > 0) {
-    push(`  pins: { ${pins.map((b) => `${b.name}: ${b.objectType}`).join(", ")} },`, pins[0]!.span)
+    push(
+      `  pins: { ${pins.map((b) => `${assertSafeIdent(b.name, "action binding", b.span)}: ${nameScope.ref("object", b.objectType, b.span)}`).join(", ")} },`,
+      pins[0]!.span,
+    )
   }
   if (creates.length > 0) {
-    push(`  produces: { ${creates.map((b) => `${b.name}: ${b.objectType}`).join(", ")} },`, creates[0]!.span)
+    push(
+      `  produces: { ${creates.map((b) => `${assertSafeIdent(b.name, "action binding", b.span)}: ${nameScope.ref("object", b.objectType, b.span)}`).join(", ")} },`,
+      creates[0]!.span,
+    )
   }
   if (decl.ownedRows.length > 0) {
     const grouped = new Map<string, string[]>()
     for (const o of decl.ownedRows) {
-      const list = grouped.get(o.binding) ?? []
-      list.push(`${o.collection}: ${JSON.stringify(o.inputKey)}`)
-      grouped.set(o.binding, list)
+      const safeBinding = assertSafeIdent(o.binding, "action ownedRows binding", o.span)
+      const safeCol = assertSafeIdent(o.collection, "action ownedRows collection", o.span)
+      const list = grouped.get(safeBinding) ?? []
+      list.push(`${safeCol}: ${JSON.stringify(o.inputKey)}`)
+      grouped.set(safeBinding, list)
     }
     const entries = [...grouped.entries()].map(([b, cols]) => `${b}: { ${cols.join(", ")} }`)
     push(`  ownedRows: { ${entries.join(", ")} },`, decl.ownedRows[0]!.span)
@@ -868,17 +933,20 @@ function emitAction(
   if (decl.inputs.length > 0) {
     push("  input: {", decl.inputs[0]!.span)
     for (const inp of decl.inputs) {
-      push(`    ${inp.name}: ${emitType(inp.ty)},`, inp.span)
+      push(`    ${assertSafeIdent(inp.name, "action input", inp.span)}: ${emitType(inp.ty, nameScope)},`, inp.span)
     }
     push("  },", decl.inputs[0]!.span)
   }
   if (decl.requires.length > 0) {
     const uniqueRefusals = [...new Set(decl.requires.map((g) => g.refusal))]
-    push(`  refusal: [${uniqueRefusals.map(refusalVar).join(", ")}],`, decl.requires[0]!.span)
+    push(
+      `  refusal: [${uniqueRefusals.map((r) => nameScope.ref("refusal", r, decl.requires[0]!.span)).join(", ")}],`,
+      decl.requires[0]!.span,
+    )
   }
   if (decl.timers.length > 0) {
     const ts = decl.timers
-      .map((t) => `{ id: ${JSON.stringify(t.id)}, after: ${JSON.stringify(t.after)}, action: ${t.action} }`)
+      .map((t) => `{ id: ${JSON.stringify(t.id)}, after: ${JSON.stringify(t.after)}, action: ${nameScope.ref("action", t.action, t.span)} }`)
       .join(", ")
     push(`  timers: [${ts}],`, decl.timers[0]!.span)
   }
@@ -889,7 +957,7 @@ function emitAction(
     push(`    manifestDigest: ${JSON.stringify(r.manifestDigest)},`, r.span)
     push(`    digestProperty: ${JSON.stringify(r.digestProperty)},`, r.span)
     if (r.resultBindings.length > 0) {
-      const rb = r.resultBindings.map((b) => `${b.key}: ${JSON.stringify(b.value)}`).join(", ")
+      const rb = r.resultBindings.map((b) => `${assertSafeIdent(b.key, "receipt resultBinding", b.span)}: ${JSON.stringify(b.value)}`).join(", ")
       push(`    resultBindings: { ${rb} },`, r.span)
     }
     push("  },", r.span)
@@ -897,7 +965,7 @@ function emitAction(
   if (decl.commands.length > 0) {
     push("  commands: [", decl.commands[0]!.span)
     for (const c of decl.commands) {
-      const f = c.fields.map((x) => `${x.key}: ${JSON.stringify(x.value)}`).join(", ")
+      const f = c.fields.map((x) => `${assertSafeIdent(x.key, "command field", x.span)}: ${JSON.stringify(x.value)}`).join(", ")
       push(
         `    { connector: ${JSON.stringify(c.connector)}, operation: ${JSON.stringify(c.operation)}, doctype: ${JSON.stringify(c.doctype)}, fields: { ${f} } },`,
         c.span,
@@ -912,7 +980,7 @@ function emitAction(
     for (let i = 0; i < decl.requires.length; i++) {
       const g = decl.requires[i]!
       pointerSpans.set(`${artifactId}#/payload/extensions/norn.v2~11.0.0/action/preconditions/${i}/rule`, g.span)
-      push(`      Norn.refuseIf(${emitNegatedGuard(g.condition, ctx)}, ${refusalVar(g.refusal)}),`, g.span)
+      push(`      Norn.refuseIf(${emitNegatedGuard(g.condition, ctx)}, ${nameScope.ref("refusal", g.refusal, g.span)}),`, g.span)
     }
     push("    ],", decl.requires[0]!.span)
   } else {
@@ -923,16 +991,18 @@ function emitAction(
   for (let i = 0; i < decl.sets.length; i++) {
     const w = decl.sets[i]!
     pointerSpans.set(`${artifactId}#/payload/extensions/norn.v2~11.0.0/action/writes/${i}/rule`, w.span)
-    const list = byBinding.get(w.binding) ?? []
+    const safeBinding = assertSafeIdent(w.binding, "write binding", w.span)
+    const list = byBinding.get(safeBinding) ?? []
     list.push({ property: w.property, value: w.value, span: w.span })
-    byBinding.set(w.binding, list)
+    byBinding.set(safeBinding, list)
   }
   push("    write: {", decl.span)
   for (const [bName, writes] of byBinding) {
     push(`      ${bName}: {`, writes[0]!.span)
     for (const w of writes) {
-      const expectedEnum = enumsByBindingProp.get(`${bName}.${w.property}`)
-      push(`        ${w.property}: ${emitWriteValue(w.value, ctx, expectedEnum)},`, w.span)
+      const safeProp = assertSafeIdent(w.property, "write property", w.span)
+      const expectedEnum = enumsByBindingProp.get(`${bName}.${safeProp}`)
+      push(`        ${safeProp}: ${emitWriteValue(w.value, ctx, expectedEnum)},`, w.span)
     }
     push("      },", writes[0]!.span)
   }
@@ -942,7 +1012,7 @@ function emitAction(
     push("    transfers: [", decl.transfers[0]!.span)
     for (const tr of decl.transfers) {
       push(
-        `      { ledger: ${ledgerVar(tr.ledger)}, from: ${JSON.stringify(tr.from)}, to: ${JSON.stringify(tr.to)}, amount: ${emitActionExpr(tr.amount, ctx)} },`,
+        `      { ledger: ${nameScope.ref("ledger", tr.ledger, tr.span)}, from: ${JSON.stringify(tr.from)}, to: ${JSON.stringify(tr.to)}, amount: ${emitActionExpr(tr.amount, ctx)} },`,
         tr.span,
       )
     }
@@ -957,6 +1027,7 @@ function emitView(
   decl: ViewNode,
   ns: string,
   domVar: string,
+  nameScope: TsNameScope,
   push: (line: string, span: Span) => void,
   pointerSpans: Map<string, Span>,
   diagnostics: Diagnostic[],
@@ -970,9 +1041,9 @@ function emitView(
     enumsByBindingProp: new Map(),
     diagnostics,
   }
-  push(`export const ${decl.name} = Norn.view(${domVar}, {`, decl.span)
+  push(`export const ${nameScope.ref("view", decl.name, decl.span)} = Norn.view(${domVar}, {`, decl.span)
   push(`  id: ${JSON.stringify(decl.name)},`, decl.span)
-  push(`  from: ${decl.from},`, decl.span)
+  push(`  from: ${nameScope.ref("object", decl.from, decl.span)},`, decl.span)
   if (decl.access !== undefined) {
     const acc = decl.access.includes(".") ? decl.access : `${ns}.${decl.access}`
     push(`  access: ${JSON.stringify(acc)},`, decl.span)
@@ -985,7 +1056,7 @@ function emitView(
   }
   push("  select: {", decl.span)
   for (const item of decl.show) {
-    push(`    ${item.alias}: ${emitViewSelectExpr(item.expr)},`, item.span)
+    push(`    ${assertSafeIdent(item.alias, "view select alias", item.span)}: ${emitViewSelectExpr(item.expr)},`, item.span)
   }
   push("  },", decl.span)
   if (decl.sortBy.length > 0) {
@@ -999,7 +1070,9 @@ function emitView(
     push(`  orderBy: [${orders}],`, decl.span)
   }
   if (decl.limitDefault !== undefined) {
-    push(`  limit: { default: ${decl.limitDefault}, max: ${decl.limitMax ?? decl.limitDefault} },`, decl.span)
+    const defLim = assertSafeFiniteNumber(decl.limitDefault, "view.limitDefault", decl.span)
+    const maxLim = assertSafeFiniteNumber(decl.limitMax ?? decl.limitDefault, "view.limitMax", decl.span)
+    push(`  limit: { default: ${defLim}, max: ${maxLim} },`, decl.span)
   }
   push("})", decl.span)
 }
@@ -1008,20 +1081,25 @@ function emitGoal(
   decl: GoalNode,
   ns: string,
   domVar: string,
+  nameScope: TsNameScope,
   push: (line: string, span: Span) => void,
   pointerSpans: Map<string, Span>,
 ): void {
   const artifactId = `${ns}.${decl.id}.goal`
   pointerSpans.set(artifactId, decl.span)
-  push(`export const ${decl.id} = Norn.goal(${domVar}, {`, decl.span)
+  push(`export const ${nameScope.ref("goal", decl.id, decl.span)} = Norn.goal(${domVar}, {`, decl.span)
   push(`  id: ${JSON.stringify(decl.id)},`, decl.span)
   if (decl.constraints.length > 0) {
-    push(`  constraints: [${decl.constraints.map(lawVar).join(", ")}],`, decl.span)
+    push(`  constraints: [${decl.constraints.map((c) => nameScope.ref("law", c, decl.span)).join(", ")}],`, decl.span)
   }
   push("  objectives: {", decl.span)
   for (const o of decl.objectives) {
+    const safeName = assertSafeIdent(o.name, "goal objective", o.span)
+    const w = assertSafeFiniteNumber(o.weight, "goal objective weight", o.span)
+    const minW = assertSafeFiniteNumber(o.minWeight, "goal objective minWeight", o.span)
+    const maxW = assertSafeFiniteNumber(o.maxWeight, "goal objective maxWeight", o.span)
     push(
-      `    ${o.name}: { view: ${o.view}, column: ${JSON.stringify(o.column)}, unit: ${JSON.stringify(o.unit)}, per: ${JSON.stringify(o.per)}, direction: ${JSON.stringify(o.direction)}, weight: ${o.weight}, minWeight: ${o.minWeight}, maxWeight: ${o.maxWeight} },`,
+      `    ${safeName}: { view: ${nameScope.ref("view", o.view, o.span)}, column: ${JSON.stringify(o.column)}, unit: ${JSON.stringify(o.unit)}, per: ${JSON.stringify(o.per)}, direction: ${JSON.stringify(o.direction)}, weight: ${w}, minWeight: ${minW}, maxWeight: ${maxW} },`,
       o.span,
     )
   }
@@ -1033,6 +1111,7 @@ function emitPermissions(
   decl: PermissionsNode,
   ns: string,
   domVar: string,
+  nameScope: TsNameScope,
   actionNames: ReadonlySet<string>,
   push: (line: string, span: Span) => void,
   pointerSpans: Map<string, Span>,
@@ -1064,21 +1143,21 @@ function emitPermissions(
     if (hasExplicitActions) {
       const refs = r.run.map((a) => {
         if (a === `${ns}.all` && actionNames.has("all")) {
-          return "all"
+          return nameScope.ref("action", "all", r.span)
         }
-        return actionNames.has(a) ? a : JSON.stringify(a)
+        return actionNames.has(a) ? nameScope.ref("action", a, r.span) : JSON.stringify(a)
       })
       grantsEntries.push(`${JSON.stringify(r.role)}: [${refs.join(", ")}]`)
     }
     if (r.reveal.length > 0) {
-      revealEntries.push(`${r.role}: [${r.reveal.map((m) => JSON.stringify(m)).join(", ")}]`)
+      revealEntries.push(`${JSON.stringify(r.role)}: [${r.reveal.map((m) => JSON.stringify(m)).join(", ")}]`)
     }
     if (r.declassify.length > 0) {
-      declassifyEntries.push(`${r.role}: [${r.declassify.map((m) => JSON.stringify(m)).join(", ")}]`)
+      declassifyEntries.push(`${JSON.stringify(r.role)}: [${r.declassify.map((m) => JSON.stringify(m)).join(", ")}]`)
     }
   }
 
-  push(`export const ${decl.id} = Norn.access(${domVar}, {`, decl.span)
+  push(`export const ${nameScope.ref("permissions", decl.id, decl.span)} = Norn.access(${domVar}, {`, decl.span)
   push(`  id: ${JSON.stringify(decl.id)},`, decl.span)
   if (roles.length > 0) {
     push(`  roles: [${roles.map((r) => JSON.stringify(r)).join(", ")}],`, decl.span)
@@ -1099,13 +1178,14 @@ function emitLabels(
   decl: LabelsNode,
   ns: string,
   domVar: string,
+  nameScope: TsNameScope,
   push: (line: string, span: Span) => void,
   pointerSpans: Map<string, Span>,
   diagnostics: Diagnostic[],
 ): void {
   const artifactId = `${ns}.${decl.id}.labels`
   pointerSpans.set(artifactId, decl.span)
-  push(`export const ${decl.id} = Norn.lexicon(${domVar}, {`, decl.span)
+  push(`export const ${nameScope.ref("labels", decl.id, decl.span)} = Norn.lexicon(${domVar}, {`, decl.span)
   push(`  id: ${JSON.stringify(decl.id)},`, decl.span)
   push(`  layer: ${JSON.stringify(decl.layer)},`, decl.span)
   if (decl.requiredLocales.length > 0) {
