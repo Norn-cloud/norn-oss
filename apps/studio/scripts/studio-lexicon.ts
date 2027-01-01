@@ -461,7 +461,7 @@ export const messages = Norn.lexicon({
     {"namespace": "studio.ui", "contentHash": "mc9017d3497e6e834", "label": {"en": "Time zone", "ar": "المنطقة الزمنية"}},
     {"namespace": "studio.ui", "contentHash": "m11e29f69f6b44fc3", "label": {"en": "Optional IANA time zone", "ar": "منطقة زمنية اختيارية وفق معيار IANA"}},
     {"namespace": "studio.ui", "contentHash": "m32504a92313dd7b9", "label": {"en": "Reader roles", "ar": "أدوار القراءة"}},
-    {"namespace": "studio.ui", "contentHash": "m9d5969d62f224d4c", "label": {"en": "Comma-separated duties. Defaults to the namespace followed by _reader.", "ar": "افصل الأدوار بفواصل. القيمة الافتراضية هي مساحة الأسماء متبوعة بـ ‎_reader."}},
+    {"namespace": "studio.ui", "contentHash": "m9d5969d62f224d4c", "label": {"en": "Comma-separated duties. Defaults to the namespace followed by _reader.", "ar": "افصل الأدوار بفواصل. القيمة الافتراضية هي مساحة الأسماء متبوعة بـ _reader."}},
     {"namespace": "studio.ui", "contentHash": "mb3665174cac57be7", "label": {"en": "Pack revision", "ar": "مراجعة الحزمة"}},
     {"namespace": "studio.ui", "contentHash": "m2f437b2522cf27fc", "label": {"en": "Required packs", "ar": "الحزم المطلوبة"}},
     {"namespace": "studio.ui", "contentHash": "m907ab0c319501537", "label": {"en": "Separate pack names with commas.", "ar": "افصل أسماء الحزم بفواصل."}},
