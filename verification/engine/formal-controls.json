@@ -2223,8 +2223,8 @@
       "law": "admission-soundness",
       "module": "crates/norn-api/src/auth_lease_core.rs",
       "function": "stands",
-      "before": "None => false,\n    }\n}",
-      "after": "None => holds(signed.window, now),\n    }\n}"
+      "before": "None => false,",
+      "after": "None => holds(signed.window, now),"
     },
     {
       "name": "accept-ended-sign-in",
@@ -2255,8 +2255,8 @@
       "law": "execution-refinement",
       "module": "crates/norn-api/src/auth_lease_core.rs",
       "function": "ends_at",
-      "before": "    signed.window.until\n",
-      "after": "    signed.window.until.saturating_add(30)\n"
+      "before": "    signed.window.until",
+      "after": "    signed.window.until.saturating_add(30)"
     },
     {
       "name": "swap-stored-length",
