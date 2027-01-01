@@ -20,6 +20,39 @@ fn gallop_seek(slice: &[u32], start: usize, target: u32) -> usize {
     lo.saturating_add(tail.partition_point(|&v| v < target))
 }
 
+pub fn leapfrog_intersect_two(left: &[u32], right: &[u32], out: &mut Vec<u32>) {
+    out.clear();
+    if left.is_empty() || right.is_empty() {
+        return;
+    }
+    let (mut a, mut b) = if left.len() <= right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let mut ai = 0_usize;
+    let mut bi = 0_usize;
+    while let (Some(&av), Some(&bv)) = (a.get(ai), b.get(bi)) {
+        match av.cmp(&bv) {
+            std::cmp::Ordering::Equal => {
+                out.push(av);
+                ai = ai.saturating_add(1);
+                bi = bi.saturating_add(1);
+            }
+            std::cmp::Ordering::Less => {
+                ai = gallop_seek(a, ai, bv);
+            }
+            std::cmp::Ordering::Greater => {
+                bi = gallop_seek(b, bi, av);
+                if a.len().saturating_sub(ai) > b.len().saturating_sub(bi) {
+                    std::mem::swap(&mut a, &mut b);
+                    std::mem::swap(&mut ai, &mut bi);
+                }
+            }
+        }
+    }
+}
+
 pub fn leapfrog_intersect(lists: &[&[u32]], out: &mut Vec<u32>) {
     out.clear();
     if lists.is_empty() || lists.iter().any(|l| l.is_empty()) {
@@ -27,6 +60,10 @@ pub fn leapfrog_intersect(lists: &[&[u32]], out: &mut Vec<u32>) {
     }
     if let [only] = lists {
         out.extend_from_slice(only);
+        return;
+    }
+    if let [left, right] = lists {
+        leapfrog_intersect_two(left, right, out);
         return;
     }
     let mut order: Vec<(u32, usize)> = lists
@@ -105,7 +142,7 @@ pub fn find_triangles_wcoj(graph: &CsrGraph, max_triangles: usize) -> Option<Vec
             if v_adj.is_empty() {
                 continue;
             }
-            leapfrog_intersect(&[u_adj, v_adj], &mut common);
+            leapfrog_intersect_two(u_adj, v_adj, &mut common);
             for &w in &common {
                 if triangles.len() >= max_triangles {
                     return None;
@@ -119,4 +156,43 @@ pub fn find_triangles_wcoj(graph: &CsrGraph, max_triangles: usize) -> Option<Vec
     triangles.sort_unstable();
     triangles.dedup();
     Some(triangles)
+}
+
+#[must_use]
+pub fn find_directed_triangles(graph: &CsrGraph, max_triangles: usize) -> Option<Vec<[u32; 3]>> {
+    let incoming = graph.reverse()?;
+    let mut cycles = Vec::new();
+    let mut common = Vec::new();
+    for u in 0..graph.nodes() {
+        let u32_id = u32::try_from(u).ok()?;
+        let u_in = incoming.neighbors(u);
+        if u_in.is_empty() {
+            continue;
+        }
+        for &v in graph.neighbors(u) {
+            if v <= u32_id {
+                continue;
+            }
+            let Ok(v_idx) = usize::try_from(v) else {
+                continue;
+            };
+            let v_out = graph.neighbors(v_idx);
+            if v_out.is_empty() {
+                continue;
+            }
+            leapfrog_intersect_two(v_out, u_in, &mut common);
+            for &w in &common {
+                if w <= u32_id || w == v {
+                    continue;
+                }
+                if cycles.len() >= max_triangles {
+                    return None;
+                }
+                cycles.push([u32_id, v, w]);
+            }
+        }
+    }
+    cycles.sort_unstable();
+    cycles.dedup();
+    Some(cycles)
 }

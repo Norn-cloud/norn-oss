@@ -143,22 +143,38 @@ impl CsrGraph {
     }
 
     #[must_use]
-    pub fn degree_oriented(&self) -> Option<Self> {
-        let mut oriented = Vec::with_capacity(self.targets.len());
+    pub fn symmetrized(&self) -> Option<Self> {
+        let mut sym = Vec::with_capacity(self.targets.len().saturating_mul(2));
         for u in 0..self.nodes {
             let u32_id = u32::try_from(u).ok()?;
-            let du = self.degree(u);
             for &v in self.neighbors(u) {
+                if u32_id != v {
+                    sym.push((u32_id, v));
+                    sym.push((v, u32_id));
+                }
+            }
+        }
+        Self::from_edges(self.nodes, &sym)
+    }
+
+    #[must_use]
+    pub fn degree_oriented(&self) -> Option<Self> {
+        let undirected = self.symmetrized()?;
+        let mut oriented = Vec::with_capacity(undirected.targets.len() / 2);
+        for u in 0..undirected.nodes {
+            let u32_id = u32::try_from(u).ok()?;
+            let du = undirected.degree(u);
+            for &v in undirected.neighbors(u) {
                 let Ok(v_idx) = usize::try_from(v) else {
                     continue;
                 };
-                let dv = self.degree(v_idx);
+                let dv = undirected.degree(v_idx);
                 if du < dv || (du == dv && u32_id < v) {
                     oriented.push((u32_id, v));
                 }
             }
         }
-        Self::from_edges(self.nodes, &oriented)
+        Self::from_edges(undirected.nodes, &oriented)
     }
 }
 

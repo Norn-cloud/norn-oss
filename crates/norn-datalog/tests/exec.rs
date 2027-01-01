@@ -459,7 +459,9 @@ fn dense_closure_matches_csr_reachability() {
 #[test]
 fn leapfrog_intersect_and_wcoj_triangles_handle_skewed_hubs() {
     use ::norn_datalog::kernel::csr::CsrGraph;
-    use ::norn_datalog::kernel::leapfrog::{find_triangles_wcoj, leapfrog_intersect};
+    use ::norn_datalog::kernel::leapfrog::{
+        find_directed_triangles, find_triangles_wcoj, leapfrog_intersect,
+    };
 
     let a = [1_u32, 3, 5, 7, 9, 100, 1000, 5000];
     let b = [2_u32, 3, 7, 50, 100, 999, 5000];
@@ -492,5 +494,15 @@ fn leapfrog_intersect_and_wcoj_triangles_handle_skewed_hubs() {
     assert_eq!(
         triangles,
         vec![[0, 1, 2], [0, 1, 3], [0, 2, 3], [0, 10, 20], [1, 2, 3]]
+    );
+
+    let directed = CsrGraph::from_edges(4, &[(0, 1), (1, 2), (2, 0), (0, 3), (3, 2)]).expect("dir");
+    assert_eq!(
+        find_directed_triangles(&directed, 100).expect("dir cycles"),
+        vec![[0, 1, 2]]
+    );
+    assert_eq!(
+        find_triangles_wcoj(&directed, 100).expect("undir triangles"),
+        vec![[0, 1, 2], [0, 2, 3]]
     );
 }
