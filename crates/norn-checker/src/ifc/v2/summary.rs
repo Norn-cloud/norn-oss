@@ -825,7 +825,7 @@ impl Walk<'_> {
                     && !purpose.contains('/')
                     && self
                         .catalog
-                        .label([&MarkingId(marking.to_owned())])
+                        .reading_label([&MarkingId(marking.to_owned())])
                         .is_ok_and(|allowed| {
                             let ceiling = self.catalog.join(&allowed, to);
                             self.catalog.flows_to(&from_lower, &ceiling)
@@ -902,13 +902,14 @@ impl Walk<'_> {
         acc
     }
 
+    fn written(&self, sym: &Sym) -> LabelSet {
+        self.catalog.writing_label(&self.lower_bound(sym))
+    }
+
     fn write(&mut self, target: &WriteTarget, write_set: &Sym) -> WriteSite {
         let mut label = self.labels(target.value).observed(self.catalog);
         label.join_in(write_set, self.catalog);
-        if !self
-            .catalog
-            .flows_to(&self.lower_bound(&label), &target.sink)
-        {
+        if !self.catalog.flows_to(&self.written(&label), &target.sink) {
             let (source, path) = self.flow_path(target.value, &target.sink, write_set);
             self.findings.push(DiagnosticWitness::IfcFlowPath {
                 source,
@@ -943,7 +944,7 @@ impl Walk<'_> {
             let own = self.values.get(&value).map(|labels| &labels.explicit);
             if deps.is_empty()
                 && let Some(own) = own
-                && !self.catalog.flows_to(&self.lower_bound(own), sink)
+                && !self.catalog.flows_to(&self.written(own), sink)
             {
                 return (own.expr(&self.interner), chain.into_iter().rev().collect());
             }

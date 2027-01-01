@@ -87,12 +87,17 @@ fn closed_before<E: SqlEngine>(
         .is_none_or(|policy| policy.closes_outcome(action)))
 }
 
+struct DerivedMount {
+    identity: (u64, String),
+    hosted: Result<Arc<HostedCell>, String>,
+}
+
 #[derive(Default)]
 pub struct Mount {
     native: Option<Arc<super::timers::RetainedActions>>,
     #[cfg(feature = "scenario-harness")]
     scenario: Option<Arc<native::ScenarioActions>>,
-    derived: Option<(u64, Result<Arc<HostedCell>, String>)>,
+    derived: Option<DerivedMount>,
     key: Option<SigningKey>,
 }
 
@@ -126,6 +131,13 @@ pub(crate) fn receipt_key<E: SqlEngine>(
 }
 
 impl Mount {
+    fn lookup(&self, identity: &(u64, String)) -> Option<Result<Arc<HostedCell>, String>> {
+        self.derived
+            .as_ref()
+            .filter(|known| &known.identity == identity)
+            .map(|known| known.hosted.clone())
+    }
+
     pub(crate) fn invalidate_derived(&mut self) {
         self.derived = None;
         self.native = None;
@@ -147,6 +159,32 @@ impl Mount {
     }
 }
 
+#[test]
+fn action_mount_uses_version_and_receipt_for_cached_outcomes() {
+    norn_testkit::finite::check_property([1_u64, 42], |version| {
+        let identity = (version, "first".to_owned());
+        let mut mount = Mount {
+            derived: Some(DerivedMount {
+                identity: identity.clone(),
+                hosted: Err("no action".into()),
+            }),
+            ..Mount::default()
+        };
+        assert!(matches!(mount.lookup(&identity), Some(Err(message)) if message == "no action"));
+        assert!(
+            mount.lookup(&(version, "other".into())).is_none(),
+            "mount reused other receipt"
+        );
+        assert!(
+            mount
+                .lookup(&(version.saturating_add(1), "first".into()))
+                .is_none()
+        );
+        mount.invalidate_derived();
+        assert!(mount.lookup(&identity).is_none());
+    });
+}
+
 fn unmounted(reason: &str) -> Refusal {
     let told = format!("this host serves no v2 actions: {reason}");
     let (code, status) = ("route.v2_not_mounted", StatusCode::NOT_FOUND);
@@ -162,13 +200,10 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, Refusal> 
         .active_definitions_identity()
         .map_err(Refusal::host)?
         .ok_or_else(|| unmounted("no definitions are installed"))?;
-    let (version, receipt_sha256) = identity;
-    if let Some((derived, hosted)) = &mount.derived
-        && *derived == version
-    {
-        return hosted.clone().map_err(|reason| unmounted(&reason));
+    if let Some(hosted) = mount.lookup(&identity) {
+        return hosted.map_err(|reason| unmounted(&reason));
     }
-    if let Some(pack) = host.compiled_pack_for_receipt(&receipt_sha256) {
+    if let Some(pack) = host.compiled_pack_at(identity.0, &identity.1) {
         let hosted = match pack.v2_pack() {
             Some(shared) => Ok(Arc::new(HostedCell::from_shared_pack(
                 shared,
@@ -178,7 +213,10 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, Refusal> 
             ))),
             None => Err("the installed definitions declare no v2 action".to_owned()),
         };
-        mount.derived = Some((version, hosted.clone()));
+        mount.derived = Some(DerivedMount {
+            identity,
+            hosted: hosted.clone(),
+        });
         return hosted.map_err(|reason| unmounted(&reason));
     }
     let set = host
@@ -191,7 +229,10 @@ fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, Refusal> 
                 .map(Arc::new)
                 .ok_or_else(|| "the installed definitions declare no v2 action".to_owned())
         });
-    mount.derived = Some((set.version, hosted.clone()));
+    mount.derived = Some(DerivedMount {
+        identity: (set.version, set.receipt_sha256),
+        hosted: hosted.clone(),
+    });
     hosted.map_err(|reason| unmounted(&reason))
 }
 

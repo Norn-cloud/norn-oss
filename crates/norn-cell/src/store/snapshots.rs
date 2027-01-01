@@ -61,6 +61,15 @@ impl<E: SqlEngine> HostStore<E> {
         *self.served.lock().unwrap_or_else(PoisonError::into_inner) = served;
     }
 
+    pub(super) fn serve_shared_model(&self) {
+        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(served) = served.as_mut()
+            && served.model.same_definitions(&self.model)
+        {
+            served.model = self.model.clone();
+        }
+    }
+
     #[must_use]
     pub fn snapshot_expired(&self) -> bool {
         self.conn.snapshot_expired()
@@ -97,7 +106,9 @@ impl SnapshotSource {
         longest: Duration,
     ) -> Result<DefinitionsIdentity, CellError> {
         let served = self.served()?;
-        store.model = served.model;
+        if !store.model.shares_compilation(&served.model) {
+            store.model = served.model;
+        }
         store.conn.begin_snapshot(longest)?;
         match store.read().active_definitions_identity() {
             Ok(identity) if identity == served.identity => Ok(identity),

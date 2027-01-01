@@ -240,6 +240,11 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     pub const fn owner(&self) -> &HostStore<S> {
         &self.store
     }
+
+    pub fn reuse_compilation(&mut self, shared: &crate::Model) {
+        self.store.reuse_compilation(shared);
+    }
+
     #[must_use]
     pub fn into_store(self) -> HostStore<S> {
         self.store

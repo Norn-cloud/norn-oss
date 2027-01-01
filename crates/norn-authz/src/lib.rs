@@ -58,7 +58,10 @@ pub use lower::{
     infer_principal_attributes,
 };
 #[cfg(feature = "cedar")]
-pub use pdp::{ConjunctOutcome, DenyReason, DeterminingPolicy, Pdp, PdpDecision, PdpExplanation};
+pub use pdp::{
+    ConjunctOutcome, DenyReason, DeterminingPolicy, Pdp, PdpDecision, PdpExplanation,
+    RequestEntities,
+};
 #[cfg(feature = "cedar")]
 pub use principal_inputs::{
     HOLDS_ROLE_ACTION, HOLDS_ROLE_POLICY_ID, HoldsRoleKey, HoldsRolePdp, HoldsRolePolicy,
