@@ -1,0 +1,381 @@
+const WAKE_WITHOUT_WITNESS: Bool;
+const IGNORE_IDS: Bool;
+const SELF_ENROL: Bool;
+const EARLY_PROBE: Bool;
+const KEEP_ROW: Bool;
+const KEEP_EVENT: Bool;
+const DROP_RETRY: Bool;
+const FAIL_OPEN: Bool;
+const IGNORE_QUARANTINE: Bool;
+const DROP_PIN: Bool;
+
+type Origin =
+    | Home
+    | Forked
+    | Copied
+    | Unhooked
+    | Unasked
+    | Rekeyed
+
+type Cert =
+    | NoCert
+    | Own
+    | Foreign
+
+type Seat =
+    | Main
+    | Preview
+    | Uncertified
+    | Refused
+
+struct Disk {
+    pin: Bool,
+    quarantined: Bool,
+    row: Bool,
+    event: Bool,
+    started: Bool,
+}
+
+struct State {
+    origin: Origin,
+    enforced: Bool,
+    up: Bool,
+    held: Bool,
+    mem: Disk,
+    disk: Disk,
+    cert: Cert,
+    probed: Bool,
+    job: Bool,
+    effects: Int,
+    crashes: Int,
+}
+
+fn hook(d: Disk, adopts: Bool) -> Disk {
+    Disk { pin: adopts, quarantined: !adopts, row: d.row && KEEP_ROW, event: d.event && KEEP_EVENT, started: true }
+}
+
+impl State {
+    action init() -> State {
+        any {
+            self_init(Home, NoCert, true),
+            self_init(Home, NoCert, false),
+            self_init(Home, Own, true),
+            self_init(Home, Own, false),
+            self_init(Forked, NoCert, true),
+            self_init(Forked, NoCert, false),
+            self_init(Forked, Foreign, true),
+            self_init(Forked, Foreign, false),
+            self_init(Copied, NoCert, true),
+            self_init(Copied, NoCert, false),
+            self_init(Copied, Foreign, true),
+            self_init(Copied, Foreign, false),
+            self_init(Unhooked, NoCert, true),
+            self_init(Unhooked, NoCert, false),
+            self_init(Unhooked, Foreign, true),
+            self_init(Unhooked, Foreign, false),
+            self_init(Unasked, NoCert, true),
+            self_init(Unasked, NoCert, false),
+            self_init(Unasked, Foreign, true),
+            self_init(Unasked, Foreign, false),
+            self_init(Rekeyed, NoCert, true),
+            self_init(Rekeyed, NoCert, false),
+            self_init(Rekeyed, Foreign, true),
+            self_init(Rekeyed, Foreign, false),
+        }
+    }
+
+    fn matches(self) -> Bool {
+        self.cert == Own || (IGNORE_IDS && self.cert == Foreign)
+    }
+
+    fn fork_key(self) -> Bool {
+        self.origin == Forked || self.origin == Unhooked || self.origin == Unasked
+    }
+
+    fn hooked(self) -> Bool {
+        self.origin == Forked || self.origin == Unasked || self.origin == Rekeyed
+    }
+
+    fn adopts(self) -> Bool {
+        self.origin == Forked && self.enforced
+    }
+
+    fn seat(self) -> Seat {
+        if self.mem.quarantined && !IGNORE_QUARANTINE {
+            Refused
+        } else if self.fork_key() {
+            if self.mem.pin && self.matches() { Preview } else { Refused }
+        } else if self.matches() {
+            Main
+        } else if self.cert == NoCert {
+            if self.enforced && !FAIL_OPEN { Uncertified } else { Main }
+        } else {
+            Refused
+        }
+    }
+
+    action start(self) -> State {
+        require !self.up;
+        let first = !self.disk.started;
+        let mem = if self.hooked() && first {
+            hook(self.disk, self.adopts())
+        } else {
+            Disk {
+                ..self.disk,
+                pin: self.disk.pin && !DROP_PIN,
+                started: true,
+            }
+        };
+        let cert = if SELF_ENROL && self.cert == NoCert { Own } else { self.cert };
+        Self {
+            ..self,
+            up: true,
+            held: first,
+            mem: mem,
+            disk: if first { self.disk } else { mem },
+            cert: cert,
+        }
+    }
+
+    action commit(self) -> State {
+        require self.up && self.held;
+        Self {
+            ..self,
+            held: false,
+            disk: self.mem,
+        }
+    }
+
+    action crash(self) -> State {
+        require self.up && self.crashes < 2;
+        Self {
+            ..self,
+            up: false,
+            held: false,
+            mem: self.disk,
+            crashes: self.crashes + 1,
+        }
+    }
+
+    action probe(self) -> State {
+        require self.up && !self.probed && (!self.held || EARLY_PROBE);
+        Self {
+            ..self,
+            probed: true,
+        }
+    }
+
+    action certify(self) -> State {
+        require self.up && self.probed && self.cert != Own;
+        require self.origin == Home || (self.origin == Forked && !self.mem.quarantined);
+        let wake = self.origin == Home && self.mem.row;
+        let mem = Disk {
+            ..self.mem,
+            event: self.mem.event || wake,
+        };
+        Self {
+            ..self,
+            cert: Own,
+            mem: mem,
+            disk: if self.held { self.disk } else { mem },
+        }
+    }
+
+    action wake(self) -> State {
+        require self.up && self.mem.event;
+        let acts = self.seat() == Main || WAKE_WITHOUT_WITNESS;
+        let again = self.seat() == Uncertified && !acts && !DROP_RETRY;
+        let mem = Disk {
+            ..self.mem,
+            event: again,
+            row: self.mem.row && !acts,
+        };
+        Self {
+            ..self,
+            mem: mem,
+            disk: if self.held { self.disk } else { mem },
+            job: self.job && !acts,
+            effects: if acts && self.job { self.effects + 1 } else { self.effects },
+        }
+    }
+
+    action next(self) -> State {
+        any { self.start(), self.commit(), self.crash(), self.probe(), self.certify(), self.wake() }
+    }
+
+    fn only_home_acts(self) -> Bool {
+        self.effects > 0 ==> (self.origin == Home || (self.origin == Copied && !self.enforced))
+    }
+
+    fn certificate_is_durable(self) -> Bool {
+        self.cert == Own ==> self.disk.started
+    }
+
+    fn fork_is_disarmed(self) -> Bool {
+        (self.disk.pin || self.disk.quarantined) ==> (!self.disk.row && !self.disk.event)
+    }
+
+    fn due_work_keeps_a_wake(self) -> Bool {
+        (self.origin == Home && self.job) ==> self.disk.event
+    }
+
+    fn pin_is_permanent(self, next: State) -> Bool {
+        self.disk.pin ==> next.disk.pin
+    }
+
+    fn quarantine_is_permanent(self, next: State) -> Bool {
+        self.disk.quarantined ==> next.disk.quarantined
+    }
+
+    fn a_quarantined_store_is_refused(self) -> Bool {
+        self.mem.quarantined ==> self.seat() == Refused
+    }
+
+    fn only_an_adopted_fork_opens(self) -> Bool {
+        self.seat() == Preview ==> (self.origin == Forked && self.enforced)
+    }
+
+    fn work_runs() -> Temporal {
+        eventually(fn(s: State) { s.origin != Home || !s.job })
+    }
+
+    fn fork_opens() -> Temporal {
+        possibly(fn(s: State) { s.origin != Forked || !s.enforced || (s.seat() == Preview && s.up && !s.held) })
+    }
+
+    fn late_certificate() -> Temporal {
+        possibly(
+            fn(s: State) {
+                s.origin != Home || (s.disk.started && s.seat() == Main && s.probed)
+            }
+        )
+    }
+
+    fn hook_reruns() -> Temporal {
+        possibly(fn(s: State) { s.origin != Forked || !s.enforced || (s.crashes == 2 && s.seat() == Preview) })
+    }
+}
+
+action self_init(origin: Origin, cert: Cert, enforced: Bool) -> State {
+    let old = Disk { pin: false, quarantined: false, row: true, event: true, started: cert == Own };
+    State {
+        origin: origin,
+        enforced: enforced,
+        up: false,
+        held: false,
+        mem: old,
+        disk: old,
+        cert: cert,
+        probed: false,
+        job: true,
+        effects: 0,
+        crashes: 0,
+    }
+}
+
+model fork_adopt {
+    const WAKE_WITHOUT_WITNESS = false;
+    const IGNORE_IDS = false;
+    const SELF_ENROL = false;
+    const EARLY_PROBE = false;
+    const KEEP_ROW = false;
+    const KEEP_EVENT = false;
+    const DROP_RETRY = false;
+    const FAIL_OPEN = false;
+    const IGNORE_QUARANTINE = false;
+    const DROP_PIN = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::only_home_acts,
+        State::certificate_is_durable,
+        State::fork_is_disarmed,
+        State::due_work_keeps_a_wake,
+        State::only_an_adopted_fork_opens,
+        State::a_quarantined_store_is_refused,
+    ];
+    step_properties = [State::pin_is_permanent, State::quarantine_is_permanent];
+    deadlock = false;
+}
+
+model fork_paths {
+    ..fork_adopt;
+    properties = [
+        State::fork_opens,
+        State::late_certificate,
+        State::hook_reruns,
+    ];
+}
+
+model main_progress {
+    ..fork_adopt;
+    fairness = [
+        weakly_fair(State::start),
+        weakly_fair(State::commit),
+        weakly_fair(State::probe),
+        strongly_fair(State::certify),
+        strongly_fair(State::wake),
+    ];
+    properties = [State::work_runs];
+}
+
+model wake_without_witness {
+    ..fork_adopt;
+    const WAKE_WITHOUT_WITNESS = true;
+    expect = invariant(State::only_home_acts);
+}
+
+model ids_ignored {
+    ..fork_adopt;
+    const IGNORE_IDS = true;
+    expect = invariant(State::only_home_acts);
+}
+
+model self_enrolled {
+    ..fork_adopt;
+    const SELF_ENROL = true;
+    invariants = [State::only_home_acts];
+    expect = invariant(State::only_home_acts);
+}
+
+model early_probe {
+    ..fork_adopt;
+    const EARLY_PROBE = true;
+    expect = invariant(State::certificate_is_durable);
+}
+
+model alarm_row_kept {
+    ..fork_adopt;
+    const KEEP_ROW = true;
+    expect = invariant(State::fork_is_disarmed);
+}
+
+model alarm_event_kept {
+    ..fork_adopt;
+    const KEEP_EVENT = true;
+    expect = invariant(State::fork_is_disarmed);
+}
+
+model retry_dropped {
+    ..fork_adopt;
+    const DROP_RETRY = true;
+    expect = invariant(State::due_work_keeps_a_wake);
+}
+
+model enforcement_fails_open {
+    ..fork_adopt;
+    const FAIL_OPEN = true;
+    expect = invariant(State::only_home_acts);
+}
+
+model quarantine_ignored {
+    ..fork_adopt;
+    const IGNORE_QUARANTINE = true;
+    expect = invariant(State::a_quarantined_store_is_refused);
+}
+
+model pin_dropped {
+    ..fork_adopt;
+    const DROP_PIN = true;
+    expect = step_property(State::pin_is_permanent);
+}

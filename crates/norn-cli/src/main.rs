@@ -6,6 +6,7 @@ mod cell_ops;
 mod cell_render;
 mod cell_source;
 mod check_grades;
+mod check_law_gaps;
 mod check_render;
 #[cfg(test)]
 mod cli_contract;
@@ -67,6 +68,12 @@ pub(crate) struct CheckArgs {
     #[doc = " Refuse artifact sets that violate capability-gated L1/L2 admission or strict domain anchoring."]
     #[arg(long)]
     pub(crate) strict_anchoring: bool,
+    #[doc = " Run the opt-in planted-mistake law-gap detector over admitted v2 actions."]
+    #[arg(long)]
+    pub(crate) law_gaps: bool,
+    #[doc = " Maximum number of mutants evaluated by `--law-gaps`."]
+    #[arg(long, requires = "law_gaps")]
+    pub(crate) law_gaps_limit: Option<usize>,
     #[command(flatten)]
     pub(crate) output: CheckOutputArgs,
 }
@@ -356,7 +363,15 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
             }
         }
         Command::Check(args) => {
-            run_check_args_with_boundary(&args, None, Some(args.output_format())).output
+            if args.law_gaps {
+                let run = run_check_args_with_boundary(&args, None, None);
+                let limit = args
+                    .law_gaps_limit
+                    .unwrap_or(norn_checker_wasm::DEFAULT_LAW_GAPS_LIMIT);
+                check_render::render_run_with_law_gaps(run, args.output_format(), limit)
+            } else {
+                run_check_args_with_boundary(&args, None, Some(args.output_format())).output
+            }
         }
     };
     if wants_json {
