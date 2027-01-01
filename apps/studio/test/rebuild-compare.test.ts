@@ -101,7 +101,7 @@ const mutations:Record<Kind,[string,string,string|number|boolean]>={
   refusal:["requests.policy","refusals/0/category","permission"],
   expression:["request_create.action","action/writes/1/rule/program/body/lets/2/op/rounding","refuse"],
   invariant:["ServiceRequest.entity","payload/objectType/invariants/0/rule/program/body/lets/2/op/fun","ge"],
-  law:["DeliveryWindow.entity","laws/0/program/body/lets/6/op/fun","or"],
+  law:["DeliveryWindow.entity","laws/0/program/body/lets/5/op/fun","or"],
   lifecycle:["ServiceRequest.entity","payload/objectType/lifecycles/0/transitions/0/to","draft"],
   view:["ServiceRequest.entity","views/0/defaultLimit",9],
   aggregate:["ServiceRequest.entity","views/0/select/1/value/fun","min"],

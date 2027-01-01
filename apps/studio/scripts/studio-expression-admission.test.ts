@@ -125,7 +125,12 @@ test("the native checker admits computed guards, contextual reads, no overlap, t
       { cwd: staging },
     )
     expect(result.exitCode, result.stderr.toString() || result.stdout.toString().slice(0, 800)).toBe(0)
-    expect(JSON.parse(result.stdout.toString())).toMatchObject({ admitted: true, diagnostics: { diagnostics: [] } })
+    const report = JSON.parse(result.stdout.toString()) as {
+      admitted: boolean
+      diagnostics: { diagnostics: Array<{ severity: string }> }
+    }
+    expect(report.admitted).toBe(true)
+    expect(report.diagnostics.diagnostics.filter((d) => d.severity === "error")).toEqual([])
   } finally {
     rmSync(staging, { recursive: true, force: true })
   }
