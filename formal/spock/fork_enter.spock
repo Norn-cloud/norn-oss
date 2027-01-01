@@ -1,0 +1,294 @@
+const IGNORE_REQUEST: Bool;
+const KEEP_REPLY: Bool;
+const SKIP_MAIN: Bool;
+const SKIP_CANDIDATE: Bool;
+const OPEN_WHEN_DOWN: Bool;
+const SAVE_FIRST: Bool;
+const SPLIT_ADMISSION: Bool;
+
+type Phase =
+    | Idle
+    | Waiting
+    | Decided
+
+struct Reply {
+    request: Int,
+    admitted: Bool,
+    reads: Bool,
+}
+
+struct State {
+    up: Bool,
+    member: Bool,
+    reads: Bool,
+    candidate: Bool,
+    request: Int,
+    phase: Phase,
+    first: Reply,
+    second: Reply,
+    held: Reply,
+    member_early: Bool,
+    could: Bool,
+    saved: Bool,
+    released: Bool,
+    wrong: Bool,
+    changes: Int,
+}
+
+fn nothing() -> Reply {
+    Reply { request: 0, admitted: false, reads: false }
+}
+
+impl State {
+    action init() -> State {
+        any {
+            begin(true, true, true),
+            begin(true, false, true),
+            begin(false, true, true),
+            begin(true, true, false),
+        }
+    }
+
+    fn live(self) -> Bool {
+        self.member && self.reads
+    }
+
+    action arrive(self) -> State {
+        require self.phase != Waiting && self.request < 2;
+        Self {
+            ..self,
+            request: self.request + 1,
+            phase: Waiting,
+            held: if KEEP_REPLY { self.held } else { nothing() },
+            member_early: self.member,
+            could: self.live(),
+            saved: SAVE_FIRST,
+            released: false,
+        }
+    }
+
+    action answer(self) -> State {
+        require self.phase == Waiting && self.up;
+        let admitted = if SPLIT_ADMISSION { self.member_early } else { self.member };
+        let reply = Reply { request: self.request, admitted: admitted, reads: self.reads };
+        Self {
+            ..self,
+            first: if self.request == 1 { reply } else { self.first },
+            second: if self.request == 2 { reply } else { self.second },
+        }
+    }
+
+    action receive_first(self) -> State {
+        require self.phase == Waiting && self.first.request == 1 && self.held.request == 0;
+        require self.request == 1 || IGNORE_REQUEST;
+        Self {
+            ..self,
+            held: self.first,
+        }
+    }
+
+    action receive_second(self) -> State {
+        require self.phase == Waiting && self.second.request == 2 && self.held.request == 0;
+        require self.request == 2;
+        Self {
+            ..self,
+            held: self.second,
+        }
+    }
+
+    fn main_allows(self) -> Bool {
+        (self.held.admitted && self.held.reads) || SKIP_MAIN || (OPEN_WHEN_DOWN && !self.up)
+    }
+
+    action decide(self) -> State {
+        require self.phase == Waiting;
+        require self.held.request > 0 || (OPEN_WHEN_DOWN && !self.up);
+        let yes = self.main_allows() && (self.candidate || SKIP_CANDIDATE);
+        Self {
+            ..self,
+            phase: Decided,
+            released: yes,
+            saved: self.saved || yes,
+            wrong: self.wrong || (yes && !(self.could && self.candidate)),
+        }
+    }
+
+    action give_up(self) -> State {
+        require self.phase == Waiting && !self.up;
+        Self {
+            ..self,
+            phase: Decided,
+            released: false,
+        }
+    }
+
+    action main_stops(self) -> State {
+        require self.up && self.changes < 3;
+        Self {
+            ..self,
+            up: false,
+            changes: self.changes + 1,
+        }
+    }
+
+    action main_returns(self) -> State {
+        require !self.up;
+        Self {
+            ..self,
+            up: true,
+        }
+    }
+
+    action leave(self) -> State {
+        require self.member && self.changes < 3 && self.up;
+        Self {
+            ..self,
+            member: false,
+            changes: self.changes + 1,
+        }
+    }
+
+    action hide(self) -> State {
+        require self.reads && self.changes < 3 && self.up;
+        Self {
+            ..self,
+            reads: false,
+            changes: self.changes + 1,
+        }
+    }
+
+    action show(self) -> State {
+        require !self.reads && self.changes < 3 && self.up;
+        Self {
+            ..self,
+            reads: true,
+            changes: self.changes + 1,
+            could: self.could || self.member,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.arrive(),
+            self.answer(),
+            self.receive_first(),
+            self.receive_second(),
+            self.decide(),
+            self.give_up(),
+            self.main_stops(),
+            self.main_returns(),
+            self.leave(),
+            self.hide(),
+            self.show(),
+        }
+    }
+
+    fn released_only_when_both_allow(self) -> Bool {
+        !self.wrong
+    }
+
+    fn refused_requests_save_nothing(self) -> Bool {
+        (self.phase != Idle && !self.released) ==> !self.saved
+    }
+
+    fn a_reply_serves_its_request(self) -> Bool {
+        self.held.request == 0 || self.held.request == self.request
+    }
+
+    fn a_person_reads() -> Temporal {
+        possibly(fn(s: State) { s.released || !s.candidate || !s.member })
+    }
+
+    fn a_revoked_person_is_refused() -> Temporal {
+        possibly(fn(s: State) { s.phase == Decided && !s.member && !s.released && s.up })
+    }
+}
+
+action begin(member: Bool, reads: Bool, candidate: Bool) -> State {
+    State {
+        up: true,
+        member: member,
+        reads: reads,
+        candidate: candidate,
+        request: 0,
+        phase: Idle,
+        first: nothing(),
+        second: nothing(),
+        held: nothing(),
+        member_early: false,
+        could: false,
+        saved: false,
+        released: false,
+        wrong: false,
+        changes: 0,
+    }
+}
+
+model fork_enter {
+    const IGNORE_REQUEST = false;
+    const KEEP_REPLY = false;
+    const SKIP_MAIN = false;
+    const SKIP_CANDIDATE = false;
+    const OPEN_WHEN_DOWN = false;
+    const SAVE_FIRST = false;
+    const SPLIT_ADMISSION = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::released_only_when_both_allow,
+        State::refused_requests_save_nothing,
+        State::a_reply_serves_its_request,
+    ];
+    deadlock = false;
+}
+
+model enter_paths {
+    ..fork_enter;
+    properties = [
+        State::a_person_reads,
+        State::a_revoked_person_is_refused,
+    ];
+}
+
+model older_reply_accepted {
+    ..fork_enter;
+    const IGNORE_REQUEST = true;
+    expect = invariant(State::a_reply_serves_its_request);
+}
+
+model reply_reused {
+    ..fork_enter;
+    const KEEP_REPLY = true;
+    invariants = [State::released_only_when_both_allow];
+    expect = invariant(State::released_only_when_both_allow);
+}
+
+model main_skipped {
+    ..fork_enter;
+    const SKIP_MAIN = true;
+    expect = invariant(State::released_only_when_both_allow);
+}
+
+model candidate_skipped {
+    ..fork_enter;
+    const SKIP_CANDIDATE = true;
+    expect = invariant(State::released_only_when_both_allow);
+}
+
+model open_when_main_is_down {
+    ..fork_enter;
+    const OPEN_WHEN_DOWN = true;
+    expect = invariant(State::released_only_when_both_allow);
+}
+
+model saved_before_the_reply {
+    ..fork_enter;
+    const SAVE_FIRST = true;
+    expect = invariant(State::refused_requests_save_nothing);
+}
+
+model admission_from_an_earlier_moment {
+    ..fork_enter;
+    const SPLIT_ADMISSION = true;
+    expect = invariant(State::released_only_when_both_allow);
+}
