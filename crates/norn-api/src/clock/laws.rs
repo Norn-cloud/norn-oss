@@ -18,6 +18,7 @@ enum Step {
     Hold,
     LetGo,
     NotBefore,
+    Saved,
 }
 
 #[hegel::test(crate::hegel_cases(200))]
@@ -37,6 +38,7 @@ fn a_held_time_stays_for_its_own_thread_and_clock_until_it_is_let_go(tc: TestCas
             Step::Hold,
             Step::LetGo,
             Step::NotBefore,
+            Step::Saved,
         ]));
         let here = kept.last().copied().filter(|kept| kept.clock == which);
         match step {
@@ -61,15 +63,23 @@ fn a_held_time_stays_for_its_own_thread_and_clock_until_it_is_let_go(tc: TestCas
                 drop(held.pop());
                 kept.pop();
             }
-            Step::NotBefore => {
-                let wanted = here.map_or(present[which], |here| here.at).max(time);
+            Step::Saved => {
+                clock.raise_held(LogicalTime::from_millis(time));
                 if let Some(last) = kept.last_mut().filter(|kept| kept.clock == which) {
-                    last.at = wanted;
+                    last.at = last.at.max(time);
                 }
+            }
+            Step::NotBefore => {
+                let free = present[which].max(time);
+                let wanted = here.map_or(free, |here| here.at);
                 let told = clock.not_before(LogicalTime::from_millis(time));
                 assert_eq!(told.as_millis(), wanted, "{step:?} {which} {time}");
             }
         }
+        assert_eq!(
+            clock.is_held(),
+            kept.last().is_some_and(|last| last.clock == which)
+        );
         let told = clocks.each_ref().map(|clock| clock.present().as_millis());
         assert_eq!(told, present, "{step:?} {which} {time}");
         let now = || clocks.each_ref().map(|clock| clock.now().as_millis());

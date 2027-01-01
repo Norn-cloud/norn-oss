@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_cell::{
     CellError, EmergencyAccess, HeldRecords, HeldSoFar, HeldTexts, HostReader, HostStore,
@@ -116,6 +116,7 @@ enum Lookup<'a> {
 pub(super) struct Door {
     id: u64,
     clock: Arc<ManualClock>,
+    saved: Mutex<Option<(StoreState, LogicalTime)>>,
     emergency: OnceLock<EmergencyAccess>,
 }
 
@@ -124,6 +125,7 @@ impl Door {
         Self {
             id: NEXT_DOOR.fetch_add(1, Ordering::Relaxed),
             clock,
+            saved: Mutex::new(None),
             emergency: OnceLock::new(),
         }
     }
@@ -143,15 +145,17 @@ impl Door {
         if !policy::has_person() {
             return Ok(());
         }
+        let reader = cell.owner().read();
+        let state = state()?;
+        self.keep_up(&reader, state)?;
         if self.emergency.get().is_some()
             && policy::person_to_admit(None).is_some_and(|caller| self.is_let_in(cell, &caller))
         {
             return Ok(());
         }
-        let reader = cell.owner().read();
         let admission = Admission {
             door: self.id,
-            state: state()?,
+            state,
             day: self.today(cell, root)?,
         };
         let Some(caller) = policy::person_to_admit(Some(&admission)) else {
@@ -379,6 +383,25 @@ impl Door {
 
     pub(super) fn follow<E: SqlEngine>(&self, cell: &ActionCell<E>) {
         self.clock.advance_to(cell.now().as_millis());
+    }
+
+    fn keep_up<E: SqlEngine>(
+        &self,
+        reader: &HostReader<'_, E>,
+        state: StoreState,
+    ) -> Result<(), Refusal> {
+        if !self.clock.is_held() {
+            return Ok(());
+        }
+        let mut saved = self.saved.lock().map_err(Refusal::host)?;
+        let at = match *saved {
+            Some((known, at)) if known == state => at,
+            _ => LogicalTime::from_millis(reader.saved_at().map_err(Refusal::host)?),
+        };
+        *saved = Some((state, at));
+        drop(saved);
+        self.clock.raise_held(at);
+        Ok(())
     }
 
     fn now<E: SqlEngine>(&self, cell: &ActionCell<E>) -> u64 {
