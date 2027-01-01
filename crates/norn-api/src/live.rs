@@ -566,13 +566,13 @@ impl LiveReads {
         line
     }
 
-    fn answer(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, u64)> {
+    fn answer(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, Read)> {
         let answer = self.read(line, cell, ask);
         self.stay_within_limit();
         answer
     }
 
-    fn read(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, u64)> {
+    fn read(&self, line: &Line, cell: &dyn LiveCell, ask: Ask) -> Option<(Arc<Answer>, Read)> {
         let mut held = line.held();
         let now = cell.now_ms();
         if let Some(read) = held.read
@@ -581,7 +581,7 @@ impl LiveReads {
             && now.saturating_sub(read.at) < SHARED_FOR_MS
             && let Some(latest) = held.answers.back()
         {
-            return Some((Arc::clone(latest), read.seq));
+            return Some((Arc::clone(latest), read));
         }
         if ask == Ask::WhenDue && held.missed.is_some_and(|missed| self.epoch() < missed.next) {
             return None;
@@ -608,21 +608,22 @@ impl LiveReads {
             }
             let answer = Arc::new(Answer::new(reply, &line.question, (now, &self.memory)));
             held.missed = None;
-            held.read = Some(Read {
+            let read = Read {
                 epoch,
                 seq,
                 at: now,
-            });
+            };
+            held.read = Some(read);
             line.used.store(now, Ordering::Release);
             if let Some(latest) = held.answers.back()
                 && latest.digest == answer.digest
                 && latest.tail.is_marked() == answer.tail.is_marked()
             {
-                return Some((Arc::clone(latest), seq));
+                return Some((Arc::clone(latest), read));
             }
             held.keep(&answer);
             self.weigh(line, &held);
-            return Some((answer, seq));
+            return Some((answer, read));
         }
     }
 }
@@ -722,6 +723,7 @@ struct Subscription {
     sent: Option<Arc<Answer>>,
     seen: u64,
     covers: Option<u64>,
+    read_at: u64,
     behind: Option<Behind>,
 }
 
@@ -1059,6 +1061,7 @@ impl LiveSession {
             sent,
             seen,
             covers: None,
+            read_at: 0,
             behind: None,
         };
         let resumed = subscription.sent.is_some();
@@ -1081,14 +1084,15 @@ impl LiveSession {
         subscription: &mut Subscription,
         ask: Ask,
     ) -> Vec<Outgoing> {
-        let Some((answer, covers)) = reads.answer(&subscription.line, cell, ask) else {
+        let Some((answer, read)) = reads.answer(&subscription.line, cell, ask) else {
             subscription.behind.get_or_insert_with(|| Behind {
                 since: cell.now_ms(),
                 told: false,
             });
             return Vec::new();
         };
-        subscription.covers = Some(covers);
+        subscription.covers = Some(read.seq);
+        subscription.read_at = read.at;
         let told = subscription.behind.take().is_some_and(|behind| behind.told);
         if answer.status == 401 {
             return vec![EXPIRED];
@@ -1167,17 +1171,25 @@ impl LiveSession {
             && !self.behind()
             && !closes(out)
         {
+            let read_at = self.subscriptions.values().map(|held| held.read_at);
+            let at = read_at.fold(at, u64::min);
             let current = format!(r#"{{"type":"current","at":{at}}}"#);
             out.push(Outgoing::Message(Text::data(current, None)));
         }
     }
 
     pub fn next_due(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Option<Vec<Outgoing>> {
-        let (id, mut subscription) = loop {
-            let id = self.due.pop_front()?;
-            if let Some(found) = self.subscriptions.remove_entry(&id) {
-                break found;
-            }
+        let mut found = None;
+        while found.is_none()
+            && let Some(id) = self.due.pop_front()
+        {
+            found = self.subscriptions.remove_entry(&id);
+        }
+        let Some((id, mut subscription)) = found else {
+            self.pulsing?;
+            let mut out = Vec::new();
+            self.finish_round(cell, &mut out);
+            return Some(out);
         };
         subscription.seen = reads.epoch();
         let ask = if self.pulsing.is_some() {

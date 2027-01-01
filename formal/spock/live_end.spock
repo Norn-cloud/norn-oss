@@ -8,12 +8,13 @@ type Seat = | Out | Waiting | Checked | Holding
 struct State {
     seat: Seat, issued: Int, copied: Int, held: Int, queued: Int,
     now: Int, data: Int, epoch: Int, swept: Int, unswept: Bool,
-    ended_at: Int, data_at_end: Int, restarted: Bool, sent_to_new: Bool,
+    ended_at: Int, data_at_end: Int, restarted: Bool, sent_to_new: Bool, sent_since_restart: Bool,
 }
 impl State {
     action init() -> State {
         State { seat: Out, issued: 0, copied: 0 - 1, held: 0, queued: 0, now: 1, data: 1, epoch: 0,
-            swept: 0, unswept: false, ended_at: 0, data_at_end: 0, restarted: false, sent_to_new: false }
+            swept: 0, unswept: false, ended_at: 0, data_at_end: 0, restarted: false, sent_to_new: false,
+            sent_since_restart: false }
     }
     fn counts(self) -> Bool {
         if END_COPIED_AT_FIRST_USE { self.copied < 0 || self.copied == self.epoch }
@@ -25,7 +26,7 @@ impl State {
         Self { ..self, now: self.now + 1 }
     }
     action save(self) -> State {
-        require self.data < 3;
+        require self.data < 4;
         Self { ..self, data: self.data + 1 }
     }
     action open(self, token: Int) -> State {
@@ -49,7 +50,9 @@ impl State {
     }
     action send(self) -> State {
         require self.queued > 0;
-        Self { ..self, queued: 0, sent_to_new: self.sent_to_new || (self.ended_at > 0 && self.issued > self.ended_at) }
+        let to_new = self.ended_at > 0 && self.issued > self.ended_at;
+        Self { ..self, queued: 0, sent_to_new: self.sent_to_new || to_new,
+            sent_since_restart: self.sent_since_restart || (to_new && self.restarted) }
     }
     action end(self) -> State {
         require self.ended_at == 0;
@@ -83,7 +86,7 @@ impl State {
         (self.is_ended() && !self.unswept) ==> self.queued == 0
     }
     fn comes_back() -> Temporal { possibly(fn(s: State) { s.sent_to_new }) }
-    fn comes_back_after_restart() -> Temporal { possibly(fn(s: State) { s.sent_to_new && s.restarted }) }
+    fn comes_back_after_restart() -> Temporal { possibly(fn(s: State) { s.sent_since_restart }) }
 }
 model live_end {
     const CHECKS_ONLY_BEFORE_READING = false;

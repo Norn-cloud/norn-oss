@@ -51,6 +51,10 @@ verus! {
         fresh(exp, iat, nbf, now) && (end is AtExpiry ==> now < exp)
     }
 
+    pub(crate) closed spec fn ended(issued: u64, epoch: u64) -> bool {
+        issued <= epoch
+    }
+
     impl Window {
         pub(crate) closed spec fn admits(self, now: u64) -> bool {
             self.from <= now < self.until
@@ -125,16 +129,17 @@ pub(crate) const fn issued_at(signed: &Signed) -> u64 {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|
-        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> iat <= r,
-    previous <= r,
-    previous <= at + 30 && at + 30 <= u64::MAX ==> r <= at + 30,
+        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> ended(iat, r),
+    forall|issued: u64| #[trigger] ended(issued, previous) ==> ended(issued, r),
+    forall|issued: u64| #[trigger] ended(issued, r)
+        ==> ended(issued, previous) || issued <= at + 30,
 ))]
 pub(crate) const fn ended_by(at: u64, previous: u64) -> u64 {
     let ended = at.saturating_add(30);
     if previous > ended { previous } else { ended }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (issued > epoch),))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == !ended(issued, epoch),))]
 pub(crate) const fn outlives(issued: u64, epoch: u64) -> bool {
     issued > epoch
 }

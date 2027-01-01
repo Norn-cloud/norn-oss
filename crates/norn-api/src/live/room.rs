@@ -19,6 +19,7 @@ use crate::http_server::PrincipalResolver;
 const SETTLE_MS: u64 = 50;
 const BETWEEN_TURNS_MS: u64 = 1;
 const BROKEN: (u16, &str) = (1011, "internal error");
+const TOO_MANY_WAITING: (u16, &str) = (1008, "too many waiting messages");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moment {
@@ -95,6 +96,7 @@ struct State {
     session: LiveSession,
     renewed: Option<Answered>,
     awaits_renewal: bool,
+    heard: bool,
     epoch: u64,
     pulse: u64,
     settle: Option<u64>,
@@ -274,6 +276,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             session,
             renewed: None,
             awaits_renewal: false,
+            heard: false,
             epoch: self.reads.epoch(),
             pulse: table.pulses.wrapping_sub(1),
             settle: None,
@@ -577,22 +580,44 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         cell: &dyn LiveCell,
         (now, pulses): (Moment, u64),
     ) -> Result<Vec<Outgoing>, Step> {
-        let reads = &self.reads;
         let keeps_up = state.session.keeps_up() && seat.outlet.has_room();
         if keeps_up {
             state.kept_up = now.ms;
         } else if now.ms.saturating_sub(state.kept_up) >= TOO_SLOW_MS {
             return Err(Step::Ended(TOO_SLOW.0, TOO_SLOW.1));
         }
+        let owes_a_turn = std::mem::take(&mut state.heard) && keeps_up;
+        let idle = owes_a_turn.then(|| self.own_work(seat, state, cell, (now, pulses)));
+        let idle = match idle {
+            Some(Ok(out)) => return Ok(out),
+            Some(Err(step)) => Some(step),
+            None => None,
+        };
         let before = state.session.authority();
         if let Some(message) = seat.inbox.take(keeps_up) {
-            let out = state.session.receive(reads, cell, &message);
+            state.heard = true;
+            let out = state.session.receive(&self.reads, cell, &message);
             Self::restart(seat, state, before);
             return Ok(out);
+        }
+        if !state.session.keeps_up() && seat.inbox.is_full() {
+            return Err(Step::Ended(TOO_MANY_WAITING.0, TOO_MANY_WAITING.1));
         }
         if !keeps_up {
             return Err(Step::At(state.kept_up.saturating_add(TOO_SLOW_MS)));
         }
+        idle.map_or_else(|| self.own_work(seat, state, cell, (now, pulses)), Err)
+    }
+
+    fn own_work(
+        &self,
+        seat: &Seat<O>,
+        state: &mut State,
+        cell: &dyn LiveCell,
+        (now, pulses): (Moment, u64),
+    ) -> Result<Vec<Outgoing>, Step> {
+        let reads = &self.reads;
+        let before = state.session.authority();
         if let Some(out) = state.session.next_due(reads, cell) {
             Self::restart(seat, state, before);
             return Ok(out);

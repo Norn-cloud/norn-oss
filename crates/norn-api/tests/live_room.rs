@@ -34,6 +34,7 @@ const SLICE: Slice = Slice { seats: 2, ms: 2 };
 const SIGNED_OUT: u16 = 4401;
 const BROKEN: u16 = 1011;
 const TOO_SLOW: u16 = 4408;
+const TOO_MANY_WAITING: u16 = 1008;
 
 const PAUSE_SECS: u64 = 30;
 
@@ -214,6 +215,23 @@ fn opened(frame: Frame) -> (String, bool) {
 }
 
 impl Hall {
+    fn new(world: World) -> Self {
+        let door = Door::new();
+        let room = LiveRoom::new(Arc::clone(&door.resolver), SEATS, Box::new(|| {}));
+        Self {
+            fragile: Fragile {
+                cell: Cell(RefCell::new(world), RefCell::default()),
+                breaks: Held::new(None),
+                ends: Held::new(None),
+            },
+            door,
+            room: Arc::new(room),
+            now: Held::new(0),
+            secs: 1,
+            readers: Vec::new(),
+        }
+    }
+
     fn moment(&self) -> Moment {
         Moment {
             ms: self.now.get(),
@@ -420,24 +438,11 @@ fn change(tc: &hegel::TestCase, world: &mut World, next: &mut u8) {
 
 #[hegel::test(crate::hegel_cases(250))]
 fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: hegel::TestCase) {
-    let door = Door::new();
-    let room = LiveRoom::new(Arc::clone(&door.resolver), SEATS, Box::new(|| {}));
     let world = World {
         named: tc.draw(gs::booleans()),
         ..World::default()
     };
-    let mut hall = Hall {
-        fragile: Fragile {
-            cell: Cell(RefCell::new(world), RefCell::default()),
-            breaks: Held::new(None),
-            ends: Held::new(None),
-        },
-        door,
-        room: Arc::new(room),
-        now: Held::new(0),
-        secs: 1,
-        readers: Vec::new(),
-    };
+    let mut hall = Hall::new(world);
     let (mut next, mut broken) = (0_u8, BTreeSet::new());
     for _ in 0..tc.draw(crate::ints(1_usize, 24)) {
         let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
@@ -601,4 +606,81 @@ fn an_outbox_sends_in_order_and_only_what_the_current_sign_in_may_see(tc: hegel:
             }
         }
     }
+}
+
+fn rows(count: u8) -> World {
+    let row = |id| Row {
+        id,
+        edits: 1,
+        readers: [0, 1].into(),
+    };
+    World {
+        rows: (0..count).map(row).collect(),
+        ..World::default()
+    }
+}
+
+#[hegel::test(crate::hegel_cases(100))]
+fn a_reader_who_never_stops_asking_still_sees_every_change(tc: hegel::TestCase) {
+    let mut hall = Hall::new(rows(3));
+    hall.sit(0);
+    hall.settle();
+    for _ in 0..tc.draw(crate::ints(1_usize, 6)) {
+        let row = tc.draw(crate::ints(0_usize, 2));
+        hall.fragile.cell.0.borrow_mut().rows[row].edits += 1;
+        hall.committed(1);
+        for _ in 0..55 {
+            let ask = json!({ "type": "catchUp", "id": "mine" }).to_string();
+            hall.readers[0].inbox.push(ask).unwrap();
+        }
+        for _ in 0..20 {
+            hall.turn();
+            hall.hear(true);
+            hall.now.set(hall.now.get() + 10);
+        }
+        let held = hall.readers[0].screen.held.as_ref().unwrap();
+        assert_eq!(
+            (held.1, held.2.clone()),
+            hall.fragile.cell.0.borrow().body(0)
+        );
+        hall.settle();
+    }
+}
+
+#[hegel::test(crate::hegel_cases(50))]
+fn a_reader_whose_receipt_cannot_arrive_is_told_so(tc: hegel::TestCase) {
+    let mut hall = Hall::new(rows(250));
+    hall.sit(0);
+    hall.readers[0].stalled = true;
+    hall.settle();
+    let more = tc.draw(crate::ints(0_usize, 3));
+    let mut waiting = 0;
+    while waiting < 64 + more {
+        let id = format!("s{waiting}");
+        let ask = json!({ "type": "subscribe", "id": id, "path": "/v1/objects/demo.Row?limit=9" });
+        if hall.readers[0].inbox.push(ask.to_string()).is_err() {
+            break;
+        }
+        waiting += 1;
+        if tc.draw(gs::booleans()) {
+            hall.turn();
+        }
+    }
+    for _ in 0..1_000 {
+        hall.turn();
+        let resolver = &hall.door.resolver;
+        while let Some(next) = hall.readers[0]
+            .outbox
+            .next(|lease| resolver.stands(lease, 0))
+        {
+            if let Next::Close(code, _) = next {
+                assert_eq!(code, TOO_MANY_WAITING);
+                return;
+            }
+        }
+        let ask = json!({ "type": "unsubscribe", "id": "s" }).to_string();
+        let _full = hall.readers[0].inbox.push(ask);
+        hall.room.wake(hall.readers[0].seat);
+    }
+    panic!("a connection that can no longer move stays open");
 }
