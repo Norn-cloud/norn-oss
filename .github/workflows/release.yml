@@ -73,6 +73,7 @@ jobs:
           if [[ -z $source_commit ]]; then source_commit=$GITHUB_SHA; fi
           [[ $source_commit =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$GITHUB_SHA names no Norn-Source commit"; exit 1; }
           cargo build --locked --release -p norn-cli --bin norn
+          bash scripts/ci/size-limit.sh target/release/norn 49000000
           stage=$(mktemp -d)
           cp target/release/norn LICENSE NOTICE "$stage/"
           printf '%s\n' "$source_commit" > "$stage/commit.txt"
@@ -112,6 +113,17 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo build --locked --release --bin norn-cell-rivet
+          cd target/release
+          objcopy --only-keep-debug norn-cell-rivet norn-cell-rivet.symbols
+          objcopy --strip-all --add-gnu-debuglink=norn-cell-rivet.symbols norn-cell-rivet
+          bash "$GITHUB_WORKSPACE/scripts/ci/size-limit.sh" norn-cell-rivet 50000000
+      - name: Keep the symbols of the Rivet runner
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rivet-symbols
+          path: crates/norn-cell-rivet/target/release/norn-cell-rivet.symbols
+          if-no-files-found: error
+          retention-days: 90
       - name: Package the Rivet runner
         run: |
           set -euo pipefail

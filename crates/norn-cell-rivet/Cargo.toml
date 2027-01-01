@@ -146,6 +146,20 @@ debug = "line-tables-only"
 debug = false
 
 [profile.release]
+opt-level = "s"
 overflow-checks = true
 strip = "symbols"
-lto = "thin"
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package.norn-cell]
+opt-level = 2
+
+[profile.release.package.norn-canonical]
+opt-level = 2
+
+[profile.release.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.release.package.serde_json]
+opt-level = 2
