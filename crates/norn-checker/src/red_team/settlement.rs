@@ -1,18 +1,20 @@
 mod cancellation;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_datalog::{
-    Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
+use norn_datalog::v2::{
+    ColumnType, TypedValue, V2Atom, V2Budget, V2Literal, V2Predicate, V2Program, V2Rule, V2Term,
+    evaluate_v2,
 };
+use norn_datalog::{Facts, RelationKind};
 use norn_ir::{
     ActionEffectProgram, LifecycleOutcome, Transition, TransitionMode, TransitionTrigger,
 };
 
 use super::{
     ExtractedSet, UnauthenticatedSettlementFinding, action_v2_accepts_receipt, action_v2_commands,
-    action_v2_decl, as_str, atom, effective_object_lifecycles, pred, push_fact, s,
-    v2_action_transitions, v2_json_array, v2_json_get, v2_json_str,
+    action_v2_decl, as_str, effective_object_lifecycles, push_fact, s, v2_action_transitions,
+    v2_json_array, v2_json_get, v2_json_str,
 };
 
 fn is_external_fact_transition(tr: &Transition) -> bool {
@@ -176,31 +178,70 @@ fn collect_v2_settlement_facts(
     }
 }
 
+fn v2_atom(predicate: &str, vars: &[&str]) -> V2Atom {
+    V2Atom {
+        predicate: predicate.to_owned(),
+        terms: vars.iter().map(|v| V2Term::Var((*v).to_owned())).collect(),
+    }
+}
+
 pub(super) fn run_external_settlement_check(
     set: &ExtractedSet,
     eval_errors: &mut Vec<String>,
 ) -> Vec<UnauthenticatedSettlementFinding> {
-    let program = Program {
-        version: norn_datalog::Version::V1,
+    let program = V2Program {
         predicates: vec![
-            pred("has_external_event", 1, RelationKind::Input),
-            pred("fact_transition", 3, RelationKind::Input),
-            pred("uses_receipt", 1, RelationKind::Input),
-            pred("unauth_settlement", 3, RelationKind::Derived),
+            V2Predicate {
+                name: "has_external_event".to_owned(),
+                columns: vec![ColumnType::Text],
+                kind: RelationKind::Input,
+                lattice: None,
+            },
+            V2Predicate {
+                name: "fact_transition".to_owned(),
+                columns: vec![ColumnType::Text, ColumnType::Text, ColumnType::Text],
+                kind: RelationKind::Input,
+                lattice: None,
+            },
+            V2Predicate {
+                name: "uses_receipt".to_owned(),
+                columns: vec![ColumnType::Text],
+                kind: RelationKind::Input,
+                lattice: None,
+            },
+            V2Predicate {
+                name: "unauth_settlement".to_owned(),
+                columns: vec![ColumnType::Text, ColumnType::Text, ColumnType::Text],
+                kind: RelationKind::Derived,
+                lattice: None,
+            },
         ],
-        rules: vec![Rule {
+        rules: vec![V2Rule {
             id: "receipt_bound_external_fact".to_owned(),
-            mode: Mode::Validation,
-            head: atom("unauth_settlement", &["A", "T", "Tr"]),
+            head: v2_atom("unauth_settlement", &["A", "T", "Tr"]),
             body: vec![
-                Literal::Positive(atom("has_external_event", &["T"])),
-                Literal::Positive(atom("fact_transition", &["A", "T", "Tr"])),
-                Literal::Negative(atom("uses_receipt", &["A"])),
+                V2Literal::Positive(v2_atom("has_external_event", &["T"])),
+                V2Literal::Positive(v2_atom("fact_transition", &["A", "T", "Tr"])),
+                V2Literal::Negative(v2_atom("uses_receipt", &["A"])),
             ],
+            guards: Vec::new(),
+            aggregate: None,
         }],
     };
-    let facts = collect_external_settlement_facts(set);
-    let eval = match evaluate(&program, &facts, Budget::default(), ExecBudget::default()) {
+    let raw_facts = collect_external_settlement_facts(set);
+    let mut v2_facts: BTreeMap<String, Vec<Vec<TypedValue>>> = BTreeMap::new();
+    for (pred_name, rows) in raw_facts {
+        let converted = rows
+            .into_iter()
+            .map(|row| {
+                row.iter()
+                    .map(|val| TypedValue::Text(as_str(val).to_owned()))
+                    .collect()
+            })
+            .collect();
+        v2_facts.insert(pred_name, converted);
+    }
+    let eval = match evaluate_v2(&program, &v2_facts, V2Budget::default(), false) {
         Ok(eval) => eval,
         Err(err) => {
             eval_errors.push(format!("external_settlement: {err:?}"));
@@ -208,17 +249,16 @@ pub(super) fn run_external_settlement_check(
         }
     };
     let mut out: Vec<UnauthenticatedSettlementFinding> = eval
-        .relations
-        .into_iter()
-        .find(|rel| rel.predicate == "unauth_settlement")
-        .into_iter()
-        .flat_map(|rel| rel.tuples)
+        .tuples("unauth_settlement")
+        .iter()
         .filter_map(|tuple| match tuple.as_slice() {
-            [a, t, tr] => Some(UnauthenticatedSettlementFinding {
-                action_id: as_str(a).to_owned(),
-                object_type: as_str(t).to_owned(),
-                transition_id: as_str(tr).to_owned(),
-            }),
+            [TypedValue::Text(a), TypedValue::Text(t), TypedValue::Text(tr)] => {
+                Some(UnauthenticatedSettlementFinding {
+                    action_id: a.clone(),
+                    object_type: t.clone(),
+                    transition_id: tr.clone(),
+                })
+            }
             _ => None,
         })
         .collect();
