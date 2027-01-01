@@ -57,7 +57,8 @@ pub(crate) fn forget(shared: &Mutex<SharedReads>) {
 
 impl Stamp {
     fn precedes(&self, kept: &Self) -> bool {
-        self.revision.1 == kept.revision.1 && self.revision.0 < kept.revision.0
+        self.revision.1 == kept.revision.1
+            && (self.commit, self.revision.0) < (kept.commit, kept.revision.0)
     }
 }
 

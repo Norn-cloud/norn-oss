@@ -542,6 +542,7 @@ mod native {
         held: Cell<Option<(u64, u64)>>,
         began: Cell<bool>,
         deadline: Arc<Mutex<Option<Instant>>>,
+        reads_beside: bool,
     }
 
     const READER_STATEMENTS: usize = 64;
@@ -638,6 +639,7 @@ mod native {
                 held: Cell::new(None),
                 began: Cell::new(false),
                 deadline: Arc::default(),
+                reads_beside: false,
             })
         }
 
@@ -675,7 +677,11 @@ mod native {
 
         fn held_number(&self) -> Result<Option<(u64, u64)>, CellError> {
             let held = self.held.get();
-            if held.is_some() && self.conn.is_autocommit() {
+            let lost = match held {
+                Some(_) => self.conn.is_autocommit(),
+                None => self.reads_beside,
+            };
+            if lost {
                 return Err(super::state::snapshot_unavailable());
             }
             Ok(held)
@@ -1032,6 +1038,7 @@ mod native {
                 .set_prepared_statement_cache_capacity(READER_STATEMENTS);
             reader::prepare(&engine.conn)?;
             engine.state = Arc::clone(&source.state);
+            engine.reads_beside = true;
             engine.checkpoint_key = source.checkpoint_key;
             let deadline = Arc::clone(&engine.deadline);
             engine

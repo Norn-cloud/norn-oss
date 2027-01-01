@@ -1367,6 +1367,11 @@ fn reads_shared_between_connections_equal_reads_made_afresh_after_every_change(t
                 .expect("classes");
             assert_eq!(classes.len(), rows.len());
             assert!(norn_ir::counters::take().sql_statements <= 1);
+            assert!(unused.end_snapshot());
+            unused
+                .read()
+                .governed_objects_after(MAIN_WORLD, object_type, after, limit)
+                .expect_err("a read without a snapshot");
         }
     }
 }
