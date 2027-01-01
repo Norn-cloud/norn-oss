@@ -391,6 +391,14 @@
     "proof:format_message_id_injective": "proof fn format_message_id_injective(h1: u64, h2: u64)\n        requires format_message_id_spec(h1) == format_message_id_spec(h2),\n        ensures h1 == h2,",
     "proof:nul_byte_rejects_message_id": "proof fn nul_byte_rejects_message_id(source: Seq<u8>, context: Option<Seq<u8>>)\n        ensures\n            (message_hash_spec(source, context) is None)\n                <==> (has_nul(source) || has_nul(context_or_empty(context))),"
   },
+  "crates/norn-ir/src/labels_core.rs": {
+    "@specification": "9461d3d9b3e7291718fc264f87d5d2a7599f9e6adabdb7e4f716af9cc14fe97f",
+    "proof:lemma_exact_strictly_dominates_fallbacks": "proof fn lemma_exact_strictly_dominates_fallbacks(\n        kinds: Seq<LocaleMatchKind>,\n        exact_idx: int,\n        selected: Option<usize>,\n    )\n        requires\n            0 <= exact_idx < kinds.len(),\n            kinds[exact_idx] == LocaleMatchKind::Exact,\n            locale_selection_spec(kinds, selected),\n        ensures\n            selected.is_some(),\n            kinds[selected.unwrap() as int] == LocaleMatchKind::Exact,",
+    "proof:lemma_higher_layer_overrides_lower": "proof fn lemma_higher_layer_overrides_lower(\n        ranks: Seq<u8>,\n        hi: int,\n        lo: int,\n        win: int,\n    )\n        requires\n            0 <= hi < ranks.len(),\n            0 <= lo < ranks.len(),\n            ranks[hi] > ranks[lo],\n            is_winning_layer(ranks, win),\n        ensures\n            win != lo,\n            ranks[win] >= ranks[hi],",
+    "proof:lemma_locale_selection_deterministic": "proof fn lemma_locale_selection_deterministic(\n        kinds: Seq<LocaleMatchKind>,\n        a: Option<usize>,\n        b: Option<usize>,\n    )\n        requires\n            locale_selection_spec(kinds, a),\n            locale_selection_spec(kinds, b),\n        ensures\n            a == b,",
+    "select_locale_index": "selected => ensures\n    locale_selection_spec(kinds@, selected),",
+    "winning_layer_index": "selected => ensures\n    match selected {\n        Some(win) => is_winning_layer(ranks@, win as int),\n        None => ranks@.len() == 0,\n    },"
+  },
   "crates/norn-ir/src/marking_core.rs": {
     "@specification": "b3e63f606724554f84b2fc9d7b2e2b7559d6e7a3d1bade52285bd1170689732f",
     "join_strongest": "result => ensures\n    mask_at_least_as_strong(result, first),\n    mask_at_least_as_strong(result, second),\n    !mask_strictly_stronger(first, result),\n    !mask_strictly_stronger(second, result),\n    forall |c: MaskPolicyCore|\n        mask_at_least_as_strong(c, first) && mask_at_least_as_strong(c, second)\n            ==> mask_at_least_as_strong(c, result),\n    mask_strength_equiv(first, second) ==> result == first,\n    first == second ==> result == first,",
