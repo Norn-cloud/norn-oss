@@ -281,7 +281,13 @@ fn verify_vault_mode(mode: u8) -> ResultOf<()> {
             "expected exact core.out_of_range refusal for mode {mode}"
         );
     }
-    assert_eq!(h.cell.load(&FactKey::new("vault.Tank", "t1"))?, before);
+    let after = h.cell.load(&FactKey::new("vault.Tank", "t1"))?;
+    assert_eq!(after.values, before.values);
+    if confidential {
+        assert_eq!(after.version, FactVersion(before.version.0 + 1));
+    } else {
+        assert_eq!(after.version, before.version);
+    }
 
     let replay = h.run_action(
         "vault.drain.action",
