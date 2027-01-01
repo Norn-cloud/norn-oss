@@ -13,7 +13,7 @@ use norn_cell::ProofStep;
 use tokio::sync::{Notify, Semaphore};
 
 use super::{
-    Announced, CellGone, Check, Clock, Early, FULL_WAIT, Held, Kept, Line, News, Share, Turn,
+    Announced, CellGone, Check, Clock, Early, FULL_WAIT, Gate, Held, Kept, Line, News, Share, Turn,
     Turned, Workers, nanos,
 };
 use crate::ints;
@@ -1179,4 +1179,106 @@ fn a_check_tells_its_first_failure_and_its_end_once(tc: TestCase) {
             "{event:?} after {earlier:?}"
         );
     }
+}
+
+#[hegel::test(crate::hegel_cases(1_000))]
+fn a_gate_lets_in_as_many_as_it_says_and_keeps_nobody_who_left(tc: TestCase) {
+    let most = tc.draw(ints(0, 6_usize));
+    let most_each = tc.draw(ints(0, 4_usize));
+    let gate = Gate::new(most, most_each);
+    let mut inside = Vec::new();
+    for _ in 0..tc.draw(ints(1, 40_usize)) {
+        if !inside.is_empty() && tc.draw(gs::booleans()) {
+            let last = inside.len().saturating_sub(1);
+            drop(inside.swap_remove(tc.draw(ints(0, last))));
+        } else {
+            let person = tc.draw(gs::sampled_from(vec![
+                None,
+                Some("a"),
+                Some("b"),
+                Some("c"),
+            ]));
+            let theirs = inside.iter().filter(|(other, _)| *other == person).count();
+            let free = inside.len() < most && (person.is_none() || theirs < most_each);
+            let place = gate.enter(person);
+            assert_eq!(
+                place.is_some(),
+                free,
+                "{person:?} {theirs} of {}",
+                inside.len()
+            );
+            inside.extend(place.map(|place| (person, place)));
+        }
+        let known = gate.inside.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(known.all, inside.len());
+        let people = known
+            .people
+            .iter()
+            .map(|(person, count)| (person.as_str(), *count));
+        let mut expected = std::collections::BTreeMap::new();
+        for person in inside.iter().filter_map(|(person, _)| *person) {
+            let count = expected.entry(person).or_insert(0_usize);
+            *count = count.saturating_add(1);
+        }
+        assert_eq!(
+            people.collect::<std::collections::BTreeMap<_, _>>(),
+            expected
+        );
+    }
+}
+
+#[hegel::test(crate::hegel_cases(60))]
+fn a_place_is_kept_until_the_work_is_done_and_no_longer(tc: TestCase) {
+    let callers = (0..tc.draw(ints(1, 24_usize)))
+        .map(|_| tc.draw(gs::sampled_from(vec!["stays", "leaves", "crashes"])))
+        .collect::<Vec<_>>();
+    let most = tc.draw(ints(1, 24_usize));
+    let gate = Arc::new(Gate::new(most, 1));
+    let shared = Workers {
+        all: Arc::new(Semaphore::new(1)),
+        extra: Arc::new(Semaphore::new(0)),
+    };
+    let told = Told {
+        next: Event::Crash,
+        news: Mutex::default(),
+    };
+    let clock: Clock = Arc::new(|| Duration::ZERO);
+    let line = Arc::new(Line::new(told, Semaphore::MAX_PERMITS, shared, clock));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut calls = tokio::task::JoinSet::new();
+        for (caller, way) in callers.iter().copied().enumerate() {
+            let person = caller.to_string();
+            let Some(place) = gate.enter(Some(&person)) else {
+                assert!(caller >= most);
+                continue;
+            };
+            assert!(caller < most);
+            let (line, gate) = (Arc::clone(&line), Arc::clone(&gate));
+            calls.spawn(async move {
+                let work = place.until_served(move |_: &mut Told| {
+                    std::thread::sleep(Duration::from_millis(1));
+                    if way == "crashes" {
+                        resume_unwind(Box::new("crashed"));
+                    }
+                    gate.enter(Some(&person)).is_none()
+                });
+                let patience = Duration::from_millis(if way == "leaves" { 2 } else { 60_000 });
+                match tokio::time::timeout(patience, line.call(work, |_, _| {})).await {
+                    Ok(Ok(kept)) => kept,
+                    Ok(Err(_crashed)) => way == "crashes",
+                    Err(_left) => way == "leaves",
+                }
+            });
+        }
+        while let Some(as_expected) = calls.join_next().await {
+            assert!(as_expected.unwrap());
+        }
+        line.call(|_: &mut Told| (), |_, _| {}).await.unwrap();
+    });
+    let inside = gate.inside.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!((inside.all, inside.people.len()), (0, 0), "{callers:?}");
 }
