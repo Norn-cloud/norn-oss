@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::disclosure_reuse::{Stamp, reusable};
 
+const ENTRY_BYTES: usize = 4_096;
+
 struct Held<T> {
     stamp: Stamp,
     bytes: usize,
@@ -40,6 +42,7 @@ impl<T> DisclosureCache<T> {
     }
 
     pub(crate) fn insert(&self, stamp: Stamp, bytes: usize, value: &Arc<T>) {
+        let bytes = bytes.saturating_add(ENTRY_BYTES);
         if !reusable(stamp, stamp) || bytes > self.max_bytes {
             return;
         }
@@ -61,7 +64,7 @@ impl<T> DisclosureCache<T> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Arc, DisclosureCache, Stamp};
+    use super::{Arc, DisclosureCache, ENTRY_BYTES, Stamp};
     use crate::disclosure_reuse::Digest;
 
     const fn stamp(scope: u128, manifest: u128, authority: Option<u128>) -> Stamp {
@@ -79,7 +82,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn only_the_same_known_authority_finds_its_own_entry() {
-        let cache = DisclosureCache::new(100);
+        let cache = DisclosureCache::new(2 * ENTRY_BYTES + 100);
         for (now, value) in [(stamp(1, 2, Some(3)), "a"), (stamp(1, 2, Some(4)), "b")] {
             cache.insert(now, 40, &Arc::new(value));
         }
@@ -99,9 +102,14 @@ pub(crate) mod tests {
         cache.insert(stamp(1, 2, Some(5)), 40, &Arc::new("c"));
         assert_eq!(cache.get(stamp(1, 2, Some(4))), None);
         assert_eq!(cache.get(stamp(1, 2, Some(3))).as_deref(), Some(&"a"));
-        cache.insert(stamp(1, 2, Some(6)), 101, &Arc::new("large"));
+        cache.insert(stamp(1, 2, Some(6)), ENTRY_BYTES + 101, &Arc::new("large"));
         assert_eq!(cache.get(stamp(1, 2, Some(6))), None);
         cache.insert(stamp(1, 8, Some(3)), 1, &Arc::new("next manifest"));
         assert_eq!(cache.get(stamp(1, 2, Some(3))), None);
+        for commit in 10..20 {
+            cache.insert(stamp(1, 8, Some(commit)), 0, &Arc::new("nothing readable"));
+        }
+        let kept = (10..20).filter(|commit| cache.get(stamp(1, 8, Some(*commit))).is_some());
+        assert_eq!(kept.collect::<Vec<_>>(), [18, 19]);
     }
 }

@@ -429,10 +429,11 @@ impl Disclosures {
     pub(crate) fn weight(&self) -> usize {
         const PER_DOCUMENT: usize = 320;
         const PER_FIELD: usize = 128;
-        let documents = self.all.allowed_docs.iter().fold(0_usize, |sum, (ty, id)| {
+        let keyed = |sum: usize, (ty, id): &(String, String)| {
             sum.saturating_add(PER_DOCUMENT)
                 .saturating_add(ty.len().saturating_add(id.len()).saturating_mul(2))
-        });
+        };
+        let documents = self.all.allowed_docs.iter().fold(0_usize, keyed);
         if self.restricted.is_empty() {
             return documents;
         }
@@ -444,7 +445,9 @@ impl Disclosures {
             .fold(0_usize, |sum, field| {
                 sum.saturating_add(PER_FIELD).saturating_add(field.len())
             });
-        documents.saturating_mul(2).saturating_add(fields)
+        self.restricted
+            .keys()
+            .fold(documents.saturating_mul(2).saturating_add(fields), keyed)
     }
 }
 
@@ -552,9 +555,13 @@ pub(crate) async fn search_disclosures(
                 (None, _) => known = false,
             }
             for (((ty, id), live), row) in batch.iter().zip(rows) {
-                let Some(row) = row.filter(|r| matches_projection(r, &scope_key, ty, id)) else {
+                let Some(row) = row else {
                     continue;
                 };
+                known = known && answers_key(&row, &scope_key, ty, id);
+                if !matches_projection(&row, &scope_key, ty, id) {
+                    continue;
+                }
                 let location = (live.segment_idx, live.doc_id);
                 if let Some(disclosure) = search_disclosure(row, live.version, location) {
                     readable.insert(location, disclosure);
@@ -649,16 +656,46 @@ fn matches_projection(row: &NornQueriedRecord, scope: &str, ty: &str, id: &str) 
         && !row.withheld
 }
 
+fn answers_key(row: &NornQueriedRecord, scope: &str, ty: &str, id: &str) -> bool {
+    row.object_type == ty
+        && row.id == id
+        && row.scope == scope
+        && (row.withheld || (row.version.is_some() && row.values.is_some()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeMap, BTreeSet, NornQueriedRecord, SearchDisclosure, SearchMode, SearchQuery,
-        StoredDocFields, VisibilitySet,
+        BTreeMap, BTreeSet, Disclosures, NornQueriedRecord, SearchDisclosure, SearchMode,
+        SearchQuery, StoredDocFields, VisibilitySet,
     };
     use norn_cell::search::{AuthorizedCorpus, DocMetaBlock, DocMetaEntry};
 
+    fn a_record_that_opens_nothing_still_counts_its_key() {
+        let id = "x".repeat(5_000);
+        let held = SearchDisclosure {
+            row: NornQueriedRecord {
+                object_type: "Invoice".to_owned(),
+                id,
+                scope: "org_demo/dev".to_owned(),
+                version: Some(3),
+                values: Some(BTreeMap::new()),
+                withheld: false,
+                withheld_properties: vec!["title".to_owned()],
+                masked: BTreeMap::new(),
+            },
+            restricted: BTreeSet::from(["title".to_owned()]),
+            version: 3,
+            location: (2, 7),
+        };
+        let kept = Disclosures::gather(BTreeMap::from([((2, 7), held)]), &BTreeMap::new());
+        assert!(kept.all.allowed_docs.is_empty());
+        assert!(kept.weight() > 5_000);
+    }
+
     #[test]
     fn search_projection_requires_the_same_revision_segment_and_document() {
+        a_record_that_opens_nothing_still_counts_its_key();
         crate::disclosure_cache::tests::only_the_same_known_authority_finds_its_own_entry();
         let docs = BTreeMap::from([(
             (2, 7),

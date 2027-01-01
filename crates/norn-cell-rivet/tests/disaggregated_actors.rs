@@ -307,6 +307,7 @@ async fn asked(
 static ADMISSIONS: AtomicU64 = AtomicU64::new(0);
 static PROJECTIONS: AtomicU64 = AtomicU64::new(0);
 static LEFT: AtomicBool = AtomicBool::new(false);
+static REBOUND: AtomicBool = AtomicBool::new(false);
 static ONCE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static CHANGING_REQUESTS: AtomicU64 = AtomicU64::new(0);
 
@@ -359,6 +360,8 @@ async fn assert_hybrid_count_beyond_fusion_window(
     let mut misbound = headers.clone();
     misbound.insert("authorization", issue("misbound").parse()?);
     assert_eq!(asked(&svc, &single, &misbound).await?.total_hits, 60);
+    REBOUND.store(true, Ordering::Relaxed);
+    assert_eq!(asked(&svc, &single, &misbound).await?.total_hits, 65);
     let mut denied = headers.clone();
     denied.insert("authorization", issue("member").parse()?);
     assert_eq!(asked(&svc, &single, &denied).await?.total_hits, 0);
@@ -1632,7 +1635,7 @@ async fn projection_fixture(request: axum::extract::Request) -> axum::response::
             }
         }
     }
-    if role == "misbound" {
+    if role == "misbound" && !REBOUND.load(Ordering::Relaxed) {
         for (row, key) in rows.iter_mut().zip(&keys) {
             match key.1.as_str() {
                 "note-0" => row["scope"] = json!("elsewhere/prod"),
@@ -1772,6 +1775,7 @@ async fn assert_disclosures_are_kept_for_one_authority(
         let service = build_search_service_with_docs(demo_scope(), notes()).await?;
         let mut caller = headers.clone();
         caller.insert("authorization", issue(role).parse()?);
+        caller.insert(AUTHORITY, sha256_hex(role.as_bytes()).parse()?);
         let before = sent();
         let first = asked(&service, &query, &caller).await;
         let between = sent();

@@ -272,6 +272,84 @@ fn encodes_every_part(file: &syn::File) -> bool {
     )
 }
 
+fn binds_kept_size(file: &syn::File) -> bool {
+    exact(
+        file,
+        "weight",
+        "{
+        const PER_DOCUMENT: usize = 320;
+        const PER_FIELD: usize = 128;
+        let keyed = |sum: usize, (ty, id): &(String, String)| {
+            sum.saturating_add(PER_DOCUMENT)
+                .saturating_add(ty.len().saturating_add(id.len()).saturating_mul(2))
+        };
+        let documents = self.all.allowed_docs.iter().fold(0_usize, keyed);
+        if self.restricted.is_empty() {
+            return documents;
+        }
+        let fields = self
+            .restricted
+            .values()
+            .chain(self.all.allowed_fields.values())
+            .flatten()
+            .fold(0_usize, |sum, field| {
+                sum.saturating_add(PER_FIELD).saturating_add(field.len())
+            });
+        self.restricted
+            .keys()
+            .fold(documents.saturating_mul(2).saturating_add(fields), keyed)
+    }",
+    )
+}
+
+fn binds_admission_answer(file: &syn::File) -> bool {
+    exact(
+        file,
+        "admission",
+        r#"{
+    if !scope_part(&scope.org_id, 128) || !scope_part(&scope.environment_id, 64) {
+        return Admission::Denied;
+    }
+    let Ok(handle) = cell_handle(scope) else {
+        return Admission::Unanswered;
+    };
+    let path = format!(
+        "{ADMISSION}?orgId={}&environmentId={}",
+        scope.org_id, scope.environment_id
+    );
+    let auth = build_governance_headers(headers, scope);
+    let Ok(response) = handle.fetch(&path, Method::GET, auth, None).await else {
+        return Admission::Unanswered;
+    };
+    let status = response.status();
+    let authority = authority_of(response.headers());
+    let Ok(bytes) = response.bytes().await else {
+        return Admission::Unanswered;
+    };
+    admission_of(status, &bytes, authority)
+}"#,
+    ) && exact(
+        file,
+        "admission_of",
+        r#"{
+    if status == StatusCode::OK {
+        return Admission::Open(SearchPass { authority });
+    }
+    if status != StatusCode::FORBIDDEN {
+        return Admission::Unanswered;
+    }
+    let told = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+    match (
+        told.get("code").and_then(serde_json::Value::as_str),
+        told.get("message").and_then(serde_json::Value::as_str),
+    ) {
+        (Some(NO_ACTIVE_ACCESS), Some(message)) => Admission::Ended(message.to_owned()),
+        _ => Admission::Denied,
+    }
+}"#,
+    )
+}
+
 fn binds_kept_disclosures(file: &syn::File) -> bool {
     exact(
         file,
@@ -382,6 +460,7 @@ fn binds_reuse(file: &syn::File) -> bool {
         file,
         "insert",
         "{
+        let bytes = bytes.saturating_add(ENTRY_BYTES);
         if !reusable(stamp, stamp) || bytes > self.max_bytes {
             return;
         }
@@ -457,6 +536,13 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
         "{
         row.object_type == ty && row.id == id && row.scope == scope
             && row.version.is_some() && !row.withheld
+    }",
+    ) && exact(
+        file,
+        "answers_key",
+        "{
+        row.object_type == ty && row.id == id && row.scope == scope
+            && (row.withheld || (row.version.is_some() && row.values.is_some()))
     }",
     ) && exact(
         file,
@@ -561,9 +647,13 @@ fn binds_one_revision(file: &syn::File) -> bool {
                 (None, _) => known = false,
             }
             for (((ty, id), live), row) in batch.iter().zip(rows) {
-                let Some(row) = row.filter(|r| matches_projection(r, &scope_key, ty, id)) else {
+                let Some(row) = row else {
                     continue;
                 };
+                known = known && answers_key(&row, &scope_key, ty, id);
+                if !matches_projection(&row, &scope_key, ty, id) {
+                    continue;
+                }
                 let location = (live.segment_idx, live.doc_id);
                 if let Some(disclosure) = search_disclosure(row, live.version, location) {
                     readable.insert(location, disclosure);
@@ -821,7 +911,11 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "name every input of a disclosure under the caller's own admission, and name nothing when one is missing",
         );
     }
-    if !binds_kept_disclosures(&parse(root, ACCESS)?) || !binds_reuse(&parse(root, CACHE)?) {
+    if !binds_kept_disclosures(&parse(root, ACCESS)?)
+        || !binds_kept_size(&parse(root, ACCESS)?)
+        || !binds_admission_answer(&parse(root, ACCESS)?)
+        || !binds_reuse(&parse(root, CACHE)?)
+    {
         fail(
             findings,
             "actor kept disclosures",
@@ -856,9 +950,9 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 mod tests {
     use super::super::parsed;
     use super::{
-        binds_admission, binds_authority_digest, binds_disclosed_locations, binds_disclosed_record,
-        binds_fields, binds_kept_disclosures, binds_projection_batch, binds_projection_request,
-        binds_reuse,
+        binds_admission, binds_admission_answer, binds_authority_digest, binds_disclosed_locations,
+        binds_disclosed_record, binds_fields, binds_kept_disclosures, binds_kept_size,
+        binds_projection_batch, binds_projection_request, binds_reuse,
     };
 
     fn rejects(source: &str, check: fn(&syn::File) -> bool, changes: &[(&str, &str)]) {
@@ -1002,6 +1096,31 @@ mod tests {
                 ("text.len() != 64", "false"),
             ],
         );
+        rejects(
+            source,
+            binds_kept_size,
+            &[
+                ("sum.saturating_add(PER_DOCUMENT)", "sum"),
+                ("PER_DOCUMENT: usize = 320", "PER_DOCUMENT: usize = 0"),
+                ("PER_FIELD: usize = 128", "PER_FIELD: usize = 0"),
+                ("documents.saturating_mul(2)", "0_usize"),
+            ],
+        );
+        rejects(
+            source,
+            binds_admission_answer,
+            &[
+                (
+                    "let authority = authority_of(response.headers());\n    let Ok(bytes)",
+                    "let authority = authority_of(headers);\n    let Ok(bytes)",
+                ),
+                (
+                    "build_governance_headers(headers, scope);\n    let Ok(response)",
+                    "headers.clone();\n    let Ok(response)",
+                ),
+                ("status == StatusCode::OK", "true"),
+            ],
+        );
         let source =
             include_str!("../../../../../../crates/norn-cell-rivet/src/disclosure_cache.rs");
         rejects(
@@ -1012,6 +1131,7 @@ mod tests {
                 ("Arc::clone(&entry.value)", "Arc::clone(&other.value)"),
                 ("!reusable(stamp, stamp)", "false"),
                 ("bytes > self.max_bytes", "false"),
+                ("bytes.saturating_add(ENTRY_BYTES)", "bytes"),
                 ("total > self.max_bytes", "false"),
             ],
         );
@@ -1059,7 +1179,14 @@ mod tests {
                 ("rows.len() != batch.len()", "false"),
                 ("prior != &revision", "false"),
                 ("pin = Some(revision)", "pin = None"),
-                ("matches_projection(r, &scope_key, ty, id)", "true"),
+                ("matches_projection(&row, &scope_key, ty, id)", "true"),
+                ("known && answers_key(&row, &scope_key, ty, id)", "known"),
+                ("(row.withheld || (", "(true || ("),
+                (
+                    "&& row.scope == scope
+        && (row.withheld",
+                    "&& (row.withheld",
+                ),
                 ("for _ in 0..3", "for _ in 0..4"),
                 ("continue 'attempt;", "break 'attempt;"),
                 ("Err(SearchError::SnapshotMoved)", "Ok(BTreeMap::new())"),
