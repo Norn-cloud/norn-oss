@@ -21,6 +21,8 @@ use crate::search_actor::SEARCH_ACTOR;
 use crate::services::{ActorKind, StorageServices};
 use crate::thread::global_ingress_budget;
 
+const HOST_PREFIX: &str = "/_norn/";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc = "`pub enum RouteTarget`"]
 pub enum RouteTarget {
@@ -218,7 +220,7 @@ impl Router {
             };
             return Some(answer.into_response());
         }
-        if path == crate::access::ADMISSION {
+        if path == crate::access::ADMISSION || is_host_path(path) {
             return unavailable();
         }
         None
@@ -413,6 +415,12 @@ fn arrives_unchanged(path: &str) -> bool {
         && (plain == path
             || (![crate::access::ADMISSION, crate::access::PROJECTIONS].contains(&plain.as_str())
                 && ActorKind::for_path(&plain) == ActorKind::for_path(path)))
+}
+
+fn is_host_path(path: &str) -> bool {
+    percent_decode_path(path).map_or(true, |plain| {
+        plain == HOST_PREFIX.trim_end_matches('/') || plain.starts_with(HOST_PREFIX)
+    })
 }
 
 fn uses_reserved_name(query: &str) -> bool {
