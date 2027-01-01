@@ -356,9 +356,11 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(cell) => cell.with_pseudonym_secret(pseudonyms.as_ref()),
         Err(failure) => return failure.into_output(),
     };
-    if pseudonyms.is_some() {
-        log("pseudonym masks use the configured secret");
-    }
+    log(if pseudonyms.is_some() {
+        "pseudonym masks use the configured secret"
+    } else {
+        "fields masked with a pseudonym stay hidden: no --pseudonym-secret-file is set"
+    });
     drop(pseudonyms);
     match run.emergency.open(&cell) {
         Ok(opened) => {

@@ -51,6 +51,16 @@ async fn shutdown_signal() {
     }
 }
 
+fn read_pseudonym_secret() -> Result<bool> {
+    let Some(path) = std::env::var_os("NORN_PSEUDONYM_SECRET_FILE") else {
+        return Ok(false);
+    };
+    let secret = norn_api::pseudonym_secret::PseudonymSecret::read(path.as_ref())
+        .map_err(anyhow::Error::msg)?;
+    install_pseudonym_secret(secret);
+    Ok(true)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -101,14 +111,7 @@ async fn main() -> Result<()> {
     )
     .map_err(anyhow::Error::msg)?;
     install_live_updates(live_updates);
-    let pseudonyms = std::env::var_os("NORN_PSEUDONYM_SECRET_FILE")
-        .map(|path| norn_api::pseudonym_secret::PseudonymSecret::read(path.as_ref()))
-        .transpose()
-        .map_err(anyhow::Error::msg)?;
-    let pseudonym_masks = pseudonyms.is_some();
-    if let Some(secret) = pseudonyms {
-        install_pseudonym_secret(secret);
-    }
+    let pseudonym_masks = read_pseudonym_secret()?;
     let shutdown = CancellationToken::new();
     let (probe, status) = tokio::sync::watch::channel(None);
     let router = Arc::new(
