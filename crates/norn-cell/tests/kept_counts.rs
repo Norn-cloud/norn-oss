@@ -962,7 +962,8 @@ fn a_failed_fill_starts_from_nothing(tc: &TestCase) -> Outcome<()> {
         let store = desk.store()?;
         assert!(with_failed_fill(|| store.fill_next_tallies())?);
     }
-    desk.save_record(draw(tc, SEEDED..RECORDS), "seed", &[])?;
+    let fresh = draw(tc, SEEDED.saturating_add(1)..RECORDS);
+    desk.save_record(fresh, "seed", &[])?;
     let _counted = desk.same_as_full_count()?;
     super::kept_tallies::fill_some(desk.store()?, draw(tc, 0..4_usize))?;
     for _ in 0..draw(tc, 1..4_usize) {
@@ -972,6 +973,11 @@ fn a_failed_fill_starts_from_nothing(tc: &TestCase) -> Outcome<()> {
     }
     desk.write(tc)?;
     let _counted = desk.same_as_full_count()?;
+    super::kept_tallies::fill(desk.store()?)?;
+    let _counted = desk.same_as_full_count()?;
+    desk.reopen()?;
+    super::kept_tallies::fill_some(desk.store()?, 0)?;
+    desk.save_record(fresh.saturating_sub(1), "seed", &[])?;
     super::kept_tallies::fill(desk.store()?)?;
     let _counted = desk.same_as_full_count()?;
     Ok(())
