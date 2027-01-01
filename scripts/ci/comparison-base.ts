@@ -70,8 +70,14 @@ export function resolveComparisonBase(
       const secondParent = yield* maybeCommit("HEAD^2")
       if (secondParent !== null) {
         const firstParent = yield* commit("HEAD^1")
+        if (firstParent !== originBase && (yield* inside(firstParent, originBase))) {
+          return {
+            base: firstParent,
+            warning: `${trimmedRef} moved from ${firstParent.slice(0, 12)} to ${originBase.slice(0, 12)} after this run was queued. This run tests the pull request on the earlier commit and compares with it.`,
+          }
+        }
         if (firstParent !== originBase) {
-          const message = `This run tests an older ${trimmedRef} (${firstParent.slice(0, 12)}, now ${originBase.slice(0, 12)}). Re-running it won't help. Close and reopen the pull request, or merge ${trimmedRef} into the branch.`
+          const message = `${trimmedRef} (now ${originBase.slice(0, 12)}) was rewritten and no longer contains ${firstParent.slice(0, 12)}, which this run tests. Re-running it won't help. Close and reopen the pull request, or merge ${trimmedRef} into the branch.`
           if (request.draft === true) {
             return { base: firstParent, warning: message }
           }
