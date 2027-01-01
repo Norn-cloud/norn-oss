@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -60,10 +60,9 @@ const children = new Set()
 let checks = 0
 
 const start = (name, file, env) => {
-  const child = spawn(file, [], { env, stdio: ["ignore", "pipe", "pipe"] })
-  const log = createWriteStream(join(dir, `${name}.log`), { flags: "a" })
-  child.stdout.pipe(log)
-  child.stderr.pipe(log)
+  const log = openSync(join(dir, `${name}.log`), "a")
+  const child = spawn(file, [], { env, stdio: ["ignore", log, log] })
+  closeSync(log)
   children.add(child)
   child.on("exit", () => children.delete(child))
   return child
