@@ -1036,7 +1036,9 @@ fn an_entry_is_compared_with_everything_written(tc: TestCase) {
     let encoded = |text: &str| {
         crate::compression::encode_payload_with_conn(&engine, text, None).expect("encoded")
     };
-    for other in [encoded("other"), SqlValue::Text("other".into())] {
+    let longer = encoded(&format!("{} ", record.ddl_sql));
+    assert!(matches!(longer, SqlValue::Blob(_)));
+    for other in [longer, SqlValue::Text("other".into())] {
         save(other);
         assert!(
             compared(&record, &hash).is_err(),
