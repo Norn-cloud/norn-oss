@@ -116,10 +116,7 @@ fn key(record: usize) -> String {
 }
 
 fn kind(record: usize) -> &'static str {
-    KINDS
-        .get(record % KINDS.len())
-        .copied()
-        .unwrap_or("shelf.Tag")
+    KINDS.into_iter().cycle().nth(record).unwrap_or("shelf.Tag")
 }
 
 fn kind_now(tc: &TestCase, record: usize, held: &Held) -> &'static str {
@@ -136,7 +133,7 @@ fn kind_now(tc: &TestCase, record: usize, held: &Held) -> &'static str {
 
 fn fields(tc: &TestCase, record: usize, kind: &str) -> Texts {
     let mut fields = BTreeMap::from([("title".to_owned(), draw(tc, "[abc]{1,6}"))]);
-    if record % KINDS.len() < 2 {
+    if matches!(self::kind(record), "shelf.Note" | "shelf.Memo") {
         fields.insert("pay".to_owned(), draw(tc, "[xyz]{1,6}"));
         let state = if draw(tc, 0..2_u8) == 0 {
             "open"
