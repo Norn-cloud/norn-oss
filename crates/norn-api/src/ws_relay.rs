@@ -1,12 +1,13 @@
-use std::io::{self, ErrorKind, IoSlice};
+use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 use tokio::net::TcpStream;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
-use crate::socket_io::{read_some, write_all};
+use crate::socket_io::read_some;
+use crate::wire::Wire;
 use crate::ws_frame::{
-    CLOSE, Ending, FrameReader, Gathering, Head, PING, PONG, Part, TEXT, unmask, whole_frame,
+    CLOSE, Ending, FrameReader, Gathering, Head, PING, PONG, Part, TEXT, unmask,
 };
 
 const WRITE_WITHIN: Duration = Duration::from_secs(60);
@@ -24,6 +25,7 @@ pub enum Ends {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Passing {
     pub onward: Vec<u8>,
+    pub midway: bool,
     pub pong: Option<Vec<u8>>,
     pub ends: Option<Ends>,
 }
@@ -49,11 +51,6 @@ impl Lane {
     }
 
     #[must_use]
-    pub const fn is_midway(&self) -> bool {
-        self.midway
-    }
-
-    #[must_use]
     pub fn pass(&mut self, bytes: &[u8]) -> Passing {
         let mut passing = Passing::default();
         if bytes.is_empty() {
@@ -61,6 +58,7 @@ impl Lane {
         } else if let Err(ending) = self.read(bytes, &mut passing) {
             passing.ends = Some(Ends::Broken(ending));
         }
+        passing.midway = self.midway;
         passing
     }
 
@@ -108,7 +106,7 @@ impl Lane {
 }
 
 struct Side {
-    stream: TcpStream,
+    wire: Wire,
     masks: bool,
     pong: Option<Vec<u8>>,
     probes: bool,
@@ -116,9 +114,9 @@ struct Side {
 }
 
 impl Side {
-    fn new(stream: TcpStream, masks: bool) -> Self {
+    fn new(wire: Wire, masks: bool) -> Self {
         Self {
-            stream,
+            wire,
             masks,
             pong: None,
             probes: false,
@@ -126,16 +124,15 @@ impl Side {
         }
     }
 
-    async fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        write_all(&self.stream, &mut [IoSlice::new(bytes)], WRITE_WITHIN).await
-    }
-
-    async fn say(&self, opcode: u8, payload: &[u8]) -> io::Result<()> {
-        let frame = whole_frame(opcode, payload, self.masks).ok_or(ErrorKind::InvalidInput)?;
-        self.write(&frame).await
+    async fn say(&mut self, opcode: u8, payload: &[u8]) -> io::Result<()> {
+        let payload = (payload, self.masks);
+        self.wire.pen().whole(opcode, payload, WRITE_WITHIN).await
     }
 
     async fn settle(&mut self) -> io::Result<()> {
+        if !self.wire.is_between_frames() {
+            return Ok(());
+        }
         if let Some(pong) = self.pong.take() {
             self.say(PONG, &pong).await?;
         }
@@ -149,7 +146,16 @@ impl Side {
 pub struct Links {
     pub browser: TcpStream,
     pub early: Vec<u8>,
-    pub cell: TcpStream,
+    pub cell: Greeted,
+}
+
+pub struct Greeted(Wire);
+
+impl Greeted {
+    #[must_use]
+    pub fn into_stream(self) -> TcpStream {
+        self.0.into_stream()
+    }
 }
 
 pub struct Longest {
@@ -157,14 +163,16 @@ pub struct Longest {
     pub answer: usize,
 }
 
-pub async fn say_hello(cell: &TcpStream, hello: &str) -> io::Result<()> {
-    let frame = whole_frame(TEXT, hello.as_bytes(), true).ok_or(ErrorKind::InvalidInput)?;
-    write_all(cell, &mut [IoSlice::new(&frame)], WRITE_WITHIN).await
+pub async fn say_hello(cell: TcpStream, hello: &str) -> io::Result<Greeted> {
+    let mut wire = Wire::upgraded(cell);
+    let hello = (hello.as_bytes(), true);
+    wire.pen().whole(TEXT, hello, WRITE_WITHIN).await?;
+    Ok(Greeted(wire))
 }
 
 pub async fn relay(links: Links, longest: &Longest) {
-    let mut browser = Side::new(links.browser, false);
-    let mut cell = Side::new(links.cell, true);
+    let mut browser = Side::new(Wire::upgraded(links.browser), false);
+    let mut cell = Side::new(links.cell.0, true);
     let mut up = Lane::new(true, longest.question);
     let mut down = Lane::new(false, longest.answer);
     let ended = carry((&mut browser, &mut up), (&mut cell, &mut down), links.early).await;
@@ -178,10 +186,10 @@ pub async fn relay(links: Links, longest: &Longest) {
         Ok((asked, Ends::Gone)) => (Vec::new(), !asked),
         Ok((true, Ends::Left(_)) | (false, Ends::Broken(_))) | Err(_) => (Vec::new(), true),
     };
-    if !up.is_midway() {
+    if cell.wire.is_between_frames() {
         let _closed = timeout(CLOSE_WITHIN, cell.say(CLOSE, &[])).await;
     }
-    if told && !down.is_midway() {
+    if told && browser.wire.is_between_frames() {
         let _closed = timeout(CLOSE_WITHIN, browser.say(CLOSE, &last)).await;
     }
 }
@@ -207,17 +215,14 @@ async fn carry(
             if next.pong.is_some() {
                 from.pong = next.pong;
             }
-            to.write(&next.onward).await?;
+            let pen = &mut to.wire.pen();
+            pen.forward(&next.onward, next.midway, WRITE_WITHIN).await?;
             if let Some(ends) = next.ends {
                 return Ok((asked, ends));
             }
         }
-        if !down.is_midway() {
-            browser.settle().await?;
-        }
-        if !up.is_midway() {
-            cell.settle().await?;
-        }
+        browser.settle().await?;
+        cell.settle().await?;
         passing = tokio::select! {
             _tick = probe.tick() => {
                 if browser.heard.elapsed() >= SILENT_FOR || cell.heard.elapsed() >= SILENT_FOR {
@@ -226,13 +231,13 @@ async fn carry(
                 browser.probes = true;
                 None
             }
-            ready = browser.stream.readable() => {
+            ready = browser.wire.stream().readable() => {
                 ready?;
-                read_some(&browser.stream, |bytes| up.pass(bytes))?.map(|next| (true, next))
+                read_some(browser.wire.stream(), |bytes| up.pass(bytes))?.map(|next| (true, next))
             }
-            ready = cell.stream.readable() => {
+            ready = cell.wire.stream().readable() => {
                 ready?;
-                read_some(&cell.stream, |bytes| down.pass(bytes))?.map(|next| (false, next))
+                read_some(cell.wire.stream(), |bytes| down.pass(bytes))?.map(|next| (false, next))
             }
         };
     }

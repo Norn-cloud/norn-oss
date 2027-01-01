@@ -74,6 +74,17 @@
     "proof:public_rows_are_exactly_the_permitted_history": "proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(\n        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,\n    )\n        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),\n        decreases left.len() + right.len(),",
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
+  "crates/norn-api/src/wire_order_core.rs": {
+    "@specification": "e162b99366ba4390b96fd98893766a0617408a901ee3f2021a8046591d17c44d",
+    "between_frames": "r => ensures\n    forall|acts: Seq<Act>| orderly(acts) && #[trigger] phase.follows(acts)\n        ==> r == orderly(acts.push(Act::Framed { opcode: 8 })),",
+    "opened": "r => ensures\n    orderly(Seq::empty()),\n    r.follows(Seq::empty()),",
+    "proof:every_answer_has_its_own_request": "proof fn every_answer_has_its_own_request(acts: Seq<Act>, first: int, second: int)\n        requires\n            orderly(acts),\n            0 <= first < second < acts.len(),\n            acts[first] is Answered,\n            acts[second] is Answered || acts[second] is Upgraded,\n        ensures\n            exists|between: int| first < between < second && #[trigger] acts[between] is Began,",
+    "proof:nothing_follows_the_end": "proof fn nothing_follows_the_end(acts: Seq<Act>, end: int)\n        requires\n            orderly(acts),\n            0 <= end < acts.len(),\n            acts[end] is TurnedAway || acts[end] == (Act::Framed { opcode: 8 })\n                || acts[end] matches Act::Answered { last: true, .. },\n        ensures\n            end == acts.len() - 1,",
+    "proof:only_frames_follow_an_upgrade": "proof fn only_frames_follow_an_upgrade(acts: Seq<Act>, begins: int, later: int)\n        requires\n            orderly(acts),\n            0 <= begins < later < acts.len(),\n            acts[begins] is Upgraded || acts[begins] is Forwarded || acts[begins] is Framed,\n        ensures\n            acts[later] is Forwarded || acts[later] is Framed,\n        decreases later,",
+    "step": "r => ensures\n    forall|acts: Seq<Act>| orderly(acts) && #[trigger] phase.follows(acts) ==> {\n        &&& r is Some <==> orderly(acts.push(act))\n        &&& r matches Some(next) ==> next.follows(acts.push(act))\n    },",
+    "suits": "r => ensures\n    forall|acts: Seq<Act>| orderly(acts) && acts.len() > 0\n        && acts.last() == (Act::Arrived { asks_upgrade })\n        ==> r == orderly(#[trigger] acts.push(reply)),",
+    "upgraded": "r => ensures\n    orderly(seq![Act::Began, Act::Arrived { asks_upgrade: true }, Act::Upgraded]),\n    r.follows(seq![Act::Began, Act::Arrived { asks_upgrade: true }, Act::Upgraded]),"
+  },
   "crates/norn-api/src/ws_frame_core.rs": {
     "@specification": "a7f7750f51b3235ff072915d435c7da87539ee9d18dd1b7aaa4c80825864a0b6",
     "Written::bytes": "r => ensures r@ == self.text()",

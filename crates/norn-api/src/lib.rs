@@ -56,6 +56,10 @@ pub mod timer_service;
 pub mod uploads;
 pub mod view_routes;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod wire;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod wire_order_core;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod ws_frame;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 mod ws_frame_core;

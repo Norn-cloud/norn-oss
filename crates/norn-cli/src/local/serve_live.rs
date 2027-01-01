@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use norn_api::auth_lease::{AuthLease, LeaseEnd};
 use norn_api::http_server::PrincipalResolver;
-use norn_api::http_wire::{parse_query, single_header, synthetic_refusal};
+use norn_api::http_wire::{is_websocket_upgrade, parse_query, single_header, synthetic_refusal};
 pub(super) use norn_api::live::SUBSCRIBE_PATH;
 use norn_api::live::{
     CHANGES_PROTOCOL, Inbox, LiveRoom, LiveSession, MAX_PERSON_CONNECTIONS, Moment, Opened, Outbox,
@@ -111,11 +110,6 @@ pub(super) fn upgrade_required_response() -> HttpResponse {
         "live reads are a WebSocket",
         &format!("open a WebSocket with the {SNAPSHOTS_PROTOCOL} protocol"),
     )
-}
-
-pub(super) fn is_websocket_upgrade(headers: &BTreeMap<String, Vec<String>>) -> bool {
-    single_header(headers, "upgrade")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
 }
 
 pub(super) fn prepare_upgrade(
@@ -247,17 +241,12 @@ pub(super) fn open_live_socket(
             "close an existing live socket before opening another",
         ));
     };
-    let proto_line = protocol.map_or_else(String::new, |protocol| {
-        format!("sec-websocket-protocol: {protocol}\r\n")
-    });
-    let head = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n{proto_line}\r\n"
-    );
     Ok(Seated {
         seat,
         inbox,
         outbox,
-        head,
+        accept,
+        protocol,
     })
 }
 

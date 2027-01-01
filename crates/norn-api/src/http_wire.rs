@@ -19,6 +19,12 @@ pub fn single_header<'a>(
         .map(String::as_str)
 }
 
+#[must_use]
+pub fn is_websocket_upgrade(headers: &BTreeMap<String, Vec<String>>) -> bool {
+    single_header(headers, "upgrade")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
+}
+
 pub fn parse_query(raw: &str) -> Result<BTreeMap<String, String>, String> {
     let mut map = BTreeMap::new();
     if raw.is_empty() {

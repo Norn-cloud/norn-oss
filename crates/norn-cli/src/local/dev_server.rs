@@ -19,9 +19,7 @@ use super::boot_dev_cell;
 use super::dev_auth::DevAuth;
 use super::pack::PackInput;
 use super::serve::{contained, log};
-use super::serve_live::{
-    LiveHub, SUBSCRIBE_PATH, is_websocket_upgrade, open_live_socket, upgrade_required_response,
-};
+use super::serve_live::{LiveHub, SUBSCRIBE_PATH, open_live_socket, upgrade_required_response};
 use super::serve_wal::WalCheckpointer;
 
 pub(super) use norn_api::http_server::wall_clock_ms;
@@ -370,10 +368,7 @@ fn answer_job(job: Job, ctx: &ConnectionCtx<'_>) {
         let _advanced = ctx.cell.advance_clock_to(now_ms);
     }
     let request = &job.request;
-    let opens = request.path == SUBSCRIBE_PATH
-        && request.method == "GET"
-        && is_websocket_upgrade(&request.headers);
-    let reply = if opens {
+    let reply = if job.asks_live() {
         open_live_socket((ctx.cell, &ctx.live_hub), request).map_or_else(Reply::Answer, Reply::Live)
     } else {
         let routed = (ctx.hooks.dispatch)(request);
@@ -382,9 +377,7 @@ fn answer_job(job: Job, ctx: &ConnectionCtx<'_>) {
         }
         Reply::Answer(routed.response)
     };
-    if let Err(Reply::Live(unheard)) = job.reply.send(reply) {
-        unheard.inbox.end(1000, "done");
-    }
+    job.answer(reply);
 }
 
 pub(super) fn commit_observed(

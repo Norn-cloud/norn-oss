@@ -10,7 +10,7 @@ use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::upgrade::downcast;
 use norn_api::live::{CHANGES_PROTOCOL, MAX_MESSAGE, SUBSCRIBE_PATH};
 use norn_api::scope::CellScope;
-use norn_api::ws_relay::{self, Links, Longest, say_hello};
+use norn_api::ws_relay::{self, Greeted, Links, Longest, say_hello};
 use rivetkit::client::RawWebSocket;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
@@ -33,7 +33,7 @@ const SILENT_FOR: Duration = Duration::from_secs(90);
 type Browser = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 
 enum Link {
-    Plain(TcpStream),
+    Plain(Greeted),
     Framed(Box<RawWebSocket>),
 }
 
@@ -96,8 +96,7 @@ pub(crate) async fn relay(
             link.set_nodelay(true).ok()?;
             let link = TcpStream::from_std(link.as_fd().try_clone_to_owned().ok()?.into()).ok()?;
             drop(cell);
-            say_hello(&link, &hello).await.ok()?;
-            return Some(Link::Plain(link));
+            return say_hello(link, &hello).await.ok().map(Link::Plain);
         }
         if let MaybeTlsStream::Rustls(link) = cell.get_ref() {
             link.get_ref().0.set_nodelay(true).ok()?;
@@ -128,7 +127,7 @@ pub(crate) async fn relay(
                     return;
                 }
                 Err(upgraded) => {
-                    let link = MaybeTlsStream::Plain(cell);
+                    let link = MaybeTlsStream::Plain(cell.into_stream());
                     let cell = WebSocketStream::from_raw_socket(link, Role::Client, None).await;
                     (upgraded, cell)
                 }

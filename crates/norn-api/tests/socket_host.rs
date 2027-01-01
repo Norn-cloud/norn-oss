@@ -162,7 +162,7 @@ fn work(jobs: &Receiver<Job>) {
     while let Ok(job) = jobs.recv() {
         let (method, path, person, body) = heard(&job.request);
         let says = format!("{method} {path} {person} {body}");
-        let _heard = job.reply.send(Reply::Answer(HttpResponse::json(200, says)));
+        job.answer(Reply::Answer(HttpResponse::json(200, says)));
     }
 }
 

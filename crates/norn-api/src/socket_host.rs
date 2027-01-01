@@ -1,4 +1,4 @@
-use std::io::{self, ErrorKind, IoSlice, Write as _};
+use std::io::{self, IoSlice};
 use std::net::TcpListener as StdListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,11 +11,14 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use crate::auth_lease::AuthLease;
 use crate::http_wire::{
-    Arrived, Progress, RequestReader, request_timeout_response, response_head, synthetic_refusal,
+    Arrived, Progress, RequestReader, is_websocket_upgrade, request_timeout_response,
+    synthetic_refusal,
 };
-use crate::live::{Frame, Inbox, MAX_MESSAGE, Next, Outbox};
+use crate::live::{Frame, Inbox, MAX_MESSAGE, Next, Outbox, SUBSCRIBE_PATH};
 use crate::runtime::{HttpRequest, HttpResponse};
-use crate::socket_io::{read_some, write_all};
+use crate::socket_io::read_some;
+use crate::wire::{Pen, Wire};
+use crate::wire_order_core::Act;
 use crate::ws_frame::{BINARY, CLOSE, Ending, Messages, PONG, Said, TEXT};
 
 pub const MOST_REQUESTS: usize = 256;
@@ -39,7 +42,8 @@ pub struct Seated {
     pub seat: u64,
     pub inbox: Arc<Inbox>,
     pub outbox: Arc<Outbox>,
-    pub head: String,
+    pub accept: String,
+    pub protocol: Option<&'static str>,
 }
 
 pub enum Reply {
@@ -50,7 +54,33 @@ pub enum Reply {
 pub struct Job {
     pub request: HttpRequest,
     pub expires: std::time::Instant,
-    pub reply: oneshot::Sender<Reply>,
+    asks_live: bool,
+    reply: oneshot::Sender<Reply>,
+}
+
+impl Job {
+    #[must_use]
+    pub const fn asks_live(&self) -> bool {
+        self.asks_live
+    }
+
+    pub fn answer(self, reply: Reply) {
+        let act = match &reply {
+            Reply::Answer(response) => Act::Answered {
+                status: response.status,
+                last: false,
+            },
+            Reply::Live(_) => Act::Upgraded,
+        };
+        let unsent = if crate::wire_order_core::suits(self.asks_live, act) {
+            self.reply.send(reply).err()
+        } else {
+            Some(reply)
+        };
+        if let Some(Reply::Live(unheard)) = unsent {
+            unheard.inbox.end(1000, "done");
+        }
+    }
 }
 
 pub struct Host<F> {
@@ -87,24 +117,10 @@ fn busy() -> HttpResponse {
     )
 }
 
-async fn answer(stream: &TcpStream, response: &HttpResponse, keeps_open: bool) -> io::Result<()> {
-    let (head, body) = response_head(response, keeps_open);
-    let mut parts = [IoSlice::new(head.as_bytes()), IoSlice::new(body.as_bytes())];
-    write_all(stream, &mut parts, WRITE_WITHIN).await
-}
-
-async fn write_frame(
-    stream: &TcpStream,
-    opcode: u8,
-    [first, second]: [IoSlice<'_>; 2],
-) -> io::Result<()> {
-    let length = first.len().saturating_add(second.len());
-    let head = u64::try_from(length)
-        .ok()
-        .and_then(|length| crate::ws_frame_core::write_head(true, opcode, length))
-        .ok_or(ErrorKind::InvalidInput)?;
-    let mut parts = [IoSlice::new(head.bytes()), first, second];
-    write_all(stream, &mut parts, WRITE_WITHIN).await
+fn asks_live(request: &HttpRequest) -> bool {
+    request.method == "GET"
+        && request.path == SUBSCRIBE_PATH
+        && is_websocket_upgrade(&request.headers)
 }
 
 enum Heard {
@@ -171,7 +187,7 @@ impl<F: Floor> Host<F> {
 
     async fn next_request(
         &self,
-        stream: &TcpStream,
+        wire: &mut Wire,
         early: &mut Vec<u8>,
         patience: Duration,
     ) -> Result<Option<(Arrived, Turn, Instant)>, HttpResponse> {
@@ -182,10 +198,10 @@ impl<F: Floor> Host<F> {
         loop {
             let began = reader.is_some();
             let heard = if early.is_empty() {
-                match read_some(stream, |bytes| hear(&mut reader, early, bytes)) {
-                    Ok(Some(heard)) => heard?,
+                match read_some(wire.stream(), |bytes| hear(&mut reader, early, bytes)) {
+                    Ok(Some(heard)) => heard,
                     Ok(None) => {
-                        match timeout_at(expires, stream.readable()).await {
+                        match timeout_at(expires, wire.stream().readable()).await {
                             Ok(Ok(())) => {}
                             Err(_late) if began => return Err(request_timeout_response()),
                             Ok(Err(_)) | Err(_) => return Ok(None),
@@ -196,8 +212,12 @@ impl<F: Floor> Host<F> {
                 }
             } else {
                 let held = std::mem::take(early);
-                hear(&mut reader, early, &held)?
+                hear(&mut reader, early, &held)
             };
+            if !began && reader.is_some() && wire.pen().heard(Act::Began).is_err() {
+                return Ok(None);
+            }
+            let heard = heard?;
             let now = Instant::now();
             if !began {
                 expires = now.checked_add(REQUEST_WITHIN).unwrap_or(now);
@@ -228,22 +248,31 @@ impl<F: Floor> Host<F> {
     }
 
     async fn converse(self: Arc<Self>, stream: TcpStream, _place: OwnedSemaphorePermit) {
+        let mut wire = Wire::opened(stream);
         let mut early = Vec::new();
         let mut patience = REQUEST_WITHIN;
         loop {
-            let next = self.next_request(&stream, &mut early, patience).await;
+            let next = self.next_request(&mut wire, &mut early, patience).await;
             let (arrived, turn, expires) = match next {
                 Ok(Some(next)) => next,
                 Ok(None) => return,
                 Err(refusal) => {
-                    let _told = answer(&stream, &refusal, false).await;
+                    let _told = wire.pen().answer(&refusal, false, WRITE_WITHIN).await;
                     return;
                 }
             };
             patience = IDLE_FOR;
             let (reply, replied) = oneshot::channel();
+            let asks_live = asks_live(&arrived.request);
+            let act = Act::Arrived {
+                asks_upgrade: asks_live,
+            };
+            if wire.pen().heard(act).is_err() {
+                return;
+            }
             let job = Job {
                 request: arrived.request,
+                asks_live,
                 expires: expires.into_std(),
                 reply,
             };
@@ -258,7 +287,7 @@ impl<F: Floor> Host<F> {
                     let keeps_open = arrived.keeps_open
                         && !self.stopping.load(Ordering::Acquire)
                         && response.status != 503;
-                    let told = answer(&stream, &response, keeps_open).await;
+                    let told = wire.pen().answer(&response, keeps_open, WRITE_WITHIN).await;
                     if told.is_err() || !keeps_open {
                         return;
                     }
@@ -269,21 +298,17 @@ impl<F: Floor> Host<F> {
                         return;
                     };
                     drop(turn);
-                    self.carry(&stream, early, &seated).await;
+                    self.carry(&mut wire, early, &seated).await;
                     return;
                 }
             }
         }
     }
 
-    async fn carry(&self, stream: &TcpStream, early: Vec<u8>, seated: &Seated) {
-        let head = write_all(
-            stream,
-            &mut [IoSlice::new(seated.head.as_bytes())],
-            WRITE_WITHIN,
-        )
-        .await;
-        if head.is_err() {
+    async fn carry(&self, wire: &mut Wire, early: Vec<u8>, seated: &Seated) {
+        let (stream, mut pen) = wire.split();
+        let head = (seated.accept.as_str(), seated.protocol);
+        if pen.upgrade(head, WRITE_WITHIN).await.is_err() {
             return;
         }
         let reading = async {
@@ -292,24 +317,25 @@ impl<F: Floor> Host<F> {
             std::future::pending::<()>().await;
         };
         tokio::select! {
-            _written = self.speak(stream, seated) => {}
+            _written = self.speak(pen, seated) => {}
             () = reading => {}
         }
     }
 
-    async fn speak(&self, stream: &TcpStream, seated: &Seated) -> io::Result<()> {
+    async fn speak(&self, mut pen: Pen<'_>, seated: &Seated) -> io::Result<()> {
         loop {
             let next = seated.outbox.wait(|lease| self.floor.stands(lease)).await;
             match next {
                 Next::Pong(payload) => {
-                    write_frame(stream, PONG, [IoSlice::new(&payload), IoSlice::new(&[])]).await?;
+                    let parts = [IoSlice::new(&payload), IoSlice::new(&[])];
+                    pen.frame(PONG, parts, WRITE_WITHIN).await?;
                 }
                 Next::Frame(frame) => {
                     let opcode = match &frame {
                         Frame::Text { .. } => TEXT,
                         Frame::Packed { .. } => BINARY,
                     };
-                    write_frame(stream, opcode, frame.slices()).await?;
+                    pen.frame(opcode, frame.slices(), WRITE_WITHIN).await?;
                     if seated.outbox.has_room_again() {
                         self.floor.has_room(seated.seat);
                     }
@@ -319,7 +345,7 @@ impl<F: Floor> Host<F> {
                     let reason = reason.get(..LONGEST_REASON).unwrap_or(reason);
                     let code = code.to_be_bytes();
                     let parts = [IoSlice::new(&code), IoSlice::new(reason)];
-                    return write_frame(stream, CLOSE, parts).await;
+                    return pen.frame(CLOSE, parts, WRITE_WITHIN).await;
                 }
             }
         }
@@ -442,10 +468,8 @@ pub fn serve<F: Floor>(
             let _nodelay = stream.set_nodelay(true);
             if let Ok(place) = Arc::clone(&host.connections).try_acquire_owned() {
                 let _talking = tokio::spawn(Arc::clone(&host).converse(stream, place));
-            } else if let Ok(mut stream) = stream.into_std() {
-                let response = busy();
-                let (head, body) = response_head(&response, false);
-                let _told = stream.write(format!("{head}{body}").as_bytes());
+            } else {
+                let _told = Wire::opened(stream).pen().turn_away(&busy()).await;
             }
         }
         host.stopping.store(true, Ordering::Release);

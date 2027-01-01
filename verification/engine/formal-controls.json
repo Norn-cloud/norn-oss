@@ -2833,6 +2833,134 @@
       "function": "gathered",
       "before": "if total <= limit { Some(total) } else { None }",
       "after": "if total <= limit { usize::try_from(more).ok() } else { None }"
+    },
+    {
+      "name": "answer-again-before-the-request-arrives",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "last: true }) if status >= 200 => Place::Over",
+      "after": "last: _ }) if status >= 200 => Place::Over"
+    },
+    {
+      "name": "owe-an-answer-twice",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "} else {\n                Place::Waiting",
+      "after": "} else {\n                Place::Owing { asks_upgrade: false }"
+    },
+    {
+      "name": "keep-writing-after-the-last-answer",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "if last {\n                Place::Over",
+      "after": "if last {\n                Place::Waiting"
+    },
+    {
+      "name": "answer-with-an-upgrade-status",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "Act::Answered { status, last }) if status >= 200",
+      "after": "Act::Answered { status, last }) if status >= 100"
+    },
+    {
+      "name": "upgrade-without-being-asked",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "(Place::Owing { asks_upgrade: true }, Act::Upgraded)",
+      "after": "(Place::Owing { .. }, Act::Upgraded)"
+    },
+    {
+      "name": "pretend-an-upgrade-was-asked",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "=> Place::Owing { asks_upgrade }",
+      "after": "=> Place::Owing { asks_upgrade: true }"
+    },
+    {
+      "name": "write-a-frame-inside-a-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "if midway {\n                Place::Midway",
+      "after": "if midway {\n                Place::Live { forwards: true }"
+    },
+    {
+      "name": "write-after-a-closing-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "Act::Framed { opcode: 8 }) => Place::Over",
+      "after": "Act::Framed { opcode: 8 }) => Place::Live { forwards: true }"
+    },
+    {
+      "name": "write-own-data-between-forwarded-data",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "if opcode > 8 || !forwards",
+      "after": "if opcode > 0 || !forwards"
+    },
+    {
+      "name": "forget-that-data-was-forwarded",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "Place::Live { forwards: true }",
+      "after": "Place::Live { forwards: false }"
+    },
+    {
+      "name": "turn-away-after-an-answer",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "(Place::New, Act::TurnedAway)",
+      "after": "(Place::New | Place::Waiting, Act::TurnedAway)"
+    },
+    {
+      "name": "read-a-request-after-an-upgrade",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "(Place::New | Place::Waiting, Act::Began)",
+      "after": "(Place::New | Place::Waiting | Place::Live { .. }, Act::Began)"
+    },
+    {
+      "name": "close-inside-a-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "between_frames",
+      "before": "matches!(phase.place, Place::Live { .. })",
+      "after": "matches!(phase.place, Place::Live { .. } | Place::Midway)"
+    },
+    {
+      "name": "accept-any-reply-to-an-upgrade",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "suits",
+      "before": "step(owing, reply).is_some()",
+      "after": "asks_upgrade || step(owing, reply).is_some()"
+    },
+    {
+      "name": "start-as-if-already-answered",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "opened",
+      "before": "place: Place::New",
+      "after": "place: Place::Waiting"
+    },
+    {
+      "name": "start-as-if-already-forwarding",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "upgraded",
+      "before": "place: Place::Live { forwards: false }",
+      "after": "place: Place::Live { forwards: true }"
     }
   ],
   "bridges": {

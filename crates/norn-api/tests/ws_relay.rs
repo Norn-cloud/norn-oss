@@ -76,13 +76,14 @@ fn a_lane_passes_each_message_unchanged_and_keeps_control_frames(tc: hegel::Test
         let (now, later) = rest.split_at(size);
         rest = later;
         let passing = lane.pass(now);
+        let midway = passing.midway;
         passed.extend(passing.onward);
         answered = passing.pong.or(answered);
         ended = passing.ends;
         let mut frames = FrameReader::new(masked);
         let mut all = passed.as_slice();
         while frames.read(&mut all).unwrap().is_some() {}
-        assert_eq!(lane.is_midway(), !frames.is_between_frames());
+        assert_eq!(midway, !frames.is_between_frames());
     }
     assert_eq!((passed, answered, ended), (onward, pong, ends));
 }
