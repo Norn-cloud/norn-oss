@@ -1811,3 +1811,85 @@ jobs:
               echo "::notice title=CI duration::$((elapsed - 120))s over target. Review the slowest tasks in the job summaries."
             fi
           fi
+  publish-pairs:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      BEFORE: 83981c5163fbadfd8ffccc1cd7483fe799e1f89b
+      AFTER: b771fca21eb20dd29da95c096a9712d64a87879e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b771fca21eb20dd29da95c096a9712d64a87879e
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Build both revisions with the standard release profile
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BEFORE"
+          test "$(git rev-parse HEAD)" = "$AFTER"
+          git diff --exit-code "$BEFORE" "$AFTER" -- Cargo.lock .cargo/config.toml benchmarks/performance/measure.mjs
+          mkdir -p "$RUNNER_TEMP/pairs"
+          lscpu > "$RUNNER_TEMP/pairs/cpu"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          test -x /usr/bin/time || sudo apt-get install -y time
+          rustc --version > "$RUNNER_TEMP/pairs/rust"
+          bun --version > "$RUNNER_TEMP/pairs/bun"
+          for label in BEFORE AFTER; do
+            git switch --detach "${!label}"
+            git diff --exit-code
+            git rev-parse HEAD > "$RUNNER_TEMP/pairs/$label.rev"
+            cargo build --locked --release -p norn-cli --bin norn
+            mkdir -p "$RUNNER_TEMP/$label"
+            cp target/release/norn "$RUNNER_TEMP/$label/norn"
+            sha256sum "$RUNNER_TEMP/$label/norn" > "$RUNNER_TEMP/pairs/$label.sha256"
+          done
+          if cmp -s "$RUNNER_TEMP/BEFORE/norn" "$RUNNER_TEMP/AFTER/norn"; then exit 1; fi
+      - name: Alternate release binaries on the unmodified benchmark
+        run: |
+          set -euo pipefail
+          for pair in {1..8}; do
+            order="BEFORE AFTER"
+            if (( pair % 2 == 0 )); then order="AFTER BEFORE"; fi
+            for label in $order; do
+              file="$RUNNER_TEMP/pairs/$pair-$label.json"
+              bun benchmarks/performance/measure.mjs "$RUNNER_TEMP/$label/norn" 128 > "$file"
+              jq -e '.publish.publications == 10 and .publish.settledPrivateKiB > 0 and .publish.publishMs.n == 10' "$file"
+              echo "$pair $label $(jq -c '.publish | {idlePrivateKiB,peakPrivateKiB,settledPrivateKiB,settledRssKiB}' "$file")"
+            done
+          done
+          python3 - <<'PY' | tee "$RUNNER_TEMP/pairs/summary" >> "$GITHUB_STEP_SUMMARY"
+          import json,os,statistics
+          from pathlib import Path
+          path=Path(os.environ['RUNNER_TEMP'])/'pairs'
+          pairs=[[json.loads((path/f'{n}-{label}.json').read_text())['publish'] for label in ('BEFORE','AFTER')] for n in range(1,9)]
+          assert len({(row['modelSha256'],row['artifacts']) for pair in pairs for row in pair})==1
+          for metric in ('idlePrivateKiB','peakPrivateKiB','settledPrivateKiB','settledRssKiB','publishMs'):
+              def value(r):return r[metric]['p50'] if metric=='publishMs' else r[metric]
+              a,b=zip(*[(value(old),value(new)) for old,new in pairs])
+              d=[y-x for x,y in zip(a,b)]
+              print(metric,'before',a,'after',b,'medians',statistics.median(a),statistics.median(b),'paired differences',d,'median',statistics.median(d))
+          PY
+      - name: Compare allocator sensitivity separately
+        run: |
+          set -euo pipefail
+          for label in BEFORE AFTER AFTER BEFORE; do
+            file=$(mktemp "$RUNNER_TEMP/pairs/diagnostic-$label.XXXXXX")
+            MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0,tcache:false bun benchmarks/performance/measure.mjs "$RUNNER_TEMP/$label/norn" 128 > "$file"
+            jq -e '.publish.settledPrivateKiB' "$file"
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: publish-pairs
+          path: ${{ runner.temp }}/pairs
+          retention-days: 7
