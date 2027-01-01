@@ -11,6 +11,7 @@ use super::replay_core::{
 use super::{ActionCallRecord, call_identity};
 use crate::action_commit::ACTION_CALL_TYPE;
 use crate::action_commit::v2_exec::claim_key;
+use crate::action_commit::v2_exec::resolve::VacantSlot;
 use crate::cell_host::{CellCommit, CommitError, FactKey, FactMutation, FactVersion, FactWrite};
 use crate::commit::KeyScope;
 
@@ -43,11 +44,14 @@ fn identity<'a>(record: &'a ActionCallRecord, slot: &'a str) -> AuthorizedCall<'
 impl Publication {
     pub(super) fn capture(
         record: &ActionCallRecord,
-        idempotency_key: &str,
+        slot: &VacantSlot<'_>,
         delta: &ClaimDelta,
         rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
         types: KeyScope<'_>,
     ) -> Option<Box<Self>> {
+        if !slot.holds(record) {
+            return None;
+        }
         let sources = rows
             .values()
             .collect::<BTreeSet<_>>()
@@ -61,7 +65,7 @@ impl Publication {
             .collect::<Option<BTreeSet<String>>>()?;
         Some(Box::new(Self {
             record: record.clone(),
-            slot: format!("{}/{}", record.action_id, idempotency_key),
+            slot: slot.key().key.clone(),
             claims,
             sources,
         }))

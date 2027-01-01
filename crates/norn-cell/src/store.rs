@@ -892,6 +892,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     tail: RefCell<Option<LedgerHead>>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
+    pub(crate) shared_reads: RefCell<crate::read::SharedReads>,
     pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
     pub(crate) kept_tallies: RefCell<crate::kept_tally::KeptTallies>,
     pub(crate) earlier_markings: RefCell<EarlierMarkings>,
@@ -1282,6 +1283,7 @@ impl<E: SqlEngine> HostStore<E> {
             tail: RefCell::new(Some(LedgerHead::genesis())),
             verified_receipts: RefCell::default(),
             record_proofs: RefCell::default(),
+            shared_reads: RefCell::default(),
             kept_counts: RefCell::default(),
             kept_tallies: RefCell::default(),
             earlier_markings: RefCell::default(),
@@ -1638,6 +1640,7 @@ impl<E: SqlEngine> HostStore<E> {
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
         self.verifier()
             .with_record_proofs(&self.record_proofs)
+            .with_shared_reads(&self.shared_reads)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
     }
     #[must_use]
@@ -1649,6 +1652,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.law_checked.get()
     }
     pub fn shrink_memory(&self) {
+        self.shared_reads.take();
         self.conn.shrink_memory();
     }
 

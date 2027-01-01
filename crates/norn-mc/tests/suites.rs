@@ -78,6 +78,38 @@ fn resting_states_still_admit_outgoing_transitions() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn transitionless_lifecycle_with_missing_property_deadlocks() {
+    norn_testkit::finite::check_property([false, true], |has_field| {
+        let item = fixtures::obj("test.Job", "one");
+        let mut model = McModel::default();
+        let fields = if has_field {
+            vec![(
+                "status",
+                fixtures::states(&["open"]),
+                fixtures::enumv("open"),
+            )]
+        } else {
+            Vec::new()
+        };
+        model.types.insert(
+            item.object_type.clone(),
+            fixtures::ty(
+                norn_ir::ConsumptionMode::Unrestricted,
+                Some(fixtures::lifecycle("open", &[], &fixtures::edges(&[]))),
+                &fields,
+            ),
+        );
+        model
+            .initial
+            .insert(item, std::collections::BTreeMap::new());
+        assert_eq!(
+            compare(&model, FairnessMode::None).unwrap(),
+            Some((ViolationKind::Deadlock, Property::DeadlockFreedom))
+        );
+    });
+}
+
+#[test]
 fn undeclared_transition_destination_is_invalid() {
     let item = fixtures::obj("test.Job", "one");
     let mut model = McModel::default();
@@ -182,7 +214,8 @@ fn replay_checks_layout_and_preserves_domain_refusals() -> Result<(), Box<dyn st
 
 #[test]
 fn packed_swap_reads_the_old_state() {
-    let report = check(&swap(), &config(FairnessMode::None, false)).unwrap();
+    let model = swap();
+    let report = check(&model, &config(FairnessMode::None, false)).unwrap();
     assert_eq!(
         report.outcome,
         McOutcome::VerifiedBounded {
@@ -191,6 +224,52 @@ fn packed_swap_reads_the_old_state() {
         },
         "a write read an earlier write of the same step"
     );
+    let cell = fixtures::obj("test.Pair", "one");
+    let mut initial = norn_mc::McState::default();
+    let mut swapped = norn_mc::McState::default();
+    initial
+        .objects
+        .entry(cell.object_type.clone())
+        .or_default()
+        .insert(
+            cell.object_id.clone(),
+            norn_mc::Instance {
+                claim: norn_mc::ClaimStatus::Live,
+                clock: 0,
+                fields: std::collections::BTreeMap::from([
+                    (fixtures::prop("left"), FieldValue::Int(i64::MIN)),
+                    (fixtures::prop("right"), FieldValue::Int(i64::MAX)),
+                ]),
+            },
+        );
+    swapped.objects.entry(cell.object_type).or_default().insert(
+        cell.object_id,
+        norn_mc::Instance {
+            claim: norn_mc::ClaimStatus::Live,
+            clock: 0,
+            fields: std::collections::BTreeMap::from([
+                (fixtures::prop("left"), FieldValue::Int(i64::MAX)),
+                (fixtures::prop("right"), FieldValue::Int(i64::MIN)),
+            ]),
+        },
+    );
+    let trace = norn_mc::CounterexampleTrace {
+        kind: ViolationKind::Safety,
+        violated_property: Property::Law {
+            name: "conserved".into(),
+        },
+        initial,
+        steps: vec![norn_mc::TraceStep {
+            label: norn_mc::StepLabel::Action {
+                name: "swap".into(),
+            },
+            claim_delta: norn_ir::v2::claims::ClaimDelta::default(),
+            released: std::collections::BTreeSet::new(),
+            after: Some(swapped),
+        }],
+        lasso_start: None,
+    };
+    replay(&model, &trace).unwrap();
 }
 
 #[test]

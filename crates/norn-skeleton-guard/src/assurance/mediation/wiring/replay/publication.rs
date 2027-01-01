@@ -93,8 +93,8 @@ impl<'ast> Visit<'ast> for Probe {
 fn valid_finalize(file: &syn::File) -> Option<()> {
     let b = commit_checks_method(file, "finalize", "VersionsChecked")?;
     let aliased = local(b, "plan").is_some_and(|(_, e)| eq(e, "self.plan"));
-    let direct = "Publication::capture(self.plan.record, self.plan.idempotency_key, self.plan.delta, self.plan.rows, self.plan.types,).ok_or(V2Stop::DeltaDigestUnbound)?";
-    let plan = "Publication::capture(plan.record, plan.idempotency_key, plan.delta, plan.rows, plan.types,).ok_or(V2Stop::DeltaDigestUnbound)?";
+    let direct = "Publication::capture(self.plan.record, self.plan.slot, self.plan.delta, self.plan.rows, self.plan.types).ok_or(V2Stop::DeltaDigestUnbound)?";
+    let plan = "Publication::capture(plan.record, plan.slot, plan.delta, plan.rows, plan.types).ok_or(V2Stop::DeltaDigestUnbound)?";
     let captured =
         local(b, "publication").is_some_and(|(_, e)| eq(e, direct) || (aliased && eq(e, plan)));
     (probe(&b.stmts).3 == 0 && n_calls("capture", |c| c.visit_block(b)) == 1
@@ -113,7 +113,7 @@ fn valid_v2_exec(file: &syn::File) -> Option<()> {
         && c.args.len() == 3
         && matches!(c.args.first(), Some(syn::Expr::Reference(r)) if r.mutability.is_none()
             && matches!(r.expr.as_ref(), syn::Expr::Struct(p) if p.qself.is_none() && p.rest.is_none()
-                && single_segment_ident(&p.path, "V2CommitPlan") && field_eq(p, "idempotency_key", "&call.idempotency_key") && field_eq(p,"delta","&delta") && field_eq(p, "record", "&record") && field_eq(p, "rows", "&snapshot.0") && field_eq(p, "types", "KeyScope::Catalog(catalog)"))))
+                && single_segment_ident(&p.path, "V2CommitPlan") && field_eq(p, "slot", "&vacant") && field_eq(p,"delta","&delta") && field_eq(p, "record", "&record") && field_eq(p, "rows", "&snapshot.0") && field_eq(p, "types", "KeyScope::Catalog(catalog)"))))
     };
     let body_ok = |e: &syn::Expr| {
         call_ok(e)
@@ -121,7 +121,13 @@ fn valid_v2_exec(file: &syn::File) -> Option<()> {
     };
     let ok = n_calls("check_v2_commit_with_outcome", |c| c.visit_file(file)) == 1
         && n_calls("check_v2_commit", |c| c.visit_file(file)) == 0
-        && n_calls("check_v2_commit_with_declassify", |c| c.visit_file(file)) == 0;
+        && n_calls("check_v2_commit_with_declassify", |c| c.visit_file(file)) == 0
+        && local(body(file, "commit_v2_action")?, "slot").is_some_and(|(_, e)| {
+            eq(
+                e,
+                "CallSlot::of(&call.action.action_id, &call.idempotency_key)",
+            )
+        });
     (ok && matches!(local(body(file, "commit_v2_attempt")?, "plan")?, (_, syn::Expr::Closure(cl))
         if body_ok(&cl.body) || matches!(cl.body.as_ref(), syn::Expr::Block(b) if matches!(b.block.stmts.as_slice(), [syn::Stmt::Expr(e, None)] if body_ok(e)))))
     .then_some(())
@@ -189,7 +195,7 @@ fn valid_sqlite_host(file: &syn::File) -> Option<()> {
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
-    let cap = "Checks::finalize must capture plan.record, plan.idempotency_key, plan.delta and plan.rows via Publication::capture and native v2_exec must pass &call.idempotency_key";
+    let cap = "Checks::finalize must capture plan.record, plan.slot, plan.delta and plan.rows via Publication::capture and native v2_exec must pass the vacant slot of the action id and idempotency key";
     let host = "SqliteCell commit_v2 and commit_v2_owned_rows must propagate admission into commit_admitted and check publication with &commit and version_of(reader, key) before Proposed::new(&commit).check";
     let (c, e) = (parse(root, V2_COMMIT)?, parse(root, V2_EXEC)?);
     if valid_finalize(&c).is_none() || valid_v2_exec(&e).is_none() {
@@ -215,34 +221,30 @@ fn guards_v2_publication_capture_and_sqlite_handoff() {
         let mutant = s.replacen(old, new, 1);
         assert!(mutant != s && f(&parsed(&mutant)).is_none(), "{old}");
     };
-    bad(
-        commit,
-        "plan.idempotency_key,",
-        "&plan.record.turn,",
-        valid_finalize,
-    );
-    bad(
-        commit,
-        "            plan.rows,",
-        "            &BTreeMap::new(),",
-        valid_finalize,
-    );
-    bad(
-        commit,
-        "            plan.delta,",
-        "            &ClaimDelta::default(),",
-        valid_finalize,
-    );
+    let capture = "plan.record, plan.slot, plan.delta, plan.rows, plan.types";
+    for mutant in [
+        "plan.record, other.slot, plan.delta, plan.rows, plan.types",
+        "plan.record, plan.slot, &ClaimDelta::default(), plan.rows, plan.types",
+        "plan.record, plan.slot, plan.delta, &BTreeMap::new(), plan.types",
+    ] {
+        bad(commit, capture, mutant, valid_finalize);
+    }
     bad(
         exec,
-        "idempotency_key: &call.idempotency_key,",
-        "idempotency_key: &record.turn,",
+        "CallSlot::of(&call.action.action_id, &call.idempotency_key)",
+        "CallSlot::of(&call.action.action_id, &call.actor)",
         valid_v2_exec,
     );
     bad(
         exec,
-        "delta: &delta,",
-        "delta: &ClaimDelta::default(),",
+        "slot: &vacant,\n                record: &record,\n                authorize",
+        "slot: &other,\n                record: &record,\n                authorize",
+        valid_v2_exec,
+    );
+    bad(
+        exec,
+        "delta: &delta,\n                claim_reads",
+        "delta: &ClaimDelta::default(),\n                claim_reads",
         valid_v2_exec,
     );
     let pc = "admitted.check_publication(&commit, |key| {\n                    version_of(reader, key).map_err(CommitError::Host)\n                })?;";
