@@ -380,6 +380,13 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let charges = as_before(&mut desk, storage, draw(tc, 1..4_u64))?;
     assert!(is_older(&desk.path, storage)?);
     assert!(refusal(&desk)?.contains("norn cell convert"));
+    assert!(matches!(
+        crate::adopt_hosted_fork(
+            &NativeEngine::configured(keeps_its_log(&desk.path)?)?,
+            "hosted"
+        ),
+        Err(CellError::EngineUpgradeUnsupported { .. })
+    ));
 
     let idle = keeps_its_log(&desk.path)?;
     if full_log {

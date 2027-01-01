@@ -378,6 +378,7 @@ pub fn adopt_fork<E: SqlEngine>(engine: &E, pin: &ForkPin) -> Result<(), CellErr
 }
 
 pub fn adopt_hosted_fork<E: SqlEngine>(engine: &E, world: &str) -> Result<ForkPin, CellError> {
+    crate::engine_release::require_current(engine)?;
     let model = crate::Model::from_definitions(&[], &[])?;
     let base = copied_head(engine, &model)?;
     let (seq, hash) = crate::HostReader::new(engine, &model).ledger_tail()?;
