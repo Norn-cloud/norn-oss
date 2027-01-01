@@ -1097,6 +1097,106 @@ fn a_page_stays_open_only_while_its_reader_is_admitted(tc: hegel::TestCase) {
     }
 }
 
+#[hegel::test(crate::hegel_cases(100))]
+fn a_screen_hears_at_once_when_its_answer_may_no_longer_stay(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    cell.0.borrow_mut().named = true;
+    cell.0.borrow_mut().rows.extend((0..16).map(|id| Row {
+        id,
+        edits: 1,
+        readers: [0].into(),
+    }));
+    let reads = LiveReads::default();
+    let [mut changes, mut snapshots] = [CHANGES_PROTOCOL, SNAPSHOTS_PROTOCOL].map(|protocol| {
+        let actor = LocalActor::new(PEOPLE[0], vec![]);
+        LiveSession::admitted(Some(protocol), Some(actor), &cell).unwrap()
+    });
+    let told = |out: Vec<Outgoing>| -> Vec<Value> {
+        out.into_iter()
+            .map(|sent| match sent {
+                Outgoing::Message(text) => {
+                    serde_json::from_str::<Value>(&text.to_string()).unwrap()
+                }
+                other => panic!("unexpected {other:?}"),
+            })
+            .filter(|message| message["digest"].is_string())
+            .collect()
+    };
+    let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
+    let first = told(changes.receive(&reads, &cell, ask));
+    assert_eq!(first[0]["keep"], "device");
+    assert_eq!(told(snapshots.receive(&reads, &cell, ask)).len(), 1);
+    for _ in 0..tc.draw(crate::ints(1_usize, 8)) {
+        let (edited, marked) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let mut world = cell.0.borrow_mut();
+        let moved = world.marked != marked;
+        world.marked = marked;
+        world.rows[0].edits += u64::from(edited);
+        world.seq += 1;
+        drop(world);
+        reads.committed(&cell, None);
+        let heard = told(changes.refresh(&reads, &cell));
+        assert_eq!(heard.len(), usize::from(edited || moved), "{heard:?}");
+        for message in &heard {
+            assert_eq!(message["keep"], ["device", "memory"][usize::from(marked)]);
+            assert_eq!(message["type"], "change");
+            assert_eq!(message["ops"] == json!([]), !edited, "{message}");
+            assert_eq!(message["from"] == message["digest"], !edited, "{message}");
+        }
+        let heard = told(snapshots.refresh(&reads, &cell));
+        assert_eq!(heard.len(), usize::from(edited), "{heard:?}");
+    }
+}
+
+#[hegel::test(crate::hegel_cases(200))]
+fn a_read_that_asks_for_marks_is_not_followed(tc: hegel::TestCase) {
+    let written = |name: &str| -> String {
+        name.bytes()
+            .map(|byte| match tc.draw(crate::ints(0_u8, 2)) {
+                0 => format!("%{byte:02x}"),
+                1 => format!("%{byte:02X}"),
+                _ => char::from(byte).to_string(),
+            })
+            .collect()
+    };
+    let marked = format!("{}={}", written("seen"), written("true"));
+    let unmarked = format!("{}={}", written("seen"), written("false"));
+    let bare = written("seen");
+    let other = format!("{}=1", written("seem"));
+    let path = ["demo.Row", "demo.Row/r1"][tc.draw(crate::ints(0_usize, 1))];
+    let first = tc.draw(gs::booleans());
+    let kinds = [&marked, &unmarked, &bare, &other].map(|asked| {
+        let query = if first {
+            format!("{asked}&limit=50")
+        } else {
+            format!("limit=50&{asked}")
+        };
+        let cell = Cell(RefCell::default(), RefCell::default());
+        let ask = json!({
+            "type": "subscribe", "id": "s", "path": format!("/v1/objects/{path}?{query}"),
+        });
+        let out =
+            Screen::open(0, &cell)
+                .session
+                .receive(&LiveReads::default(), &cell, &ask.to_string());
+        let codes: Vec<Value> = out
+            .into_iter()
+            .map(|sent| match sent {
+                Outgoing::Message(text) => {
+                    serde_json::from_str::<Value>(&text.to_string()).unwrap()
+                }
+                other => panic!("unexpected {other:?}"),
+            })
+            .filter(|message| message["type"] == "refused")
+            .map(|message| message["code"].clone())
+            .collect();
+        assert_eq!(*cell.1.borrow() > 0, codes.is_empty(), "{query}");
+        codes
+    });
+    let refused = vec![json!("live.not_subscribable")];
+    assert_eq!(kinds, [refused.clone(), refused.clone(), refused, vec![]]);
+}
+
 const FOLLOWED: [&str; 2] = ["demo.Row", "demo.Other"];
 
 #[derive(Default)]
@@ -1273,106 +1373,6 @@ fn a_look_shows_every_save_of_a_batch_and_reads_no_other_page(tc: hegel::TestCas
         })
         .collect();
     follow_saves(&steps);
-}
-
-#[hegel::test(crate::hegel_cases(100))]
-fn a_screen_hears_at_once_when_its_answer_may_no_longer_stay(tc: hegel::TestCase) {
-    let cell = Cell(RefCell::default(), RefCell::default());
-    cell.0.borrow_mut().named = true;
-    cell.0.borrow_mut().rows.extend((0..16).map(|id| Row {
-        id,
-        edits: 1,
-        readers: [0].into(),
-    }));
-    let reads = LiveReads::default();
-    let [mut changes, mut snapshots] = [CHANGES_PROTOCOL, SNAPSHOTS_PROTOCOL].map(|protocol| {
-        let actor = LocalActor::new(PEOPLE[0], vec![]);
-        LiveSession::admitted(Some(protocol), Some(actor), &cell).unwrap()
-    });
-    let told = |out: Vec<Outgoing>| -> Vec<Value> {
-        out.into_iter()
-            .map(|sent| match sent {
-                Outgoing::Message(text) => {
-                    serde_json::from_str::<Value>(&text.to_string()).unwrap()
-                }
-                other => panic!("unexpected {other:?}"),
-            })
-            .filter(|message| message["digest"].is_string())
-            .collect()
-    };
-    let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
-    let first = told(changes.receive(&reads, &cell, ask));
-    assert_eq!(first[0]["keep"], "device");
-    assert_eq!(told(snapshots.receive(&reads, &cell, ask)).len(), 1);
-    for _ in 0..tc.draw(crate::ints(1_usize, 8)) {
-        let (edited, marked) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
-        let mut world = cell.0.borrow_mut();
-        let moved = world.marked != marked;
-        world.marked = marked;
-        world.rows[0].edits += u64::from(edited);
-        world.seq += 1;
-        drop(world);
-        reads.committed(&cell, None);
-        let heard = told(changes.refresh(&reads, &cell));
-        assert_eq!(heard.len(), usize::from(edited || moved), "{heard:?}");
-        for message in &heard {
-            assert_eq!(message["keep"], ["device", "memory"][usize::from(marked)]);
-            assert_eq!(message["type"], "change");
-            assert_eq!(message["ops"] == json!([]), !edited, "{message}");
-            assert_eq!(message["from"] == message["digest"], !edited, "{message}");
-        }
-        let heard = told(snapshots.refresh(&reads, &cell));
-        assert_eq!(heard.len(), usize::from(edited), "{heard:?}");
-    }
-}
-
-#[hegel::test(crate::hegel_cases(200))]
-fn a_read_that_asks_for_marks_is_not_followed(tc: hegel::TestCase) {
-    let written = |name: &str| -> String {
-        name.bytes()
-            .map(|byte| match tc.draw(crate::ints(0_u8, 2)) {
-                0 => format!("%{byte:02x}"),
-                1 => format!("%{byte:02X}"),
-                _ => char::from(byte).to_string(),
-            })
-            .collect()
-    };
-    let marked = format!("{}={}", written("seen"), written("true"));
-    let unmarked = format!("{}={}", written("seen"), written("false"));
-    let bare = written("seen");
-    let other = format!("{}=1", written("seem"));
-    let path = ["demo.Row", "demo.Row/r1"][tc.draw(crate::ints(0_usize, 1))];
-    let first = tc.draw(gs::booleans());
-    let kinds = [&marked, &unmarked, &bare, &other].map(|asked| {
-        let query = if first {
-            format!("{asked}&limit=50")
-        } else {
-            format!("limit=50&{asked}")
-        };
-        let cell = Cell(RefCell::default(), RefCell::default());
-        let ask = json!({
-            "type": "subscribe", "id": "s", "path": format!("/v1/objects/{path}?{query}"),
-        });
-        let out =
-            Screen::open(0, &cell)
-                .session
-                .receive(&LiveReads::default(), &cell, &ask.to_string());
-        let codes: Vec<Value> = out
-            .into_iter()
-            .map(|sent| match sent {
-                Outgoing::Message(text) => {
-                    serde_json::from_str::<Value>(&text.to_string()).unwrap()
-                }
-                other => panic!("unexpected {other:?}"),
-            })
-            .filter(|message| message["type"] == "refused")
-            .map(|message| message["code"].clone())
-            .collect();
-        assert_eq!(*cell.1.borrow() > 0, codes.is_empty(), "{query}");
-        codes
-    });
-    let refused = vec![json!("live.not_subscribable")];
-    assert_eq!(kinds, [refused.clone(), refused.clone(), refused, vec![]]);
 }
 
 #[hegel::test(crate::hegel_cases(200))]
