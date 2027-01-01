@@ -98,7 +98,7 @@ The guard compares [formal-controls.json](formal-controls.json) with the base by
 
 - A control keeps its name, law and module. It may test another function only when the module no longer declares the old one.
 - Its `before` and `after` may change only when the old edit no longer applies to the source. The new edit has to apply and can't repeat another control of that module.
-- A handoff or local composition keeps its `path`, `link`, `failure_kind`, queries and query modes. Its faults follow the same rule for edits.
+- A handoff or local composition keeps its `path`, `link`, `failure_kind`, queries and query modes. Each fault keeps its query and its target function, even if that function is renamed. Faults follow the same rule for edits, where a new edit can't repeat another fault of its query.
 - A control leaves only with its retired module, and a handoff or composition only with its retired path. Removing a control from a module that stays, including by a revert, needs a reviewed change to the guard.
 
 ## Retiring a surface

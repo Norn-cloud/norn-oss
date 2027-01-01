@@ -390,6 +390,9 @@ mod tests {
             );
         }
 
+        let unreadable = |path: &str| Ok(format!("{}\n}}\n", source(path)?));
+        assert!(compare(&old, &renamed, &none, unreadable).is_err());
+
         let mut without = old.clone();
         without.controls.retain(|case| case.module != module);
         let count = old.controls.len().saturating_sub(without.controls.len());
