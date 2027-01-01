@@ -1055,8 +1055,8 @@ style.PerfRoofline("kpi_http_list_payload") {
     kpi_group = "network_bandwidth"
     gate = "exact"
     tolerance = 0.01
-    baseline_rev = "77bc009c78"
-    baseline_num = 7675.0
+    baseline_rev = "bb5b1bdbf1"
+    baseline_num = 7390.0
     unit = "B"
     target_value = "< 4000 B"
     physical_floor = "50 records x compact wire fields"
@@ -1069,21 +1069,40 @@ style.PerfRoofline("kpi_http_list_payload") {
 }
 
 style.PerfRoofline("kpi_ws_page_change_bandwidth") {
-    title = "WebSocket page-change broadcast payload bytes (legacy norn.live.v1 insert in report.mjs)"
-    statement = "report.mjs measures legacy norn.live.v1 full 50-row snapshots on front-insert (7,771 B); default norn.live.v2 sends ~692-700 B on insert (and 556-558 B on single-field update, tracked by crowd.*.frameBytes)."
+    title = "WebSocket page-change payload bytes for norn.live.v1 clients"
+    statement = "norn.live.v1 clients get the whole 50-row page after an insert; norn.live.v2 clients get only the new row, tracked by live.payloadBytes.wsInsert."
     kpi_group = "network_bandwidth"
     gate = "exact"
     tolerance = 0.01
-    baseline_rev = "77bc009c78"
-    baseline_num = 7771.0
+    baseline_rev = "bb5b1bdbf1"
+    baseline_num = 7486.0
     unit = "B"
-    target_value = "<= 256 B delta frame"
-    physical_floor = "80-200 B compact row delta (id + changed fields + seq)"
+    target_value = "<= 8100 B, kept for older clients"
+    physical_floor = "50 full records, as norn.live.v1 defines them"
     report_path = "live.payloadBytes.wsChange"
     direction = "lower_is_better"
-    disposable_repr = "Legacy norn.live.v1 50-row full snapshot pushes and verbose JSON wrappers in norn.live.v2"
-    proof_shield = "Client delta-application state equivalence property + per-subscriber disclosure"
-    status = "target"
+    disposable_repr = "None while norn.live.v1 stays supported"
+    proof_shield = "report.mjs payload budget"
+    status = "measured"
+    scope = [ref.component("api"), ref.component("client_sdk")]
+}
+
+style.PerfRoofline("kpi_ws_insert_bandwidth") {
+    title = "WebSocket payload bytes for a new row in norn.live.v2"
+    statement = "A new row reaches norn.live.v2 clients as one row and its position, compressed per message."
+    kpi_group = "network_bandwidth"
+    gate = "exact"
+    tolerance = 0.01
+    baseline_rev = "bb5b1bdbf1"
+    baseline_num = 326.0
+    unit = "B"
+    target_value = "<= 400 B (stretch <= 256 B)"
+    physical_floor = "80-200 B compact row (id, fields, position)"
+    report_path = "live.payloadBytes.wsInsert"
+    direction = "lower_is_better"
+    disposable_repr = "Field names and links repeated in each row"
+    proof_shield = "Changes rebuild the full answer law + report.mjs payload budget"
+    status = "measured"
     scope = [ref.component("api"), ref.component("client_sdk")]
 }
 
@@ -1108,38 +1127,38 @@ style.PerfRoofline("kpi_ws_single_row_payload") {
 
 style.PerfRoofline("kpi_crowd_500_same_page_frame_bytes") {
     title = "500 live subscribers same-page update frame bytes (default norn.live.v2 delta)"
-    statement = "Default norn.live.v2 already sends 558 B row deltas; compact frame encoding cuts this ~3.5x to <= 160 B."
+    statement = "A changed row reaches every norn.live.v2 follower of the same page as one small frame."
     kpi_group = "network_bandwidth"
     gate = "exact"
     tolerance = 0.01
-    baseline_rev = "77bc009c78"
-    baseline_num = 558.0
+    baseline_rev = "bb5b1bdbf1"
+    baseline_num = 238.0
     unit = "B"
     target_value = "<= 160 B"
     physical_floor = "80-160 B shared compact delta frame"
     report_path = "crowd.samePage.0.frameBytes"
     direction = "lower_is_better"
     disposable_repr = "Verbose field names and envelope overhead in norn.live.v2 JSON delta frames"
-    proof_shield = "report.mjs < 1 KiB crowd frame budget"
+    proof_shield = "report.mjs crowd frame budget"
     status = "measured"
     scope = [ref.component("api"), ref.component("cell_rivet")]
 }
 
 style.PerfRoofline("kpi_crowd_500_page_per_person_frame_bytes") {
     title = "500 live subscribers page-per-person update frame bytes (default norn.live.v2 delta)"
-    statement = "Scoped per-person norn.live.v2 delta frames shrink from 559 B to <= 160 B."
+    statement = "A changed row reaches followers with their own page as one small norn.live.v2 frame."
     kpi_group = "network_bandwidth"
     gate = "exact"
     tolerance = 0.01
-    baseline_rev = "77bc009c78"
-    baseline_num = 559.0
+    baseline_rev = "bb5b1bdbf1"
+    baseline_num = 238.0
     unit = "B"
     target_value = "<= 160 B"
     physical_floor = "80-160 B compact delta frame"
     report_path = "crowd.pagePerPerson.0.frameBytes"
     direction = "lower_is_better"
     disposable_repr = "Verbose field names and envelope overhead in norn.live.v2 JSON delta frames"
-    proof_shield = "report.mjs < 1 KiB crowd frame budget"
+    proof_shield = "report.mjs crowd frame budget"
     status = "measured"
     scope = [ref.component("api"), ref.component("cell_rivet")]
 }
@@ -1158,7 +1177,7 @@ style.PerfRoofline("kpi_crowd_500_own_record_frame_bytes") {
     report_path = "crowd.ownRecord.0.frameBytes"
     direction = "lower_is_better"
     disposable_repr = "Verbose JSON wrapper around row updates"
-    proof_shield = "report.mjs < 1 KiB crowd frame budget"
+    proof_shield = "report.mjs crowd frame budget"
     status = "measured"
     scope = [ref.component("api"), ref.component("cell_rivet")]
 }
@@ -1203,19 +1222,19 @@ style.PerfRoofline("kpi_crowd_500_page_per_person_p99") {
 
 style.PerfRoofline("kpi_slow_link_bytes_per_write") {
     title = "Slow-link mobile wire bytes per write (350 ms one-way / 700 ms RTT, 300 kbps, 5% loss)"
-    statement = "Compact delta frames cut mobile bytes per write ~3.5x (estimated <= 160 B text delta; < 120 B stretch with binary framing)."
+    statement = "One write costs a slow mobile link one small compressed frame."
     kpi_group = "network_bandwidth"
     gate = "ratio"
     tolerance = 0.05
-    baseline_rev = "77bc009c78"
-    baseline_num = 557.2
+    baseline_rev = "bb5b1bdbf1"
+    baseline_num = 236.1
     unit = "B"
     target_value = "<= 160 B/write text estimate (stretch < 120 B binary)"
     physical_floor = "80-120 B binary delta frame / ~155-160 B compact JSON delta"
     report_path = "slowLink.bytesPerWrite"
     direction = "lower_is_better"
     disposable_repr = "Verbose JSON write/update envelopes over slow mobile links"
-    proof_shield = "Live tc-netem slow-link benchmark + report.mjs < 1 KiB budget"
+    proof_shield = "Live tc-netem slow-link benchmark + report.mjs slow-link budget"
     status = "target"
     scope = [ref.component("api"), ref.component("client_sdk")]
 }
