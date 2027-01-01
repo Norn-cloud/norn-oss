@@ -4,7 +4,7 @@ use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::posting::AccountingError;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::closure::UnknownPolicy;
-use norn_ir::v2::label::{IfcSummary, IntegrityLevel, LabelSet};
+use norn_ir::v2::label::{ConfidentialOutcome, IfcSummary, IntegrityLevel, LabelSet};
 use norn_ir::{JsonValue, MarkingId, ObjectTypeName};
 
 use crate::cell_host::{
@@ -103,11 +103,12 @@ pub(super) fn reach<H: CellHost + ?Sized>(
 
 pub(super) fn resolve_outcome_label<X>(
     labels: &LabelCatalog,
-    markings: Option<&[MarkingId]>,
+    outcome: Option<&ConfidentialOutcome>,
 ) -> Result<Option<LabelSet>, Refused<X>> {
-    let Some(markings) = markings else {
+    let Some(outcome) = outcome else {
         return Ok(None);
     };
+    let markings = outcome.markings();
     if markings.is_empty() {
         return Err(typed(
             "ifc.v2.flow",
@@ -138,7 +139,7 @@ pub(super) fn resolve_outcome_label<X>(
 pub(super) fn outcome_marking_ids(decl: &ActionDecl) -> BTreeSet<String> {
     decl.confidential_outcome
         .iter()
-        .flatten()
+        .flat_map(ConfidentialOutcome::markings)
         .map(|id| id.as_str().to_owned())
         .collect()
 }
@@ -376,6 +377,7 @@ pub(super) fn confidential_refusal_code<X>(error: &Refused<X>) -> Option<&str> {
         ActionRefusal::TargetNotFound => Some("object.not_found"),
         ActionRefusal::V2Refused { .. } => Some("v2.refused"),
         ActionRefusal::InvalidInput { .. } => Some("action.invalid_input"),
+        ActionRefusal::Decision(DecisionRefusal::InvalidOutput { .. }) => Some(STORE_REFUSED),
         ActionRefusal::MissingScope { .. }
         | ActionRefusal::UnsupportedEffect { .. }
         | ActionRefusal::SliceObjectMissing { .. }
@@ -591,9 +593,9 @@ where
     let proof = lineage::proof(
         catalog,
         &commit,
-        &ctx.snapshot.0,
-        &filtered_summary,
+        (&ctx.snapshot.0, &filtered_summary),
         &targets,
+        &lineage::Deciding::default(),
     )
     .ok_or_else(|| unwired("confidentialOutcome requires write lineage proof"))?;
     let proof = ctx.reach.attached(proof);
@@ -624,7 +626,7 @@ fn build_refusal_commit<H: CellHost + ?Sized>(
     for row in ctx.written.iter().copied() {
         if row.state.exists()
             && seen_keys.insert(row.key.clone())
-            && let Some(values) = row.state.values.as_ref()
+            && let Some(values) = row.state.carried()
         {
             fact_writes.push(FactWrite {
                 key: row.key.clone(),

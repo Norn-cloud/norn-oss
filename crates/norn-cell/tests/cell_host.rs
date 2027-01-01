@@ -232,7 +232,7 @@ impl<S: LawEngine> LawEngine for CommitsAfterFault<S> {
     }
 }
 impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
-    delegate_sql_engine!(inner => read_isolation, read_cache_revision, definition_writes, execute, query, execute_batch);
+    delegate_sql_engine!(inner => read_isolation, read_cache_revision, payload_limit, definition_writes, execute, query, execute_batch);
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.inner
             .transaction(|| match f() {
@@ -253,7 +253,7 @@ impl<S: LawEngine> LawEngine for Restricted<S> {
     }
 }
 impl<S: SqlEngine> SqlEngine for Restricted<S> {
-    delegate_sql_engine!(0 => platform_table_globs, read_isolation, read_cache_revision, definition_writes, transaction);
+    delegate_sql_engine!(0 => platform_table_globs, read_isolation, read_cache_revision, payload_limit, definition_writes, transaction);
     fn execute(&self, s: &str, p: &[SqlValue]) -> Result<(), CellError> {
         validate_bindings(s, p)?;
         self.0.execute(s, p)

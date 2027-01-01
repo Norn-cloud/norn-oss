@@ -159,7 +159,10 @@ impl VaultCell {
     }
 
     fn engine(&self) -> Test<NativeEngine> {
-        Ok(NativeEngine::open(&self.db_path, StoreOptions::default())?)
+        Ok(NativeEngine::open_unsynced(
+            &self.db_path,
+            StoreOptions::default(),
+        )?)
     }
 
     fn reopen_store(&self) -> Test<HostStore<NativeEngine>> {
@@ -1151,12 +1154,17 @@ fn settled_after(shown: ShownTo, before: [i64; 3], after: [i64; 3]) -> Test<Stri
     let mut accepted = expect_json(&answer, 200)?;
     assert_eq!(accepted.get("ok"), Some(&json!(true)), "{accepted}");
     refused(&settle("second"), Some(&changed))?;
-    put_card(&cell, "a", before.map(|value| value.saturating_add(1)), 200)?;
+    let [amount, note, cost] = before.map(|value| value.saturating_add(1));
+    put_card(&cell, "a", [SETTLED, note, cost], 200)?;
     assert_eq!(settle("first").body, answer.body);
+    put_card(&cell, "a", [amount, note, cost], 210)?;
+    let again = expect_json(&settle("first"), 200)?;
+    assert_eq!(again.get("ok"), Some(&json!(true)), "{again}");
     let receipt = accepted
         .as_object_mut()
         .and_then(|fields| fields.remove("receiptHash"));
     assert!(receipt.is_some());
+    assert_eq!(again.get("receiptHash"), receipt.as_ref());
     Ok(accepted.to_string())
 }
 
@@ -1191,4 +1199,37 @@ fn a_save_is_refused_exactly_when_a_shown_field_it_uses_changed(tc: hegel::TestC
         "{shown:?} {before:?} {after:?} {answers:?}"
     );
     assert_eq!(answers[0], answers[1], "{shown:?} {before:?} {after:?}");
+}
+
+type Letters = Vec<(&'static str, bool)>;
+
+fn reveal_keys_are_kept_as_given_or_refused(asked: &[(Letters, usize)]) -> Test {
+    let cell = VaultCell::seeded()?;
+    let runtime = cell.runtime(&[])?;
+    let actor = auditor();
+    let mut kept = BTreeSet::new();
+    for (letters, path) in asked {
+        let key = crate::joined(letters);
+        let path = PATHS.get(*path).ok_or("no path")?;
+        let body = reveal_body(&key, None).replace("audit", "re\u{301}vision");
+        if letters.iter().all(|(_, accepted)| *accepted) {
+            let expected = (INITIAL_BALANCE, 1, !kept.insert(key));
+            assert_revealed(&runtime, path, NO_HEADERS, &body, expected)?;
+        } else {
+            let expected = (400, codes::INVALID_REQUEST);
+            assert_refused(&runtime, path, Some(&actor), NO_HEADERS, &body, expected)?;
+        }
+    }
+    drop(runtime);
+    cell.assert_reveal_keys(&kept.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn a_reveal_keeps_its_key_as_given_or_is_refused(tc: hegel::TestCase) {
+    let asked: Vec<_> = (0..tc.draw(crate::ints(1_u8, 5)))
+        .map(|_| (tc.draw(crate::letters()), tc.draw(crate::ints(0_usize, 1))))
+        .collect();
+    let checked = reveal_keys_are_kept_as_given_or_refused(&asked);
+    let checked = checked.map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{asked:?}");
 }

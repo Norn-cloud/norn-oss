@@ -16,12 +16,12 @@ import {
 import {
   ALWAYS,
   ARCHIVE_SUBSETS,
-  CHECKS_CELL,
   CHECKS_LINT,
   CRATE_SCOPED,
   CRATE_TAG,
   DOCS_ONLY_EXCLUDED_PREFIXES,
   GROUPS,
+  NATIVE_TEST_SHARDS,
   type MoonProject,
   type MoonTask,
   type MoonTasksMap,
@@ -30,6 +30,8 @@ import {
   SHARD_1_CRATES,
   affectedQueryEnv,
   assertCargoTreeFeatureParity,
+  assertTransitiveWorkspaceFeatureParity,
+  isExpectedNarrowedParityFailure,
   canUseDocsChecks,
   cargoArgs,
   compilerSessions,
@@ -44,10 +46,12 @@ import {
   readCompilerSessions,
   runAffected,
   shardPackages,
-  splitCell,
+  splitLint,
   taskArchives,
   workerPlan,
+  workspacePackages,
 } from "./affected.ts"
+import { resolveNextestPlan } from "./rust-nextest.ts"
 import {
   CRATE_FILE_GROUPS,
   END as MOON_CRATES_END,
@@ -55,8 +59,9 @@ import {
   plan as moonCratesPlan,
   runMoonCrates,
 } from "./moon-crates.ts"
-import { stripMbxIncompatibleRustflags } from "./moon-group.ts"
-import { checksCacheEnv, nativeCacheEnv } from "./task-env.ts"
+import { mbxNamespaceForGroup, stripMbxIncompatibleRustflags } from "./moon-group.ts"
+import { assignStudioShards, parseShardSpec, selectStudioShard } from "./studio-shards.ts"
+import { CACHE_CREDENTIAL_KEYS, checksCacheEnv, matchesWithNativeCache, nativeCacheEnv, stripCacheCredentials } from "./task-env.ts"
 import {
   type AppError,
   Result,
@@ -336,7 +341,7 @@ describe("SelectionCorrectness", () => {
                 assert(Result.isFailure(yield* Effect.result(fullPlan.targets("native-aux"))))
               }
             }
-            for (const shard of ["checks-lint", "checks-runtime", "checks-cell"]) {
+            for (const shard of ["checks-lint", "checks-runtime"]) {
               assert(Result.isFailure(yield* Effect.result(fullPlan.targets(shard))))
             }
 
@@ -404,12 +409,14 @@ describe("SelectionCorrectness", () => {
                   const shard = perGroup.get(g)!
                   assert.deepEqual(shard, checksSubset.filter(t => shard.includes(t)))
                 }
-                assert.equal(checkGroups.includes("checks-cell"), splitCell(checksSubset))
+                assert(checkGroups.length <= 2)
                 if (checksSubset.length > 0 && checksSubset.every(t => CHECKS_LINT.has(t))) {
                   assert.deepEqual(checkGroups, ["checks-lint"])
+                } else if (splitLint(checksSubset)) {
+                  assert.deepEqual(checkGroups, ["checks-runtime", "checks-lint"])
                 }
-                if (splitCell(checksSubset)) {
-                  assert.deepEqual([...perGroup.get("checks-cell")!].sort(), checksSubset.filter(t => CHECKS_CELL.has(t)).sort())
+                if (checkGroups.includes("checks-lint")) {
+                  assert.deepEqual(perGroup.get("checks-lint"), checksSubset.filter(t => CHECKS_LINT.has(t)))
                 }
               }),
             { runs: 160 },
@@ -657,8 +664,163 @@ describe("SelectionCorrectness", () => {
             ),
           )
           assert(Result.isFailure(wrongMembership))
+
+          const withHeaders = yield* parseCargoTreeFeatures(
+            [
+              "norn-tests-runtime v0.1.0 (/repo/crates/norn-tests-runtime)|default,native",
+              "[dev-dependencies]",
+              "norn-cell v0.1.0 (/repo/crates/norn-cell)|counters,default,fault-injection,native",
+              "[build-dependencies]",
+              "cc v1.0.0|",
+            ].join("\n"),
+            { allowSectionHeaders: true },
+          )
+          assert.deepEqual(withHeaders.get("norn-cell"), ["counters", "default", "fault-injection", "native"])
+          assert(Result.isFailure(yield* Effect.result(parseCargoTreeFeatures("[dev-dependencies]\nnorn-cell v0.1.0|"))))
         }),
       ),
+    ))
+
+  test("assertTransitiveWorkspaceFeatureParity and resolveNextestPlan preserve main shard scopes across shard-1 and shard-2", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const packages = yield* workspacePackages(REPO)
+        const wsSet = new Set(["norn-api", "norn-authz", "norn-canonical", "norn-cell", "norn-ir"])
+        const baseline = new Map<string, readonly string[]>([
+          ["norn-api", ["datafusion", "default", "http-server", "native", "scenario-harness"]],
+          ["norn-authz", ["cedar", "default"]],
+          ["norn-canonical", ["counters"]],
+          ["norn-cell", ["counters", "default", "fault-injection", "native"]],
+          ["norn-ir", ["counters"]],
+        ])
+
+        const exactIgnored = yield* assertTransitiveWorkspaceFeatureParity(
+          baseline,
+          new Map<string, readonly string[]>([
+            ["norn-canonical", ["counters"]],
+            ["norn-cell", ["counters", "default", "fault-injection", "native"]],
+            ["norn-ir", ["counters"]],
+            ["serde", ["derive", "std"]],
+          ]),
+          wsSet,
+          "matching transitive subset with external crates",
+        )
+        assert.deepEqual(exactIgnored, [])
+
+        const defaultIgnored = yield* assertTransitiveWorkspaceFeatureParity(
+          baseline,
+          new Map<string, readonly string[]>([
+            ["norn-authz", ["cedar"]],
+            ["norn-canonical", ["counters"]],
+            ["norn-ir", ["counters"]],
+          ]),
+          wsSet,
+          "ignoreDefaultFeature tolerates default-only difference",
+          { ignoreDefaultFeature: true },
+        )
+        assert.deepEqual(defaultIgnored, ["norn-authz"])
+
+        const mismatched = yield* Effect.result(
+          assertTransitiveWorkspaceFeatureParity(
+            baseline,
+            new Map<string, readonly string[]>([
+              ["norn-canonical", []],
+              ["norn-cell", ["fault-injection", "native"]],
+              ["norn-ir", []],
+            ]),
+            wsSet,
+            "narrowed shard-2 drift",
+          ),
+        )
+        assert(Result.isFailure(mismatched))
+        assert(mismatched.failure.message.includes("norn-canonical: got [], expected [counters]"))
+        assert(mismatched.failure.message.includes("norn-cell: got [fault-injection,native], expected [counters,default,fault-injection,native]"))
+        assert(mismatched.failure.message.includes("norn-ir: got [], expected [counters]"))
+        assert.equal(isExpectedNarrowedParityFailure(mismatched.failure.message), true)
+
+        const unrelatedMismatch = yield* Effect.result(
+          assertTransitiveWorkspaceFeatureParity(
+            baseline,
+            new Map<string, readonly string[]>([["norn-authz", []]]),
+            wsSet,
+            "unrelated crate drift",
+          ),
+        )
+        assert(Result.isFailure(unrelatedMismatch))
+        assert.equal(isExpectedNarrowedParityFailure(unrelatedMismatch.failure.message), false)
+
+        const missingFromBaseline = yield* Effect.result(
+          assertTransitiveWorkspaceFeatureParity(
+            new Map<string, readonly string[]>([["norn-ir", ["counters"]]]),
+            new Map<string, readonly string[]>([["norn-canonical", ["counters"]]]),
+            wsSet,
+            "missing baseline crate",
+          ),
+        )
+        assert(Result.isFailure(missingFromBaseline))
+        assert.equal(isExpectedNarrowedParityFailure(missingFromBaseline.failure.message), false)
+
+        const emptyWorkspace = yield* Effect.result(
+          assertTransitiveWorkspaceFeatureParity(
+            baseline,
+            new Map<string, readonly string[]>([["serde", ["std"]]]),
+            wsSet,
+            "no workspace crates in actual",
+          ),
+        )
+        assert(Result.isFailure(emptyWorkspace))
+        assert.equal(isExpectedNarrowedParityFailure(emptyWorkspace.failure.message), false)
+
+        const syntheticFeatures = new Map<string, readonly string[]>(
+          packages.map(pkg => [
+            pkg,
+            pkg === "norn-cell"
+              ? ["counters", "default", "fault-injection", "native"]
+              : pkg === "norn-ir" || pkg === "norn-canonical"
+                ? ["counters"]
+                : pkg === "norn-api"
+                  ? ["datafusion", "default", "http-server", "native", "scenario-harness"]
+                  : [],
+          ]),
+        )
+        const resolver = () => Effect.succeed(syntheticFeatures)
+        const shard1Scope = yield* cargoArgs("", REPO, "shard-1", { includeDev: true, resolveFeatures: resolver })
+        const shard2Scope = yield* cargoArgs("", REPO, "shard-2", { includeDev: true, resolveFeatures: resolver })
+        const shard1Crates = packages.filter(p => SHARD_1_CRATES.has(p))
+        const shard2Crates = packages.filter(p => !SHARD_1_CRATES.has(p))
+
+        const subsetArb = (pool: readonly string[]) =>
+          Arbitrary.array(BOOL, { minLength: pool.length, maxLength: pool.length }).pipe(
+            Arbitrary.map(flags => {
+              const picked = pool.filter((_, idx) => flags[idx] === true)
+              return picked.length > 0 ? picked : [pool[0]!]
+            }),
+          )
+
+        yield* checkProperty(
+          "resolveNextestPlan keeps main shard-1 cargoArgs scope for every affected shard-1 subset",
+          subsetArb(shard1Crates),
+          picked =>
+            Effect.gen(function* () {
+              const plan = yield* resolveNextestPlan("shard-1", picked.join(" "), REPO, { resolveFeatures: resolver })
+              assert.deepEqual(plan.scope, shard1Scope)
+              assert.deepEqual(plan.activePackages, [...picked].sort())
+            }),
+          { runs: 16 },
+        )
+
+        yield* checkProperty(
+          "resolveNextestPlan keeps main shard-2 cargoArgs scope for every affected shard-2 subset",
+          subsetArb(shard2Crates),
+          picked =>
+            Effect.gen(function* () {
+              const plan = yield* resolveNextestPlan("shard-2", picked.join(" "), REPO, { resolveFeatures: resolver })
+              assert.deepEqual(plan.scope, shard2Scope)
+              assert.deepEqual(plan.activePackages, [...picked].sort())
+            }),
+          { runs: 24 },
+        )
+      }),
     ))
 
   test("affectedQueryEnv strips task inputEnv keys, isDocsOnly enforces markdown exclusions, and loadPlan short-circuits shared", () =>
@@ -854,7 +1016,7 @@ describe("CacheIsolationAndTrust", () => {
       ),
     ))
 
-  test("taskArchives isolates lint and cell subsets and fails closed on corrupt state", () =>
+  test("taskArchives isolates the lint subset and fails closed on corrupt state", () =>
     Effect.runPromise(
       checkOracle(
         "taskArchives selects only valid referenced outputs per subset and returns empty on full-cache state corruption",
@@ -878,7 +1040,7 @@ describe("CacheIsolationAndTrust", () => {
                 ...Array.from({ length: staleCount }, (_, i) => String(i).repeat(64)),
                 ...finalEntries.filter(e => ["valid", "failed-exit", "wrong-target"].includes(e.state)).map(e => e.digestSeed.repeat(16)),
               ])
-              const validFor = (subset?: "lint" | "cell") => {
+              const validFor = (subset?: "lint") => {
                 if (!subset && anyCorrupt) return []
                 return [
                   ...new Set(
@@ -889,7 +1051,7 @@ describe("CacheIsolationAndTrust", () => {
                   ),
                 ].sort()
               }
-              return { all: validFor(), lint: validFor("lint"), cell: validFor("cell") }
+              return { all: validFor(), lint: validFor("lint") }
             }),
           subject: ({ entries, staleCount }) =>
             withTempDir("aff-arch-", root =>
@@ -915,7 +1077,7 @@ describe("CacheIsolationAndTrust", () => {
                   )
                   if (e.state !== "missing-tar" && e.state !== "bad-hash") writeFile(cache, `outputs/${hash}.tar.gz`, "archive")
                 }
-                return { all: taskArchives(cache), lint: taskArchives(cache, "lint"), cell: taskArchives(cache, "cell") }
+                return { all: taskArchives(cache), lint: taskArchives(cache, "lint") }
               }),
             ),
         },
@@ -940,19 +1102,71 @@ describe("CacheIsolationAndTrust", () => {
           writeFile(root, "scripts/ci/task-env.ts", "export function withChecksCache(\n")
           writeFile(root, "scripts/ci/wasm-build.ts", "withChecksCache(\n")
           writeFile(root, "crates/norn-checker-wasm/moon.yml", "with-checks-cache wasm-target\n")
-          writeFile(root, "scripts/ci/rivet.ts", 'withNativeCache("rivet-clippy"\nwithNativeCache("rivet-doc"\n')
-          writeFile(root, "scripts/ci/features.ts", 'withNativeCache("datafusion-check"\n')
+          writeFile(root, "scripts/ci/rivet.ts", 'withNativeCache(\n  "rivet",\n)\n')
+          writeFile(root, "scripts/ci/features.ts", 'withNativeCache(\n  "datafusion-check",\n)\n')
           yield* gitRun(root, ["add", "."])
           yield* gitRun(root, ["commit", "-qm", "seeded"])
           const seeded = yield* gitRun(root, ["rev-parse", "HEAD"])
           const hostEnoughCpus = cpuCount(currentEnv()) >= 8
 
           yield* checkProperty(
+            "mbxNamespaceForGroup isolates native-aux from native-tests, shares checks across shards, and routes aux-only native-2 to native-aux",
+            Arbitrary.all({
+              requestedGroup: literals([
+                "core",
+                "native-1",
+                "native-2",
+                "native-tests",
+                "native-aux",
+                "checks",
+                "checks-lint",
+                "checks-runtime",
+                "docs",
+              ]),
+              targets: Arbitrary.array(
+                literals([
+                  "scripts:native-2",
+                  "rust:tests-2",
+                  "rust:admission-doctests",
+                  "rivet-rust:check",
+                  "rust:features",
+                  "rust:clippy",
+                ]),
+                { minLength: 0, maxLength: 4 },
+              ),
+            }),
+            ({ requestedGroup, targets }) =>
+              Effect.sync(() => {
+                const ns = mbxNamespaceForGroup(requestedGroup, targets)
+                const auxNs = mbxNamespaceForGroup("native-aux", targets)
+                const testsNs = mbxNamespaceForGroup("native-tests", targets)
+                assert.notEqual(auxNs, testsNs)
+                if (
+                  requestedGroup === "checks-lint" ||
+                  requestedGroup === "checks-runtime"
+                ) {
+                  assert.equal(ns, mbxNamespaceForGroup("checks", targets))
+                } else if (requestedGroup === "native-tests") {
+                  assert.equal(ns, "norn-oss-native-2")
+                } else if (requestedGroup === "native-aux") {
+                  assert.equal(ns, "norn-oss-native-aux")
+                } else if (requestedGroup === "native-2") {
+                  const hasTests = targets.length === 0 || targets.includes("rust:tests-2") || targets.includes("scripts:native-2")
+                  assert.equal(ns, hasTests ? testsNs : auxNs)
+                } else {
+                  assert.equal(ns, `norn-oss-${requestedGroup}`)
+                }
+              }),
+            { runs: 80 },
+          )
+
+          yield* checkProperty(
             "cache env helpers never escalate mode, leave custom namespaces alone, and split CI namespaces iff full or seeded",
             Arbitrary.all({
               kind: literals(["checks", "native"]),
               checksLane: literals(["lint", "cell", "checker", "demo", "wasm-target", "wasm-release", "wasm-cell"]),
-              nativeLane: literals(["rivet-clippy", "rivet-doc", "rivet-test", "datafusion-check"]),
+              nativeLane: literals(["rivet", "datafusion-check"]),
+              nativeBaseNs: literals(["norn-oss-native-aux", "norn-oss-native-2"]),
               namespaceKind: literals(["ci", "custom", "empty"]),
               mode: literals(["read-only", "read-write"]),
               scope: literals(["full", "affected"]),
@@ -964,7 +1178,7 @@ describe("CacheIsolationAndTrust", () => {
               Effect.gen(function* () {
                 const isChecks = c.kind === "checks"
                 const lane = isChecks ? c.checksLane : c.nativeLane
-                const ciNs = isChecks ? "norn-oss-checks" : "norn-oss-native-2"
+                const ciNs = isChecks ? "norn-oss-checks" : c.nativeBaseNs
                 const namespace = c.namespaceKind === "ci" ? ciNs : c.namespaceKind === "custom" ? "custom-ns" : ""
                 const baseVal = c.baseKind === "seeded" ? seeded : c.baseKind === "unseeded" ? unseeded : ""
                 const reportsDir = join(root, "reports")
@@ -982,7 +1196,7 @@ describe("CacheIsolationAndTrust", () => {
                 const res = yield* Effect.result(
                   isChecks ? checksCacheEnv(lane, { cwd: root, env }) : nativeCacheEnv(lane, { cwd: root, env }),
                 )
-                const needsBase = c.namespaceKind === "ci" && c.scope === "affected" && (isChecks || lane !== "rivet-test")
+                const needsBase = c.namespaceKind === "ci" && c.scope === "affected"
                 if (needsBase && c.baseKind === "missing") {
                   assert(Result.isFailure(res))
                   return
@@ -991,7 +1205,7 @@ describe("CacheIsolationAndTrust", () => {
                 const out = res.success
                 assert.equal(out.MBX_REMOTE_MODE, c.mode)
                 assert(c.presetReport ? out.MBX_STATS_REPORT === "/already/set.json" : Boolean(out.MBX_STATS_REPORT?.startsWith(`${reportsDir}/${lane}.`)))
-                const shouldSplit = c.namespaceKind === "ci" && (isChecks || lane !== "rivet-test") && (c.scope !== "affected" || c.baseKind === "seeded")
+                const shouldSplit = c.namespaceKind === "ci" && (c.scope !== "affected" || c.baseKind === "seeded")
                 assert.equal(out.MBX_REMOTE_NAMESPACE ?? "", shouldSplit ? `${ciNs}/${lane}` : namespace)
                 if (isChecks && c.namespaceKind === "ci" && (lane === "cell" || lane === "checker") && hostEnoughCpus) {
                   assert.equal(out.CARGO_TARGET_DIR, "custom-target/ci-oracles")
@@ -2441,4 +2655,154 @@ describe("GraphDrift", () => {
         assert.deepEqual([...gaps].sort(), [])
       }),
     ))
+
+  test("nativeCacheEnv matches multiline withNativeCache calls in real repository scripts from subdirectories", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const rivetSource = readFileSync(join(REPO, "scripts/ci/rivet.ts"), "utf8")
+        const featuresSource = readFileSync(join(REPO, "scripts/ci/features.ts"), "utf8")
+        assert.equal(matchesWithNativeCache(rivetSource, "rivet"), true)
+        assert.equal(matchesWithNativeCache(featuresSource, "datafusion-check"), true)
+        assert.equal(matchesWithNativeCache(rivetSource, "unknown-lane"), false)
+        const baseEnv: Record<string, string> = {
+          PATH: currentEnv().PATH ?? "",
+          MBX_REMOTE_MODE: "read-only",
+          MBX_REMOTE_NAMESPACE: "norn-oss-native-aux",
+          NORN_CI_SCOPE: "affected",
+          NORN_CI_BASE: "HEAD",
+        }
+        const rivetOut = yield* nativeCacheEnv("rivet", { cwd: join(REPO, "crates/norn-cell-rivet"), env: baseEnv })
+        assert.equal(rivetOut.MBX_REMOTE_NAMESPACE, "norn-oss-native-aux/rivet")
+        const featuresOut = yield* nativeCacheEnv("datafusion-check", { cwd: REPO, env: baseEnv })
+        assert.equal(featuresOut.MBX_REMOTE_NAMESPACE, "norn-oss-native-aux/datafusion-check")
+      }),
+    ))
+
+  test("studio test sharding partitions every test file exactly once with balanced weights", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert(Result.isFailure(yield* Effect.result(parseShardSpec("0/3"))))
+        assert(Result.isFailure(yield* Effect.result(parseShardSpec("4/3"))))
+        assert(Result.isFailure(yield* Effect.result(parseShardSpec("abc"))))
+        const parsed = yield* parseShardSpec("2/3")
+        assert.deepEqual(parsed, { index: 2, total: 3 })
+
+        yield* checkProperty(
+          "assignStudioShards produces a disjoint exact covering of every file",
+          Arbitrary.all({
+            files: Arbitrary.array(matching(/^[a-z][a-z0-9-]{0,12}\.test\.ts$/), { minLength: 1, maxLength: 30 }),
+            total: between(1, 5),
+          }),
+          ({ files, total }) =>
+            Effect.sync(() => {
+              const unique = [...new Set(files)].sort((a, b) => a.localeCompare(b))
+              const shards = assignStudioShards(files, total)
+              assert.equal(shards.length, total)
+              const flat = shards.flat()
+              assert.equal(new Set(flat).size, flat.length)
+              assert.deepEqual([...flat].sort((a, b) => a.localeCompare(b)), unique)
+            }),
+          { runs: 100 },
+        )
+
+        const studioRoot = join(REPO, "apps/studio")
+        const s1 = yield* selectStudioShard(studioRoot, "1/2")
+        const s2 = yield* selectStudioShard(studioRoot, "2/2")
+        const all = [...s1, ...s2]
+        assert(s1.length > 0 && s2.length > 0)
+        assert.equal(new Set(all).size, all.length)
+
+        const trackedRes = yield* runCapture(["git", "ls-files", "apps/studio"], { cwd: REPO })
+        assert.equal(trackedRes.exitCode, 0)
+        const trackedStudioTests = trackedRes.stdout
+          .split(/\r?\n/)
+          .filter(line => line.endsWith(".test.ts"))
+          .map(line => line.slice("apps/studio/".length))
+          .sort((a, b) => a.localeCompare(b))
+        for (const tracked of trackedStudioTests) {
+          assert(all.includes(tracked), `studio shard discovery missed tracked test ${tracked}`)
+        }
+        assert(all.includes("exact/expression.test.ts"))
+        assert(all.includes("scripts/studio-actions.test.ts"))
+        assert(all.includes("scripts/studio-expression-admission.test.ts"))
+
+        const authoringCovered = [
+          "test/goals.test.ts",
+          "test/studio-native-failure.test.ts",
+          "test/work-import.test.ts",
+        ] as const
+        const studioPkg = JSON.parse(readFileSync(join(REPO, "apps/studio/package.json"), "utf8")) as {
+          scripts?: Record<string, string>
+        }
+        const checkAuthoring = studioPkg.scripts?.["check:authoring"] ?? ""
+        for (const file of authoringCovered) {
+          assert(checkAuthoring.includes(file), `check:authoring must run ${file}`)
+        }
+        const e1 = yield* selectStudioShard(studioRoot, "1/2", "", authoringCovered)
+        const e2 = yield* selectStudioShard(studioRoot, "2/2", "", authoringCovered)
+        const unionWithCovered = [...e1, ...e2, ...authoringCovered].sort((a, b) =>
+          a.localeCompare(b),
+        )
+        assert.deepEqual(unionWithCovered, [...all].sort((a, b) => a.localeCompare(b)))
+        assert(Result.isFailure(yield* Effect.result(selectStudioShard(studioRoot, "1/2", "", ["test/missing.test.ts"]))))
+      }),
+    ))
+
+  test("native-tests reconciled sharding activates for heavy shard-2 scopes and shares the native-2 mbx namespace", () =>
+    Effect.runPromise(
+      withTempDir("aff-native-shards-", root => {
+        writeFile(root, "crates/norn-api/Cargo.toml", '[package]\nname = "norn-api"\n')
+        writeFile(root, "crates/norn-pack-lock/Cargo.toml", '[package]\nname = "norn-pack-lock"\n')
+        const projects: MoonProject[] = [
+          { id: "crate-api", source: "crates/norn-api", config: { tags: [CRATE_TAG] } },
+          { id: "crate-lock", source: "crates/norn-pack-lock", config: { tags: [CRATE_TAG] } },
+        ]
+        const tasks = buildSyntheticTasks()
+        return Effect.gen(function* () {
+          const heavyPlan = new Plan(
+            tasks,
+            projects,
+            new Set(["rust:tests-2", "rivet-rust:check"]),
+            new Set(["crate-api"]),
+            { root },
+          )
+          assert.deepEqual(yield* heavyPlan.groups({ splitChecks: true, shardNativeTests: true }), [
+            ...NATIVE_TEST_SHARDS,
+            "native-aux",
+          ])
+          for (const shardGroup of NATIVE_TEST_SHARDS) {
+            assert.deepEqual(yield* heavyPlan.targets(shardGroup), ["rust:tests-2"])
+            assert.equal(mbxNamespaceForGroup(shardGroup, ["rust:tests-2"]), "norn-oss-native-2")
+          }
+
+          const apiOnlyPlan = new Plan(tasks, projects, new Set(["rust:tests-2"]), new Set(["crate-api"]), { root })
+          assert.deepEqual(yield* apiOnlyPlan.groups({ splitChecks: true, shardNativeTests: true }), [
+            ...NATIVE_TEST_SHARDS,
+          ])
+
+          const tinyPlan = new Plan(
+            tasks,
+            projects,
+            new Set(["rust:tests-2", "rivet-rust:check"]),
+            new Set(["crate-lock"]),
+            { root },
+          )
+          assert.deepEqual(yield* tinyPlan.groups({ splitChecks: true, shardNativeTests: true }), [
+            "native-tests",
+            "native-aux",
+          ])
+        })
+      }),
+    ))
+
+  test("stripCacheCredentials removes all remote cache credential keys while preserving other env vars", () => {
+    const dirty: Record<string, string> = { PATH: "/usr/bin", CARGO_TARGET_DIR: "/tmp/t" }
+    for (const key of CACHE_CREDENTIAL_KEYS) dirty[key] = "secret"
+    const cleaned = stripCacheCredentials(dirty)
+    assert.equal(cleaned.PATH, "/usr/bin")
+    assert.equal(cleaned.CARGO_TARGET_DIR, "/tmp/t")
+    for (const key of CACHE_CREDENTIAL_KEYS) {
+      assert.equal(key in cleaned, false)
+    }
+  })
 })

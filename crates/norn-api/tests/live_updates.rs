@@ -441,6 +441,40 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
     }
 }
 
+#[hegel::test(crate::hegel_cases(200))]
+fn a_finished_count_reaches_every_screen_without_a_commit(tc: hegel::TestCase) {
+    let rows = (0..tc.draw(crate::ints(1_u8, 4))).map(|id| Row {
+        id,
+        edits: 1,
+        readers: (0..PEOPLE.len())
+            .filter(|_| tc.draw(gs::booleans()))
+            .collect(),
+    });
+    let world = World {
+        rows: rows.collect(),
+        ..World::default()
+    };
+    let cell = Cell(RefCell::new(world), RefCell::default());
+    let reads = LiveReads::default();
+    let mut screens: Vec<_> = (0..tc.draw(crate::ints(1_usize, 4)))
+        .map(|_| Screen::open(tc.draw(crate::ints(0_usize, PEOPLE.len() - 1)), &cell))
+        .collect();
+    for screen in &mut screens {
+        screen.subscribe(&cell, &reads, false);
+    }
+    for row in &mut cell.0.borrow_mut().rows {
+        row.edits += tc.draw(crate::ints(0_u64, 2));
+    }
+    reads.counted();
+    for screen in &mut screens {
+        let mut out = screen.session.refresh_likely(&reads, &cell);
+        while screen.session.overdue(&reads) {
+            out.extend(screen.session.refresh_oldest(&reads, &cell));
+        }
+        screen.settle(&cell, out);
+    }
+}
+
 struct Busy {
     cell: Cell,
     moves: RefCell<u32>,

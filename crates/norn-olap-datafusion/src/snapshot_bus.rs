@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanBuilder, Decimal128Array, Float64Array, Int64Array, NullBufferBuilder,
-    StringArray, StringViewArray, StringViewBuilder, TimestampMillisecondArray,
+use arrow_array::builder::{BooleanBuilder, StringViewBuilder};
+use arrow_array::{
+    Array, ArrayRef, Decimal128Array, Float64Array, Int64Array, RecordBatch, RecordBatchOptions,
+    StringArray, StringViewArray, TimestampMillisecondArray,
 };
-use datafusion::arrow::buffer::ScalarBuffer;
-use datafusion::arrow::compute::filter_record_batch;
-use datafusion::arrow::datatypes::{Field, Schema};
-use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
+use arrow_buffer::{ArrowNativeType, NullBuffer, NullBufferBuilder, ScalarBuffer};
+use arrow_schema::{Field, Schema};
+use arrow_select::filter::filter_record_batch;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{Footprint, ReadPath};
@@ -650,13 +650,10 @@ fn footprint_fingerprint(footprint: &Footprint) -> u128 {
     u128::from(hi).wrapping_shl(64) | u128::from(lo)
 }
 
-fn build_primitive_buffers<T: datafusion::arrow::datatypes::ArrowNativeType>(
+fn build_primitive_buffers<T: ArrowNativeType>(
     values: &[Option<T>],
     default: T,
-) -> (
-    ScalarBuffer<T>,
-    Option<datafusion::arrow::buffer::NullBuffer>,
-) {
+) -> (ScalarBuffer<T>, Option<NullBuffer>) {
     let mut raw = Vec::with_capacity(values.len());
     let mut nulls = NullBufferBuilder::new(values.len());
     for value in values {
@@ -1003,7 +1000,7 @@ mod tests {
         assert_eq!(
             untrusted_slice
                 .table("orders")
-                .map(datafusion::arrow::record_batch::RecordBatch::num_rows),
+                .map(arrow_array::RecordBatch::num_rows),
             Some(2)
         );
 
@@ -1016,7 +1013,7 @@ mod tests {
         assert_eq!(
             trusted_slice
                 .table("orders")
-                .map(datafusion::arrow::record_batch::RecordBatch::num_rows),
+                .map(arrow_array::RecordBatch::num_rows),
             Some(1)
         );
 
@@ -1134,7 +1131,7 @@ mod tests {
         assert_eq!(
             pii_slice
                 .table("contacts")
-                .map(datafusion::arrow::record_batch::RecordBatch::num_rows),
+                .map(arrow_array::RecordBatch::num_rows),
             Some(1)
         );
 
@@ -1152,7 +1149,7 @@ mod tests {
         assert_eq!(
             zz_slice
                 .table("contacts")
-                .map(datafusion::arrow::record_batch::RecordBatch::num_rows),
+                .map(arrow_array::RecordBatch::num_rows),
             Some(1)
         );
         Ok(())

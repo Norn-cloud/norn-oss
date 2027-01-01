@@ -25,7 +25,7 @@ use crate::actions::{
 };
 use crate::authz::KernelAuthorizer;
 use crate::host::{ActionCell, DevHost};
-use crate::refusal::Refusal;
+use crate::refusal::{Refusal, codes::CELL_BUSY};
 
 pub(super) fn http<E: SqlEngine>(
     host: &DevHost<E>,
@@ -108,12 +108,13 @@ fn request(action: &str, body: &str, preview: bool) -> Result<Asked, Refusal> {
         || key.len() > MAX_IDEMPOTENCY_KEY_BYTES
         || key.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS
         || key.starts_with(crate::principal::TIMER_KEY_PREFIX)
+        || norn_ir::canonical::nfc(key) != *key
     {
         return Err(Refusal::new(
             StatusCode::BAD_REQUEST,
             "action.idempotency_key",
             "invalid idempotency key",
-            "supply a nonblank, bounded key outside the timer namespace",
+            "supply a nonblank, bounded key in Unicode Normalization Form C, outside the timer namespace",
         ));
     }
     Ok(msg)
@@ -297,7 +298,7 @@ fn execute<E: SqlEngine>(
     })?;
     let action = artifact.root()?;
     let Asked { msg, seen, outcome } = msg;
-    let confidential = confidential::confidential_outcome_markings(action).is_some();
+    let confidential = confidential::has_confidential_outcome(action);
     let opens = if matches!(mode, Execution::Preview) {
         None
     } else {
@@ -319,11 +320,17 @@ fn execute<E: SqlEngine>(
             let (seen, records) = match &shown {
                 Ok(shown) => {
                     let (seen, versions) = match given {
-                        Some(given) => crate::seen::SeenMarks::new(host, &key, retained.version)
-                            .and_then(|marks| crate::seen::compared(shown, &marks, given))
-                            .unwrap_or_else(|refusal| {
-                                (SeenRecords::Unread(refusal.code), BTreeMap::new())
-                            }),
+                        Some(given) => {
+                            match crate::seen::SeenMarks::new(host, &key, retained.version)
+                                .and_then(|marks| crate::seen::compared(shown, &marks, given))
+                            {
+                                Ok(compared) => compared,
+                                Err(refusal) if refusal.code == CELL_BUSY => return Err(refusal),
+                                Err(refusal) => {
+                                    (SeenRecords::Unread(refusal.code), BTreeMap::new())
+                                }
+                            }
+                        }
                         None => (SeenRecords::NotGiven, BTreeMap::new()),
                     };
                     let records = found.and_then(|subjects| shown.sights(subjects, &versions));

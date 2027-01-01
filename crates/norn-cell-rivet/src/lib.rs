@@ -12,12 +12,11 @@ pub mod alarm;
 pub mod analytics_actor;
 #[doc = "`pub mod blob_store`"]
 pub mod blob_store;
+mod blob_upload_core;
 #[doc = "`pub mod config`"]
 pub mod config;
 #[doc = "`pub mod engine`"]
 pub mod engine;
-#[doc = "`pub mod git_actor`"]
-pub mod git_actor;
 mod ignored_rule;
 #[doc = "`pub mod labels`"]
 pub mod labels;
@@ -58,9 +57,6 @@ pub fn registry_with_storage(services: StorageServices) -> rivetkit::Registry {
             }
             ActorKind::Agent => {
                 registry.register_actor::<agent_actor::AgentActor>(agent_actor::AGENT_ACTOR)
-            }
-            ActorKind::Git => {
-                registry.register_actor::<git_actor::GitRepoActor>(git_actor::GIT_REPO_ACTOR)
             }
         };
     }

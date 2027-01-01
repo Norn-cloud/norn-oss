@@ -23,7 +23,6 @@ path = "tests/suites.rs"
 [features]
 default = ["native"]
 native = ["dep:rusqlite", "dep:object_store", "dep:tokio", "dep:tempfile"]
-duckdb = []
 # Test-only: `engine::FaultEngine` for deterministic fault injection. Enabled
 # only through dev-dependencies, never by a production build.
 fault-injection = []

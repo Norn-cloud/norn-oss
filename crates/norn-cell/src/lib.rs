@@ -1,16 +1,18 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 mod action_sight;
+#[cfg(feature = "native")]
+mod added_fields;
 pub use action_sight::{ActionSight, GivenVersion, KeptSight, RecordSight};
-pub mod analytics;
+#[cfg(feature = "native")]
+pub use added_fields::{AddedField, AddedFieldReason, AddedFields};
 pub mod cell_identity;
 pub mod classification;
 mod codec;
-pub mod compose;
 mod compression;
+pub use compression::PayloadLimit;
 pub mod compute;
 mod count_groups;
-pub mod dataset_manifest;
 mod definition_scope;
 pub mod disclosure;
 pub use disclosure::CellStore;
@@ -51,7 +53,7 @@ mod migration;
 pub mod model;
 mod observation_quality;
 mod open_checkpoint;
-pub use open_checkpoint::CheckpointKey;
+pub use open_checkpoint::{CheckedHistories, CheckedHistory, CheckpointKey};
 mod outbox_generations;
 pub(crate) mod outbox_ledger;
 mod predicate_scan;
@@ -61,7 +63,7 @@ mod reactive_read;
 pub mod read;
 mod read_envelope;
 mod record_proof;
-pub use record_proof::ProofStep;
+pub use record_proof::{Portion, ProofStep, take_turn};
 mod record_vouch;
 #[cfg(feature = "native")]
 pub mod restore;
@@ -140,12 +142,12 @@ pub use shown_seal::{SealBinding, SealPurpose, ShownSeal};
 pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption, CopiedMarkings,
     DefinitionInstallRecord, DefinitionReadmission, DroppedMarking, EarlierSet, EffectRow,
-    EmergencyAccess, FactWriteRow, FlowWalk, GuardedError, HeldTexts, HostStore,
-    InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange, LinkedRow,
-    MAIN_WORLD, MOST_LINKS_COUNTED, MarkingChanges, MarkingDeclassification, MarkingReveal,
-    NewlyMarked, OpenedReport, OpenedReports, OutboxCommand, QuantityIntentPin, Receipt,
-    ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance, SavesGoal,
-    StoreOptions, TimerEntry, WrittenRow,
+    EmergencyAccess, FactWriteRow, FlowWalk, GuardedError, HeldRecords, HeldSoFar, HeldTexts,
+    HostStore, InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange,
+    LinkedRow, MAIN_WORLD, MOST_LINKS_COUNTED, MarkingChanges, MarkingDeclassification,
+    MarkingReveal, NewlyMarked, OpenedReport, OpenedReports, OutboxCommand, QuantityIntentPin,
+    Receipt, ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults, RefusedAcceptance,
+    SavesGoal, StoreOptions, TimerEntry, WrittenRow,
 };
 
 #[cfg(feature = "native")]

@@ -283,7 +283,6 @@
       "evidenceTier": "unverified",
       "surfaces": [],
       "sourcePaths": [
-        "crates/norn-cell/src/dataset_manifest.rs",
         "crates/norn-cell/src/mapping_bundle.rs",
         "crates/norn-cell/src/compute/lineage.rs",
         "crates/norn-api/src/runtime.rs"

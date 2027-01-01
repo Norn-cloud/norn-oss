@@ -24,6 +24,7 @@ use norn_testkit::hegel::{Hegel, Settings};
 use serde_json::Value;
 
 use super::quantity_support::{self, define, post, request, reserve};
+use super::recovery::opens_like_a_full_check;
 
 type Host = SqliteCell<Value, String, String>;
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
@@ -57,6 +58,40 @@ fn fund(cell: &mut Host, def: Request, amount: i128) -> Result {
     commit(cell, def, "define")?;
     commit(cell, post(0, "fund", "fund", amount), "fund")?;
     Ok(())
+}
+#[hegel::test(cases(12))]
+fn a_kept_history_checks_the_quantities_of_the_last_save(tc: TestCase) {
+    let (amount, later) = draw(&tc, (11_i64..500, 0_u64..3));
+    let run = || -> Result {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("cell.sqlite");
+        let mut cell = host(open(&path)?)?;
+        fund(&mut cell, define(), i128::from(amount))?;
+        for at in 0..later {
+            let id = format!("again-{at}");
+            commit(&mut cell, post(0, &id, "fund", 1), &id)?;
+        }
+        let history = cell.owner().checked_history()?.ok_or("no history")?;
+        drop(cell);
+        assert!(opens_like_a_full_check(&path, &model(), history.clone()));
+        let last = later.saturating_add(2);
+        let edits = [
+            format!("DELETE FROM _norn_quantity_posting WHERE commit_seq = {last}"),
+            "UPDATE _norn_quantity_ledger SET version = version + 1".to_owned(),
+        ];
+        for (at, edit) in edits.iter().enumerate() {
+            let edited = dir.path().join(format!("edited-{at}.sqlite"));
+            std::fs::copy(&path, &edited)?;
+            let raw = rusqlite::Connection::open(&edited)?;
+            assert!(raw.execute(edit, [])? > 0);
+            drop(raw);
+            assert!(open(&edited).is_err(), "{edit}");
+            let given = history.clone();
+            assert!(opens_like_a_full_check(&edited, &model(), given), "{edit}");
+        }
+        Ok(())
+    };
+    run().expect("quantities");
 }
 fn reject(cell: &mut Host, req: Request, id: &str) -> Result<CellError> {
     let before = cell.owner().read().dump()?;
@@ -1049,6 +1084,10 @@ impl SqlEngine for InterleavingEngine {
 
     fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
         self.inner.checkpoint_key()
+    }
+
+    fn payload_limit(&self) -> crate::PayloadLimit {
+        self.inner.payload_limit()
     }
 
     fn definition_writes<T>(

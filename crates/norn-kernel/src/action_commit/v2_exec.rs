@@ -9,7 +9,7 @@ use norn_ir::v2::label::LabelSet;
 use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
 
 use crate::cell_host::{
-    CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
+    CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactWrite, JsonObject,
 };
 use crate::commit::{CanonicalKey, CommitModel, KeyScope};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
@@ -22,7 +22,7 @@ use super::types::{
     ActionDenial, ActionOutcome, ActionRefusal,
 };
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
-use super::v2_labels::HostSnapshot;
+use super::v2_labels::{HostSnapshot, LabelRefusal};
 use vacant::Vacant;
 
 #[path = "v2_authority.rs"]
@@ -55,6 +55,9 @@ mod sources;
 
 #[path = "v2_owned_rows.rs"]
 mod owned;
+
+#[path = "v2_stored.rs"]
+mod stored;
 
 #[path = "v2_transitions.rs"]
 mod transitions;
@@ -89,7 +92,7 @@ pub use saved_input::{
 };
 pub use saved_record::SavedRecord;
 pub use sources::{ResultSources, SourceRecord, UnreachedPath, source_markings};
-use transitions::{authorized, transitions};
+use transitions::{authorized, stored_states, transitions};
 use values::{decode, runtime};
 
 pub const V2_EXTENSION: &str = "norn.v2/1.0.0";
@@ -113,7 +116,21 @@ struct Bound {
     name: String,
     mode: BindingMode,
     key: FactKey,
-    state: FactState,
+    state: stored::Stored,
+}
+
+impl Bound {
+    fn settled<'a>(
+        &'a self,
+        pending: &'a BTreeMap<FactKey, JsonObject>,
+        property: &str,
+    ) -> Option<&'a RuntimeValue> {
+        self.state.settles(property);
+        pending
+            .get(&self.key)
+            .or_else(|| self.state.carried())?
+            .get(property)
+    }
 }
 
 type Refused<X> = ActionRefusal<X>;
@@ -337,7 +354,7 @@ where
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
     let declassify_clearance = resolve_clearance(call, authorizer, &labels, policy, true)?;
     let outcome_label =
-        confidential::resolve_outcome_label(&labels, decl.confidential_outcome.as_deref())?;
+        confidential::resolve_outcome_label(&labels, decl.confidential_outcome.as_ref())?;
     let outcome_clearance = if outcome_label
         .as_ref()
         .is_none_or(|l_out| authorizer.opens_outcome() && labels.flows_to(l_out, &clearance))
@@ -579,7 +596,7 @@ where
                 actor: &call.actor,
                 input: &call.input,
                 target: &record.object,
-                target_values: trigger_row.state.values.as_ref(),
+                target_values: gate.acted_on(trigger_row),
             })
             .map_err(|denial| match denial {
                 ActionDenial::Invisible => String::new(),
@@ -716,18 +733,18 @@ where
         .iter()
         .filter(|row| writes_fact(row) || BTreeSet::contains(&link_sources, row.name.as_str()))
         .collect();
-    let (governing, framed) = produced.governing_paths(&governed, flow)?;
+    let (governing, framed, compared) = produced.governing_paths(&governed, flow)?;
     let mut snapshot = Snapshot::default();
-    let rules = writes
-        .iter()
-        .chain(guards.iter().flat_map(|(_, rule, payload)| {
+    let rules = || {
+        let guards = guards.iter().flat_map(|(_, rule, payload)| {
             std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
-        }))
-        .chain(admitted_clauses.rules());
+        });
+        writes.iter().chain(guards).chain(admitted_clauses.rules())
+    };
     let extra_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
     view.snapshot(
         catalog,
-        rules
+        rules()
             .flat_map(|rule| rule.reads.keys())
             .chain(extra_paths.iter())
             .chain(allocations.iter().flat_map(|a| a.scope_paths.iter())),
@@ -737,7 +754,8 @@ where
         catalog,
         governing
             .iter()
-            .filter(|p| p.hops.is_empty() || link_sources.is_empty()),
+            .filter(|p| p.hops.is_empty() || link_sources.is_empty())
+            .chain(&compared),
         &mut snapshot,
     )?;
     for row in bound.iter().filter(|row| row.state.exists()) {
@@ -778,6 +796,17 @@ where
         confidential::check_alias_write_conflicts(decl, &written)?;
     }
     let contradicted = contradicted.or(deferred);
+    let mut states = Vec::new();
+    for row in &bound {
+        let is_written =
+            |state: &str| action_writes.contains_key(&(row.name.clone(), state.to_owned()));
+        states.extend(stored_states(
+            (policy, labels),
+            row,
+            is_written,
+            &mut snapshot,
+        ));
+    }
     let mut summaries = summarize(
         call,
         decl,
@@ -785,8 +814,10 @@ where
         &view,
         writes,
         guards,
-        (&governing, &snapshot, &delta, &bound),
+        (&governing, &compared, &snapshot, &delta, &bound),
     )?;
+    states.extend(view.misread((catalog, labels), rules(), &snapshot));
+    summaries.main.implicit_reads.extend(states);
     let mut sinks: BTreeMap<_, _> = decl
         .writes
         .iter()
@@ -952,7 +983,7 @@ where
             }
             let after = pending
                 .entry(row.key.clone())
-                .or_insert_with(|| row.state.values.clone().unwrap_or_default());
+                .or_insert_with(|| row.state.carried().cloned().unwrap_or_default());
             after.extend(delta_props);
             if let Some(rows) = group_index
                 .get(&row.key)
@@ -972,9 +1003,11 @@ where
             let Some(after) = pending.get_mut(&key) else {
                 continue;
             };
-            review::check_correction(catalog, &policy.evidence_fields, first, after)?;
-            let moved = transitions(policy, call, first, after)?;
+            let written = written_props.get(&key);
+            review::check_correction(catalog, &policy.evidence_fields, first, (&*after, written))?;
+            let moved = transitions(policy, call, first, (&mut *after, written))?;
             for row in rows {
+                gate.judged(row);
                 gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
             }
             events.extend(moved);
@@ -1012,7 +1045,17 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
-        policy.check_named(catalog, &pending)?;
+        policy.check_named(catalog, &pending, |key, id, value| {
+            let unwritten = !owned.rows.iter().any(|row| row.key == *key)
+                && written_props
+                    .get(key)
+                    .is_some_and(|props| !props.contains(id));
+            let stored = || {
+                let row = bound.iter().find(|row| row.key == *key)?;
+                row.state.carried()
+            };
+            unwritten && stored().is_some_and(|stored| stored.get(id) == value)
+        })?;
         let deleted: BTreeSet<FactKey> = fact_writes
             .iter()
             .filter(|write| matches!(write.mutation, FactMutation::Delete))
@@ -1020,7 +1063,7 @@ where
             .collect();
         let predicate_reads = clauses.check_constraints(
             &*host,
-            policy,
+            (catalog, policy),
             (&bound, &owned.rows),
             (&pending, &deleted),
         )?;
@@ -1054,6 +1097,24 @@ where
         let mut laws = after.laws(&bound, &framed, now_ms)?;
         laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
         let admitted = plan(&laws, &snapshot, &summaries.main)?;
+        for (key, values) in &after.pending {
+            let carried = |row: &&Bound| row.key == *key && row.state.exists();
+            let kept = written_props.get(key).filter(|_| {
+                written.iter().any(carried) && !owned.rows.iter().any(|row| row.key == *key)
+            });
+            catalog
+                .check_written_values(&key.object_type, values, |id| {
+                    kept.is_none_or(|props| props.contains(id))
+                })
+                .map_err(|error| {
+                    ActionRefusal::Decision(DecisionRefusal::from_commit(
+                        crate::cell_host::CommitError::<H::Error>::EffectiveValues {
+                            key: key.clone(),
+                            reason: error.to_string(),
+                        },
+                    ))
+                })?;
+        }
         Ok((
             accepted,
             fact_writes,
@@ -1162,7 +1223,27 @@ where
     let proof = if commit.consumes.is_some() {
         None
     } else {
-        lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets)
+        let stated = decl.writes.iter().zip(writes).map(|(write, rule)| {
+            let field = (write.binding.as_str(), write.property.as_str());
+            (field.0, field.1, rule)
+        });
+        let open = lineage::open_forms((catalog, policy), &snapshot.0, &named, stated);
+        for row in &written {
+            let fields = summaries.main.writes.iter().zip(&targets);
+            let fields = fields
+                .filter(|(_, target)| **target == row.key)
+                .map(|(write, _)| write.property.as_str())
+                .collect();
+            lineage::note_computed(catalog, policy, row, &fields);
+        }
+        let decided = lineage::Deciding {
+            bound: &bound,
+            owned: owned.others(),
+            judged: &staged.judged,
+            open,
+        };
+        let labels = (&snapshot.0, &summaries.main);
+        lineage::proof(catalog, &commit, labels, &targets, &decided)
     };
     let missing = outcome_label.is_none()
         && !lineage::beyond_empty(&snapshot.2, &summaries.main, proof.is_none()).is_empty();
@@ -1330,11 +1411,17 @@ fn typed<X>(code: &str, category: RefusalCategory, message: &str) -> Refused<X> 
 
 fn stopped<X>(stop: V2Stop<X>) -> Refused<X> {
     match stop {
-        V2Stop::Labels(refusal) => typed(
-            refusal.code(),
-            RefusalCategory::Permission,
-            "the caller's clearance does not cover the data this action reads",
-        ),
+        V2Stop::Labels(refusal) => {
+            let code = refusal.code();
+            if let LabelRefusal::Host(error) = *refusal {
+                return super::host_failure(error);
+            }
+            typed(
+                code,
+                RefusalCategory::Permission,
+                "the caller's clearance does not cover the data this action reads",
+            )
+        }
         V2Stop::Unauthorized(reason) => denied(reason),
         V2Stop::Claims(refusal) => {
             let code = match refusal {
@@ -1416,7 +1503,7 @@ pub(super) fn observed_laws(
             key: FactKey::new("treasury.CashCount", i.to_string()),
             name: "count".into(),
             mode: BindingMode::Pin,
-            state: FactState::default(),
+            state: crate::cell_host::FactState::default().into(),
         })
         .collect();
     let pending = rows

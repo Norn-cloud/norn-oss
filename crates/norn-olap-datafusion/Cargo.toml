@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "pure-Rust Apache DataFusion OLAP engine and governed SQL compose engine (ring 1)"
+description = "governed Arrow snapshot bus and live Tier-2 view execution (ring 1)"
 autotests = false
 
 [lib]
@@ -13,33 +13,19 @@ doctest = false
 
 [features]
 default = ["native"]
-native = ["norn-cell/native"]
-duckdb = ["norn-cell/duckdb", "native"]
-fault-injection = []
+native = []
 
 [dependencies]
-norn-cell = { path = "../norn-cell", default-features = false }
 norn-checker = { path = "../norn-checker" }
 norn-core = { path = "../norn-core" }
 norn-ir = { path = "../norn-ir" }
 transparency-sha2 = { package = "sha2", version = "0.11", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["raw_value"] }
-tokio = { version = "1.53.1", features = ["rt", "sync", "time"] }
-datafusion = { version = "=55.3.0", default-features = false, features = ["parquet", "recursive_protection", "sql"] }
-parquet = { version = "=59.3.3", default-features = false, features = ["arrow", "snap", "zstd"] }
-futures = { version = "0.3.34", default-features = false, features = ["std", "executor"] }
-unicode-normalization = "=0.1.26"
-jiff = { version = "=0.2.37", default-features = false, features = ["std"] }
-
-[dev-dependencies]
-hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
-tempfile = "3.27.0"
-norn-kernel = { path = "../norn-kernel" }
-norn-testkit = { path = "../norn-testkit" }
-norn-cell = { path = "../norn-cell", features = ["native", "fault-injection", "counters"] }
-norn-olap-datafusion = { path = ".", features = ["fault-injection"] }
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+arrow-array = { version = "=59.3.3", default-features = false }
+arrow-buffer = { version = "=59.3.3", default-features = false }
+arrow-schema = { version = "=59.3.3", default-features = false }
+arrow-select = { version = "=59.3.3", default-features = false }
 
 [lints]
 workspace = true

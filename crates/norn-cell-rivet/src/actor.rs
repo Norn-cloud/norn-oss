@@ -16,7 +16,7 @@ use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::alarm::{Alarm, WAKE_ACTION};
+use crate::alarm::{Alarm, Arming, WAKE_ACTION, next_known};
 use crate::config::parse_scope_pair;
 use crate::live::{Live, follow};
 use crate::thread::{CellThread, global_ingress_budget};
@@ -87,7 +87,7 @@ impl Action for WakeNow {
 #[doc = "`pub struct CellActor`"]
 pub struct CellActor {
     pub(crate) cell: CellThread,
-    alarm: Alarm,
+    alarm: Arc<Alarm>,
     failed_wakes: AtomicU32,
     pub(crate) resolver: Arc<PrincipalResolver>,
     live: Option<Arc<Live>>,
@@ -112,7 +112,7 @@ impl Actor for CellActor {
         )?;
         Ok(Self {
             cell,
-            alarm: Alarm::default(),
+            alarm: Arc::default(),
             failed_wakes: AtomicU32::new(0),
             resolver,
             live: live_updates().then(Arc::default),
@@ -122,12 +122,25 @@ impl Actor for CellActor {
     async fn on_start(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
         self.failed_wakes
             .store(self.alarm.failed_wakes(&ctx).await?, Ordering::Release);
-        self.alarm.resync(&ctx).await
+        let actor = Arc::downgrade(&self);
+        self.alarm
+            .start(&ctx, move || {
+                let actor = actor.upgrade();
+                async move {
+                    match actor {
+                        Some(actor) => actor.next_timer().await,
+                        None => Ok(None),
+                    }
+                }
+            })
+            .await
     }
 
-    async fn on_sleep(self: Arc<Self>, _ctx: Ctx<Self>) -> Result<()> {
-        self.cell.evict_and_shrink().await;
-        Ok(())
+    async fn on_sleep(self: Arc<Self>, ctx: Ctx<Self>) -> Result<()> {
+        let _closing = self.cell.announce();
+        let handed = self.alarm.before_sleep(&ctx).await;
+        self.cell.evict_and_shrink(&handed).await;
+        handed.told()
     }
 
     async fn on_fetch_response(
@@ -156,6 +169,7 @@ impl Actor for CellActor {
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
+        let wake = self.alarm.enter();
         let now = self.wake_time(&ctx).await?;
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
@@ -163,6 +177,7 @@ impl Handler<WakeNow> for CellActor {
             .alarm
             .fire(
                 &ctx,
+                wake,
                 i64::try_from(now).unwrap_or(i64::MAX),
                 move |delivery| async move {
                     let failed = u32::try_from(delivery.retry_count).unwrap_or(0);
@@ -230,7 +245,7 @@ impl CellActor {
         let live = self.live.clone();
         let failed = self.failed_wakes.load(Ordering::Acquire);
         self.cell
-            .call(move |slot| -> Result<Option<u64>, String> {
+            .call_announced(move |slot| -> Result<Option<u64>, String> {
                 let runtime = runtime_on_slot(slot, scope, now).map_err(|refusal| refusal.code)?;
                 runtime.timers().resume(failed);
                 let turn = waking(live.as_deref(), runtime, None, |runtime| {
@@ -244,7 +259,21 @@ impl CellActor {
             .map_err(|code| anyhow::anyhow!("timer delivery failed: {code}"))
     }
 
-    async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) {
+    async fn next_timer(&self) -> Result<Option<i64>> {
+        let now = now_ms();
+        let next = self
+            .cell
+            .call_announced(move |slot| {
+                next_known(slot.runtime.as_ref(), now, |runtime| {
+                    let _advanced = runtime.advance_clock_to(now);
+                    next_timer_on(runtime, now)
+                })
+            })
+            .await?;
+        Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
+    }
+
+    async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) -> bool {
         let scope_json = json!([scope.org_id, scope.environment_id]).to_string();
         let kept = self.alarm.keep_scope(ctx, &scope_json).await;
         if let Err(err) = &kept {
@@ -264,6 +293,7 @@ impl CellActor {
                 }
             })
             .await;
+        worked
     }
 
     async fn serve_http(&self, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
@@ -273,7 +303,7 @@ impl CellActor {
         let limit = norn_api::route_table::max_body_bytes(&method, &raw_path);
         let reserve = req.body().len().max(1).min(limit);
         let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
-            return overloaded_response().into();
+            return overloaded_response("runner ingress byte budget saturated").into();
         };
         if let Some(refused) = collect_body(&mut req, limit).await {
             return refused.into();
@@ -322,15 +352,20 @@ impl CellActor {
                 Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
             }
         };
+        let Some(place) = self.cell.enter(actor.as_ref()) else {
+            return overloaded_response("too many requests are waiting").into();
+        };
         let scope_for_alarm = scope.clone();
         let may_commit = is_mutating
             || norn_api::route_table::effect(&http_req.method, &http_req.path)
                 == Some(norn_api::route_table::RouteEffect::Commits);
         let live = self.live.clone().filter(|_| may_commit);
         let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
-        let (response, next_due) = match self
-            .cell
-            .call(move |slot| {
+        let announced = norn_api::route_table::installing(&http_req.method, &http_req.path)
+            .map(|_installs| self.cell.announce());
+        let save = self.cell.call_as(
+            announced,
+            place.until_served(move |slot: &mut crate::thread::Slot| {
                 dispatch_on_slot(
                     slot,
                     (scope, failed_wakes),
@@ -340,15 +375,23 @@ impl CellActor {
                     is_mutating,
                     live.as_deref(),
                 )
-            })
-            .await
-        {
-            Ok(outcome) => outcome,
-            Err(_) => (unavailable_response("cell worker unavailable"), None),
+            }),
+        );
+        let arm = |(response, next_due): (HttpResponse, Option<u64>)| async move {
+            let Some(at) = next_due else {
+                return (response, Arming::NotAsked);
+            };
+            if self.arm_next_timer(ctx, &scope_for_alarm, at).await {
+                (response, Arming::Settled)
+            } else {
+                (response, Arming::Failed)
+            }
         };
-        if let Some(next_at) = next_due {
-            self.arm_next_timer(ctx, &scope_for_alarm, next_at).await;
-        }
+        let response = self
+            .alarm
+            .saving(save, |_gone| false, arm)
+            .await
+            .unwrap_or_else(|_gone| unavailable_response("cell worker unavailable"));
         into_rivet_response(response).into()
     }
 }
@@ -412,6 +455,16 @@ fn waking<T>(
     done
 }
 
+fn next_timer_on(runtime: &CellRuntime<crate::engine::RivetEngine>, now: u64) -> Option<u64> {
+    let next = runtime.next_timer_wake().unwrap_or_else(|_refusal| {
+        Some(now.saturating_add(norn_api::actions::timers::MAX_STUCK_RETRY_MS))
+    });
+    if next.is_none() {
+        runtime.timers().alarm_set(true);
+    }
+    next
+}
+
 fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
     (scope, failed_wakes): (CellScope, u32),
@@ -445,13 +498,7 @@ fn dispatch_on_slot(
         }
     });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
-        let next = runtime.next_timer_wake().unwrap_or_else(|_refusal| {
-            Some(now.saturating_add(norn_api::actions::timers::MAX_STUCK_RETRY_MS))
-        });
-        if next.is_none() {
-            runtime.timers().alarm_set(true);
-        }
-        next
+        next_timer_on(runtime, now)
     } else {
         None
     };
@@ -482,13 +529,13 @@ fn collect_headers(header_map: &http::HeaderMap) -> BTreeMap<String, Vec<String>
     headers
 }
 
-fn overloaded_response() -> Response {
+fn overloaded_response(message: &str) -> Response {
     into_rivet_response(HttpResponse::json(
         503,
         json!({
             "format": "norn/refusal@2",
             "code": "host.overloaded",
-            "message": "runner ingress byte budget saturated",
+            "message": message,
             "explanation": "retry with backoff",
             "retryable": true,
         })

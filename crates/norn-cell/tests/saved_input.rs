@@ -680,7 +680,4 @@ fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them(
             "{object_type}.{property}"
         );
     }
-    let tables = store.analytics_tables().expect("tables");
-    assert_eq!(tables.len(), 2);
-    assert!(tables.iter().all(|table| !table.name.starts_with("norn.")));
 }

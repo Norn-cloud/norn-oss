@@ -1769,6 +1769,9 @@
     "object_type.validation.link_property_markings_unsupported": {
       "message": "marked link properties require edge classification, which is not supported"
     },
+    "object_type.validation.link_property_needs_default": {
+      "message": "field {$property} of link {$link} needs a value, and nothing gives a link field a value; make it nullable or give it a default of its type"
+    },
     "object_type.validation.link_property_protection_unsupported": {
       "message": "protected link properties require sealed link authority, which is not supported"
     },
@@ -2529,7 +2532,7 @@
       "message": "widget references '{$artifactId}' without declaring it as a dependency"
     },
     "widget.validation.ring1_required": {
-      "message": "widget artifacts require Ring-1 norn-ui-checker validation and cannot be admitted by Ring-0 norn-checker alone"
+      "message": "widget artifacts are not admitted by norn-checker"
     },
     "widget.validation.unsafe_action_binding": {
       "message": "action binding must target a Norn action or process command, not a raw mutation"

@@ -475,8 +475,8 @@ impl<E, C, I> MemoryCell<E, C, I> {
             let catalog = self.core.catalog();
             for w in &mut commit.writes {
                 if let FactMutation::Put { values } = &mut w.mutation {
-                    *values = catalog
-                        .effective_object_values(&w.key.object_type, values)
+                    (*values, _) = catalog
+                        .normalized_object_values(&w.key.object_type, values)
                         .map_err(|e| CommitError::EffectiveValues {
                             key: w.key.clone(),
                             reason: e.to_string(),

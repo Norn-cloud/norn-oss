@@ -19,6 +19,7 @@ pub mod codes {
     pub const HOST_ERROR: &str = "host.error";
     pub const CELL_VERIFYING: &str = "cell.verifying";
     pub const CELL_FENCED: &str = "cell.fenced";
+    pub const CELL_BUSY: &str = "cell.busy";
 }
 
 #[doc = " What the caller can do about a refusal: the kernel refusal taxonomy's"]
@@ -478,6 +479,15 @@ impl Refusal {
             )
             .with_category(RefusalCategory::Conflict);
         }
+        if matches!(error, norn_cell::CellError::RecordIdForm { .. }) {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "action.write.id_form",
+                "the id of a new record is not in Unicode Normalization Form C",
+                "send the id in that form, in which an accented letter is one character",
+            )
+            .with_category(RefusalCategory::Invalid);
+        }
         if matches!(error, norn_cell::CellError::LastKeeper) {
             return Self::new(
                 StatusCode::CONFLICT,
@@ -486,6 +496,27 @@ impl Refusal {
                 "the change would leave no active record without an end date that the membership declaration names as a keeper; give another active person that right first",
             )
             .with_category(RefusalCategory::Precondition);
+        }
+        if matches!(error, norn_cell::CellError::MissingValue { .. }) {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "action.write.missing_value",
+                "the action leaves out a value that its definitions require",
+                "nothing was saved; make the field nullable or give it a default. Actions give the fields of a link no values",
+            )
+            .with_category(RefusalCategory::Precondition);
+        }
+        if let Some(limit) = error.payload_limit() {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "action.write.too_large",
+                "the action would save too much at once",
+                format!(
+                    "one save holds at most {}; nothing was saved, so make the action write less",
+                    byte_size(limit)
+                ),
+            )
+            .with_category(RefusalCategory::Limit);
         }
         if let Some(refusal) = Self::cell_availability_refusal(error) {
             return refusal;
@@ -512,6 +543,9 @@ impl Refusal {
         }
         if matches!(error, norn_cell::CellError::Fenced(_)) {
             return Some(Self::fenced(error));
+        }
+        if matches!(error, norn_cell::CellError::StorageBusy) {
+            return Some(Self::storage_busy());
         }
         if let norn_cell::CellError::ObservationCommit(commit) = error
             && let norn_kernel::CommitError::Host(inner) = commit.as_ref()
@@ -541,8 +575,12 @@ impl Refusal {
         };
         if matches!(
             host_error,
-            norn_cell::CellError::UniqueConflict | norn_cell::CellError::LastKeeper
-        ) {
+            norn_cell::CellError::UniqueConflict
+                | norn_cell::CellError::LastKeeper
+                | norn_cell::CellError::MissingValue { .. }
+                | norn_cell::CellError::RecordIdForm { .. }
+        ) || host_error.payload_limit().is_some()
+        {
             return Some(Self::from_cell_error(host_error));
         }
         if let norn_cell::CellError::Quantity(reason) = host_error {
@@ -579,7 +617,7 @@ impl Refusal {
             RefusalCategory::Internal | RefusalCategory::Permission | RefusalCategory::Visibility
         ) || matches!(
             self.code.as_str(),
-            codes::CELL_VERIFYING | codes::CELL_FENCED
+            codes::CELL_VERIFYING | codes::CELL_FENCED | codes::CELL_BUSY
         )
     }
 
@@ -591,6 +629,9 @@ impl Refusal {
         }
         if cause.starts_with(codes::CELL_FENCED) {
             return Self::fenced(cause);
+        }
+        if cause.starts_with(codes::CELL_BUSY) {
+            return Self::storage_busy();
         }
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -608,6 +649,19 @@ impl Refusal {
             codes::CELL_VERIFYING,
             "the cell is verifying its history",
             "this request depends on history the cell is still verifying; nothing was committed; retry",
+        )
+        .with_category(RefusalCategory::Precondition);
+        refusal.retryable = true;
+        refusal
+    }
+
+    #[must_use]
+    pub fn storage_busy() -> Self {
+        let mut refusal = Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            codes::CELL_BUSY,
+            "the storage is busy; send the request again",
+            "another connection holds the storage, so the request may not be complete; send the same request again, with the same idempotency key if it has one",
         )
         .with_category(RefusalCategory::Precondition);
         refusal.retryable = true;
@@ -659,6 +713,14 @@ pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
     line
 }
 
+pub(crate) fn byte_size(bytes: usize) -> String {
+    const MIB: usize = 1 << 20;
+    match (bytes.checked_div(MIB), bytes.checked_rem(MIB)) {
+        (Some(whole), Some(0)) if whole > 0 => format!("{whole} MiB"),
+        _ => format!("{bytes} bytes"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Refusal, RefusalCategory, codes};
@@ -677,6 +739,32 @@ mod tests {
             assert!(refusal.reason.is_none());
             assert!(refusal.extra.is_none());
         }
+    }
+
+    #[hegel::test(crate::hegel_cases(48))]
+    fn a_save_that_is_too_large_answers_the_same_however_it_is_wrapped(tc: hegel::TestCase) {
+        use norn_cell::CellError;
+
+        let bytes = tc.draw(crate::ints(0_usize, 64 << 20));
+        let depth = tc.draw(crate::ints(0_u8, 3));
+        let limit = bytes.min(32 << 20);
+        let wrapped = (0..depth).fold(CellError::PayloadTooLarge { limit }, |inner, _| {
+            CellError::ObservationCommit(Box::new(norn_kernel::CommitError::Host(inner)))
+        });
+        let plain = Refusal::from_cell_error(&CellError::PayloadTooLarge { limit });
+        assert_eq!(Refusal::from_cell_error(&wrapped), plain);
+        let error: norn_kernel::ActionRefusal<CellError> =
+            norn_kernel::DecisionRefusal::Host(wrapped).into();
+        assert_eq!(Refusal::from_action_host_error(&error), Some(plain.clone()));
+        assert_eq!(
+            (
+                plain.status,
+                plain.code.as_str(),
+                plain.category,
+                plain.retryable
+            ),
+            (422, "action.write.too_large", RefusalCategory::Limit, false)
+        );
     }
 
     #[test]

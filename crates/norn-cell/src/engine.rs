@@ -244,6 +244,12 @@ pub trait SqlEngine {
     fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
         None
     }
+    fn take_checked_history(&self) -> Option<crate::CheckedHistory> {
+        None
+    }
+    fn payload_limit(&self) -> crate::PayloadLimit {
+        crate::PayloadLimit::default()
+    }
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,
@@ -471,6 +477,7 @@ mod native {
         journal_mode: Cell<Option<&'static str>>,
         reading: Cell<bool>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
+        payload_limit: crate::PayloadLimit,
     }
 
     fn retained_table(table: &str) -> bool {
@@ -547,6 +554,7 @@ mod native {
                 journal_mode: Cell::new(None),
                 reading: Cell::new(false),
                 checkpoint_key: None,
+                payload_limit: crate::PayloadLimit::default(),
             })
         }
 
@@ -569,6 +577,7 @@ mod native {
         pub fn open(path: &Path, options: crate::store::StoreOptions) -> Result<Self, CellError> {
             let mut engine = Self::configured(Connection::open(path)?)?;
             engine.checkpoint_key = options.checkpoint_key;
+            engine.payload_limit = options.payload_limit;
             crate::engine_release::admission(&engine)?;
             engine.journal_mode.set(Some(match options.journal_mode {
                 crate::store::JournalMode::Delete => "DELETE",
@@ -690,7 +699,9 @@ mod native {
             let mut conn = Connection::open_in_memory()?;
             self.backup_into(&mut conn, "a fork")?;
             conn.execute_batch("PRAGMA foreign_keys = ON")?;
-            Ok(Self::configured(conn)?.with_checkpoint_key(self.checkpoint_key))
+            let mut fork = Self::configured(conn)?.with_checkpoint_key(self.checkpoint_key);
+            fork.payload_limit = self.payload_limit;
+            Ok(fork)
         }
     }
 
@@ -828,6 +839,9 @@ mod native {
         }
         fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
             self.checkpoint_key
+        }
+        fn payload_limit(&self) -> crate::PayloadLimit {
+            self.payload_limit
         }
         fn read_snapshot<T>(
             &self,

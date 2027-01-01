@@ -86,8 +86,12 @@ impl Desk {
     }
 
     fn open(&self) -> Outcome<Host> {
+        self.open_with(StoreOptions::default())
+    }
+
+    fn open_with(&self, options: StoreOptions) -> Outcome<Host> {
         test_host(
-            HostStore::open(&self.path, self.model.clone(), StoreOptions::default())?,
+            HostStore::open(&self.path, self.model.clone(), options)?,
             Gate {
                 deny: Arc::clone(&self.deny),
                 down: Arc::clone(&self.down),
@@ -596,6 +600,48 @@ fn unreadable_authority(tries: usize) -> Checked {
     Ok(())
 }
 
+#[hegel::test(crate::hegel_cases(12))]
+fn a_due_action_too_large_to_save_waits_and_runs_once_it_fits(tc: hegel::TestCase) {
+    let bytes = tc.draw(crate::ints(1_usize, 64));
+    let tries = tc.draw(crate::ints(1_usize, 20));
+    too_large_to_save(bytes, tries).unwrap();
+}
+
+fn too_large_to_save(bytes: usize, tries: usize) -> Checked {
+    use super::super::{MAX_STUCK_RETRY_MS, STUCK_RETRY_MS};
+
+    let (desk, host) = Desk::new()?;
+    issue(&host, "p0", 0)?;
+    drop(host);
+    let host = desk.open_with(StoreOptions {
+        payload_limit: norn_cell::PayloadLimit::at_most(bytes),
+        ..StoreOptions::default()
+    })?;
+    let mut now = FIRST_DUE;
+    for _ in 0..tries {
+        let work = turn(&host, now)?;
+        assert_eq!((work.timers, work.committed), (0, false));
+        let codes: Vec<_> = work
+            .failed
+            .iter()
+            .map(|(_, refusal)| (refusal.status, refusal.code.as_str()))
+            .collect();
+        assert_eq!(codes, [(422, "action.write.too_large")]);
+        let next = work.next.ok_or("the timer was given up")?;
+        let pause = next.checked_sub(now).ok_or("the next try is in the past")?;
+        assert!((STUCK_RETRY_MS..=MAX_STUCK_RETRY_MS).contains(&pause));
+        assert!(!outlook(&host).map_err(refused)?.faulty);
+        assert!(!expired(&host, "p0")?);
+        now = next;
+    }
+    drop(host);
+    let host = desk.open()?;
+    settle(&host, now, 1)?;
+    assert!(expired(&host, "p0")?);
+    assert_eq!(receipts(&host)?.1.values().sum::<usize>(), 1);
+    Ok(())
+}
+
 fn audited_documents() -> Outcome<Vec<Value>> {
     let mut documents = day_pass_documents("UTC");
     let rules = documents
@@ -833,8 +879,6 @@ fn still_host(declares: bool) -> Checked {
         assert!(runtime.refuse_timers().is_ok());
     }
     assert_eq!(runtime.timers().status(), "off");
-    assert_eq!(runtime.leave_timers_off().map_err(refused)?, declares);
-    assert_eq!(runtime.timers().status(), "off");
     Ok(())
 }
 
@@ -905,4 +949,29 @@ fn one_wrong_clock_reading_far_ahead_is_not_believed(tc: hegel::TestCase) {
     });
     assert!(now < ISSUED + CLOCK_JUMP_MS);
     assert_eq!(asked.load(Ordering::Acquire), 2);
+}
+
+#[hegel::test(crate::hegel_cases(8))]
+fn background_work_measures_its_wait_for_the_store(tc: hegel::TestCase) {
+    let held = Duration::from_millis(tc.draw(crate::ints(0, 80)));
+    wait_for_the_store(held).unwrap();
+}
+
+fn wait_for_the_store(held: Duration) -> Checked {
+    let (_dir, runtime) = runtime(&audited_documents()?)?;
+    let host = runtime.host();
+    let holder = host.cell().map_err(|refused| refused.message)?;
+    let waited = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| host.cell_after_requests().map(|(_cell, waited)| waited));
+        while host.waiting.load(Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(held);
+        drop(holder);
+        waiter.join()
+    })
+    .map_err(|_panic| "the waiter stopped")?
+    .map_err(|refused| refused.message)?;
+    assert!(waited >= held, "{waited:?} {held:?}");
+    Ok(())
 }

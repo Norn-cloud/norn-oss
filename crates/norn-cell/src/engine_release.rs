@@ -17,7 +17,8 @@ pub const LINK_ORDER_VERSION: u32 = 16;
 pub const OPENED_REPORTS_VERSION: u32 = 17;
 pub const RESULT_SOURCES_VERSION: u32 = 18;
 pub const MEMBERSHIP_VERSION: u32 = 19;
-pub const RECORD_VERSIONS: [(u32, &str); 5] = [
+pub const KEPT_VALUES_VERSION: u32 = 20;
+pub const RECORD_VERSIONS: [(u32, &str); 6] = [
     (
         JOINED_MARKINGS_VERSION,
         "the commit joins installed markings to records",
@@ -37,6 +38,10 @@ pub const RECORD_VERSIONS: [(u32, &str); 5] = [
     (
         MEMBERSHIP_VERSION,
         "the commit installs who has active access to the company",
+    ),
+    (
+        KEPT_VALUES_VERSION,
+        "the commit keeps saved values that today's definitions would not accept",
     ),
 ];
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {

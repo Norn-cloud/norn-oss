@@ -32,6 +32,7 @@ mod model;
 mod pattern;
 mod syntax;
 mod types;
+mod used;
 
 #[cfg(test)]
 mod boundary_tests;

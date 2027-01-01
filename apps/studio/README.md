@@ -510,6 +510,6 @@ supplied change facts. It does not interpret Exact markup, establish visual qual
 or grant access to data. The host must authorize every read and action.
 Studio uses the [generic checker](../../crates/norn-checker/src/envelope/mod.rs)
 on ordinary objects, actions and access policies. It does not submit widget
-artifacts to a separate UI checker. The surrounding Exact shell and other
+artifacts. The surrounding Exact shell and other
 handwritten routes remain outside the checked dashboard composition model.
 The runtime checks and finite exploration do not constitute a formal proof.

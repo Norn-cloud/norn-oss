@@ -35,6 +35,7 @@ type Rules = BTreeMap<usize, Rule>;
 type Laws = [Option<&'static str>; 2];
 
 const LAWLESS: Laws = [None, None];
+const PRESENT: &str = "present";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Listed {
@@ -44,10 +45,19 @@ struct Listed {
 
 #[derive(Debug, Clone)]
 enum Rule {
+    Nothing,
     Typed(&'static str, bool),
     Read(Value),
     Choose([Value; 3]),
-    Release(&'static str, Value),
+    Release(&'static str, Value, Use),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Written,
+    Calculated,
+    Chosen,
+    Unused,
 }
 
 fn path(tc: &TestCase) -> Value {
@@ -64,7 +74,16 @@ fn path(tc: &TestCase) -> Value {
 fn rule(tc: &TestCase) -> Rule {
     match tc.draw(ints(0_u8, 4)) {
         0 => Rule::Choose([path(tc), path(tc), path(tc)]),
-        1 => Rule::Release(tc.draw(gs::sampled_from(vec![ADDED, OTHER])), path(tc)),
+        1 => Rule::Release(
+            tc.draw(gs::sampled_from(vec![ADDED, OTHER])),
+            path(tc),
+            tc.draw(gs::sampled_from(vec![
+                Use::Written,
+                Use::Calculated,
+                Use::Chosen,
+                Use::Unused,
+            ])),
+        ),
         2 => Rule::Typed(
             tc.draw(gs::sampled_from(vec!["first", "second"])),
             tc.draw(gs::booleans()),
@@ -129,13 +148,53 @@ fn lets(rule: &Rule) -> (Value, usize) {
                 (json!([typed]), 0)
             }
         }
+        Rule::Nothing => {
+            let zero = json!({"kind": "int", "value": 0});
+            let ty = json!({"kind": "int", "lo": 0, "hi": 0});
+            (
+                json!([{"id": 0, "op": {"kind": "const", "value": zero}, "ty": ty}]),
+                0,
+            )
+        }
         Rule::Read(path) => (json!([read(0, path)]), 0),
-        Rule::Release(marking, path) => {
-            let release = json!({
-                "id": 1, "ty": number(),
-                "op": {"kind": "declassify", "rule": format!("{marking}/audit"), "value": 0}
-            });
-            (json!([read(0, path), release]), 1)
+        Rule::Release(marking, path, used) => {
+            let release = |id: usize| {
+                json!({
+                    "id": id.saturating_add(1), "ty": number(),
+                    "op": {"kind": "declassify", "rule": format!("{marking}/audit"), "value": id}
+                })
+            };
+            let zero = |id: usize| {
+                json!({
+                    "id": id, "op": {"kind": "const", "value": {"kind": "int", "value": 0}},
+                    "ty": {"kind": "int", "lo": 0, "hi": 0}
+                })
+            };
+            match used {
+                Use::Written => (json!([read(0, path), release(0)]), 1),
+                Use::Unused => (json!([read(0, path), release(0), zero(2)]), 2),
+                Use::Calculated => {
+                    let larger = json!({
+                        "id": 3, "op": {"kind": "bin", "fun": "max", "lhs": 1, "rhs": 2},
+                        "ty": number()
+                    });
+                    (json!([read(0, path), release(0), zero(2), larger]), 3)
+                }
+                Use::Chosen => {
+                    let same = json!({"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 0});
+                    let choice = json!({
+                        "kind": "if", "cond": 1,
+                        "then": {"lets": [read(2, path), release(2)], "result": 3},
+                        "otherwise": {"lets": [zero(4)], "result": 4}
+                    });
+                    let lets = json!([
+                        zero(0),
+                        {"id": 1, "op": same, "ty": {"kind": "bool"}},
+                        {"id": 5, "op": choice, "ty": number()}
+                    ]);
+                    (lets, 5)
+                }
+            }
         }
         Rule::Choose([when, then, otherwise]) => {
             let three = json!({"kind": "int", "lo": 3, "hi": 3});
@@ -184,21 +243,54 @@ fn invariants(laws: Laws) -> Vec<Value> {
         let [left, right] = COMPARED[index];
         let id = format!("ordered{index}");
         let own = |property: &str| json!({"alias": "self", "property": property});
-        let within = json!({
-            "id": 2, "ty": {"kind": "bool"},
-            "op": {"kind": "bin", "fun": law, "lhs": 0, "rhs": 1}
-        });
-        let lets = json!([read(0, &own(left)), read(1, &own(right)), within]);
+        let both = |id: usize, fun: &str, lhs: usize, rhs: usize| {
+            json!({
+                "id": id, "ty": {"kind": "bool"},
+                "op": {"kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs}
+            })
+        };
+        let (lets, result) = if law == PRESENT {
+            let mut held = read(0, &own(left));
+            held["ty"] = json!({"kind": "option", "inner": number()});
+            let present = json!({
+                "id": 2, "ty": {"kind": "bool"}, "op": {"kind": "un", "fun": "is-some", "arg": 0}
+            });
+            let five = json!({
+                "id": 3, "ty": {"kind": "int", "lo": 5, "hi": 5},
+                "op": {"kind": "const", "value": {"kind": "int", "value": 5}}
+            });
+            let within = both(4, "le", 1, 3);
+            let lets = json!([
+                held,
+                read(1, &own(right)),
+                present,
+                five,
+                within,
+                both(5, "and", 2, 4)
+            ]);
+            (lets, 5)
+        } else {
+            let lets = json!([
+                read(0, &own(left)),
+                read(1, &own(right)),
+                both(2, law, 0, 1)
+            ]);
+            (lets, 2)
+        };
         let own = slice(&[("self", TAG)]);
         invariants.push(json!({
             "id": id, "classification": "integrity", "message": "ordered failed",
-            "rule": program(&id, &json!({"kind": "bool"}), &own, &lets, 2)
+            "rule": program(&id, &json!({"kind": "bool"}), &own, &lets, result)
         }));
     }
     invariants
 }
 
 fn artifacts(rules: &Rules, laws: Laws, marked: &Places) -> Vec<ArtifactEnvelope> {
+    artifacts_with("pin", rules, laws, marked)
+}
+
+fn artifacts_with(mode: &str, rules: &Rules, laws: Laws, marked: &Places) -> Vec<ArtifactEnvelope> {
     let mark = |id: &str| {
         json!({
             "id": id, "label": id, "category": "m", "severity": "high",
@@ -237,7 +329,7 @@ fn artifacts(rules: &Rules, laws: Laws, marked: &Places) -> Vec<ArtifactEnvelope
         .collect();
     let bindings = json!([
         {"mode": "pin", "name": "s", "objectType": SLIP},
-        {"mode": "pin", "name": "t", "objectType": TAG}
+        {"mode": mode, "name": "t", "objectType": TAG}
     ]);
     let action = json!({
         "access": "sample.desk", "scope": ["org", "environment"], "slice": bound, "writes": writes,
@@ -285,8 +377,8 @@ fn artifacts(rules: &Rules, laws: Laws, marked: &Places) -> Vec<ArtifactEnvelope
     .collect()
 }
 
-fn refused(rules: &Rules, laws: Laws, marked: &Places) -> Places {
-    v2_ext::check(&artifacts(rules, laws, marked), &[])
+fn refused(mode: &str, rules: &Rules, laws: Laws, marked: &Places) -> Places {
+    v2_ext::check(&artifacts_with(mode, rules, laws, marked), &[])
         .into_iter()
         .filter(|finding| finding.code.as_str() == IFC_FLOW)
         .filter_map(|finding| {
@@ -297,6 +389,16 @@ fn refused(rules: &Rules, laws: Laws, marked: &Places) -> Places {
             Some(MarkedPlace::field(object, property))
         })
         .collect()
+}
+
+fn without_unused(rules: &Rules) -> Rules {
+    let mut rules = rules.clone();
+    for rule in rules.values_mut() {
+        if let Rule::Release(_, _, Use::Unused) = rule {
+            *rule = Rule::Nothing;
+        }
+    }
+    rules
 }
 
 fn followed(seed: &MarkedPlace, mut refused: impl FnMut(&Places) -> Places) -> Places {
@@ -354,8 +456,10 @@ fn written(target: usize) -> MarkedPlace {
     MarkedPlace::field(object, property)
 }
 
-fn compared(rules: &Rules, law: usize) -> BTreeSet<usize> {
-    let read = COMPARED[law].map(|field| MarkedPlace::field(TAG, field));
+fn compared(rules: &Rules, laws: Laws, law: usize) -> BTreeSet<usize> {
+    let from = usize::from(laws[law] == Some(PRESENT));
+    let fields = COMPARED[law].iter().skip(from);
+    let read: Places = fields.map(|field| MarkedPlace::field(TAG, field)).collect();
     let targets = rules.keys().copied();
     targets
         .filter(|target| read.contains(&written(*target)))
@@ -365,14 +469,14 @@ fn compared(rules: &Rules, law: usize) -> BTreeSet<usize> {
 fn passed_on(rules: &Rules, laws: Laws, decided: &mut BTreeSet<usize>) -> bool {
     let known = decided.len();
     for index in (0..laws.len()).filter(|index| laws[*index].is_some()) {
-        let fields = compared(rules, index);
+        let fields = compared(rules, laws, index);
         if !fields.is_disjoint(decided) {
             decided.extend(fields);
         }
     }
     let typed = |target: &usize| match &rules[target] {
         Rule::Typed(input, _) => Some(*input),
-        Rule::Read(_) | Rule::Choose(_) | Rule::Release(..) => None,
+        Rule::Nothing | Rule::Read(_) | Rule::Choose(_) | Rule::Release(..) => None,
     };
     let inputs: BTreeSet<&str> = decided.iter().filter_map(typed).collect();
     let same = rules
@@ -383,34 +487,40 @@ fn passed_on(rules: &Rules, laws: Laws, decided: &mut BTreeSet<usize>) -> bool {
 }
 
 fn the_list_agrees_with_the_flow_check(tc: &TestCase) {
-    let rules = rules(tc);
-    let law = || tc.draw(gs::sampled_from(vec![None, Some("le"), Some("eq")]));
+    let stated = rules(tc);
+    let law = || {
+        let drawn = vec![None, Some("le"), Some("eq"), Some(PRESENT)];
+        tc.draw(gs::sampled_from(drawn))
+    };
     let laws: Laws = [law(), law()];
     let kept = tc.draw(gs::booleans());
     let seed = tc.draw(gs::sampled_from(vec![
         MarkedPlace::whole(SLIP),
         MarkedPlace::field(SLIP, "a"),
         MarkedPlace::field(TAG, "h"),
+        MarkedPlace::whole(TAG),
     ]));
+    let mode = tc.draw(gs::sampled_from(vec!["pin", "produce"]));
     let already: Places = kept
         .then(|| MarkedPlace::field(TAG, "h"))
         .into_iter()
         .collect();
-    let given = format!("{rules:?} {laws:?} {seed:?} {already:?}");
+    let given = format!("{mode} {stated:?} {laws:?} {seed:?} {already:?}");
     assert_eq!(
-        refused(&rules, laws, &Places::new()),
+        refused(mode, &stated, laws, &Places::new()),
         Places::new(),
         "{given}"
     );
-    let mut all = followed(&seed, |marked| refused(&rules, laws, marked));
+    let rules = without_unused(&stated);
+    let mut all = followed(&seed, |marked| refused(mode, &rules, laws, marked));
     let mut decided = BTreeSet::new();
     let mut copied = followed(&seed, |marked| {
-        let mut more = refused(&rules, LAWLESS, marked);
+        let mut more = refused(mode, &rules, LAWLESS, marked);
         for index in 0..laws.len() {
             let mut one = LAWLESS;
             one[index] = laws[index];
-            if refused(&rules, one, marked) != more {
-                decided.extend(compared(&rules, index));
+            if refused(mode, &rules, one, marked) != more {
+                decided.extend(compared(&rules, laws, index));
             }
         }
         while passed_on(&rules, laws, &mut decided) {}
@@ -425,7 +535,7 @@ fn the_list_agrees_with_the_flow_check(tc: &TestCase) {
         });
     }
     let mut flows = ValueFlows::default();
-    flows.add(&artifacts(&rules, laws, &Places::new()));
+    flows.add(&artifacts_with(mode, &stated, laws, &Places::new()));
     assert_eq!(flows.unread(), &BTreeSet::new());
     let found = listed(&flows, &seed, &held);
     let expected = Listed {
@@ -738,4 +848,115 @@ fn earlier_forms_are_told_apart(tc: &TestCase) {
 #[test]
 fn earlier_actions_are_named_unless_they_save_their_input_only() {
     hegel(16, |tc| earlier_forms_are_told_apart(&tc));
+}
+
+const USES: [&str; 9] = [
+    "nowhere",
+    "condition",
+    "then",
+    "otherwise",
+    "guard",
+    "arm",
+    "last arm",
+    "step",
+    "written",
+];
+
+fn using(place: &str) -> Value {
+    let none = json!({"kind": "int", "lo": 0, "hi": 0});
+    let flag = json!({"kind": "bool"});
+    let step = |id: usize, ty: &Value, op: Value| json!({"id": id, "ty": ty, "op": op});
+    let zero = |id: usize| {
+        let value = json!({"kind": "int", "value": 0});
+        step(id, &none, json!({"kind": "const", "value": value}))
+    };
+    let at = |id: usize, here: &str| {
+        if place == here {
+            step(id, &number(), json!({"kind": "param", "param": 0}))
+        } else {
+            zero(id)
+        }
+    };
+    let bin = |id: usize, ty: &Value, fun: &str, lhs: usize, rhs: usize| {
+        let op = json!({"kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs});
+        step(id, ty, op)
+    };
+    let block = |lets: Vec<Value>, result: usize| json!({"lets": lets, "result": result});
+    let choice = json!({
+        "kind": "if", "cond": 3, "then": block(vec![at(4, "then")], 4),
+        "otherwise": block(vec![at(5, "otherwise")], 5)
+    });
+    let arms = json!([
+        {
+            "pats": [{"kind": "wild"}], "body": block(vec![at(9, "arm")], 9),
+            "guard": block(vec![at(7, "guard"), bin(8, &flag, "gt", 7, 0)], 8)
+        },
+        {"pats": [{"kind": "wild"}], "body": block(vec![at(10, "last arm")], 10)}
+    ]);
+    let list = json!({"kind": "list", "elem": number(), "maxLen": 1});
+    let lets = vec![
+        zero(0),
+        read(1, &json!({"alias": "t", "property": "h"})),
+        at(2, "condition"),
+        bin(3, &flag, "gt", 1, 2),
+        step(6, &number(), choice),
+        step(
+            11,
+            &number(),
+            json!({"kind": "match", "table": 0, "scrutinees": [3]}),
+        ),
+        step(12, &list, json!({"kind": "list", "items": [1]})),
+        step(
+            16,
+            &number(),
+            json!({
+                "kind": "fold", "list": 12, "init": 0, "acc": 13, "elem": 14,
+                "step": block(vec![at(15, "step")], 15)
+            }),
+        ),
+        at(17, "written"),
+        bin(18, &number(), "max", 6, 11),
+        bin(19, &number(), "max", 16, 17),
+        bin(20, &number(), "max", 18, 19),
+    ];
+    json!({
+        "params": [{"name": "first", "ty": number()}, {"name": "second", "ty": number()}],
+        "tables": [{"hitPolicy": "first", "columns": [flag], "arms": arms}],
+        "body": block(lets, 20)
+    })
+}
+
+fn a_reviewed_input_counts_where_it_is_used(tc: &TestCase) {
+    let place = tc.draw(gs::sampled_from(USES.to_vec()));
+    let mapped = tc.draw(gs::sampled_from(vec!["first", "second"]));
+    let mut given = json!(artifacts(
+        &Rules::from([(0, Rule::Nothing)]),
+        LAWLESS,
+        &Places::new()
+    ));
+    let action = &mut given[4]["payload"]["extensions"][EXTENSION_KEY]["action"];
+    action["review"] = json!({
+        "subjectType": SLIP, "graphProperty": "a", "inputs": {(mapped): mapped}
+    });
+    let rule = &mut action["writes"][0]["rule"];
+    rule["params"] = json!({"first": number(), "second": number()});
+    rule["program"] = using(place);
+    if tc.draw(gs::booleans()) {
+        rule["slice"] = slice(&[("t", TAG)]);
+    }
+    let given: Vec<ArtifactEnvelope> = serde_json::from_value(given).expect("changed artifacts");
+    let mut flows = ValueFlows::default();
+    flows.add(&given);
+    assert!(flows.unread().is_empty(), "{place}");
+    let found = listed(&flows, &MarkedPlace::field(SLIP, "a"), &Places::new());
+    let expected: Places = (place != "nowhere" && mapped == "first")
+        .then(|| written(0))
+        .into_iter()
+        .collect();
+    assert_eq!(declared(&found.copied), expected, "{place} {mapped}");
+}
+
+#[test]
+fn a_reviewed_input_is_followed_from_every_step_that_uses_it() {
+    norn_testkit::assert_hegel(128, |tc| a_reviewed_input_counts_where_it_is_used(&tc));
 }

@@ -1,6 +1,6 @@
 # `norn-code` Business Pack
 
-Zero-CI `@norn/authoring/v2` domain pack (`code.*`) for governed code hosting inside `CellActor`. It models repositories, protected branch rules, pull request lifecycles, reviews, CI status checks, and immutable push audit receipts, defining the Ring-0 governance contract evaluated by a Git push-policy adapter over `CellActor` `/v2/actions`. Loading this pack defines the cell-side policy; branch protection is enforced when a host push-policy adapter invokes these actions before advancing Git refs.
+Zero-CI `@norn/authoring/v2` domain pack (`code.*`) for the rules of a code host, kept inside `CellActor`. It models repositories, protected branch rules, pull request lifecycles, reviews, CI status checks, and immutable push audit receipts, defining the Ring-0 governance contract evaluated by a Git push-policy adapter over `CellActor` `/v2/actions`. Loading this pack defines the cell-side policy; branch protection is enforced when a host push-policy adapter invokes these actions before advancing Git refs.
 
 ## Local Verification
 
@@ -56,9 +56,9 @@ Typed separation-of-duties declarations verified at admission:
 5. `independentActor` on `code.unlock_branch` (`resource: code.BranchRule`, `binding: "rule"`, `actorFields: ["created_by"]`): restoring authority (`locked` -> `active`) requires an actor independent of the rule creator.
 6. `emergencyStop` on `code.close_own_pull_request` and `code.close_pull_request` (`resource: code.PullRequest`, `binding: "pr"`, `lifecycle: "status"`): terminal cancellation (`draft` | `open` | `approved` -> `closed`).
 
-## `GitRepoActor` <-> `CellActor` Integration Contract (`code.judge_git_push` / `code.judge_direct_git_push`)
+## Contract for an external Git host (`code.judge_git_push` / `code.judge_direct_git_push`)
 
-This section specifies the required host-adapter contract for evaluating Git ref updates against `CellActor` `/v2/actions` before staging pack layers or advancing Git refs during `git-receive-pack`:
+Norn does not host Git repositories. An external Git host that uses this pack has to ask the cell through `/v2/actions` before it stores pushed objects or moves a ref:
 
 - **PR-protected branches (`code.judge_git_push`)**:
   - **Bindings (`ids`)**: `repo` (`code.Repository`), `rule` (`code.BranchRule`, unique per `(repo_id, ref_name)`), `pr` (`code.PullRequest`).
@@ -67,11 +67,18 @@ This section specifies the required host-adapter contract for evaluating Git ref
 - **Unprotected branches (`code.judge_direct_git_push`)**:
   - **Bindings (`ids`)**: `repo` (`code.Repository`), `rule` (`code.BranchRule`).
   - **Enforcement**: Refuses archived repositories, mismatched bindings, locked branches, disallowed force-pushes, and any rule enabling `require_pr`, `require_checks`, or `require_independent_review` (`code.pull_request_required`). Records an immutable `code.PushReceipt` with `pull_request_id: null`.
+- **Receipt and key** (shared by both judgment actions):
+  - The action creates the `code.PushReceipt`. Send its new ID both as `ids.receipt` and as `input.receipt_id`, and send an `idempotencyKey` with the request.
+  - A repeated key returns the earlier decision and checks nothing again. Use a new key and a new receipt ID for every new decision.
 - **Input (`input`)** (shared by both judgment actions):
   - `receipt_id`, `ref_name`, `old_oid`, `new_oid`, `is_force_push`, `reason`.
   - **Trusted `is_force_push` classification**: The Git adapter must derive `is_force_push` from trusted repository state for each ref update (for example, checking whether `old_oid` is an ancestor of `new_oid` in the repository graph), never from untrusted caller metadata. If the adapter cannot determine the classification, it must refuse the update fail-closed.
 - **Refusal audit logging**:
   - Use `code.record_push_refusal` (binds `repo`, records `pull_request_id: null`) for standalone push refusals and `code.record_pr_push_refusal` (binds `repo` and `pr`, verifying `pr.repo.id === repo.id`) for PR-associated push refusals.
 - **Outcome mapping**:
-  - **Commit**: `CellActor` commits the immutable `code.PushReceipt` (`verdict: "allowed"`) and returns its commit receipt hash -> `PushPolicyDecision::allow(Some(receipt_hash))`.
-  - **Refusal**: `CellActor` returns a structured `norn/refusal@2` refusal -> `PushPolicyDecision::deny(refusal_code, reason)`.
+  - **Commit**: the cell commits the immutable `code.PushReceipt` (`verdict: "allowed"`) and returns its commit receipt hash. The host may then move the ref, under the conditions below.
+  - **Refusal**: the cell returns a structured `norn/refusal@2` refusal. The host refuses the push with its code and reason.
+- **What the host has to do itself**:
+  - Get every ref in a push allowed before it stores any object. If one is refused, refuse the whole push.
+  - Move a ref only if it still equals `old_oid`, and do it right after the receipt arrives.
+  - A receipt records a decision at one moment. If someone locks the branch between the receipt and the move, that push still lands. Ask `/preflight` again, with a new key and a new receipt ID, just before the move to keep this gap short. An external host can't close it completely.

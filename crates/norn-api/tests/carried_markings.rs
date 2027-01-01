@@ -359,10 +359,7 @@ pub(crate) fn holds(value: &Value, wanted: i64) -> bool {
 
 const DEFINING: [&str; 3] = ["/definitions ", "/v1/defs", "/v1/labels"];
 const FIXED: &str = "/v1/openapi.json";
-const OUTSIDE_THIS_RUNTIME: [&str; 7] = [
-    "/git/",
-    "/v1/drive/",
-    "/v1/guest/",
+const OUTSIDE_THIS_RUNTIME: [&str; 4] = [
     "/v1/subscribe",
     "/v2/agents/",
     "/v2/analytics/",
@@ -422,10 +419,6 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
             json!({"artifacts": [known], "expectedVersion": 1}),
         ),
         (
-            "/v1/issues/report",
-            json!({"category": "tool_garbage", "receiptId": "none"}),
-        ),
-        (
             "/v1/views/reveal",
             json!({
                 "views": [{"viewId": "treasury.all"}], "purpose": "audit",
@@ -450,9 +443,6 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
                 ("{viewId}", "treasury.all"),
                 ("{goalId}", "treasury.balance_goal"),
                 ("{actionId}", "treasury.disburse"),
-                ("{org}", "org_demo"),
-                ("{env}", "dev"),
-                ("{repo}", "main"),
                 ("{id}", "v1"),
             ]
             .into_iter()
@@ -492,9 +482,17 @@ pub(crate) fn opened(
     stored: &Path,
     documents: &[Value],
 ) -> Result<CellRuntime<NativeEngine>, Failure> {
+    opened_with(stored, documents, StoreOptions::default())
+}
+
+pub(crate) fn opened_with(
+    stored: &Path,
+    documents: &[Value],
+    options: StoreOptions,
+) -> Result<CellRuntime<NativeEngine>, Failure> {
     let app_artifacts: Vec<Box<RawValue>> = serde_json::from_value(json!(documents))?;
     CellRuntime::open_engine(
-        NativeEngine::open(stored, StoreOptions::default())?,
+        NativeEngine::open_unsynced(stored, options)?,
         demo_scope(),
         DEFAULT_LOCAL_CLOCK_MS,
         &LocalCellPacks {
@@ -504,6 +502,19 @@ pub(crate) fn opened(
         None,
     )
     .map_err(|error| format!("{error:?}").into())
+}
+
+pub(crate) fn template_db(
+    setup: impl FnOnce(&Path) -> Result<CellRuntime<NativeEngine>, Failure>,
+) -> Result<Vec<u8>, Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("template.sqlite");
+    let runtime = setup(&stored)?;
+    let _ = runtime
+        .checkpoint_wal_truncate()
+        .map_err(|error| error.explanation)?;
+    drop(runtime);
+    Ok(std::fs::read(&stored)?)
 }
 
 pub(crate) fn filled(
@@ -517,7 +528,7 @@ pub(crate) fn filled(
 }
 
 pub(crate) fn kept(stored: &Path) -> Result<HostStore<NativeEngine>, Failure> {
-    let store = NativeEngine::open(stored, StoreOptions::default())?;
+    let store = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     let active = HostStore::read_active_definitions(&store)?.ok_or("no definitions")?;
     let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set)?;
     let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash)?;

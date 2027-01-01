@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use norn_core::{Abs, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
@@ -17,8 +18,8 @@ use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::action_commit::v2_lcwa::{SliceCoverage, UnknownPolicy};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost,
-    ClaimBinding, FactKey, FactMutation, FactState, FactVersion, FactWrite, KeyScope, Refusable,
-    Refusal, RefusalCategory, TypeCatalog,
+    ClaimBinding, DecisionRefusal, FactKey, FactMutation, FactState, FactVersion, FactWrite,
+    KeyScope, Refusable, Refusal, RefusalCategory, TypeCatalog,
 };
 use serde::{Deserialize, Serialize};
 
@@ -322,13 +323,29 @@ fn run<H: CellHost + ?Sized>(
     let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(stop_to_stopped)?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
-    check_named(ctx.defs, catalog, &after, &rows)?;
+    check_named((ctx.defs, action), catalog, &after, &rows)?;
     let write_laws = evaluate_write_laws(ctx, &clearance, &after, &rows)?;
     let final_admitted = if write_laws.is_empty() {
         admitted
     } else {
         admit_with_laws(&plan, &grants, &write_laws)?
     };
+    check_written(action, catalog, &after, &rows)?;
+    for &binding in after.keys() {
+        let row = rows.get(binding).ok_or_else(internal)?;
+        let live_owned = ctx
+            .host
+            .load_projected(&row.key, &[], 65_536)
+            .map_err(|_error| internal())?
+            .and_then(|bounded| bounded.concrete_type)
+            .is_some_and(|ty| ctx.defs.is_owned_child_type(&ty));
+        if ctx.defs.touches_owned_child_hierarchy(&row.key.object_type) || live_owned {
+            let reason = format!("{} belongs to a protected owned-row transaction", row.key);
+            return Err(Stopped::from(Box::new(refuse(
+                DecisionRefusal::<Infallible>::InvalidOutput { reason }.refusal(),
+            ))));
+        }
+    }
     let preview = mask_preview(action, preview, masked);
     let writes = build_writes(
         ctx.host,
@@ -561,13 +578,19 @@ fn evaluate_law(law: &LocalLaw, values: &RuntimeObject) -> Evaluated {
 }
 
 fn check_named(
-    defs: &Definitions,
+    (defs, action): (&Definitions, &Action),
     catalog: Option<&TypeCatalog<'_>>,
     after: &BTreeMap<&str, RuntimeObject>,
     rows: &BTreeMap<&str, &Bound>,
 ) -> Result<(), Box<RefusalV2>> {
     for (&binding, values) in after {
-        let name = &rows.get(binding).ok_or_else(internal)?.key.object_type;
+        let row = rows.get(binding).ok_or_else(internal)?;
+        let name = &row.key.object_type;
+        let kept = |id: &str| {
+            let stored = row.state.values.as_ref();
+            !writes_field(action, binding, id)
+                && stored.is_some_and(|stored| stored.get(id) == values.get(id))
+        };
         let declared = defs.core_references.get(name);
         let Some(catalog) = catalog else {
             if declared.is_none_or(|references| !references.is_empty()) {
@@ -580,7 +603,12 @@ fn check_named(
         };
         let lookup = |id: &str| defs.types.get(&(name.clone(), id.to_owned()));
         if (declared.is_none() && !catalog.contains(name))
-            || !catalog.named_fields_in_range(name, values, declared, declared.map(|_| &lookup))
+            || !catalog.named_fields_in_range(
+                name,
+                (values, &kept),
+                declared,
+                declared.map(|_| &lookup),
+            )
         {
             return Err(Box::new(fail(
                 "core.out_of_range",
@@ -588,6 +616,35 @@ fn check_named(
                 "a named property is outside its contract",
             )));
         }
+    }
+    Ok(())
+}
+
+fn writes_field(action: &Action, binding: &str, property: &str) -> bool {
+    let mut writes = action.def.writes.iter();
+    writes.any(|write| write.binding == binding && write.property.as_str() == property)
+}
+
+fn check_written(
+    action: &Action,
+    catalog: Option<&TypeCatalog<'_>>,
+    after: &BTreeMap<&str, RuntimeObject>,
+    rows: &BTreeMap<&str, &Bound>,
+) -> Result<(), Box<RefusalV2>> {
+    let Some(catalog) = catalog else {
+        return Ok(());
+    };
+    for (&binding, values) in after {
+        let row = rows.get(binding).ok_or_else(internal)?;
+        let exists = row.state.exists();
+        catalog
+            .check_written_values(&row.key.object_type, values, |id| {
+                !exists || writes_field(action, binding, id)
+            })
+            .map_err(|error| {
+                let reason = format!("{}: {error}", row.key);
+                refuse(DecisionRefusal::<Infallible>::InvalidOutput { reason }.refusal())
+            })?;
     }
     Ok(())
 }
@@ -763,6 +820,21 @@ fn bind<H: CellHost + ?Sized>(
     action: &Action,
     msg: &ActionMsg,
 ) -> Result<Vec<Bound>, Box<RefusalV2>> {
+    if let Some(binding) = action.def.contract.bindings.iter().find(|binding| {
+        binding.mode == BindingMode::Produce
+            && msg
+                .ids
+                .get(&binding.name)
+                .is_some_and(|id| norn_ir::canonical::nfc(id) != *id)
+    }) {
+        return Err(Box::new(invalid(
+            "input.invalid",
+            &format!(
+                "/ids/{} is not in Unicode Normalization Form C",
+                binding.name
+            ),
+        )));
+    }
     let mut out = Vec::with_capacity(action.def.contract.bindings.len());
     for binding in &action.def.contract.bindings {
         let id = msg.ids.get(&binding.name).ok_or_else(|| {

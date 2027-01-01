@@ -1138,7 +1138,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     const sdkMoon = yield* readFileText(join(root, "packages/norn-sdk/moon.yml"))
     const reconcileMoon = yield* readFileText(join(root, "packages/norn-reconcile/moon.yml"))
 
-    for (const jobId of ["plan", "gate", "names", "core", "test", "verus", "spock", "assurance", "ci"]) {
+    for (const jobId of ["plan", "names", "core", "test", "studio", "proofs", "runtime_controls", "assurance", "ci"]) {
       if (!new RegExp(`^  ${jobId}:$`, "m").test(ciYml)) {
         errors.push(`ci.yml missing required merge-gate job ${jobId}`)
       }
@@ -1147,11 +1147,23 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     if (tiers.length === 0 || tiers.some(tier => tier !== "NORN_TEST_TIER: all")) {
       errors.push("ci.yml must run every test tier on every event")
     }
-    if (!ciYml.includes("    needs: [plan, names, core, test, tests, ")) {
-      errors.push("ci.yml must require the list of tests that ran and tests left out")
+    const finalJob = ciYml.slice(ciYml.search(/^  ci:$/m))
+    if (!finalJob.includes("    needs: [plan, names, core, test, studio, proofs, runtime_controls, assurance]\n")) {
+      errors.push("ci.yml ci job must wait for every required job")
     }
-    if (!ciYml.includes("format('core ({0})', matrix.part)")) {
-      errors.push("ci.yml core job name expression must use valid format('core ({0})', matrix.part)")
+    for (const jobId of ["plan", "names", "core", "test", "studio", "proofs", "runtime_controls", "assurance"]) {
+      const name = jobId.toUpperCase()
+      const required = finalJob.split("\n").filter(line => line.startsWith(`          [ "$${name}" = success ] || `))
+      if (
+        !finalJob.includes(`          ${name}: \${{ needs.${jobId}.result }}\n`) ||
+        required.length !== 1 ||
+        !required[0]!.endsWith(`|| { echo "::error::${jobId} ended $${name}"; exit 1; }`)
+      ) {
+        errors.push(`ci.yml ci job must require ${jobId} to pass`)
+      }
+    }
+    if (!finalJob.includes('        run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"\n')) {
+      errors.push("ci.yml ci job must require the list of tests that ran and tests left out")
     }
     if (!ciYml.includes('.conclusion == "success" and .head_sha == $sha and .head_branch == "staging" and .event == "push"')) {
       errors.push("ci.yml staging promotion must require passing staging push runs for exact head_sha")

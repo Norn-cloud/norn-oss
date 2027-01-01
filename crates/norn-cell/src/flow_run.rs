@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
-use crate::read::{HostReader, ObjectRecord, batch_binding, decode_row, query_projected, to_u64};
+use crate::read::{HostReader, ObjectRecord, bounded_binding, decode_row, query_projected, to_u64};
 
 macro_rules! grid_dto {
     ($( $(#[derive($($d:path),+)])? $(#[serde($($s:meta),+)])? pub struct $n:ident $(<$lt:lifetime>)? { $( $(#[$fm:meta])* $vis:vis $f:ident : $t:ty ),* $(,)? } )*) => {$(
@@ -116,7 +116,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(Vec::new());
         }
         let root = self.model().table(self.root_type(object_type)?)?;
-        let Some(binding) = batch_binding(&ids)? else {
+        let Some(binding) = bounded_binding(&ids)? else {
             let (left, right) = ids.split_at(ids.len() / 2);
             if left.is_empty() {
                 return Err(CellError::OutOfRange("governed object binding"));

@@ -1,0 +1,101 @@
+{
+  "packages/norn-reconcile/test/core-policies-diff-retry.test.ts": {
+    "Unowned brand is non-enumerable, stripped cleanly, and honors unownedUnlessPrevious: call checkProperty, checkOracle or checkContract": 1,
+    "classifies distilled categories, retryable metadata, HTTP statuses, and non-retryables: call checkProperty, checkOracle or checkContract": 1,
+    "computeRetryDelayMs enforces throttle floor, exponential cap, and 60s Retry-After cap: call checkProperty, checkOracle or checkContract": 1,
+    "dedupeBindings (last-wins, sid-sorted) and diffBindings: call checkProperty, checkOracle or checkContract": 1,
+    "deepEqual compares key order, Redacted values, Uint8Array bytes, bigint, and stripNullish: call checkProperty, checkOracle or checkContract": 1,
+    "detects self-loops, multi-node SCCs, and leaves DAG nodes out: call checkProperty, checkOracle or checkContract": 1,
+    "formats and parses nested namespaces round-trip: call checkProperty, checkOracle or checkContract": 1,
+    "isProtectedState checks direct removalPolicy and updating.old baseline: call checkProperty, checkOracle or checkContract": 1,
+    "renamedFrom resolves namespace-relative and absolute FQNs and strips policy key: call checkProperty, checkOracle or checkContract": 1,
+    "stripUnresolved & stripEffects handle cycles, diamonds, opaque values, and Effects: call checkProperty, checkOracle or checkContract": 1,
+    "withDeployRetry retries transient distilled errors and stops immediately on fatal errors: call checkProperty, checkOracle or checkContract": 1
+  },
+  "packages/norn-reconcile/test/drift-and-norn-bridge.test.ts": {
+    "NornCellStateStore persists canonical rows, enforces read-only, and integrates with ReconcilePerformer: call checkProperty, checkOracle or checkContract": 1,
+    "ReconcilerActor serializes concurrent applies, enforces fencing epochs, and broadcasts live events: call checkProperty, checkOracle or checkContract": 1,
+    "detectDrift is strictly read-only, skips unstable/unreadable, strips Unowned tag drift, and repairDrift patches direct refs while refusing stale computed refs: call checkProperty, checkOracle or checkContract": 1
+  },
+  "packages/norn-reconcile/test/plan-apply-lifecycle.test.ts": {
+    "AdoptPolicy matrix: unowned refuses with adopt=false, takes over with adopt=true, plan stays read-only: call checkProperty, checkOracle or checkContract": 1,
+    "RemovalPolicy: protect refuses replace & delete, retain orphans without physical delete, policy flip is noop: call checkProperty, checkOracle or checkContract": 1,
+    "RenamePolicy: shift A->B, B->C, reuse old FQN with adoptionBlocked, swap cycle & conflict errors: call checkProperty, checkOracle or checkContract": 1,
+    "create -> noop -> update with stables (no downstream false replace) -> create-first & delete-first replace -> destroy: call checkProperty, checkOracle or checkContract": 1,
+    "dual providerMode local <-> live forces replace; aliases migrate type without replace; filtered destroy rejected: call checkProperty, checkOracle or checkContract": 1,
+    "failure isolation, DestroyError blocked downstream, and cached Actions: call checkProperty, checkOracle or checkContract": 1,
+    "handles historical downstream cycles during Phase 2 deletion without deadlocking and defers upstream deletes while downstream .old is DeleteInProgress: call checkProperty, checkOracle or checkContract": 1,
+    "recovers interrupted creating, updating, replacing, replaced (+ DeleteInProgress), and deleting rows: call checkProperty, checkOracle or checkContract": 1,
+    "rejects orphan still referenced, RenameTypeMismatchError, interrupted-migration leftovers, and filtered boundary hazards: call checkProperty, checkOracle or checkContract": 1,
+    "rejects prop cycles & unsatisfiable binding cycles; resolves precreate binding cycle + Phase 3 convergence: call checkProperty, checkOracle or checkContract": 1
+  },
+  "packages/norn-reconcile/test/wave2-dx-encryption-testing.test.ts": {
+    "Blocking #1: GCM AAD binds header metadata and scope — cross-row, cross-stage, cross-stack, cross-output, cross-secret-key, and tampered-keyId swaps fail with StateEncryptionError: call checkProperty, checkOracle or checkContract": 1,
+    "Blocking #2: fallbackPassphrases rotation without keyId change, keyId removal, and iterations change trigger storedInOldForm lazy re-encryption: call checkProperty, checkOracle or checkContract": 1,
+    "Blocking #3: corrupted base64, invalid IV/salt length, excessive iterations DoS, and circular/non-serializable plaintext return typed StateEncryptionError (never untyped defect): call checkProperty, checkOracle or checkContract": 1,
+    "Blocking #4: ArtifactStore.getOrCompute deduplicates concurrent callers and never deadlocks or poisons retries when leader fiber is interrupted: call checkProperty, checkOracle or checkContract": 1,
+    "Blocking #5: ProviderLayer.dual memoizeLazyProvider does not deadlock after factory interruption: call checkProperty, checkOracle or checkContract": 1,
+    "Blocking #6: dynamic flatMapOutput cycles fail cleanly in makePlan & applyPlan, and non-cycle consumers await readyStableMap: call checkProperty, checkOracle or checkContract": 1,
+    "Blocking #7: LookupOfManagedResourceError inspects updating.old and replacing .old chains, and ignores null/empty identity fields: call checkProperty, checkOracle or checkContract": 1,
+    "Blocking #8 & Polish items: outputProxy Object.prototype methods, Secrets strict/nested/hasOwn, physicalName non-finite guard, and testing.ts polish: call checkProperty, checkOracle or checkContract": 1,
+    "Namespace auto-prefixes nested resources/actions, Captures hashes reactive action inputs, and defineBinding wires deploy + runtime + CapabilityGraph: call checkProperty, checkOracle or checkContract": 1,
+    "ProviderLayer.dual lazily memoizes local/live variants and exposes dataPlane descriptors; physicalName is deterministic and bounded: call checkProperty, checkOracle or checkContract": 1,
+    "Secrets stage-aware ConfigProvider resolves stage overrides, encrypted entries, defaults, and fallback provider: call checkProperty, checkOracle or checkContract": 1,
+    "actor.ts runSerialized uninterruptibleMask resets busy on interruption and performer fails closed on unknown op: call checkProperty, checkOracle or checkContract": 1,
+    "createTestHarness & withScratchStack guarantee destroy via Effect.ensuring on both success and failure and prevent timeout/teardown races via per-scratch Semaphore: call checkProperty, checkOracle or checkContract": 1,
+    "diff.ts safely preserves own __proto__ keys without prototype pollution: call checkProperty, checkOracle or checkContract": 1,
+    "encrypts Redacted values with AES-256-GCM and performs lazy noop migration on toggle ON -> rotate -> toggle OFF: call checkProperty, checkOracle or checkContract": 1,
+    "lookupOutput resolves external resource, memoizes lookup, rejects missing, and rejects managed resources with LookupOfManagedResourceError: call checkProperty, checkOracle or checkContract": 1,
+    "makeWorktreeStageName is deterministic under Random.withSeed and isolated across worktrees: call checkProperty, checkOracle or checkContract": 1,
+    "outputProxy chaining, interpolate tagged template, flatMapOutput dynamic dep, effectOutput/mapEffectOutput + ArtifactStore memo: call checkProperty, checkOracle or checkContract": 1,
+    "plan.ts records bound same-stack refOutput refs so repairDrift patches recreated upstream IDs: call checkProperty, checkOracle or checkContract": 1,
+    "simulateCheckpointCrashes deterministically crashes and recovers across creating, created, updating, updated, replacing, replaced, deleting, and deleted: call checkProperty, checkOracle or checkContract": 1,
+    "stackOutputRef reads cross-stack outputs and fails with InvalidReferenceError when missing: call checkProperty, checkOracle or checkContract": 1
+  },
+  "packages/norn-sdk/test/live.test.ts": {
+    "a joining listener receives the refreshed snapshot after the server rechecks access: call checkProperty, checkOracle or checkContract": 1,
+    "a listener joining an open subscription waits for a fresh authorization check: call checkProperty, checkOracle or checkContract": 1,
+    "a retry scheduled before close cannot reconnect afterward: call checkProperty, checkOracle or checkContract": 1,
+    "closing while the URL lookup is pending prevents a late socket: call checkProperty, checkOracle or checkContract": 1,
+    "generated object reads share the scoped live channel and clear stale values: call checkProperty, checkOracle or checkContract": 1,
+    "lost authorization and disconnect discard cached snapshots before any new subscription: call checkProperty, checkOracle or checkContract": 1,
+    "repeating an unsubscribe cannot remove a new subscription at the same path: call checkProperty, checkOracle or checkContract": 1,
+    "stale callbacks cannot read another subscription's cached snapshot: call checkProperty, checkOracle or checkContract": 1,
+    "stream readers cannot drain queued private data after refusal or cancellation: call checkProperty, checkOracle or checkContract": 1
+  },
+  "tools/norn-ts/test/client-http.test.ts": {
+    "HTTP transport rejects remote cleartext before requesting credentials: call checkProperty, checkOracle or checkContract": 1,
+    "action results preserve exact numeric tokens across commit, retry, capacity and review: call checkProperty, checkOracle or checkContract": 1,
+    "capacity plans re-read governed evidence and preflight only the selected immediate decision: call checkProperty, checkOracle or checkContract": 1,
+    "generated bounds apply to inputs and projected values using exact arithmetic: call checkProperty, checkOracle or checkContract": 1,
+    "invalidating a pending host check prevents a late grant: call checkProperty, checkOracle or checkContract": 1,
+    "keyed views bind the exact selection and a single snapshot without a list fallback: call checkProperty, checkOracle or checkContract": 1,
+    "live reads invalidate outstanding checks and never retain a refused snapshot: call checkProperty, checkOracle or checkContract": 1,
+    "native refusal envelopes preserve >2^53 decimals and user-facing copy across HTTP and local preflight: call checkProperty, checkOracle or checkContract": 1,
+    "object reads decode exact numeric tokens only at declared decimal and quantity fields: call checkProperty, checkOracle or checkContract": 1,
+    "preflight requires affirmative scoped evidence and binds the checked input: call checkProperty, checkOracle or checkContract": 1,
+    "refusal projection distinguishes withheld reason from missing fields, unknown codes, and untrusted bodies: call checkProperty, checkOracle or checkContract": 1,
+    "review binds confirmation to the exact returned claim and a successful preflight: call checkProperty, checkOracle or checkContract": 1,
+    "review mappings cannot be sent through ordinary client calls: call checkProperty, checkOracle or checkContract": 1,
+    "review transmits only a pinned evidence reference and refuses mismatched replies: call checkProperty, checkOracle or checkContract": 1
+  },
+  "tools/norn-ts/test/decision-panel.test.ts": {
+    "capacity panel ignores preflight results from a refreshed certificate: call checkProperty, checkOracle or checkContract": 1,
+    "capacity panel keeps the original intent available for receipt recovery: call checkProperty, checkOracle or checkContract": 1,
+    "capacity panel requires selecting, preflight, then explicit submission: call checkProperty, checkOracle or checkContract": 1
+  },
+  "tools/norn-ts/test/forecast-history.test.ts": {
+    "IndexedDB adapter fails closed when durable storage is unavailable: call checkProperty, checkOracle or checkContract": 1,
+    "append-only replay, later scoring, horizons, gaps, stale forecasts and corrections: call checkProperty, checkOracle or checkContract": 1,
+    "encrypted durable history is isolated by authenticated scope and disclosure basis: call checkProperty, checkOracle or checkContract": 1,
+    "live certificates score each origin once and preserve what was known before a correction: call checkProperty, checkOracle or checkContract": 1
+  },
+  "tools/norn-ts/test/impact.test.ts": {
+    "conflicting versions stay stable and missing projected values withhold the run: call checkProperty, checkOracle or checkContract": 1,
+    "equal totals retain changed keys and integer totals stay exact beyond a safe number: call checkProperty, checkOracle or checkContract": 1
+  },
+  "tools/norn-ts/test/presentation.test.ts": {
+    "only a declaring object owns its concept: call checkProperty, checkOracle or checkContract": 1,
+    "presentation keys refer to object properties or selected output columns: call checkProperty, checkOracle or checkContract": 1
+  }
+}

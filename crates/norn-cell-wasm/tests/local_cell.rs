@@ -400,6 +400,75 @@ fn registry_targets_without_a_core_declaration_defer_to_the_live_contract() -> R
     Ok(())
 }
 
+#[test]
+fn a_local_save_checks_the_limits_of_the_values_it_gives() -> Res {
+    let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let mut bundle: Value = from_str(&definitions)?;
+    let authored = bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?;
+    authored.retain(|def| def["binding"] != "CashShift");
+    let at = authored
+        .iter()
+        .position(|def| def["binding"] == "reconcileCount")
+        .ok_or("action")?;
+    let cell = seeded()?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let request = msg("reconcile_count", "limits");
+    let text = json!({"kind":"text"});
+    for shared in [false, true] {
+        for (field, given, longest, ok) in [
+            ("status", "closed", 6, true),
+            ("status", "closed", 5, false),
+            ("status", "counting", 8, true),
+            ("status", "counting", 5, false),
+            ("opened_on", "closed", 5, true),
+        ] {
+            let step = bundle
+                .pointer_mut(&format!(
+                    "/authoring/definitions/{at}/payload/writes/3/rule/program/body/lets/0"
+                ))
+                .ok_or("status")?;
+            step["op"]["value"]["value"] = json!(given);
+            step["ty"]["values"] = json!([given]);
+            let defs = Definitions::from_json(&bundle.to_string())?;
+            let ctx = Ctx {
+                defs: &defs,
+                host: &cell,
+                principal: &sup,
+                consumed: &BTreeSet::new(),
+                now_ms: 10,
+                authz: &policies,
+            };
+            let limit = json!({"maxLength":longest});
+            let types = [serde_json::from_value(json!({"name":"treasury.limited",
+                "type":text,"constraints":limit}))?];
+            let property = if shared {
+                json!({"id":field,"type":{"kind":"ref","name":"treasury.limited"}})
+            } else {
+                json!({"id":field,"type":text,"constraints":limit})
+            };
+            let shift = serde_json::from_value(
+                json!({"name":"treasury.CashShift","properties":[property]}),
+            )?;
+            let catalog = norn_kernel::TypeCatalog::new([&shift]).with_property_types(&types);
+            let result = wasm::decide_with_catalog(&ctx, &request, Some(&catalog));
+            let case = format!("{shared} {field} {given} {longest} {:?}", result.preflight);
+            assert_eq!(result.preflight.can_run, ok, "{case}");
+            assert_eq!(result.preflight.optimistic_preview.is_some(), ok, "{case}");
+            assert_eq!(result.commit.is_some(), ok, "{case}");
+            let refused = result.preflight.refusal.map(|refusal| refusal.code);
+            let code = if shared {
+                "core.out_of_range"
+            } else {
+                "decision.invalid_output"
+            };
+            assert_eq!(refused.as_deref(), (!ok).then_some(code), "{case}");
+        }
+    }
+    Ok(())
+}
+
 const DQ: &str = r#"{"objectType":"treasury.CashDrawer","select":["expected_balance"]}"#;
 const MANIFEST: &str = include_str!("../../../fixtures/v2_conformance/manifest.json");
 const KEYS: &str = r#"[["treasury.CashShift","s1"],["treasury.CashDrawer","d1"],["treasury.CashCount","c-t1"],["norn.ActionCall","treasury.reconcile_count/t1"],["treasury.CashCount","c-t2"],["norn.ActionCall","treasury.reconcile_count/t2"],["treasury.CashCount","c-t3"],["norn.ActionCall","treasury.reconcile_count/t3"]]"#;

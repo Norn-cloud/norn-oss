@@ -27,6 +27,7 @@ impl Mode {
 pub(super) struct Guard {
     pub(super) expected_version: Option<u64>,
     pub(super) snapshot: Option<DefinitionSnapshot>,
+    dates: Vec<String>,
 }
 
 pub(crate) fn stale_snapshot() -> Refusal {
@@ -114,6 +115,7 @@ impl Guard {
             return Ok(Self {
                 expected_version,
                 snapshot: None,
+                dates: Vec::new(),
             });
         };
         if cfg!(target_arch = "wasm32") {
@@ -162,7 +164,21 @@ impl Guard {
         Ok(Self {
             expected_version,
             snapshot: Some(snapshot),
+            dates: candidate.1.to_vec(),
         })
+    }
+
+    pub(super) fn check_dates(&self, canonical_set: &str, at: u64) -> Result<(), Refusal> {
+        if self.dates.is_empty() {
+            return Ok(());
+        }
+        let set = crate::kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
+        let dates = DefinitionSnapshot::law_dates(&set, at).map_err(Refusal::from_compute)?;
+        if dates == self.dates {
+            Ok(())
+        } else {
+            Err(stale_snapshot())
+        }
     }
 
     pub(super) fn disclose(&self, error: Refusal) -> Refusal {
@@ -171,6 +187,7 @@ impl Guard {
         }
         let code = match error.code.as_str() {
             "defs.stale" => return stale_snapshot(),
+            crate::refusal::codes::CELL_BUSY => return error,
             super::codes::LIVE_DATA_REFUSED | super::codes::MIGRATION_REFUSED => &error.code,
             _ => super::codes::REFUSED,
         };

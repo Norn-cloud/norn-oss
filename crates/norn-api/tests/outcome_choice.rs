@@ -7,9 +7,11 @@ use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_cell::{MAIN_WORLD, MarkingReveal, StoreOptions};
 use norn_checker::v2_ext::codes::IFC_FLOW;
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
-use super::carried_markings::{Failure, filled, kept, opened, received, settled};
+use super::carried_markings::{Failure, filled, kept, opened, opened_with, received, settled};
+use crate::LETTERS;
 use crate::cell_fixture::{demo_scope, put_row, writes};
 
 #[path = "outcome_sources.rs"]
@@ -55,6 +57,16 @@ fn call(key: &str, amount: i64, choice: Choice) -> Value {
 }
 
 fn asked(stored: &Path, role: &str, step: &str, body: &Value) -> Result<Told, Failure> {
+    asked_with(stored, StoreOptions::default(), role, step, body)
+}
+
+fn asked_with(
+    stored: &Path,
+    options: StoreOptions,
+    role: &str,
+    step: &str,
+    body: &Value,
+) -> Result<Told, Failure> {
     let request = HttpRequest {
         method: "POST".to_owned(),
         path: format!("{ACTION}{step}"),
@@ -63,7 +75,7 @@ fn asked(stored: &Path, role: &str, step: &str, body: &Value) -> Result<Told, Fa
         body: body.to_string(),
     };
     let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
-    let answer = opened(stored, &[])?.dispatch(&request, Some(&actor));
+    let answer = opened_with(stored, &[], options)?.dispatch(&request, Some(&actor));
     Ok(Told {
         status: answer.status,
         body: serde_json::from_str(&answer.body)?,
@@ -225,6 +237,41 @@ fn a_result_is_told_only_when_asked_for_and_recorded() -> Result<(), Failure> {
     Ok(())
 }
 
+fn keys_are_taken_as_given(keys: &[Vec<(&str, bool)>]) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("vault.sqlite");
+    vault(&stored)?;
+    for (at, letters) in keys.iter().enumerate() {
+        let mut key = format!("key-{at}");
+        for (letter, _) in letters {
+            key = format!("{key}-{letter}");
+        }
+        let accepted = letters.iter().all(|(_, accepted)| *accepted);
+        let before = state(&stored)?;
+        for (step, choice) in [("/preflight", Choice::Unsaid), ("", Choice::Closed)] {
+            let told = asked(&stored, HOLDER, step, &call(&key, 3, choice))?;
+            let wanted = if accepted {
+                (200, "")
+            } else {
+                (400, "action.idempotency_key")
+            };
+            assert_eq!((told.status, code(&told)), wanted, "{key:?} {step}");
+        }
+        assert_eq!(state(&stored)? == before, !accepted, "{key:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_key_is_answered_alike_in_a_trial_and_when_it_is_saved() {
+    norn_testkit::assert_hegel(12, |tc| {
+        let letters = gs::vecs(gs::sampled_from(LETTERS.to_vec())).max_size(4);
+        let keys = tc.draw(gs::vecs(letters).min_size(1).max_size(4));
+        let checked = keys_are_taken_as_given(&keys).map_err(|error| error.to_string());
+        assert_eq!(checked, Ok(()), "{keys:?}");
+    });
+}
+
 #[test]
 fn a_closed_result_opens_later_and_a_trial_never_tells_it() -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
@@ -268,7 +315,7 @@ const TABLE: &str = "\"o:treasury.Vault\"";
 const BALANCE: &str = "\"p:balance\"";
 
 fn altered(stored: &Path, change: &str) -> Result<(), Failure> {
-    let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     Ok(engine.execute_batch(change)?)
 }
 

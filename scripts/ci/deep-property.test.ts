@@ -119,9 +119,9 @@ function makeCompiledFromId(id: string): CompiledHeavyTest {
 }
 
 describe("deep-property", () => {
-  test("planShardsAndSlices plans 10 shards with 50x40 startup, 8x250 carried, 10x200 oracle (98 slices), >= 305 measured bulk weights, <= 60m planned wall per shard, and 86s default for unmeasured tests", () => {
+  test("planShardsAndSlices plans 10 shards with 50x40 startup, 8x250 carried, 10x200 oracle (108 slices), >= 300 measured bulk weights, <= 60m planned wall per shard, and 86s default for unmeasured tests", () => {
     const bulkIds = Object.keys(ESTIMATED_TEST_WEIGHT_SECONDS)
-    assert(bulkIds.length >= 305)
+    assert(bulkIds.length >= 300)
     assert.equal(DEFAULT_UNMEASURED_BULK_WEIGHT_SECONDS, 86)
 
     const tests: CompiledHeavyTest[] = [
@@ -275,7 +275,7 @@ describe("deep-property", () => {
     assert.equal(replanned.commitSha, TEST_SHA)
     assert.equal(replanned.buildSeconds, 2668.3)
     assert.equal(replanned.totalTests, tests.length)
-    assert.equal(replanned.totalSlices, 98)
+    assert.equal(replanned.totalSlices, 108)
 
     assert.throws(
       () => planShardsAndSlices(tests.slice(1), DEFAULT_SHARD_COUNT),
@@ -1200,7 +1200,7 @@ describe("deep-property", () => {
     assert(cargoToml.includes("debug-assertions = true"))
     assert(cargoToml.includes("overflow-checks = true"))
     const testPkgOverrides = [...cargoToml.matchAll(/^\[profile\.test\.package\.([A-Za-z0-9_-]+)\]$/gm)].map(m => m[1]!)
-    assert(testPkgOverrides.length >= 11)
+    assert(testPkgOverrides.length >= 10)
     for (const pkg of testPkgOverrides) {
       const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
       const match = new RegExp(`^\\[profile\\.nightly-test\\.package\\.${escaped}\\]\\n([^\\[]*)`, "m").exec(cargoToml)

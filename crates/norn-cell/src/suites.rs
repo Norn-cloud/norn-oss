@@ -5,6 +5,9 @@ mod common;
 #[path = "../tests/quantity_support/mod.rs"]
 mod quantity_support;
 
+#[cfg(feature = "native")]
+#[path = "../tests/added_fields.rs"]
+mod added_fields;
 #[path = "../tests/cell_identity.rs"]
 mod cell_identity;
 #[path = "../tests/companion.rs"]
@@ -19,10 +22,15 @@ mod held_texts;
 mod kept_counts;
 #[path = "../tests/ledger_export.rs"]
 mod ledger_export;
+#[cfg(feature = "native")]
+#[path = "../tests/link_fields.rs"]
+mod link_fields;
 #[path = "../tests/marked_links.rs"]
 mod marked_links;
 #[path = "../tests/markings.rs"]
 mod markings;
+#[path = "../tests/normalized_keys.rs"]
+mod normalized_keys;
 #[path = "../tests/quantity_refusal_boundary.rs"]
 mod quantity_refusal_boundary;
 #[path = "../tests/quantity_reservations.rs"]
@@ -35,6 +43,12 @@ mod recovery;
 mod restore;
 #[path = "../tests/saved_input.rs"]
 mod saved_input;
+#[cfg(feature = "native")]
+#[path = "../tests/saved_text_limit.rs"]
+mod saved_text_limit;
+#[cfg(feature = "native")]
+#[path = "../tests/saved_values.rs"]
+mod saved_values;
 #[cfg(feature = "native")]
 #[path = "../tests/setting_dates.rs"]
 mod setting_dates;

@@ -6,7 +6,7 @@ use super::objects::{
     EffectiveMarkings, HEADER_COLUMNS, ObjectRecord, SLOT_COLUMNS, evidence_key, marking_header,
 };
 use super::{
-    EVIDENCE_ROW_BYTES, HostReader, answered_prefix, batch_binding, evidence_budget_binding,
+    EVIDENCE_ROW_BYTES, HostReader, answered_prefix, bounded_binding, evidence_budget_binding,
     read_batched, to_i64, to_u64,
 };
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
@@ -146,7 +146,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(None);
         }
         let table = self.model.table(root)?;
-        let Some(binding) = batch_binding(&keys)? else {
+        let Some(binding) = bounded_binding(&keys)? else {
             return Ok(None);
         };
         let rows = self.conn.query(

@@ -41,7 +41,8 @@ define_cell_error! {
     #[error("historical value proof refused: {0}")] HistoricalValueUnproven(String),
     #[error("quantity: {0}")] Quantity(#[from] norn_kernel::quantity::QuantityError),
     #[error("query dependency capture exceeds 4096 entries or 256 KiB")] DependencyBudgetExceeded,
-    #[error("sqlite: {0}")] Sqlite(#[from] SqliteError),
+    #[error("sqlite: {0}")] Sqlite(#[source] SqliteError),
+    #[error("cell.busy: another connection holds the storage; retry")] StorageBusy,
     #[error("sql engine: {0}")] Engine(String),
     #[error("ddl projection: {0}")] Projection(#[from] SqliteDdlError),
     #[error("{0}")] EffectiveViewRefused(#[from] norn_checker::EffectiveViewRefused),
@@ -68,6 +69,8 @@ define_cell_error! {
     #[error("`{object_type}.{property}` is computed and read-only")] ReadOnlyProperty { object_type: String, property: String },
     #[error("`{object_type}.{property}` is a lifecycle property; it changes only through a transition")] LifecycleWrite { object_type: String, property: String },
     #[error("`{object_type}` `{id}` already exists in world `{world}`")] ObjectExists { object_type: String, id: String, world: String },
+    #[error("a new `{object_type}` record needs its id in Unicode Normalization Form C")] RecordIdForm { object_type: String },
+    #[error("the idempotency key and the world of a save need Unicode Normalization Form C")] ReceiptForm,
     #[error("`{object_type}` `{id}` does not exist in world `{world}`")] ObjectMissing { object_type: String, id: String, world: String },
     #[error("membership.last_keeper: no active person who can restore access would remain")] LastKeeper,
     #[error("action.write.unique_conflict")]
@@ -94,6 +97,7 @@ define_cell_error! {
     #[error("store schema mismatch: file has {found}, model is {expected}")] SchemaMismatch { expected: String, found: String },
     #[error("store is bound to {key} {found:?}, not {expected:?}")] BindingMismatch { key: String, expected: String, found: String },
     #[error("{0} is out of range")] OutOfRange(&'static str),
+    #[error("a saved text is at most {limit} bytes")] PayloadTooLarge { limit: usize },
     #[error("a mapping page captures a dispute after a record it commits; deliver its records one at a time")] MappingPageSpansDispute,
     #[error("injected crash at {0:?}")] InjectedCrash(CommitPoint),
     #[error("invariant violation [{id}]: {detail}")] InvariantViolation { id: &'static str, detail: String },
@@ -106,6 +110,20 @@ pub struct DefinitionLawFinding {
     pub law: Option<String>,
     pub message: String,
     pub unchecked: bool,
+}
+
+impl From<SqliteError> for CellError {
+    #[cfg(feature = "native")]
+    fn from(error: SqliteError) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy) => Self::StorageBusy,
+            _ => Self::Sqlite(error),
+        }
+    }
+    #[cfg(not(feature = "native"))]
+    fn from(error: SqliteError) -> Self {
+        match error {}
+    }
 }
 
 impl CellError {
@@ -121,12 +139,27 @@ impl CellError {
         self
     }
 
+    #[must_use]
+    pub fn payload_limit(&self) -> Option<usize> {
+        if let Self::PayloadTooLarge { limit } = self {
+            return Some(*limit);
+        }
+        if let Self::ObservationCommit(commit) = self
+            && let norn_kernel::CommitError::Host(inner) = commit.as_ref()
+        {
+            return inner.payload_limit();
+        }
+        None
+    }
+
     pub(crate) const fn refuses_for_good(&self) -> bool {
         use norn_kernel::quantity::QuantityError as Quantity;
         matches!(
             self,
             Self::UniqueConflict
                 | Self::LastKeeper
+                | Self::RecordIdForm { .. }
+                | Self::PayloadTooLarge { .. }
                 | Self::EffectiveValues(_)
                 | Self::Value(_)
                 | Self::MissingValue { .. }

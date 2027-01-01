@@ -14,7 +14,6 @@ members = [
   "crates/norn-core",
   "crates/norn-datalog",
   "crates/norn-expr",
-  "crates/norn-git-lake",
   "crates/norn-ir",
   "crates/norn-kernel",
   "crates/norn-linkage",
@@ -25,8 +24,7 @@ members = [
   "crates/norn-projections",
   "crates/norn-testkit",
   "crates/norn-tests-core",
-  "crates/norn-tests-runtime",
-  "crates/norn-ui-checker"
+  "crates/norn-tests-runtime"
 ]
 default-members = [
   "crates/norn-api",
@@ -43,7 +41,6 @@ default-members = [
   "crates/norn-core",
   "crates/norn-datalog",
   "crates/norn-expr",
-  "crates/norn-git-lake",
   "crates/norn-ir",
   "crates/norn-kernel",
   "crates/norn-linkage",
@@ -54,8 +51,7 @@ default-members = [
   "crates/norn-projections",
   "crates/norn-testkit",
   "crates/norn-tests-core",
-  "crates/norn-tests-runtime",
-  "crates/norn-ui-checker"
+  "crates/norn-tests-runtime"
 ]
 # `crates/norn-cell-rivet` is the canonical hosted actor runtime; it lives in
 # its own Cargo workspace solely for SQLite VFS (`libsqlite3-sys`) dependency
@@ -209,9 +205,6 @@ opt-level = 1
 [profile.test.package.norn-checker]
 opt-level = 1
 
-[profile.test.package.norn-ui-checker]
-opt-level = 1
-
 [profile.test.package.norn-kernel]
 opt-level = 1
 
@@ -222,9 +215,6 @@ opt-level = 1
 opt-level = 1
 
 [profile.test.package.norn-cell]
-opt-level = 1
-
-[profile.test.package.norn-git-lake]
 opt-level = 1
 
 # Optimize all non-workspace dependencies in test builds (SQLite, crypto, JSON,
@@ -258,9 +248,6 @@ opt-level = 2
 [profile.nightly-test.package.norn-checker]
 opt-level = 2
 
-[profile.nightly-test.package.norn-ui-checker]
-opt-level = 2
-
 [profile.nightly-test.package.norn-kernel]
 opt-level = 2
 
@@ -271,9 +258,6 @@ opt-level = 2
 opt-level = 2
 
 [profile.nightly-test.package.norn-cell]
-opt-level = 2
-
-[profile.nightly-test.package.norn-git-lake]
 opt-level = 2
 
 # overflow-checks stay on in release for workspace crates: silent wraparound is

@@ -19,6 +19,33 @@ import {
 
 let reportCounter = 0
 
+export const CACHE_CREDENTIAL_KEYS = [
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "NORN_MBX_BUCKET",
+  "NORN_MBX_ENDPOINT",
+  "NORN_MBX_MODE",
+  "MBX_REMOTE_URL",
+  "MBX_REMOTE_MODE",
+  "MBX_REMOTE_S3_ENDPOINT",
+  "MBX_REMOTE_TRUST_WRITES",
+  "NORN_SCCACHE_BUCKET",
+  "NORN_SCCACHE_ENDPOINT",
+  "NORN_SCCACHE_KEY_ID",
+  "NORN_SCCACHE_SECRET",
+] as const
+
+export function stripCacheCredentials(env: EnvMap): EnvMap {
+  const cleaned: EnvMap = { ...env }
+  for (const key of CACHE_CREDENTIAL_KEYS) {
+    delete cleaned[key]
+  }
+  return cleaned
+}
+
 export function compilerReportEnv(lane: string, env: EnvMap = currentEnv()): EnvMap {
   const dir = env.NORN_CI_MBX_REPORTS
   if (dir && !env.MBX_STATS_REPORT) {
@@ -106,6 +133,28 @@ export function withChecksCache(
   })
 }
 
+function gitShowFile(
+  base: string,
+  repoPath: string,
+  cwd: string,
+  env: EnvMap,
+): Effect.Effect<string | null, AppError> {
+  return Effect.map(
+    runCapture(["git", "show", `${base}:${repoPath}`], { cwd, env }),
+    res => (res.exitCode === 0 ? res.stdout : null),
+  )
+}
+
+export function matchesWithNativeCache(source: string, lane: string): boolean {
+  const compact = source.replace(/\s+/g, " ")
+  return (
+    compact.includes(`withNativeCache("${lane}"`) ||
+    compact.includes(`withNativeCache( "${lane}"`) ||
+    compact.includes(`withNativeCache('${lane}'`) ||
+    compact.includes(`withNativeCache( '${lane}'`)
+  )
+}
+
 export function nativeCacheEnv(
   lane: string,
   opts?: { readonly cwd?: string; readonly env?: EnvMap },
@@ -113,26 +162,28 @@ export function nativeCacheEnv(
   return Effect.gen(function* () {
     const cwd = opts?.cwd ?? currentProcess().cwd()
     const env = compilerReportEnv(lane, opts?.env ?? currentEnv())
-    const writer = lane.startsWith("rivet-") ? "rivet" : "features"
-    if (env.MBX_REMOTE_NAMESPACE !== "norn-oss-native-2" || lane === "rivet-test") {
+    const writer = lane === "rivet" || lane.startsWith("rivet-") ? "rivet" : "features"
+    const baseNs =
+      env.MBX_REMOTE_NAMESPACE === "norn-oss-native-aux" || env.MBX_REMOTE_NAMESPACE === "norn-oss-native-2"
+        ? env.MBX_REMOTE_NAMESPACE
+        : undefined
+    if (!baseNs) {
       return env
     }
     if (env.NORN_CI_SCOPE !== "affected") {
-      return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-native-2/${lane}` }
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
     }
     const base = env.NORN_CI_BASE
     if (!base) {
       return yield* Effect.fail(new ScriptError({ message: "NORN_CI_BASE must be set for affected native cache", exitCode: 1 }))
     }
-    const candidates: readonly (readonly [string, string])[] = [
-      [`:(top)scripts/ci/${writer}.ts`, `withNativeCache("${lane}"`],
-      [`:(top)scripts/ci/${writer}.sh`, `with_native_cache ${lane} `],
-    ]
-    for (const [pathspec, marker] of candidates) {
-      const matched = yield* gitGrepFixed(base, marker, pathspec, cwd, env)
-      if (matched) {
-        return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-native-2/${lane}` }
-      }
+    const tsSource = yield* gitShowFile(base, `scripts/ci/${writer}.ts`, cwd, env)
+    if (tsSource !== null && matchesWithNativeCache(tsSource, lane)) {
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
+    }
+    const shMatched = yield* gitGrepFixed(base, `with_native_cache ${lane} `, `:(top)scripts/ci/${writer}.sh`, cwd, env)
+    if (shMatched) {
+      return { ...env, MBX_REMOTE_NAMESPACE: `${baseNs}/${lane}` }
     }
     return env
   })
@@ -356,9 +407,16 @@ export function main(argv: readonly string[]): Effect.Effect<number, AppError> {
       const env = compilerReportEnv(lane, currentEnv())
       return yield* runInherit([prog, ...cmdArgs], { env })
     }
+    if (sub === "without-cache-credentials") {
+      const [prog, ...cmdArgs] = rest
+      if (!prog) {
+        return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts without-cache-credentials <cmd...>", exitCode: 2 }))
+      }
+      return yield* runInherit([prog, ...cmdArgs], { env: stripCacheCredentials(currentEnv()) })
+    }
     return yield* Effect.fail(
       new ScriptError({
-        message: `usage: task-env.ts <gate|clippy|with-checks-cache|with-native-cache|set-compiler-report> ... (got ${sub ?? "none"}, CARGO_TARGET_DIR=${getEnv("CARGO_TARGET_DIR") ?? ""})`,
+        message: `usage: task-env.ts <gate|clippy|with-checks-cache|with-native-cache|set-compiler-report|without-cache-credentials> ... (got ${sub ?? "none"}, CARGO_TARGET_DIR=${getEnv("CARGO_TARGET_DIR") ?? ""})`,
         exitCode: 2,
       }),
     )

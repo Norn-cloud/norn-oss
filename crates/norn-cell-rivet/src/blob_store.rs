@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use norn_cell::lake_store::manifest::{ReaderPinRegistry, sha256_hex};
+use norn_cell::lake_store::manifest::{ReaderPinRegistry, StreamingSha256, sha256_hex};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +92,19 @@ impl TenantPins {
 }
 
 #[async_trait::async_trait]
+#[doc = "`pub trait BlobUpload: Send`"]
+pub trait BlobUpload: Send {
+    #[doc = "`async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), BlobError>;
+
+    #[doc = "`async fn finish(self: Box<Self>) -> Result<ObjectVersion, BlobError>`\n\n# Errors\n\n`Result<ObjectVersion, BlobError>`"]
+    async fn finish(self: Box<Self>) -> Result<ObjectVersion, BlobError>;
+
+    #[doc = "`async fn abort(self: Box<Self>) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
+    async fn abort(self: Box<Self>) -> Result<(), BlobError>;
+}
+
+#[async_trait::async_trait]
 #[doc = "`pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug`"]
 pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug {
     #[doc = "`fn storage_scope(&self, prefix: &str) -> Arc<StorageScope>`"]
@@ -116,6 +129,20 @@ pub trait DisaggregatedBlobStore: Send + Sync + fmt::Debug {
 
     #[doc = "`async fn delete(&self, key: &str) -> Result<bool, BlobError>`\n\n# Errors\n\n`Result<bool, BlobError>`"]
     async fn delete(&self, key: &str) -> Result<bool, BlobError>;
+
+    #[doc = "`async fn len(&self, key: &str) -> Result<u64, BlobError>`\n\n# Errors\n\n`Result<u64, BlobError>`"]
+    async fn len(&self, key: &str) -> Result<u64, BlobError> {
+        Err(BlobError::Internal(format!(
+            "metadata-only length is unsupported for `{key}`"
+        )))
+    }
+
+    #[doc = "`async fn begin_upload(&self, key: &str) -> Result<Box<dyn BlobUpload>, BlobError>`\n\n# Errors\n\n`Result<Box<dyn BlobUpload>, BlobError>`"]
+    async fn begin_upload(&self, key: &str) -> Result<Box<dyn BlobUpload>, BlobError> {
+        Err(BlobError::Internal(format!(
+            "streaming upload is unsupported for `{key}`"
+        )))
+    }
 }
 
 #[doc = "`pub fn validate_blob_key(key: &str) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
@@ -190,20 +217,44 @@ impl InMemoryState {
 #[derive(Debug, Default)]
 #[doc = "`pub struct InMemoryBlobStore`"]
 pub struct InMemoryBlobStore {
-    inner: Mutex<InMemoryState>,
-    pins: TenantPins,
+    inner: Arc<Mutex<InMemoryState>>,
+    pins: Arc<TenantPins>,
+}
+
+struct InMemoryBlobUpload {
+    inner: Arc<Mutex<InMemoryState>>,
+    pins: Arc<TenantPins>,
+    key: String,
+    buffer: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl BlobUpload for InMemoryBlobUpload {
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), BlobError> {
+        self.buffer.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    async fn finish(self: Box<Self>) -> Result<ObjectVersion, BlobError> {
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.objects.contains_key(&self.key) {
+            return Err(BlobError::AlreadyExists(self.key));
+        }
+        self.pins.invalidate(&self.key);
+        let version = state.alloc_version();
+        state
+            .objects
+            .insert(self.key, (self.buffer, version.clone()));
+        Ok(version)
+    }
+
+    async fn abort(mut self: Box<Self>) -> Result<(), BlobError> {
+        self.buffer.clear();
+        Ok(())
+    }
 }
 
 impl InMemoryBlobStore {
-    #[must_use]
-    #[doc = "`pub fn write_count(&self) -> u64`"]
-    pub fn write_count(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .next_version
-    }
-
     #[must_use]
     #[doc = "`pub fn new() -> Self`"]
     pub fn new() -> Self {
@@ -289,6 +340,33 @@ impl DisaggregatedBlobStore for InMemoryBlobStore {
         self.pins.invalidate(key);
         Ok(state.objects.remove(key).is_some())
     }
+
+    async fn len(&self, key: &str) -> Result<u64, BlobError> {
+        validate_blob_key(key)?;
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let (bytes, _) = state
+            .objects
+            .get(key)
+            .ok_or_else(|| BlobError::NotFound(key.to_owned()))?;
+        u64::try_from(bytes.len())
+            .map_err(|_err| BlobError::Internal("object byte length overflows u64".to_owned()))
+    }
+
+    async fn begin_upload(&self, key: &str) -> Result<Box<dyn BlobUpload>, BlobError> {
+        validate_blob_key(key)?;
+        {
+            let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.objects.contains_key(key) {
+                return Err(BlobError::AlreadyExists(key.to_owned()));
+            }
+        }
+        Ok(Box::new(InMemoryBlobUpload {
+            inner: Arc::clone(&self.inner),
+            pins: Arc::clone(&self.pins),
+            key: key.to_owned(),
+            buffer: Vec::new(),
+        }))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -325,6 +403,7 @@ impl LocalFsBlobStore {
                 "lake root must distinguish case-sensitive paths".to_owned(),
             ));
         }
+        sweep_stale_temp_files(&canonical)?;
         Ok(Self {
             _owner: Arc::new(owner),
             pins: Arc::default(),
@@ -351,6 +430,14 @@ impl LocalFsBlobStore {
                 reason: "reserved store ownership path",
             });
         }
+        for part in key.split('/') {
+            if crate::blob_upload_core::is_reserved_temp_name(part) {
+                return Err(BlobError::InvalidPath {
+                    path: key.to_owned(),
+                    reason: "reserved temporary upload path",
+                });
+            }
+        }
         let mut full = self.root.clone();
         for segment in key.split('/') {
             full.push(segment);
@@ -364,7 +451,12 @@ impl LocalFsBlobStore {
         Ok(full)
     }
 
-    fn write_atomic(target: &Path, seq: u64, bytes: &[u8]) -> Result<ObjectVersion, BlobError> {
+    fn write_atomic(
+        target: &Path,
+        seq: u64,
+        bytes: &[u8],
+        rollback_on_sync_err: bool,
+    ) -> Result<ObjectVersion, BlobError> {
         let parent = target
             .parent()
             .ok_or_else(|| BlobError::Io("target path missing parent directory".to_owned()))?;
@@ -380,7 +472,10 @@ impl LocalFsBlobStore {
             let _cleanup = std::fs::remove_file(tmp_path);
             return Err(BlobError::Io(err.to_string()));
         }
-        sync_parents(parent)?;
+        if let Err(err) = sync_parents(parent) {
+            rollback_created_blob(target, rollback_on_sync_err);
+            return Err(err);
+        }
         Ok(content_etag(bytes))
     }
 }
@@ -411,6 +506,7 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
                 .write_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            let is_create = expected.is_none();
             if let Some(exp) = expected {
                 let current_bytes = match std::fs::read(&target) {
                     Ok(data) => data,
@@ -433,7 +529,7 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
                 return Err(BlobError::AlreadyExists(key.to_owned()));
             }
             *seq = seq.saturating_add(1);
-            let version = Self::write_atomic(&target, *seq, &bytes);
+            let version = Self::write_atomic(&target, *seq, &bytes, is_create);
             store.pins.invalidate(key);
             version
         })
@@ -516,6 +612,273 @@ impl DisaggregatedBlobStore for LocalFsBlobStore {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(err) => Err(BlobError::Io(err.to_string())),
             }
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))?
+    }
+
+    async fn len(&self, key: &str) -> Result<u64, BlobError> {
+        let path = self.resolve_path(key)?;
+        let owned = key.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let metadata = std::fs::metadata(&path).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    BlobError::NotFound(owned)
+                } else {
+                    BlobError::Io(err.to_string())
+                }
+            })?;
+            if !metadata.is_file() {
+                return Err(BlobError::Io("blob is not a regular file".to_owned()));
+            }
+            Ok(metadata.len())
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))?
+    }
+
+    async fn begin_upload(&self, key: &str) -> Result<Box<dyn BlobUpload>, BlobError> {
+        let store = self.clone();
+        let owned = key.to_owned();
+        let (target, temp) = tokio::task::spawn_blocking(move || {
+            let target = store.resolve_path(&owned)?;
+            let parent = target
+                .parent()
+                .ok_or_else(|| BlobError::Io("target path missing parent directory".to_owned()))?;
+            let seq = {
+                let mut guard = store
+                    .write_lock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if target.exists() {
+                    return Err(BlobError::AlreadyExists(owned));
+                }
+                *guard = guard.saturating_add(1);
+                *guard
+            };
+            std::fs::create_dir_all(parent).map_err(|err| BlobError::Io(err.to_string()))?;
+            let pid = std::process::id();
+            let tmp_path = parent.join(format!(".norn-upload-{pid}-{seq}.tmp"));
+            let file = std::fs::File::create_new(&tmp_path)
+                .map_err(|err| BlobError::Io(err.to_string()))?;
+            Ok((
+                target,
+                TempUploadFile {
+                    path: tmp_path,
+                    file: Some(file),
+                    armed: true,
+                    _owner: Arc::clone(&store._owner),
+                },
+            ))
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))??;
+        Ok(Box::new(LocalFsBlobUpload {
+            temp,
+            store: self.clone(),
+            key: key.to_owned(),
+            target,
+            hasher: StreamingSha256::new(),
+            poisoned: false,
+        }))
+    }
+}
+
+fn rollback_created_blob(target: &Path, created: bool) {
+    if !crate::blob_upload_core::may_rollback_created(created) {
+        return;
+    }
+    let _cleanup = std::fs::remove_file(target);
+}
+
+fn remove_staged_temp_file(path: &Path, armed: bool) -> Result<(), BlobError> {
+    if !crate::blob_upload_core::may_remove_temp(armed) {
+        return Ok(());
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(BlobError::Io(err.to_string())),
+    }
+}
+
+fn sweep_stale_temp_files(root: &Path) -> Result<(), BlobError> {
+    let mut dirs = Vec::new();
+    for prefix in ["lake", "search", "pending"] {
+        let candidate = root.join(prefix);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) if meta.is_dir() => dirs.push(candidate),
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(BlobError::Io(err.to_string())),
+        }
+    }
+    while let Some(dir) = dirs.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|err| BlobError::Io(err.to_string()))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| BlobError::Io(err.to_string()))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|err| BlobError::Io(err.to_string()))?;
+            let path = entry.path();
+            if file_type.is_dir() {
+                dirs.push(path);
+            } else if file_type.is_file()
+                && let Some(name) = entry.file_name().to_str()
+                && crate::blob_upload_core::is_reserved_temp_name(name)
+            {
+                std::fs::remove_file(&path).map_err(|err| BlobError::Io(err.to_string()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct TempUploadFile {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    armed: bool,
+    _owner: Arc<std::fs::File>,
+}
+
+impl Drop for TempUploadFile {
+    fn drop(&mut self) {
+        let armed = self.armed;
+        self.armed = false;
+        self.file = None;
+        let _cleanup = remove_staged_temp_file(&self.path, armed);
+    }
+}
+
+struct LocalFsBlobUpload {
+    temp: TempUploadFile,
+    store: LocalFsBlobStore,
+    key: String,
+    target: PathBuf,
+    hasher: StreamingSha256,
+    poisoned: bool,
+}
+
+#[async_trait::async_trait]
+impl BlobUpload for LocalFsBlobUpload {
+    async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), BlobError> {
+        if !crate::blob_upload_core::may_write_chunk(
+            self.poisoned,
+            self.temp.file.is_some(),
+            chunk.len(),
+        ) {
+            if self.poisoned {
+                return Err(BlobError::Io(
+                    "upload stream poisoned after prior write error".to_owned(),
+                ));
+            }
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            return Err(BlobError::Internal(
+                "upload stream already closed".to_owned(),
+            ));
+        }
+        let mut file = self
+            .temp
+            .file
+            .take()
+            .ok_or_else(|| BlobError::Internal("upload stream already closed".to_owned()))?;
+        let owned = chunk.to_vec();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let result = file.write_all(&owned);
+            (file, result)
+        })
+        .await;
+        match outcome {
+            Ok((file, Ok(()))) => {
+                self.temp.file = Some(file);
+                self.hasher.update(chunk);
+                Ok(())
+            }
+            Ok((_file, Err(err))) => {
+                self.poisoned = true;
+                Err(BlobError::Io(err.to_string()))
+            }
+            Err(err) => {
+                self.poisoned = true;
+                Err(BlobError::Internal(err.to_string()))
+            }
+        }
+    }
+
+    async fn finish(mut self: Box<Self>) -> Result<ObjectVersion, BlobError> {
+        let poisoned = self.poisoned;
+        if !crate::blob_upload_core::may_sync_upload(poisoned, self.temp.file.is_some()) {
+            if poisoned {
+                return Err(BlobError::Io(
+                    "upload stream poisoned after prior write error".to_owned(),
+                ));
+            }
+            return Err(BlobError::Internal(
+                "upload stream already closed".to_owned(),
+            ));
+        }
+        let file = self
+            .temp
+            .file
+            .take()
+            .ok_or_else(|| BlobError::Internal("upload stream already closed".to_owned()))?;
+        let tmp_path = self.temp.path.clone();
+        self.temp.armed = false;
+        let store = self.store.clone();
+        let owner = Arc::clone(&store._owner);
+        let key = self.key.clone();
+        let target = self.target.clone();
+        let hasher = std::mem::take(&mut self.hasher);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = TempUploadFile {
+                path: tmp_path,
+                file: Some(file),
+                armed: true,
+                _owner: owner,
+            };
+            let handle = guard
+                .file
+                .take()
+                .ok_or_else(|| BlobError::Internal("missing temp upload handle".to_owned()))?;
+            let sync_result = handle.sync_all();
+            drop(handle);
+            sync_result.map_err(|err| BlobError::Io(err.to_string()))?;
+            let _lock = store
+                .write_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !crate::blob_upload_core::may_publish_temp(poisoned, target.exists()) {
+                return Err(BlobError::AlreadyExists(key));
+            }
+            std::fs::rename(&guard.path, &target).map_err(|err| BlobError::Io(err.to_string()))?;
+            guard.armed = false;
+            if let Some(parent) = target.parent()
+                && let Err(err) = sync_parents(parent)
+            {
+                rollback_created_blob(&target, true);
+                return Err(err);
+            }
+            store.pins.invalidate(&key);
+            Ok(ObjectVersion {
+                e_tag: format!("sha256:{}", hasher.finish_hex()),
+            })
+        })
+        .await
+        .map_err(|err| BlobError::Internal(err.to_string()))?
+    }
+
+    async fn abort(mut self: Box<Self>) -> Result<(), BlobError> {
+        self.temp.file = None;
+        let tmp_path = self.temp.path.clone();
+        let armed = self.temp.armed;
+        self.temp.armed = false;
+        let owner = Arc::clone(&self.store._owner);
+        tokio::task::spawn_blocking(move || {
+            let result = remove_staged_temp_file(&tmp_path, armed);
+            drop(owner);
+            result
         })
         .await
         .map_err(|err| BlobError::Internal(err.to_string()))?
@@ -620,7 +983,7 @@ impl BlockKey {
         }
     }
 
-    fn whole(object: &str, digest: &str) -> Self {
+    pub(crate) fn whole(object: &str, digest: &str) -> Self {
         Self {
             object: object.into(),
             range: None,
@@ -982,29 +1345,6 @@ impl DisposableByteCache {
         None
     }
 
-    #[doc = "`pub fn put_verified(&self, key: &str, expected_sha256: &str, bytes: &[u8]) -> Result<(), BlobError>`\n\n# Errors\n\n`Result<(), BlobError>`"]
-    pub fn put_verified(
-        &self,
-        key: &str,
-        expected_sha256: &str,
-        bytes: &[u8],
-    ) -> Result<(), BlobError> {
-        self.put_block_verified(BlockKey::whole(key, expected_sha256), bytes)
-    }
-
-    pub(crate) fn put_block_verified(&self, key: BlockKey, bytes: &[u8]) -> Result<(), BlobError> {
-        if sha256_hex(bytes) != key.digest.as_ref() {
-            return Err(BlobError::Internal(format!(
-                "cache insert digest mismatch for `{}`",
-                key.object
-            )));
-        }
-        if u64::try_from(bytes.len()).is_ok_and(|size| size < self.max_bytes) {
-            self.insert(key, Arc::from(bytes));
-        }
-        Ok(())
-    }
-
     #[doc = "`pub fn put(&self, key: &str, bytes: &[u8])`"]
     pub fn put(&self, key: &str, bytes: &[u8]) {
         if u64::try_from(bytes.len()).is_ok_and(|size| size < self.max_bytes) {
@@ -1139,44 +1479,6 @@ pub(crate) fn parse_tenant_actor_key(
         org_id,
         environment_id,
     })
-}
-
-pub(crate) fn parse_repo_actor_key(
-    key: &rivetkit::ActorKey,
-) -> Result<(norn_api::scope::CellScope, String), String> {
-    let parts = collect_actor_key_parts(key)?;
-    let (org_id, environment_id, repo_id) = match parts.as_slice() {
-        [combined] => {
-            let mut split = combined.split('/');
-            let Some(org) = split.next() else {
-                return Err("git actor key missing org_id".to_owned());
-            };
-            let Some(env) = split.next() else {
-                return Err("git actor key missing environment_id".to_owned());
-            };
-            let Some(repo) = split.next() else {
-                return Err("git actor key missing repo_id".to_owned());
-            };
-            if split.next().is_some() {
-                return Err(format!(
-                    "unexpected extra segments in git actor key `{combined}`"
-                ));
-            }
-            (org.to_owned(), env.to_owned(), repo.to_owned())
-        }
-        [org, env, repo] => (org.clone(), env.clone(), repo.clone()),
-        _ => return Err("git actor key must have format `{org}/{env}/{repo}`".to_owned()),
-    };
-    validate_safe_segment("org_id", &org_id).map_err(|err| err.to_string())?;
-    validate_safe_segment("environment_id", &environment_id).map_err(|err| err.to_string())?;
-    validate_safe_segment("repo_id", &repo_id).map_err(|err| err.to_string())?;
-    Ok((
-        norn_api::scope::CellScope {
-            org_id,
-            environment_id,
-        },
-        repo_id,
-    ))
 }
 
 fn collect_actor_key_parts(key: &rivetkit::ActorKey) -> Result<Vec<String>, String> {
@@ -1314,21 +1616,21 @@ mod cache_tests {
     fn identical_objects_are_isolated_by_tenant_repository_backend_range_and_digest() {
         let pool = Arc::new(SharedByteCache::new(4096, 2048));
         let backend = Arc::<StorageScope>::default();
-        let scoped = |org: &str, env: &str, namespace, repo: &str, store| {
+        let scoped = |org: &str, env: &str, namespace, index: &str, store| {
             pool.scoped(
                 namespace,
                 &CellScope {
                     org_id: org.into(),
                     environment_id: env.into(),
                 },
-                repo,
+                index,
                 store,
                 2048,
             )
         };
-        let a = scoped("a", "dev", "git", "one", Arc::clone(&backend));
-        let replica = scoped("a", "dev", "git", "one", Arc::clone(&backend));
-        let b = scoped("b", "dev", "git", "one", Arc::clone(&backend));
+        let a = scoped("a", "dev", "search", "one", Arc::clone(&backend));
+        let replica = scoped("a", "dev", "search", "one", Arc::clone(&backend));
+        let b = scoped("b", "dev", "search", "one", Arc::clone(&backend));
         let digest = sha256_hex(b"ok");
         let key = || BlockKey::range("same", 0, 2, &digest);
         let payload = Arc::<[u8]>::from(&b"ok"[..]);
@@ -1340,10 +1642,10 @@ mod cache_tests {
         );
         for isolated in [
             &b,
-            &scoped("a", "prod", "git", "one", Arc::clone(&backend)),
+            &scoped("a", "prod", "search", "one", Arc::clone(&backend)),
             &scoped("a", "dev", "lake", "one", Arc::clone(&backend)),
-            &scoped("a", "dev", "git", "two", backend),
-            &scoped("a", "dev", "git", "one", Arc::default()),
+            &scoped("a", "dev", "search", "two", backend),
+            &scoped("a", "dev", "search", "one", Arc::default()),
         ] {
             assert!(isolated.shared_verified(&key()).is_none());
         }
@@ -1374,12 +1676,12 @@ mod cache_tests {
     fn verification_releases_the_pool_and_rejects_only_the_corrupt_generation() {
         let pool = Arc::new(SharedByteCache::new(4096, 2048));
         let cache = pool.scoped(
-            "git",
+            "search",
             &CellScope {
                 org_id: "a".into(),
                 environment_id: "dev".into(),
             },
-            "repo",
+            "index",
             Arc::default(),
             2048,
         );
@@ -1408,16 +1710,16 @@ mod cache_tests {
         const QUOTA: u64 = 20 * 512;
         let pool = Arc::new(SharedByteCache::new(BUDGET, QUOTA));
         let mut tenants = Vec::new();
-        let payload = [7_u8; 178];
+        let payload = [7_u8; 174];
         let digest = sha256_hex(&payload);
         for id in 0..10 {
             let cache = pool.scoped(
-                "git",
+                "search",
                 &CellScope {
                     org_id: id.to_string(),
                     environment_id: "dev".into(),
                 },
-                "repo",
+                "index",
                 Arc::default(),
                 QUOTA,
             );
@@ -1473,14 +1775,14 @@ mod cache_tests {
                     org_id: org.into(),
                     environment_id: "dev".into(),
                 },
-                "repo",
+                "index",
                 Arc::default(),
                 1024,
             )
         };
-        let a = scoped("a", "git");
+        let a = scoped("a", "lake");
         let search = scoped("a", "search");
-        let b = scoped("b", "git");
+        let b = scoped("b", "lake");
         b.put("pinned", b"b");
         for n in 0..100 {
             a.put(&format!("item-{n}"), b"");

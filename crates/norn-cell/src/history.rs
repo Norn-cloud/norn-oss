@@ -114,11 +114,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let Some(prior) = &snapshot.values else {
             return Ok(false);
         };
-        if snapshot.lineage != self.model.chain(&record.object_type)?
-            || !prior
-                .iter()
-                .all(|(name, value)| record.values.get(name) == Some(value))
-        {
+        if snapshot.lineage != self.model.chain(&record.object_type)? {
+            return Ok(false);
+        }
+        let live = prior
+            .keys()
+            .filter_map(|name| record.values.get_key_value(name))
+            .collect::<BTreeMap<_, _>>();
+        if self.snapshot_hash_under(world, record, &snapshot.model_hash, live)? != commitment {
             return Ok(false);
         }
         let columns = self.model.columns(&record.object_type)?;
@@ -384,6 +387,28 @@ impl<E: SqlEngine> HostReader<'_, E> {
             version: 1,
         })?;
         Ok(first.is_none_or(|(_, snapshot, _)| snapshot.values.is_some()))
+    }
+
+    pub(crate) fn was_deleted_last(
+        &self,
+        world: &str,
+        root: &str,
+        key: &str,
+    ) -> Result<bool, CellError> {
+        let query = SnapshotQuery {
+            world,
+            root,
+            object_type: root,
+            key,
+            version: self.version(world, root, key)?,
+        };
+        let (commit, snapshot, hash) = self
+            .load_snapshot_row(&query)?
+            .ok_or_else(unproven_snapshot)?;
+        let key = &norn_ir::canonical::nfc(key);
+        let receipted = SnapshotQuery { key, ..query };
+        let (snapshot, _) = self.verify_snapshot(&receipted, commit, snapshot, &hash)?;
+        Ok(snapshot.values.is_none())
     }
 
     fn load_snapshot_row(
@@ -753,7 +778,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if stored == supplied {
             return true;
         }
-        let Ok(eff) = self.model().type_catalog().effective_object_values(
+        let Ok((eff, _)) = self.model().type_catalog().normalized_object_values(
             &norn_ir::ObjectTypeName(snapshot.object_type.clone()),
             supplied,
         ) else {

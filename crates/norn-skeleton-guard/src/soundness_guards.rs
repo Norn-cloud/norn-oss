@@ -128,7 +128,7 @@ pub(crate) fn check_actor_link_read_boundary(
 
 struct PreconditionScan<'a>(&'a str, bool, &'a mut Vec<Violation>);
 impl PreconditionScan<'_> {
-    fn check(&mut self, path: &syn::Path) {
+    fn inspect(&mut self, path: &syn::Path) {
         if self.1
             && let Some(last) = path.segments.last()
             && last.ident == "PreconditionFailed"
@@ -160,11 +160,11 @@ impl<'ast> Visit<'ast> for PreconditionScan<'_> {
         }
     }
     fn visit_expr_struct(&mut self, n: &'ast ExprStruct) {
-        self.check(&n.path);
+        self.inspect(&n.path);
         visit::visit_expr_struct(self, n);
     }
     fn visit_expr_path(&mut self, n: &'ast ExprPath) {
-        self.check(&n.path);
+        self.inspect(&n.path);
         visit::visit_expr_path(self, n);
     }
 }

@@ -63,6 +63,7 @@ pub struct DefinitionWork {
 struct EffectiveModel {
     links: BTreeMap<ObjectTypeName, Vec<norn_checker::EffectiveLink>>,
     object_types: BTreeMap<ObjectTypeName, EffectiveObjectType>,
+    within: BTreeMap<String, Vec<ObjectTypeName>>,
 }
 
 impl<'a> TypeCatalog<'a> {
@@ -163,6 +164,12 @@ impl<'a> TypeCatalog<'a> {
         self.effective_model().ok()?.object_types.get(object_type)
     }
 
+    pub(crate) fn types_within(&self, name: &ObjectTypeName) -> Option<Vec<&EffectiveObjectType>> {
+        let model = self.effective_model().ok()?;
+        let within = model.within.get(name.as_str())?.iter();
+        within.map(|held| model.object_types.get(held)).collect()
+    }
+
     pub(crate) fn stored_inputs(
         &self,
         object_type: &ObjectTypeName,
@@ -229,6 +236,13 @@ impl<'a> TypeCatalog<'a> {
         };
         let mut effective_model = EffectiveModel::default();
         for (_, (object_type, links)) in effective_object_types(&model, &context)? {
+            for owner in object_type.owners() {
+                let within = effective_model.within.entry(owner.to_owned());
+                let within = within.or_default();
+                if within.last() != Some(&object_type.name) {
+                    within.push(object_type.name.clone());
+                }
+            }
             effective_model
                 .links
                 .insert(object_type.name.clone(), links);
@@ -360,7 +374,7 @@ impl<'a> TypeCatalog<'a> {
     pub fn named_fields_in_range<'t>(
         &self,
         object_type: &ObjectTypeName,
-        submitted: &JsonObject,
+        (submitted, kept): (&JsonObject, &dyn Fn(&str) -> bool),
         expected: Option<&BTreeMap<String, norn_ir::PropertyTypeName>>,
         refinement: Option<&impl Fn(&str) -> Option<&'t norn_ir::v2::ty::CoreType>>,
     ) -> bool {
@@ -386,26 +400,25 @@ impl<'a> TypeCatalog<'a> {
         if object.referenced_property_types.is_empty() {
             return true;
         }
-        let Ok(stored) = self.effective_object_values(object_type, submitted) else {
-            return false;
-        };
+        let value_limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
         object
             .properties
             .iter()
-            .filter(|field| field.named_type.is_some() && !field.is_computed())
+            .filter(|field| !field.is_computed() && !kept(field.id.as_str()))
             .all(|field| {
                 let id = field.id.as_str();
-                let Some(value) = stored.get(id) else {
+                let Ok(value) = effective_value(field, submitted.get(id), &value_limits) else {
                     return false;
                 };
-                field.check_runtime_value(value).is_ok()
-                    && refinement.is_none_or(|lookup| {
-                        lookup(id).is_some_and(|ty| {
-                            norn_core::persisted::core(ty, value).is_some_and(|v| {
-                                norn_core::Abs::of(ty).is_ok_and(|bounds| bounds.contains(&v))
+                field.named_type.is_none()
+                    || field.check_runtime_value(&value).is_ok()
+                        && refinement.is_none_or(|lookup| {
+                            lookup(id).is_some_and(|ty| {
+                                norn_core::persisted::core(ty, &value).is_some_and(|v| {
+                                    norn_core::Abs::of(ty).is_ok_and(|bounds| bounds.contains(&v))
+                                })
                             })
                         })
-                    })
             })
     }
 
@@ -413,6 +426,28 @@ impl<'a> TypeCatalog<'a> {
         &self,
         object_type: &ObjectTypeName,
         submitted: &JsonObject,
+    ) -> Result<JsonObject, EffectiveValuesError> {
+        self.object_values_with(object_type, submitted, |_, error| Err(error))
+    }
+
+    pub fn normalized_object_values(
+        &self,
+        object_type: &ObjectTypeName,
+        submitted: &JsonObject,
+    ) -> Result<(JsonObject, BTreeMap<String, EffectiveValuesError>), EffectiveValuesError> {
+        let mut beyond = BTreeMap::new();
+        let values = self.object_values_with(object_type, submitted, |name, error| {
+            beyond.insert(name.to_owned(), error);
+            Ok(())
+        })?;
+        Ok((values, beyond))
+    }
+
+    fn object_values_with(
+        &self,
+        object_type: &ObjectTypeName,
+        submitted: &JsonObject,
+        mut beyond: impl FnMut(&str, EffectiveValuesError) -> Result<(), EffectiveValuesError>,
     ) -> Result<JsonObject, EffectiveValuesError> {
         let mut values = submitted.clone();
         let Some(effective) = self.effective_model()?.object_types.get(object_type) else {
@@ -424,29 +459,46 @@ impl<'a> TypeCatalog<'a> {
                 continue;
             }
             let name = property.id.as_str();
-            let value = match submitted.get(name) {
-                Some(value) => value.clone(),
-                None => property
-                    .default()
-                    .map(|default| property.runtime_default_literal(&default.0))
-                    .transpose()?
-                    .unwrap_or(RuntimeValue::Null),
-            };
-            let kind = effective_property_kind(property);
-            let encoded = property_codec::encode(kind, &value)
-                .map_err(|error| property_codec_error(name, error))?;
-            let value = property_codec::decode(kind, &encoded)
-                .map_err(|error| property_codec_error(name, error))?;
-            let value = property.canonical_runtime_value(&value);
-            property
-                .check_value_bounds(&value, &value_limits)
-                .map_err(|error| EffectiveValuesError::ValueBound {
-                    property: name.to_owned(),
-                    reason: error.to_string(),
-                })?;
+            let (value, own) = normalized_value(property, submitted.get(name), &value_limits)?;
+            if let Some(error) = own {
+                beyond(name, error)?;
+            }
             values.insert(name.to_owned(), value);
         }
         Ok(values)
+    }
+
+    pub fn check_written_values(
+        &self,
+        object_type: &ObjectTypeName,
+        values: &JsonObject,
+        written: impl Fn(&str) -> bool,
+    ) -> Result<(), EffectiveValuesError> {
+        let Some(effective) = self.effective_model()?.object_types.get(object_type) else {
+            return Ok(());
+        };
+        let value_limits = norn_ir::ResourceLimitProfile::norn_limits_v1().value_limits();
+        for property in &effective.properties {
+            let name = property.id.as_str();
+            if property.is_computed() || !written(name) {
+                continue;
+            }
+            let value = effective_value(property, values.get(name), &value_limits)?;
+            if value.is_null() && self.needs_value(object_type, name) {
+                return Err(EffectiveValuesError::Required {
+                    property: name.to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn needs_value(&self, object_type: &ObjectTypeName, property: &str) -> bool {
+        self.lineage(object_type)
+            .iter()
+            .rev()
+            .find_map(|owner| self.effective_type(owner)?.property(property))
+            .is_some_and(|field| !field.nullable)
     }
 
     pub(crate) fn is_owned_child_type(&self, object_type: &ObjectTypeName) -> bool {
@@ -840,6 +892,8 @@ pub enum EffectiveValuesError {
     },
     #[error("effective property `{property}` exceeds bound: {reason}")]
     ValueBound { property: String, reason: String },
+    #[error("effective property `{property}` needs a value")]
+    Required { property: String },
     #[error(transparent)]
     ViewRefused(#[from] norn_checker::EffectiveViewRefused),
 }
@@ -849,6 +903,48 @@ fn effective_property_kind(property: &EffectiveProperty) -> PropertyKind {
         EffectiveKind::Base(property_type) => property_type.kind(),
         EffectiveKind::Registry(_) | EffectiveKind::Unresolved => PropertyKind::Ref,
     }
+}
+
+fn effective_value(
+    property: &EffectiveProperty,
+    submitted: Option<&RuntimeValue>,
+    limits: &norn_ir::ValueLimits,
+) -> Result<RuntimeValue, EffectiveValuesError> {
+    let (value, beyond) = normalized_value(property, submitted, limits)?;
+    beyond.map_or(Ok(value), Err)
+}
+
+fn normalized_value(
+    property: &EffectiveProperty,
+    submitted: Option<&RuntimeValue>,
+    limits: &norn_ir::ValueLimits,
+) -> Result<(RuntimeValue, Option<EffectiveValuesError>), EffectiveValuesError> {
+    let name = property.id.as_str();
+    let value = match submitted {
+        Some(value) => value.clone(),
+        None => property
+            .default()
+            .map(|default| property.runtime_default_literal(&default.0))
+            .transpose()?
+            .unwrap_or(RuntimeValue::Null),
+    };
+    let kind = effective_property_kind(property);
+    let encoded =
+        property_codec::encode(kind, &value).map_err(|error| property_codec_error(name, error))?;
+    let value = property_codec::decode(kind, &encoded)
+        .map_err(|error| property_codec_error(name, error))?;
+    let value = property.canonical_runtime_value(&value);
+    let Err(violation) = property.check_value_bounds(&value, limits) else {
+        return Ok((value, None));
+    };
+    let error = EffectiveValuesError::ValueBound {
+        property: name.to_owned(),
+        reason: violation.to_string(),
+    };
+    if property.check_general_bounds(&value, limits).is_err() {
+        return Err(error);
+    }
+    Ok((value, Some(error)))
 }
 
 fn property_codec_error(property: &str, error: PropertyCodecError) -> EffectiveValuesError {

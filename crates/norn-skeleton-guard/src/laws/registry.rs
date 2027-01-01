@@ -27,7 +27,6 @@ pub(crate) const ALLOWED_WALL_CLOCK_READERS: &[&str] = &[
 pub(crate) const ALLOWED_RNG_READERS: &[&str] = &[
     "crates/norn-api/src/actions/v2.rs",
     "crates/norn-api/src/http_server.rs",
-    "crates/norn-olap-datafusion/src/datafusion/catalog.rs",
 ];
 
 pub(super) const LAWS: &[Law] = &[

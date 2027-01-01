@@ -34,7 +34,7 @@ export interface FileGroupSpec {
 
 export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
   "crates-features": {
-    roots: ["norn-canonical", "norn-ir", "norn-checker", "norn-ui-checker", "norn-cell", "norn-api"],
+    roots: ["norn-canonical", "norn-ir", "norn-checker", "norn-cell", "norn-api"],
     includeRootDev: true,
     extra: [],
   },
@@ -50,9 +50,9 @@ export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
   },
   "crates-wasm-target": {
     roots: [
-      "norn-canonical", "norn-ir", "norn-cert", "norn-core", "norn-expr", "norn-checker", "norn-ui-checker",
+      "norn-canonical", "norn-ir", "norn-cert", "norn-core", "norn-expr", "norn-checker",
       "norn-datalog", "norn-authz", "norn-kernel", "norn-builtins", "norn-projections", "norn-linkage",
-      "norn-api", "norn-cell", "norn-git-lake", "norn-checker-wasm", "norn-cell-wasm",
+      "norn-api", "norn-cell", "norn-checker-wasm", "norn-cell-wasm",
     ],
     includeRootDev: false,
     extra: [],
@@ -92,7 +92,7 @@ export const CRATE_FILE_GROUPS: Readonly<Record<string, FileGroupSpec>> = {
     extra: [],
   },
   "crates-rivet": {
-    roots: ["norn-api", "norn-cell", "norn-git-lake"],
+    roots: ["norn-api", "norn-cell"],
     includeRootDev: false,
     extra: [
       "/crates/norn-cell-rivet/**/*",
@@ -329,11 +329,11 @@ function handWrittenProjects(text: string): ReadonlyMap<string, string> {
   return projects
 }
 
-function closureGlobs(
+export function crateClosure(
   graph: CrateGraph,
   roots: readonly string[],
   includeRootDev: boolean,
-): string[] {
+): readonly string[] {
   const seen = new Set<string>()
   const rootSet = new Set(roots)
   const queue = roots.filter(name => graph.has(name))
@@ -350,7 +350,15 @@ function closureGlobs(
       }
     }
   }
-  const sortedSeen = [...seen].sort()
+  return [...seen].sort()
+}
+
+function closureGlobs(
+  graph: CrateGraph,
+  roots: readonly string[],
+  includeRootDev: boolean,
+): string[] {
+  const sortedSeen = crateClosure(graph, roots, includeRootDev)
   const globs = sortedSeen.map(name => `/${graph.get(name)![0]}/**/*`)
   if (!includeRootDev) {
     for (const name of sortedSeen) {

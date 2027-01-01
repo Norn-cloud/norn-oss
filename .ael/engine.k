@@ -467,13 +467,6 @@ ael.Component("rivet_engine") {
     statement = "Places one actor per cell and commits its SQLite writes to a majority of engine instances."
 }
 
-ael.Component("datafusion_engine") {
-    external = True
-    runtime = "in_process_rust_crate"
-    title = "Apache DataFusion"
-    statement = "Plans and executes read-only analytical queries inside the Norn process."
-}
-
 ael.Component("model_provider") {
     external = True
     title = "Model or OCR provider"
@@ -627,36 +620,20 @@ ael.Component("cell") {
     ]
 }
 
-ael.Component("git_lake") {
-    title = "Git storage codecs"
-    statement = "Reads and writes Git objects, packs, Smart HTTP messages and repository manifests, and keeps packs in object storage."
-    uses = [ref.component("canonical")]
-    forbids = [
-        ael.Forbid(ref.component("cell")) { reason = "Git storage never reads or writes a company's ledger." }
-        ael.Forbid(ref.component("kernel")) { reason = "Git storage carries out a push decision. It never makes one." }
-    ]
-}
-
 ael.Component("olap") {
-    title = "Analytics engine"
-    statement = "Answers governed questions with DataFusion over snapshots of the cell and propagates information-flow labels."
-    uses = [ref.component("cell"), ref.component("checker"), ref.component("core"), ref.component("ir"), ref.component("datafusion_engine")]
+    title = "Governed view engine"
+    statement = "Executes governed Tier-2 views over Arrow snapshots of the cell and propagates information-flow labels."
+    uses = [ref.component("checker"), ref.component("core"), ref.component("ir")]
     forbids = [ael.Forbid(ref.component("api")) { reason = "Hosts call analytics, never the reverse." }]
     satisfies = [ref.requirement("one_company_model")]
     preserves = [ref.invariant("law_2_one_typed_model"), ref.invariant("law_4_fail_closed_ifc")]
-}
-
-ael.Component("ui_checker") {
-    title = "UI checker"
-    statement = "Refuses a screen whose bindings, actions or widgets do not match the admitted model."
-    uses = [ref.component("checker"), ref.component("core"), ref.component("datalog"), ref.component("expr"), ref.component("ir")]
 }
 
 ael.Component("api") {
     title = "Cell runtime and HTTP API"
     statement = "Serves reads, actions, views, goals, decisions, live updates and MCP over one authorized cell runtime."
     uses = [
-        ref.component("cell"), ref.component("olap"), ref.component("checker"), ref.component("ui_checker")
+        ref.component("cell"), ref.component("olap"), ref.component("checker")
         ref.component("kernel"), ref.component("ir"), ref.component("cell_wasm")
     ]
     forbids = [ael.Forbid(ref.component("cell_rivet")) { reason = "The runtime is portable. Rivet is one thin host of it." }]
@@ -668,10 +645,10 @@ ael.Component("api") {
 ael.Component("cell_rivet") {
     runtime = "rivet_actor_runner"
     title = "Rivet runner"
-    statement = "Hosts one actor per tenant cell plus opt-in analytics, search, agent and Git actors."
+    statement = "Hosts one actor per tenant cell plus opt-in analytics, search and agent actors."
     description = "Each extra actor is off until the operator sets its switch, for example NORN_AGENTS_ENABLED. There is no solver actor."
     uses = [
-        ref.component("api"), ref.component("canonical"), ref.component("cell"), ref.component("git_lake"), ref.component("kernel")
+        ref.component("api"), ref.component("canonical"), ref.component("cell"), ref.component("kernel")
         ael.Use(ref.component("rivet_engine")) { purpose = "Places actors and stores their SQLite pages durably." }
     ]
     implements = [ref.interface("cell_http_api")]
@@ -690,7 +667,7 @@ ael.Component("checker_wasm") {
     runtime = "browser_wasm"
     title = "Browser checker"
     statement = "Runs the same admission checker in the browser through a JSON interface."
-    uses = [ref.component("checker"), ref.component("core"), ref.component("ir"), ref.component("projections"), ref.component("ui_checker")]
+    uses = [ref.component("checker"), ref.component("core"), ref.component("ir"), ref.component("projections")]
 }
 
 ael.Component("authoring") {
@@ -1164,9 +1141,7 @@ impl.Bind(ref.component("authz")) { owns = [impl.glob("crates/norn-authz/**")] }
 impl.Bind(ref.component("builtins")) { owns = [impl.glob("crates/norn-builtins/**")] }
 impl.Bind(ref.component("kernel")) { owns = [impl.glob("crates/norn-kernel/**")] }
 impl.Bind(ref.component("cell")) { owns = [impl.glob("crates/norn-cell/**")] }
-impl.Bind(ref.component("git_lake")) { owns = [impl.glob("crates/norn-git-lake/**")] }
 impl.Bind(ref.component("olap")) { owns = [impl.glob("crates/norn-olap-datafusion/**")] }
-impl.Bind(ref.component("ui_checker")) { owns = [impl.glob("crates/norn-ui-checker/**")] }
 impl.Bind(ref.component("api")) { owns = [impl.glob("crates/norn-api/**")] }
 impl.Bind(ref.component("cell_rivet")) { owns = [impl.glob("crates/norn-cell-rivet/**")] }
 impl.Bind(ref.component("cell_wasm")) { owns = [impl.glob("crates/norn-cell-wasm/**")] }
@@ -1188,7 +1163,6 @@ impl.Bind(ref.component("test_support")) {
 
 impl.Bind(ref.component("engine_ci")) { owns = [impl.glob("scripts/**"), impl.glob("tools/lint/**"), impl.glob("benchmarks/**")] }
 impl.Bind(ref.component("rivet_engine")) { packages = ["rivetkit"] }
-impl.Bind(ref.component("datafusion_engine")) { packages = ["datafusion"] }
 
 impl.Bind(ref.component("authoring").operation("compile_source")) {
     code = [impl.symbol("compile_source", file = "crates/norn-authoring/src/compiler/v2/mod.rs")]
@@ -1257,7 +1231,7 @@ impl.Bind(ref.component("cell_rivet").operation("agent_propose")) {
 impl.Bind(ref.invariant("law_2_one_typed_model")) {
     verified_by = [
         impl.symbol("authored_attendance_to_closed_periods_and_capacity", file = "crates/norn-tests-runtime/tests/capacity_journey.rs", purpose = "Compiles one typed source, queries synthetic rows through its view and evaluates a capacity decision. It runs no action.")
-        impl.symbol("scoped_storage_authority_and_cell_judgments", file = "crates/norn-cell-rivet/tests/disaggregated_actors.rs", purpose = "Search and Git actors defer to the cell's judgment.")
+        impl.symbol("scoped_storage_authority_and_cell_judgments", file = "crates/norn-cell-rivet/tests/disaggregated_actors.rs", purpose = "The search actor defers to the cell's judgment.")
     ]
     unverified = [
         impl.Gap { reason = "Nothing detects a downstream project that keeps business facts in its own database." }

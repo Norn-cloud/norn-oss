@@ -3,14 +3,19 @@ import assert from "node:assert/strict"
 import { environment } from "../../../tools/norn-ts/src/environment.ts"
 import { Arbitrary, Effect, between, checkProperty, literals } from "../../../tools/norn-ts/test/property.ts"
 import { nativeFailure } from "../scripts/studio-native-failure.ts"
+import { DefinitionsBusy, cellRefusal, publicationFailure, recheckReview } from "../scripts/studio-release-refusal.ts"
+import type { Preview } from "../scripts/studio-store.ts"
 
 const raisedCases = Math.max(0, Number.parseInt(environment("NORN_TS_PROPERTY_CASES").NORN_TS_PROPERTY_CASES ?? "", 10) || 0)
 const bytes = (text: string) => new TextEncoder().encode(text)
 const detail = (failure: Error) => failure.cause instanceof Error ? failure.cause.message : ""
 const tagged = (tag: string) => Arbitrary.map(between(100_000_000, 999_999_999), n => tag + n + tag)
 const word = tagged("w")
-const law = <A>(name: string, inputs: Arbitrary.Arbitrary<A>, check: (value: A) => void, runs = 100) =>
-  checkProperty(name, inputs, value => Effect.sync(() => check(value)), { runs, seed: name })
+const law = <A>(name: string, inputs: Arbitrary.Arbitrary<A>, check: (value: A) => void | Promise<void>, runs = 100) =>
+  checkProperty(name, inputs, value => Effect.promise(async () => check(value)), { runs, seed: name })
+const named = ["defs.live_data_refused", "defs.migration_refused", "defs.stale", "defs.busy", "defs.set_too_large"]
+const preview = (snapshot: string, version: number): Preview => ({ digest: snapshot, groups: [], details: [], binding: snapshot, impactContext: snapshot, artifacts: "[]",
+  plan: { baseVersion: version, nextVersion: version + 1, unchanged: false, added: [], changed: [], newObjectTypes: [], receiptSha256: snapshot, impactSnapshot: snapshot, diagnostics: [] } })
 
 test("a failed native command says how it ended and what it printed, and hides secrets", () => Effect.runPromise(Effect.all([
   law("a process ending is told apart from a refusal", Arbitrary.all({ end: literals(["timeout", "signal", "exit"]), exit: between(1, 125),
@@ -76,4 +81,49 @@ test("a failed native command says how it ended and what it printed, and hides s
       assert(shown.endsWith(" [hidden] " + last))
       if (gap === 1) assert(shown.endsWith(first + " " + words[0] + " [hidden]".repeat(words.length) + " " + last))
     }, 20),
+])), 30_000 + raisedCases * 1000)
+
+test("a refused definition change says why and only a busy cell keeps the review", () => Effect.runPromise(Effect.all([
+  law("each named refusal has one sentence of its own and other refusals show the cell's words only outside a review",
+    Arbitrary.all({ code: literals(named), other: literals(named), unknown: word, text: word, reviewed: literals([true, false]) }),
+    ({ code, other, unknown, text, reviewed }) => {
+      const known = cellRefusal({ code, message: text }, reviewed)
+      assert.equal(known.message, cellRefusal({ code }, !reviewed).message)
+      assert.equal(known.message === cellRefusal({ code: other }, reviewed).message, code === other)
+      assert.equal(known instanceof DefinitionsBusy, code === "defs.busy")
+      const rest = cellRefusal({ code: unknown, message: text }, reviewed)
+      assert.equal(rest.message.includes(text), !reviewed)
+      assert.equal(rest instanceof DefinitionsBusy, false)
+      assert.notEqual(rest.message, known.message)
+    }),
+  law("a review stays after the same plan or a busy cell and goes after any other answer",
+    Arbitrary.all({ actor: word, other: word, snapshot: word, version: between(1, 1000), change: between(1, 9), replaced: literals([true, false]),
+      answer: literals(["same", "changed", "offline", ...named]) }),
+    async ({ actor, other, snapshot, version, change, replaced, answer }) => {
+      const held = preview(snapshot, version), newer = preview(snapshot, version), untouched = preview(snapshot, version)
+      const previews = new Map([[actor, held], [other + "x", untouched]])
+      await recheckReview(previews, actor, held, async (operation, artifacts, base, pin) => {
+        assert.deepEqual([operation, artifacts, base, pin], ["plan", held.artifacts, version, { impactContext: snapshot, expectedSnapshot: snapshot }])
+        if (replaced) previews.set(actor, newer)
+        if (answer === "offline") throw Error(answer)
+        if (named.includes(answer)) throw cellRefusal({ code: answer }, true)
+        return { ...structuredClone(held.plan), nextVersion: held.plan.nextVersion + (answer === "changed" ? change : 0) }
+      })
+      assert.equal(previews.get(actor), replaced ? newer : answer === "same" || answer === "defs.busy" ? held : undefined)
+      assert.equal(previews.get(other + "x"), untouched)
+    }, 300),
+  law("a failed publication keeps the review and names the reason only for a busy cell or too large definitions",
+    Arbitrary.all({ actor: word, snapshot: word, version: between(1, 1000), code: literals([...named, "offline"]) }),
+    ({ actor, snapshot, version, code }) => {
+      const held = preview(snapshot, version), untouched = preview(snapshot, version)
+      const previews = new Map([[actor, held], [actor + "x", untouched]])
+      const error = code === "offline" ? Error(snapshot) : cellRefusal({ code }, true)
+      const failure = publicationFailure(previews, actor, error), busy = code === "defs.busy"
+      const named = busy || code === "defs.set_too_large"
+      assert.equal(previews.get(actor), busy ? held : undefined)
+      assert.equal(previews.get(actor + "x"), untouched)
+      assert.equal(failure === error, named)
+      assert(named || !failure.message.includes(error.message))
+      assert.match(failure.message, /draft is (?:saved|still available)/)
+    }),
 ])), 30_000 + raisedCases * 1000)

@@ -1,15 +1,26 @@
-use std::sync::PoisonError;
+mod known;
+#[cfg(test)]
+mod laws;
+
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, Weak};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use rivetkit::{Actor, BindParam, ColumnValue, Ctx, SqliteDb, SqliteTransaction};
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use known::{Known, Step, Wake};
 
 #[doc = "`pub const WAKE_ACTION: &str`"]
 pub const WAKE_ACTION: &str = "norn.wake";
 const EARLY_MS: i64 = 0;
 const RETRY_FIRST_MS: i64 = 2_000;
 const RETRY_MAX_MS: i64 = 60_000;
+const LATE_MS: i64 = 5_000;
+const WATCH_WAIT: Duration = Duration::from_secs(3);
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_alarm (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL, retries INTEGER NOT NULL, generation INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS _norn_host_scope (id INTEGER PRIMARY KEY CHECK (id = 1), scope TEXT NOT NULL)";
@@ -47,9 +58,74 @@ trait AlarmSchedule: Sync {
 }
 
 #[async_trait::async_trait]
-impl<A: Actor> AlarmSchedule for Ctx<A> {
+trait AlarmHost: AlarmSchedule + Send {
+    fn now(&self) -> i64;
+    async fn row(&self) -> Result<Option<Row>>;
+    async fn write(&self, at: i64, retries: i64) -> Result<i64>;
+    async fn clear(&self) -> Result<bool>;
+    async fn disarm(&self) -> Result<()>;
+    fn wake_at(&self, at: i64) -> Result<()>;
+}
+
+#[derive(Debug, Clone, Default)]
+struct Tables(Arc<AtomicBool>);
+
+impl Tables {
+    async fn ensure(&self, db: &SqliteDb) -> Result<()> {
+        if !self.0.load(Ordering::Acquire) {
+            db.exec(SCHEMA)
+                .await
+                .context("create the host alarm tables")?;
+            self.0.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
+struct RivetHost<A: Actor> {
+    ctx: Ctx<A>,
+    tables: Tables,
+}
+
+#[async_trait::async_trait]
+impl<A: Actor> AlarmSchedule for RivetHost<A> {
     async fn arm_trigger(&self, at: i64) -> Result<()> {
-        arm(self, at).await
+        arm(&self.ctx, at).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<A: Actor> AlarmHost for RivetHost<A> {
+    fn now(&self) -> i64 {
+        i64::try_from(crate::actor::now_ms()).unwrap_or(i64::MAX)
+    }
+
+    async fn row(&self) -> Result<Option<Row>> {
+        Alarm::row(&self.tables, self.ctx.sql()).await
+    }
+
+    async fn write(&self, at: i64, retries: i64) -> Result<i64> {
+        self.tables.ensure(self.ctx.sql()).await?;
+        Alarm::write(self.ctx.sql(), at, retries).await
+    }
+
+    async fn clear(&self) -> Result<bool> {
+        if !Alarm::exists(&self.tables, self.ctx.sql()).await? {
+            return Ok(false);
+        }
+        self.ctx
+            .sql()
+            .run("DELETE FROM _norn_host_alarm WHERE id = 1", None)
+            .await?;
+        Ok(true)
+    }
+
+    async fn disarm(&self) -> Result<()> {
+        disarm(&self.ctx, None).await
+    }
+
+    fn wake_at(&self, at: i64) -> Result<()> {
+        self.ctx.set_alarm(Some(at))
     }
 }
 
@@ -59,7 +135,92 @@ pub struct Alarm {
     lock: Mutex<Option<Armed>>,
     requested: std::sync::Mutex<Option<i64>>,
     run_lock: Mutex<()>,
-    created: AtomicBool,
+    tables: Tables,
+    known: Arc<Known>,
+    stop: CancellationToken,
+    watch: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+#[derive(Debug)]
+#[must_use]
+#[doc = "`pub struct HandedOver(Result<()>)`"]
+pub struct HandedOver(Result<()>);
+
+impl HandedOver {
+    pub(crate) fn told(self) -> Result<()> {
+        self.0
+    }
+}
+
+pub(crate) enum Arming {
+    Settled,
+    NotAsked,
+    Failed,
+}
+
+struct Claim {
+    generation: i64,
+    retries: i64,
+    pause: i64,
+    seen: u64,
+    delivery: Delivery,
+}
+
+async fn watch<H, W, Wanted>(
+    alarm: Weak<Alarm>,
+    (known, stop): (Arc<Known>, CancellationToken),
+    host: H,
+    wanted: W,
+) where
+    H: AlarmHost,
+    W: Fn() -> Wanted + Send + Sync,
+    Wanted: Future<Output = Result<Option<i64>>> + Send,
+{
+    let mut failing = false;
+    loop {
+        let now = host.now();
+        let wait = known
+            .next_look(now)
+            .map(|at| Duration::from_millis(u64::try_from(at.saturating_sub(now)).unwrap_or(0)));
+        let idle = async {
+            match wait {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return,
+            () = idle => {}
+            () = known.changed() => continue,
+        }
+        let Some(alarm) = alarm.upgrade() else {
+            return;
+        };
+        let looked = alarm.look(&host, &wanted).await;
+        let was_failing = std::mem::replace(&mut failing, looked.is_err());
+        if let Err(error) = looked {
+            let line = format!("failed arming the stored wake again: {error:#}");
+            if let Some(line) = crate::ignored_rule::at_open(!was_failing, &line) {
+                tracing::warn!("{line}");
+            }
+        }
+        known.pause_after_look(host.now());
+    }
+}
+
+pub(crate) fn next_known<R, T>(
+    runtime: Option<&R>,
+    now: T,
+    next: impl FnOnce(&R) -> Option<T>,
+) -> Option<T> {
+    runtime.map_or(Some(now), next)
 }
 
 fn settle(next: Option<i64>, requested: Option<i64>, stored: Option<i64>) -> Option<i64> {
@@ -79,33 +240,8 @@ fn integer(value: Option<&ColumnValue>) -> Option<i64> {
 }
 
 impl Alarm {
-    fn request(&self, at: i64) {
-        let mut requested = self
-            .requested
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *requested = settle(Some(at), *requested, None);
-    }
-
-    fn take_requested(&self) -> Option<i64> {
-        self.requested
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    }
-
-    async fn ensure(&self, db: &SqliteDb) -> Result<()> {
-        if !self.created.load(Ordering::Acquire) {
-            db.exec(SCHEMA)
-                .await
-                .context("create the host alarm tables")?;
-            self.created.store(true, Ordering::Release);
-        }
-        Ok(())
-    }
-
-    async fn exists(&self, db: &SqliteDb) -> Result<bool> {
-        if self.created.load(Ordering::Acquire) {
+    async fn exists(tables: &Tables, db: &SqliteDb) -> Result<bool> {
+        if tables.0.load(Ordering::Acquire) {
             return Ok(true);
         }
         let found = db
@@ -116,13 +252,13 @@ impl Alarm {
             .await?;
         let both = integer(found.rows.first().and_then(|row| row.first())) == Some(2);
         if both {
-            self.created.store(true, Ordering::Release);
+            tables.0.store(true, Ordering::Release);
         }
         Ok(both)
     }
 
-    async fn row(&self, db: &SqliteDb) -> Result<Option<Row>> {
-        if !self.exists(db).await? {
+    async fn row(tables: &Tables, db: &SqliteDb) -> Result<Option<Row>> {
+        if !Self::exists(tables, db).await? {
             return Ok(None);
         }
         let result = db
@@ -152,10 +288,152 @@ impl Alarm {
         integer(result.rows.first().and_then(|row| row.first())).context("the alarm generation")
     }
 
+    fn request(&self, at: i64) {
+        let mut requested = self
+            .requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *requested = settle(Some(at), *requested, None);
+    }
+
+    fn take_requested(&self) -> Option<i64> {
+        self.requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn host<A: Actor>(&self, ctx: &Ctx<A>) -> RivetHost<A> {
+        RivetHost {
+            ctx: ctx.clone(),
+            tables: self.tables.clone(),
+        }
+    }
+
+    pub(crate) fn enter(&self) -> Wake {
+        Wake::enter(&self.known)
+    }
+
+    pub(crate) async fn start<A, W, Wanted>(self: &Arc<Self>, ctx: &Ctx<A>, wanted: W) -> Result<()>
+    where
+        A: Actor,
+        W: Fn() -> Wanted + Send + Sync + 'static,
+        Wanted: Future<Output = Result<Option<i64>>> + Send + 'static,
+    {
+        self.start_on(self.host(ctx), wanted).await
+    }
+
+    async fn start_on<H, W, Wanted>(self: &Arc<Self>, host: H, wanted: W) -> Result<()>
+    where
+        H: AlarmHost + 'static,
+        W: Fn() -> Wanted + Send + Sync + 'static,
+        Wanted: Future<Output = Result<Option<i64>>> + Send + 'static,
+    {
+        self.resync_on(&host, None).await?;
+        let task = tokio::spawn(watch(
+            Arc::downgrade(self),
+            (Arc::clone(&self.known), self.stop.clone()),
+            host,
+            wanted,
+        ));
+        *self.watch.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+        Ok(())
+    }
+
+    pub(crate) async fn before_sleep<A: Actor>(&self, ctx: &Ctx<A>) -> HandedOver {
+        self.before_sleep_on(&self.host(ctx)).await
+    }
+
+    async fn before_sleep_on(&self, host: &impl AlarmHost) -> HandedOver {
+        self.stop.cancel();
+        let watch = self
+            .watch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(watch) = watch {
+            let _ended = tokio::time::timeout(WATCH_WAIT, watch).await;
+        }
+        let Some(at) = self.known.wake_from_sleep(host.now()) else {
+            return HandedOver(Ok(()));
+        };
+        HandedOver(host.wake_at(at).context("ask for a wake before sleep"))
+    }
+
+    pub(crate) async fn saving<T, U, E, Arm, Fut>(
+        &self,
+        save: impl Future<Output = Result<T, E>>,
+        unsaved: impl FnOnce(&E) -> bool,
+        arm: Arm,
+    ) -> Result<U, E>
+    where
+        Arm: FnOnce(T) -> Fut,
+        Fut: Future<Output = (U, Arming)>,
+    {
+        let step = Step::begin(&self.known);
+        let saved = match save.await {
+            Ok(saved) => saved,
+            Err(error) => {
+                if unsaved(&error) {
+                    step.done();
+                }
+                return Err(error);
+            }
+        };
+        let (answer, arming) = arm(saved).await;
+        match arming {
+            Arming::Settled => step.settled(),
+            Arming::NotAsked => step.done(),
+            Arming::Failed => drop(step),
+        }
+        Ok(answer)
+    }
+
+    async fn look<W, Wanted>(&self, host: &impl AlarmHost, wanted: &W) -> Result<()>
+    where
+        W: Fn() -> Wanted + Sync,
+        Wanted: Future<Output = Result<Option<i64>>> + Send,
+    {
+        let step = Step::begin(&self.known);
+        let wanted = if self.known.lost() {
+            wanted().await?
+        } else {
+            None
+        };
+        let mut armed = self.lock.lock().await;
+        if self.stop.is_cancelled() || self.known.waking() {
+            step.done();
+            return Ok(());
+        }
+        let row = host.row().await?;
+        let now = host.now();
+        let sooner = wanted
+            .filter(|at| row.is_none_or(|row| *at < row.at && (row.retries == 0 || *at > now)));
+        let row = match sooner {
+            Some(at) => {
+                let retries = row.map_or(0, |row| row.retries);
+                Some(Row {
+                    at,
+                    retries,
+                    generation: host.write(at, retries).await?,
+                })
+            }
+            None => row,
+        };
+        self.known.set_due(row.map(|row| row.at));
+        if self.known.waking() {
+            step.done();
+            return Ok(());
+        }
+        Self::sync_row(&mut armed, row, Some(now), host).await?;
+        step.settled();
+        Ok(())
+    }
+
     #[doc = "`pub async fn get<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Option<i64>>`\n\n# Errors\n\n`Result<Option<i64>>`"]
     pub async fn get<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Option<i64>> {
         let _held = self.lock.lock().await;
-        Ok(self.row(ctx.sql()).await?.map(|row| row.at))
+        Ok(Self::row(&self.tables, ctx.sql()).await?.map(|row| row.at))
     }
 
     #[doc = "`pub async fn is_set(&self) -> bool`"]
@@ -166,8 +444,7 @@ impl Alarm {
     #[doc = "`pub async fn failed_wakes<A: Actor>(&self, ctx: &Ctx<A>) -> Result<u32>`\n\n# Errors\n\n`Result<u32>`"]
     pub async fn failed_wakes<A: Actor>(&self, ctx: &Ctx<A>) -> Result<u32> {
         let _held = self.lock.lock().await;
-        Ok(self
-            .row(ctx.sql())
+        Ok(Self::row(&self.tables, ctx.sql())
             .await?
             .map_or(0, |row| u32::try_from(row.retries).unwrap_or(0)))
     }
@@ -221,30 +498,39 @@ impl Alarm {
 
     #[doc = "`pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
+        self.set_earliest_on(&self.host(ctx), at).await
+    }
+
+    async fn set_earliest_on(&self, host: &impl AlarmHost, at: i64) -> Result<()> {
+        let step = Step::begin(&self.known);
         let mut armed = self.lock.lock().await;
         self.request(at);
-        if let Some(row) = self.row(ctx.sql()).await?
+        if let Some(row) = host.row().await?
             && row.at <= at
         {
-            return Self::maybe_skip_earliest(&mut armed, row, ctx).await;
+            self.known.set_due(Some(row.at));
+            if row.at > host.now() || self.known.waking() {
+                Self::maybe_skip_earliest(&mut armed, row, host).await?;
+            } else {
+                Self::arm_row(&mut armed, row, host).await?;
+            }
+            step.done();
+            return Ok(());
         }
-        self.ensure(ctx.sql()).await?;
-        let generation = Self::write(ctx.sql(), at, 0).await?;
-        Self::arm_row(
-            &mut armed,
-            Row {
-                at,
-                retries: 0,
-                generation,
-            },
-            ctx,
-        )
-        .await
+        let row = Row {
+            at,
+            retries: 0,
+            generation: host.write(at, 0).await?,
+        };
+        self.known.set_due(Some(at));
+        Self::arm_row(&mut armed, row, host).await?;
+        step.done();
+        Ok(())
     }
 
     #[doc = "`pub async fn prepare(&self, db: &SqliteDb) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn prepare(&self, db: &SqliteDb) -> Result<()> {
-        self.ensure(db).await
+        self.tables.ensure(db).await
     }
 
     #[doc = "`pub async fn set_in(&self, tx: &SqliteTransaction, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
@@ -260,106 +546,207 @@ impl Alarm {
 
     #[doc = "`pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn delete<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
+        self.delete_on(&self.host(ctx)).await
+    }
+
+    async fn delete_on(&self, host: &impl AlarmHost) -> Result<()> {
+        let step = Step::begin(&self.known);
         let mut armed = self.lock.lock().await;
-        if !self.exists(ctx.sql()).await? {
-            *armed = None;
-            return Ok(());
-        }
-        ctx.sql()
-            .run("DELETE FROM _norn_host_alarm WHERE id = 1", None)
-            .await?;
+        let cleared = host.clear().await?;
         *armed = None;
-        disarm(ctx, None).await
+        self.known.set_due(None);
+        if cleared {
+            host.disarm().await?;
+        }
+        step.done();
+        Ok(())
     }
 
     #[doc = "`pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn resync<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
-        let mut armed = self.lock.lock().await;
-        let row = self.row(ctx.sql()).await?;
-        Self::sync_row(&mut armed, row, None, ctx).await
+        self.resync_on(&self.host(ctx), None).await
     }
 
     pub(crate) async fn resync_after_write<A: Actor>(&self, ctx: &Ctx<A>, now: i64) -> Result<()> {
-        let mut armed = self.lock.lock().await;
-        let row = self.row(ctx.sql()).await?;
-        Self::sync_row(&mut armed, row, Some(now), ctx).await
+        self.resync_on(&self.host(ctx), Some(now)).await
     }
 
-    #[doc = "`pub async fn fire<A: Actor, F, Fut>(&self, ctx: &Ctx<A>, now: i64, handler: F) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn fire<A: Actor, F, Fut>(&self, ctx: &Ctx<A>, now: i64, handler: F) -> Result<()>
+    async fn resync_on(&self, host: &impl AlarmHost, now: Option<i64>) -> Result<()> {
+        let step = Step::begin(&self.known);
+        let mut armed = self.lock.lock().await;
+        let row = host.row().await?;
+        self.known.set_due(row.map(|row| row.at));
+        Self::sync_row(&mut armed, row, now, host).await?;
+        step.done();
+        Ok(())
+    }
+
+    pub(crate) async fn fire<A: Actor, F, Fut>(
+        &self,
+        ctx: &Ctx<A>,
+        wake: Wake,
+        now: i64,
+        handler: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(Delivery) -> Fut,
+        Fut: Future<Output = Result<Option<i64>>>,
+    {
+        self.fire_on(&self.host(ctx), wake, now, handler).await
+    }
+
+    async fn fire_on<F, Fut>(
+        &self,
+        host: &impl AlarmHost,
+        wake: Wake,
+        now: i64,
+        handler: F,
+    ) -> Result<()>
     where
         F: FnOnce(Delivery) -> Fut,
         Fut: Future<Output = Result<Option<i64>>>,
     {
         let _running = self.run_lock.lock().await;
-        let (claimed, delivery) = {
-            let mut armed = self.lock.lock().await;
-            let Some(row) = self.row(ctx.sql()).await? else {
-                *armed = None;
-                return Ok(());
-            };
-            if row.at > now.saturating_add(EARLY_MS) {
-                Self::arm_row(&mut armed, row, ctx).await?;
-                return Ok(());
-            }
-            let shift = u32::try_from(row.retries.clamp(0, 16)).unwrap_or(16);
-            let backoff = RETRY_FIRST_MS
-                .saturating_mul(2_i64.saturating_pow(shift))
-                .min(RETRY_MAX_MS);
-            let retry_at = now.saturating_add(backoff);
-            let next_retries = row.retries.saturating_add(1);
-            let generation = Self::write(ctx.sql(), retry_at, next_retries).await?;
-            Self::arm_row(
-                &mut armed,
-                Row {
-                    at: retry_at,
-                    retries: next_retries,
-                    generation,
-                },
-                ctx,
-            )
-            .await?;
-            let _earlier = self.take_requested();
-            (
-                generation,
-                Delivery {
-                    retry_count: row.retries,
-                },
-            )
+        let Some(claim) = self.claim(host, now).await? else {
+            wake.done();
+            return Ok(());
         };
-        let next = handler(delivery).await?;
+        let (next, failed) = match handler(claim.delivery).await {
+            Ok(next) => (next, None),
+            Err(error) => (None, Some(error)),
+        };
+        let kept = if failed.is_none() {
+            self.finish(host, &claim, next).await
+        } else {
+            self.try_later(host, &claim).await
+        };
+        match (failed, kept) {
+            (None, Ok(())) => {
+                wake.done();
+                Ok(())
+            }
+            (None, Err(error)) => Err(error),
+            (Some(error), Ok(())) => {
+                wake.done();
+                Err(error)
+            }
+            (Some(error), Err(unkept)) => {
+                Err(error.context(format!("the next try of a wake isn't stored: {unkept:#}")))
+            }
+        }
+    }
+
+    async fn claim(&self, host: &impl AlarmHost, now: i64) -> Result<Option<Claim>> {
+        let step = Step::begin(&self.known);
         let mut armed = self.lock.lock().await;
-        let stored = self
-            .row(ctx.sql())
-            .await?
-            .filter(|row| row.generation != claimed)
-            .map(|row| row.at);
-        if let Some(at) = settle(next, self.take_requested(), stored) {
-            let generation = Self::write(ctx.sql(), at, 0).await?;
-            Self::arm_row(
-                &mut armed,
+        let Some(row) = host.row().await? else {
+            *armed = None;
+            self.known.set_due(None);
+            step.done();
+            return Ok(None);
+        };
+        let at = self.known.not_before(row.at, host.now());
+        if at > now.saturating_add(EARLY_MS) {
+            let row = if at == row.at {
+                row
+            } else {
                 Row {
                     at,
-                    retries: 0,
-                    generation,
-                },
-                ctx,
-            )
-            .await?;
-        } else {
-            ctx.sql()
-                .run("DELETE FROM _norn_host_alarm WHERE id = 1", None)
-                .await?;
-            *armed = None;
-            disarm(ctx, None).await?;
+                    retries: row.retries,
+                    generation: host.write(at, row.retries).await?,
+                }
+            };
+            self.known.set_due(Some(row.at));
+            Self::arm_row(&mut armed, row, host).await?;
+            step.done();
+            return Ok(None);
         }
+        let shift = u32::try_from(row.retries.clamp(0, 16)).unwrap_or(16);
+        let pause = RETRY_FIRST_MS
+            .saturating_mul(2_i64.saturating_pow(shift))
+            .min(RETRY_MAX_MS);
+        let retry_at = now.saturating_add(pause);
+        let retries = row.retries.saturating_add(1);
+        let generation = host.write(retry_at, retries).await?;
+        self.known.set_due(Some(retry_at));
+        Self::arm_row(
+            &mut armed,
+            Row {
+                at: retry_at,
+                retries,
+                generation,
+            },
+            host,
+        )
+        .await?;
+        let _earlier = self.take_requested();
+        step.done();
+        Ok(Some(Claim {
+            generation,
+            retries,
+            pause,
+            seen: self.known.claimed(),
+            delivery: Delivery {
+                retry_count: row.retries,
+            },
+        }))
+    }
+
+    async fn finish(&self, host: &impl AlarmHost, claim: &Claim, next: Option<i64>) -> Result<()> {
+        let step = Step::begin(&self.known);
+        let mut armed = self.lock.lock().await;
+        let stored = host
+            .row()
+            .await?
+            .filter(|row| row.generation != claim.generation)
+            .map(|row| row.at);
+        if let Some(at) = settle(next, self.take_requested(), stored) {
+            let row = Row {
+                at,
+                retries: 0,
+                generation: host.write(at, 0).await?,
+            };
+            self.known.set_due(Some(at));
+            Self::arm_row(&mut armed, row, host).await?;
+        } else {
+            host.clear().await?;
+            *armed = None;
+            self.known.set_due(None);
+            host.disarm().await?;
+        }
+        step.settled_as_of(claim.seen);
+        Ok(())
+    }
+
+    async fn try_later(&self, host: &impl AlarmHost, claim: &Claim) -> Result<()> {
+        let failed_at = host.now();
+        let first = failed_at.saturating_add(RETRY_FIRST_MS);
+        self.known.hold(first);
+        let step = Step::begin(&self.known);
+        let mut armed = self.lock.lock().await;
+        let stored = host
+            .row()
+            .await?
+            .filter(|row| row.generation != claim.generation)
+            .map(|row| row.at);
+        let next = Some(failed_at.saturating_add(claim.pause));
+        let at = settle(next, self.take_requested(), stored).map_or(first, |at| at.max(first));
+        let row = Row {
+            at,
+            retries: claim.retries,
+            generation: host.write(at, claim.retries).await?,
+        };
+        self.known.set_due(Some(at));
+        Self::arm_row(&mut armed, row, host).await?;
+        self.known.release();
+        step.done();
         Ok(())
     }
 
     #[doc = "`pub async fn scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Option<String>>`\n\n# Errors\n\n`Result<Option<String>>`"]
     pub async fn scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<Option<String>> {
         let _held = self.lock.lock().await;
-        if !self.exists(ctx.sql()).await? {
+        if !Self::exists(&self.tables, ctx.sql()).await? {
             return Ok(None);
         }
         let result = ctx
@@ -381,7 +768,7 @@ impl Alarm {
     #[doc = "`pub async fn keep_scope<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn keep_scope<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<()> {
         let _held = self.lock.lock().await;
-        self.ensure(ctx.sql()).await?;
+        self.tables.ensure(ctx.sql()).await?;
         ctx.sql()
             .run(
                 "INSERT INTO _norn_host_scope (id, scope) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET scope = excluded.scope",
@@ -394,7 +781,7 @@ impl Alarm {
     #[doc = "`pub async fn forget_scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn forget_scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()> {
         let _held = self.lock.lock().await;
-        if !self.exists(ctx.sql()).await? {
+        if !Self::exists(&self.tables, ctx.sql()).await? {
             return Ok(());
         }
         ctx.sql()

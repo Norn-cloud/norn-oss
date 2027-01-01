@@ -86,7 +86,11 @@ pub(crate) fn answered_prefix<R>(
     Ok(answered)
 }
 
-pub(crate) fn batch_binding(keys: &impl serde::Serialize) -> Result<Option<String>, CellError> {
-    let binding = serde_json::to_string(keys)?;
+pub(crate) fn batch_binding(keys: &impl serde::Serialize) -> Result<String, CellError> {
+    Ok(serde_json::to_string(keys)?)
+}
+
+pub(crate) fn bounded_binding(keys: &impl serde::Serialize) -> Result<Option<String>, CellError> {
+    let binding = batch_binding(keys)?;
     Ok((binding.len() <= RECORD_READ_BINDING_BYTES).then_some(binding))
 }

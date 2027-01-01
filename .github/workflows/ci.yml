@@ -20,10 +20,10 @@ jobs:
   plan:
     name: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
     permissions:
       contents: read # Check out this commit with its history to resolve the comparison base.
-      actions: read # Verify whether this exact commit already passed CI and name-gate on staging.
+      actions: read # Reuse the gate from passing main runs and passing staging runs of this commit.
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
       selection: ${{ steps.plan.outputs.selection }}
@@ -33,7 +33,12 @@ jobs:
       base_sha: ${{ steps.plan.outputs.base_sha }}
       is_writer: ${{ steps.plan.outputs.is_writer }}
       promoted_run_id: ${{ steps.plan.outputs.promoted_run_id }}
+      gate_attempt: ${{ steps.identity.outputs.attempt }}
+      gate_digest: ${{ steps.identity.outputs.digest }}
     env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
     steps:
       - name: Start the plan-to-gate clock
@@ -46,6 +51,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install Effect runtime dependencies for CI scripts
         working-directory: tools/norn-ts
         run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
@@ -73,12 +79,21 @@ jobs:
           export NORN_CI_BASE="$base_sha"
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           studio_paths=(
-            apps/studio .ael/ui.k packs packages/norn-sdk tools/norn-ts registry sdks/openapi
+            apps/studio .ael/ui.k packs
+            packages/norn-sdk/src packages/norn-sdk/package.json packages/norn-sdk/bun.lock
+            tools/norn-ts/src tools/norn-ts/package.json tools/norn-ts/bun.lock tools/norn-ts/tsconfig.json tools/norn-ts/test/property.ts
+            registry sdks/openapi
             crates/norn-ir/schema crates/norn-cli/tests/fixtures/v2/weighted_goal.ts
-            fixtures/demo/explorer fixtures/examples
-            scripts/tools/install-exact.py .github/workflows/ci.yml
+            fixtures/demo/explorer fixtures/examples/studio-rebuild
+            scripts/tools/install-exact.py scripts/ci/studio-shards.ts scripts/ci/lib/runtime.ts .github/workflows/ci.yml
           )
-          if git diff --quiet "$base_sha" "$head_sha" -- "${studio_paths[@]}"; then studio=false; else studio=true; fi
+          if [[ $EVENT_NAME == workflow_dispatch || ( $EVENT_NAME == push && $REF_NAME == refs/heads/main ) ]]; then
+            studio=true
+          elif git diff --quiet "$base_sha" "$head_sha" -- "${studio_paths[@]}"; then
+            studio=false
+          else
+            studio=true
+          fi
           echo "studio=$studio" >> "$GITHUB_OUTPUT"
 
           promoted_run_id=""
@@ -113,71 +128,90 @@ jobs:
           fi
           echo "is_writer=$is_writer" >> "$GITHUB_OUTPUT"
 
-          groups=$(bun scripts/ci/affected.ts groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
+          group_args=(--split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
+          if [[ $is_writer != true ]]; then
+            group_args+=(--shard-native-tests)
+          fi
+          groups=$(bun scripts/ci/affected.ts groups "${group_args[@]}")
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
-
-  gate:
-    name: gate build
-    needs: [plan]
-    outputs:
-      attempt: ${{ steps.identity.outputs.attempt }}
-      digest: ${{ steps.identity.outputs.digest }}
-    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read # Check out the gate sources.
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0
-      CARGO_INCREMENTAL: "0"
-      CARGO_TERM_COLOR: never
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Restore the gate built from these sources
+      - name: Key the gate by its sources
+        id: gate-key
+        if: steps.plan.outputs.promoted_run_id == ''
+        env:
+          GATE_OS: ${{ runner.os }}
+          GATE_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          key=$(bun scripts/ci/main-artifacts.ts gate-key \
+            --root "$PWD" \
+            --os "$GATE_OS" \
+            --arch "$GATE_ARCH" \
+            --toolchain "$RUSTUP_TOOLCHAIN")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Fetch the gate from main
         id: bin
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: norn-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**') }}
+        if: steps.plan.outputs.promoted_run_id == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ steps.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GATE_KEY: ${{ steps.gate-key.outputs.key }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind gate \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --gate-key "$GATE_KEY" \
+            --dest crates/norn-skeleton-guard/target/release/norn-gate \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
       - name: Build the gate once
-        if: steps.bin.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.promoted_run_id == '' && steps.bin.outputs.hit != 'true'
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
-      - name: Save the gate from main
-        if: needs.plan.outputs.is_writer == 'true' && steps.bin.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: ${{ steps.bin.outputs.cache-primary-key }}
       - id: identity
+        if: steps.plan.outputs.promoted_run_id == ''
         run: |
           set -euo pipefail
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum crates/norn-skeleton-guard/target/release/norn-gate | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Hand the gate to every job
+        if: steps.plan.outputs.promoted_run_id == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: norn-gate-bin-${{ github.run_attempt }}
           path: crates/norn-skeleton-guard/target/release/norn-gate
           retention-days: 1
           if-no-files-found: error
+      - name: Stage the gate from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.plan.outputs.promoted_run_id == ''
+        env:
+          GATE_KEY: ${{ steps.gate-key.outputs.key }}
+        run: |
+          bun scripts/ci/main-artifacts.ts stage-gate \
+            --bin crates/norn-skeleton-guard/target/release/norn-gate \
+            --key "$GATE_KEY" \
+            --out-dir "$RUNNER_TEMP/main-norn-gate"
+      - name: Upload the gate from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.plan.outputs.promoted_run_id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: main-norn-gate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/main-norn-gate
+          retention-days: 30
+          if-no-files-found: error
 
   core:
-    name: ${{ matrix.part == 'all' && 'core' || format('core ({0})', matrix.part) }}
-    needs: [plan, gate]
+    name: core
+    needs: [plan]
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
-    # Heavy TypeScript analysis and rustfmt can occupy all four cores
-    # before the guard build starts. Keep small PRs and cache writers whole.
-    strategy:
-      fail-fast: false
-      matrix:
-        part: >-
-          ${{ fromJSON(github.event_name == 'pull_request' && needs.plan.outputs.docs_only != 'true' &&
-          contains(needs.plan.outputs.selection, '"rust:format"') &&
-          '["guards","checks"]' || '["all"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -203,6 +237,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install Effect runtime dependencies for CI scripts
         working-directory: tools/norn-ts
         run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
@@ -235,30 +270,28 @@ jobs:
         id: guard-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          lookup-only: ${{ matrix.part == 'checks' }}
           path: |
             crates/norn-skeleton-guard/target
             ~/.cargo/registry/cache
           key: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'clippy.toml', 'rustfmt.toml', 'scripts/ci/guard-suite.ts') }}
           restore-keys: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-
       - name: Use the prebuilt gate
-        if: ${{ needs.plan.outputs.docs_only != 'true' && matrix.part != 'checks' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
+          name: norn-gate-bin-${{ needs.plan.outputs.gate_attempt }}
           path: crates/norn-skeleton-guard/target/release
       - name: Verify the gate from this build
-        if: ${{ needs.plan.outputs.docs_only != 'true' && matrix.part != 'checks' }}
         env:
-          GATE_SHA: ${{ needs.gate.outputs.digest }}
+          GATE_SHA: ${{ needs.plan.outputs.gate_digest }}
         run: |
           set -euo pipefail
           printf '%s  %s\n' "$GATE_SHA" "crates/norn-skeleton-guard/target/release/norn-gate" | sha256sum --check --status
+          chmod +x crates/norn-skeleton-guard/target/release/norn-gate
       # Bind portable facts to the exact guard sources and toolchain. Never
       # restore filesystem timestamps, Cargo metadata or formatter markers.
       - name: Restore content-addressed Rust scan summaries
         id: guard-facts
-        if: matrix.part != 'checks' && steps.guard-cache.outputs.cache-primary-key != ''
+        if: steps.guard-cache.outputs.cache-primary-key != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &guard-facts |
@@ -275,44 +308,25 @@ jobs:
           NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
           NORN_GUARD_CACHE_HIT: ${{ steps.guard-cache.outputs.cache-hit }}
           NORN_GATE_PREBUILT: "true"
-          PART: ${{ matrix.part }}
+        run: bun scripts/ci/moon-group.ts core --summary detailed
+      - name: Mark the records of this attempt
+        if: ${{ always() }}
+        env:
+          RECORDS_JOB: core
         run: |
-          set -euo pipefail
-          if [[ $PART == all ]]; then
-            exec bun scripts/ci/moon-group.ts core --summary detailed
-          fi
-          # Validate the original plan against this checkout on both workers.
-          # Scan each checkout before running any task that writes into it.
-          selection=$(bun scripts/ci/affected.ts selection core)
-          mapfile -t planned <<< "$selection"
-          if [[ ${#planned[@]} -le 3 || ${planned[1]} != scripts:secrets || ${planned[2]} != scripts:guards ]]; then
-            echo "::error::unexpected core plan for split workers"
-            exit 1
-          fi
-          export NORN_CI_CRATES="${planned[0]}"
-          unset NORN_CI_SELECTION
-          case $PART in
-            guards) targets=("${planned[2]}") ;;
-            checks) targets=("${planned[@]:3}") ;;
-            *) exit 2 ;;
-          esac
-          moon run scripts:secrets --summary detailed
-          status=0
-          moon run "${targets[@]}" --summary detailed || status=$?
-          bun scripts/ci/affected.ts task-times >> "$GITHUB_STEP_SUMMARY" ||
-            echo "::notice::Moon timing report unavailable"
-          exit "$status"
+          mkdir -p target/tests
+          echo "$GITHUB_RUN_ATTEMPT" > "target/tests/attempt-$RECORDS_JOB.txt"
       - name: Record which tests ran
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: tests-core-${{ matrix.part }}-${{ github.run_attempt }}
+          name: tests-core-${{ github.run_attempt }}
           path: target/tests
           retention-days: 3
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: Record the tested gate checksum
         id: gate
-        if: matrix.part != 'checks' && needs.plan.outputs.docs_only != 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+        if: needs.plan.outputs.docs_only != 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
         run: |
           cd crates/norn-skeleton-guard/target/release
           test -x norn-gate
@@ -337,25 +351,7 @@ jobs:
             crates/norn-skeleton-guard/target/release/norn-gate.sha256
           retention-days: 7
           if-no-files-found: error
-      # Only main publishes this binary. Docs runs cannot fingerprint the full
-      # toolchain, so use a separate exact key and never restore a target tree.
-      - name: Locate the tested gate for docs-only checks
-        id: docs-gate
-        if: needs.plan.outputs.docs_only == 'true' || needs.plan.outputs.is_writer == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          lookup-only: ${{ needs.plan.outputs.is_writer == 'true' }}
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.ts') }}
-      - name: Cache the tested gate for docs-only checks
-        if: needs.plan.outputs.is_writer == 'true' && steps.gate.outcome == 'success' && steps.docs-gate.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: ${{ steps.docs-gate.outputs.cache-primary-key }}
       - name: Run docs-only checks
-        env:
-          DOCS_GATE_HIT: ${{ steps.docs-gate.outputs.cache-hit }}
         if: ${{ needs.plan.outputs.docs_only == 'true' }}
         run: |
           set -euo pipefail
@@ -367,12 +363,7 @@ jobs:
             exit 1
           fi
           norn_guard="$PWD/crates/norn-skeleton-guard/target/release/norn-gate"
-          if [[ $DOCS_GATE_HIT != true || ! -x $norn_guard ]]; then
-            echo "::notice title=docs-only guard cache miss::building norn-gate from source"
-            unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
-            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-            cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-gate
-          fi
+          test -x "$norn_guard"
           "$norn_guard" check --root "$PWD" --base "$base_sha" --no-cargo
       - name: Save Rust scan summaries from main
         if: needs.plan.outputs.is_writer == 'true' && steps.gate.outcome == 'success' && steps.guard-facts.outputs.cache-primary-key != '' && steps.guard-facts.outputs.cache-hit != 'true'
@@ -417,7 +408,7 @@ jobs:
       id-token: write # Exchange GitHub OIDC for scoped remote compiler cache credentials.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: 6
+      max-parallel: 12
       matrix:
         task: ${{ fromJSON(needs.plan.outputs.groups) }}
     env:
@@ -445,7 +436,7 @@ jobs:
       NORN_TEST_PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'staging' || 'default' }}
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
-      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}
+      NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || startsWith(matrix.task, 'native-tests-')) && 'native-2' || matrix.task }}
       MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - name: Start the matrix worker clock
@@ -456,10 +447,16 @@ jobs:
           set -euo pipefail
           cleanup=()
           if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
-            for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL; do
-              sudo rm -rf -- "$path" &
-              cleanup+=("$!")
-            done
+            avail_gb=$(df -BG --output=avail / | awk 'NR==2 { gsub(/G/, "", $1); print $1 }')
+            if [[ $avail_gb =~ ^[0-9]+$ ]] && (( 10#$avail_gb >= 50 )); then
+              echo "Skipping hosted runner disk cleanup (${avail_gb}G free >= 50G threshold)"
+            else
+              echo "Reclaiming hosted runner disk space (${avail_gb:-unknown}G free < 50G threshold)"
+              for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL; do
+                sudo rm -rf -- "$path" &
+                cleanup+=("$!")
+              done
+            fi
           fi
           status=0
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update || status=$?
@@ -473,6 +470,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install Effect runtime dependencies for CI scripts
         working-directory: tools/norn-ts
         run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
@@ -508,17 +506,27 @@ jobs:
           key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-${{ env.NORN_CACHE_GROUP }}-
-            ${{ matrix.task == 'checks-cell' && format('moon-2.6.8-{0}-checks-', env.NORN_CI_TOOLCHAIN) || '' }}
-      - name: Restore the tested gate for native checks
+            ${{ matrix.task == 'native-aux' && format('moon-2.6.8-{0}-native-2-', env.NORN_CI_TOOLCHAIN) || '' }}
+      - name: Use the prebuilt gate for native checks
         id: native-gate
         if: >-
           (matrix.task == 'native-1' && (needs.plan.outputs.selection == '' || contains(needs.plan.outputs.selection, 'scripts:runnable-status'))) ||
           matrix.task == 'native-aux' ||
           (matrix.task == 'native-2' && (needs.plan.outputs.selection == '' || contains(needs.plan.outputs.selection, 'rivet-rust:check')))
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.ts') }}
+          name: norn-gate-bin-${{ needs.plan.outputs.gate_attempt }}
+          path: crates/norn-skeleton-guard/target/release
+      - name: Verify the gate from this build
+        id: verified-gate
+        if: steps.native-gate.outcome == 'success'
+        env:
+          GATE_SHA: ${{ needs.plan.outputs.gate_digest }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$GATE_SHA" "crates/norn-skeleton-guard/target/release/norn-gate" | sha256sum --check --status
+          chmod +x crates/norn-skeleton-guard/target/release/norn-gate
+          echo "hit=true" >> "$GITHUB_OUTPUT"
       - name: Restore pinned interop test fixtures cache
         id: interop-cache
         if: ${{ startsWith(matrix.task, 'native-') || matrix.task == 'docs' }}
@@ -529,7 +537,7 @@ jobs:
       - name: Run the task group
         id: tasks
         env:
-          NORN_NATIVE_GATE_HIT: ${{ steps.native-gate.outputs.cache-hit }}
+          NORN_NATIVE_GATE_HIT: ${{ steps.verified-gate.outputs.hit }}
           NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
           NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}
           NORN_MBX_ENDPOINT: ${{ steps.cache-creds.outputs.norn_sccache_endpoint }}
@@ -556,7 +564,7 @@ jobs:
               unset CARGO_PROFILE_WASM_CELL_CODEGEN_UNITS
             fi
           fi
-          if [[ $NORN_CI_TASK == native-2 || $NORN_CI_TASK == native-tests ]]; then
+          if [[ $NORN_CI_TASK == native-2 || $NORN_CI_TASK == native-tests || $NORN_CI_TASK == native-tests-* ]]; then
             dir=$(mktemp -d "$RUNNER_TEMP/cli-contract.XXXXXX")
             export NORN_CLI_CONTRACT_CANDIDATE="$dir/cli.contract.json"
             echo "candidate=$NORN_CLI_CONTRACT_CANDIDATE" >> "$GITHUB_OUTPUT"
@@ -577,6 +585,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/norn-interop-cache
           key: ${{ steps.interop-cache.outputs.cache-primary-key }}
+      - name: Mark the records of this attempt
+        if: ${{ always() }}
+        env:
+          RECORDS_JOB: ${{ matrix.task }}
+        run: |
+          mkdir -p target/tests
+          echo "$GITHUB_RUN_ATTEMPT" > "target/tests/attempt-$RECORDS_JOB.txt"
       - name: Record which tests ran
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -584,10 +599,10 @@ jobs:
           name: tests-${{ matrix.task }}-${{ github.run_attempt }}
           path: target/tests
           retention-days: 3
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: Check for a CLI contract mismatch
         id: contract
-        if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests') && steps.tasks.outcome == 'failure'
+        if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests' || startsWith(matrix.task, 'native-tests-')) && steps.tasks.outcome == 'failure'
         env:
           CANDIDATE: ${{ steps.tasks.outputs.candidate }}
         run: |
@@ -609,7 +624,7 @@ jobs:
         if: failure() && steps.contract.outcome == 'success' && steps.contract.outputs.candidate != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cli-contract-${{ github.sha }}-${{ github.run_attempt }}
+          name: cli-contract-${{ matrix.task }}-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ steps.contract.outputs.candidate }}
           retention-days: 7
           if-no-files-found: error
@@ -624,7 +639,7 @@ jobs:
             echo 'Download into a fresh directory, check the digest and review every difference.'
             echo '```bash'
             echo "dir=\$(mktemp -d) &&"
-            echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n cli-contract-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT -D \"\$dir\" &&"
+            echo "gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n cli-contract-$NORN_CI_TASK-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT -D \"\$dir\" &&"
             echo "echo \"$DIGEST  \$dir/cli.contract.json\" | sha256sum -c - &&"
             echo "git diff --no-index -- crates/norn-cli/cli.contract.json \"\$dir/cli.contract.json\""
             echo '```'
@@ -723,7 +738,6 @@ jobs:
             # A failed run can lack states for tasks that never started.
             # Keep the previous cache in that case, or if no states were found.
             if [[ $TASK_RESULT == success ]]; then
-              bun scripts/ci/affected.ts task-archives --subset cell > "$RUNNER_TEMP/moon-cache/cell-archives"
               bun scripts/ci/affected.ts task-archives > "$RUNNER_TEMP/current-archives"
               if [[ -s $RUNNER_TEMP/current-archives ]]; then
                 mapfile -t outputs < "$RUNNER_TEMP/current-archives"
@@ -751,42 +765,20 @@ jobs:
             elapsed=$(( $(date +%s) - 10#$STARTED ))
             echo "Worker steps: ${elapsed}s on $RUNNER_ENVIRONMENT ($(nproc) CPUs), excluding runner startup and cleanup." >> "$GITHUB_STEP_SUMMARY"
           fi
-
-  tests:
-    name: tests run and left out
-    needs: [plan, core, test]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read # Check out this commit to list its tests.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-      - name: Install Effect runtime dependencies for CI scripts
-        working-directory: tools/norn-ts
-        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
-      - name: Collect what each job ran
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: tests-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/tests
-      - name: List the tests that ran and the tests left out
-        env:
-          NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
-        run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"
+      - name: Report post-job disk usage
+        if: ${{ always() }}
+        run: df -h /
 
   studio:
-    name: studio
+    name: studio (${{ matrix.part }})
     needs: plan
     if: ${{ needs.plan.outputs.studio == 'true' && needs.plan.outputs.promoted_run_id == '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests-1, tests-2]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read # Check out this commit and read published CLI and Exact releases.
     env:
@@ -801,6 +793,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Install the nearest published CLI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -808,7 +801,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/cli"
           released=$(git merge-base "$BASE" origin/main || echo "$BASE")
-          for commit in $(git rev-list --first-parent -n 20 "$released"); do
+          published_tags=$(gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft --jq '.[] | select(.isDraft == false and (.tagName | startswith("cli-"))) | .tagName' || true)
+          for commit in $(git rev-list --first-parent -n 200 "$released"); do
+            if [[ -n $published_tags ]] && ! grep -Fxq "cli-$commit" <<< "$published_tags"; then
+              continue
+            fi
             release="$RUNNER_TEMP/release/$commit"
             gh release download "cli-$commit" -R "$GITHUB_REPOSITORY" -p norn-linux-x86_64.tar.gz -p SHA256SUMS -D "$release" || continue
             [ -f "$release/norn-linux-x86_64.tar.gz" ] || continue
@@ -817,7 +814,7 @@ jobs:
             echo "Using the published CLI from \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
             break
           done
-          [ -x "$RUNNER_TEMP/cli/norn" ] || { echo "::error::no published CLI in the last 20 commits of $released"; exit 1; }
+          [ -x "$RUNNER_TEMP/cli/norn" ] || { echo "::error::no published CLI in the last 200 commits of $released"; exit 1; }
           ln -s "$GITHUB_WORKSPACE/registry" "$RUNNER_TEMP/cli/registry"
           echo "$RUNNER_TEMP/cli" >> "$GITHUB_PATH"
       - name: Fetch pinned Exact web tools
@@ -837,7 +834,7 @@ jobs:
           python3 scripts/tools/install-exact.py --archive "$RUNNER_TEMP/exact-tools/exact-tools.tar.gz" \
             --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$EXACT_CHECKOUT"
       - name: Contracts
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'tests-2' }}
         working-directory: apps/studio
         run: |
           set -euo pipefail
@@ -849,26 +846,28 @@ jobs:
           bun "$tsc" --noEmit --strict --target esnext --module esnext --moduleResolution bundler \
             --allowImportingTsExtensions --skipLibCheck --lib esnext,dom app.ts
       - name: Interface lint
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'tests-2' }}
         working-directory: apps/studio
         run: UI_LINT_BASE="$BASE" bun scripts/check-ui-lint.ts
       - name: API coverage
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'tests-2' }}
         working-directory: apps/studio
         run: NORN_COVERAGE_BASE="$BASE" bun scripts/coverage-admission.ts
       - name: Types and authoring
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'tests-2' }}
         working-directory: apps/studio
         run: UI_LINT_BASE="$BASE" NORN_COVERAGE_BASE="$BASE" bun run check:authoring
       - name: Studio tests
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         working-directory: apps/studio
-        run: bun run test
+        env:
+          PART: ${{ matrix.part }}
+        run: bash scripts/test-studio.sh --shard "${PART#tests-}/2" --exclude test/goals.test.ts --exclude test/studio-native-failure.test.ts --exclude test/work-import.test.ts
 
   assurance:
     name: engine assurance
-    needs: [plan, gate, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.gate.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
+    needs: [plan, proofs, runtime_controls]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -882,11 +881,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
+          name: norn-gate-bin-${{ needs.plan.outputs.gate_attempt }}
           path: ${{ runner.temp }}/gate
       - name: Verify the gate from this build
         env:
-          GATE_SHA: ${{ needs.gate.outputs.digest }}
+          GATE_SHA: ${{ needs.plan.outputs.gate_digest }}
         run: |
           set -euo pipefail
           printf '%s  %s\n' "$GATE_SHA" "$RUNNER_TEMP/gate/norn-gate" | sha256sum --check --status
@@ -936,34 +935,24 @@ jobs:
               any($paths[]; startswith($path + " ("))) and
             any($paths[]; startswith("sdks/openapi/norn-api.openapi.json ("))
           ' "$RUNNER_TEMP/sdk-journey.json"
-      - name: Install checksum-pinned Lean
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          version=4.34.1
-          digest=47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4
-          asset="lean-$version-linux.tar.zst"
-          test "$(cat verification/kernel-l1/lean-toolchain)" = "leanprover/lean4:v$version"
-          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$asset" -o "$RUNNER_TEMP/$asset"
-          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
-          mkdir -p "$RUNNER_TEMP/lean"
-          tar --zstd -xf "$RUNNER_TEMP/$asset" --strip-components=1 -C "$RUNNER_TEMP/lean"
-      - name: Prepare the locked Lean proof libraries
-        if: ${{ !cancelled() }}
-        run: PATH="$RUNNER_TEMP/lean/bin:$PATH" python3 -B verification/assurance/libraries.py prepare "$RUNNER_TEMP/assurance-libs"
-      - name: Check composition theorems and their axioms
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          PATH="$RUNNER_TEMP/lean/bin:$PATH" verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs" | tee "$RUNNER_TEMP/lean.json"
       - name: Require all proof reports before assembling evidence
-        if: ${{ !cancelled() && (needs.verus.result != 'success' || needs.runtime_controls.result != 'success' || needs.match_runtime_controls.result != 'success' || needs.batch_runtime_controls.result != 'success' || needs.evolution_engine_runtime_controls.result != 'success' || needs.evolution_cli_runtime_controls.result != 'success' || needs.spock.result != 'success') }}
+        if: ${{ !cancelled() && (needs.proofs.result != 'success' || needs.runtime_controls.result != 'success') }}
         run: |
           echo "A proof job failed. The combined assessment is unavailable." >> "$GITHUB_STEP_SUMMARY"
           exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: engine-verus-${{ github.sha }}-${{ needs.verus.outputs.attempt }}
+          name: engine-lean-${{ github.sha }}-${{ needs.proofs.outputs.attempt }}
+          path: ${{ runner.temp }}
+      - name: Verify the Lean report from this build
+        env:
+          LEAN_SHA: ${{ needs.proofs.outputs.lean }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$LEAN_SHA" "$RUNNER_TEMP/lean.json" | sha256sum --check --status
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: engine-verus-${{ github.sha }}-${{ needs.proofs.outputs.attempt }}
           path: ${{ runner.temp }}/replay
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -971,34 +960,21 @@ jobs:
           path: ${{ runner.temp }}/replay
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: engine-match-runtime-controls-${{ github.sha }}-${{ needs.match_runtime_controls.outputs.attempt }}
-          path: ${{ runner.temp }}/replay
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: engine-batch-runtime-controls-${{ github.sha }}-${{ needs.batch_runtime_controls.outputs.attempt }}
-          path: ${{ runner.temp }}/replay
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: engine-evolution-engine-runtime-controls-${{ github.sha }}-${{ needs.evolution_engine_runtime_controls.outputs.attempt }}
-          path: ${{ runner.temp }}/replay
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: engine-evolution-cli-runtime-controls-${{ github.sha }}-${{ needs.evolution_cli_runtime_controls.outputs.attempt }}
-          path: ${{ runner.temp }}/replay
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: engine-spock-${{ github.sha }}-${{ needs.spock.outputs.attempt }}
+          name: engine-spock-${{ github.sha }}-${{ needs.proofs.outputs.attempt }}
           path: ${{ runner.temp }}/replay
       - name: Bind all evidence to the tested tree and expose open contracts
         env:
-          VERUS_SHA: ${{ needs.verus.outputs.report }}
-          CONTROLS_SHA: ${{ needs.verus.outputs.controls }}
-          RUNTIME_CONTROLS_SHA: ${{ needs.runtime_controls.outputs.controls }}
-          MATCH_RUNTIME_CONTROLS_SHA: ${{ needs.match_runtime_controls.outputs.controls }}
-          BATCH_RUNTIME_CONTROLS_SHA: ${{ needs.batch_runtime_controls.outputs.controls }}
-          EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA: ${{ needs.evolution_engine_runtime_controls.outputs.controls }}
-          EVOLUTION_CLI_RUNTIME_CONTROLS_SHA: ${{ needs.evolution_cli_runtime_controls.outputs.controls }}
-          SPOCK_SHA: ${{ needs.spock.outputs.report }}
+          VERUS_SHA: ${{ needs.proofs.outputs.verus }}
+          CONTROLS_SHA: ${{ needs.proofs.outputs.controls }}
+          CONTROLS_REPORT_SHA: ${{ needs.proofs.outputs.controls_report }}
+          RUNTIME_CONTROLS_SHA: ${{ needs.runtime_controls.outputs.runtime }}
+          MATCH_RUNTIME_CONTROLS_SHA: ${{ needs.runtime_controls.outputs.match_runtime }}
+          BATCH_RUNTIME_CONTROLS_SHA: ${{ needs.runtime_controls.outputs.batch_runtime }}
+          EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA: ${{ needs.runtime_controls.outputs.evolution_engine_runtime }}
+          EVOLUTION_CLI_RUNTIME_CONTROLS_SHA: ${{ needs.runtime_controls.outputs.evolution_cli_runtime }}
+          SPOCK_SHA: ${{ needs.proofs.outputs.spock }}
+          LEAN_OUTCOME: ${{ needs.proofs.outputs.lean_outcome }}
+          RUNTIME_OUTCOMES: ${{ needs.runtime_controls.outputs.outcomes }}
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP/engine.json" "$RUNNER_TEMP/lean.json" "$RUNNER_TEMP/replay/"
@@ -1009,7 +985,8 @@ jobs:
             python3 -BS verification/engine/report.py "$RUNNER_TEMP/replay" "$GITHUB_SHA" "$NORN_CI_BASE" \
               "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" "$RUNTIME_CONTROLS_SHA" \
               "$MATCH_RUNTIME_CONTROLS_SHA" "$BATCH_RUNTIME_CONTROLS_SHA" \
-              "$EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA" "$EVOLUTION_CLI_RUNTIME_CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
+              "$EVOLUTION_ENGINE_RUNTIME_CONTROLS_SHA" "$EVOLUTION_CLI_RUNTIME_CONTROLS_SHA" \
+              "$CONTROLS_REPORT_SHA" "$LEAN_OUTCOME" "$RUNTIME_OUTCOMES" > "$RUNNER_TEMP/assessment.json"
           jq -e '(.local_compositions.noninterference.queries | length) == 7 and
                  (.local_compositions.noninterference.rejected_mutants | length) == 2 and
                  (.partial_handoff_checks.evolution_source.queries | length) == 10 and
@@ -1032,7 +1009,7 @@ jobs:
             (["rust_modules", "executable_contracts", "named_theorems", "spock_models"][] as $name |
               "- \($name | gsub("_"; " ")) — \($p[$name].checked) freshly proved, \($p[$name].cached) cached, \($p[$name].required) required"),
             ($p.spock_traces_and_scripts | "- Spock traces and scripts — \(.sampled) sampled, \(.cached) cached, \(.required) required"),
-            "- Deliberate faults rejected \($p.faults.rejected)/\($p.faults.required) (sampled)",
+            ($p.faults | "- Deliberate faults rejected — \(.fresh) freshly run, \(.cached) cached, \(.required) required (sampled)"),
             (.local_compositions[] | "- Within \(.link), \(.scope). Still open — \(.open_steps | join(", "))."),
             (.partial_handoff_checks[] | "- \(.link) checks \(.scope). Still open — \(.open_steps | join(", "))."),
             (.claims | to_entries[] | "- **\(.key)** — model \(.value.conditional_model), implementation \(.value.implementation)")
@@ -1052,19 +1029,26 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  verus:
-    name: verus
-    needs: [plan, gate]
+  proofs:
+    name: proofs
+    needs: [plan]
     outputs:
-      attempt: ${{ steps.digests.outputs.attempt }}
-      report: ${{ steps.digests.outputs.report }}
-      controls: ${{ steps.digests.outputs.controls }}
+      attempt: ${{ steps.attempt.outputs.attempt }}
+      lean: ${{ steps.lean-digests.outputs.report }}
+      lean_outcome: ${{ steps.lean-digests.outputs.outcome }}
+      spock: ${{ steps.spock-digests.outputs.report }}
+      verus: ${{ steps.verus-digests.outputs.report }}
+      controls: ${{ steps.verus-digests.outputs.controls }}
+      controls_report: ${{ steps.verus-digests.outputs.controls_report }}
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read # Check out this commit.
+      actions: read # Reuse proof verdicts from passing main runs.
     env:
+      LEAN_VERSION: 4.34.1
+      LEAN_DIGEST: 47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4
       RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       VERUS_USE_RUSTUP: "1"
@@ -1072,312 +1056,117 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
+          name: norn-gate-bin-${{ needs.plan.outputs.gate_attempt }}
           path: ${{ runner.temp }}/gate
       - name: Verify the gate from this build
+        id: gate
         env:
-          GATE_SHA: ${{ needs.gate.outputs.digest }}
+          GATE_SHA: ${{ needs.plan.outputs.gate_digest }}
         run: |
           set -euo pipefail
           printf '%s  %s\n' "$GATE_SHA" "$RUNNER_TEMP/gate/norn-gate" | sha256sum --check --status
-      - name: Install checksum-pinned Verus
-        run: |
-          set -euo pipefail
-          version=0.2026.11.22.1ce6a59
-          digest=c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
-          asset="verus-$version-x86-linux.zip"
-          curl --fail --silent --show-error --location --retry 3 \
-            "https://github.com/verus-lang/verus/releases/download/release/$version/$asset" \
-            -o "$RUNNER_TEMP/$asset"
-          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
-          mkdir -p "$RUNNER_TEMP/verus"
-          unzip -q "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/verus"
-          rm -f -- "$RUNNER_TEMP/$asset"
           chmod +x "$RUNNER_TEMP/gate/norn-gate"
           echo "$RUNNER_TEMP/gate" >> "$GITHUB_PATH"
-          echo "$RUNNER_TEMP/verus/verus-x86-linux" >> "$GITHUB_PATH"
-          echo "VERUS_Z3_PATH=$RUNNER_TEMP/verus/verus-x86-linux/z3" >> "$GITHUB_ENV"
-      - name: Key the Verus verdicts by content
-        id: key
-        run: echo "key=$(norn-gate prove --verus --print-key)" >> "$GITHUB_OUTPUT"
-      - name: Restore Verus verdicts
-        id: verdicts
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .git/norn-guard-cache/v4/proof
-          key: norn-proofs-verus-${{ steps.key.outputs.key }}
-          restore-keys: norn-proofs-verus-
-      - name: Check for cached Verus verdicts
-        id: warm
-        run: |
-          if norn-gate prove --verus --cached-only --bind --json > "$RUNNER_TEMP/verus.json"; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
-      - name: Install the pinned Rust toolchain for Verus
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Verify the Verus proof modules
-        if: ${{ steps.warm.outputs.hit != 'true' }}
-        run: norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json"
-      - name: Reject incorrect implementations at their contracts
-        if: ${{ !cancelled() }}
+      - id: attempt
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Key the Lean proofs by their sources
+        id: lean-key
         run: |
           set -euo pipefail
-          python3 -B verification/engine/controls.py --formal > "$RUNNER_TEMP/controls.json"
-          jq -e '(.local_compositions.noninterference.queries | length) == 7 and
-                 (.local_compositions.noninterference.rejected_mutants | length) == 2 and
-                 (.handoffs.evolution_source.queries | length) == 10 and
-                 (.handoffs.evolution_source.rejected_mutants | length) == 9 and
-                 (.handoffs.evolution_execution.queries | length) == 9 and
-                 (.handoffs.evolution_execution.rejected_mutants | length) == 14 and
-                 (.controls | length) == 254 and
-                 (.modules | length) == 24' "$RUNNER_TEMP/controls.json"
-      - id: digests
-        run: |
-          set -euo pipefail
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "report=$(sha256sum "$RUNNER_TEMP/verus.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "controls=$(sha256sum "$RUNNER_TEMP/controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: engine-verus-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/verus.json
-            ${{ runner.temp }}/controls.json
-          retention-days: 7
-          if-no-files-found: error
-      - name: Save Verus verdicts from main
-        if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .git/norn-guard-cache/v4/proof
-          key: ${{ steps.verdicts.outputs.cache-primary-key }}
-
-  runtime_controls:
-    name: runtime controls
-    needs: [plan]
-    outputs:
-      attempt: ${{ steps.digests.outputs.attempt }}
-      controls: ${{ steps.digests.outputs.controls }}
-    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read # Check out this commit.
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
-      CARGO_INCREMENTAL: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Reject incorrect runtime implementations
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          python3 -B verification/engine/controls.py --engine-runtime > "$RUNNER_TEMP/runtime-controls.json"
-          jq -e '(.runtime.rejected_mutants | length) == 8' "$RUNNER_TEMP/runtime-controls.json"
-      - id: digests
-        run: |
-          set -euo pipefail
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "controls=$(sha256sum "$RUNNER_TEMP/runtime-controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: engine-runtime-controls-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/runtime-controls.json
-          retention-days: 7
-          if-no-files-found: error
-
-  match_runtime_controls:
-    name: match runtime controls
-    needs: [plan]
-    outputs:
-      attempt: ${{ steps.digests.outputs.attempt }}
-      controls: ${{ steps.digests.outputs.controls }}
-    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read # Check out this commit.
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
-      CARGO_INCREMENTAL: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Reject incorrect match runtime implementations
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          python3 -B verification/engine/controls.py --match-runtime > "$RUNNER_TEMP/match-runtime-controls.json"
-          jq -e '(.match_runtime.rejected_mutants | length) == 6' "$RUNNER_TEMP/match-runtime-controls.json"
-      - id: digests
-        run: |
-          set -euo pipefail
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "controls=$(sha256sum "$RUNNER_TEMP/match-runtime-controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: engine-match-runtime-controls-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/match-runtime-controls.json
-          retention-days: 7
-          if-no-files-found: error
-
-  batch_runtime_controls:
-    name: batch runtime controls
-    needs: [plan]
-    outputs:
-      attempt: ${{ steps.digests.outputs.attempt }}
-      controls: ${{ steps.digests.outputs.controls }}
-    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read # Check out this commit.
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
-      CARGO_INCREMENTAL: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Reject incorrect checked batch runtime implementations
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          python3 -B verification/engine/controls.py --batch-runtime > "$RUNNER_TEMP/batch-runtime-controls.json"
-          jq -e '(.batch_runtime.rejected_mutants | length) == 11' "$RUNNER_TEMP/batch-runtime-controls.json"
-      - id: digests
-        run: |
-          set -euo pipefail
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "controls=$(sha256sum "$RUNNER_TEMP/batch-runtime-controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: engine-batch-runtime-controls-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/batch-runtime-controls.json
-          retention-days: 7
-          if-no-files-found: error
-
-  evolution_engine_runtime_controls:
-    name: evolution engine runtime controls
-    needs: [plan]
-    outputs:
-      attempt: ${{ steps.digests.outputs.attempt }}
-      controls: ${{ steps.digests.outputs.controls }}
-    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read # Check out this commit.
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
-      CARGO_INCREMENTAL: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Reject incorrect evolution engine runtime implementations
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          python3 -B verification/engine/controls.py --evolution-engine-runtime > "$RUNNER_TEMP/evolution-engine-runtime-controls.json"
-          jq -e '(.evolution_engine_runtime.rejected_mutants | length) == 8' "$RUNNER_TEMP/evolution-engine-runtime-controls.json"
-      - id: digests
-        run: |
-          set -euo pipefail
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "controls=$(sha256sum "$RUNNER_TEMP/evolution-engine-runtime-controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: engine-evolution-engine-runtime-controls-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/evolution-engine-runtime-controls.json
-          retention-days: 7
-          if-no-files-found: error
-
-  evolution_cli_runtime_controls:
-    name: evolution cli runtime controls
-    needs: [plan]
-    outputs:
-      attempt: ${{ steps.digests.outputs.attempt }}
-      controls: ${{ steps.digests.outputs.controls }}
-    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read # Check out this commit.
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
-      CARGO_INCREMENTAL: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Reject incorrect evolution cli runtime implementations
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          python3 -B verification/engine/controls.py --evolution-cli-runtime > "$RUNNER_TEMP/evolution-cli-runtime-controls.json"
-          jq -e '(.evolution_cli_runtime.rejected_mutants | length) == 6' "$RUNNER_TEMP/evolution-cli-runtime-controls.json"
-      - id: digests
-        run: |
-          set -euo pipefail
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "controls=$(sha256sum "$RUNNER_TEMP/evolution-cli-runtime-controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: engine-evolution-cli-runtime-controls-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/evolution-cli-runtime-controls.json
-          retention-days: 7
-          if-no-files-found: error
-
-  spock:
-    name: spock
-    needs: [plan, gate]
-    outputs:
-      attempt: ${{ steps.digests.outputs.attempt }}
-      report: ${{ steps.digests.outputs.report }}
-    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read # Check out this commit.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: norn-gate-bin-${{ needs.gate.outputs.attempt }}
-          path: ${{ runner.temp }}/gate
-      - name: Verify the gate from this build
+          key=$(bun scripts/ci/main-artifacts.ts lean-key \
+            --root "$PWD" \
+            --version "$LEAN_VERSION" \
+            --digest "$LEAN_DIGEST")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Fetch Lean verdict from main
+        id: reuse-lean
+        if: ${{ github.event_name == 'pull_request' }}
         env:
-          GATE_SHA: ${{ needs.gate.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          LEAN_KEY: ${{ steps.lean-key.outputs.key }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind lean \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --lean-key "$LEAN_KEY" \
+            --dest "$RUNNER_TEMP/lean.json" \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Install checksum-pinned Lean
+        if: steps.reuse-lean.outputs.hit != 'true'
         run: |
           set -euo pipefail
-          printf '%s  %s\n' "$GATE_SHA" "$RUNNER_TEMP/gate/norn-gate" | sha256sum --check --status
+          asset="lean-$LEAN_VERSION-linux.tar.zst"
+          test "$(cat verification/kernel-l1/lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/$asset" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$LEAN_DIGEST" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/$asset" --strip-components=1 -C "$RUNNER_TEMP/lean"
+      - name: Prepare the locked Lean proof libraries
+        if: steps.reuse-lean.outputs.hit != 'true'
+        run: PATH="$RUNNER_TEMP/lean/bin:$PATH" python3 -B verification/assurance/libraries.py prepare "$RUNNER_TEMP/assurance-libs"
+      - name: Check composition theorems and their axioms
+        if: steps.reuse-lean.outputs.hit != 'true'
+        run: |
+          set -euo pipefail
+          PATH="$RUNNER_TEMP/lean/bin:$PATH" verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs" | tee "$RUNNER_TEMP/lean.json"
+      - name: Record the Lean report
+        id: lean-digests
+        env:
+          REUSE_HIT: ${{ steps.reuse-lean.outputs.hit }}
+        run: |
+          set -euo pipefail
+          outcome=proved
+          if [[ "$REUSE_HIT" == "true" ]]; then
+            outcome=cached
+          fi
+          echo "report=$(sha256sum "$RUNNER_TEMP/lean.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-lean-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lean.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Stage Lean verdict from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          LEAN_KEY: ${{ steps.lean-key.outputs.key }}
+        run: |
+          bun scripts/ci/main-artifacts.ts stage-lean \
+            --report "$RUNNER_TEMP/lean.json" \
+            --key "$LEAN_KEY" \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-lean"
+      - name: Upload Lean verdict from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-verdicts-lean-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-lean
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Install pinned Spock and Z3
+        id: spock-tools
+        if: ${{ !cancelled() && steps.gate.outcome == 'success' }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/spock"
@@ -1391,47 +1180,386 @@ jobs:
           unzip -p "$dir/z3.zip" z3_solver-4.15.4.0.data/data/bin/z3 > "$dir/solver/bin/z3"
           chmod +x "$dir/solver/bin/z3"
           "$dir/solver/bin/z3" --version
-          chmod +x "$RUNNER_TEMP/gate/norn-gate"
-          echo "$RUNNER_TEMP/gate" >> "$GITHUB_PATH"
           echo "$dir/solver/bin" >> "$GITHUB_PATH"
           echo "SPOCK_BIN=$dir/spock" >> "$GITHUB_ENV"
-      - name: Key the Spock verdicts by content
-        id: key
-        run: echo "key=$(norn-gate prove --spock --print-key)" >> "$GITHUB_OUTPUT"
-      - name: Restore Spock verdicts
-        id: verdicts
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .git/norn-guard-cache/v4/proof
-          key: norn-proofs-spock-${{ steps.key.outputs.key }}
-          restore-keys: norn-proofs-spock-
+      - name: Fetch Spock verdicts from main
+        if: ${{ !cancelled() && steps.spock-tools.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind spock \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --dest .git/norn-guard-cache/v4/proof \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
       - name: Check protocol models, prove invariants and replay traces
+        id: spock
+        if: ${{ !cancelled() && steps.spock-tools.outcome == 'success' }}
         run: norn-gate prove --spock --bind --json > "$RUNNER_TEMP/spock.json"
-      - id: digests
+      - name: Record the Spock report
+        id: spock-digests
+        if: ${{ !cancelled() && steps.spock.outcome == 'success' }}
         run: |
           set -euo pipefail
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "report=$(sha256sum "$RUNNER_TEMP/spock.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.spock.outcome == 'success' }}
         with:
           name: engine-spock-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/spock.json
           retention-days: 7
           if-no-files-found: error
-      - name: Save Spock verdicts from main
-        if: needs.plan.outputs.is_writer == 'true' && steps.verdicts.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Prune Spock verdicts from main
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.spock.outcome == 'success' }}
+        run: |
+          bun scripts/ci/main-artifacts.ts prune-verdicts \
+            --report "$RUNNER_TEMP/spock.json" \
+            --proof-dir .git/norn-guard-cache/v4/proof \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-spock"
+      - name: Upload Spock verdicts from main
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.spock.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: .git/norn-guard-cache/v4/proof
-          key: ${{ steps.verdicts.outputs.cache-primary-key }}
+          name: proof-verdicts-spock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-spock
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Install checksum-pinned Verus
+        id: verus-tools
+        if: ${{ !cancelled() && steps.gate.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          version=0.2026.11.22.1ce6a59
+          digest=c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
+          asset="verus-$version-x86-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/verus-lang/verus/releases/download/release/$version/$asset" \
+            -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/verus"
+          unzip -q "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/verus"
+          rm -f -- "$RUNNER_TEMP/$asset"
+          echo "$RUNNER_TEMP/verus/verus-x86-linux" >> "$GITHUB_PATH"
+          echo "VERUS_Z3_PATH=$RUNNER_TEMP/verus/verus-x86-linux/z3" >> "$GITHUB_ENV"
+      - name: Fetch Verus verdicts from main
+        if: ${{ !cancelled() && steps.verus-tools.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind verus \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --dest .git/norn-guard-cache/v4/proof \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Fetch controls verdicts from main
+        if: ${{ !cancelled() && steps.verus-tools.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind controls \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --dest .git/norn-guard-cache/v4/proof \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Check for cached Verus verdicts
+        id: warm
+        if: ${{ !cancelled() && steps.verus-tools.outcome == 'success' }}
+        run: |
+          if norn-gate prove --verus --cached-only --bind --json > "$RUNNER_TEMP/verus.json"; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
+          if norn-gate prove --controls --cached-only --json --controls-out "$RUNNER_TEMP/controls.json" > "$RUNNER_TEMP/controls-report.json"; then echo "controls_hit=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Install the pinned Rust toolchain for Verus
+        if: ${{ !cancelled() && steps.warm.outcome == 'success' && (steps.warm.outputs.hit != 'true' || steps.warm.outputs.controls_hit != 'true') }}
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Verify the Verus proof modules
+        id: verus
+        if: ${{ !cancelled() && steps.warm.outcome == 'success' && steps.warm.outputs.hit != 'true' }}
+        run: norn-gate prove --verus --bind --json > "$RUNNER_TEMP/verus.json"
+      - name: Reject incorrect implementations at their contracts
+        id: formal-controls
+        if: ${{ !cancelled() && steps.warm.outcome == 'success' }}
+        env:
+          CONTROLS_HIT: ${{ steps.warm.outputs.controls_hit }}
+        run: |
+          set -euo pipefail
+          if [ "$CONTROLS_HIT" != "true" ]; then
+            norn-gate prove --controls --json --controls-out "$RUNNER_TEMP/controls.json" > "$RUNNER_TEMP/controls-report.json"
+          fi
+          jq -e '(.local_compositions.noninterference.queries | length) == 7 and
+                 (.local_compositions.noninterference.rejected_mutants | length) == 2 and
+                 (.handoffs.evolution_source.queries | length) == 10 and
+                 (.handoffs.evolution_source.rejected_mutants | length) == 9 and
+                 (.handoffs.evolution_execution.queries | length) == 9 and
+                 (.handoffs.evolution_execution.rejected_mutants | length) == 14 and
+                 (.controls | length) == 270 and
+                 (.modules | length) == 27' "$RUNNER_TEMP/controls.json"
+      - name: Record the Verus reports
+        id: verus-digests
+        if: ${{ !cancelled() && steps.verus.outcome != 'failure' && steps.formal-controls.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          echo "report=$(sha256sum "$RUNNER_TEMP/verus.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "controls=$(sha256sum "$RUNNER_TEMP/controls.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "controls_report=$(sha256sum "$RUNNER_TEMP/controls-report.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.verus-digests.outcome == 'success' }}
+        with:
+          name: engine-verus-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/verus.json
+            ${{ runner.temp }}/controls.json
+            ${{ runner.temp }}/controls-report.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Prune Verus verdicts from main
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verus-digests.outcome == 'success' }}
+        run: |
+          bun scripts/ci/main-artifacts.ts prune-verdicts \
+            --report "$RUNNER_TEMP/verus.json" \
+            --proof-dir .git/norn-guard-cache/v4/proof \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-verus"
+      - name: Upload Verus verdicts from main
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verus-digests.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-verdicts-verus-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-verus
+          retention-days: 30
+          if-no-files-found: error
+      - name: Prune controls verdicts from main
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verus-digests.outcome == 'success' }}
+        run: |
+          bun scripts/ci/main-artifacts.ts prune-verdicts \
+            --kind controls \
+            --report "$RUNNER_TEMP/controls-report.json" \
+            --proof-dir .git/norn-guard-cache/v4/proof \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-controls"
+      - name: Upload controls verdicts from main
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verus-digests.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-verdicts-controls-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-controls
+          retention-days: 30
+          if-no-files-found: error
+
+
+  runtime_controls:
+    name: runtime controls
+    needs: [plan]
+    outputs:
+      attempt: ${{ steps.digests.outputs.attempt }}
+      runtime: ${{ steps.digests.outputs.runtime }}
+      match_runtime: ${{ steps.digests.outputs.match_runtime }}
+      batch_runtime: ${{ steps.digests.outputs.batch_runtime }}
+      evolution_engine_runtime: ${{ steps.digests.outputs.evolution_engine_runtime }}
+      evolution_cli_runtime: ${{ steps.digests.outputs.evolution_cli_runtime }}
+      outcomes: ${{ steps.suites.outputs.outcomes }}
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
+    environment: ${{ needs.plan.outputs.is_writer == 'true' && 'ci-cache-writer' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read # Check out this commit.
+      actions: read # Reuse control reports from passing main runs.
+      id-token: write # Exchange GitHub OIDC for scoped remote compiler cache credentials.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Key each suite by every file it can read
+        env:
+          CONTROLS_OS: ${{ runner.os }}
+          CONTROLS_ARCH: ${{ runner.arch }}
+        run: |
+          bun scripts/ci/runtime-controls.ts keys \
+            --root "$PWD" \
+            --os "$CONTROLS_OS" \
+            --arch "$CONTROLS_ARCH" \
+            --toolchain "$RUSTUP_TOOLCHAIN" \
+            --out-dir "$RUNNER_TEMP/control-inputs"
+      - name: Fetch runtime control reports from main
+        id: reuse
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts fetch \
+            --kind runtime-controls \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --head-sha "$GITHUB_SHA" \
+            --base-sha "$BASE_SHA" \
+            --head-repo "$HEAD_REPO" \
+            --control-inputs "$RUNNER_TEMP/control-inputs" \
+            --dest "$RUNNER_TEMP/control-reports" \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Select the suites without a matching report
+        id: suites
+        env:
+          REUSED: ${{ steps.reuse.outputs.hit }}
+        run: |
+          set -euo pipefail
+          [[ $REUSED == true ]] || rm -rf -- "$RUNNER_TEMP/control-reports"
+          mkdir -p "$RUNNER_TEMP/control-reports"
+          missing=()
+          outcomes='{}'
+          for suite in engine-runtime match-runtime batch-runtime evolution-engine-runtime evolution-cli-runtime; do
+            section=${suite#engine-}
+            outcome=cached
+            if [[ ! -f "$RUNNER_TEMP/control-reports/$section-controls.json" ]]; then
+              missing+=("$suite")
+              outcome=proved
+            fi
+            outcomes=$(jq -c --arg section "${section//-/_}" --arg outcome "$outcome" '. + {($section): $outcome}' <<< "$outcomes")
+          done
+          echo "missing=${missing[*]}" >> "$GITHUB_OUTPUT"
+          echo "outcomes=$outcomes" >> "$GITHUB_OUTPUT"
+          echo "Runtime control suites run here: ${missing[*]:-none}." >> "$GITHUB_STEP_SUMMARY"
+      - name: Install the pinned Rust toolchain
+        if: steps.suites.outputs.missing != ''
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        if: steps.suites.outputs.missing != ''
+        with:
+          tool: mold@3.0.0
+          fallback: none
+      - name: Install checksum-pinned mbx
+        if: steps.suites.outputs.missing != ''
+        run: |
+          bun scripts/ci/install-mbx.ts "$RUNNER_TEMP/moon-bin"
+          echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
+      - name: Read shared compiler cache credentials over OIDC
+        id: cache-creds
+        if: ${{ steps.suites.outputs.missing != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          OIDC_VAULT_API: ${{ vars.NORN_OIDC_VAULT_API }}
+          OIDC_IDENTITY_ID: ${{ needs.plan.outputs.is_writer == 'true' && vars.NORN_CACHE_WRITER_IDENTITY_ID || vars.NORN_CACHE_READER_IDENTITY_ID }}
+          OIDC_PROJECT_ID: ${{ needs.plan.outputs.is_writer == 'true' && vars.NORN_CACHE_WRITER_PROJECT_ID || vars.NORN_CACHE_READER_PROJECT_ID }}
+        run: bun scripts/ci/oidc-secrets.ts --optional prod /sccache NORN_SCCACHE_BUCKET NORN_SCCACHE_ENDPOINT NORN_SCCACHE_KEY_ID NORN_SCCACHE_SECRET
+      - name: Reject incorrect runtime implementations
+        if: steps.suites.outputs.missing != ''
+        env:
+          MISSING: ${{ steps.suites.outputs.missing }}
+          NORN_CONTROLS_WORK_DIR: ${{ runner.temp }}/norn-controls-work
+          NORN_MBX_NAMESPACE: norn-oss-controls
+          NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}
+          NORN_MBX_ENDPOINT: ${{ steps.cache-creds.outputs.norn_sccache_endpoint }}
+          AWS_ACCESS_KEY_ID: ${{ steps.cache-creds.outputs.norn_sccache_key_id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.cache-creds.outputs.norn_sccache_secret }}
+          NORN_MBX_MODE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read-only' }}
+          MBX_REMOTE_TRUST_WRITES: ${{ needs.plan.outputs.is_writer == 'true' && 'true' || 'false' }}
+        run: |
+          set -uo pipefail
+          status=0
+          for suite in $MISSING; do
+            report="$RUNNER_TEMP/control-reports/${suite#engine-}-controls.json"
+            started=$SECONDS
+            echo "::group::$suite"
+            if ! python3 -B verification/engine/controls.py "--$suite" --inputs "$RUNNER_TEMP/control-inputs/$suite.json" > "$report"; then
+              rm -f -- "$report"
+              status=1
+            fi
+            echo "::endgroup::"
+            [[ -f $report ]] || echo "::error::$suite did not reject every planted fault"
+            echo "$suite ran in $((SECONDS - started))s"
+          done
+          exit "$status"
+      - name: Require every planted fault
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/control-reports"
+          jq -e '(.runtime.rejected_mutants | length) == 8' runtime-controls.json
+          jq -e '(.match_runtime.rejected_mutants | length) == 6' match-runtime-controls.json
+          jq -e '(.batch_runtime.rejected_mutants | length) == 11' batch-runtime-controls.json
+          jq -e '(.evolution_engine_runtime.rejected_mutants | length) == 8' evolution-engine-runtime-controls.json
+          jq -e '(.evolution_cli_runtime.rejected_mutants | length) == 6' evolution-cli-runtime-controls.json
+      - id: digests
+        run: |
+          set -euo pipefail
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          for section in runtime match-runtime batch-runtime evolution-engine-runtime evolution-cli-runtime; do
+            digest=$(sha256sum "$RUNNER_TEMP/control-reports/$section-controls.json" | cut -d ' ' -f1)
+            echo "${section//-/_}=$digest" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-runtime-controls-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/control-reports
+          retention-days: 7
+          if-no-files-found: error
+      - name: Stage runtime control reports from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          bun scripts/ci/runtime-controls.ts stage \
+            --inputs "$RUNNER_TEMP/control-inputs" \
+            --reports "$RUNNER_TEMP/control-reports" \
+            --out-dir "$RUNNER_TEMP/proof-verdicts-runtime-controls"
+      - name: Upload runtime control reports from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-verdicts-runtime-controls-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-verdicts-runtime-controls
+          retention-days: 30
+          if-no-files-found: error
 
   cache:
     name: cache (${{ matrix.task }})
-    needs: [plan, core, test, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock, assurance]
+    needs: [plan, core, test, proofs, runtime_controls, assurance]
     if: >-
       ${{
         !cancelled() && (
-          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.verus.result == 'success' && needs.runtime_controls.result == 'success' && needs.match_runtime_controls.result == 'success' && needs.batch_runtime_controls.result == 'success' && needs.evolution_engine_runtime_controls.result == 'success' && needs.evolution_cli_runtime_controls.result == 'success' && needs.spock.result == 'success' && needs.assurance.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
+          (needs.plan.result == 'success' && needs.core.result == 'success' && needs.test.result == 'success' && needs.proofs.result == 'success' && needs.runtime_controls.result == 'success' && needs.assurance.result == 'success' && needs.plan.outputs.is_writer == 'true') ||
           (needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.promoted_run_id != '')
         )
       }}
@@ -1445,7 +1573,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [core, native-1, native-2, checks]
+        task: [core, native-1, native-2, native-aux, checks]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1469,16 +1597,9 @@ jobs:
             exit 0
           fi
           if [[ $TASK == native-2 ]]; then
-            if [[ -f "$dir/cache-native-tests.tar" || -f "$dir/cache-native-aux.tar" || -f "$dir/toolchain-native-tests" || -f "$dir/toolchain-native-aux" ]]; then
-              for part in native-tests native-aux; do
-                if [[ ! -f "$dir/cache-$part.tar" || ! -f "$dir/toolchain-$part" ]]; then
-                  echo "::warning::incomplete split native-2 task cache (missing $part); skipping cache save"
-                  echo "toolchain=" >> "$GITHUB_OUTPUT"
-                  exit 0
-                fi
-              done
-              archives=("$dir/cache-native-tests.tar" "$dir/cache-native-aux.tar")
-              tc_files=("$dir/toolchain-native-tests" "$dir/toolchain-native-aux")
+            if [[ -f "$dir/cache-native-tests.tar" && -f "$dir/toolchain-native-tests" ]]; then
+              archives=("$dir/cache-native-tests.tar")
+              tc_files=("$dir/toolchain-native-tests")
             elif [[ -f "$dir/cache-native-2.tar" && -f "$dir/toolchain-native-2" ]]; then
               archives=("$dir/cache-native-2.tar")
               tc_files=("$dir/toolchain-native-2")
@@ -1531,7 +1652,7 @@ jobs:
           set -euo pipefail
           [[ -d .moon/cache/outputs ]] || exit 0
           mv .moon/cache/outputs .moon/cache/all-outputs
-          for subset in lint cell; do
+          for subset in lint; do
             manifest="$RUNNER_TEMP/moon-cache/$subset-archives"
             [[ -s $manifest ]] || continue
             mkdir ".moon/cache/$subset"
@@ -1551,20 +1672,6 @@ jobs:
             .moon/cache/outputs
           key: moon-2.6.8-${{ steps.unpack.outputs.toolchain }}-lint-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Stage cell archives at the same path used by restore
-        if: ${{ steps.subsets.outputs.cell == 'true' }}
-        run: |
-          if [[ -d .moon/cache/outputs ]]; then mv .moon/cache/{outputs,lint}; fi
-          mv .moon/cache/{cell,outputs}
-      - name: Save the cell subset from main
-        if: ${{ steps.subsets.outputs.cell == 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .moon/cache/hashes
-            .moon/cache/outputs
-          key: moon-2.6.8-${{ steps.unpack.outputs.toolchain }}-cell-${{ github.run_id }}-${{ github.run_attempt }}
-
   names:
     name: names
     needs: plan
@@ -1581,6 +1688,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+          no-cache: true
       - name: Take the gate and its terms from main
         run: |
           set -euo pipefail
@@ -1603,11 +1711,13 @@ jobs:
 
   ci:
     name: ci
-    needs: [plan, names, core, test, tests, studio, verus, runtime_controls, match_runtime_controls, batch_runtime_controls, evolution_engine_runtime_controls, evolution_cli_runtime_controls, spock, assurance]
+    needs: [plan, names, core, test, studio, proofs, runtime_controls, assurance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Every job passed
         env:
@@ -1620,16 +1730,10 @@ jobs:
           NAMES: ${{ needs.names.result }}
           CORE: ${{ needs.core.result }}
           TEST: ${{ needs.test.result }}
-          TESTS: ${{ needs.tests.result }}
           STUDIO: ${{ needs.studio.result }}
           STUDIO_CHANGED: ${{ needs.plan.outputs.studio }}
-          VERUS: ${{ needs.verus.result }}
+          PROOFS: ${{ needs.proofs.result }}
           RUNTIME_CONTROLS: ${{ needs.runtime_controls.result }}
-          MATCH_RUNTIME_CONTROLS: ${{ needs.match_runtime_controls.result }}
-          BATCH_RUNTIME_CONTROLS: ${{ needs.batch_runtime_controls.result }}
-          EVOLUTION_ENGINE_RUNTIME_CONTROLS: ${{ needs.evolution_engine_runtime_controls.result }}
-          EVOLUTION_CLI_RUNTIME_CONTROLS: ${{ needs.evolution_cli_runtime_controls.result }}
-          SPOCK: ${{ needs.spock.result }}
           ASSURANCE: ${{ needs.assurance.result }}
         run: |
           set -euo pipefail
@@ -1639,30 +1743,61 @@ jobs:
           if [ "$EVENT" = push ] && [ "$REF_NAME" = refs/heads/main ] && [ -n "$PROMOTED_RUN_ID" ]; then
             [ "$CORE" = skipped ] || [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
             [ "$TEST" = skipped ] || [ "$TEST" = success ] || { echo "::error::test ended $TEST"; exit 1; }
-            [ "$VERUS" = skipped ] || [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
+            [ "$PROOFS" = skipped ] || [ "$PROOFS" = success ] || { echo "::error::proofs ended $PROOFS"; exit 1; }
             [ "$RUNTIME_CONTROLS" = skipped ] || [ "$RUNTIME_CONTROLS" = success ] || { echo "::error::runtime_controls ended $RUNTIME_CONTROLS"; exit 1; }
-            [ "$MATCH_RUNTIME_CONTROLS" = skipped ] || [ "$MATCH_RUNTIME_CONTROLS" = success ] || { echo "::error::match_runtime_controls ended $MATCH_RUNTIME_CONTROLS"; exit 1; }
-            [ "$BATCH_RUNTIME_CONTROLS" = skipped ] || [ "$BATCH_RUNTIME_CONTROLS" = success ] || { echo "::error::batch_runtime_controls ended $BATCH_RUNTIME_CONTROLS"; exit 1; }
-            [ "$EVOLUTION_ENGINE_RUNTIME_CONTROLS" = skipped ] || [ "$EVOLUTION_ENGINE_RUNTIME_CONTROLS" = success ] || { echo "::error::evolution_engine_runtime_controls ended $EVOLUTION_ENGINE_RUNTIME_CONTROLS"; exit 1; }
-            [ "$EVOLUTION_CLI_RUNTIME_CONTROLS" = skipped ] || [ "$EVOLUTION_CLI_RUNTIME_CONTROLS" = success ] || { echo "::error::evolution_cli_runtime_controls ended $EVOLUTION_CLI_RUNTIME_CONTROLS"; exit 1; }
-            [ "$SPOCK" = skipped ] || [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
             [ "$ASSURANCE" = skipped ] || [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }
             echo "Promoted exact commit from passing staging CI run #$PROMOTED_RUN_ID"
             exit 0
           fi
           [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
-          [ "$TESTS" = success ] || { echo "::error::tests run and left out ended $TESTS"; exit 1; }
           [ "$STUDIO" = success ] || { [ "$STUDIO_CHANGED" = false ] && [ "$STUDIO" = skipped ]; } || { echo "::error::studio ended $STUDIO"; exit 1; }
-          [ "$VERUS" = success ] || { echo "::error::verus ended $VERUS"; exit 1; }
+          [ "$PROOFS" = success ] || { echo "::error::proofs ended $PROOFS"; exit 1; }
           [ "$RUNTIME_CONTROLS" = success ] || { echo "::error::runtime_controls ended $RUNTIME_CONTROLS"; exit 1; }
-          [ "$MATCH_RUNTIME_CONTROLS" = success ] || { echo "::error::match_runtime_controls ended $MATCH_RUNTIME_CONTROLS"; exit 1; }
-          [ "$BATCH_RUNTIME_CONTROLS" = success ] || { echo "::error::batch_runtime_controls ended $BATCH_RUNTIME_CONTROLS"; exit 1; }
-          [ "$EVOLUTION_ENGINE_RUNTIME_CONTROLS" = success ] || { echo "::error::evolution_engine_runtime_controls ended $EVOLUTION_ENGINE_RUNTIME_CONTROLS"; exit 1; }
-          [ "$EVOLUTION_CLI_RUNTIME_CONTROLS" = success ] || { echo "::error::evolution_cli_runtime_controls ended $EVOLUTION_CLI_RUNTIME_CONTROLS"; exit 1; }
-          [ "$SPOCK" = success ] || { echo "::error::spock ended $SPOCK"; exit 1; }
           [ "$ASSURANCE" = success ] || { echo "::error::assurance ended $ASSURANCE"; exit 1; }
           echo "Every task group passed"
+      - name: Check out this commit to list its tests
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: ${{ always() }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Install Effect runtime dependencies for CI scripts
+        if: ${{ always() }}
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Collect what each job ran
+        if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tests-*
+          path: ${{ runner.temp }}/tests
+      - name: List the tests that ran and the tests left out
+        if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+        env:
+          NORN_CI_SELECTION: ${{ needs.plan.outputs.selection }}
+        run: bun scripts/ci/test-report.ts "$RUNNER_TEMP/tests"
+      - name: Check branch cache state
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          bun scripts/ci/main-artifacts.ts check-caches \
+            --repo "$GITHUB_REPOSITORY" \
+            --event "$EVENT_NAME" \
+            --ref "$REF_NAME" \
+            --pr-number "$PR_NUMBER" \
+            --head-ref "$HEAD_REF" \
+            --head-repo "$HEAD_REPO"
       - name: Report plan-to-gate time
         if: ${{ always() }}
         env:

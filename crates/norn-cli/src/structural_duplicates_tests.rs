@@ -191,6 +191,62 @@ fn a_manifest_is_strict_until_it_opts_out_with_a_warning() -> TestResult {
     Ok(())
 }
 
+fn alike(count: usize) -> String {
+    let first = module("alpha", "Item00", "", BASE_PROPS);
+    let rest = (1..count).map(|id| {
+        format!(
+            "export const Item{id:02} = Norn.object(alpha, {{ name: \"Item{id:02}\", implements: [\"core.Process\"], properties: {{ {BASE_PROPS} }} }});\n"
+        )
+    });
+    std::iter::once(first).chain(rest).collect()
+}
+
+#[test]
+fn the_strict_check_names_every_similar_pair() -> TestResult {
+    norn_testkit::finite::check_oracle([2, 5, 15, 20], |count: usize| {
+        let ws = TempWorkspace::new("struct-dup-many")?;
+        ws.write("src/alpha.ts", &alike(count))?;
+        ws.write("norn.json", &manifest(Some(false)))?;
+        let argv = ["norn", "check", "--forbid-structural-duplicates", "--json"];
+        let (out, report) = exec_check(&ws, &argv)?;
+        assert_eq!(out.exit_code, 1, "{count}: {}", out.stderr);
+        let expected: Vec<_> = (0..count)
+            .flat_map(|left| (left.saturating_add(1)..count).map(move |right| (left, right)))
+            .map(|(left, right)| {
+                (
+                    format!("alpha.Item{left:02}"),
+                    format!("alpha.Item{right:02}"),
+                )
+            })
+            .collect();
+        let listed: Vec<_> = expected
+            .iter()
+            .map(|(left, right)| json!({"kind": "candidate_exact", "leftId": left, "rightId": right, "similarityBps": 10_000, "waived": false}))
+            .collect();
+        assert_eq!(
+            report.get("structural"),
+            Some(
+                &json!({"format": "norn-checker/structural@1", "status": "complete", "nonTrivialDuplicates": listed, "decodeErrors": []})
+            )
+        );
+        let told: Vec<_> = report
+            .pointer("/diagnostics/diagnostics")
+            .or_else(|| report.get("diagnostics"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|row| row["code"] == DUP_CODE)
+            .map(|row| row["message"].clone())
+            .collect();
+        let named: Vec<_> = expected
+            .iter()
+            .map(|(left, right)| json!(format!("non-trivial structural duplicate (candidate_exact, 10000 bps): `{left}` duplicates `{right}`")))
+            .collect();
+        assert_eq!(told, named, "{count}");
+        Ok(())
+    })
+}
+
 #[test]
 fn a_shared_renderer_is_admitted_only_with_a_warning() -> TestResult {
     let ws = TempWorkspace::new("shared-renderer")?;

@@ -17,17 +17,21 @@ operator choice.
 | `NORN_ANALYTICS_ENABLED=true` | Analytics | `/v2/analytics/` |
 | `NORN_SEARCH_ENABLED=true` | Search | `/v2/search/` |
 | `NORN_AGENTS_ENABLED=true` | Agent | `/v2/agents/` |
-| `NORN_GIT_HOSTING_ENABLED=true` | Git repository | `/git/` |
 
 Each switch accepts only true or false. An omitted switch is off. A disabled
 route returns 404 before scope parsing or actor lookup. Enabling one service
-leaves the others off. Only Git hosting installs the Git governance bridge.
+leaves the others off.
 
 **Upgrading an existing runner** requires setting the corresponding switches
 for any search or analytics endpoints you want to keep. A lake directory alone
 no longer enables either service. With all switches off the runner leaves the
 directory unopened. The startup message lists the enabled and disabled
 services and warns when a configured directory is unused.
+
+The runner no longer hosts Git repositories. If it did, clone each one to
+another Git host before you upgrade. The upgrade doesn't delete the stored
+files: they stay under `git/{org}/{env}/{repo}/` in `NORN_LAKE_DIR`. Delete them
+yourself once every repository is cloned.
 
 For any enabled service, use an HTTPS Rivet endpoint and set `NORN_LAKE_DIR`
 to a persistent, case-sensitive directory with file locking and one exclusive
@@ -67,29 +71,22 @@ work with their current credentials. No credentials are persisted. Proposals
 remain in the actor ledger until separately reviewed. Recording a proposal
 never publishes it to a room or merges a fork.
 
-When enabled, Git requires a readable, unarchived `code.Repository` and the admitted
-`norn-code` pack. Pushes require member, admin or owner. Supply one binding
-per updated ref with Git's `http.extraHeader` option, for example
-
-```sh
-git -c 'http.extraHeader=x-norn-git-bindings: [{"ref_name":"refs/heads/main","rule":"rule-1","pr":"pr-1"}]' push origin main
-```
-
-Omit `pr` only for a direct push. The cell checks the rule against the repo
-and ref, and checks a supplied merged PR against the proposed head. The server
-computes ancestry. All refs must pass preflight and return matching committed
-judgments before any pack is staged. For pushes, place the repository actor
-and its owning cell on the same runner. The runner repeats every preflight
-under the cell worker lock and holds it through the manifest update. If the
-cell has moved or gone to sleep, the push fails closed. Judgment receipts
-record policy decisions.
-A later refusal or manifest conflict can still prevent the batch from landing.
-
 ## Opening a cell
 
-A hosted cell checks its whole history each time it opens. It takes no
-checkpoint key: `NORN_CHECKPOINT_KEY` has no effect, and the start log says so
-when it is set.
+A hosted cell checks its whole history when a server process first opens it.
+When the cell goes to sleep, the process remembers in its own memory the last
+save it checked. If the cell wakes in the same process and that is still its
+last save, the cell checks this save and its active definitions, and not the
+saves before them. In every other case it checks its whole history again: in a
+new process, after a save by another server, when what it checks on waking
+differs from what it remembers, or when the process has 4,096 more recently
+used cells to remember.
+
+Nothing of this is stored with the cell. After restoring or editing the storage
+of a cell under a running server, restart the server.
+
+A hosted cell takes no checkpoint key: `NORN_CHECKPOINT_KEY` has no effect, and
+the start log says so when it is set.
 
 ## Live updates
 

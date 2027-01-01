@@ -16,12 +16,13 @@ use crate::policy::{LocalActor, with_actor};
 use crate::refusal::Refusal;
 use crate::scope::demo_scope;
 
-const NOW_MS: u64 = 1_781_568_000_000;
+pub(super) const NOW_MS: u64 = 1_781_568_000_000;
 const TURN: u32 = 40;
 const ROUNDS: usize = 12;
 const SHOWING: usize = 4;
+const ATTEMPTS: usize = 1_000;
 
-type Outcome<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type Outcome<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 struct Auditor;
 
@@ -35,15 +36,21 @@ impl Authorizer for Auditor {
 }
 
 fn model(declared: bool) -> Outcome<Model> {
+    let declaration = json!({"membershipVersion": "0.1", "objectType": "yard.Worker",
+        "subject": "person", "status": "status", "active": ["active"], "timezone": "UTC",
+        "keepers": {"property": "role", "anyOf": ["keeper"]}, "withoutRecord": []});
+    model_with(declared.then_some(declaration))
+}
+
+pub(super) fn model_with(declaration: Option<serde_json::Value>) -> Outcome<Model> {
     let properties =
         ["person", "status", "role"].map(|id| json!({"id": id, "type": {"kind": "text"}}));
     let mut object_types = norn_cell::kernel_record_types();
-    object_types.push(serde_json::from_value(
-        json!({"name": "yard.Worker", "properties": properties}),
-    )?);
-    let membership = json!({"membershipVersion": "0.1", "objectType": "yard.Worker",
-        "subject": "person", "status": "status", "active": ["active"], "timezone": "UTC",
-        "keepers": {"property": "role", "anyOf": ["keeper"]}, "withoutRecord": []});
+    for name in ["yard.Worker", "yard.Helper"] {
+        object_types.push(serde_json::from_value(
+            json!({"name": name, "properties": properties}),
+        )?);
+    }
     let snapshot = ModelDefinitionSnapshot {
         object_types,
         property_types: Vec::new(),
@@ -51,15 +58,16 @@ fn model(declared: bool) -> Outcome<Model> {
         binding_indexes: Vec::new(),
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
-        membership: declared
-            .then(|| serde_json::from_value(membership))
-            .transpose()?,
+        membership: declaration.map(serde_json::from_value).transpose()?,
     };
     let stated = StatedMarkings::of_artifacts(&[])?;
     Ok(Model::from_snapshot(&snapshot, &stated)?)
 }
 
-fn save(host: &DevHost<NativeEngine>, callers: impl Iterator<Item = String>) -> Outcome<()> {
+pub(super) fn save(
+    host: &DevHost<NativeEngine>,
+    callers: impl Iterator<Item = String>,
+) -> Outcome<()> {
     let writes = callers.map(|caller| {
         let texts = [
             ("actionId", "yard.act"),
@@ -133,25 +141,33 @@ fn complete_while_calls_are_saved(saved_before: u32) -> Outcome<()> {
             }
         }
     };
-    let read = || -> Outcome<usize> {
-        let mut complete = 0_usize;
-        for _ in 0..ROUNDS {
+    let read = || -> Outcome<[usize; 3]> {
+        let [mut attempts, mut rounds, mut complete] = [0_usize; 3];
+        while attempts < ATTEMPTS && rounds < ROUNDS {
             let before = saves.load(Ordering::Acquire);
             let whole = read_whole(&host, &planner, &candidate)?;
             let saved_meanwhile = saves.load(Ordering::Acquire) > before;
+            attempts = attempts.saturating_add(1);
+            rounds = rounds.saturating_add(usize::from(saved_meanwhile));
             complete = complete.saturating_add(usize::from(whole && saved_meanwhile));
         }
-        Ok(complete)
+        Ok([attempts, rounds, complete])
     };
-    let told = std::thread::scope(|scope| -> Outcome<usize> {
+    let [attempts, rounds, complete] = std::thread::scope(|scope| -> Outcome<[usize; 3]> {
         let saver = scope.spawn(save_once_in_every_pause);
+        while saves.load(Ordering::Acquire) == 0 && !saver.is_finished() {
+            std::thread::yield_now();
+        }
         let told = read();
         done.store(true, Ordering::Release);
         saver.join().map_err(|_panic| "the saver stopped")??;
         told
     })?;
-    if told < SHOWING {
-        return Err(format!("{saved_before}: {told} complete while calls were saved").into());
+    if complete < SHOWING {
+        return Err(format!(
+            "{saved_before}: {complete} of {rounds} complete while calls were saved, {attempts} read"
+        )
+        .into());
     }
     if !read_whole(&host, &planner, &candidate)? {
         return Err(format!("{saved_before}: incomplete although nothing is saved").into());

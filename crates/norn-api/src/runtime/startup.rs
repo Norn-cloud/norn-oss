@@ -121,7 +121,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     fn installed_set_starts(&self) -> bool {
-        match admit_installed(&self.host) {
+        match admit_installed(&self.host, &self.changes.whenever_free()) {
             Ok(installed) => installed.is_some(),
             Err(refusal) => may_keep_running(&refusal),
         }
@@ -161,7 +161,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     #[must_use]
     pub fn marked_parts(&self) -> Vec<String> {
         let mut parts = self.own_marked_parts();
-        match base_findings(&self.host) {
+        match base_findings(&self.host, &self.changes.whenever_free()) {
             Ok(findings) => {
                 let goals: BTreeSet<_> = findings
                     .iter()
@@ -197,7 +197,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         {
             return known.clone();
         }
-        match admit_installed(&self.host) {
+        match admit_installed(&self.host, &self.changes.whenever_free()) {
             Ok(installed) => {
                 let findings = installed.iter().flat_map(|set| set.diagnostics());
                 self.marked_lines(
@@ -224,9 +224,11 @@ mod tests {
     use crate::object_query::ObjectQueryParams;
     use crate::policy::{LocalActor, with_actor};
     use crate::principal::AttrValue;
+    use crate::route_table::{ROUTE_TABLE, installing};
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
+    use norn_checker::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT;
     use norn_checker::v2_ext::codes::{DECISION_MARKED, IFC_FLOW, MARKING_UNKNOWN};
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
@@ -236,6 +238,7 @@ mod tests {
     use norn_kernel::{ActionDenial, ActionReadTypeAuthzRequest};
     use serde_json::{Value, json, value::RawValue};
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::OnceLock;
 
     type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -314,6 +317,7 @@ mod tests {
                 || checked.diagnostics.iter().all(|finding| MARKED_PARTS
                     .iter()
                     .chain(WITHOUT_EFFECT.iter())
+                    .chain([&LINK_PROPERTY_NEEDS_DEFAULT])
                     .any(|code| finding.code == *code))
         );
         let mut receipt = checked.receipt;
@@ -956,12 +960,76 @@ mod tests {
             environment_id: "dev".into(),
         };
         let path = directory.path().join("cell.db");
-        Ok(CellRuntime::open_file(
+        let engine = norn_cell::engine::NativeEngine::open_unsynced(
             &path,
-            scope,
-            DEFAULT_LOCAL_CLOCK_MS,
-            &packs,
-        ))
+            norn_cell::StoreOptions::default(),
+        )
+        .map_err(|error| super::Refusal::from_open_error(&error));
+        Ok(engine.and_then(|engine| {
+            CellRuntime::open_engine(engine, scope, DEFAULT_LOCAL_CLOCK_MS, &packs, None)
+        }))
+    }
+
+    fn snapshot_dir(
+        setup: impl FnOnce(&tempfile::TempDir) -> Test<CellRuntime<norn_cell::engine::NativeEngine>>,
+    ) -> Test<Vec<u8>> {
+        let directory = tempfile::tempdir()?;
+        let runtime = setup(&directory)?;
+        let _ = said(runtime.checkpoint_wal_truncate())?;
+        drop(runtime);
+        Ok(std::fs::read(directory.path().join("cell.db"))?)
+    }
+
+    fn restore_db(directory: &tempfile::TempDir, bytes: &[u8]) -> Test {
+        Ok(std::fs::write(directory.path().join("cell.db"), bytes)?)
+    }
+
+    fn linked_base_db() -> Test<&'static [u8]> {
+        static DB: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        match DB.get_or_init(|| {
+            snapshot_dir(|directory| said(opened(directory, &linked("1.0.0")?)?))
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.as_str().into()),
+        }
+    }
+
+    fn depot_accepted(copied: bool) -> Vec<(&'static str, (String, Value))> {
+        let issued = json!({"amount": 900, "due": "2030-01-02"});
+        let none = json!({});
+        let mut accepted = vec![
+            ("clerk", call("clerk", "one", "issue", &issued, "issue")),
+            ("clerk", call("clerk", "two", "issue", &issued, "second")),
+            ("clerk", call("clerk", "three", "issue", &issued, "third")),
+            ("clerk", call("clerk", "two", "grant", &none, "grant")),
+            ("auditor", call("auditor", "two", "grant", &none, "own")),
+            ("clerk", call("clerk", "two", "close", &none, "early")),
+        ];
+        if copied {
+            accepted.push(("clerk", call("clerk", "two", "copy", &none, "early")));
+        }
+        accepted
+    }
+
+    fn depot_base_db(copied: bool) -> Test<&'static [u8]> {
+        static PLAIN: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        static COPIED: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        let slot = if copied { &COPIED } else { &PLAIN };
+        let build = || {
+            snapshot_dir(|directory| {
+                let runtime = said(opened(directory, &depot("1.0.0", OPEN)?)?)?;
+                for (role, (path, body)) in depot_accepted(copied) {
+                    let (status, told) = asked(&runtime, role, &path, &body)?;
+                    assert_eq!(status, 200, "{path} {told}");
+                }
+                Ok(runtime)
+            })
+        };
+        match slot.get_or_init(|| build().map_err(|error| error.to_string())) {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.as_str().into()),
+        }
     }
 
     fn stored_as_installed(directory: &tempfile::TempDir, pack: &[Value]) -> Test {
@@ -1199,28 +1267,28 @@ mod tests {
         Ok(())
     }
 
+    fn starts_above_the_limit(
+        directory: &tempfile::TempDir,
+        installed: &[Value],
+        told: &BTreeSet<String>,
+    ) -> Test {
+        let mut runtime = said(opened(directory, &[])?)?;
+        runtime.changes = crate::change_lock::ChangeLock::at_most(1);
+        let mut same_size = installed.to_vec();
+        *found(&mut same_size, "depot.Note.entity", "/version")? = json!("1.0.1");
+        for artifacts in [installed, same_size.as_slice()] {
+            runtime = said(runtime.apply_startup_pack(&raw(artifacts)?))?;
+            assert_eq!(&BTreeSet::from_iter(runtime.marked_parts()), told);
+        }
+        Ok(())
+    }
+
     fn starts_and_refuses(marked: [bool; 4], copied: bool) -> Test {
         let any = marked.contains(&true);
         let directory = tempfile::tempdir()?;
-        let runtime = said(opened(&directory, &depot("1.0.0", OPEN)?)?)?;
-        let issued = json!({"amount": 900, "due": "2030-01-02"});
+        restore_db(&directory, depot_base_db(copied)?)?;
+        let accepted = depot_accepted(copied);
         let none = json!({});
-        let mut accepted = vec![
-            ("clerk", call("clerk", "one", "issue", &issued, "issue")),
-            ("clerk", call("clerk", "two", "issue", &issued, "second")),
-            ("clerk", call("clerk", "three", "issue", &issued, "third")),
-            ("clerk", call("clerk", "two", "grant", &none, "grant")),
-            ("auditor", call("auditor", "two", "grant", &none, "own")),
-            ("clerk", call("clerk", "two", "close", &none, "early")),
-        ];
-        if copied {
-            accepted.push(("clerk", call("clerk", "two", "copy", &none, "early")));
-        }
-        for (role, (path, body)) in &accepted {
-            let (status, told) = asked(&runtime, role, path, body)?;
-            assert_eq!(status, 200, "{path} {told}");
-        }
-        drop(runtime);
         let stored = depot("1.0.1", marked)?;
         stored_as_installed(&directory, &stored)?;
         let count = marked.iter().filter(|marked| **marked).count();
@@ -1272,6 +1340,7 @@ mod tests {
             "{told:?}"
         );
         drop(runtime);
+        starts_above_the_limit(&directory, &with_another, &told)?;
         let mut only_the_type = stored;
         *found(&mut only_the_type, "depot.Mandate.entity", "/version")? = json!("1.0.2");
         let runtime = said(opened(&directory, &only_the_type)?)?;
@@ -1326,7 +1395,8 @@ mod tests {
         let cardinality = json!({"from": "many", "required": false, "to": "one"});
         found(&mut pack, id, "/payload/objectType")?["links"] = json!([
             {"id": "held", "target": "depot.Mandate", "cardinality": cardinality,
-             "properties": [{"id": "since", "type": {"kind": "ref", "name": "depot.stamp"}}]}
+             "properties": [{"id": "since", "type": {"kind": "ref", "name": "depot.stamp"},
+                "constraints": {"nullable": true}}]}
         ]);
         pack.push(stamps(version, &[]));
         let mut sealed = found(&mut pack, "depot.markings.entity", "/payload/markings/0")?.clone();
@@ -1447,10 +1517,10 @@ mod tests {
         }
     }
 
-    fn other_types_still_change(stored: &[Value], broken: &str) -> Test {
+    fn other_types_still_change(stored: InstalledDefinitionInput, broken: &str) -> Test {
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
-        stored_as_installed(&directory, stored)?;
+        restore_db(&directory, linked_base_db()?)?;
+        stored_in(&directory, stored)?;
         let named = |artifact: Value, after: &[&str], gone: &[&str]| -> Test {
             let told = said(opened(&directory, &[artifact])?)?.marked_parts();
             assert_eq!(told.len(), 1, "{told:?}");
@@ -1479,9 +1549,53 @@ mod tests {
         named(fixed, &[], &["depot.Crate", "depot.Barrel"])
     }
 
+    fn a_link_field_without_a_value_keeps_running(kind: &str) -> Test {
+        let pack = |version: &str, default: Option<&str>| -> Test<Vec<Value>> {
+            let mut pack = pack(version, &[]);
+            let mut field = json!({"id": "since", "type": {"kind": kind}});
+            if let (Some(default), Some(field)) = (default, field.as_object_mut()) {
+                let _absent = field.insert("default".to_owned(), json!(default));
+            }
+            found(&mut pack, "demo.Item.entity", "/payload/objectType")?["links"] = json!([
+                {"id": "held", "target": "demo.Item", "properties": [field],
+                 "cardinality": {"from": "many", "required": false, "to": "many"}}
+            ]);
+            Ok(pack)
+        };
+        let unfit = (kind == "integer").then_some("none");
+        let refused = |directory: &tempfile::TempDir, version: &str| -> Test {
+            let told = opened(directory, &pack(version, unfit)?)?.err();
+            let told = told.ok_or("a new field without a value was installed")?;
+            let mut codes = told.diagnostics.iter().map(|told| told.code.as_str());
+            assert!(codes.any(|code| code == LINK_PROPERTY_NEEDS_DEFAULT));
+            Ok(())
+        };
+        refused(&tempfile::tempdir()?, "1.0.0")?;
+        let directory = tempfile::tempdir()?;
+        let installed = pack("1.0.0", unfit)?;
+        stored_as_installed(&directory, &installed)?;
+        drop(said(opened(&directory, &installed)?)?);
+        let other = json!({"name": "demo.Other", "properties": []});
+        drop(said(opened(
+            &directory,
+            &[entity("demo.Other.entity", &other)],
+        )?)?);
+        refused(&directory, "1.0.1")?;
+        drop(said(opened(&directory, &pack("1.0.2", Some("7"))?)?)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_store_with_a_link_field_that_nothing_fills_still_starts() -> Test {
+        norn_testkit::finite::check_oracle(
+            ["text", "integer"],
+            a_link_field_without_a_value_keeps_running,
+        )
+    }
+
     fn a_shared_type_gains_no_marking(mut stored: Vec<Value>) -> Test {
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
+        restore_db(&directory, linked_base_db()?)?;
         let mut held = BTreeSet::from(["depot.private", "depot.sealed"]);
         let marked = "/payload/propertyTypes/0/markings";
         *found(&mut stored, "depot.stamps.entity", marked)? = json!(held);
@@ -1564,9 +1678,10 @@ mod tests {
             assert!(!refusal.explanation.contains(STILL_STARTS));
         }
         let directory = tempfile::tempdir()?;
-        drop(said(opened(&directory, &linked("1.0.0")?)?)?);
+        restore_db(&directory, linked_base_db()?)?;
         let stored = stating("1.0.1", stated)?;
-        stored_as_installed(&directory, &stored)?;
+        let stored_input = stored_as_admitted(&stored)?;
+        stored_in(&directory, stored_input.clone())?;
         let governed = matches!(
             stated,
             Stated::Interface(_) | Stated::Extends(..) | Stated::Law(..)
@@ -1636,7 +1751,7 @@ mod tests {
             matches!(stated, Stated::Law(..)).then_some("depot.Boxed.entity")
         };
         if let Some(broken) = broken {
-            other_types_still_change(&stored, broken)?;
+            other_types_still_change(stored_input, broken)?;
         }
         if matches!(stated, Stated::SharedLinkField) {
             a_shared_type_gains_no_marking(stored)?;
@@ -1677,6 +1792,76 @@ mod tests {
             "the corrected definitions are not final"
         );
         Ok(())
+    }
+
+    fn installs_only_through_the_list(from: usize, number: u16) -> Test {
+        let directory = tempfile::tempdir()?;
+        let good = pack("1.0.0", &[rule("item", "demo.Item")]);
+        let runtime = said(open_at(&directory.path().join("cell.db"), &good)?)?;
+        let owner = LocalActor::owner("owner").attested();
+        let note = format!("demo.Note{number}");
+        let added = [entity(
+            &format!("{note}.entity"),
+            &json!({"name": note, "properties": [{"id": "label", "type": {"kind": "text"}}]}),
+        )];
+        let count = ROUTE_TABLE.len();
+        let again = ROUTE_TABLE
+            .iter()
+            .filter(|route| route.template == crate::cell_definitions::APPLY_PATH);
+        let mut installed = false;
+        for route in ROUTE_TABLE
+            .iter()
+            .cycle()
+            .skip(from)
+            .take(count)
+            .chain(again)
+        {
+            let path = route
+                .template
+                .split('{')
+                .enumerate()
+                .map(|(at, part)| match part.split_once('}') {
+                    Some((_, rest)) if at > 0 => format!("demo.Item{rest}"),
+                    _ => part.to_owned(),
+                })
+                .collect::<String>();
+            let version = said(runtime.active_definitions_version())?;
+            let installs = runtime.installs();
+            let _answer = runtime.dispatch(
+                &HttpRequest {
+                    method: route.method.to_owned(),
+                    path: path.clone(),
+                    query: "orgId=org_demo&environmentId=dev".to_owned(),
+                    headers: BTreeMap::new(),
+                    body: json!({"artifacts": added, "expectedVersion": version}).to_string(),
+                },
+                Some(&owner),
+            );
+            let counted = runtime.installs() != installs;
+            let changed = said(runtime.active_definitions_version())? != version;
+            assert_eq!(counted, changed, "{path}");
+            assert_eq!(
+                counted,
+                path == crate::cell_definitions::APPLY_PATH && !installed,
+                "{path}"
+            );
+            assert!(
+                !counted || installing(route.method, &path).is_some(),
+                "{path}"
+            );
+            installed |= counted;
+        }
+        Ok(())
+    }
+
+    #[hegel::test(crate::hegel_cases(4))]
+    fn only_a_listed_request_installs_definitions(tc: hegel::TestCase) {
+        let from = tc.draw(crate::ints(0, ROUTE_TABLE.len().saturating_sub(1)));
+        let number = tc.draw(crate::ints(0_u16, 999));
+        assert_eq!(
+            installs_only_through_the_list(from, number).map_err(|error| error.to_string()),
+            Ok(())
+        );
     }
 
     #[hegel::test(crate::hegel_cases(16))]

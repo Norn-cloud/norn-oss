@@ -1,10 +1,3 @@
 pub(crate) mod arrow_conv;
-pub mod compose;
-pub mod datafusion;
-pub mod live_introspect;
-pub mod remote;
-pub(crate) mod shared_runtime;
 pub mod snapshot_bus;
-pub mod sql_guard;
-pub mod telemetry;
 pub mod v2_view;

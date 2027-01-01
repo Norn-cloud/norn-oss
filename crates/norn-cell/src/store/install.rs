@@ -1,7 +1,7 @@
 use super::{
     CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, EarlierMarkings,
     HostReader, HostStore, InstalledDefinitionSet, MAIN_WORLD, Model, Receipt, RefCell, SqlEngine,
-    check_returning_types, definition_by_version, definition_event,
+    check_marking_mask_weakening, check_returning_types, definition_by_version, definition_event,
     preflight_marking_definition_changes, preflight_reveal_policy_changes, validate_readmission,
     validate_readmission_transition, verify_admission_receipt,
 };
@@ -62,6 +62,11 @@ impl<E: SqlEngine> HostStore<E> {
         self.read().check_live()?;
         self.conn
             .read_snapshot(|| DefinitionSnapshot::capture(&self.conn, &self.model, context))
+    }
+
+    pub fn snapshot_holds(&self, snapshot: &DefinitionSnapshot) -> Result<bool, CellError> {
+        let now = self.definition_snapshot(&snapshot.context)?;
+        Ok(now == *snapshot)
     }
 }
 
@@ -137,6 +142,9 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .map(|v| active_install(engine, v))
         .transpose()?;
     verify_admission(previous.as_ref(), install)?;
+    let limit = engine.payload_limit();
+    limit.admit(install.input.canonical_set.len())?;
+    limit.admit(install.candidate_model.ddl_sql().len())?;
     let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
     let (candidate, cand_set, prev_set) = (
         install.candidate_model,
@@ -175,6 +183,12 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     if retained.is_none() {
         preflight_marking_definition_changes(previous_model, candidate)?;
         check_returning_types(engine, previous_model, candidate, earlier)?;
+        check_marking_mask_weakening(
+            engine,
+            previous_model,
+            previous_artifacts.as_deref(),
+            &artifacts,
+        )?;
     }
     preflight_reveal_policy_changes(
         engine,

@@ -5,13 +5,14 @@ use serde::{Deserialize, Serialize};
 
 use super::{HostReader, decode_receipts, entry_hash, next, receipt_by_key, to_i64, to_u64};
 use crate::codec::hash_json;
-use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, params};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::store::Receipt;
 use crate::system::{GENESIS_HASH, LEDGER, RECEIPT};
 
 const RECEIPT_COLS: &str = "\"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\"";
 const LEDGER_COLS: &str = "\"seq\", \"commit_seq\", \"world\", \"event\", \"prev_hash\", \"hash\"";
+const LEDGER_PAGE: usize = 64;
 
 macro_rules! ledger_dto {
     ($( $(#[derive($($d:path),+)])? pub struct $n:ident { $( $(#[$fm:meta])* pub $f:ident : $t:ty ),* $(,)? } )*) => {$(
@@ -262,19 +263,35 @@ impl<E: SqlEngine> HostReader<'_, E> {
 
     fn ledger_entries_span_with_pin(
         &self,
-        start_from: u64,
+        (after, ahead): &mut (i64, std::vec::IntoIter<Vec<SqlValue>>),
         count: u64,
         pin: Option<&crate::fork::ForkPin>,
     ) -> Result<Vec<LedgerEntry>, CellError> {
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        let rows = self.conn.query_ref(
-            &format!("SELECT {LEDGER_COLS} FROM \"{LEDGER}\" WHERE \"seq\" >= ?1 ORDER BY \"seq\" LIMIT ?2"),
-            crate::engine::params_ref![to_i64(start_from, "seq")?, to_i64(count, "event count")?],
-        )?;
-        let mut out = Vec::with_capacity(rows.len());
-        for values in rows {
+        let count = usize::try_from(to_i64(count, "event count")?)
+            .map_err(|_large| CellError::Encoding("event count".to_owned()))?;
+        let mut out = Vec::new();
+        let last = crate::export_journal::last_read_together(
+            (LEDGER, "seq"),
+            &["commit_seq", "world", "event", "prev_hash", "hash"],
+            (r#""seq" > ?1"#, "?2"),
+        );
+        while out.len() < count {
+            if ahead.len() == 0 {
+                let wanted = i64::try_from(count.saturating_sub(out.len()).max(LEDGER_PAGE))
+                    .unwrap_or(MAX_SAFE_INTEGER)
+                    .min(crate::export_journal::ROWS_AHEAD.into());
+                let rows = self.conn.query_ref(
+                    &format!("SELECT {LEDGER_COLS} FROM \"{LEDGER}\" WHERE \"seq\" > ?1 AND \"seq\" <= {last} ORDER BY \"seq\""),
+                    crate::engine::params_ref![*after, wanted],
+                )?;
+                if let Some(SqlValue::Integer(last)) = rows.last().and_then(|row| row.first()) {
+                    *after = *last;
+                }
+                *ahead = rows.into_iter();
+            }
+            let Some(values) = ahead.next() else {
+                break;
+            };
             let mut entry = decode_ledger_row(self.conn, values)?;
             verify_entry_hash(&entry, pin)?;
             entry.fork_pin = pin.cloned();
@@ -283,6 +300,36 @@ impl<E: SqlEngine> HostReader<'_, E> {
             out.push(entry);
         }
         Ok(out)
+    }
+
+    pub(crate) fn holds_save(
+        &self,
+        record: &crate::export::ExportRecord,
+    ) -> Result<bool, CellError> {
+        let Some(receipt) = self.receipt_at(record.receipt.body.commit_seq)? else {
+            return Ok(false);
+        };
+        let body = &receipt.body;
+        let before = to_i64(body.first_event_seq, "seq")?.saturating_sub(1);
+        let entries = self.ledger_entries_span_with_pin(
+            &mut (before, Vec::new().into_iter()),
+            body.event_count,
+            body.fork_pin.as_ref(),
+        )?;
+        for request in body.quantity.as_ref().iter().flat_map(|all| &all.0) {
+            crate::quantity::verify_transition_projection(
+                self.conn,
+                &body.world,
+                body.commit_seq,
+                request,
+            )?;
+        }
+        let same = |(held, saved): (&LedgerEntry, &LedgerEntry)| {
+            held.seq == saved.seq && held.hash == saved.hash
+        };
+        Ok(receipt == record.receipt
+            && entries.len() == record.entries.len()
+            && entries.iter().zip(&record.entries).all(same))
     }
 
     fn ledger_range_with(
@@ -398,6 +445,27 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
+    fn receipts_together(&self, after: &mut u64) -> Result<Vec<Receipt>, CellError> {
+        self.check_live()?;
+        let last = crate::export_journal::last_read_together(
+            (RECEIPT, "commit_seq"),
+            &crate::export_journal::RECEIPT_TEXTS,
+            (r#""commit_seq" > ?1"#, "32"),
+        );
+        let rows = self.conn.query_ref(
+            &format!("SELECT {RECEIPT_COLS} FROM \"{RECEIPT}\" WHERE \"commit_seq\" > ?1 AND \"commit_seq\" <= {last} ORDER BY \"commit_seq\""),
+            crate::engine::params_ref![to_i64(*after, "commit_seq")?],
+        )?;
+        let last = match rows.last().and_then(|row| row.first()) {
+            Some(SqlValue::Integer(last)) => Some(*last),
+            _ => None,
+        };
+        let receipts = decode_receipts(self.conn, rows)?;
+        *after = crate::history_selection::decode_high_water(last, MAX_SAFE_INTEGER)
+            .ok_or(CellError::OutOfRange("commit_seq"))?;
+        Ok(receipts)
+    }
+
     pub(crate) fn receipt_stream_from(
         &self,
         checkpoint: u64,
@@ -411,11 +479,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if done {
                 return None;
             }
-            match self.receipts_after(after, 32) {
+            match self.receipts_together(&mut after) {
                 Ok(receipts) => {
-                    if let Some(last) = receipts.last() {
-                        after = last.body.commit_seq;
-                    }
                     done = receipts.is_empty();
                     page = receipts.into();
                     page.pop_front().map(Ok)
@@ -451,7 +516,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         checkpoint: &LedgerHead,
     ) -> Result<(LedgerHead, Option<crate::quantity::FormatBoundary>), CellError> {
-        self.verify_ledger_streaming(checkpoint, None)
+        self.conn
+            .read_snapshot(|| self.verify_ledger_streaming(checkpoint, None))
     }
 
     #[allow(
@@ -507,6 +573,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if base > 0 && self.quantity_boundary.is_none() {
             boundary = crate::quantity::format_boundary(self.conn)?.filter(|b| b.seq <= base);
         }
+        let from = if base == 0 { -1 } else { to_i64(base, "seq")? };
+        let mut ahead = (from, Vec::new().into_iter());
         let mut qty_replay = (base == 0).then(crate::quantity::QuantityReplay::default);
         let (mut expected_seq, mut expected_commit, mut prev) =
             (base, checkpoint.commits, checkpoint.hash.clone());
@@ -554,13 +622,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .first_event_seq
                 .checked_add(body.event_count)
                 .ok_or_else(|| corrupt("event span out of range"))?;
-            let start_from = if expected_seq == 0 {
-                0
-            } else {
-                next(expected_seq, "seq")?
-            };
             let batch_entries = self.ledger_entries_span_with_pin(
-                start_from,
+                &mut ahead,
                 body.event_count,
                 body.fork_pin.as_ref(),
             )?;

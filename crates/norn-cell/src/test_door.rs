@@ -73,8 +73,11 @@ thread_local! {
     static STATEMENTS: Cell<BatchStatements> = Cell::new(BatchStatements::default());
     static EARLIER_DELETION_TYPES: Cell<bool> = const { Cell::new(false) };
     static EARLIER_INSTALL_CHECKS: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_COLUMN_DEFAULTS: Cell<bool> = const { Cell::new(false) };
+    static UNREADABLE_INSTALL: Cell<u64> = const { Cell::new(0) };
     static EARLIER_LINK_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLIER_LINK_MARKINGS: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_GUEST_RECORDS: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Switched {
@@ -97,6 +100,15 @@ impl Drop for Switched {
     }
 }
 
+pub(crate) fn earlier_guest_records() -> bool {
+    EARLIER_GUEST_RECORDS.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_guest_records<T>(write: impl FnOnce() -> T) -> T {
+    let _switched = Switched::to(&EARLIER_GUEST_RECORDS, true);
+    write()
+}
+
 pub(crate) fn earlier_link_markings() -> bool {
     EARLIER_LINK_MARKINGS.with(Cell::get)
 }
@@ -104,6 +116,26 @@ pub(crate) fn earlier_link_markings() -> bool {
 pub(crate) fn with_earlier_link_markings<T>(write: impl FnOnce() -> T) -> T {
     let _switched = Switched::to(&EARLIER_LINK_MARKINGS, true);
     write()
+}
+
+pub(crate) fn earlier_column_defaults() -> bool {
+    EARLIER_COLUMN_DEFAULTS.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_column_defaults<T>(earlier: bool, install: impl FnOnce() -> T) -> T {
+    let _switched = Switched::to(&EARLIER_COLUMN_DEFAULTS, earlier);
+    install()
+}
+
+pub(crate) fn unreadable_install() -> u64 {
+    UNREADABLE_INSTALL.with(Cell::get)
+}
+
+pub(crate) fn with_unreadable_install<T>(version: u64, restore: impl FnOnce() -> T) -> T {
+    let before = UNREADABLE_INSTALL.replace(version);
+    let restored = restore();
+    UNREADABLE_INSTALL.set(before);
+    restored
 }
 
 pub(crate) fn earlier_link_order() -> bool {

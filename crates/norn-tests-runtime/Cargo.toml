@@ -19,7 +19,6 @@ path = "tests/suites.rs"
 [features]
 default = ["native"]
 native = []
-duckdb = []
 
 [dev-dependencies]
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
@@ -29,11 +28,11 @@ norn-authoring = { path = "../norn-authoring" }
 norn-authz = { path = "../norn-authz" }
 norn-cell = { path = "../norn-cell", features = ["native", "fault-injection", "counters"] }
 norn-checker = { path = "../norn-checker" }
+norn-core = { path = "../norn-core" }
 norn-ir = { path = "../norn-ir" }
 norn-kernel = { path = "../norn-kernel" }
-norn-olap-datafusion = { path = "../norn-olap-datafusion", features = ["fault-injection"] }
+norn-olap-datafusion = { path = "../norn-olap-datafusion" }
 norn-testkit = { path = "../norn-testkit" }
-parquet = { version = "59.3.3", default-features = false, features = ["snap", "json"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 sha2 = "0.10.9"

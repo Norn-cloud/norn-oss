@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::{LinkChange, MAIN_WORLD, Model, SqliteCell, StoreOptions};
-use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ObjectTypeName, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::{preflight_action, v2_exec::V2Policy};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial,
@@ -24,10 +24,18 @@ use crate::carried_markings::Failure;
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::query_support::governed::commit_owned;
 
+#[path = "optional_created.rs"]
+mod created;
+#[path = "optional_decided.rs"]
+mod decided;
 #[path = "optional_effects.rs"]
 mod effects;
+#[path = "optional_fits.rs"]
+mod fits;
 #[path = "optional_moves.rs"]
 mod moves;
+#[path = "optional_presence.rs"]
+mod presence;
 #[path = "optional_sources.rs"]
 mod sources;
 
@@ -64,6 +72,7 @@ enum End {
     OwnEmpty(&'static str),
     EmptyAt(usize),
     GoneAt(usize),
+    Apart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,11 +222,14 @@ impl Asked {
     }
 }
 
+type Judged = Option<&'static [&'static str]>;
+
 struct Caller<'a> {
     policy: &'a V2Policy,
     holds: &'a [&'a str],
     cleared: bool,
     releases: bool,
+    judged: Judged,
 }
 
 impl ActionAuthorizer for Caller<'_> {
@@ -239,6 +251,16 @@ impl ActionAuthorizer for Caller<'_> {
     fn opens_outcome(&self) -> bool {
         true
     }
+    fn judged_fields(
+        &self,
+        _: Option<&ActionRoot>,
+        _: &ObjectTypeName,
+    ) -> Option<BTreeSet<String>> {
+        self.judged.map(|named| {
+            let named = named.iter().map(|field| (*field).to_owned());
+            named.collect()
+        })
+    }
     fn declassifies_marking(&self, _: &str, marking: &str) -> bool {
         self.releases && self.holds.contains(&marking)
     }
@@ -255,9 +277,12 @@ struct Yard {
     untouched: bool,
     stored: PathBuf,
     holds: &'static [&'static str],
+    judged: Judged,
+    shown_before: SeenRecords,
 }
 
 const ROUNDS: usize = 360;
+const FEW: usize = 8;
 
 fn linked(kind: &str, link: &str, source: &str, target: (&str, String)) -> LinkChange {
     LinkChange::Add {
@@ -291,10 +316,13 @@ fn lose_targets(engine: &NativeEngine, gone: Vec<(&str, String)>) -> Result<(), 
     Ok(())
 }
 
+const fn cold(end: &End) -> bool {
+    matches!(end, End::Cold | End::ColdEmpty)
+}
+
 impl Yard {
     fn on(stored: &Path, ends: &[End], held: Held) -> Result<Self, Failure> {
         let marked = base()?;
-        let cold = |end: &End| matches!(end, End::Cold | End::ColdEmpty);
         let marked = ends.iter().any(cold).then_some(marked.as_slice());
         Self::with(stored, ends, held, (&unmarked(base()?)?, marked))
     }
@@ -305,7 +333,7 @@ impl Yard {
         held: Held,
         (plain, marked): (&[Value], Option<&[Value]>),
     ) -> Result<Self, Failure> {
-        let open = || NativeEngine::open(stored, StoreOptions::default());
+        let open = || NativeEngine::open_unsynced(stored, StoreOptions::default());
         let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(plain))?;
         let next = moves::Next::default();
         let engine = moves::Moving::new(open()?, &next);
@@ -320,17 +348,14 @@ impl Yard {
             batch.writes.push(put_row(PURSE, purse, held));
         }
         for (kind, end) in ends.iter().enumerate() {
-            let own = match end {
-                End::Own(shelf) | End::OwnEmpty(shelf) => Some(*shelf),
-                End::Filled | End::Cold | End::ColdEmpty | End::EmptyAt(_) | End::GoneAt(_) => None,
+            let own = if let End::Own(shelf) | End::OwnEmpty(shelf) = end {
+                Some(*shelf)
+            } else {
+                None
             };
             let [bay, slot, last] = ["bay", "slot", "last"].map(|name| format!("{name}{kind}"));
-            let shelf = match end {
-                End::Cold | End::ColdEmpty => COLD,
-                End::Filled | End::Own(_) | End::OwnEmpty(_) | End::EmptyAt(_) | End::GoneAt(_) => {
-                    own.unwrap_or(BAY)
-                }
-            };
+            let otherwise = if cold(end) { COLD } else { BAY };
+            let shelf = own.unwrap_or(otherwise);
             batch.writes.push(put_row(shelf, &bay, code(0)));
             batch.writes.push(put_row(SLOT, &slot, code(1)));
             batch.writes.push(put_row(SLOT, &last, code(2)));
@@ -351,14 +376,16 @@ impl Yard {
                 let from = [format!("case{kind}-%"), bay.clone()][*at].clone();
                 gone.push((["bay", "slot"][*at], from));
             }
-            for round in 0..ROUNDS {
+            let apart = *end == End::Apart;
+            let rounds = if apart { FEW } else { ROUNDS };
+            for round in 0..rounds {
                 let case = format!("case{kind}-{round}");
                 batch.writes.push(put_row(
                     CASE,
                     &case,
-                    [("label", "held".into()), ("seen", false.into())],
+                    [("label", "held".into()), ("seen", apart.into())],
                 ));
-                if *end != End::EmptyAt(0) {
+                if !matches!(end, End::EmptyAt(0) | End::Apart) {
                     let to = (shelf, bay.clone());
                     batch.links.push(linked(CASE, "bay", &case, to));
                 }
@@ -403,6 +430,8 @@ impl Yard {
             untouched: true,
             stored: stored.to_owned(),
             holds: &effects::BOTH,
+            judged: Some(&[]),
+            shown_before: SeenRecords::NotGiven,
         })
     }
 
@@ -485,7 +514,7 @@ impl Yard {
                 consumes: None,
             },
             trace: None,
-            seen: SeenRecords::NotGiven,
+            seen: self.shown_before.clone(),
         };
         self.cell.advance_to(now);
         let model = self.cell.owner().model().clone();
@@ -495,6 +524,7 @@ impl Yard {
             holds: self.holds,
             cleared,
             releases,
+            judged: self.judged,
         };
         let before = self.cell.owner().read().head_commit_seq()?;
         let changes = self.next.ready();

@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs"
 import { join } from "node:path"
-import { mbxBypassWarnings, mbxRemoteCacheWarning, readCompilerSessions } from "./affected.ts"
+import { NATIVE_TEST_SHARDS, isNativeTestShardGroup, mbxBypassWarnings, mbxRemoteCacheWarning, readCompilerSessions } from "./affected.ts"
 import {
   type AppError,
   Effect,
@@ -48,6 +48,29 @@ export function stripMbxIncompatibleRustflags(flags: string): string {
     kept.push(token)
   }
   return kept.join(" ")
+}
+
+export function mbxNamespaceForGroup(requestedGroup: string, targets: readonly string[]): string {
+  if (
+    requestedGroup === "checks-lint" ||
+    requestedGroup === "checks-runtime"
+  ) {
+    return "norn-oss-checks"
+  }
+  if (requestedGroup === "native-tests" || isNativeTestShardGroup(requestedGroup)) {
+    return "norn-oss-native-2"
+  }
+  if (requestedGroup === "native-aux") {
+    return "norn-oss-native-aux"
+  }
+  if (
+    requestedGroup === "native-2" &&
+    targets.length > 0 &&
+    targets.every(t => t !== "rust:tests-2" && t !== "scripts:native-2")
+  ) {
+    return "norn-oss-native-aux"
+  }
+  return `norn-oss-${requestedGroup}`
 }
 
 function isDir(path: string): boolean {
@@ -119,9 +142,16 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
     const cpus = cpuCount(env)
 
     let group = requestedGroup
-    if (group === "checks-lint" || group === "checks-runtime" || group === "checks-cell") {
+    if (
+      group === "checks-lint" ||
+      group === "checks-runtime"
+    ) {
       group = "checks"
-    } else if (group === "native-tests" || group === "native-aux") {
+    } else if (group === "native-tests") {
+      group = "native-2"
+    } else if (isNativeTestShardGroup(group)) {
+      const shardIndex = (NATIVE_TEST_SHARDS as readonly string[]).indexOf(group) + 1
+      env.NORN_NEXTEST_SHARD = `${shardIndex}/${NATIVE_TEST_SHARDS.length}`
       group = "native-2"
     }
 
@@ -149,7 +179,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
       )
     }
 
-    if (group === "native-2" && !env.NORN_FEATURES_KEY) {
+    if ((group === "native-2" || group === "native-aux") && !env.NORN_FEATURES_KEY) {
       const keyRes = yield* runChecked(["bun", "scripts/ci/features.ts", "--key"], { cwd: root, env })
       env.NORN_FEATURES_KEY = keyRes.stdout.trim()
     }
@@ -169,19 +199,23 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
     if (profile === "hosted" || profile === "warm") {
       if (cpus <= 2 && group !== "core") {
         env.MOON_CONCURRENCY = env.MOON_CONCURRENCY || "1"
-      } else if (cpus <= 4 && (group === "checks" || group === "native-2")) {
+      } else if (cpus <= 4 && (group === "checks" || group === "native-2" || group === "native-aux")) {
         env.MOON_CONCURRENCY = env.MOON_CONCURRENCY || "2"
       }
       let auxJobs = cpus < 2 ? 1 : Math.floor(cpus / 2)
       const targetStr = targets.join(" ")
       if (
         targetStr === "rust:clippy" ||
+        targetStr === "wasm:target" ||
         targetStr === "rust:features" ||
-        targetStr === "rivet-rust:check"
+        targetStr === "rivet-rust:check" ||
+        (targets.length > 0 && targets.every(t => t === "rust:clippy" || t === "guard:clippy"))
       ) {
         auxJobs = cpus
       } else if (requestedGroup === "native-aux" && cpus >= 6) {
         auxJobs = cpus - 2
+      } else if (requestedGroup === "native-aux" && cpus >= 4) {
+        auxJobs = cpus - 1
       }
       if (env.MOON_CONCURRENCY === "1") {
         auxJobs = cpus
@@ -225,7 +259,7 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
     if ((mbxHasRemote || isDir(mbxCacheDir)) && which("mbx", env)) {
       if (mbxHasRemote) {
         env.MBX_REMOTE_URL = `s3://${env.NORN_MBX_BUCKET!}/mbx-oss`
-        env.MBX_REMOTE_NAMESPACE = `norn-oss-${group}`
+        env.MBX_REMOTE_NAMESPACE = mbxNamespaceForGroup(requestedGroup, targets)
         env.MBX_REMOTE_MODE = env.NORN_MBX_MODE || "read-only"
         env.MBX_REMOTE_S3_ENDPOINT = env.NORN_MBX_ENDPOINT!
         env.MBX_REMOTE_S3_REGION = "auto"
@@ -268,7 +302,8 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
 
     const runMoon = (moonArgs: readonly string[]): Effect.Effect<number, AppError> => {
       const needsReports = Boolean(
-        (env.GITHUB_STEP_SUMMARY || mbxActive) && (group === "checks" || group === "native-1" || group === "native-2"),
+        (env.GITHUB_STEP_SUMMARY || mbxActive) &&
+          (group === "checks" || group === "native-1" || group === "native-2" || group === "native-aux"),
       )
       const execute = (reportsDir: string | undefined): Effect.Effect<number, AppError> =>
         Effect.gen(function* () {

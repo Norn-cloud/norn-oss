@@ -1,6 +1,8 @@
 #![deny(clippy::disallowed_types)]
 
 pub mod admission_analysis;
+pub mod admitted_world;
+mod admitted_world_core;
 pub mod agent;
 pub mod answerable;
 pub mod artifact_set;
@@ -9,7 +11,6 @@ pub mod carried_markings;
 pub mod codes;
 pub mod connector_path;
 pub mod consumption;
-pub(crate) mod core_expr;
 pub mod decision;
 mod diagnostic;
 pub(crate) mod engine_release;
@@ -30,9 +31,11 @@ pub mod graph;
 pub mod ifc;
 pub(crate) mod incremental;
 mod inheritance;
+pub mod inherited_rules;
 pub mod interfaces;
 pub mod jdm_profile;
 pub mod join_graph;
+pub mod judged_fields;
 pub mod labels;
 pub mod law_honesty;
 pub mod lcwa;
@@ -69,6 +72,12 @@ pub mod v2_ext;
 mod v2_mc;
 mod webhook_binding;
 
+pub use admitted_world::{
+    AdmittedAction, AdmittedActionRule, AdmittedViewPlan, AdmittedWorld, AdmittedWorldError,
+    AdmittedWorldKey, EffectiveObjectMarkings, MakerBinding, ObservationIngress, OwnershipContract,
+    ViewIfcTier, ViewPlanError, ViewWithheldReason, WithheldView, admit_view_plan, admit_world,
+    admit_world_over_installed,
+};
 pub use agent::{AgentContext, check_agent};
 pub use answerable::{
     ANSWERABLE_FORMAT, AnswerabilityBlocker, AnswerabilityContext, AnswerabilityReport,

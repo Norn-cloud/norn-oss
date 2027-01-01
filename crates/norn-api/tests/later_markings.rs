@@ -7,17 +7,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
 use norn_cell::engine::{NativeEngine, SqlEngine};
-use norn_cell::{CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD, MarkingReveal, StoreOptions};
+use norn_cell::{
+    CommitBatch, FactWriteRow, HostStore, LinkChange, MAIN_WORLD, MarkingReveal, StoreOptions,
+};
 use serde_json::{Value, json};
 
-use crate::carried_markings::{Failure, filled, holds, kept, opened, settled};
+use crate::carried_markings::{Failure, filled, holds, kept, opened, settled, template_db};
 use crate::cell_fixture::{demo_scope, put_row, writes};
-use crate::query_support::governed::commit_owned;
+use crate::query_support::governed::{Governed, commit_on};
 use crate::store_answers::faulty;
 
 const FIRST: &str = "sample.first";
@@ -331,11 +334,40 @@ fn without_cost(documents: &[Value]) -> Result<Vec<Value>, Failure> {
     Ok(left)
 }
 
+fn plain_db() -> Result<&'static [u8], Failure> {
+    static DB: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+    match DB.get_or_init(|| {
+        template_db(|path| opened(path, &documents(None)?)).map_err(|error| error.to_string())
+    }) {
+        Ok(bytes) => Ok(bytes.as_slice()),
+        Err(error) => Err(error.as_str().into()),
+    }
+}
+
+fn gold_db() -> Result<&'static [u8], Failure> {
+    static DB: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+    match DB.get_or_init(|| {
+        template_db(|path| opened(path, &with_gold(documents(None)?)?))
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(bytes) => Ok(bytes.as_slice()),
+        Err(error) => Err(error.as_str().into()),
+    }
+}
+
+fn governed(stored: &Path) -> Result<Governed<NativeEngine>, Failure> {
+    Ok(Governed::new(
+        kept(stored)?,
+        demo_scope().key(),
+        |command| command.payload.clone(),
+    )?)
+}
+
 fn returned(place: Place, cost: i64, used: bool) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("sample.sqlite");
     let marked = documents(Some(place))?;
-    drop(opened(&stored, &documents(None)?)?);
+    std::fs::write(&stored, plain_db()?)?;
     if used {
         filled(&stored, &[], &card(cost, 10))?;
     }
@@ -476,7 +508,7 @@ fn a_plan_names_the_fields_that_may_hold_marked_values(tc: hegel::TestCase) {
 
 #[cfg(feature = "native")]
 fn forget(stored: &Path, lost: i64) -> Result<(), Failure> {
-    NativeEngine::open(stored, StoreOptions::default())?.execute(
+    NativeEngine::open_unsynced(stored, StoreOptions::default())?.execute(
         r#"DELETE FROM "_norn_export_journal" WHERE "commit_seq" IN (SELECT "commit_seq"
             FROM "_norn_export_journal" ORDER BY "commit_seq" DESC LIMIT ?1)"#,
         &[lost.into()],
@@ -586,7 +618,7 @@ fn listed_again(
     undeclared: &BTreeSet<&str>,
     [saved, lost]: [bool; 2],
 ) -> Result<usize, Failure> {
-    use norn_cell::{DroppedMarking, HostStore};
+    use norn_cell::DroppedMarking;
 
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("sample.sqlite");
@@ -856,20 +888,21 @@ fn step(tc: &hegel::TestCase) -> Step {
 }
 
 fn marked_fields(
-    stored: &Path,
+    store: &HostStore<NativeEngine>,
     (object_type, id): (&str, &str),
 ) -> Result<BTreeMap<String, Vec<String>>, Failure> {
-    let found =
-        kept(stored)?
-            .read()
-            .field_and_occurrence_markings(MAIN_WORLD, object_type, id, None)?;
+    let found = store
+        .read()
+        .field_and_occurrence_markings(MAIN_WORLD, object_type, id, None)?;
     let mut fields = found.map_or_default(|(fields, _whole)| fields);
     fields.retain(|_field, labels| !labels.is_empty());
     Ok(fields)
 }
 
-fn unmarked(stored: &Path, records: impl Iterator<Item = Name>) -> Result<Records, Failure> {
-    let store = kept(stored)?;
+fn unmarked(
+    store: &HostStore<NativeEngine>,
+    records: impl Iterator<Item = Name>,
+) -> Result<Records, Failure> {
     let mut free = Records::new();
     for (object_type, id) in records {
         let (fields, whole) = store
@@ -883,24 +916,29 @@ fn unmarked(stored: &Path, records: impl Iterator<Item = Name>) -> Result<Record
     Ok(free)
 }
 
-fn release(stored: &Path, at: usize, later: bool) -> Result<bool, Failure> {
+fn release(
+    store: &HostStore<NativeEngine>,
+    stored: &Path,
+    at: usize,
+    later: bool,
+) -> Result<bool, Failure> {
     let (object_type, id) = RECORDS[at];
     let usual = if matches!(object_type, NOTE | SCAN) {
         "graph"
     } else {
         "cost"
     };
-    let fields = marked_fields(stored, RECORDS[at])?;
+    let fields = marked_fields(store, RECORDS[at])?;
     let Some((property, held)) = fields
         .get_key_value(usual)
         .or_else(|| fields.first_key_value())
     else {
         return Ok(false);
     };
-    let version = kept(stored)?.read().version(MAIN_WORLD, object_type, id)?;
+    let version = store.read().version(MAIN_WORLD, object_type, id)?;
     let held = json!(held).to_string();
     let version = i64::try_from(version)?;
-    let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     for lifted in include_str!("fixtures/release_marking.sql").split(';') {
         engine.execute(
             lifted,
@@ -913,7 +951,7 @@ fn release(stored: &Path, at: usize, later: bool) -> Result<bool, Failure> {
             ],
         )?;
     }
-    let left = marked_fields(stored, RECORDS[at])?;
+    let left = marked_fields(store, RECORDS[at])?;
     assert!(
         later || !left.contains_key(property),
         "{object_type} {id} {left:?}"
@@ -938,7 +976,7 @@ fn call(actor: &str, at: usize, turn: u64) -> Result<FactWriteRow, Failure> {
 fn damage(stored: &Path, (at, version): (usize, u64)) -> Result<(), Failure> {
     let (object_type, id) = RECORDS[at];
     let version = i64::try_from(version)?;
-    NativeEngine::open(stored, StoreOptions::default())?.execute(
+    NativeEngine::open_unsynced(stored, StoreOptions::default())?.execute(
         "UPDATE _norn_fact_values SET hash='damaged' WHERE world='main' AND object_type=?1 AND id=?2 AND version=?3",
         &[object_type.into(), id.into(), version.into()],
     )?;
@@ -1038,8 +1076,7 @@ fn linked(present: bool) -> LinkChange {
     }
 }
 
-fn reads_a_marking(stored: &Path, batch: &CommitBatch) -> Result<bool, Failure> {
-    let store = kept(stored)?;
+fn reads_a_marking(store: &HostStore<NativeEngine>, batch: &CommitBatch) -> Result<bool, Failure> {
     let reader = store.read();
     let marked = |(object_type, id): (&str, &str), whole: bool| -> Result<bool, Failure> {
         let version = reader.version(MAIN_WORLD, object_type, id)?;
@@ -1075,12 +1112,16 @@ fn reads_a_marking(stored: &Path, batch: &CommitBatch) -> Result<bool, Failure> 
     Ok(false)
 }
 
-fn link_is_open(stored: &Path, batch: &mut CommitBatch, present: bool) -> Result<bool, Failure> {
+fn link_is_open(
+    cell: &mut Governed<NativeEngine>,
+    batch: &mut CommitBatch,
+    present: bool,
+) -> Result<bool, Failure> {
     batch.links = vec![linked(present)];
-    if !reads_a_marking(stored, batch)? {
+    if !reads_a_marking(cell.owner(), batch)? {
         return Ok(true);
     }
-    let refused = commit_owned(kept(stored)?, batch)
+    let refused = commit_on(cell, batch)
         .err()
         .ok_or("a link was saved from marked data")?
         .to_string();
@@ -1089,14 +1130,18 @@ fn link_is_open(stored: &Path, batch: &mut CommitBatch, present: bool) -> Result
     Ok(false)
 }
 
-fn mark_the_action(stored: &Path, batch: &CommitBatch, label: &str) -> Result<(), Failure> {
+fn mark_the_action(
+    store: &HostStore<NativeEngine>,
+    stored: &Path,
+    batch: &CommitBatch,
+    label: &str,
+) -> Result<(), Failure> {
     let call = norn_kernel::ACTION_CALL_TYPE;
     let mut written = batch.writes.iter().map(FactWriteRow::target);
     let Some((_, key)) = written.find(|(object_type, _)| *object_type == call) else {
         return Ok(());
     };
     let labels = || -> Result<BTreeSet<String>, Failure> {
-        let store = kept(stored)?;
         let found = store
             .read()
             .fact_occurrence_markings(MAIN_WORLD, call, key, Some(1))?;
@@ -1106,7 +1151,7 @@ fn mark_the_action(stored: &Path, batch: &CommitBatch, label: &str) -> Result<()
     let first = i64::from(held.is_empty());
     held.insert(label.to_owned());
     let all = json!(held).to_string();
-    let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
     for (sql, value) in [
         (
             "INSERT OR IGNORE INTO _norn_marking_subject (world, object_type, id) SELECT world, object_type, id FROM _norn_marking_snapshot WHERE object_type=?1 AND id=?2 AND is_current=1 AND ?3<>''",
@@ -1138,17 +1183,42 @@ struct Lived {
     removed: Records,
     saved: Records,
     plain: Records,
+    open: Records,
     marked: Option<Place>,
     beside: BTreeMap<u64, Beside>,
 }
 
-fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, Failure> {
-    drop(opened(stored, &with_gold(documents(None)?)?)?);
+fn save_rows(
+    rows: &[(usize, u8, Option<i64>)],
+    by: Option<&str>,
+    removed: &Records,
+    time: u64,
+) -> Result<Vec<FactWriteRow>, Failure> {
+    let rows: BTreeMap<usize, FactWriteRow> = rows
+        .iter()
+        .filter(|(at, ..)| !removed.contains(&RECORDS[*at]))
+        .map(|(at, label, cost)| (*at, row(*at, *label, *cost)))
+        .collect();
+    let first = rows.keys().next().copied();
+    let mut rows: Vec<FactWriteRow> = rows.into_values().collect();
+    if let (Some(by), Some(first)) = (by, first) {
+        rows.push(call(by, first, time)?);
+    }
+    Ok(rows)
+}
+
+fn lived(stored: &Path, steps: &[(u64, bool, Step)], labelled: bool) -> Result<Lived, Failure> {
+    std::fs::write(stored, gold_db()?)?;
+    let mut cell = governed(stored)?;
     let mut time = DEFAULT_LOCAL_CLOCK_MS;
     let (mut released, mut removed, mut marked) = (BTreeSet::new(), BTreeSet::new(), None);
     let (mut saved, mut plain) = (BTreeSet::new(), BTreeSet::new());
     let (mut joined, mut told) = (false, BTreeMap::new());
-    for (days, step) in steps {
+    for (days, reopen, step) in steps {
+        if *reopen {
+            drop(cell);
+            cell = governed(stored)?;
+        }
         time = time
             .saturating_add(days.saturating_mul(DAY_MS))
             .saturating_add(1);
@@ -1156,17 +1226,7 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
         let commits: Vec<Vec<FactWriteRow>> = match step {
             Step::Save(rows, by, others) => {
                 beside = *others;
-                let rows: BTreeMap<usize, FactWriteRow> = rows
-                    .iter()
-                    .filter(|(at, ..)| !removed.contains(&RECORDS[*at]))
-                    .map(|(at, label, cost)| (*at, row(*at, *label, *cost)))
-                    .collect();
-                let first = rows.keys().next().copied();
-                let mut rows: Vec<FactWriteRow> = rows.into_values().collect();
-                if let (Some(by), Some(first)) = (by, first) {
-                    rows.push(call(by, first, time)?);
-                }
-                vec![rows]
+                vec![save_rows(rows, *by, &removed, time)?]
             }
             Step::Rewrite(at, _) if removed.contains(&RECORDS[*at]) => continue,
             Step::Rewrite(at, times) => (0..*times)
@@ -1175,8 +1235,7 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
             Step::Remove(at) if joined && [LINKED.0, LINKED.1].contains(&RECORDS[*at]) => continue,
             Step::Remove(at) => {
                 let (object_type, id) = RECORDS[*at];
-                let store = kept(stored)?;
-                let found = store.read().object(MAIN_WORLD, object_type, id)?;
+                let found = cell.owner().read().object(MAIN_WORLD, object_type, id)?;
                 if found.is_none() {
                     continue;
                 }
@@ -1187,20 +1246,21 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
                 }]]
             }
             Step::Release(at) => {
-                if release(stored, *at, marked.is_some())? {
+                if release(cell.owner(), stored, *at, marked.is_some())? {
                     released.insert(RECORDS[*at]);
                 }
                 continue;
             }
             Step::Mark(_) if marked.is_some() => continue,
             Step::Mark(place) => {
+                drop(cell);
                 drop(opened(stored, &with_gold(documents(Some(*place))?)?)?);
+                cell = governed(stored)?;
                 time = time.saturating_add(5_000);
                 marked = Some(*place);
                 continue;
             }
         };
-        let mut store = kept(stored)?;
         for rows in commits.into_iter().filter(|rows| !rows.is_empty()) {
             released.retain(|record| rows.iter().all(|row| row.target() != *record));
             beside.link &= [LINKED.0, LINKED.1]
@@ -1222,26 +1282,29 @@ fn lived(stored: &Path, steps: &[(u64, Step)], labelled: bool) -> Result<Lived, 
             }
             time = time.saturating_add(1);
             let mut batch = writes(demo_scope().key(), time, rows);
-            beside.link = beside.link && link_is_open(stored, &mut batch, !joined)?;
+            beside.link = beside.link && link_is_open(&mut cell, &mut batch, !joined)?;
             joined ^= beside.link;
             told.insert(time, beside);
-            (store, _) = commit_owned(store, &batch)?;
+            commit_on(&mut cell, &batch)?;
             if let Some(label) = beside.label.filter(|_label| labelled) {
-                mark_the_action(stored, &batch, label)?;
+                mark_the_action(cell.owner(), stored, &batch, label)?;
             }
         }
     }
+    drop(cell.owner().read().receipts()?);
+    let open = unmarked(cell.owner(), saved.difference(&removed).copied())?;
     Ok(Lived {
         released,
         removed,
         saved,
         plain,
+        open,
         marked,
         beside: told,
     })
 }
 
-fn feeds_agree(steps: &[(u64, Step)], asked: &Asked) -> Result<(), Failure> {
+fn feeds_agree(steps: &[(u64, bool, Step)], asked: &Asked) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("feed.sqlite");
     let Lived {
@@ -1249,10 +1312,10 @@ fn feeds_agree(steps: &[(u64, Step)], asked: &Asked) -> Result<(), Failure> {
         removed,
         saved,
         plain,
+        open,
         marked,
         ..
     } = lived(&stored, steps, true)?;
-    let open = unmarked(&stored, saved.difference(&removed).copied())?;
     let mut costly = open
         .iter()
         .filter(|record| [CARD, GOLD].contains(&record.0));
@@ -1340,8 +1403,14 @@ fn feeds_agree(steps: &[(u64, Step)], asked: &Asked) -> Result<(), Failure> {
 
 #[hegel::test(crate::hegel_cases(48))]
 fn the_feed_is_the_feeds_of_its_records_put_together(tc: hegel::TestCase) {
-    let steps: Vec<(u64, Step)> = (0..tc.draw(crate::ints(2_usize, 9)))
-        .map(|_| (tc.draw(crate::ints(0_u64, 1)), step(&tc)))
+    let steps: Vec<(u64, bool, Step)> = (0..tc.draw(crate::ints(2_usize, 9)))
+        .map(|_| {
+            (
+                tc.draw(crate::ints(0_u64, 1)),
+                tc.draw(gs::booleans()),
+                step(&tc),
+            )
+        })
         .collect();
     let bounds = [(); 2].map(|()| {
         let bounded = tc.draw(crate::ints(0_u8, 3)) == 0;
@@ -1383,7 +1452,7 @@ fn unnamed(entry: &Value, beside: &BTreeMap<u64, Beside>, reader: &str) -> Resul
 }
 
 fn only_hidden_names_are_missing(
-    (steps, opening): (&[(u64, Step)], bool),
+    (steps, opening): (&[(u64, bool, Step)], bool),
     limit: usize,
 ) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
@@ -1431,11 +1500,23 @@ fn a_marked_action_record_hides_only_its_name_from_those_it_is_closed_to(tc: heg
         };
         let by = tc.draw(gs::sampled_from(vec!["kim", "lee"]));
         let ends = vec![end(LINKED.0), end(LINKED.1)];
-        steps.push((0, Step::Save(ends, None, Beside::default())));
-        steps.push((0, Step::Save(vec![end(LINKED.0)], Some(by), beside)));
+        steps.push((
+            0,
+            tc.draw(gs::booleans()),
+            Step::Save(ends, None, Beside::default()),
+        ));
+        steps.push((
+            0,
+            tc.draw(gs::booleans()),
+            Step::Save(vec![end(LINKED.0)], Some(by), beside),
+        ));
     }
     for _ in 0..tc.draw(crate::ints(2_usize, 7)) {
-        steps.push((tc.draw(crate::ints(0_u64, 1)), step(&tc)));
+        steps.push((
+            tc.draw(crate::ints(0_u64, 1)),
+            tc.draw(gs::booleans()),
+            step(&tc),
+        ));
     }
     let limit = tc.draw(crate::ints(1_usize, 5));
     assert_eq!(
@@ -1445,13 +1526,13 @@ fn a_marked_action_record_hides_only_its_name_from_those_it_is_closed_to(tc: heg
     );
 }
 
-fn a_failed_read_closes_one_entry(steps: &[(u64, Step)]) -> Result<(), Failure> {
+fn a_failed_read_closes_one_entry(steps: &[(u64, bool, Step)]) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("feed.sqlite");
     let saves = lived(&stored, steps, true)?.beside;
     assert_eq!(saves.len(), steps.len());
     let mut taken = BTreeMap::new();
-    for (at, (_days, step)) in saves.into_keys().zip(steps) {
+    for (at, (_days, _reopen, step)) in saves.into_keys().zip(steps) {
         let Step::Save(rows, by, _beside) = step else {
             return Err("only saves".into());
         };
@@ -1505,7 +1586,7 @@ fn a_failed_read_closes_one_entry(steps: &[(u64, Step)]) -> Result<(), Failure> 
 
 #[hegel::test(crate::hegel_cases(16))]
 fn a_failed_read_of_an_action_record_is_not_remembered(tc: hegel::TestCase) {
-    let steps: Vec<(u64, Step)> = (0..tc.draw(crate::ints(1_usize, 3)))
+    let steps: Vec<(u64, bool, Step)> = (0..tc.draw(crate::ints(1_usize, 3)))
         .map(|_| {
             let first = tc.draw(crate::ints(0_usize, 4));
             let more = tc.draw(crate::ints(1_usize, 2));
@@ -1518,7 +1599,8 @@ fn a_failed_read_of_an_action_record_is_not_remembered(tc: hegel::TestCase) {
             };
             let by = tc.draw(gs::sampled_from(vec!["kim", "lee"]));
             let days = tc.draw(crate::ints(0_u64, 1));
-            (days, Step::Save(rows, Some(by), beside))
+            let reopen = tc.draw(gs::booleans());
+            (days, reopen, Step::Save(rows, Some(by), beside))
         })
         .collect();
     assert_eq!(

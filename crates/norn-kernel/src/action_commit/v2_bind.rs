@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
+use norn_checker::v2_ext::made_links::made_links;
 use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
 use norn_ir::function::Digest;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
@@ -138,7 +139,25 @@ impl<'a> Gate<'a> {
         if row.mode == BindingMode::Produce {
             return Ok(());
         }
-        self.admit(&row.name, &row.key, row.state.values.as_ref())
+        self.admit(&row.name, &row.key, self.judged(row))
+    }
+
+    pub(super) fn reads(&self, target: &FactKey) -> Option<BTreeSet<String>> {
+        self.authorizer.judged_fields(None, &target.object_type)
+    }
+
+    pub(super) fn judged<'b>(&self, row: &'b Bound) -> Option<&'b JsonObject> {
+        if self.primary == Some(row.name.as_str()) {
+            self.acted_on(row)
+        } else {
+            row.state.judged(self.reads(&row.key))
+        }
+    }
+
+    pub(super) fn acted_on<'b>(&self, row: &'b Bound) -> Option<&'b JsonObject> {
+        let action = Some(self.call.action);
+        let fields = self.authorizer.judged_fields(action, &row.key.object_type);
+        row.state.judged(fields)
     }
 
     pub(super) fn admit_created<'b, X>(
@@ -148,7 +167,7 @@ impl<'a> Gate<'a> {
         bound
             .into_iter()
             .filter(|row| row.state.exists() && row.mode == BindingMode::Produce)
-            .try_for_each(|row| self.admit(&row.name, &row.key, row.state.values.as_ref()))
+            .try_for_each(|row| self.admit(&row.name, &row.key, self.judged(row)))
     }
 
     pub(super) fn admit_creator<X>(&self, target: &FactKey) -> Result<(), Refused<X>> {
@@ -252,7 +271,7 @@ fn bind<H: CellHost + ?Sized>(
         crate::check_fact_key_identity(&key).map_err(|error| {
             ActionRefusal::Decision(crate::decision_commit::DecisionRefusal::from_commit(error))
         })?;
-        let state = host.load(&key).map_err(super::super::host_failure)?;
+        let state = host.load(&key).map_err(super::super::host_failure)?.into();
         let row = Bound {
             name: binding.name.clone(),
             mode: binding.mode,
@@ -289,6 +308,14 @@ pub(super) fn bind_attempt<H: CellHost + ?Sized>(
     (record_key, today): (&FactKey, Date),
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<SeriesBind<H::Error>, Refused<H::Error>> {
+    if let Some(binding) = decl.contract.bindings.iter().find(|binding| {
+        binding.mode == BindingMode::Produce
+            && ids
+                .get(&binding.name)
+                .is_some_and(|id| norn_ir::canonical::nfc(id) != *id)
+    }) {
+        return Err(invalid(&format!("ids.{}", binding.name)));
+    }
     if has_series {
         bind_with_series(
             host,
@@ -427,11 +454,10 @@ pub(super) fn record<X>(
     delta: &ClaimDelta,
 ) -> Result<ActionCallRecord, Refused<X>> {
     let row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
-    let status = |values: Option<&JsonObject>| match values.and_then(|v| v.get("status")) {
+    let from = match row.state.carried().and_then(|held| held.get("status")) {
         Some(RuntimeValue::String(text)) => text.clone(),
         Some(_) | None => String::new(),
     };
-    let from = status(row.state.values.as_ref());
     let to = decl
         .writes
         .iter()
@@ -616,7 +642,7 @@ fn allocate_series_slots<H: CellHost + ?Sized>(
             name: binding.name.clone(),
             mode: binding.mode,
             key: alloc.candidate.target.clone(),
-            state: alloc.candidate.target_state.clone(),
+            state: alloc.candidate.target_state.clone().into(),
         };
         if let Some(slot) = slots.get_mut(index) {
             *slot = Some(row);
@@ -684,7 +710,7 @@ fn bind_one<H: CellHost + ?Sized>(
     crate::check_fact_key_identity(&key).map_err(|error| {
         ActionRefusal::Decision(crate::decision_commit::DecisionRefusal::from_commit(error))
     })?;
-    let state = host.load(&key).map_err(super::super::host_failure)?;
+    let state = host.load(&key).map_err(super::super::host_failure)?.into();
     let row = Bound {
         name: binding.name.clone(),
         mode: binding.mode,
@@ -1085,31 +1111,35 @@ pub(super) fn produced_links<H: CellHost + ?Sized>(
     policy: &V2Policy,
     bound: &[Bound],
 ) -> Result<Vec<LinkWrite>, Refused<H::Error>> {
+    let links_of = |owner: &str| {
+        let stated = policy.links.iter();
+        let own = stated.filter(|((of, _), _)| of.as_str() == owner);
+        own.map(|((_, link), target)| (link.as_str(), target.as_str()))
+            .collect()
+    };
+    let made = made_links(
+        bound,
+        |row| {
+            let created = row.mode == BindingMode::Produce;
+            (created, row.key.object_type.as_str())
+        },
+        links_of,
+    );
     let mut links = Vec::new();
-    for row in bound.iter().filter(|row| row.mode == BindingMode::Produce) {
-        for ((owner, link), target) in &policy.links {
-            if *owner != row.key.object_type {
-                continue;
-            }
-            let mut targets = bound.iter().filter(|other| {
-                other.mode != BindingMode::Produce && other.key.object_type == *target
-            });
-            let (Some(other), None) = (targets.next(), targets.next()) else {
-                continue;
-            };
-            let key = LinkKey::new(row.key.clone(), link.clone(), other.key.clone());
-            let expected = host
-                .load_link(&key)
-                .map_err(super::super::host_failure)?
-                .version;
-            links.push(LinkWrite {
-                key,
-                expected,
-                mutation: LinkMutation::Add {
-                    values: JsonObject::new(),
-                },
-            });
-        }
+    for made in made {
+        let (source, target) = (made.source.key.clone(), made.target.key.clone());
+        let key = LinkKey::new(source, made.link.to_owned(), target);
+        let expected = host
+            .load_link(&key)
+            .map_err(super::super::host_failure)?
+            .version;
+        links.push(LinkWrite {
+            key,
+            expected,
+            mutation: LinkMutation::Add {
+                values: JsonObject::new(),
+            },
+        });
     }
     Ok(links)
 }
@@ -1322,7 +1352,8 @@ mod tests {
             state: FactState {
                 version: FactVersion(1),
                 values: Some(BTreeMap::new()),
-            },
+            }
+            .into(),
         };
         let mut policy = V2Policy::default();
         policy.markings.push(marking);
@@ -1365,7 +1396,7 @@ mod tests {
                         name: "order".to_owned(),
                         mode,
                         key: key.clone(),
-                        state: FactState::default(),
+                        state: FactState::default().into(),
                     };
                     let read = ClaimRead {
                         claim: norn_ir::v2::claims::ClaimRef {

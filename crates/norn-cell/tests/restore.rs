@@ -237,6 +237,15 @@ fn a_restore_repeats_every_deletion_an_earlier_release_recorded(tc: TestCase) {
     }
 }
 
+fn entity(name: &str, payload: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "artifactId": format!("restore.{name}.entity"), "kind": "entity",
+        "irVersion": "0.1", "namespace": "restore", "name": name, "version": "1.0.0",
+        "lifecycle": "draft", "scope": {}, "dependencies": [],
+        "provenance": {"source": "authoring_sdk"}, "payload": payload
+    })
+}
+
 fn shelf_definitions(
     (laws, own, stated): (&serde_json::Value, &serde_json::Value, &serde_json::Value),
     at: u64,
@@ -265,29 +274,21 @@ fn shelf_definitions(
         &[],
         &[serde_json::from_value(interface.clone())?],
     )?;
-    let entity = |name: &str, payload: serde_json::Value| {
-        json!({
-            "artifactId": format!("restore.{name}.entity"), "kind": "entity",
-            "irVersion": "0.1", "namespace": "restore", "name": name, "version": "1.0.0",
-            "lifecycle": "draft", "scope": {}, "dependencies": [],
-            "provenance": {"source": "authoring_sdk"}, "payload": payload
-        })
-    };
     let set = json!([
         entity(
             "Stocked",
-            json!({"entityVersion": "2.0", "interface": interface})
+            &json!({"entityVersion": "2.0", "interface": interface})
         ),
         entity(
             "Shelf",
-            json!({
+            &json!({
                 "entityVersion": "2.0", "objectType": object,
                 "extensions": {"norn.v2/1.0.0": {"laws": stated}}
             })
         ),
         entity(
             "Rack",
-            json!({
+            &json!({
                 "entityVersion": "2.0", "extensions": {"norn.v2/1.0.0": {}}, "objectType": rack
             })
         ),
@@ -322,16 +323,38 @@ fn reserve_law((owner, id): (&str, &str), floor: &serde_json::Value) -> serde_js
 #[test]
 fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
 -> Result<(), Box<dyn std::error::Error>> {
+    let reserve = |owner: &str| json!([reserve_law((owner, "keeps_a_reserve"), &five())]);
+    let none = json!([]);
+    let (shared, own) = (reserve("restore.Stocked"), reserve("restore.Shelf"));
+    for (laws, law) in [
+        ((&shared, &none, &none), "restore.stocked.keeps_a_reserve"),
+        ((&none, &own, &none), "restore.shelf.keeps_a_reserve"),
+    ] {
+        for kind in KINDS {
+            check_retained_install(laws, law, kind)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_retained_install(
+    laws: (&serde_json::Value, &serde_json::Value, &serde_json::Value),
+    law: &str,
+    kind: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let scope = "org_demo/dev";
-    let law = json!([reserve_law(("restore.Stocked", "keeps_a_reserve"), &five())]);
     let (first, first_input) = shelf_definitions((&json!([]), &json!([]), &json!([])), 1)?;
-    let (second, second_input) = shelf_definitions((&law, &json!([]), &json!([])), 3)?;
-    let mut store = HostStore::open_in_memory(first.clone())?;
+    let (second, second_input) = shelf_definitions(laws, 3)?;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.sqlite");
+    let mut store = HostStore::open(&source, first.clone(), StoreOptions::default())?;
     store.bind("scope", scope)?;
     store.install_definitions(first, first_input, Some(0), scope)?;
-    let on_hand = BTreeMap::from([("on_hand".to_owned(), Value::from(4_i64))]);
-    let row = put_row("restore.Shelf", "low", on_hand);
-    store.commit(&writes_batch(scope, 2, vec![row]))?;
+    let row = |id: &str, on_hand: i64| {
+        let values = BTreeMap::from([("on_hand".to_owned(), Value::from(on_hand))]);
+        put_row(kind, id, values)
+    };
+    store.commit(&writes_batch(scope, 2, vec![row("low", 4)]))?;
     let live = store.install_definitions(second.clone(), second_input.clone(), Some(1), scope);
     let Err(CellError::DefinitionLawRefused {
         findings,
@@ -342,39 +365,299 @@ fn restore_replays_a_retained_install_over_rows_a_live_install_refuses()
     };
     let named: Vec<_> = findings
         .iter()
-        .map(|finding| (finding.id.as_str(), finding.law.as_deref()))
+        .map(|finding| {
+            let found = (finding.object_type.as_str(), finding.id.as_str());
+            (found, finding.law.as_deref())
+        })
         .collect();
-    assert_eq!(named, [("low", Some("restore.stocked.keeps_a_reserve"))]);
+    assert_eq!(named, [((kind, "low"), Some(law))]);
     with_earlier_install_checks(|| {
         store.install_definitions(second.clone(), second_input, Some(1), scope)
     })?;
+    drop(store);
+    let mut store = HostStore::open(&source, second.clone(), StoreOptions::default())?;
+    store.commit(&writes_batch(scope, 4, vec![row("full", 5)]))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
-        let dir = tempfile::tempdir()?;
+    let targets = ["from-export", "from-cell"].map(|name| dir.path().join(name));
+    let [from_export, from_cell] = &targets;
+    let exported = runtime.block_on(async {
         let mut exporter = Exporter::local(&dir.path().join("export"))?;
         export_all(&store, &mut exporter).await;
-        let target = dir.path().join("restored.sqlite");
-        let report = super::common::restore_with_source_identity(
+        super::common::restore_with_source_identity(
             &mut exporter,
-            &target,
+            from_export,
             second.clone(),
             scope,
         )
-        .await?;
-        assert_eq!(report.ledger_head, store.read().verify_ledger()?);
-        let restored = HostStore::open(&target, second, StoreOptions::default())?;
+        .await
+    })?;
+    let head = store.read().verify_ledger()?;
+    let installed = store.read().installed_definitions(None)?;
+    drop(store);
+    let copied = HostStore::restore_proven_prefix_sync(
+        &source,
+        from_cell,
+        &dir.path().join("staging"),
+        None,
+        StoreOptions::default(),
+        None,
+    )?;
+    assert_eq!(exported.ledger_head, head);
+    assert_eq!(copied.report.ledger_head, head);
+    for target in &targets {
+        let restored = HostStore::open(target, second.clone(), StoreOptions::default())?;
         let active = restored.read().installed_definitions(None)?;
         assert_eq!(active.as_ref().map(|set| set.version), Some(2));
-        assert_eq!(active, store.read().installed_definitions(None)?);
+        assert_eq!(active, installed);
+        for (id, on_hand) in [("low", 4_i64), ("full", 5)] {
+            let kept = restored
+                .read()
+                .object_at_version("main", kind, id, 1)?
+                .ok_or("the stored row is restored")?;
+            assert_eq!(kept.values.get("on_hand"), Some(&Value::from(on_hand)));
+        }
+    }
+    Ok(())
+}
+
+const PAGES: [&str; 2] = ["restore.Leaf", "restore.Page"];
+
+#[derive(Clone, Copy, Debug)]
+struct Required {
+    note: bool,
+    code: bool,
+    title: bool,
+}
+
+fn page_definitions(
+    required: Required,
+    at: u64,
+) -> Result<(Model, InstalledDefinitionInput), Box<dyn std::error::Error>> {
+    let text = |id: &str, required: bool| json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": !required}});
+    let mut properties = vec![
+        text("title", required.title),
+        text("note", required.note),
+        text("body", false),
+    ];
+    if required.code {
+        properties.push(text("code", true));
+    }
+    let page = json!({"name": "restore.Page", "properties": properties});
+    let leaf = json!({"name": "restore.Leaf", "extends": "restore.Page", "properties": []});
+    let mut types = norn_cell::kernel_record_types_recording_claim_deltas();
+    types.push(serde_json::from_value(page.clone())?);
+    types.push(serde_json::from_value(leaf.clone())?);
+    let model = Model::from_definitions(&types, &[])?;
+    let object = |of: &serde_json::Value| json!({"entityVersion": "2.0", "objectType": of});
+    let set = json!([
+        entity("Page", &object(&page)),
+        entity("Leaf", &object(&leaf))
+    ]);
+    let set = String::from_utf8(Value::from_json(set)?.canonical_json()?)?;
+    Ok((
+        model,
+        install_input(set, format!("{at:064x}"), json!({}), at),
+    ))
+}
+
+fn refuses_required(installed: Result<norn_cell::InstalledDefinitionSet, CellError>) -> bool {
+    matches!(
+        installed,
+        Err(CellError::DefinitionMigrationRefused(why)) if why.starts_with("cannot require property")
+    )
+}
+
+fn assert_changed_install_refused(
+    dir: &std::path::Path,
+    exporter: &mut Exporter,
+    runtime: &tokio::runtime::Runtime,
+    (mut record, model): (ExportRecord, Model),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let manifest = runtime.block_on(exporter.verify())?;
+    let path = dir
+        .join("export")
+        .join(object_path(&record.hash()?)?.as_ref());
+    assert!(path.exists());
+    let install = record.definition_install.as_mut().ok_or("no install")?;
+    install.diff = json!({"changed": true});
+    std::fs::write(&path, record.bytes()?)?;
+    let target = dir.join("changed-export");
+    let restored = runtime.block_on(HostStore::restore_from(
+        exporter,
+        &target,
+        model,
+        "org_demo/dev",
+        &manifest.bindings,
+        StoreOptions::default(),
+        norn_cell::RestoreSights::Without(norn_cell::WithoutSights { restored_at: None }),
+    ));
+    assert!(
+        matches!(
+            restored,
+            Err(RestoreError::Export(ExportError::ContentAddressMismatch))
+        ),
+        "{restored:?}"
+    );
+    assert!(!target.exists());
+    let source = dir.join("source.sqlite");
+    let raw = rusqlite::Connection::open(&source)?;
+    let changed = raw.execute(
+        "UPDATE _norn_export_journal SET record = ?1, hash = ?2 WHERE commit_seq = 3",
+        rusqlite::params![String::from_utf8(record.bytes()?)?, record.hash()?],
+    )?;
+    drop(raw);
+    assert_eq!(changed, 1);
+    let target = dir.join("changed-cell");
+    let restored = HostStore::restore_proven_prefix_sync(
+        &source,
+        &target,
+        &dir.join("changed-staging"),
+        None,
+        StoreOptions::default(),
+        None,
+    );
+    assert!(
+        matches!(
+            &restored,
+            Err(RestoreError::Export(ExportError::Invalid(why)))
+                if why == "typed installation is not the exclusive install commit"
+        ),
+        "{restored:?}"
+    );
+    assert!(!target.exists());
+    Ok(())
+}
+
+fn without_meta(store: &HostStore) -> Result<BTreeMap<String, Vec<String>>, CellError> {
+    let mut image = store.read().dump()?;
+    image.remove("_norn_meta");
+    Ok(image)
+}
+
+fn assert_restored_pages(
+    target: &std::path::Path,
+    (model, required): (&Model, Required),
+    rows: &[(&str, bool)],
+    (image, head): (&BTreeMap<String, Vec<String>>, &norn_cell::LedgerHead),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut restored = HostStore::open(target, model.clone(), StoreOptions::default())?;
+    assert_eq!(&restored.read().verify_ledger()?, head);
+    assert_eq!(&without_meta(&restored)?, image);
+    for (index, (kind, noted)) in rows.iter().enumerate() {
         let kept = restored
             .read()
-            .object_at_version("main", "restore.Shelf", "low", 1)?
-            .ok_or("the stored row is restored")?;
-        assert_eq!(kept.values.get("on_hand"), Some(&Value::from(4_i64)));
-        Ok(())
-    })
+            .object("main", kind, &format!("page-{index}"))?
+            .ok_or("the saved page is restored")?;
+        let note = kept.values.get("note").filter(|note| !note.is_null());
+        assert_eq!(note, noted.then(|| Value::from("note")).as_ref());
+        assert_eq!(kept.values.get("body"), Some(&Value::from("body")));
+    }
+    let titled = Required {
+        title: true,
+        ..required
+    };
+    let (third, input) = page_definitions(titled, 5)?;
+    let installed = restored.install_definitions(third, input, Some(2), "org_demo/dev");
+    assert!(refuses_required(installed));
+    assert_eq!(&without_meta(&restored)?, image);
+    Ok(())
+}
+
+fn check_repeated_install(
+    required: Required,
+    rows: &[(&str, bool)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let nothing = Required {
+        note: false,
+        code: false,
+        title: false,
+    };
+    let (first, first_input) = page_definitions(nothing, 1)?;
+    let (second, second_input) = page_definitions(required, 3)?;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.sqlite");
+    let mut store = HostStore::open(&source, first.clone(), StoreOptions::default())?;
+    store.bind("scope", scope)?;
+    store.install_definitions(first, first_input, Some(0), scope)?;
+    let page = |fields: &[&str]| -> BTreeMap<String, Value> {
+        fields
+            .iter()
+            .map(|field| ((*field).to_owned(), Value::from(*field)))
+            .collect()
+    };
+    let id = |index: usize| format!("page-{index}");
+    let saved = rows.iter().enumerate().map(|(index, (kind, noted))| {
+        let fields: &[&str] = if *noted { &["body", "note"] } else { &["body"] };
+        put_row(*kind, id(index), page(fields))
+    });
+    store.commit(&writes_batch(scope, 2, saved.collect()))?;
+    let empty = rows.iter().any(|(_, noted)| !noted);
+    if required.code || (required.note && empty) {
+        let live = store.install_definitions(second.clone(), second_input.clone(), Some(1), scope);
+        assert!(refuses_required(live));
+    }
+    with_earlier_install_checks(|| {
+        store.install_definitions(second.clone(), second_input, Some(1), scope)
+    })?;
+    drop(store);
+    let mut store = HostStore::open(&source, second.clone(), StoreOptions::default())?;
+    let all = ["title", "note", "body", "code"];
+    let fields = if required.code { &all[..] } else { &all[..3] };
+    store.commit(&writes_batch(
+        scope,
+        4,
+        vec![put_row("restore.Page", "whole", page(fields))],
+    ))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut exporter = Exporter::local(&dir.path().join("export"))?;
+    runtime.block_on(export_all(&store, &mut exporter));
+    let [from_export, from_cell] = ["from-export", "from-cell"].map(|name| dir.path().join(name));
+    runtime.block_on(super::common::restore_with_source_identity(
+        &mut exporter,
+        &from_export,
+        second.clone(),
+        scope,
+    ))?;
+    let (image, head) = (without_meta(&store)?, store.read().verify_ledger()?);
+    let installed = store.export_record(3)?.ok_or("no record of the install")?;
+    drop(store);
+    HostStore::restore_proven_prefix_sync(
+        &source,
+        &from_cell,
+        &dir.path().join("staging"),
+        None,
+        StoreOptions::default(),
+        None,
+    )?;
+    for target in [&from_export, &from_cell] {
+        assert_restored_pages(target, (&second, required), rows, (&image, &head))?;
+    }
+    assert_changed_install_refused(dir.path(), &mut exporter, &runtime, (installed, second))
+}
+
+#[hegel::test(cases(16))]
+fn a_restore_repeats_the_installs_an_earlier_release_accepted(tc: TestCase) {
+    let (note, code) = [(true, false), (false, true), (true, true)][draw(&tc, 0_usize..3)];
+    let rows: Vec<_> = (0..draw(&tc, 1_usize..5))
+        .map(|_| {
+            (
+                PAGES[draw(&tc, 0_usize..2)],
+                tc.draw(hegel::generators::booleans()),
+            )
+        })
+        .collect();
+    let required = Required {
+        note,
+        code,
+        title: false,
+    };
+    let checked = check_repeated_install(required, &rows).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{required:?} {rows:?}");
 }
 
 const STOCKS: &[Option<i64>] = &[None, Some(4), Some(5)];
@@ -559,7 +842,7 @@ fn check_laws_found(stocks: &[Stock], saved_after: usize, names_the_record: bool
             (
                 "restore.shelf.is_counted",
                 None,
-                (CommitDecides::AtEverySave, true),
+                (CommitDecides::WhenItsFieldsChange, true),
                 MISSING,
                 [].as_slice(),
             ),
@@ -573,7 +856,7 @@ fn check_laws_found(stocks: &[Stock], saved_after: usize, names_the_record: bool
             (
                 "restore.shelf.is_filled",
                 None,
-                (CommitDecides::AtEverySave, false),
+                (CommitDecides::WhenItsFieldsChange, false),
                 LOW,
                 MISSING,
             ),

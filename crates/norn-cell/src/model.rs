@@ -1188,6 +1188,12 @@ impl Model {
     pub(crate) fn from_retained_install(
         install: &crate::store::DefinitionInstallRecord,
     ) -> Result<Self, CellError> {
+        #[cfg(test)]
+        if install.installed.version == crate::test_door::unreadable_install() {
+            return Err(CellError::HistoricalValueUnproven(
+                "these definitions can't be read".to_owned(),
+            ));
+        }
         let stated = StatedMarkings::of_installed(&install.installed)?;
         Self::build_snapshot(&install.model, &stated, false)
     }

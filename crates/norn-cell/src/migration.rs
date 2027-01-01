@@ -11,7 +11,7 @@ use norn_kernel::counter_identity::{ParentCompatibility, TypeParent};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
 };
-use norn_projections::{ObjectTable, PropertyColumn, ValueEncoding};
+use norn_projections::{LinkTable, ObjectTable, PropertyColumn, ValueEncoding};
 
 use crate::engine::{SqlEngine, SqlRow, SqlValue, SqlValueRef, params, params_ref};
 use crate::error::CellError;
@@ -90,29 +90,98 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
     let Some((stored_table, stored_column, stored_type, literal)) = installed else {
         return Ok(None);
     };
-    let numeric = column.column.is_some()
-        && matches!(
-            column.encoding,
-            ValueEncoding::Integer | ValueEncoding::Boolean
-        );
     if !crate::marking_evidence::same_migrated_column(
         table,
         name,
-        numeric,
+        is_numeric(column),
         &stored_table,
         &stored_column,
         &stored_type,
     ) {
         return Ok(None);
     }
-    let Some(text) = literal else {
-        return Ok(Some(SqlValue::Null));
-    };
-    if column.column.is_none() {
-        return Ok(None);
+    Ok(column_default(column, literal.as_deref()))
+}
+
+const fn is_numeric(column: &PropertyColumn) -> bool {
+    column.column.is_some()
+        && matches!(
+            column.encoding,
+            ValueEncoding::Integer | ValueEncoding::Boolean
+        )
+}
+
+fn holds_link_fields<E: SqlEngine>(engine: &E, link: &LinkTable) -> Result<bool, CellError> {
+    let mut expected: BTreeMap<&str, &PropertyColumn> = link
+        .columns
+        .iter()
+        .filter_map(|column| Some((column.column.as_deref()?, column)))
+        .collect();
+    let mut overflow = link.has_overflow;
+    for row in engine.query(
+        "SELECT t.name, c.name, c.type, c.\"notnull\" \
+         FROM main.sqlite_schema AS t JOIN pragma_table_info(t.name, 'main') AS c \
+         WHERE t.type = 'table' AND t.name = ?1",
+        params![link.table.as_str()],
+    )? {
+        let row = SqlRow(row);
+        let (stored_table, stored_column): (String, String) = (row.get(0)?, row.get(1)?);
+        let (stored_type, required) = (row.get::<String>(2)?, row.get::<i64>(3)? != 0);
+        overflow &= stored_column != OVERFLOW_COLUMN;
+        let fits = match expected.remove(stored_column.as_str()) {
+            Some(column) => {
+                required != column.nullable
+                    && crate::marking_evidence::same_migrated_column(
+                        &link.table,
+                        &stored_column,
+                        is_numeric(column),
+                        &stored_table,
+                        &stored_column,
+                        &stored_type,
+                    )
+            }
+            None => !required || !stored_column.starts_with(PROPERTY_COLUMN_PREFIX),
+        };
+        if !fits {
+            return Ok(false);
+        }
     }
-    let default = match column.encoding {
-        ValueEncoding::Boolean => match text.as_str() {
+    Ok(expected.is_empty() && !overflow)
+}
+
+fn check_link_fields<E: SqlEngine>(
+    engine: &E,
+    previous: &Model,
+    candidate: &Model,
+) -> Result<(), CellError> {
+    for next in &candidate.schema().link_tables {
+        let (source, link) = (next.source.as_str(), next.link.as_str());
+        let Some(held) = previous.schema().link_table(source, link) else {
+            continue;
+        };
+        let read_alike = |column: &PropertyColumn| {
+            let mut held = held.columns.iter();
+            held.any(|held| held.property == column.property && held.encoding == column.encoding)
+        };
+        let fits = held.columns == next.columns
+            || holds_link_fields(engine, next)?
+                && (next.columns.iter().all(read_alike) || !table_has_rows(engine, &next.table)?);
+        if !fits {
+            return Err(refused(format!(
+                "cannot change the fields of link `{source}.{link}` after it was installed; keep their types and whether they may be empty, or add a new link with the fields you need"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn column_default(column: &PropertyColumn, literal: Option<&str>) -> Option<SqlValue> {
+    let Some(text) = literal else {
+        return Some(SqlValue::Null);
+    };
+    column.column.as_ref()?;
+    match column.encoding {
+        ValueEncoding::Boolean => match text {
             "0" => Some(SqlValue::Integer(0)),
             "1" => Some(SqlValue::Integer(1)),
             _ => None,
@@ -126,13 +195,18 @@ pub(crate) fn installed_column_default<E: SqlEngine>(
             .strip_prefix('\'')
             .and_then(|quoted| quoted.strip_suffix('\''))
             .map(|body| body.replace("''", "'"))
-            .filter(|body| format!("'{}'", body.replace('\'', "''")) == text)
+            .filter(|body| text_literal(body).is_some_and(|written| written == text))
             .map(SqlValue::Text),
-    };
-    Ok(default)
+    }
 }
 
-fn migration_default(prop: &EffectiveProperty) -> Result<Option<RuntimeValue>, CellError> {
+pub(crate) fn text_literal(text: &str) -> Option<String> {
+    (!text.contains('\0')).then(|| format!("'{}'", text.replace('\'', "''")))
+}
+
+pub(crate) fn migration_default(
+    prop: &EffectiveProperty,
+) -> Result<Option<RuntimeValue>, CellError> {
     let Some(literal) = prop.default() else {
         return Ok(None);
     };
@@ -154,23 +228,46 @@ fn sql_default_literal(
     let encoded = property_codec::encode(column.kind, &value).map_err(|_codec_error| {
         refused(format!("unencodable default for `{}`", prop.id.as_str()))
     })?;
-    match encoded {
-        EncodedValue::Integer(value) => Ok(Some(value.to_string())),
-        EncodedValue::Text(text) if !text.contains('\0') => {
-            Ok(Some(format!("'{}'", text.replace('\'', "''"))))
-        }
-        EncodedValue::Null | EncodedValue::Text(_) => Err(refused(format!(
-            "invalid SQL default for `{}`",
-            prop.id.as_str()
-        ))),
+    let literal = match encoded {
+        EncodedValue::Integer(value) => Some(value.to_string()),
+        EncodedValue::Text(text) => text_literal(&text),
+        EncodedValue::Null => None,
+    };
+    literal
+        .map(Some)
+        .ok_or_else(|| refused(format!("invalid SQL default for `{}`", prop.id.as_str())))
+}
+
+pub(crate) trait AddedDefaults {
+    fn literal(
+        &self,
+        field: (&ObjectTable, &PropertyColumn, &EffectiveProperty),
+        candidate: &Model,
+        defined: Option<String>,
+        has_rows: &dyn Fn() -> Result<bool, CellError>,
+    ) -> Result<Option<String>, CellError>;
+}
+
+#[derive(Debug)]
+pub(crate) struct AsDefined;
+
+impl AddedDefaults for AsDefined {
+    fn literal(
+        &self,
+        _: (&ObjectTable, &PropertyColumn, &EffectiveProperty),
+        _: &Model,
+        defined: Option<String>,
+        _: &dyn Fn() -> Result<bool, CellError>,
+    ) -> Result<Option<String>, CellError> {
+        Ok(defined)
     }
 }
 
 #[derive(Clone, Copy)]
 enum ColumnPass<'a> {
     Preflight(&'a Model),
-    RetainedBackfill,
-    Apply,
+    Repeated,
+    Apply(&'a Model, &'a dyn AddedDefaults),
 }
 
 fn missing_required(ty: &str, name: &str) -> CellError {
@@ -260,11 +357,15 @@ fn check_or_apply_columns(
             continue;
         }
         let physical = next.column.as_deref();
-        let default = physical
-            .and_then(|_| props.iter().find(|p| p.id == next.property))
+        let property = physical.and_then(|_| props.iter().find(|p| p.id == next.property));
+        let mut default = property
             .map(|p| sql_default_literal(p, next))
             .transpose()?
             .flatten();
+        #[cfg(all(test, feature = "native"))]
+        if crate::test_door::earlier_column_defaults() {
+            default = property.and_then(|p| crate::added_fields::earlier_literal(p, next.encoding));
+        }
         if matches!(pass, ColumnPass::Preflight(_))
             && !next.nullable
             && default.is_none()
@@ -272,7 +373,12 @@ fn check_or_apply_columns(
         {
             return Err(missing_required(ty, name));
         }
-        if let (ColumnPass::Apply, Some(column_name)) = (pass, physical) {
+        if let (ColumnPass::Apply(candidate, added), Some(column_name)) = (pass, physical) {
+            if let Some(property) = property {
+                default = added.literal((target, next, property), candidate, default, &|| {
+                    table_has_rows(engine, table)
+                })?;
+            }
             let mut ddl = format!(
                 "ALTER TABLE {} ADD COLUMN {} {}",
                 quote_identifier(table),
@@ -628,23 +734,25 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             cell_scope,
         )?),
     };
+    let repeated = retained.is_some();
+    #[cfg(test)]
+    let repeated = repeated || crate::test_door::earlier_install_checks();
+    let pass = if repeated {
+        ColumnPass::Repeated
+    } else {
+        ColumnPass::Preflight(previous)
+    };
     for next in &candidate.schema().object_tables {
         if let Some(prev) = previous.schema().object_table(next.object_type.as_str()) {
             let props = candidate_catalog
                 .object_type_named(next.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |t| t.properties.as_slice());
-            let pass = if retained
-                .is_some_and(|record| record.receipt.body.is_incomplete_atomic_frontier())
-            {
-                ColumnPass::RetainedBackfill
-            } else {
-                ColumnPass::Preflight(previous)
-            };
             check_or_apply_columns(engine, next, &prev.columns, props, pass)?;
         }
     }
     if retained.is_none() {
+        check_link_fields(engine, previous, candidate)?;
         crate::identity::preflight(engine, previous, candidate)?;
     }
     let law_checked = match law_check_at {
@@ -669,10 +777,11 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
     previous: &Model,
     candidate: &Model,
     plan: &MigrationPlan,
+    added: &dyn AddedDefaults,
 ) -> Result<(), CellError> {
-    let drop_tbl = |name: &str| {
-        engine.execute_batch(&format!("DROP TABLE IF EXISTS {}", quote_identifier(name)))
-    };
+    let run = |sql: String| engine.execute_batch(&sql);
+    let drop_tbl = |name: &str| run(format!("DROP TABLE IF EXISTS {}", quote_identifier(name)));
+    run(crate::identity::forget_other_rules(candidate)?)?;
     for t in &previous.schema().link_tables {
         if candidate
             .schema()
@@ -705,7 +814,8 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
                 .object_type_named(t.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |o| o.properties.as_slice());
-            check_or_apply_columns(engine, t, &prev.columns, props, ColumnPass::Apply)?;
+            let pass = ColumnPass::Apply(candidate, added);
+            check_or_apply_columns(engine, t, &prev.columns, props, pass)?;
         } else if let Some(create) = t.statements.first() {
             engine.execute_batch(create)?;
         }

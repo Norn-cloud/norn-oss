@@ -3,8 +3,6 @@ use norn_ir::calendar::{civil_from_days, days_from_civil};
 use norn_ir::v2::core::{CoreProgram, Literal, Op};
 use norn_ir::v2::ty::{CoreType, DecimalTy};
 
-use crate::core_expr::each_op;
-
 const MAX_LABELS: usize = 512;
 const LAST_YEAR: u16 = 9999;
 
@@ -39,7 +37,7 @@ impl Labels {
             }
         }
         let mut constants = Vec::new();
-        each_op(program, &mut |op| {
+        program.each_op(&mut |op| {
             if let Op::Const {
                 value: Literal::Enum(label),
             } = op

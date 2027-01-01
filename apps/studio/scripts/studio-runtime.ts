@@ -18,6 +18,7 @@ import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
+import { cellRefusal } from "./studio-release-refusal.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
@@ -67,22 +68,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })
       const data = await response.json() as Record<string,unknown>
-      if (!response.ok) {
-        if (data.code === "defs.live_data_refused")
-          throw Error("Stored records fail a new requirement. Review required fields and workflow stages before publishing. Your draft is saved and live records are unchanged.")
-        if (data.code === "defs.migration_refused")
-          throw Error("Stored records cannot move to this model. Review field types and required values before publishing.")
-        if (data.code === "defs.stale")
-          throw Error("The installed definitions, records or access changed. Review the draft again.")
-        if (review)
-          throw Error("The cell could not admit a snapshot-bound release. Check the installed version, access and model. Your draft is saved.")
-        const cause = typeof data.message === "string" ? data.message.slice(0,480) : "Review the model and the installed data."
-        const diagnostic = Array.isArray(data.diagnostics) ? data.diagnostics.find(d=>typeof d?.message==="string") : undefined
-        const reason = diagnostic ? String(diagnostic.message).slice(0,320) : cause
-        if (/unknown interface '(?:source[.]Synced|core[.]Process|canon[.]Catalog)'/.test(reason))
-          throw Error("This workspace needs a foundation upgrade before publication. Keep the existing records and ask your operator to review the cell. " + reason)
-        throw Error("The cell declined this definition change. " + reason)
-      }
+      if (!response.ok) throw cellRefusal(data,!!review)
       const plan = (op === "apply" ? data.plan : data) as Awaited<ReturnType<NativeRequest>>
       if (!plan || !Number.isSafeInteger(plan.baseVersion) || !Number.isSafeInteger(plan.nextVersion) ||
           typeof plan.unchanged !== "boolean" || !/^[0-9a-f]{64}$/.test(plan.receiptSha256) ||
@@ -165,8 +151,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
             })
             if (!response.ok || !await current()) return
             const page=await response.json()
-            if (page.objectType===type && page.quarantineCount===0 && page.total?.approximate===false &&
-                Number.isSafeInteger(page.total.count) && page.total.count>=0) return page.total.count
+            if (page.objectType===type && page.quarantineCount===0 && typeof page.total?.approximate==="boolean" &&
+                Number.isSafeInteger(page.total.count) && page.total.count>=(page.total.approximate ? 1 : 0))
+              return {count:page.total.count,approximate:page.total.approximate}
           } catch { return }
         },
         capture:async request=>{

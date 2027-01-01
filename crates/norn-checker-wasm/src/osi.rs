@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::entity_instance::{EffectiveCatalog, EffectiveKind};
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{
-    Diagnostic, EntityArtifactSetContext, OntologyBinding, TenantLayer, diagnostics_to_json,
-    export_osi, export_ossie_v020, generate_metric_ir, import_osi,
+    Diagnostic, EntityArtifactSetContext, OntologyBinding, TenantLayer, check_artifact_set,
+    diagnostics_to_json, export_osi, export_ossie_v020, generate_metric_ir, import_osi,
 };
 use norn_ir::metric::{DimensionPath, MetricAdditivity, MetricNorn};
 use norn_ir::osi::{Dataset, Field, parse_osi_json};
@@ -18,7 +18,6 @@ use matcher::{
     CanonicalPropertySpec, CanonicalTypeSpec, OntologyMatchProposal, ProposalStatus,
     SourceColumnProfile, SourceTableProfile, match_tables_to_ontology,
 };
-use norn_ui_checker::check_artifact_set;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

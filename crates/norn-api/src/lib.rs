@@ -4,24 +4,17 @@ pub mod authz;
 pub mod cell_definitions;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod cell_restore;
+pub mod change_lock;
 pub mod clock;
 pub mod contracts;
 pub mod declared_reads;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-mod enterprise_delivery;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-mod enterprise_effect;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-mod enterprise_guard;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub mod explore;
 pub mod goal_routes;
-pub mod guest;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod http_server;
 pub mod intelligence_routes;
-pub mod issue_routes;
 pub mod kernel_set;
 pub mod label_routes;
 pub mod live;
@@ -37,7 +30,6 @@ pub mod openapi;
 pub mod pack_registry;
 pub mod policy;
 pub mod principal;
-pub mod principal_member;
 pub mod privacy;
 pub mod provision;
 pub mod refusal;
@@ -49,6 +41,8 @@ pub mod science_routes;
 pub mod scope;
 #[cfg(not(target_arch = "wasm32"))]
 mod seen;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+pub mod store_share;
 pub mod timer_service;
 pub mod uploads;
 pub mod view_routes;

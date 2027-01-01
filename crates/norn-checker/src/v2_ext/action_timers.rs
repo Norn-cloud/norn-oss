@@ -308,7 +308,12 @@ fn check_target_start(
             ),
         );
     }
-    if !array(at(target_action, "/confidentialOutcome")).is_empty() {
+    if !matches!(
+        norn_ir::v2::label::ConfidentialOutcome::parse_serde_value(
+            target_action.get("confidentialOutcome"),
+        ),
+        norn_ir::v2::label::ConfidentialOutcomeParse::Absent
+    ) {
         site.push(
             codes::CORE_ADMIT,
             &format!("{ptr}/action"),

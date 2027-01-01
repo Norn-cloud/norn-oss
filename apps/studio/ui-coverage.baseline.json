@@ -25,18 +25,10 @@
       "refusal-category:visibility"
     ],
     "engine.route": [
-      "route:GET /v1/guest/access",
-      "route:GET /v1/guest/audit",
       "route:GET /v1/labels",
       "route:POST /v1/cell/definitions:apply",
       "route:POST /v1/cell/definitions:plan",
       "route:POST /v1/cell:provision",
-      "route:POST /v1/guest/evidence",
-      "route:POST /v1/guest/grants",
-      "route:POST /v1/guest/proposals",
-      "route:POST /v1/guest/proposals:preflight",
-      "route:POST /v1/guest/proposals:publish",
-      "route:POST /v1/guest/proposals:review",
       "route:POST /v1/mcp",
       "route:POST /v1/views/{viewId}/decision",
       "route:POST /v1/views/{viewId}/lookup"
@@ -1541,17 +1533,6 @@
     "wire.ApplyOutcome": [
       "wire:ApplyOutcome/installed",
       "wire:ApplyOutcome/unchanged"
-    ],
-    "wire.GuestChange.operation": [
-      "wire:GuestChange.operation/approve",
-      "wire:GuestChange.operation/reissue",
-      "wire:GuestChange.operation/renew",
-      "wire:GuestChange.operation/revoke",
-      "wire:GuestChange.operation/revokeEngagement"
-    ],
-    "wire.GuestScope.kind": [
-      "wire:GuestScope.kind/evidence",
-      "wire:GuestScope.kind/proposal"
     ],
     "wire.NornIrArtifactKind": [
       "wire:NornIrArtifactKind/action",

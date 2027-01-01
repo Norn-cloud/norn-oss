@@ -130,8 +130,9 @@ tasks:
       - "$NORN_CI_CRATES"
       - "$NORN_TEST_TIER"
       - "$NORN_TEST_PROFILE"
+      - "$NORN_NEXTEST_SHARD"
     outputs:
-      - "target/tests/rust-tests-2.xml"
+      - "target/tests/rust-tests-2*"
     deps:
       - "~:refresh"
       - "authoring:install"

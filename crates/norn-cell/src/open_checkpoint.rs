@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 use transparency_sha2::{Digest as _, Sha256};
@@ -106,6 +108,53 @@ pub(crate) struct ResumedCheckpoint {
     pub(crate) head: LedgerHead,
     pub(crate) boundary: Option<crate::quantity::FormatBoundary>,
     pub(crate) transparency: ReceiptLog,
+    pub(crate) last: Option<crate::export::ExportRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedHistory(CheckpointPayload);
+
+impl CheckedHistory {
+    pub(crate) const fn commits(&self) -> u64 {
+        self.0.head_commit_seq
+    }
+
+    pub(crate) fn resume<E: SqlEngine>(
+        self,
+        conn: &E,
+        model: &Model,
+    ) -> Result<Option<ResumedCheckpoint>, CellError> {
+        resume(conn, model, self.0)
+    }
+}
+
+#[derive(Debug)]
+pub struct CheckedHistories {
+    most: usize,
+    kept: VecDeque<(String, CheckedHistory)>,
+}
+
+impl CheckedHistories {
+    #[must_use]
+    pub const fn at_most(most: usize) -> Self {
+        Self {
+            most,
+            kept: VecDeque::new(),
+        }
+    }
+
+    pub fn keep(&mut self, store: String, history: CheckedHistory) {
+        let _older = self.take(&store);
+        self.kept.push_back((store, history));
+        while self.kept.len() > self.most {
+            self.kept.pop_front();
+        }
+    }
+
+    pub fn take(&mut self, store: &str) -> Option<CheckedHistory> {
+        let at = self.kept.iter().position(|(kept, _)| kept == store)?;
+        self.kept.remove(at).map(|(_, history)| history)
+    }
 }
 
 fn encode_peaks(log: &ReceiptLog) -> Vec<(u8, String)> {
@@ -129,20 +178,18 @@ fn decode_peaks(raw: &[(u8, String)]) -> Option<Vec<(u8, [u8; 32])>> {
     Some(out)
 }
 
-pub(crate) fn persist<E: SqlEngine>(
+pub(crate) fn checked<E: SqlEngine>(
     conn: &E,
     model: &Model,
-    key: CheckpointKey,
     head: &LedgerHead,
     export_head_hash: Option<String>,
     boundary: Option<crate::quantity::FormatBoundary>,
     transparency: &ReceiptLog,
-) -> Result<(), CellError> {
-    let cell_id = crate::cell_identity::read(conn)?.map(String::from);
+) -> Result<CheckedHistory, CellError> {
     let active_definitions_version = active_definition_version(conn)?;
-    let payload = CheckpointPayload {
+    Ok(CheckedHistory(CheckpointPayload {
         format: CHECKPOINT_FORMAT.to_owned(),
-        cell_id,
+        cell_id: crate::cell_identity::read(conn)?.map(String::from),
         store_format: STORE_FORMAT.to_owned(),
         storage_version: crate::engine_release::STORAGE_VERSION,
         ddl_hash: model.ddl_hash().to_owned(),
@@ -155,7 +202,15 @@ pub(crate) fn persist<E: SqlEngine>(
         merkle_root: hex::encode(transparency.root_digest()),
         merkle_peaks: encode_peaks(transparency),
         quantity_boundary: boundary,
-    };
+    }))
+}
+
+pub(crate) fn persist<E: SqlEngine>(
+    conn: &E,
+    key: CheckpointKey,
+    history: CheckedHistory,
+) -> Result<(), CellError> {
+    let CheckedHistory(payload) = history;
     let canonical = canonical_json(&payload)?;
     let tag = hex::encode(key.mac(canonical.as_bytes()));
     let encoded = canonical_json(&StoredCheckpoint { payload, tag })?;
@@ -191,7 +246,14 @@ pub(crate) fn try_load_verified<E: SqlEngine>(
     if !bool::from(expected_tag.ct_eq(found_tag.as_slice())) {
         return Ok(None);
     }
-    let p = stored.payload;
+    resume(conn, model, stored.payload)
+}
+
+fn resume<E: SqlEngine>(
+    conn: &E,
+    model: &Model,
+    p: CheckpointPayload,
+) -> Result<Option<ResumedCheckpoint>, CellError> {
     let current_cell_id = crate::cell_identity::read(conn)?.map(String::from);
     let current_def_ver = active_definition_version(conn)?;
     if p.format != CHECKPOINT_FORMAT
@@ -213,15 +275,15 @@ pub(crate) fn try_load_verified<E: SqlEngine>(
     if hex::encode(transparency.root_digest()) != p.merkle_root {
         return Ok(None);
     }
+    let mut last = None;
     if p.head_commit_seq > 0 {
-        let stored_export_hash: Option<String> = conn.query_optional_ref(
-            r#"SELECT "hash" FROM "_norn_export_journal" WHERE "commit_seq"=?1"#,
-            params_ref![crate::read::to_i64(p.head_commit_seq, "commit_seq")?],
-            |r| r.get(0),
-        )?;
-        if stored_export_hash != p.export_head_hash {
+        let Ok(Some(record)) = crate::export_journal::read_record(conn, p.head_commit_seq) else {
+            return Ok(None);
+        };
+        if Some(record.hash()?) != p.export_head_hash {
             return Ok(None);
         }
+        last = Some(record);
     }
     Ok(Some(ResumedCheckpoint {
         head: LedgerHead {
@@ -231,5 +293,6 @@ pub(crate) fn try_load_verified<E: SqlEngine>(
         },
         boundary: p.quantity_boundary,
         transparency,
+        last,
     }))
 }

@@ -5,8 +5,8 @@ use super::law_flow::{self, canonical_declassify_rule};
 use super::{
     ActionFlows, ArtifactEnvelope, Audit, BTreeMap, BTreeSet, CoreProgram, EXT, GoverningLaw,
     LabelExpr, LabelSet, MarkingId, ObjectTypeName, Op, ProgramFacts, PropertyId, ReadPath, Sink,
-    Value, World, WriteTarget, admit_rule_cached, aliases, approved, at, each_op, extensions,
-    member, programs, snapshot_env, strings,
+    Value, World, WriteTarget, admit_rule_cached, aliases, approved, at, extensions, member,
+    programs, snapshot_env, strings,
 };
 use crate::ifc::flow_core::covers;
 
@@ -161,9 +161,12 @@ impl World {
             declassify: audit.guard(&approved),
             schema: &self.schema(core, aliases),
         };
-        let summary = facts.summarize(&self.catalog, &flows).summary;
+        let report = facts.summarize(&self.catalog, &flows);
+        let summary = &report.summary;
         let written = summary.writes.iter().map(|site| (&site.label, None));
-        let released = summary.declassify.iter().map(|site| {
+        let used = summary.declassify.iter();
+        let used = used.filter(|site| report.written_releases.contains(&site.at));
+        let released = used.map(|site| {
             let named = canonical_declassify_rule(&site.rule);
             (&site.from, named.map(|(marking, _)| marking))
         });
@@ -207,8 +210,11 @@ impl World {
                 sources.extend(reviewed(action, facts));
                 Some(sources)
             });
-            let inputs = facts.map(|(_, facts)| typed_inputs(facts.admitted().program()));
-            let inputs = inputs.unwrap_or_default();
+            let inputs: BTreeSet<String> = facts
+                .into_iter()
+                .flat_map(|(_, facts)| facts.admitted().program().used_params())
+                .map(str::to_owned)
+                .collect();
             let key = (binding.clone(), property.clone());
             match found.get_mut(&key) {
                 None => {
@@ -257,6 +263,10 @@ impl World {
         writes: &law_flow::Writes,
         found: &BTreeMap<Field, Written>,
     ) -> Option<Vec<Comparing>> {
+        let mut written = law_flow::written(action).into_iter();
+        if written.any(|(_, object_type)| !self.has_complete_rules(object_type)) {
+            return None;
+        }
         let mut comparing = Vec::new();
         for governing in self.governing_laws(action, writes) {
             let GoverningLaw {
@@ -264,10 +274,13 @@ impl World {
                 object_type,
                 law,
                 decides,
+                presence,
             } = governing;
             let mut paths = BTreeSet::new();
-            each_op(&law.payload.program, &mut |op| {
-                if let Op::Read { path } | Op::Exists { path } = op {
+            law.payload.program.each_op(&mut |op| {
+                if let Op::Read { path } | Op::Exists { path } = op
+                    && !presence.contains(path)
+                {
                     paths.insert(path.clone());
                 }
             });
@@ -348,16 +361,6 @@ impl World {
     }
 }
 
-fn typed_inputs(core: &CoreProgram) -> BTreeSet<String> {
-    let mut inputs = BTreeSet::new();
-    each_op(core, &mut |op| {
-        if let Op::Param { param } = op {
-            inputs.extend(core.params.get(*param).map(|param| param.name.clone()));
-        }
-    });
-    inputs
-}
-
 fn extend(held: &mut Sources, more: &Sources) -> bool {
     let known = held.len();
     held.extend(more.iter().cloned());
@@ -400,13 +403,11 @@ fn pass_on(laws: &mut [Comparing], found: &mut BTreeMap<Field, Written>) -> bool
 fn reviewed(action: &Value, facts: &ProgramFacts) -> Sources {
     let review = at(action, "/review");
     let mapped = at(review, "/inputs").as_object();
-    let params = facts.admitted().program().params.iter();
-    let named = params
-        .filter(|param| mapped.is_some_and(|inputs| inputs.contains_key(&param.name)))
-        .count();
+    let used = facts.admitted().program().used_params();
+    let named = mapped.is_some_and(|inputs| used.iter().any(|name| inputs.contains_key(*name)));
     let subject = at(review, "/subjectType").as_str();
     let evidence = subject.zip(at(review, "/graphProperty").as_str());
-    let Some((object_type, property)) = evidence.filter(|_| named > 0) else {
+    let Some((object_type, property)) = evidence.filter(|_| named) else {
         return Sources::new();
     };
     [

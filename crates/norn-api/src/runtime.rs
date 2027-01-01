@@ -1,14 +1,17 @@
 mod activity;
-#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-pub mod drive;
+#[cfg(all(test, feature = "native"))]
+mod changes;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+#[cfg(all(test, feature = "native"))]
+mod set_limit;
 mod shown;
 mod startup;
 pub mod timers;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use http::StatusCode;
 use norn_cell::{HostStore, InstalledDefinitionInput, engine::SqlEngine};
@@ -18,16 +21,12 @@ use serde_json::{json, value::RawValue};
 
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
-    APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions_internal,
-    plan_definitions_at,
+    APPLY_PATH, ApplyOutcome, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions,
+    authorize_write, busy, check_change, plan_definitions,
 };
+use crate::change_lock::{ChangeLock, Turn};
 use crate::clock::{Clock as _, ManualClock};
 use crate::host::{DevHost, PackSeal, reopen_model};
-use crate::issue_routes::{
-    ISSUES_PATH, IssueBucket, IssueCategory, IssueDisclosure, ListIssuesQuery, NornIssuesResponse,
-    REPORT_ISSUE_TOOL, REPORT_PATH, ReportIssueRequest, ReportIssueResponse, decode_report_request,
-    get_issue, issue_id_path, list_issues, report_issue,
-};
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal, Serving};
 use crate::label_routes::{
     LABELS_PATH, LabelsOutcome, LabelsQuery, NornLabelsCatalog, get_labels, get_labels_conditional,
@@ -42,6 +41,7 @@ use crate::privacy::{
 };
 use crate::provision::{PROVISION_PATH, TrustedBase, admit_submission, authorize, replay};
 use crate::refusal::{Refusal, RefusalDiagnostic};
+use crate::route_table::{Installing, installing};
 use crate::routes::{DefinitionsQuery, DefsResponse, get_defs};
 use crate::scope::{CellScope, ScopeQuery};
 use crate::view_routes::opening::{NornRevealedViews, REVEAL_VIEWS_PATH, reveal_views};
@@ -59,6 +59,7 @@ pub fn valid_projection_key(ty: &str, id: &str) -> bool {
 
 const LOCAL_OWNER_ACTOR: &str = "local:owner";
 const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
+const PLAN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalCellPacks<'a> {
@@ -156,11 +157,11 @@ pub struct CellRuntime<E: SqlEngine> {
     clock: Arc<ManualClock>,
     policy: PolicyEngine,
     trusted_base: Option<TrustedBase>,
-    issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
+    changes: ChangeLock,
     definitions_epoch: RwLock<()>,
+    installs: std::sync::atomic::AtomicU64,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
-    pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
 
 fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
@@ -191,6 +192,7 @@ fn decode_base_artifacts(
 
 fn kernel_refusal_to_refusal(refusal: KernelRefusal) -> Refusal {
     match refusal {
+        KernelRefusal::TooLarge(limit) => crate::cell_definitions::set_too_large(limit),
         KernelRefusal::Refused(findings) => {
             let mut out = Refusal::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -222,23 +224,26 @@ fn kernel_refusal_to_refusal(refusal: KernelRefusal) -> Refusal {
 }
 
 fn provision_fresh_store<E: SqlEngine>(
+    turn: &Turn<'_>,
     engine: E,
     seal: Option<&PackSeal>,
     scope: &CellScope,
     (base, app): (&[ArtifactEnvelope], &[Box<RawValue>]),
     clock_ms: u64,
 ) -> Result<HostStore<E>, Refusal> {
-    let (model, input) = prepare_base(seal, scope, base, clock_ms)?;
+    let (model, input) = prepare_base(turn, seal, scope, base, clock_ms)?;
     if !app.is_empty()
         && let Ok(app) = decode_base_artifacts(app)
     {
         norn_cell::store::readable_dates(&[base, &app].concat()).map_err(Refusal::from_compute)?;
+        kernel_set::fits_with_base(turn, base, &app).map_err(kernel_refusal_to_refusal)?;
     }
     HostStore::provision_definitions(engine, model, &input, &scope.key())
         .map_err(crate::provision::provisioning_refusal)
 }
 
 fn prepare_base(
+    turn: &Turn<'_>,
     seal: Option<&PackSeal>,
     scope: &CellScope,
     base: &[ArtifactEnvelope],
@@ -253,7 +258,7 @@ fn prepare_base(
         }
     }
     let admitted: AdmittedSet =
-        kernel_set::admit_initial_base(base).map_err(kernel_refusal_to_refusal)?;
+        kernel_set::admit_initial_base(turn, base).map_err(kernel_refusal_to_refusal)?;
     if let Some(policy) = seal {
         policy.check_initial(admitted.canonical_set())?;
     }
@@ -303,13 +308,14 @@ fn require_ordinary_cell<E: SqlEngine>(engine: &E) -> Result<(), Refusal> {
         .is_some()
     {
         return Err(Refusal::invalid(
-            "this cell requires its bound enterprise source",
+            "this store belongs to the removed `norn serve drive` and can't be opened by this version",
         ));
     }
     Ok(())
 }
 
 fn open_or_provision_store<E: SqlEngine>(
+    turn: &Turn<'_>,
     engine: E,
     seal: Option<&PackSeal>,
     scope: &CellScope,
@@ -349,14 +355,22 @@ fn open_or_provision_store<E: SqlEngine>(
         let pack = global_pack_registry().get_or_compile(model, &active, &retained);
         return Ok((store, Some(pack)));
     }
-    let store = provision_fresh_store(engine, seal, scope, definitions, clock_ms)?;
-    let pack = intern_active_pack(&store);
+    let store = provision_fresh_store(turn, engine, seal, scope, definitions, clock_ms)?;
+    let pack = intern_active_pack(&store, None);
     Ok((store, pack))
 }
 
-fn intern_active_pack<E: SqlEngine>(store: &HostStore<E>) -> Option<Arc<CompiledPack>> {
+fn intern_active_pack<E: SqlEngine>(
+    store: &HostStore<E>,
+    ahead: Option<Arc<CompiledPack>>,
+) -> Option<Arc<CompiledPack>> {
     let active = store.read().installed_definitions(None).ok()??;
     let model = store.model();
+    if active.admission_receipt.is_some()
+        && let Some(pack) = ahead.filter(|pack| pack.is_of(&active.receipt_sha256, model))
+    {
+        return Some(global_pack_registry().intern(pack));
+    }
     if active.admission_receipt.is_some()
         && let Some(pack) = global_pack_registry().get_by_hashes(
             &active.receipt_sha256,
@@ -386,7 +400,19 @@ impl<E: SqlEngine> CellRuntime<E> {
         packs: &LocalCellPacks<'_>,
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
-        let runtime = Self::open_base(engine, scope, clock_ms, packs, seal)?;
+        let changes = ChangeLock::default();
+        Self::open_with(changes, engine, scope, clock_ms, packs, seal)
+    }
+
+    fn open_with(
+        changes: ChangeLock,
+        engine: E,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        seal: Option<PackSeal>,
+    ) -> Result<Self, Refusal> {
+        let runtime = Self::open_base(changes, engine, scope, clock_ms, packs, seal)?;
         runtime.initialize_cell()?;
         runtime.apply_startup_pack(packs.app_artifacts)
     }
@@ -399,6 +425,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     fn open_base(
+        changes: ChangeLock,
         engine: E,
         scope: CellScope,
         clock_ms: u64,
@@ -408,9 +435,17 @@ impl<E: SqlEngine> CellRuntime<E> {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
         let definitions = (base.as_slice(), packs.app_artifacts);
-        let (store, compiled_pack) =
-            open_or_provision_store(engine, seal.as_ref(), &scope, definitions, clock_ms)?;
-        Self::from_base_store(store, compiled_pack, scope, clock_ms, seal)
+        let (store, compiled_pack) = open_or_provision_store(
+            &changes.whenever_free(),
+            engine,
+            seal.as_ref(),
+            &scope,
+            definitions,
+            clock_ms,
+        )?;
+        let mut runtime = Self::from_base_store(store, compiled_pack, scope, clock_ms, seal)?;
+        runtime.changes = changes;
+        Ok(runtime)
     }
 
     fn from_base_store(
@@ -441,11 +476,11 @@ impl<E: SqlEngine> CellRuntime<E> {
             clock,
             policy,
             trusted_base: None,
-            issue_disclosure: None,
+            changes: ChangeLock::default(),
             definitions_epoch: RwLock::new(()),
+            installs: std::sync::atomic::AtomicU64::default(),
             marked_parts: None,
             timer_loop: crate::timer_service::TimerLoop::default(),
-            guests: std::sync::Mutex::default(),
         })
     }
 
@@ -462,12 +497,6 @@ impl<E: SqlEngine> CellRuntime<E> {
     #[must_use]
     pub fn with_trusted_base(mut self, base: TrustedBase) -> Self {
         self.trusted_base = Some(base);
-        self
-    }
-
-    #[must_use]
-    pub fn with_issue_disclosure(mut self, disclosure: Arc<dyn IssueDisclosure>) -> Self {
-        self.issue_disclosure = Some(disclosure);
         self
     }
 
@@ -560,7 +589,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
-        self.refresh_with(intern_active_pack)
+        self.refresh_with(|store| intern_active_pack(store, None))
     }
 
     fn refresh_with(
@@ -581,15 +610,28 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     #[must_use]
-    pub fn has_unproven_records(&self) -> bool {
-        self.host
-            .cell()
-            .is_ok_and(|cell| cell.owner().has_unproven_records())
+    pub fn next_proof_turn(&self) -> Option<std::time::Duration> {
+        self.host.cell().ok()?.owner().next_turn()
     }
 
-    pub fn prove_next_records(&self) -> Result<norn_cell::ProofStep, Refusal> {
+    #[must_use]
+    pub fn checked_history(&self) -> Option<norn_cell::CheckedHistory> {
+        self.host.cell().ok()?.owner().checked_history().ok()?
+    }
+
+    #[must_use]
+    pub fn installs(&self) -> u64 {
+        self.installs.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn prove_next_records(
+        &self,
+        waited: std::time::Duration,
+        now_ms: u64,
+    ) -> Result<norn_cell::ProofStep, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        self.host.prove_next_records(self.clock_ms())
+        self.host
+            .prove_next_records(waited, self.clock_ms().max(now_ms))
     }
 
     pub fn shrink_memory(&self) {
@@ -606,16 +648,42 @@ impl<E: SqlEngine> CellRuntime<E> {
         with_actor(actor, || get_defs(&self.host, query, actor_id))
     }
 
+    pub(crate) fn definition_turn(&self) -> Result<Turn<'_>, Refusal> {
+        self.changes.at_once().ok_or_else(busy)
+    }
+
+    fn may_change_definitions(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<(), Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || authorize_write(&self.host, scope, actor_id))
+    }
+
     pub fn plan_definitions(
         &self,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
         body: &str,
     ) -> Result<DefinitionsPlan, Refusal> {
+        self.plan_within(PLAN_WAIT, scope, actor, body)
+    }
+
+    fn plan_within(
+        &self,
+        limit: Duration,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+    ) -> Result<DefinitionsPlan, Refusal> {
+        self.may_change_definitions(scope, actor)?;
+        let turn = self.changes.within(limit).ok_or_else(busy)?;
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         with_actor(actor, || {
-            plan_definitions_at(&self.host, scope, actor_id, body, Some(self.clock_ms()))
+            plan_definitions(&self.host, scope, actor_id, body, self.clock_ms(), &turn)
         })
     }
 
@@ -625,24 +693,36 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
         body: &str,
     ) -> Result<DefinitionsApplied, Refusal> {
-        self.apply_reviewed_definitions(scope, actor, body, None)
+        self.install(&Installing::without_a_request(), scope, actor, body)
     }
 
-    pub(crate) fn apply_reviewed_definitions(
+    fn install(
         &self,
+        _by: &Installing,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
         body: &str,
-        publication: Option<crate::guest::Publication<'_>>,
     ) -> Result<DefinitionsApplied, Refusal> {
-        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+        self.may_change_definitions(scope, actor)?;
+        let turn = self.definition_turn()?;
         let actor_id = actor.map(|a| a.user_id.as_str());
-        let now_ms = self.clock_ms();
+        let checking = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let checked = with_actor(actor, || {
+            check_change(&self.host, scope, actor_id, body, self.clock_ms(), &turn)
+        })?;
+        drop(checking);
+        let ahead = checked.compiled();
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
-            apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
+            let now_ms = self.clock_ms();
+            apply_definitions(&self.host, scope, actor_id, checked, now_ms)
         })?;
-        self.refresh_policies()?;
+        if applied.outcome == ApplyOutcome::Installed {
+            self.installs
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        self.refresh_with(|store| intern_active_pack(store, ahead))?;
         let current = self.host.compiled_pack();
         if let Some(replaced) = replaced
             && !current.is_some_and(|pack| Arc::ptr_eq(&pack, &replaced))
@@ -860,63 +940,6 @@ impl<E: SqlEngine> CellRuntime<E> {
         with_actor(actor, || get_labels(&self.host, query, actor_id))
     }
 
-    pub fn report_issue(
-        &self,
-        scope: &ScopeQuery,
-        actor: Option<&LocalActor>,
-        request: &ReportIssueRequest,
-    ) -> Result<ReportIssueResponse, Refusal> {
-        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        let actor_id = actor.map(|a| a.user_id.as_str());
-        let now_ms = self.clock_ms();
-        with_actor(actor, || {
-            report_issue(
-                &self.host,
-                scope,
-                actor_id,
-                request,
-                self.issue_disclosure.as_deref(),
-                now_ms,
-            )
-        })
-    }
-
-    pub fn list_issues(
-        &self,
-        query: &ListIssuesQuery,
-        actor: Option<&LocalActor>,
-    ) -> Result<NornIssuesResponse, Refusal> {
-        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        let actor_id = actor.map(|a| a.user_id.as_str());
-        with_actor(actor, || {
-            list_issues(
-                &self.host,
-                query,
-                actor_id,
-                self.issue_disclosure.as_deref(),
-            )
-        })
-    }
-
-    pub fn get_issue(
-        &self,
-        scope: &ScopeQuery,
-        actor: Option<&LocalActor>,
-        issue_id: &str,
-    ) -> Result<IssueBucket, Refusal> {
-        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        let actor_id = actor.map(|a| a.user_id.as_str());
-        with_actor(actor, || {
-            get_issue(
-                &self.host,
-                scope,
-                actor_id,
-                issue_id,
-                self.issue_disclosure.as_deref(),
-            )
-        })
-    }
-
     pub fn reveal(
         &self,
         scope: &ScopeQuery,
@@ -1096,10 +1119,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             };
         }
         if path == APPLY_PATH {
-            return if method == "POST" {
-                encode_json_result(self.apply_definitions(scope, actor, &req.body))
-            } else {
-                HttpResponse::method_not_allowed("POST")
+            return match installing(method, path) {
+                Some(by) => encode_json_result(self.install(&by, scope, actor, &req.body)),
+                None => HttpResponse::method_not_allowed("POST"),
             };
         }
         if path == "/v1/defs" || path == "/v1/definitions" {
@@ -1120,9 +1142,6 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == LABELS_PATH {
             return self.dispatch_labels(req, scope, params, actor);
-        }
-        if path == REPORT_PATH || path == ISSUES_PATH || issue_id_path(path).is_some() {
-            return self.dispatch_issues(req, scope, params, actor);
         }
         if path == REVEAL_VIEWS_PATH && method == "POST" {
             if params
@@ -1228,9 +1247,14 @@ impl<E: SqlEngine> CellRuntime<E> {
             ));
         };
         let actor_id = actor.map(|a| a.user_id.as_str());
+        let permitted = || authorize(&self.policy, self.host.scope(), scope, actor_id);
         let result = with_actor(actor, || {
-            authorize(&self.policy, self.host.scope(), scope, actor_id)?;
-            let admitted = admit_submission(base, self.host.scope(), body)?;
+            let epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+            permitted()?;
+            drop(epoch);
+            let turn = self.definition_turn()?;
+            permitted()?;
+            let admitted = admit_submission(base, self.host.scope(), body, &turn)?;
             replay(&self.host, base, &admitted)
         });
         encode_json_result(result)
@@ -1428,7 +1452,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
     }
 
-    fn admit_issue_access(
+    fn admit_mcp_access(
         &self,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
@@ -1445,143 +1469,13 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
-    fn dispatch_issues(
-        &self,
-        req: &HttpRequest,
-        scope: &ScopeQuery,
-        params: &BTreeMap<String, String>,
-        actor: Option<&LocalActor>,
-    ) -> HttpResponse {
-        let method = req.method.as_str();
-        let path = req.path.as_str();
-        if path == REPORT_PATH {
-            if method != "POST" {
-                return HttpResponse::method_not_allowed("POST");
-            }
-            if let Err(refusal) = self.admit_issue_access(scope, actor) {
-                return HttpResponse::refusal(&refusal);
-            }
-            let max_body = crate::route_table::max_body_bytes("POST", REPORT_PATH);
-            if req.body.len() > max_body {
-                return HttpResponse::refusal(&Refusal::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "request.body_too_large",
-                    "request body exceeds limit",
-                    format!("maximum allowed body is {max_body} bytes"),
-                ));
-            }
-            let submission = match decode_report_request(&req.body) {
-                Ok(parsed) => parsed,
-                Err(refusal) => return HttpResponse::refusal(&refusal),
-            };
-            return encode_json_result(self.report_issue(scope, actor, &submission));
-        }
-        if path == ISSUES_PATH {
-            return self.dispatch_issues_list(method, scope, params, actor);
-        }
-        if let Some(raw_id) = issue_id_path(path) {
-            if method != "GET" {
-                return HttpResponse::method_not_allowed("GET");
-            }
-            if let Err(refusal) = self.admit_issue_access(scope, actor) {
-                return HttpResponse::refusal(&refusal);
-            }
-            let issue_id = match percent_decode_path(raw_id) {
-                Ok(id) if !id.is_empty() && !id.contains('/') && id != "report" => id,
-                Ok(_) => return HttpResponse::refusal(&Refusal::invalid("invalid issue id")),
-                Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
-            };
-            return encode_json_result(self.get_issue(scope, actor, &issue_id));
-        }
-        HttpResponse::refusal(&Refusal::new(
-            StatusCode::NOT_FOUND,
-            "route.not_found",
-            "unknown route",
-            format!("no route matches {method} {path}"),
-        ))
-    }
-
-    fn dispatch_issues_list(
-        &self,
-        method: &str,
-        scope: &ScopeQuery,
-        params: &BTreeMap<String, String>,
-        actor: Option<&LocalActor>,
-    ) -> HttpResponse {
-        const ALLOWED: &[&str] = &[
-            "orgId",
-            "environmentId",
-            "category",
-            "artifactId",
-            "tool",
-            "refusalCode",
-            "definitionsVersion",
-            "limit",
-        ];
-        if method != "GET" {
-            return HttpResponse::method_not_allowed("GET");
-        }
-        if let Err(refusal) = self.admit_issue_access(scope, actor) {
-            return HttpResponse::refusal(&refusal);
-        }
-        if let Some(unknown) = params.keys().find(|key| !ALLOWED.contains(&key.as_str())) {
-            return HttpResponse::refusal(&Refusal::invalid(format!(
-                "unknown query parameter: {unknown}"
-            )));
-        }
-        let category = match params
-            .get("category")
-            .map(|raw| {
-                IssueCategory::parse(raw)
-                    .ok_or_else(|| Refusal::invalid(format!("unknown category: {raw}")))
-            })
-            .transpose()
-        {
-            Ok(parsed) => parsed,
-            Err(refusal) => return HttpResponse::refusal(&refusal),
-        };
-        let definitions_version = match params
-            .get("definitionsVersion")
-            .map(|raw| {
-                raw.parse::<u64>()
-                    .map_err(|err| Refusal::invalid(format!("definitionsVersion: {err}")))
-            })
-            .transpose()
-        {
-            Ok(parsed) => parsed,
-            Err(refusal) => return HttpResponse::refusal(&refusal),
-        };
-        let limit = match params
-            .get("limit")
-            .map(|raw| {
-                raw.parse::<usize>()
-                    .map_err(|err| Refusal::invalid(format!("limit: {err}")))
-            })
-            .transpose()
-        {
-            Ok(parsed) => parsed,
-            Err(refusal) => return HttpResponse::refusal(&refusal),
-        };
-        let query = ListIssuesQuery {
-            org_id: scope.org_id.clone(),
-            environment_id: scope.environment_id.clone(),
-            category,
-            artifact_id: params.get("artifactId").cloned(),
-            tool: params.get("tool").cloned(),
-            refusal_code: params.get("refusalCode").cloned(),
-            definitions_version,
-            limit,
-        };
-        encode_json_result(self.list_issues(&query, actor))
-    }
-
     fn dispatch_mcp(
         &self,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
         body: &str,
     ) -> HttpResponse {
-        if let Err(refusal) = self.admit_issue_access(scope, actor) {
+        if let Err(refusal) = self.admit_mcp_access(scope, actor) {
             return HttpResponse::refusal(&refusal);
         }
         let Some(caller) = actor else {
@@ -1592,11 +1486,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             Err(refusal) => return HttpResponse::refusal(&refusal),
         };
         let binding = format!("{}:{}:{version}", self.host.scope().key(), caller.user_id);
-        let tool = match crate::mcp::report_issue_tool() {
-            Ok(tool) => tool,
-            Err(refusal) => return HttpResponse::refusal(&refusal),
-        };
-        let mut tools = vec![tool];
+        let mut tools = Vec::new();
         if cfg!(all(feature = "datafusion", not(target_arch = "wasm32"))) {
             match crate::mcp::capacity_tool() {
                 Ok(tool) => tools.push(tool),
@@ -1604,9 +1494,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             }
         }
         let mut session = match crate::mcp::Session::new(tools, &binding) {
-            Ok(s) => s
-                .stateless()
-                .with_instructions(crate::mcp::ISSUE_MCP_INSTRUCTIONS),
+            Ok(s) => s.stateless(),
             Err(refusal) => return HttpResponse::refusal(&refusal),
         };
         let mut backend = RuntimeMcpBackend {
@@ -1649,24 +1537,6 @@ impl<E: SqlEngine> crate::mcp::Backend for RuntimeMcpBackend<'_, E> {
                     .query_decision(self.scope, self.actor, &request.view_id, &body)?;
             return Ok(crate::mcp::CallOutput {
                 value: norn_ir::runtime::encode(&answer).map_err(Refusal::host)?,
-                is_error: false,
-            });
-        }
-        if name == REPORT_ISSUE_TOOL {
-            let request: ReportIssueRequest =
-                norn_ir::runtime::decode(&norn_ir::RuntimeValue::Object(arguments)).map_err(
-                    |error| {
-                        Refusal::invalid(format!(
-                            "the body is not a valid issue report (free-text and unknown fields are rejected): {error}"
-                        ))
-                    },
-                )?;
-            let response = self
-                .runtime
-                .report_issue(self.scope, self.actor, &request)?;
-            let value = norn_ir::runtime::encode(&response).map_err(Refusal::host)?;
-            return Ok(crate::mcp::CallOutput {
-                value,
                 is_error: false,
             });
         }

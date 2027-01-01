@@ -11,7 +11,7 @@ ael.Requirement("change_business_without_engine_build") {
 style.PlannedCapability("live_source_connectors") {
     title = "Live read-only source connectors"
     statement = "Database, ERP and accounting records arrive continuously as observations with provenance, without write access to the source."
-    missing = "Source mapping packs read recorded REST fixtures only. Database introspection is one SQL dialect in live_introspect.rs with no caller."
+    missing = "Source mapping packs read recorded REST fixtures only. No live database connector or live SQL introspection exists."
 }
 
 ael.Requirement("model_reads_like_the_business") {

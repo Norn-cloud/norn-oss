@@ -43,7 +43,12 @@ fn unreadable_in(artifact: &ArtifactEnvelope) -> Vec<Unreadable<'_>> {
     .map(|(field, text)| Unreadable {
         artifact,
         field,
-        detail: format!("{} ({field} {:?})", root.setting_key, shortened(text)),
+        detail: format!(
+            "{} ({field} {:?}) in {}",
+            root.setting_key,
+            shortened(text),
+            artifact.artifact_id
+        ),
     })
     .collect()
 }
@@ -134,6 +139,7 @@ pub(crate) fn findings<A: Borrow<ArtifactEnvelope>>(pool: &[A]) -> Vec<Value> {
             finding(
                 codes::UNREADABLE,
                 &unreadable.artifact.artifact_id,
+                &unreadable.artifact.scope,
                 unreadable.field,
                 &format!(
                     "a setting's date can't be read, so any definition change that keeps it is refused: {}",
@@ -160,9 +166,11 @@ pub(crate) fn findings<A: Borrow<ArtifactEnvelope>>(pool: &[A]) -> Vec<Value> {
             finding(
                 codes::NEVER_IN_FORCE,
                 dated.artifact_id,
+                dated.scope,
                 "effectiveTo",
                 &format!(
-                    "setting {key}: effectiveTo {} is not after effectiveFrom {}. {CONSEQUENCE}",
+                    "setting {key}: in {}, effectiveTo {} is not after effectiveFrom {}. {CONSEQUENCE}",
+                    dated.artifact_id,
                     dated.root.effective_to.as_deref().unwrap_or_default(),
                     dated.root.effective_from
                 ),
@@ -171,9 +179,10 @@ pub(crate) fn findings<A: Borrow<ArtifactEnvelope>>(pool: &[A]) -> Vec<Value> {
         found.extend(in_force.iter().enumerate().filter_map(|(at, later)| {
             let mut before = in_force.iter().take(at).rev();
             let earlier = before.find(|earlier| earlier.meets(later))?;
-            Some(finding(
+            let mut overlap = finding(
                 codes::OVERLAP,
                 earlier.artifact_id,
+                earlier.scope,
                 if earlier.version.to.is_some() {
                     "effectiveTo"
                 } else {
@@ -184,17 +193,23 @@ pub(crate) fn findings<A: Borrow<ArtifactEnvelope>>(pool: &[A]) -> Vec<Value> {
                     earlier.period(),
                     later.period()
                 ),
-            ))
+            );
+            if let Some(overlap) = overlap.as_object_mut() {
+                let other = json!({"artifactId": later.artifact_id, "scope": later.scope});
+                overlap.insert("with".to_owned(), other);
+            }
+            Some(overlap)
         }));
     }
     found
 }
 
-fn finding(code: &str, artifact_id: &str, field: &str, message: &str) -> Value {
+fn finding(code: &str, artifact_id: &str, scope: &ScopeRef, field: &str, message: &str) -> Value {
     json!({
         "severity": "warning",
         "code": code,
         "artifactId": artifact_id,
+        "scope": scope,
         "pointer": format!("/payload/{field}"),
         "message": message,
     })
@@ -283,6 +298,15 @@ mod tests {
                 };
                 assert_eq!(found.iter().any(named), refused(&dated));
             }
+            let mut told = BTreeSet::new();
+            for row in &found {
+                let message = row["message"].as_str().unwrap();
+                assert!(
+                    message.contains(row["artifactId"].as_str().unwrap()),
+                    "{row}"
+                );
+                assert!(told.insert(message), "{row}");
+            }
             let mut wrong = Vec::new();
             let mut even = Vec::new();
             for artifact in &set {
@@ -319,7 +343,9 @@ mod tests {
                     .remove("effectiveTo");
                 shared.push(serde_json::from_value(own).unwrap());
             }
-            let told: Vec<_> = scope_reports(&shared, &[], &BTreeSet::new())
+            let (installed, submitted): (Vec<_>, Vec<_>) =
+                shared.into_iter().partition(|_| tc.draw(gs::booleans()));
+            let told: Vec<_> = scope_reports(&submitted, &installed, &BTreeSet::new(), None)
                 .iter()
                 .filter_map(|report| report["checks"]["settingDates"]["findings"].as_array())
                 .flatten()

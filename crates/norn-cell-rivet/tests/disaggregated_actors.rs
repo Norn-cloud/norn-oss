@@ -10,181 +10,39 @@
 use crate::signed;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
 use http::{HeaderMap, StatusCode};
 use norn_api::scope::CellScope;
-use norn_cell::lake_store::manifest::{MIN_BLOCK_SIZE, SegmentKind, SnapshotPin};
+use norn_cell::lake_store::manifest::{
+    BLOCK_SIDECAR_HEADER_BYTES, BlockDigestIndex, BlockDigestSidecar, BlockDigestSource,
+    BoundScalar, ColumnBounds, ColumnRange, LAKE_MANIFEST_FORMAT_V1, LAKE_MANIFEST_FORMAT_V2,
+    LakeStoreError, MANIFEST_FILENAME, MIN_BLOCK_SIZE, SegmentDescriptor, SegmentKind,
+    SegmentLayout, SegmentManifest, SegmentProvenance, SegmentTier, SnapshotPin, sha256_hex,
+};
 use norn_cell::search::segment::SegmentBuildConfig;
 use norn_cell::search::types::{FilterPredicate, SearchDocument, SearchMode, SearchQuery};
 use norn_cell_rivet::analytics_actor::{
-    ANALYTICS_DEFAULT_CACHE_BYTES, AnalyticsActorService, PublishSegmentRequest,
+    ANALYTICS_DEFAULT_CACHE_BYTES, ANALYTICS_MAX_INLINE_PAYLOAD_BYTES, AnalyticsActorService,
+    PublishSegmentRequest, PublishStagedSegmentRequest,
 };
 use norn_cell_rivet::blob_store::{
-    BlobError, DisaggregatedBlobStore, InMemoryBlobStore, LocalFsBlobStore,
-};
-use norn_cell_rivet::git_actor::{
-    CellGovernanceBridge, GitRepoConfig, GitRepoService, parse_governance_action_response,
+    BlobError, BlobUpload, DisaggregatedBlobStore, InMemoryBlobStore, LocalFsBlobStore,
+    ObjectVersion, StorageScope,
 };
 use norn_cell_rivet::router::{RouteTarget, parse_route_target};
 use norn_cell_rivet::search_actor::{
     SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest, SearchIndexRequest,
     SearchQueryRequest, SearchTombstone,
 };
-use norn_cell_rivet::services::{GitHosting, StorageServices};
-use norn_git_lake::GitLakeError;
-use norn_git_lake::hash::{GitHashFormat, GitObjectKind, GitOid};
-use norn_git_lake::manifest::{PushJudgmentRequest, PushPolicyDecision};
-use norn_git_lake::pack::{GitObject, PackLimits, build_pack, parse_pack};
-use norn_git_lake::pktline::{GitService, PktLine, encode_pkt_line, read_pkt_line};
-
-#[derive(Debug)]
-struct ToggleGovernanceBridge {
-    allow: AtomicBool,
-    calls: AtomicU64,
-    locked: AtomicBool,
-    cell: Option<norn_cell_rivet::git_actor::RivetCellGovernanceBridge>,
-}
-
-impl ToggleGovernanceBridge {
-    fn new(allow: bool) -> Self {
-        Self {
-            allow: AtomicBool::new(allow),
-            calls: AtomicU64::new(0),
-            locked: AtomicBool::new(false),
-            cell: None,
-        }
-    }
-
-    fn set_allowed(&self, allow: bool) {
-        self.allow.store(allow, Ordering::SeqCst);
-    }
-
-    fn call_count(&self) -> u64 {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait::async_trait]
-impl CellGovernanceBridge for ToggleGovernanceBridge {
-    async fn publication_guard(
-        &self,
-        _scope: &CellScope,
-        _req: &PushJudgmentRequest,
-        _forced: &std::collections::BTreeSet<String>,
-        _auth_headers: &HeaderMap,
-    ) -> Result<Box<dyn Send>, String> {
-        if self.locked.load(Ordering::SeqCst) {
-            return Err("branch locked after judgment".to_owned());
-        }
-        Ok(Box::new(()))
-    }
-
-    async fn judge_git_push(
-        &self,
-        scope: &CellScope,
-        req: &PushJudgmentRequest,
-        forced: &std::collections::BTreeSet<String>,
-        auth_headers: &HeaderMap,
-    ) -> Result<PushPolicyDecision, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(cell) = &self.cell {
-            return cell.judge_git_push(scope, req, forced, auth_headers).await;
-        }
-        if self.allow.load(Ordering::SeqCst) {
-            Ok(PushPolicyDecision::allow(Some(
-                "receipt-git-allow-001".to_owned(),
-            )))
-        } else {
-            Ok(PushPolicyDecision::deny(
-                "policy.branch_protected",
-                "direct push to refs/heads/main is refused by cell policy",
-            ))
-        }
-    }
-}
+use norn_cell_rivet::services::StorageServices;
 
 fn demo_scope() -> CellScope {
     CellScope {
         org_id: "org_acme".to_owned(),
         environment_id: "prod".to_owned(),
     }
-}
-
-fn make_git_commit(
-    filename: &str,
-    content: &[u8],
-    parent: Option<&GitOid>,
-    message: &str,
-) -> Result<(GitObject, GitObject, GitObject)> {
-    let blob = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Blob, content.to_vec());
-    let mut tree_body = format!("100644 {filename}\0").into_bytes();
-    tree_body.extend_from_slice(&blob.oid.to_raw_bytes()?);
-    let tree = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Tree, tree_body);
-    let parent_line = parent.map_or_else(String::new, |p| format!("parent {p}\n"));
-    let commit_body = format!(
-        "tree {}\n{parent_line}author Norn <norn@example.com> 1700000000 +0000\ncommitter Norn <norn@example.com> 1700000000 +0000\n\n{message}\n",
-        tree.oid
-    )
-    .into_bytes();
-    let commit = GitObject::new(GitHashFormat::Sha1, GitObjectKind::Commit, commit_body);
-    Ok((blob, tree, commit))
-}
-
-fn make_receive_pack_body(
-    old_oid: &GitOid,
-    new_oid: &GitOid,
-    ref_name: &str,
-    objects: &[GitObject],
-) -> Result<Vec<u8>> {
-    let built = build_pack(GitHashFormat::Sha1, objects)?;
-    let cmd = format!("{old_oid} {new_oid} {ref_name}\0report-status\n");
-    let mut body = encode_pkt_line(cmd.as_bytes())?;
-    body.extend_from_slice(b"0000");
-    body.extend_from_slice(&built.pack_bytes);
-    Ok(body)
-}
-
-fn make_upload_pack_body(wants: &[&GitOid], haves: &[&GitOid]) -> Result<Vec<u8>> {
-    let mut body = Vec::new();
-    for (idx, want) in wants.iter().enumerate() {
-        let line = if idx == 0 {
-            format!("want {want} side-band-64k\n")
-        } else {
-            format!("want {want}\n")
-        };
-        body.extend_from_slice(&encode_pkt_line(line.as_bytes())?);
-    }
-    body.extend_from_slice(b"0000");
-    for have in haves {
-        body.extend_from_slice(&encode_pkt_line(format!("have {have}\n").as_bytes())?);
-    }
-    body.extend_from_slice(&encode_pkt_line(b"done\n")?);
-    Ok(body)
-}
-
-fn extract_sideband_pack(response: &[u8]) -> Result<Vec<u8>> {
-    let mut pos = 0_usize;
-    let (nak, consumed) = read_pkt_line(response)?;
-    assert_eq!(nak, PktLine::Data(b"NAK\n".to_vec()));
-    pos = pos.saturating_add(consumed);
-
-    let mut pack_bytes = Vec::new();
-    while pos < response.len() {
-        let (frame, step) = read_pkt_line(&response[pos..])?;
-        pos = pos.saturating_add(step);
-        match frame {
-            PktLine::Flush => break,
-            PktLine::Delim => {}
-            PktLine::Data(chunk) => {
-                if chunk.first() == Some(&1_u8) {
-                    pack_bytes.extend_from_slice(&chunk[1..]);
-                }
-            }
-        }
-    }
-    Ok(pack_bytes)
 }
 
 fn make_search_doc(
@@ -224,29 +82,6 @@ fn make_snapshot_pin(scope: &CellScope, commit_seq: u64) -> SnapshotPin {
 
 #[test]
 fn router_parses_specialized_actor_targets_and_rejects_traversal() {
-    let git_info = parse_route_target(
-        "/git/org_acme/prod/core-repo/info/refs",
-        "service=git-upload-pack",
-    )
-    .expect("valid git info/refs route");
-    assert_eq!(
-        git_info,
-        RouteTarget::GitRepo {
-            scope: demo_scope(),
-            repo_id: "core-repo".to_owned(),
-        }
-    );
-
-    let git_push = parse_route_target("/git/org_acme/prod/core-repo/git-receive-pack", "")
-        .expect("valid git receive-pack route");
-    assert_eq!(
-        git_push,
-        RouteTarget::GitRepo {
-            scope: demo_scope(),
-            repo_id: "core-repo".to_owned(),
-        }
-    );
-
     let search = parse_route_target("/v2/search/query", "orgId=org_acme&environmentId=prod")
         .expect("valid search query route");
     assert_eq!(search, RouteTarget::Search(demo_scope()));
@@ -287,14 +122,10 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
         assert!(parse_route_target(path, "orgId=manifest.json&environmentId=prod").is_err());
     }
     for bad_path in [
-        "/git/org_acme/manifest.json/core/info/refs",
-        "/git/org_acme/prod/../escape/info/refs",
-        "/git/../escape/prod/repo/info/refs",
-        "/git/org_acme/prod/repo/../escape",
-        "/git/org_acme/prod/manifest.json/info/refs",
-        "/git/org_acme/prod/%2e%2e/info/refs",
         "/v2/search/../escape",
         "/v2/analytics/../escape",
+        "/v2/search/%2e%2e/escape",
+        "/v2/analytics/%2E%2e/escape",
     ] {
         assert!(
             parse_route_target(bad_path, "orgId=org_acme&environmentId=prod").is_err(),
@@ -322,7 +153,6 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
         StorageServices {
             analytics: true,
             search: true,
-            git: GitHosting::Governed,
             agents: true,
         },
     ));
@@ -346,205 +176,6 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
             assert_eq!(Arc::clone(host).serve(request).await.status(), status);
         }
     }
-    for (method, tail) in [
-        ("GET", "info/refs"),
-        ("POST", "git-upload-pack"),
-        ("POST", "git-receive-pack"),
-        ("POST", "compact"),
-    ] {
-        for (host, status) in [
-            (&router, StatusCode::NOT_FOUND),
-            (&enabled, StatusCode::FORBIDDEN),
-        ] {
-            let req = http::Request::builder()
-                .method(method)
-                .uri(format!("/git/org_acme/prod/core-repo/{tail}"))
-                .body(axum::body::Body::empty())?;
-            assert_eq!(Arc::clone(host).serve(req).await.status(), status);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn governance_response_parser_is_strictly_fail_closed() {
-    let allowed = parse_governance_action_response(
-        StatusCode::OK,
-        br#"{"ok":true,"output":{"receipt":{"verdict":"allowed"}},"receiptHash":"rcpt-1"}"#,
-    );
-    assert!(allowed.allowed);
-    assert_eq!(allowed.receipt_hash.as_deref(), Some("rcpt-1"));
-
-    for forged in [
-        r#"{"allowed":true}"#,
-        r#"{"ok":true,"output":{"allowed":true},"receiptHash":"fake"}"#,
-        r#"{"ok":true,"output":{"receipt":{"verdict":"allowed"}}}"#,
-    ] {
-        assert!(!parse_governance_action_response(StatusCode::OK, forged.as_bytes()).allowed);
-    }
-    let missing_explicit_allow =
-        parse_governance_action_response(StatusCode::OK, br#"{"ok":true,"output":{}}"#);
-    assert!(!missing_explicit_allow.allowed);
-
-    let denied_output = parse_governance_action_response(
-        StatusCode::OK,
-        br#"{"ok":true,"output":{"allowed":false,"refusalCode":"policy.deny","reason":"blocked"}}"#,
-    );
-    assert!(!denied_output.allowed);
-    assert_eq!(denied_output.refusal_code.as_deref(), Some("policy.deny"));
-
-    let forbidden = parse_governance_action_response(
-        StatusCode::FORBIDDEN,
-        br#"{"ok":false,"refusal":{"code":"authz.denied","explanation":"forbidden"}}"#,
-    );
-    assert!(!forbidden.allowed);
-    assert_eq!(forbidden.refusal_code.as_deref(), Some("authz.denied"));
-
-    let non_json = parse_governance_action_response(StatusCode::OK, b"not-json");
-    assert!(!non_json.allowed);
-}
-
-#[tokio::test]
-async fn git_repo_service_end_to_end_governance_cas_fetch_and_compaction() -> Result<()> {
-    let memory = Arc::new(InMemoryBlobStore::new());
-    let store: Arc<dyn DisaggregatedBlobStore> = Arc::<InMemoryBlobStore>::clone(&memory);
-    let bridge = Arc::new(ToggleGovernanceBridge::new(false));
-    let bridge_dyn: Arc<dyn CellGovernanceBridge> = Arc::<ToggleGovernanceBridge>::clone(&bridge);
-    let config = GitRepoConfig::new("org_acme", "prod", "app-repo");
-    let service = GitRepoService::new(Arc::clone(&store), config, bridge_dyn);
-
-    let empty_text = String::from_utf8(service.info_refs(GitService::ReceivePack).await?)?;
-    assert!(empty_text.contains("# service=git-receive-pack"));
-    assert!(empty_text.contains("capabilities^{}"));
-    assert!(empty_text.contains("no-thin"));
-
-    let zero = GitOid::zero(GitHashFormat::Sha1);
-    let (blob1, tree1, commit1) = make_git_commit("README.md", b"v1\n", None, "first")?;
-    let commit1_oid = commit1.oid.clone();
-    let (_, _, orphan) = make_git_commit("unused", b"unreachable", None, "orphan")?;
-    let orphan_oid = orphan.oid.clone();
-    let push1_body = make_receive_pack_body(
-        &zero,
-        &commit1_oid,
-        "refs/heads/main",
-        &[blob1, tree1, commit1, orphan],
-    )?;
-
-    let denied = service
-        .receive_pack("alice", &push1_body, &HeaderMap::new())
-        .await?;
-    assert!(!denied.applied);
-    assert_eq!(memory.write_count(), 0);
-    assert_eq!(denied.generation, 0);
-    assert_eq!(bridge.call_count(), 1);
-    let manifest_after_deny = service.load_manifest().await?;
-    assert_eq!(manifest_after_deny.generation, 0);
-    assert!(
-        manifest_after_deny.refs.is_empty(),
-        "denied push must not commit any refs"
-    );
-    assert!(
-        manifest_after_deny.layers.is_empty(),
-        "denied push must not stage any pack layers"
-    );
-
-    bridge.set_allowed(true);
-    bridge.locked.store(true, Ordering::SeqCst);
-    let stopped = service
-        .receive_pack("alice", &push1_body, &HeaderMap::new())
-        .await?;
-    assert!(!stopped.applied);
-    assert_eq!(
-        stopped.decision.refusal_code.as_deref(),
-        Some("governance.publication_refused")
-    );
-    assert_eq!(memory.write_count(), 0);
-    bridge.locked.store(false, Ordering::SeqCst);
-    let applied1 = service
-        .receive_pack("alice", &push1_body, &HeaderMap::new())
-        .await?;
-    assert!(applied1.applied);
-    assert_eq!(applied1.generation, 1);
-    assert!(!service.load_manifest().await?.contains_object(&orphan_oid));
-    assert!(applied1.layer_id.is_some());
-    let nested = make_receive_pack_body(&zero, &commit1_oid, "refs/heads/main/topic", &[])?;
-    assert!(matches!(
-        service
-            .receive_pack("alice", &nested, &HeaderMap::new())
-            .await,
-        Err(GitLakeError::Protocol(_))
-    ));
-
-    let stale_err = service
-        .receive_pack("alice", &push1_body, &HeaderMap::new())
-        .await
-        .expect_err("stale old_oid must fail with RefConflict");
-    assert!(matches!(stale_err, GitLakeError::RefConflict { .. }));
-
-    let (blob2, tree2, commit2) =
-        make_git_commit("README.md", b"v2\n", Some(&commit1_oid), "second")?;
-    let commit2_oid = commit2.oid.clone();
-    let push2_body = make_receive_pack_body(
-        &commit1_oid,
-        &commit2_oid,
-        "refs/heads/main",
-        &[blob2, tree2, commit2],
-    )?;
-    let applied2 = service
-        .receive_pack("alice", &push2_body, &HeaderMap::new())
-        .await?;
-    assert!(applied2.applied);
-    assert_eq!(applied2.generation, 2);
-
-    assert_git_upload_compact_and_cold_restart(&service, &commit1_oid, &commit2_oid).await?;
-    Ok(())
-}
-
-async fn assert_git_upload_compact_and_cold_restart(
-    service: &GitRepoService,
-    commit1_oid: &GitOid,
-    commit2_oid: &GitOid,
-) -> Result<()> {
-    let clone_req = make_upload_pack_body(&[commit2_oid], &[])?;
-    let clone_pack = extract_sideband_pack(&service.upload_pack(&clone_req).await?)?;
-    assert_eq!(
-        parse_pack(GitHashFormat::Sha1, &clone_pack, &PackLimits::default())?.len(),
-        6
-    );
-
-    let incr_req = make_upload_pack_body(&[commit2_oid], &[commit1_oid])?;
-    let mut negotiation = incr_req.clone();
-    negotiation.truncate(
-        negotiation
-            .len()
-            .saturating_sub(encode_pkt_line(b"done\n")?.len()),
-    );
-    negotiation.extend_from_slice(b"0000");
-    assert_eq!(
-        service.upload_pack(&negotiation).await?,
-        encode_pkt_line(b"NAK\n")?
-    );
-    let incr_pack = extract_sideband_pack(&service.upload_pack(&incr_req).await?)?;
-    assert_eq!(
-        parse_pack(GitHashFormat::Sha1, &incr_pack, &PackLimits::default())?.len(),
-        3
-    );
-
-    let compacted = service
-        .compact(2)
-        .await?
-        .expect("compaction should run for 2 L0 layers");
-    assert_eq!(compacted.compacted_layer_count, 2);
-    assert_eq!(compacted.object_count, 6);
-    assert_eq!(compacted.generation, 3);
-
-    service.cache().wipe();
-    assert_eq!(service.cache().stats().cached_bytes, 0);
-    let cold_pack = extract_sideband_pack(&service.upload_pack(&clone_req).await?)?;
-    assert_eq!(
-        parse_pack(GitHashFormat::Sha1, &cold_pack, &PackLimits::default())?.len(),
-        6
-    );
     Ok(())
 }
 
@@ -915,9 +546,16 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
         payload: payload.clone(),
         row_count: 100,
         snapshot: make_snapshot_pin(&scope, 10),
+        layout: None,
         supersede_segment_ids: Vec::new(),
         tombstone_segment_ids: Vec::new(),
     };
+    let mut oversized = request.clone();
+    oversized.payload = vec![1_u8; ANALYTICS_MAX_INLINE_PAYLOAD_BYTES.saturating_add(1)];
+    assert!(matches!(
+        svc.publish_segment(&oversized).await,
+        Err(LakeStoreError::InvalidManifest(_))
+    ));
     let original = request.object_path.clone();
     request.object_path = "manifest.json/sub".to_owned();
     assert!(svc.publish_segment(&request).await.is_err());
@@ -936,6 +574,7 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
         )
         .await?;
     let gen1 = svc.publish_segment(&request).await?;
+    assert_eq!(gen1.manifest.format, LAKE_MANIFEST_FORMAT_V2);
     let first = svc.load_and_pin_manifest().await?.unwrap().0;
     let second = svc.load_and_pin_manifest().await?.unwrap().0;
     assert!(Arc::ptr_eq(&first, &second));
@@ -958,11 +597,548 @@ async fn analytics_actor_service_verified_range_reads_and_pin_safe_gc() -> Resul
     assert_eq!(svc.stats().cache.hits, 2);
 
     assert_analytics_pin_safe_gc(&svc, &store, &scope).await?;
+    assert_analytics_staged_sidecar_lifecycle(&svc, &store, &scope).await?;
+    assert_analytics_v1_manifest_upgrade(&scope).await?;
     request.segment_id = "seg-reuse".to_owned();
-    request.snapshot = make_snapshot_pin(&scope, 40);
+    request.snapshot = make_snapshot_pin(&scope, 80);
     assert!(svc.publish_segment(&request).await.is_err());
     request.object_path.make_ascii_uppercase();
     assert!(svc.publish_segment(&request).await.is_err());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ConflictOnceBlobStore {
+    inner: Arc<dyn DisaggregatedBlobStore>,
+    fail_manifest_cas: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl DisaggregatedBlobStore for ConflictOnceBlobStore {
+    fn storage_scope(&self, prefix: &str) -> Arc<StorageScope> {
+        self.inner.storage_scope(prefix)
+    }
+
+    async fn put_create(&self, key: &str, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError> {
+        self.inner.put_create(key, bytes).await
+    }
+
+    async fn put_cas(
+        &self,
+        key: &str,
+        expected: Option<&ObjectVersion>,
+        bytes: Vec<u8>,
+    ) -> Result<ObjectVersion, BlobError> {
+        if key.ends_with(MANIFEST_FILENAME) && self.fail_manifest_cas.swap(false, Ordering::AcqRel)
+        {
+            return Err(BlobError::PreconditionFailed(
+                "injected CAS conflict".to_owned(),
+            ));
+        }
+        self.inner.put_cas(key, expected, bytes).await
+    }
+
+    async fn get(&self, key: &str) -> Result<(Vec<u8>, ObjectVersion), BlobError> {
+        self.inner.get(key).await
+    }
+
+    async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, BlobError> {
+        self.inner.get_range(key, start, end).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<bool, BlobError> {
+        self.inner.delete(key).await
+    }
+
+    async fn len(&self, key: &str) -> Result<u64, BlobError> {
+        self.inner.len(key).await
+    }
+
+    async fn begin_upload(&self, key: &str) -> Result<Box<dyn BlobUpload>, BlobError> {
+        self.inner.begin_upload(key).await
+    }
+}
+
+fn sample_staged_layout() -> SegmentLayout {
+    SegmentLayout {
+        object_type: "ledger.Entry".to_owned(),
+        compartment: "restricted".to_owned(),
+        tier: SegmentTier::ColdFinalized,
+        layout_version: 1,
+        sort_keys: vec!["account_id".to_owned(), "posted_at".to_owned()],
+        time_bucket: Some("2025-03".to_owned()),
+        provenance: SegmentProvenance::ObservedWithFindings { open_findings: 2 },
+        bounds: BTreeMap::from([(
+            "amount".to_owned(),
+            ColumnBounds {
+                range: Some(ColumnRange {
+                    min: BoundScalar::Decimal {
+                        unscaled: "100".to_owned(),
+                        scale: 2,
+                    },
+                    max: BoundScalar::Decimal {
+                        unscaled: "9900".to_owned(),
+                        scale: 2,
+                    },
+                }),
+                null_count: 1,
+            },
+        )]),
+    }
+}
+
+async fn assert_staged_publish_rejects_corrupt_bytes_and_whole_digest(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+    staged_payload: &[u8],
+    sidecar: BlockDigestSidecar,
+) -> Result<()> {
+    let seg_key = svc.scoped_key("segments/seg-004.parquet")?;
+    let mut bad_sidecar = sidecar.clone();
+    bad_sidecar.index_sha256 = "0".repeat(64);
+    let mut staged_req = PublishStagedSegmentRequest {
+        segment_id: "seg-004".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-004.parquet".to_owned(),
+        index: BlockDigestSource::Sidecar(bad_sidecar),
+        row_count: 500,
+        snapshot: make_snapshot_pin(scope, 40),
+        layout: Some(sample_staged_layout()),
+        supersede_segment_ids: Vec::new(),
+        tombstone_segment_ids: Vec::new(),
+    };
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+
+    let mut wrong_whole = sidecar.clone();
+    wrong_whole.whole_sha256 = "f".repeat(64);
+    staged_req.index = BlockDigestSource::Sidecar(wrong_whole);
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+
+    staged_req.index = BlockDigestSource::Sidecar(BlockDigestSidecar {
+        total_bytes: sidecar.total_bytes.saturating_add(1),
+        ..sidecar.clone()
+    });
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::InvalidManifest(_) | LakeStoreError::InvalidBlockIndex(_))
+    ));
+
+    let (orig_seg, seg_ver) = store.get(&seg_key).await?;
+    let mut corrupt_seg = orig_seg.clone();
+    corrupt_seg[5_000] ^= 0xFF;
+    store.put_cas(&seg_key, Some(&seg_ver), corrupt_seg).await?;
+    staged_req.index = BlockDigestSource::Sidecar(sidecar.clone());
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, corrupt_ver) = store.get(&seg_key).await?;
+    store
+        .put_cas(&seg_key, Some(&corrupt_ver), orig_seg)
+        .await?;
+
+    let sidecar_key = svc.scoped_key("segments/seg-004.blocks")?;
+    let (orig_sidecar, sidecar_ver) = store.get(&sidecar_key).await?;
+    let mut forged_block_sidecar = orig_sidecar.clone();
+    forged_block_sidecar[BLOCK_SIDECAR_HEADER_BYTES] ^= 0xFF;
+    let forged_meta = BlockDigestSidecar {
+        index_sha256: sha256_hex(&forged_block_sidecar),
+        ..sidecar.clone()
+    };
+    store
+        .put_cas(&sidecar_key, Some(&sidecar_ver), forged_block_sidecar)
+        .await?;
+    staged_req.index = BlockDigestSource::Sidecar(forged_meta);
+    assert!(matches!(
+        svc.publish_staged_segment(&staged_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, forged_ver) = store.get(&sidecar_key).await?;
+    store
+        .put_cas(&sidecar_key, Some(&forged_ver), orig_sidecar)
+        .await?;
+    staged_req.index = BlockDigestSource::Sidecar(sidecar);
+
+    let both_resp = svc
+        .handle_http(
+            &http::Method::POST,
+            "/v2/analytics/segments",
+            br#"{"payload":[],"index":{}}"#,
+        )
+        .await;
+    assert_eq!(both_resp.status(), 400);
+    let neither_resp = svc
+        .handle_http(&http::Method::POST, "/v2/analytics/segments", b"{}")
+        .await;
+    assert_eq!(neither_resp.status(), 400);
+
+    let wire_body = serde_json::to_vec(&staged_req)?;
+    assert!(wire_body.len() < 2_048);
+    let http_resp = svc
+        .handle_http(&http::Method::POST, "/v2/analytics/segments", &wire_body)
+        .await;
+    assert_eq!(http_resp.status(), 200);
+    let committed: norn_cell_rivet::analytics_actor::LoadedAnalyticsManifest =
+        serde_json::from_slice(http_resp.body())?;
+    assert_eq!(committed.manifest.generation, 4);
+
+    let cold_gets_before = svc.stats().remote_gets;
+    let range = svc.read_verified_range("seg-004", 3_900, 9_100).await?;
+    assert_eq!(range.data, staged_payload[3_900..9_100]);
+    assert_eq!(svc.stats().remote_gets, cold_gets_before.saturating_add(2));
+
+    let warm = svc.read_verified_range("seg-004", 3_900, 9_100).await?;
+    assert_eq!(warm.data, staged_payload[3_900..9_100]);
+    assert_eq!(svc.stats().remote_gets, cold_gets_before.saturating_add(2));
+    Ok(())
+}
+
+async fn assert_staged_pin_gc_tamper_and_cas_cleanup(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+    staged_payload: &[u8],
+) -> Result<()> {
+    let (_snap, pin_gen4) = svc.load_and_pin_manifest().await?.expect("gen4");
+
+    let mut writer5 = svc
+        .begin_staged_upload(
+            "segments/seg-005.parquet",
+            "segments/seg-005.blocks",
+            MIN_BLOCK_SIZE,
+        )
+        .await?;
+    writer5.write_chunk(&staged_payload[..4_096]).await?;
+    let sidecar5 = writer5.finish().await?;
+    svc.publish_staged_segment(&PublishStagedSegmentRequest {
+        segment_id: "seg-005".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-005.parquet".to_owned(),
+        index: BlockDigestSource::Sidecar(sidecar5),
+        row_count: 10,
+        snapshot: make_snapshot_pin(scope, 50),
+        layout: None,
+        supersede_segment_ids: vec!["seg-004".to_owned()],
+        tombstone_segment_ids: Vec::new(),
+    })
+    .await?;
+
+    svc.publish_segment(&PublishSegmentRequest {
+        segment_id: "seg-006".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-006.parquet".to_owned(),
+        block_size: MIN_BLOCK_SIZE,
+        payload: vec![9_u8; usize::try_from(MIN_BLOCK_SIZE).unwrap()],
+        row_count: 1,
+        snapshot: make_snapshot_pin(scope, 60),
+        layout: None,
+        supersede_segment_ids: Vec::new(),
+        tombstone_segment_ids: Vec::new(),
+    })
+    .await?;
+
+    let seg4_key = svc.scoped_key("segments/seg-004.parquet")?;
+    let sidecar4_key = svc.scoped_key("segments/seg-004.blocks")?;
+    assert_eq!(svc.gc().await?.deleted_segment_ids, Vec::<String>::new());
+    assert!(store.get(&seg4_key).await.is_ok());
+    assert!(store.get(&sidecar4_key).await.is_ok());
+
+    drop(pin_gen4);
+    assert_eq!(svc.gc().await?.deleted_segment_ids, vec!["seg-004"]);
+    assert!(matches!(
+        store.get(&seg4_key).await,
+        Err(BlobError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.get(&sidecar4_key).await,
+        Err(BlobError::NotFound(_))
+    ));
+
+    assert_corrupt_sidecar_and_data_read_refused(svc, store, staged_payload).await?;
+    assert_staged_cas_conflict_and_sidecar_failure_cleanup(svc, store, scope, staged_payload).await
+}
+
+async fn assert_corrupt_sidecar_and_data_read_refused(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    staged_payload: &[u8],
+) -> Result<()> {
+    let seg5_key = svc.scoped_key("segments/seg-005.parquet")?;
+    let seg5_sidecar_key = svc.scoped_key("segments/seg-005.blocks")?;
+
+    let (orig_sidecar, ver) = store.get(&seg5_sidecar_key).await?;
+    let mut corrupt_sidecar = orig_sidecar.clone();
+    corrupt_sidecar[0] ^= 0xFF;
+    store
+        .put_cas(&seg5_sidecar_key, Some(&ver), corrupt_sidecar)
+        .await?;
+    svc.cache().wipe();
+    assert!(matches!(
+        svc.read_verified_range("seg-005", 0, 128).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, corrupt_ver) = store.get(&seg5_sidecar_key).await?;
+    store
+        .put_cas(&seg5_sidecar_key, Some(&corrupt_ver), orig_sidecar)
+        .await?;
+
+    let (orig_data, data_ver) = store.get(&seg5_key).await?;
+    let mut corrupt_data = orig_data.clone();
+    corrupt_data[0] ^= 0xFF;
+    store
+        .put_cas(&seg5_key, Some(&data_ver), corrupt_data)
+        .await?;
+    svc.cache().wipe();
+    assert!(matches!(
+        svc.read_verified_range("seg-005", 0, 128).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, corrupt_data_ver) = store.get(&seg5_key).await?;
+    store
+        .put_cas(&seg5_key, Some(&corrupt_data_ver), orig_data)
+        .await?;
+    assert_eq!(
+        svc.read_verified_range("seg-005", 0, 128).await?.data,
+        staged_payload[..128]
+    );
+    Ok(())
+}
+
+async fn assert_staged_cas_conflict_and_sidecar_failure_cleanup(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+    staged_payload: &[u8],
+) -> Result<()> {
+    let colliding_sidecar = svc.scoped_key("segments/seg-fail-sidecar.blocks")?;
+    store
+        .put_create(&colliding_sidecar, b"occupied".to_vec())
+        .await?;
+    let mut failing_writer = svc
+        .begin_staged_upload(
+            "segments/seg-fail-sidecar.parquet",
+            "segments/seg-fail-sidecar.blocks",
+            MIN_BLOCK_SIZE,
+        )
+        .await?;
+    failing_writer.write_chunk(&staged_payload[..4_096]).await?;
+    assert!(failing_writer.finish().await.is_err());
+    assert!(matches!(
+        store
+            .get(&svc.scoped_key("segments/seg-fail-sidecar.parquet")?)
+            .await,
+        Err(BlobError::NotFound(_))
+    ));
+    store.delete(&colliding_sidecar).await?;
+
+    let conflict_store: Arc<dyn DisaggregatedBlobStore> = Arc::new(ConflictOnceBlobStore {
+        inner: Arc::clone(store),
+        fail_manifest_cas: std::sync::atomic::AtomicBool::new(true),
+    });
+    let conflict_svc = AnalyticsActorService::new(
+        Arc::clone(&conflict_store),
+        scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+    let mut conflict_writer = conflict_svc
+        .begin_staged_upload(
+            "segments/seg-cas-conflict.parquet",
+            "segments/seg-cas-conflict.blocks",
+            MIN_BLOCK_SIZE,
+        )
+        .await?;
+    conflict_writer
+        .write_chunk(&staged_payload[..4_096])
+        .await?;
+    let conflict_sidecar = conflict_writer.finish().await?;
+    assert!(matches!(
+        conflict_svc
+            .publish_staged_segment(&PublishStagedSegmentRequest {
+                segment_id: "seg-cas-conflict".to_owned(),
+                kind: SegmentKind::Parquet,
+                object_path: "segments/seg-cas-conflict.parquet".to_owned(),
+                index: BlockDigestSource::Sidecar(conflict_sidecar),
+                row_count: 1,
+                snapshot: make_snapshot_pin(scope, 70),
+                layout: None,
+                supersede_segment_ids: Vec::new(),
+                tombstone_segment_ids: Vec::new(),
+            })
+            .await,
+        Err(LakeStoreError::ManifestConflict(_))
+    ));
+    assert!(matches!(
+        store
+            .get(&svc.scoped_key("segments/seg-cas-conflict.parquet")?)
+            .await,
+        Err(BlobError::NotFound(_))
+    ));
+    assert!(matches!(
+        store
+            .get(&svc.scoped_key("segments/seg-cas-conflict.blocks")?)
+            .await,
+        Err(BlobError::NotFound(_))
+    ));
+    assert!(
+        store
+            .get(&svc.scoped_key("segments/seg-005.parquet")?)
+            .await
+            .is_ok()
+    );
+    assert_staged_inline_publish_verification(svc, store, scope, staged_payload).await
+}
+
+async fn assert_staged_inline_publish_verification(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+    staged_payload: &[u8],
+) -> Result<()> {
+    let inline_key = svc.scoped_key("segments/seg-staged-inline.parquet")?;
+    let inline_bytes = staged_payload[..8_500].to_vec();
+    store.put_create(&inline_key, inline_bytes.clone()).await?;
+    let valid_inline = BlockDigestIndex::from_bytes(&inline_bytes, MIN_BLOCK_SIZE)?;
+
+    let mut forged_block = valid_inline.clone();
+    forged_block.block_sha256s[0] = "0".repeat(64);
+    let mut inline_req = PublishStagedSegmentRequest {
+        segment_id: "seg-staged-inline".to_owned(),
+        kind: SegmentKind::Parquet,
+        object_path: "segments/seg-staged-inline.parquet".to_owned(),
+        index: BlockDigestSource::Inline(forged_block),
+        row_count: 10,
+        snapshot: make_snapshot_pin(scope, 75),
+        layout: None,
+        supersede_segment_ids: Vec::new(),
+        tombstone_segment_ids: Vec::new(),
+    };
+    assert!(matches!(
+        svc.publish_staged_segment(&inline_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+
+    let (orig, ver) = store.get(&inline_key).await?;
+    let mut corrupt = orig.clone();
+    corrupt[100] ^= 0xAA;
+    store.put_cas(&inline_key, Some(&ver), corrupt).await?;
+    inline_req.index = BlockDigestSource::Inline(valid_inline);
+    assert!(matches!(
+        svc.publish_staged_segment(&inline_req).await,
+        Err(LakeStoreError::DigestMismatch { .. })
+    ));
+    let (_, bad_ver) = store.get(&inline_key).await?;
+    store.put_cas(&inline_key, Some(&bad_ver), orig).await?;
+
+    let committed = svc.publish_staged_segment(&inline_req).await?;
+    assert_eq!(
+        svc.read_verified_range("seg-staged-inline", 10, 120)
+            .await?
+            .data,
+        inline_bytes[10..120]
+    );
+    assert!(committed.manifest.generation >= 7);
+    Ok(())
+}
+
+async fn assert_analytics_staged_sidecar_lifecycle(
+    svc: &AnalyticsActorService,
+    store: &Arc<dyn DisaggregatedBlobStore>,
+    scope: &CellScope,
+) -> Result<()> {
+    let staged_len = usize::try_from(MIN_BLOCK_SIZE)
+        .unwrap()
+        .saturating_mul(3)
+        .saturating_add(777);
+    let staged_payload: Vec<u8> = (0..staged_len)
+        .map(|i| u8::try_from(i.checked_rem(239).unwrap_or(0)).unwrap_or(0))
+        .collect();
+    let mut writer = svc
+        .begin_staged_upload(
+            "segments/seg-004.parquet",
+            "segments/seg-004.blocks",
+            MIN_BLOCK_SIZE,
+        )
+        .await?;
+    for chunk in staged_payload.chunks(1_000) {
+        writer.write_chunk(chunk).await?;
+    }
+    let sidecar = writer.finish().await?;
+    assert_staged_publish_rejects_corrupt_bytes_and_whole_digest(
+        svc,
+        store,
+        scope,
+        &staged_payload,
+        sidecar,
+    )
+    .await?;
+    assert_staged_pin_gc_tamper_and_cas_cleanup(svc, store, scope, &staged_payload).await
+}
+
+async fn assert_analytics_v1_manifest_upgrade(scope: &CellScope) -> Result<()> {
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let svc = AnalyticsActorService::new(
+        Arc::clone(&store),
+        scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+    let payload = vec![5_u8; usize::try_from(MIN_BLOCK_SIZE).unwrap()];
+    let seg_key = svc.scoped_key("segments/legacy-v1.parquet")?;
+    store.put_create(&seg_key, payload.clone()).await?;
+    let v1 = SegmentManifest {
+        format: LAKE_MANIFEST_FORMAT_V1.to_owned(),
+        generation: 1,
+        parent_manifest_sha256: None,
+        snapshot: make_snapshot_pin(scope, 1),
+        segments: vec![SegmentDescriptor {
+            segment_id: "legacy-v1".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/legacy-v1.parquet".to_owned(),
+            index: BlockDigestSource::Inline(BlockDigestIndex::from_bytes(
+                &payload,
+                MIN_BLOCK_SIZE,
+            )?),
+            row_count: 10,
+            created_at_commit_seq: 1,
+            layout: None,
+            superseded_by: None,
+        }],
+        tombstoned_segments: Vec::new(),
+    };
+    let manifest_key = svc.scoped_key(MANIFEST_FILENAME)?;
+    store
+        .put_create(&manifest_key, v1.canonical_bytes()?)
+        .await?;
+
+    let loaded_v1 = svc.load_manifest().await?.expect("v1 loaded");
+    assert_eq!(loaded_v1.manifest.format, LAKE_MANIFEST_FORMAT_V1);
+    assert_eq!(
+        svc.read_verified_range("legacy-v1", 0, 64).await?.data,
+        payload[..64]
+    );
+
+    let upgraded = svc
+        .publish_segment(&PublishSegmentRequest {
+            segment_id: "seg-v2".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/seg-v2.parquet".to_owned(),
+            block_size: MIN_BLOCK_SIZE,
+            payload,
+            row_count: 20,
+            snapshot: make_snapshot_pin(scope, 2),
+            layout: None,
+            supersede_segment_ids: Vec::new(),
+            tombstone_segment_ids: Vec::new(),
+        })
+        .await?;
+    assert_eq!(upgraded.manifest.format, LAKE_MANIFEST_FORMAT_V2);
+    assert_eq!(upgraded.manifest.generation, 2);
     Ok(())
 }
 
@@ -987,6 +1163,7 @@ async fn assert_analytics_pin_safe_gc(
             payload: payload2.clone(),
             row_count: 200,
             snapshot: make_snapshot_pin(scope, 20),
+            layout: None,
             supersede_segment_ids: vec!["seg-001".to_owned()],
             tombstone_segment_ids: Vec::new(),
         })
@@ -1011,6 +1188,7 @@ async fn assert_analytics_pin_safe_gc(
             payload: payload2,
             row_count: 50,
             snapshot: make_snapshot_pin(scope, 30),
+            layout: None,
             supersede_segment_ids: Vec::new(),
             tombstone_segment_ids: Vec::new(),
         })
@@ -1052,6 +1230,9 @@ async fn assert_analytics_pin_safe_gc(
 
 #[tokio::test]
 async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
+    if signed::ran_in_child()? {
+        return Ok(());
+    }
     let dir = std::env::temp_dir().join(format!("norn-rivet-blob-test-{}", std::process::id()));
     let _cleanup_pre = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
@@ -1108,9 +1289,153 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
         Err(BlobError::NotFound(_))
     ));
 
+    assert_local_fs_streaming_uploads(&store, &dir).await?;
+
+    store.put_create("search", b"root-blob".to_vec()).await?;
     drop(store);
-    drop(LocalFsBlobStore::open(dir.clone())?);
+    std::fs::write(dir.join("lake/org/dev/.norn-upload-9999-1.tmp"), b"stale")?;
+    let reopened = LocalFsBlobStore::open(dir.clone())?;
+    let (preserved, _) = reopened.get("search").await?;
+    assert_eq!(preserved, b"root-blob");
+    drop(reopened);
+    assert_no_tmp_files(&dir)?;
     let _cleanup_post = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+async fn assert_local_fs_streaming_uploads(
+    store: &LocalFsBlobStore,
+    dir: &std::path::Path,
+) -> Result<()> {
+    let mut aborted = store.begin_upload("lake/org/dev/aborted.bin").await?;
+    aborted.write_chunk(b"partial").await?;
+    aborted.abort().await?;
+    assert!(matches!(
+        store.len("lake/org/dev/aborted.bin").await,
+        Err(BlobError::NotFound(_))
+    ));
+
+    {
+        let mut dropped = store.begin_upload("lake/org/dev/dropped.bin").await?;
+        dropped.write_chunk(b"dropped").await?;
+    }
+    assert!(matches!(
+        store.len("lake/org/dev/dropped.bin").await,
+        Err(BlobError::NotFound(_))
+    ));
+
+    assert!(matches!(
+        store
+            .put_create("lake/org/dev/.norn-upload-1-1.tmp", b"bad".to_vec())
+            .await,
+        Err(BlobError::InvalidPath { .. })
+    ));
+    assert!(matches!(
+        store
+            .put_create("lake/org/dev/.norn-blob-1-1.tmp", b"bad".to_vec())
+            .await,
+        Err(BlobError::InvalidPath { .. })
+    ));
+
+    let mut race_a = store.begin_upload("lake/org/dev/race.bin").await?;
+    let mut race_b = store.begin_upload("lake/org/dev/race.bin").await?;
+    race_a.write_chunk(b"winner").await?;
+    race_b.write_chunk(b"loser").await?;
+    let (res_a, res_b) = tokio::join!(race_a.finish(), race_b.finish());
+    assert!(
+        (res_a.is_ok() && matches!(res_b, Err(BlobError::AlreadyExists(_))))
+            || (res_b.is_ok() && matches!(res_a, Err(BlobError::AlreadyExists(_))))
+    );
+    assert_no_tmp_files(dir)?;
+    assert_local_fs_large_streaming_segment(store, dir).await
+}
+
+async fn assert_local_fs_large_streaming_segment(
+    store: &LocalFsBlobStore,
+    dir: &std::path::Path,
+) -> Result<()> {
+    let store_arc: Arc<dyn DisaggregatedBlobStore> = Arc::new(store.clone());
+    let stream_scope = demo_scope();
+    let stream_svc = AnalyticsActorService::new(
+        Arc::clone(&store_arc),
+        stream_scope.clone(),
+        ANALYTICS_DEFAULT_CACHE_BYTES,
+    )?;
+    let block_size = 1_048_576_u32;
+    let total_chunks = 20_usize;
+    let chunk_size = 1_048_576_usize;
+    let mut writer = stream_svc
+        .begin_staged_upload(
+            "segments/large-20m.parquet",
+            "segments/large-20m.blocks",
+            block_size,
+        )
+        .await?;
+    for chunk_idx in 0..total_chunks {
+        let fill = u8::try_from(chunk_idx.checked_rem(251).unwrap_or(0)).unwrap_or(0);
+        let chunk = vec![fill; chunk_size];
+        writer.write_chunk(&chunk).await?;
+    }
+    let sidecar = writer.finish().await?;
+    assert_eq!(sidecar.total_bytes, 20_u64.saturating_mul(1_048_576));
+    assert_eq!(sidecar.block_count, 20);
+    assert_eq!(
+        store_arc
+            .len(&stream_svc.scoped_key("segments/large-20m.parquet")?)
+            .await?,
+        20_u64.saturating_mul(1_048_576)
+    );
+    let committed = stream_svc
+        .publish_staged_segment(&PublishStagedSegmentRequest {
+            segment_id: "large-20m".to_owned(),
+            kind: SegmentKind::Parquet,
+            object_path: "segments/large-20m.parquet".to_owned(),
+            index: BlockDigestSource::Sidecar(sidecar),
+            row_count: 1_000_000,
+            snapshot: make_snapshot_pin(&stream_scope, 1),
+            layout: Some(SegmentLayout {
+                object_type: "ledger.Entry".to_owned(),
+                compartment: "public".to_owned(),
+                tier: SegmentTier::ColdFinalized,
+                layout_version: 1,
+                sort_keys: vec!["account_id".to_owned()],
+                time_bucket: Some("2025-01".to_owned()),
+                provenance: SegmentProvenance::CommandCertified {},
+                bounds: BTreeMap::new(),
+            }),
+            supersede_segment_ids: Vec::new(),
+            tombstone_segment_ids: Vec::new(),
+        })
+        .await?;
+    let manifest_bytes = committed.manifest.canonical_bytes()?;
+    assert!(manifest_bytes.len() < 1_024);
+    let read_start = 10_u64.saturating_mul(1_048_576).saturating_sub(16);
+    let read_end = 10_u64.saturating_mul(1_048_576).saturating_add(16);
+    let span = stream_svc
+        .read_verified_range("large-20m", read_start, read_end)
+        .await?;
+    assert_eq!(span.data.len(), 32);
+    assert!(span.data[..16].iter().all(|&b| b == 9));
+    assert!(span.data[16..].iter().all(|&b| b == 10));
+    assert_no_tmp_files(dir)
+}
+
+fn assert_no_tmp_files(root: &std::path::Path) -> Result<()> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            {
+                anyhow::bail!("unexpected leftover tmp file: {}", path.display());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1272,35 +1597,8 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
     if path.ends_with("/v2/search/projections") {
         return projection_fixture(request).await;
     }
-    if path.ends_with("/v2/cell/admission") {
-        return axum::Json(json!({}));
-    }
-    let bytes = axum::body::to_bytes(request.into_body(), 65536)
-        .await
-        .unwrap();
-    let msg: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let ids = &msg["ids"];
-    let input = &msg["input"];
-    assert_eq!(ids["repo"], "core");
-    assert_eq!(ids["rule"], "main-rule");
-    assert_eq!(ids["receipt"], input["receipt_id"]);
-    assert_eq!(ids["receipt"], msg["idempotencyKey"]);
-    let protected = ids.get("pr").is_some();
-    let action = if protected {
-        "code.judge_git_push"
-    } else {
-        "code.judge_direct_git_push"
-    };
-    assert!(path.contains(&format!("/v2/actions/{action}")));
-    assert_eq!(msg["actionId"], action);
-    assert_eq!(input["is_force_push"], protected);
-    if path.ends_with("/preflight") {
-        return axum::Json(json!({"ok":true}));
-    }
-    axum::Json(json!({"ok":true,"receiptHash":"hash","output":{"receipt":{
-        "verdict":"allowed","id":ids["receipt"],"actor_id":"user:alice","pull_request_id":ids["pr"],
-        "ref_name":input["ref_name"],"old_oid":input["old_oid"],"new_oid":input["new_oid"]
-    }}}))
+    assert!(path.ends_with("/v2/cell/admission"));
+    axum::Json(json!({}))
 }
 
 #[tokio::test]
@@ -1313,10 +1611,9 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     let services = StorageServices {
         analytics: false,
         search: true,
-        git: GitHosting::Governed,
         agents: true,
     };
-    let (client, server, issue) =
+    let (_, server, issue) =
         signed::install(axum::Router::new().fallback(cell_fixture), services).await?;
     let mut headers = HeaderMap::new();
     headers.insert("x-opaque", http::HeaderValue::from_bytes(&[0x80])?);
@@ -1352,34 +1649,10 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         );
     }
     headers.insert("authorization", issue("member").parse()?);
-    assert_member_storage_reads(&headers).await?;
     assert_governed_search(&headers, &issue).await?;
     assert_hybrid_count_beyond_fusion_window(&headers, &issue).await?;
     assert_search_non_interference_warm_revocation_and_compaction(&headers, &issue).await?;
-    let outcome = assert_cell_push_fencing(client, headers).await;
     server.abort();
-    outcome
-}
-
-async fn assert_member_storage_reads(headers: &HeaderMap) -> Result<()> {
-    use norn_cell_rivet::access;
-    let git_target = RouteTarget::GitRepo {
-        scope: demo_scope(),
-        repo_id: "core-repo".to_owned(),
-    };
-    for (query, expected) in [
-        ("service=git-upload-pack", true),
-        ("orgId=other", false),
-        ("environmentId=dev", false),
-    ] {
-        let uri = format!("/git/org_acme/prod/core-repo/info/refs?{query}").parse()?;
-        assert_eq!(
-            access::authorize(&git_target, &http::Method::GET, &uri, headers)
-                .await
-                .is_some(),
-            expected
-        );
-    }
     Ok(())
 }
 
@@ -1523,66 +1796,5 @@ async fn assert_partial_field_search(
         .await?;
     assert_eq!(whole_document.total_hits, 0);
 
-    Ok(())
-}
-
-async fn assert_cell_push_fencing(
-    client: rivetkit::client::Client,
-    mut headers: HeaderMap,
-) -> Result<()> {
-    use norn_cell_rivet::git_actor::RivetCellGovernanceBridge;
-    let store = Arc::new(InMemoryBlobStore::new());
-    let without_slot = GitRepoService::new(
-        Arc::<InMemoryBlobStore>::clone(&store),
-        GitRepoConfig::new("org_acme", "prod", "core"),
-        Arc::new(RivetCellGovernanceBridge::new(client.clone())),
-    );
-    let git = GitRepoService::new(
-        Arc::<InMemoryBlobStore>::clone(&store),
-        GitRepoConfig::new("org_acme", "prod", "core"),
-        Arc::new(ToggleGovernanceBridge {
-            cell: Some(RivetCellGovernanceBridge::new(client)),
-            ..ToggleGovernanceBridge::new(true)
-        }),
-    );
-    let mut old = GitOid::zero(GitHashFormat::Sha1);
-    for (msg, binding) in [
-        (
-            "initial",
-            r#"[{"ref_name":"refs/heads/main","rule":"main-rule"}]"#,
-        ),
-        (
-            "rewrite",
-            r#"[{"ref_name":"refs/heads/main","rule":"main-rule","pr":"merged"}]"#,
-        ),
-    ] {
-        let (blob, tree, commit) = make_git_commit("README", b"data", None, msg)?;
-        let new = commit.oid.clone();
-        let body = make_receive_pack_body(&old, &new, "refs/heads/main", &[blob, tree, commit])?;
-        let before = store.write_count();
-        headers.remove("x-norn-git-bindings");
-        assert!(
-            !git.receive_pack("user:alice", &body, &headers)
-                .await?
-                .applied
-        );
-        headers.insert("x-norn-git-bindings", binding.parse()?);
-        assert!(!git.receive_pack("mallory", &body, &headers).await?.applied);
-        let blocked = without_slot
-            .receive_pack("user:alice", &body, &headers)
-            .await?;
-        assert_eq!(
-            blocked.decision.refusal_code.as_deref(),
-            Some("governance.publication_refused")
-        );
-        assert!(!blocked.applied);
-        assert_eq!(store.write_count(), before);
-        assert!(
-            git.receive_pack("user:alice", &body, &headers)
-                .await?
-                .applied
-        );
-        old = new;
-    }
     Ok(())
 }

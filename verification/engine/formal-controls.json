@@ -1,0 +1,3242 @@
+{
+  "schema": 1,
+  "policy": "crates/norn-checker/src/proof_policy.json",
+  "controls": [
+    {
+      "name": "accept-wrong-certificate",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "admit",
+      "before": "Evidence::Checked => binding_matches(claimed, expected)",
+      "after": "Evidence::Checked => true"
+    },
+    {
+      "name": "accept-negative-farkas-multiplier",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "verify_farkas_matrix",
+      "before": "if !all_multipliers_nonneg(multipliers)",
+      "after": "if false"
+    },
+    {
+      "name": "accept-uncancelled-farkas-column",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "verify_farkas_matrix",
+      "before": "if col_sum != 0_i128 {\n                    return false;",
+      "after": "if col_sum != 0_i128 {\n                    return true;"
+    },
+    {
+      "name": "accept-farkas-column-overflow",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "verify_farkas_matrix",
+      "before": "None => return false,",
+      "after": "None => return true,"
+    },
+    {
+      "name": "accept-nonnegative-farkas-rhs",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "verify_farkas_matrix",
+      "before": "if rhs_sum >= 0_i128 {\n        return false;",
+      "after": "if rhs_sum >= 0_i128 {\n        return true;"
+    },
+    {
+      "name": "accept-farkas-rhs-overflow",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "verify_farkas_matrix",
+      "before": "let Some(rhs_sum) = farkas_weighted_sum(rhs, multipliers) else {\n        return false;",
+      "after": "let Some(rhs_sum) = farkas_weighted_sum(rhs, multipliers) else {\n        return true;"
+    },
+    {
+      "name": "reject-valid-farkas-matrix",
+      "law": "feature-completeness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "verify_farkas_matrix",
+      "before": "matches!(farkas_evidence(0_u64, 0_u64, rhs_sum), Evidence::Checked)",
+      "after": "false"
+    },
+    {
+      "name": "accept-farkas-weighted-mul-overflow",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "farkas_weighted_sum",
+      "before": "let Some(product) = m.checked_mul(v) else {\n            #[cfg(verus_keep_ghost)]\n            proof! {\n                if weighted_sum_fits(multipliers@, values@, values@.len()) {\n                    lemma_weighted_sum_fits_prefix(\n                        multipliers@,\n                        values@,\n                        (i + 1) as nat,\n                        values@.len(),\n                    );\n                    assert(false);\n                }\n            }\n            return None;",
+      "after": "let Some(product) = m.checked_mul(v) else {\n            return Some(0_i128);"
+    },
+    {
+      "name": "accept-farkas-weighted-add-overflow",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "farkas_weighted_sum",
+      "before": "let Some(next) = acc.checked_add(product) else {\n            #[cfg(verus_keep_ghost)]\n            proof! {\n                if weighted_sum_fits(multipliers@, values@, values@.len()) {\n                    lemma_weighted_sum_fits_prefix(\n                        multipliers@,\n                        values@,\n                        (i + 1) as nat,\n                        values@.len(),\n                    );\n                    assert(false);\n                }\n            }\n            return None;",
+      "after": "let Some(next) = acc.checked_add(product) else {\n            return Some(acc);"
+    },
+    {
+      "name": "accept-farkas-column-mul-overflow",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "farkas_column_sum",
+      "before": "let Some(product) = m.checked_mul(coeff) else {\n            #[cfg(verus_keep_ghost)]\n            proof! {\n                if column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), col as int) {\n                    lemma_column_sum_fits_prefix(\n                        multipliers@,\n                        rows_view(rows@),\n                        (i + 1) as nat,\n                        rows@.len(),\n                        col as int,\n                    );\n                    assert(false);\n                }\n            }\n            return None;",
+      "after": "let Some(product) = m.checked_mul(coeff) else {\n            return Some(0_i128);"
+    },
+    {
+      "name": "accept-farkas-column-add-overflow",
+      "law": "admission-soundness",
+      "module": "crates/norn-cert/src/cert_core.rs",
+      "function": "farkas_column_sum",
+      "before": "let Some(next) = acc.checked_add(product) else {\n            #[cfg(verus_keep_ghost)]\n            proof! {\n                if column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), col as int) {\n                    lemma_column_sum_fits_prefix(\n                        multipliers@,\n                        rows_view(rows@),\n                        (i + 1) as nat,\n                        rows@.len(),\n                        col as int,\n                    );\n                    assert(false);\n                }\n            }\n            return None;",
+      "after": "let Some(next) = acc.checked_add(product) else {\n            return Some(acc);"
+    },
+    {
+      "name": "admit-out-of-range-edge",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/feature_reachability/rank_core.rs",
+      "function": "build_rank_targets",
+      "before": "return None;",
+      "after": "return Some(targets);"
+    },
+    {
+      "name": "erase-declared-nodes",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/feature_reachability/rank_core.rs",
+      "function": "build_rank_targets",
+      "before": "\n    Some(targets)",
+      "after": "\n    Some(Vec::new())"
+    },
+    {
+      "name": "accept-all-lifecycle-ranks",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/feature_reachability/rank_core.rs",
+      "function": "validate_rank_targets",
+      "before": "Some((targets, valid))",
+      "after": "Some((targets, true))"
+    },
+    {
+      "name": "deny-all-lifecycle-ranks",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/feature_reachability/rank_core.rs",
+      "function": "validate_rank_targets",
+      "before": "Some((targets, valid))",
+      "after": "Some((targets, false))"
+    },
+    {
+      "name": "accept-unrooted-rank",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/feature_reachability/rank_core.rs",
+      "function": "validate_target",
+      "before": "Some(rank) => rank > 0 && has_predecessor",
+      "after": "Some(rank) => rank > 0"
+    },
+    {
+      "name": "trust-initial-edge",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/feature_reachability/rank_core.rs",
+      "function": "validate_target",
+      "before": "if source.initial { Some(0) } else { source.rank }",
+      "after": "if source.initial { return true; } else { source.rank }"
+    },
+    {
+      "name": "accept-invalid-rank-list",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/feature_reachability/rank_core.rs",
+      "function": "validate_targets",
+      "before": "if !validate_target(targets, index) {\n            return false;",
+      "after": "if !validate_target(targets, index) {\n            return true;"
+    },
+    {
+      "name": "ignore-path-coverage",
+      "law": "execution-refinement",
+      "module": "crates/norn-checker/src/decision/frontier_core.rs",
+      "function": "dominates",
+      "before": "&& candidate.covered_paths >= other.covered_paths",
+      "after": "&& true"
+    },
+    {
+      "name": "discard-efficient-plan",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/decision/frontier_core.rs",
+      "function": "is_nondominated",
+      "before": "\n    true",
+      "after": "\n    false"
+    },
+    {
+      "name": "advance-closed-receipt-past-end",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "receipt_last_sequence",
+      "before": "first.checked_sub(1_u64)",
+      "after": "first.checked_sub(0_u64)"
+    },
+    {
+      "name": "admit-zero-receipt-origin",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "receipt_last_sequence",
+      "before": "None => None",
+      "after": "None => Some(count)"
+    },
+    {
+      "name": "ignore-receipt-events",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "receipt_last_sequence",
+      "before": "prior.checked_add(count)",
+      "after": "Some(prior)"
+    },
+    {
+      "name": "canonicalize-to-leaf",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "canonical_fact",
+      "before": "match path.last()",
+      "after": "match path.first()"
+    },
+    {
+      "name": "substitute-canonical-id",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "canonical_fact",
+      "before": "(root, id)",
+      "after": "(root, \"\")"
+    },
+    {
+      "name": "discard-unknown-type",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "canonical_fact",
+      "before": "None => (leaf, id)",
+      "after": "None => (\"\", id)"
+    },
+    {
+      "name": "accept-path-for-another-type",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "rooted_chain",
+      "before": "if first != leaf {\n        return None;",
+      "after": "if first != leaf {\n        return Some(Vec::new());"
+    },
+    {
+      "name": "accept-broken-parent-link",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "rooted_chain",
+      "before": "if !linked {\n            return None;",
+      "after": "if !linked {\n            return Some(names);"
+    },
+    {
+      "name": "accept-truncated-terminal",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "rooted_chain",
+      "before": "if !linked {\n            return None;",
+      "after": "if !linked {\n            if parent.is_some() && path.len() == 1 {\n                names.push(name.to_owned());\n                return Some(names);\n            }\n            return None;"
+    },
+    {
+      "name": "swap-rooted-chain-order",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "rooted_chain",
+      "before": "\n    Some(names)",
+      "after": "\n    let last = names.pop();\n    let prev = names.pop();\n    if let Some(item) = last { names.push(item); }\n    if let Some(item) = prev { names.push(item); }\n    Some(names)"
+    },
+    {
+      "name": "reject-all-rooted-chains",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "rooted_chain",
+      "before": "\n    Some(names)",
+      "after": "\n    None"
+    },
+    {
+      "name": "invert-byte-order",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "compare_names",
+      "before": "assert(bytes_lt(left_bytes@, right_bytes@));\n            }\n            return NameOrder::Less;",
+      "after": "assert(bytes_lt(left_bytes@, right_bytes@));\n            }\n            return NameOrder::Greater;"
+    },
+    {
+      "name": "treat-prefix-as-equal",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "compare_names",
+      "before": "assert(bytes_lt(left_bytes@, right_bytes@));\n        }\n        return NameOrder::Less;",
+      "after": "assert(bytes_lt(left_bytes@, right_bytes@));\n        }\n        return NameOrder::Equal;"
+    },
+    {
+      "name": "accept-unordered-pair",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "is_strictly_ordered",
+      "before": "            return false;\n        }\n",
+      "after": "            return true;\n        }\n"
+    },
+    {
+      "name": "reject-ordered-definitions",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "is_strictly_ordered",
+      "before": "\n    true",
+      "after": "\n    false"
+    },
+    {
+      "name": "miss-present-name",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "contains_name",
+      "before": "return true;",
+      "after": "return false;"
+    },
+    {
+      "name": "accept-absent-name",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "contains_name",
+      "before": "\n    false",
+      "after": "\n    true"
+    },
+    {
+      "name": "accept-unordered-migration-definitions",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "check_parent_compatibility",
+      "before": "return ParentCompatibility::UnorderedDefinitions;",
+      "after": "return ParentCompatibility::Preserved;"
+    },
+    {
+      "name": "accept-reparented-type",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "check_parent_compatibility",
+      "before": "if let Some((object_type, previous_parent, candidate_parent)) =\n        check_shared_parents(previous, candidate)\n    {\n        return ParentCompatibility::ParentChanged {\n            object_type,\n            previous_parent,\n            candidate_parent,\n        };\n    }",
+      "after": "if check_shared_parents(previous, candidate).is_some() {\n        return ParentCompatibility::Preserved;\n    }"
+    },
+    {
+      "name": "accept-missing-migration-parent",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "check_parent_compatibility",
+      "before": "if let Some((object_type, parent)) = find_missing_parent(candidate) {\n        return ParentCompatibility::MissingParent {\n            object_type,\n            parent,\n        };\n    }",
+      "after": "if find_missing_parent(candidate).is_some() {\n        return ParentCompatibility::Preserved;\n    }"
+    },
+    {
+      "name": "swap-migration-parent-change",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "check_parent_compatibility",
+      "before": "previous_parent,\n            candidate_parent,",
+      "after": "previous_parent: candidate_parent,\n            candidate_parent: previous_parent,"
+    },
+    {
+      "name": "reject-compatible-migration",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "check_parent_compatibility",
+      "before": "\n    ParentCompatibility::Preserved",
+      "after": "\n    ParentCompatibility::UnorderedDefinitions"
+    },
+    {
+      "name": "accept-missing-catalog-link",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "walk_ancestry",
+      "before": "walk_missing_has_no_catalog_path(leaf@, limit, lookup, path, next);\n            }\n            return None;",
+      "after": "walk_missing_has_no_catalog_path(leaf@, limit, lookup, path, next);\n            }\n            return Some(chain);"
+    },
+    {
+      "name": "accept-mismatched-catalog-entry",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "walk_ancestry",
+      "before": "walk_mismatch_has_no_catalog_path(leaf@, limit, lookup, path, next, pushed_entry, name, parent);\n            }\n            return None;",
+      "after": "walk_mismatch_has_no_catalog_path(leaf@, limit, lookup, path, next, pushed_entry, name, parent);\n            }\n            return Some(chain);"
+    },
+    {
+      "name": "accept-cyclic-catalog-walk",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "walk_ancestry",
+      "before": "\n    None",
+      "after": "\n    Some(chain)"
+    },
+    {
+      "name": "truncate-catalog-walk",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "walk_ancestry",
+      "before": "return Some(chain);",
+      "after": "return Some(Vec::new());"
+    },
+    {
+      "name": "reject-all-catalog-walks",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/counter_identity.rs",
+      "function": "walk_ancestry",
+      "before": "return Some(chain);",
+      "after": "return None;"
+    },
+    {
+      "name": "read-leaf-counter",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "storage_root",
+      "before": "chain.first()?.as_str()",
+      "after": "chain.last()?.as_str()"
+    },
+    {
+      "name": "ignore-requested-type",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "storage_root",
+      "before": "chain.last()?.as_str() != requested",
+      "after": "false"
+    },
+    {
+      "name": "discard-addressable-type",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "storage_root",
+      "before": "Some(chain.first()?.as_str())",
+      "after": "None"
+    },
+    {
+      "name": "invent-first-fact-version",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "decode_high_water",
+      "before": "None => Some(0_u64)",
+      "after": "None => Some(1_u64)"
+    },
+    {
+      "name": "ignore-counter-bound",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "decode_high_water",
+      "before": "stored <= limit",
+      "after": "true"
+    },
+    {
+      "name": "discard-valid-fact-version",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/history_selection.rs",
+      "function": "decode_high_water",
+      "before": "u64::try_from(stored).ok()",
+      "after": "None"
+    },
+    {
+      "name": "reuse-other-source-version",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "reusable_source_version",
+      "before": "held == expected",
+      "after": "true"
+    },
+    {
+      "name": "skip-unfenced-source-read",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "reusable_source_version",
+      "before": "Some(_) | None => None",
+      "after": "Some(_) | None => Some(expected)"
+    },
+    {
+      "name": "accept-stale-commit",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit_versions.rs",
+      "function": "compare_version",
+      "before": "current != expected",
+      "after": "current < expected"
+    },
+    {
+      "name": "reject-current-commit",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/commit_versions.rs",
+      "function": "compare_version",
+      "before": "current != expected",
+      "after": "current == expected"
+    },
+    {
+      "name": "lose-commit-read-error",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit_versions.rs",
+      "function": "compare_version",
+      "before": "Err(error) => Err(error)",
+      "after": "Err(_) => Ok(None)"
+    },
+    {
+      "name": "swap-commit-versions",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit_versions.rs",
+      "function": "compare_version",
+      "before": "Ok(Some((key, expected, current)))",
+      "after": "Ok(Some((key, current, expected)))"
+    },
+    {
+      "name": "publish-other-slot",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_authorized_call",
+      "before": "approved.slot == submitted.slot",
+      "after": "true"
+    },
+    {
+      "name": "publish-other-turn",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_authorized_call",
+      "before": "approved.turn == submitted.turn",
+      "after": "true"
+    },
+    {
+      "name": "publish-other-artifact",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_authorized_call",
+      "before": "same_optional_text(approved.artifact, submitted.artifact)",
+      "after": "true"
+    },
+    {
+      "name": "publish-other-version",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_authorized_call",
+      "before": "same_optional_text(approved.version, submitted.version)",
+      "after": "true"
+    },
+    {
+      "name": "publish-other-input",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_authorized_call",
+      "before": "&submitted.identity, &approved.identity, inputs",
+      "after": "&submitted.identity, &approved.identity, (inputs.0, inputs.0)"
+    },
+    {
+      "name": "publish-other-actor",
+      "law": "information-flow",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_authorized_call",
+      "before": "&submitted.identity, &approved.identity, inputs",
+      "after": "&approved.identity, &approved.identity, inputs"
+    },
+    {
+      "name": "publish-incomplete-source-set",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "check_publication_sources",
+      "before": "if sources.len() != live.len() {\n        return SourceCheck::Incomplete;",
+      "after": "if sources.len() != live.len() {\n        return SourceCheck::Current;"
+    },
+    {
+      "name": "publish-stale-source",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "check_publication_sources",
+      "before": "return SourceCheck::Changed(i, *expected, *actual);",
+      "after": "return SourceCheck::Current;"
+    },
+    {
+      "name": "publish-wrong-conflict",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "check_publication_sources",
+      "before": "return SourceCheck::Changed(i, *expected, *actual);",
+      "after": "return SourceCheck::Changed(i, *actual, *expected);"
+    },
+    {
+      "name": "refuse-current-sources",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "check_publication_sources",
+      "before": "\n    SourceCheck::Current",
+      "after": "\n    SourceCheck::Incomplete"
+    },
+    {
+      "name": "replay-ignore-consume",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "is_empty_delta",
+      "before": "delta.consume == 0",
+      "after": "true"
+    },
+    {
+      "name": "replay-ignore-produce",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "is_empty_delta",
+      "before": "delta.produce == 0",
+      "after": "true"
+    },
+    {
+      "name": "replay-ignore-pin",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "is_empty_delta",
+      "before": "delta.pin == 0",
+      "after": "true"
+    },
+    {
+      "name": "replay-unclaimed-delta",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "claim_delta_bound",
+      "before": "is_empty_delta(delta)",
+      "after": "true"
+    },
+    {
+      "name": "replay-wrong-digest",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "claim_delta_bound",
+      "before": "expected == actual",
+      "after": "true"
+    },
+    {
+      "name": "replay-missing-digest",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "claim_delta_bound",
+      "before": "ComputedDigest::Unavailable => false",
+      "after": "ComputedDigest::Unavailable => true"
+    },
+    {
+      "name": "replay-missing-binding",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_optional_text",
+      "before": "=> false",
+      "after": "=> true"
+    },
+    {
+      "name": "replay-changed-claim",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_claim_digest",
+      "before": "=> a == b",
+      "after": "=> true"
+    },
+    {
+      "name": "replay-changed-trace",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_trace",
+      "before": "a.trace_id == b.trace_id",
+      "after": "true"
+    },
+    {
+      "name": "replay-changed-intent",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_trace",
+      "before": "same_optional_text(a.intent_ref, b.intent_ref)",
+      "after": "true"
+    },
+    {
+      "name": "replay-changed-session",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_trace",
+      "before": "same_optional_text(a.session_digest, b.session_digest)",
+      "after": "true"
+    },
+    {
+      "name": "replay-changed-action",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_call_identity",
+      "before": "recorded.action_id == call.action_id",
+      "after": "true"
+    },
+    {
+      "name": "replay-changed-type",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_call_identity",
+      "before": "recorded.object_type == call.object_type",
+      "after": "true"
+    },
+    {
+      "name": "replay-changed-key",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_call_identity",
+      "before": "recorded.object_key == call.object_key",
+      "after": "true"
+    },
+    {
+      "name": "replay-changed-actor",
+      "law": "information-flow",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_call_identity",
+      "before": "recorded.actor == call.actor",
+      "after": "true"
+    },
+    {
+      "name": "replay-changed-rule",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_call_identity",
+      "before": "same_optional_text(recorded.rule_binding, call.rule_binding)",
+      "after": "true"
+    },
+    {
+      "name": "replay-ignore-trace",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_call_identity",
+      "before": "same_trace(recorded.trace, call.trace)",
+      "after": "true"
+    },
+    {
+      "name": "replay-ignore-claim",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_call_identity",
+      "before": "same_claim_digest(recorded.claim_binding, call.claim_binding)",
+      "after": "true"
+    },
+    {
+      "name": "replay-changed-payload",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "same_call_identity",
+      "before": "&& payloads.0 == payloads.1",
+      "after": "&& true"
+    },
+    {
+      "name": "replay-unbound",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "if !claim_delta_bound(call.claim_binding, computed, delta)",
+      "after": "if false"
+    },
+    {
+      "name": "replay-mismatch",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "if same_call_identity(&identity, call, payloads)",
+      "after": "if true"
+    },
+    {
+      "name": "replay-mismatch-as-fresh",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "V2ReplayDecision::ReplayMismatch",
+      "after": "V2ReplayDecision::Fresh"
+    },
+    {
+      "name": "reject-new-bound-call",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+      "function": "decide_v2_replay",
+      "before": "StoredCall::Empty => V2ReplayDecision::Fresh",
+      "after": "StoredCall::Empty => V2ReplayDecision::ReplayMismatch"
+    },
+    {
+      "name": "consume-twice",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/action_commit/v2_claims_core.rs",
+      "function": "decide",
+      "before": "KeyState::Consumed) => {\n            Err(KeyRefusal::AlreadyConsumed)",
+      "after": "KeyState::Consumed) => {\n            Ok(version)"
+    },
+    {
+      "name": "reopen-terminal-reservation",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "decide",
+      "before": "if !matches!(status, ReservationStatus::Open) {",
+      "after": "if false {"
+    },
+    {
+      "name": "post-at-expiry",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "decide",
+      "before": "let expired = now >= deadline;",
+      "after": "let expired = now > deadline;"
+    },
+    {
+      "name": "close-partial-reservation",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "finish",
+      "before": "if complete {",
+      "after": "if true {"
+    },
+    {
+      "name": "admit-already-expired-reservation",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "reserve_deadline_valid",
+      "before": "now < deadline",
+      "after": "now <= deadline"
+    },
+    {
+      "name": "accept-overheld-positive-leg",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "leg_remaining_valid",
+      "before": "remaining <= total",
+      "after": "true"
+    },
+    {
+      "name": "accept-sign-flipped-negative-leg",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "leg_remaining_valid",
+      "before": "remaining <= 0_i128",
+      "after": "true"
+    },
+    {
+      "name": "accept-zero-resolution-slice",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "slice_remainder",
+      "before": "selected > 0_i128",
+      "after": "selected >= 0_i128"
+    },
+    {
+      "name": "accept-excess-resolution-slice",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "slice_remainder",
+      "before": "selected <= remaining",
+      "after": "true"
+    },
+    {
+      "name": "drop-zero-leg-subtraction",
+      "law": "feature-completeness",
+      "module": "crates/norn-kernel/src/quantity/resolution_core.rs",
+      "function": "subtract_remaining",
+      "before": "Some(remaining)",
+      "after": "None"
+    },
+    {
+      "name": "skip-required-compiled-labels",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+      "function": "covers_bits",
+      "before": "required & !covered == 0",
+      "after": "true"
+    },
+    {
+      "name": "substitute-grants-for-required-bits",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+      "function": "covers_bits",
+      "before": "required & !covered == 0",
+      "after": "grants & !covered == 0"
+    },
+    {
+      "name": "reject-all-compiled-labels",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+      "function": "covers_bits",
+      "before": "required & !covered == 0",
+      "after": "false"
+    },
+    {
+      "name": "equate-null-and-redacted-mask-strength",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "mask_strength",
+      "before": "MaskPolicyCore::Null => 4,",
+      "after": "MaskPolicyCore::Null => 3,"
+    },
+    {
+      "name": "invert-last-n-weakening",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "mask_weakened_by",
+      "before": "new_count > old_count",
+      "after": "new_count < old_count"
+    },
+    {
+      "name": "invert-mask-join-strength",
+      "law": "information-flow",
+      "module": "crates/norn-ir/src/marking_core.rs",
+      "function": "join_strongest",
+      "before": "if mask_weakened_by(second, first)",
+      "after": "if mask_weakened_by(first, second)"
+    },
+    {
+      "name": "drop-unresolved-view-order-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "plan_order_keys",
+      "before": "let pos = find_u64(select_ids, col)?;",
+      "after": "let Some(pos) = find_u64(select_ids, col) else { return Some(out); };"
+    },
+    {
+      "name": "allow-ungrouped-view-read",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "validate_grouped_reads",
+      "before": "if !contains_u64(group_keys, col) {\n            return false;\n        }",
+      "after": "if !contains_u64(group_keys, col) {\n            return true;\n        }"
+    },
+    {
+      "name": "skip-interface-effective-markings",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "effective_marking_closure",
+      "before": "extend_unique(&mut out, iface);",
+      "after": "extend_unique(&mut out, &[]);"
+    },
+    {
+      "name": "skip-nonzero-view-hop-check",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/admitted_world_core.rs",
+      "function": "validate_zero_hops",
+      "before": "if hops != 0 {\n            return false;\n        }",
+      "after": "if hops != 0 {\n            return true;\n        }"
+    },
+    {
+      "name": "skip-owned-parent-delete-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "|| (matches!(write.mutation, FactMutationKind::Delete) && touches_parent)",
+      "after": "|| false"
+    },
+    {
+      "name": "skip-owned-child-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "touches_meta\n        || touches_child",
+      "after": "touches_meta\n        || false"
+    },
+    {
+      "name": "skip-owned-meta-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "touches_meta\n        || touches_child",
+      "after": "false\n        || touches_child"
+    },
+    {
+      "name": "exempt-naming-counter-delete",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_fact",
+      "before": "if matches!(write.mutation, FactMutationKind::Put)\n        && write.declared_type == catalog.naming_counter_type",
+      "after": "if write.declared_type == catalog.naming_counter_type"
+    },
+    {
+      "name": "skip-owning-link-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_endpoint",
+      "before": "is_child || is_owning",
+      "after": "is_child"
+    },
+    {
+      "name": "skip-child-endpoint-link-protection",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "is_protected_endpoint",
+      "before": "is_child || is_owning",
+      "after": "is_owning"
+    },
+    {
+      "name": "admit-unapproved-owned-fact-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_fact_writes_ownership",
+      "before": "if protected && !approved {\n                return Some(i);\n            }",
+      "after": "if protected && !approved {\n                return None;\n            }"
+    },
+    {
+      "name": "admit-unapproved-owned-link-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_link_writes_ownership",
+      "before": "if protected && !approved {\n                    return Some(ep.link_index);\n                }",
+      "after": "if protected && !approved {\n                    return None;\n                }"
+    },
+    {
+      "name": "admit-omitted-staged-write",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/ownership_core.rs",
+      "function": "check_all_staged_present",
+      "before": "Some(&staged_id) if staged_id == 0_u64 || !contains_u64(present_ids, staged_id) => {\n                return Some(i);\n            }",
+      "after": "Some(&staged_id) if staged_id == 0_u64 || !contains_u64(present_ids, staged_id) => {\n                return None;\n            }"
+    },
+    {
+      "name": "approve-ungranted-name",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/review_subjects.rs",
+      "function": "contains_exact",
+      "before": "\n    false",
+      "after": "\n    true"
+    },
+    {
+      "name": "ignore-explicit-name",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/review_subjects.rs",
+      "function": "contains_exact",
+      "before": "return true;",
+      "after": "return false;"
+    },
+    {
+      "name": "grant-unused-compartment",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "closure_row",
+      "before": "\n    mask",
+      "after": "\n    mask | (1_u64 << 63)"
+    },
+    {
+      "name": "discard-compiled-grants",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "closure_row",
+      "before": "\n    mask",
+      "after": "\n    0_u64"
+    },
+    {
+      "name": "omit-compiled-grant-table",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "closure_rows",
+      "before": "\n    rows",
+      "after": "\n    Vec::new()"
+    },
+    {
+      "name": "drop-review-supertype",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/review_subjects.rs",
+      "function": "model_is_a",
+      "before": "contains_exact(chain, ancestor)",
+      "after": "false"
+    },
+    {
+      "name": "ignore-review-interface",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/review_subjects.rs",
+      "function": "model_is_a",
+      "before": "alias_contains(aliases, ancestor)",
+      "after": "false"
+    },
+    {
+      "name": "release-reviewed-record",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/review_subjects.rs",
+      "function": "quarantined_for_subjects",
+      "before": "return true;",
+      "after": "return false;"
+    },
+    {
+      "name": "quarantine-every-record",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/review_subjects.rs",
+      "function": "quarantined_for_subjects",
+      "before": "\n    false",
+      "after": "\n    true"
+    },
+    {
+      "name": "prefix-without-compartment-boundary",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "covers",
+      "before": "Some(byte) => *byte == b'.',",
+      "after": "Some(_) => true,"
+    },
+    {
+      "name": "reject-exact-compartment",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "covers",
+      "before": "return true;",
+      "after": "return false;"
+    },
+    {
+      "name": "discard-matching-grant",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "has_grant",
+      "before": "return true;",
+      "after": "return false;"
+    },
+    {
+      "name": "accept-unsatisfied-compartment",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "paths_flow",
+      "before": "assert(!all_covered(required@, grants@));\n            }\n            return false;",
+      "after": "assert(!all_covered(required@, grants@));\n            }\n            return true;"
+    },
+    {
+      "name": "ignore-local-classification",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "flows",
+      "before": "(!source_local || destination_local)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-classification-level",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "flows",
+      "before": "source_level <= destination_level",
+      "after": "true"
+    },
+    {
+      "name": "bypass-compartments",
+      "law": "information-flow",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "flows",
+      "before": "paths_flow(required, grants)",
+      "after": "true"
+    },
+    {
+      "name": "reject-all-flow",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/ifc/flow_core.rs",
+      "function": "flows",
+      "before": "paths_flow(required, grants)",
+      "after": "false"
+    },
+    {
+      "name": "alias-population-and-values",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "read_capability_name",
+      "before": "ReadCapability::Values => \"norn.read.values\"",
+      "after": "ReadCapability::Values => \"norn.read.population\""
+    },
+    {
+      "name": "accept-unspecified-scope",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "same_optional_text",
+      "before": "_ => false,",
+      "after": "_ => true,"
+    },
+    {
+      "name": "ignore-organization",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "same_scope_fields",
+      "before": "left.org == right.org",
+      "after": "true"
+    },
+    {
+      "name": "ignore-tenant",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "same_scope_fields",
+      "before": "same_optional_text(left.tenant, right.tenant)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-workspace",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "same_scope_fields",
+      "before": "same_optional_text(left.workspace, right.workspace)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-environment",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "same_scope_fields",
+      "before": "same_optional_text(left.environment, right.environment)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-business-unit",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "same_scope_fields",
+      "before": "same_optional_text(left.business_unit, right.business_unit)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-actor-mapping",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "mapped_read_matches",
+      "before": "input.subject_id != input.actor",
+      "after": "false"
+    },
+    {
+      "name": "deny-all-actor-mappings",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "mapped_read_matches",
+      "before": "input.subject_id != input.actor",
+      "after": "true"
+    },
+    {
+      "name": "reuse-another-collection",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "mapped_read_matches",
+      "before": "input.resource_id == input.requested_type",
+      "after": "true"
+    },
+    {
+      "name": "reuse-another-row",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "mapped_read_matches",
+      "before": "input.resource_id == row.id",
+      "after": "true"
+    },
+    {
+      "name": "reuse-another-type",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "mapped_read_matches",
+      "before": "input.resource_type == row.object_type",
+      "after": "true"
+    },
+    {
+      "name": "reuse-another-cell",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "mapped_read_matches",
+      "before": "row.scope == input.physical_scope",
+      "after": "true"
+    },
+    {
+      "name": "ignore-request-scope",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "scoped_read_matches",
+      "before": "same_scope_fields(scope, physical)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-resource-scope",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "scoped_read_matches",
+      "before": "same_scope_fields(resource, physical)",
+      "after": "true"
+    },
+    {
+      "name": "assume-ambient-scope",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "scoped_read_matches",
+      "before": "return false;",
+      "after": "return true;"
+    },
+    {
+      "name": "ignore-population-action",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "scoped_read_matches",
+      "before": "action_id == \"norn.read\"",
+      "after": "true"
+    },
+    {
+      "name": "ignore-policy-subject",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "policy_read_matches",
+      "before": "active_subject == subject",
+      "after": "true"
+    },
+    {
+      "name": "ignore-policy-capability",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "policy_read_matches",
+      "before": "requested == read_capability_name(capability)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-policy-action",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "policy_read_matches",
+      "before": "action == \"norn.read\"",
+      "after": "true"
+    },
+    {
+      "name": "deny-every-policy-request",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "policy_read_matches",
+      "before": "active_subject == subject",
+      "after": "false"
+    },
+    {
+      "name": "accept-missing-policy-identity",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "retained_authority_matches",
+      "before": "None => !required",
+      "after": "None => true"
+    },
+    {
+      "name": "accept-stale-policy-version",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "retained_authority_matches",
+      "before": "revision == installed_version",
+      "after": "true"
+    },
+    {
+      "name": "accept-stale-policy-epoch",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "retained_authority_matches",
+      "before": "active == installed_version",
+      "after": "true"
+    },
+    {
+      "name": "accept-unrelated-policy-receipt",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "retained_authority_matches",
+      "before": "receipt == installed_receipt",
+      "after": "true"
+    },
+    {
+      "name": "deny-current-policy",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/read_binding.rs",
+      "function": "retained_authority_matches",
+      "before": "active == installed_version",
+      "after": "false"
+    },
+    {
+      "name": "weaken-refuse-strength",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "mask_strength",
+      "before": "MaskKind::Refuse => 4_u8,",
+      "after": "MaskKind::Refuse => 1_u8,"
+    },
+    {
+      "name": "weaken-null-to-redacted",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "mask_strength",
+      "before": "MaskKind::Null => 3_u8,",
+      "after": "MaskKind::Null => 2_u8,"
+    },
+    {
+      "name": "prefer-weaker-last-n",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "is_stronger",
+      "before": "count < old",
+      "after": "count > old"
+    },
+    {
+      "name": "override-equal-strength-tie",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "is_stronger",
+      "before": "mask_strength(candidate) > mask_strength(current)",
+      "after": "mask_strength(candidate) >= mask_strength(current)"
+    },
+    {
+      "name": "accept-unknown-marking-selection",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "select_strongest",
+      "before": "select_strongest_none_iff(entries@);\n            }\n            return None;",
+      "after": "select_strongest_none_iff(entries@);\n            }\n            return chosen;"
+    },
+    {
+      "name": "drop-strongest-selection",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "select_strongest",
+      "before": "\n    chosen",
+      "after": "\n    None"
+    },
+    {
+      "name": "permit-reveal-on-empty-markings",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "reveal_permitted",
+      "before": "if entries.is_empty() {\n        return false;",
+      "after": "if entries.is_empty() {\n        return true;"
+    },
+    {
+      "name": "permit-ungranted-or-unknown-reveal",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "reveal_permitted",
+      "before": "assert(!reveal_permitted_spec(entries@));\n            }\n            return false;",
+      "after": "assert(!reveal_permitted_spec(entries@));\n            }\n            return true;"
+    },
+    {
+      "name": "deny-all-reveals",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "reveal_permitted",
+      "before": "\n    true",
+      "after": "\n    false"
+    },
+    {
+      "name": "emit-pseudonym-without-key",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "apply_mask",
+      "before": "else if has_pseudonym_key {",
+      "after": "else if true {"
+    },
+    {
+      "name": "keep-refused-value",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "apply_mask",
+      "before": "MaskKind::Refuse => (MaskMode::Refuse, MaskedValue::Removed),",
+      "after": "MaskKind::Refuse => (MaskMode::Refuse, MaskedValue::KeepNull),"
+    },
+    {
+      "name": "expose-short-last-n-full-value",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "last_n_tail_start",
+      "before": "if char_len > keep {",
+      "after": "if char_len >= keep {"
+    },
+    {
+      "name": "release-marked-field-raw",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "project_field",
+      "before": "if entries.is_empty() {",
+      "after": "if true {"
+    },
+    {
+      "name": "allow-reveal-on-unknown-marking",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "project_field",
+      "before": "revealable: false,",
+      "after": "revealable: true,"
+    },
+    {
+      "name": "unwithhold-unknown-marking",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "project_field",
+      "before": "withheld: true,",
+      "after": "withheld: false,"
+    },
+    {
+      "name": "fail-open-unknown-marking",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "project_field",
+      "before": "mode: MaskMode::Refuse,\n            value: MaskedValue::Removed,",
+      "after": "mode: MaskMode::Redacted,\n            value: MaskedValue::Redacted,"
+    },
+    {
+      "name": "unwithhold-refused-field",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "project_field",
+      "before": "let withheld = matches!(mode, MaskMode::Refuse);",
+      "after": "let withheld = false;"
+    },
+    {
+      "name": "grant-all-projected-reveals",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "project_field",
+      "before": "let revealable = reveal_permitted(entries);",
+      "after": "let revealable = true;"
+    },
+    {
+      "name": "drop-all-projected-fields",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "project_reversed_fields",
+      "before": "\n    result",
+      "after": "\n    Vec::new()"
+    },
+    {
+      "name": "drop-row-projection-output",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/projection_core.rs",
+      "function": "project_fields",
+      "before": "project_reversed_fields(reversed, has_pseudonym_key)",
+      "after": "Vec::new()"
+    },
+    {
+      "name": "ignore-source-population",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "compose",
+      "before": "if matches!(row, Grant::Hidden) || matches!(source, Grant::Hidden) {",
+      "after": "if matches!(row, Grant::Hidden) {"
+    },
+    {
+      "name": "ignore-source-values",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "compose",
+      "before": "else if matches!(row, Grant::Values) && matches!(source, Grant::Values) {",
+      "after": "else if matches!(row, Grant::Values) {"
+    },
+    {
+      "name": "ignore-missing-markings",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "decide",
+      "before": "if !evidence {",
+      "after": "if false {"
+    },
+    {
+      "name": "return-revoked-value",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "decide",
+      "before": "(Grant::Population, false) => Presentation::Withhold",
+      "after": "(Grant::Population, false) => Presentation::Project"
+    },
+    {
+      "name": "wrong-object-grant",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "bind_row",
+      "before": "identity.id == evidence.id",
+      "after": "true"
+    },
+    {
+      "name": "wrong-type-grant",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "bind_row",
+      "before": "identity.object_type == evidence.object_type",
+      "after": "true"
+    },
+    {
+      "name": "wrong-scope-grant",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "bind_row",
+      "before": "identity.scope == evidence.scope",
+      "after": "true"
+    },
+    {
+      "name": "grant-zero-revision",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "bind_row",
+      "before": "payload.version > 0",
+      "after": "true"
+    },
+    {
+      "name": "wrong-revision-grant",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "bind_row",
+      "before": "payload.version == evidence.version",
+      "after": "true"
+    },
+    {
+      "name": "ignore-row-occurrence",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "bind_row",
+      "before": "grant(evidence.occurrence, values)",
+      "after": "grant(true, values)"
+    },
+    {
+      "name": "replace-quarantine-state",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "bind_row",
+      "before": "evidence.held,",
+      "after": "false,"
+    },
+    {
+      "name": "erase-aligned-rows",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "disclose_matching_rows",
+      "before": "Some(disclose_reversed_rows(prepared))",
+      "after": "Some(Vec::new())"
+    },
+    {
+      "name": "accept-truncated-evidence",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "disclose_matching_rows",
+      "before": "if rows.len() != evidence.len() {\n        return None;",
+      "after": "if rows.len() != evidence.len() {\n        return Some(Vec::new());"
+    },
+    {
+      "name": "drop-all-authorized-rows",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "disclose_reversed_rows",
+      "before": "\n    result",
+      "after": "\n    Vec::new()"
+    },
+    {
+      "name": "return-payload-to-population",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "disclose",
+      "before": "(Presentation::Withhold, _) => Some(Disclosure::Withheld(identity)),",
+      "after": "(Presentation::Withhold, Some(m)) => Some(Disclosure::Projected(identity, value, m)),"
+    },
+    {
+      "name": "erase-authorized-payload",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "disclose",
+      "before": "Some(Disclosure::Projected(identity, value, m))",
+      "after": "Some(Disclosure::Withheld(identity))"
+    },
+    {
+      "name": "expose-held-identity",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "disclose",
+      "before": "Some(Disclosure::Quarantined)",
+      "after": "Some(Disclosure::Withheld(identity))"
+    },
+    {
+      "name": "replace-without-increment",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "slot_count_after",
+      "before": "count.checked_add(1_i64)",
+      "after": "Some(count)"
+    },
+    {
+      "name": "count-twice-on-replacement",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "slot_count_after",
+      "before": "(true, true) | (false, false) => Some(count)",
+      "after": "(true, true) | (false, false) => count.checked_add(1_i64)"
+    },
+    {
+      "name": "keep-last-removed-label",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "slot_count_after",
+      "before": "count.checked_sub(1_i64)",
+      "after": "Some(count)"
+    },
+    {
+      "name": "ignore-slot-revision",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "slot_count_after",
+      "before": "recorded != expected",
+      "after": "false"
+    },
+    {
+      "name": "allow-slot-underflow",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "slot_count_after",
+      "before": "(was_present && count == 0)",
+      "after": "false"
+    },
+    {
+      "name": "accept-new-sparse-row",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "legacy_sparse_allowed",
+      "before": "&& commit_seq <= adopted_through",
+      "after": "&& commit_seq <= current_seq"
+    },
+    {
+      "name": "substitute-snapshot",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "bind_snapshot",
+      "before": "same_fact(requested, marked)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-fact-commitment",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "bind_snapshot",
+      "before": "same_fact(requested, fact)",
+      "after": "true"
+    },
+    {
+      "name": "swap-marking-world",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_fact",
+      "before": "requested.world == stored.world",
+      "after": "true"
+    },
+    {
+      "name": "swap-marking-type",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_fact",
+      "before": "requested.object_type == stored.object_type",
+      "after": "true"
+    },
+    {
+      "name": "swap-marking-id",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_fact",
+      "before": "requested.id == stored.id",
+      "after": "true"
+    },
+    {
+      "name": "swap-marking-revision",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_fact",
+      "before": "requested.version == stored.version",
+      "after": "true"
+    },
+    {
+      "name": "deny-matching-facts",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_fact",
+      "before": "requested.version > 0",
+      "after": "false"
+    },
+    {
+      "name": "substitute-migration-table",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_migrated_column",
+      "before": "table == stored_table",
+      "after": "true"
+    },
+    {
+      "name": "substitute-migration-column",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_migrated_column",
+      "before": "column == stored_column",
+      "after": "true"
+    },
+    {
+      "name": "reverse-migration-types",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_migrated_column",
+      "before": "if numeric",
+      "after": "if !numeric"
+    },
+    {
+      "name": "ignore-live-scope",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_live_record",
+      "before": "scope == stored_scope",
+      "after": "true"
+    },
+    {
+      "name": "ignore-marking-subject",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "same_slot",
+      "before": "subject == slot_subject",
+      "after": "true"
+    },
+    {
+      "name": "reuse-another-record",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/record_vouch.rs",
+      "function": "admits",
+      "before": "same_commitment(self.commitment, stored)",
+      "after": "true"
+    },
+    {
+      "name": "reuse-after-a-change",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/record_vouch.rs",
+      "function": "admits",
+      "before": "same_commitment(live, stored)",
+      "after": "true"
+    },
+    {
+      "name": "never-reuse-a-proof",
+      "law": "progress",
+      "module": "crates/norn-cell/src/record_vouch.rs",
+      "function": "admits",
+      "before": "same_commitment(self.commitment, stored)",
+      "after": "false"
+    },
+    {
+      "name": "vouch-for-an-unreceipted-value",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/record_vouch.rs",
+      "function": "by_receipt",
+      "before": "same_commitment(stored.commitment, receipted.commitment)",
+      "after": "true"
+    },
+    {
+      "name": "vouch-for-another-version",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/record_vouch.rs",
+      "function": "by_receipt",
+      "before": "stored.version == receipted.version",
+      "after": "true"
+    },
+    {
+      "name": "vouch-for-another-id",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/record_vouch.rs",
+      "function": "by_receipt",
+      "before": "stored.id == receipted.id",
+      "after": "true"
+    },
+    {
+      "name": "count-a-hidden-group",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "with_group",
+      "before": "if group.permitted {",
+      "after": "if true {"
+    },
+    {
+      "name": "skip-a-permitted-group",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "with_group",
+      "before": "if group.permitted {",
+      "after": "if false {"
+    },
+    {
+      "name": "keep-a-record-that-left",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "count_after_write",
+      "before": "(true, false) => count.checked_sub(1),",
+      "after": "(true, false) => Some(count),"
+    },
+    {
+      "name": "miss-a-record-that-came",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "count_after_write",
+      "before": "(false, true) => count.checked_add(1),",
+      "after": "(false, true) => Some(count),"
+    },
+    {
+      "name": "serve-a-count-from-another-commit",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "counted_now",
+      "before": "kept.commit == now.commit",
+      "after": "true"
+    },
+    {
+      "name": "serve-a-count-from-other-definitions",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "counted_now",
+      "before": "(Some(kept), Some(now)) => kept == now,",
+      "after": "(Some(_), Some(_)) => true,"
+    },
+    {
+      "name": "skip-a-commit",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "counted_after_commit",
+      "before": "kept.commit.checked_add(1)",
+      "after": "kept.commit.checked_add(2)"
+    },
+    {
+      "name": "accept-another-version",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "accept_slot",
+      "before": "if version != self.version",
+      "after": "if false"
+    },
+    {
+      "name": "accept-excess-slots",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "accept_slot",
+      "before": "None => None,",
+      "after": "None => Some(self),"
+    },
+    {
+      "name": "accept-missing-slots",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/marking_evidence.rs",
+      "function": "is_complete",
+      "before": "self.remaining == 0",
+      "after": "true"
+    },
+    {
+      "name": "accept-masked-index-field",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "decide_field",
+      "before": "if restricted {",
+      "after": "if false {"
+    },
+    {
+      "name": "accept-stale-index-field",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "decide_field",
+      "before": "else if matches_current {",
+      "after": "else if true {"
+    },
+    {
+      "name": "discard-visible-index-field",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "decide_field",
+      "before": "else if matches_current {",
+      "after": "else if false {"
+    },
+    {
+      "name": "accept-stale-projection",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "projected_fields_valid",
+      "before": "FieldDecision::RejectDocument => return false,",
+      "after": "FieldDecision::RejectDocument => return true,"
+    },
+    {
+      "name": "accept-empty-projection",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "projected_fields_valid",
+      "before": "\n    has_visible_text",
+      "after": "\n    true"
+    },
+    {
+      "name": "revive-deleted-version",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "selects_live_revision",
+      "before": "candidate.version <= deleted",
+      "after": "candidate.version < deleted"
+    },
+    {
+      "name": "ignore-deletion",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "selects_live_revision",
+      "before": "candidate.version <= deleted",
+      "after": "false"
+    },
+    {
+      "name": "lose-first-live-entry",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "selects_live_revision",
+      "before": "return true;",
+      "after": "return false;"
+    },
+    {
+      "name": "prefer-stale-document",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "selects_live_revision",
+      "before": "candidate.version > old.version",
+      "after": "candidate.version < old.version"
+    },
+    {
+      "name": "prefer-stale-commit",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "selects_live_revision",
+      "before": "candidate.commit_seq > old.commit_seq",
+      "after": "candidate.commit_seq < old.commit_seq"
+    },
+    {
+      "name": "prefer-earlier-segment",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "selects_live_revision",
+      "before": "candidate.segment_idx > old.segment_idx",
+      "after": "candidate.segment_idx < old.segment_idx"
+    },
+    {
+      "name": "prefer-earlier-document",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/search/revision_core.rs",
+      "function": "selects_live_revision",
+      "before": "candidate.doc_id > old.doc_id",
+      "after": "candidate.doc_id < old.doc_id"
+    },
+    {
+      "name": "authorize-other-segment",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "matches_document_binding",
+      "before": "bound.segment_idx == actual.segment_idx",
+      "after": "true"
+    },
+    {
+      "name": "authorize-other-document",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "matches_document_binding",
+      "before": "bound.doc_id == actual.doc_id",
+      "after": "true"
+    },
+    {
+      "name": "authorize-other-version",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "matches_document_binding",
+      "before": "bound.version == actual.version",
+      "after": "true"
+    },
+    {
+      "name": "authorize-unbound-search",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "matches_document_binding",
+      "before": "None => false",
+      "after": "None => true"
+    },
+    {
+      "name": "omit-index-version-check",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "include_bound_document",
+      "before": "&& matches_document_binding(expected, actual)",
+      "after": "&& true"
+    },
+    {
+      "name": "omit-search-disclosure",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "include_bound_document",
+      "before": "include_document(access, predicate_visible, fieldwise)",
+      "after": "true"
+    },
+    {
+      "name": "ignore-hidden-filter",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "include_document",
+      "before": "if !predicate_visible {",
+      "after": "if false {"
+    },
+    {
+      "name": "rank-hidden-field",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "include_document",
+      "before": "Access::Limited => fieldwise",
+      "after": "Access::Limited => true"
+    },
+    {
+      "name": "deny-every-read",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/privacy/row_visibility.rs",
+      "function": "decide",
+      "before": "(Grant::Values, false) => Presentation::Project",
+      "after": "(Grant::Values, false) => Presentation::Omit"
+    },
+    {
+      "name": "match-open-endpoint",
+      "law": "execution-refinement",
+      "module": "crates/norn-match/src/soundness.rs",
+      "function": "intervals_overlap",
+      "before": "\n    a.0 <= b.1 && b.0 <= a.1",
+      "after": "\n    a.0 < b.1 && b.0 <= a.1"
+    },
+    {
+      "name": "match-overdraw-expansions",
+      "law": "progress",
+      "module": "crates/norn-match/src/soundness.rs",
+      "function": "reserve_expansion",
+      "before": "if used >= limit {",
+      "after": "if used > limit {"
+    },
+    {
+      "name": "reuse-exhausted-fuel",
+      "law": "progress",
+      "module": "crates/norn-core/src/fuel_core.rs",
+      "function": "charge",
+      "before": "if !self.exhausted && needed <= self.limit",
+      "after": "if needed <= self.limit"
+    },
+    {
+      "name": "stop-search-on-tied-bound",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/visibility_core.rs",
+      "function": "scan_complete",
+      "before": "Some(score) => scores_below(bound, score),",
+      "after": "Some(score) => !scores_below(score, bound),"
+    },
+    {
+      "name": "reject-valid-packed-state",
+      "law": "feature-completeness",
+      "module": "crates/norn-mc/src/compact_core.rs",
+      "function": "pack",
+      "before": "Ok(out)",
+      "after": "Err(frames.len())"
+    },
+    {
+      "name": "pack-unknown-name-as-first",
+      "law": "admission-soundness",
+      "module": "crates/norn-mc/src/compact_core.rs",
+      "function": "encode_value",
+      "before": "            None\n        }\n        _ => None,",
+      "after": "            Some(0)\n        }\n        _ => None,"
+    },
+    {
+      "name": "pack-outside-integer-range",
+      "law": "admission-soundness",
+      "module": "crates/norn-mc/src/compact_core.rs",
+      "function": "encode_value",
+      "before": "if number < *lo || number > *hi {",
+      "after": "if number < *lo {"
+    },
+    {
+      "name": "shift-second-word-by-one",
+      "law": "execution-refinement",
+      "module": "crates/norn-mc/src/compact_core.rs",
+      "function": "write_bits",
+      "before": "let high_shift = 64_u32.saturating_sub(shift);",
+      "after": "let high_shift = 63_u32.saturating_sub(shift);"
+    },
+    {
+      "name": "admit-state-past-budget",
+      "law": "progress",
+      "module": "crates/norn-mc/src/compact_core.rs",
+      "function": "reserve_state",
+      "before": "if held >= limit {",
+      "after": "if held > limit {"
+    },
+    {
+      "name": "merge-states-on-hash",
+      "law": "execution-refinement",
+      "module": "crates/norn-mc/src/compact_core.rs",
+      "function": "same_state",
+      "before": "same_words(stored, words)",
+      "after": "true"
+    },
+    {
+      "name": "accept-engine-downgrade",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/limits_core.rs",
+      "function": "order_engine_storage",
+      "before": "if cell > engine.reads_through {",
+      "after": "if false {"
+    },
+    {
+      "name": "accept-unsupported-engine-upgrade",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/limits_core.rs",
+      "function": "order_engine_storage",
+      "before": "if cell < engine.upgrades_from {",
+      "after": "if false {"
+    },
+    {
+      "name": "accept-unknown-stamp-format",
+      "law": "admission-soundness",
+      "module": "crates/norn-kernel/src/limits_core.rs",
+      "function": "admit_engine_release",
+      "before": "if format != \"norn.cell.engine/1\" || storage == 0_u32 {",
+      "after": "if storage == 0_u32 {"
+    },
+    {
+      "name": "exceed-envelope-output-bytes",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/limits_core.rs",
+      "function": "check_envelope_bound",
+      "before": "if serialized_bytes > max_output_bytes {",
+      "after": "if false {"
+    }
+  ],
+  "bridges": {
+    "versions": {
+      "path": "verification/engine/version_handoff.rs",
+      "link": "commit->durable",
+      "files": [
+        "crates/norn-cell/src/history_selection.rs",
+        "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+        "crates/norn-kernel/src/commit_versions.rs",
+        "crates/norn-kernel/src/counter_identity.rs",
+        "verification/engine/version_handoff.rs"
+      ],
+      "scope": "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. When two strictly ordered type catalogs pass check_parent_compatibility, every surviving type keeps its ancestry, root definition, and resolved storage counter across the migration. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
+      "queries": {
+        "resolve_version_key": {
+          "mode": "exec",
+          "faults": {
+            "substitute-counter-world": {
+              "before": "Some((row.world, root, id))",
+              "after": "Some((row.key.0, root, id))"
+            },
+            "swap-world-and-id": {
+              "before": "Some((row.world, root, id))",
+              "after": "Some((id, root, row.world))"
+            },
+            "query-declared-type": {
+              "before": "Some((row.world, root, id))",
+              "after": "Some((row.world, row.key.0, id))"
+            },
+            "drop-resolved-counter": {
+              "before": "Some((row.world, root, id))",
+              "after": "None"
+            },
+            "accept-unresolved-path": {
+              "before": "None => return None,\n        };\n        proof {",
+              "after": "None => return Some((row.world, row.key.0, row.key.1)),\n        };\n        proof {"
+            }
+          }
+        },
+        "counter_alias_exactly_when_paths_meet": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "canonical_lookup_preserves_address": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "compatible_migration_preserves_storage_counter": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "admitted_migration_preserves_resolved_counter": {
+          "mode": "exec",
+          "faults": {
+            "admit-incompatible-migration": {
+              "before": "ParentCompatibility::ParentChanged { .. }\n            | ParentCompatibility::MissingParent { .. }\n            | ParentCompatibility::UnorderedDefinitions => return None,",
+              "after": "ParentCompatibility::ParentChanged { .. }\n            | ParentCompatibility::MissingParent { .. }\n            | ParentCompatibility::UnorderedDefinitions => {\n                return Some((before.world, before.key.0, before.key.1));\n            },"
+            },
+            "admit-unresolved-migrated-path": {
+              "before": "let after_key = match resolve_version_key(after) {\n            Some(key) => key,\n            None => return None,\n        };",
+              "after": "let after_key = match resolve_version_key(after) {\n            Some(key) => key,\n            None => return Some(before_key),\n        };"
+            },
+            "return-migrated-leaf-type": {
+              "before": "Some(after_key)",
+              "after": "Some((after_key.0, after.key.0, after_key.2))"
+            },
+            "reject-admitted-migration": {
+              "before": "Some(after_key)",
+              "after": "None"
+            }
+          }
+        },
+        "read_for_publication": {
+          "mode": "exec",
+          "faults": {
+            "reuse-unresolved-source": {
+              "before": "if resolve_version_key(row).is_none()",
+              "after": "if false"
+            },
+            "assume-captured-source-live": {
+              "before": "decode_high_water(raw, limit)",
+              "after": "Some(row.expected)"
+            },
+            "reuse-source-on-failure": {
+              "before": "Err(()) => None",
+              "after": "Err(()) => Some(row.expected)"
+            },
+            "discard-reused-source": {
+              "before": "Some(held) => Some(held)",
+              "after": "Some(_) => None"
+            }
+          }
+        },
+        "staged_version_matches": {
+          "mode": "exec",
+          "faults": {
+            "skip-staged-comparison": {
+              "before": "matches!(compare_version((root, id), expected, observed), Ok(None))",
+              "after": "true"
+            },
+            "echo-expected-at-commit": {
+              "before": "Some(version) => Ok(version)",
+              "after": "Some(_) => Ok(expected)"
+            },
+            "invent-unstaged-conflict": {
+              "before": "None => return true,",
+              "after": "None => return false,"
+            }
+          }
+        },
+        "source_versions_permit_commit": {
+          "mode": "exec",
+          "faults": {
+            "reject-current-version-batch": {
+              "before": "\n        true",
+              "after": "\n        false"
+            },
+            "accept-staged-source-conflict": {
+              "before": "if !staged_version_matches(&rows[j], limit) {\n                return false;",
+              "after": "if !staged_version_matches(&rows[j], limit) {\n                return true;"
+            },
+            "accept-unreadable-version-batch": {
+              "before": "return false;\n                },\n            };\n            sources.push",
+              "after": "return true;\n                },\n            };\n            sources.push"
+            }
+          }
+        },
+        "source_check_equivalence": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "consistent_aliases_have_one_version": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [
+        "one fixed catalog supplies each declared parent and SQL answers each resolved address from one snapshot",
+        "each optional expectation is the result of looking up that source's exact type and ID in the staged map for the commit world"
+      ],
+      "open_steps": [
+        "prove catalog extraction, complete staging, canonical duplicate rejection and the SQL snapshot implementation",
+        "check staged keys outside the supplied sources and prove historical-root checks for reintroduced types and model-to-catalog extraction across definition changes",
+        "bind the policy revision and all submitted effects to authorization",
+        "prove publication, crash recovery and response correspondence"
+      ]
+    },
+    "grid": {
+      "path": "verification/engine/marking_to_grid.rs",
+      "link": "durable->authority",
+      "files": [
+        "crates/norn-cell/src/marking_evidence.rs",
+        "crates/norn-cell/src/review_subjects.rs",
+        "crates/norn-checker/src/ifc/flow_core.rs",
+        "crates/norn-api/src/privacy/read_binding.rs",
+        "crates/norn-api/src/privacy/row_visibility.rs",
+        "verification/engine/marking_to_grid.rs"
+      ],
+      "scope": "same-caller population and value requests with scoped authority, exact reveal grants and typed label-flow occurrence disclosure, inherited review holds and versioned snapshots to typed disclosure for arbitrary slot, required-label and review subject sequences",
+      "queries": {
+        "request_binding_matches": {
+          "mode": "exec",
+          "faults": {
+            "substitute-host-actor": {
+              "before": "actor: binding.actor,",
+              "after": "actor: evidence.subject_id,"
+            },
+            "substitute-active-principal": {
+              "before": "binding.active_subject,",
+              "after": "evidence.subject_id,"
+            },
+            "substitute-requested-id": {
+              "before": "id: binding.requested.id,",
+              "after": "id: evidence.resource_id,"
+            },
+            "substitute-physical-scope": {
+              "before": "physical_scope: binding.host_scope,",
+              "after": "physical_scope: binding.scope,"
+            },
+            "substitute-policy-scope": {
+              "before": "evidence.resource_scope,",
+              "after": "binding.authz_scope,"
+            },
+            "invent-request-scope": {
+              "before": "evidence.request_scope,",
+              "after": "Some(binding.authz_scope),"
+            },
+            "substitute-capability-name": {
+              "before": "evidence.policy_capability,",
+              "after": "read_binding::read_capability_name(capability),"
+            }
+          }
+        },
+        "label_flows": {
+          "mode": "exec",
+          "faults": {
+            "permit-unknown-label": {
+              "before": "None => false,",
+              "after": "None => true,"
+            },
+            "grant-unknown-lineage": {
+              "before": "entry.id.as_str() != \"norn.unknown-lineage\"",
+              "after": "true"
+            },
+            "substitute-catalog-entry": {
+              "before": "entry.catalog_id.as_str() == entry.id.as_str()",
+              "after": "true"
+            },
+            "use-hierarchy-without-reveal": {
+              "before": "review_subjects::contains_exact(reveals, entry.id.as_str())",
+              "after": "true"
+            },
+            "check-label-against-self": {
+              "before": "clearance.level,\n                    clearance.local_only,\n                    &clearance.compartments,",
+              "after": "entry.label.level,\n                    entry.label.local_only,\n                    &entry.label.compartments,"
+            }
+          }
+        },
+        "all_labels_flow": {
+          "mode": "exec",
+          "faults": {
+            "accept-denied-required-label": {
+              "before": "return false;",
+              "after": "return true;"
+            },
+            "deny-all-required-labels": {
+              "before": "\n        true",
+              "after": "\n        false"
+            }
+          }
+        },
+        "occurrence_permitted": {
+          "mode": "exec",
+          "faults": {
+            "substitute-occurrence-scope": {
+              "before": "binding.stored_scope == binding.host_scope",
+              "after": "binding.scope == binding.host_scope"
+            },
+            "ignore-occurrence-host-scope": {
+              "before": "binding.stored_scope == binding.host_scope",
+              "after": "true"
+            },
+            "use-wrong-clearance": {
+              "before": "all_labels_flow(&binding.occurrence_labels, &binding.clearance, &binding.reveals)",
+              "after": "all_labels_flow(&binding.occurrence_labels, &ClassificationLabel { level: 4u8, local_only: true, compartments: Vec::new() }, &binding.reveals)"
+            },
+            "omit-occurrence-labels": {
+              "before": "all_labels_flow(&binding.occurrence_labels, &binding.clearance, &binding.reveals)",
+              "after": "true"
+            },
+            "omit-identity-labels": {
+              "before": "all_labels_flow(&binding.identity_labels, &binding.clearance, &binding.reveals)",
+              "after": "true"
+            },
+            "omit-action-field-labels": {
+              "before": "all_labels_flow(&binding.action_field_labels, &binding.clearance, &binding.reveals)",
+              "after": "true"
+            },
+            "deny-all-occurrence": {
+              "before": "binding.stored_scope == binding.host_scope",
+              "after": "false"
+            }
+          }
+        },
+        "consume_slots": {
+          "mode": "exec",
+          "faults": {
+            "ignore-unfilled-slots": {
+              "before": "snapshot.is_complete()",
+              "after": "true"
+            }
+          }
+        },
+        "read_all": {
+          "mode": "exec",
+          "faults": {
+            "reuse-another-revision": {
+              "before": "binding.fact, binding.marked, count",
+              "after": "binding.fact, binding.requested, count"
+            },
+            "echo-request-as-fact": {
+              "before": "binding.requested, binding.fact, binding.marked, count",
+              "after": "binding.requested, binding.requested, binding.marked, count"
+            },
+            "echo-request-as-live-row": {
+              "before": "binding.live, binding.scope, binding.stored_scope",
+              "after": "binding.requested, binding.scope, binding.scope"
+            }
+          }
+        },
+        "exact_grid_observations": {
+          "mode": "exec",
+          "faults": {
+            "use-other-review-type": {
+              "before": "binding.requested.object_type, &binding.chain,",
+              "after": "binding.requested.id, &binding.chain,"
+            },
+            "replace-review-subjects": {
+              "before": "&binding.aliases, &binding.review_subjects,",
+              "after": "&binding.aliases, &binding.chain,"
+            },
+            "replace-ancestor-chain": {
+              "before": "binding.requested.object_type, &binding.chain,",
+              "after": "binding.requested.object_type, &binding.review_subjects,"
+            },
+            "reuse-population-for-values": {
+              "before": "&binding.values_binding, ReadCapability::Values",
+              "after": "&binding.population_binding, ReadCapability::Values"
+            },
+            "ignore-bound-population": {
+              "before": "row_population && request_binding_matches(binding, &binding.population_binding, ReadCapability::Population)",
+              "after": "row_population"
+            },
+            "ignore-bound-values": {
+              "before": "row_values\n            && request_binding_matches(binding, &binding.values_binding, ReadCapability::Values)",
+              "after": "row_values"
+            },
+            "replace-released-identity": {
+              "before": "binding.requested.id, binding.scope",
+              "after": "binding.requested.object_type, binding.scope"
+            },
+            "drop-slot-evidence": {
+              "before": "let evidence = read_all(binding, count, slots);",
+              "after": "let evidence = true;"
+            },
+            "project-after-revocation": {
+              "before": "grant(occurrence, values)",
+              "after": "grant(occurrence, true)"
+            },
+            "skip-disclosure": {
+              "before": "grant(occurrence, values)",
+              "after": "grant(true, values)"
+            },
+            "skip-source-population": {
+              "before": "grant(source_population, source_values)",
+              "after": "grant(true, source_values)"
+            },
+            "skip-source-values": {
+              "before": "grant(source_population, source_values)",
+              "after": "grant(source_population, true)"
+            }
+          }
+        }
+      },
+      "assumptions": [
+        "the slots and count describe this object and revision",
+        "the supplied permissions, review subjects and type hierarchy are current",
+        "the supplied exact reveal grants, clearance and required label sequences match the active catalog, identity properties, normalization and read role for this row"
+      ],
+      "open_steps": [
+        "read the right object and scope from storage",
+        "preserve classifications through recovery and migration",
+        "derive permission, active review subjects and the model hierarchy for this revision",
+        "extract required occurrence, identity and action-call labels, issue caller clearance and verify catalog, role and compartment normalization",
+        "bind the production caller to this composition"
+      ]
+    },
+    "fields": {
+      "path": "verification/engine/grid_to_fields.rs",
+      "link": "durable->authority",
+      "files": [
+        "crates/norn-cell/src/marking_evidence.rs",
+        "crates/norn-cell/src/review_subjects.rs",
+        "crates/norn-checker/src/ifc/flow_core.rs",
+        "crates/norn-api/src/privacy/read_binding.rs",
+        "crates/norn-api/src/privacy/row_visibility.rs",
+        "verification/engine/marking_to_grid.rs",
+        "crates/norn-api/src/privacy/projection_core.rs",
+        "verification/engine/grid_to_fields.rs"
+      ],
+      "scope": "current row evidence to typed field decisions, including insertion of hidden rows and changes to concealed values across arbitrary histories",
+      "queries": {
+        "exact_grid_field_release": {
+          "mode": "exec",
+          "faults": {
+            "assume-row-values": {
+              "before": ", row_population, row_values, source_population, source_values, fields, (),",
+              "after": ", row_population, true, source_population, source_values, fields, (),"
+            },
+            "assume-source-population": {
+              "before": ", row_values, source_population, source_values, fields, (),",
+              "after": ", row_values, true, source_values, fields, (),"
+            },
+            "count-omitted-row": {
+              "before": "None => None,",
+              "after": "None => Some(RowFieldsRelease::Quarantined),"
+            },
+            "drop-approved-quarantine": {
+              "before": "Some(Disclosure::Quarantined) => Some(RowFieldsRelease::Quarantined),",
+              "after": "Some(Disclosure::Quarantined) => None,"
+            },
+            "project-withheld": {
+              "before": "Some(RowFieldsRelease::Withheld(identity)),",
+              "after": "Some(RowFieldsRelease::Projected(identity, Vec::new())),"
+            },
+            "fake-pseudonym-key": {
+              "before": "project_fields(raw_fields, has_pseudonym_key)",
+              "after": "project_fields(raw_fields, true)"
+            },
+            "discard-all-fields": {
+              "before": "project_fields(raw_fields, has_pseudonym_key)",
+              "after": "project_fields(Vec::new(), has_pseudonym_key)"
+            },
+            "withhold-all-projections": {
+              "before": "Some(RowFieldsRelease::Projected(identity, projected))",
+              "after": "Some(RowFieldsRelease::Withheld(identity))"
+            }
+          }
+        },
+        "exact_grid_fields_release_reversed": {
+          "mode": "exec",
+          "faults": {
+            "drop-reversed-grid-field-rows": {
+              "before": "\n        result",
+              "after": "\n        Vec::new()"
+            }
+          }
+        },
+        "exact_grid_fields_release": {
+          "mode": "exec",
+          "faults": {
+            "drop-grid-field-batch": {
+              "before": "exact_grid_fields_release_reversed(reversed, has_pseudonym_key)",
+              "after": "Vec::new()"
+            },
+            "fake-batch-pseudonym-key": {
+              "before": "exact_grid_fields_release_reversed(reversed, has_pseudonym_key)",
+              "after": "exact_grid_fields_release_reversed(reversed, true)"
+            }
+          }
+        },
+        "permission_collapse_noninterference": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "hidden_row_is_inert_at_every_position": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "concealed_changes_preserve_grid_release": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [
+        "the pending fields and mask policies describe the same classified row, caller and revision supplied to grid disclosure"
+      ],
+      "open_steps": [
+        "discharge the grid classification, authority and clearance assumptions",
+        "derive property markings, null tests, policy resolution, reveal grants and key availability from the pinned input",
+        "bind iteration, mask rendering, result assembly and serialization to the typed decisions"
+      ]
+    },
+    "search": {
+      "path": "verification/engine/marking_to_search.rs",
+      "link": "authority->derived",
+      "files": [
+        "crates/norn-cell/src/marking_evidence.rs",
+        "crates/norn-cell/src/review_subjects.rs",
+        "crates/norn-checker/src/ifc/flow_core.rs",
+        "crates/norn-api/src/privacy/read_binding.rs",
+        "crates/norn-api/src/privacy/row_visibility.rs",
+        "verification/engine/marking_to_grid.rs",
+        "crates/norn-cell/src/search/visibility_core.rs",
+        "verification/engine/marking_to_search.rs"
+      ],
+      "scope": "grid disclosure and authorized search eligibility for arbitrary row sequences with exact object, revision, segment and document matching",
+      "queries": {
+        "include_row": {
+          "mode": "exec",
+          "faults": {
+            "search-withheld-row": {
+              "before": "_ => Access::Denied,",
+              "after": "Some(Disclosure::Withheld(_)) => Access::Full, _ => Access::Denied,"
+            },
+            "search-quarantined-row": {
+              "before": "_ => Access::Denied,",
+              "after": "Some(Disclosure::Quarantined) => Access::Full, _ => Access::Denied,"
+            },
+            "search-stale-index": {
+              "before": "visibility_core::projected_fields_valid(&row.field_evidence)",
+              "after": "true"
+            },
+            "search-hidden-predicate": {
+              "before": "include_bound_document(access, row.predicate_visible,",
+              "after": "include_bound_document(access, true,"
+            },
+            "search-substitute-type": {
+              "before": "row.candidate_type == row.binding.requested.object_type",
+              "after": "true"
+            },
+            "search-substitute-id": {
+              "before": "row.candidate_id == row.binding.requested.id",
+              "after": "true"
+            },
+            "search-substitute-version": {
+              "before": "version: row.binding.requested.version as u64,",
+              "after": "version: row.candidate.version,"
+            },
+            "search-substitute-segment": {
+              "before": "segment_idx: row.authorized_segment,",
+              "after": "segment_idx: row.candidate.segment_idx,"
+            },
+            "search-substitute-document": {
+              "before": "doc_id: row.authorized_document,",
+              "after": "doc_id: row.candidate.doc_id,"
+            },
+            "search-restricted-document": {
+              "before": "if row.restricted { Access::Limited }",
+              "after": "if false { Access::Limited }"
+            }
+          }
+        },
+        "excluded_row_is_inert_at_every_position": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "selected_identities": {
+          "mode": "exec",
+          "faults": {
+            "drop-visible-search-rows": {
+              "before": "\n        identities",
+              "after": "\n        Vec::new()"
+            }
+          }
+        }
+      },
+      "assumptions": [
+        "the supplied row and field evidence is current",
+        "the predicate and restricted-field flags match the query"
+      ],
+      "open_steps": [
+        "build evidence from the indexed and current fields",
+        "bind the actual corpus to the selected rows",
+        "preserve authorization through ranking, pagination and aggregation",
+        "account for counts, errors and timing"
+      ]
+    },
+    "evolution_source": {
+      "path": "verification/engine/evolution_to_source.rs",
+      "link": "evolution->source",
+      "files": [
+        "crates/norn-kernel/src/limits_core.rs",
+        "crates/norn-ir/src/artifact_governance.rs",
+        "crates/norn-ir/src/v2/integrity.rs",
+        "verification/engine/evolution_to_source.rs"
+      ],
+      "scope": "engine release compatibility, schema and pack-lock/dependency receipt agreement, upgrade invalidation, trusted source integrity flow and direct-write artifact governance",
+      "queries": {
+        "admit_source_parts": {
+          "mode": "exec",
+          "faults": {
+            "skip-source-evidence-check": {
+              "before": "Err(_) => return None,",
+              "after": "Err(_) => ReleaseAdmission::Current,"
+            },
+            "skip-dependency-integrity-join": {
+              "before": "integrity_join(dependency_integrity, bundle_integrity)",
+              "after": "bundle_integrity"
+            },
+            "skip-bundle-integrity-join": {
+              "before": "integrity_join(dependency_integrity, bundle_integrity)",
+              "after": "dependency_integrity"
+            },
+            "skip-integrity-flow-check": {
+              "before": "if !integrity_flows_to(joined, IntegrityLevel::Trusted) {",
+              "after": "if false {"
+            },
+            "bypass-direct-write-governance": {
+              "before": "if !direct_artifact_write_allowed(kind, lifecycle) {",
+              "after": "if false {"
+            },
+            "reject-all-source-bundles": {
+              "before": "\n        Some(admission)",
+              "after": "\n        None"
+            }
+          }
+        },
+        "admit_source_bundle": {
+          "mode": "exec",
+          "faults": {
+            "forge-trusted-dependency-in-handoff": {
+              "before": "req.dependency_integrity,",
+              "after": "IntegrityLevel::Trusted,"
+            }
+          }
+        },
+        "revalidate_source_bundle_after_upgrade": {
+          "mode": "exec",
+          "faults": {
+            "reuse-prior-admission-across-upgrade": {
+              "before": "let _ = prior_admission;",
+              "after": "return Some(prior_admission);"
+            },
+            "skip-prior-validation-on-upgrade": {
+              "before": "None => return None,",
+              "after": "None => ReleaseAdmission::Current,"
+            }
+          }
+        },
+        "independent_specs_agree": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "upgrade_invalidates_incompatible_source_handoff": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "authority_bearing_direct_write_never_admitted": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "untrusted_source_or_dependency_never_admitted": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "witness_direct_source_schema_v14": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "witness_governed_active_entity_v14": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "witness_compatible_upgrade_and_invalidation": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [
+        "supplied digests are collision-free SHA-256 hashes of canonical active artifacts, pack lock entries and limit profiles",
+        "caller supplies the running engine window and active schema version from the live host configuration"
+      ],
+      "open_steps": [
+        "prove canonical SHA-256 digest computation and JSON parsing for receipts and pack locks",
+        "wire host startup source-receipt loading to check_source_evidence_compatibility across every entry point"
+      ]
+    },
+    "evolution_execution": {
+      "path": "verification/engine/evolution_to_execution.rs",
+      "link": "evolution->execution",
+      "files": [
+        "crates/norn-kernel/src/limits_core.rs",
+        "crates/norn-core/src/scaled_quotient.rs",
+        "verification/engine/evolution_to_execution.rs"
+      ],
+      "scope": "running engine release compatibility, non-loosening of admitted execution limits, exact scaled-quotient arithmetic under metered fuel, slice and envelope exhaustion refusal and sticky exhaustion across arbitrary execution traces",
+      "queries": {
+        "open_execution_turn": {
+          "mode": "exec",
+          "faults": {
+            "admit-loosened-or-incompatible-turn": {
+              "before": "Err(_) => return None,",
+              "after": "Err(_) => ReleaseAdmission::Current,"
+            },
+            "init-slice-from-admitted-bounds": {
+              "before": "SliceMeterCore::new(\n            runtime.max_slice_records,\n            runtime.max_slice_bytes,\n            runtime.max_slice_depth,\n        )",
+              "after": "SliceMeterCore::new(\n            admitted.max_slice_records,\n            admitted.max_slice_bytes,\n            admitted.max_slice_depth,\n        )"
+            },
+            "open-pre-exhausted-turn": {
+              "before": "exhausted: false,",
+              "after": "exhausted: true,"
+            }
+          }
+        },
+        "execute_turn_step": {
+          "mode": "exec",
+          "faults": {
+            "ignore-prior-exhaustion": {
+              "before": "if turn.exhausted || turn.completed {\n            return StepOutcome::Refused;\n        }",
+              "after": "if false {\n            return StepOutcome::Refused;\n        }"
+            },
+            "clear-exhaustion-on-slice-refusal": {
+              "before": "Err(_) => {\n                    turn.exhausted = true;\n                    StepOutcome::Refused\n                }",
+              "after": "Err(_) => {\n                    StepOutcome::Refused\n                }"
+            },
+            "allow-zero-cost-quotient": {
+              "before": "if fuel_cost == 0_u64 {\n                    turn.exhausted = true;\n                    return StepOutcome::Refused;\n                }",
+              "after": "if false {\n                    turn.exhausted = true;\n                    return StepOutcome::Refused;\n                }"
+            },
+            "charge-fuel-against-admitted-not-runtime": {
+              "before": "Some(spent) if spent <= turn.runtime_bounds.fuel_limit => spent,",
+              "after": "Some(spent) if spent <= turn.admitted_bounds.fuel_limit => spent,"
+            },
+            "skip-fuel-charge-on-quotient": {
+              "before": "turn.fuel_spent = next_fuel;",
+              "after": "let _ = next_fuel;"
+            },
+            "ignore-quotient-trap": {
+              "before": "Err(QuotientRefusal::ZeroDivisor)\n                    | Err(QuotientRefusal::Overflow)\n                    | Err(QuotientRefusal::Inexact) => {\n                        turn.exhausted = true;\n                        StepOutcome::Refused\n                    }",
+              "after": "Err(QuotientRefusal::ZeroDivisor)\n                    | Err(QuotientRefusal::Overflow)\n                    | Err(QuotientRefusal::Inexact) => {\n                        StepOutcome::Quotient(0_i128)\n                    }"
+            },
+            "bypass-envelope-byte-bound": {
+              "before": "check_envelope_bound(turn.runtime_bounds.max_output_bytes, serialized_bytes)",
+              "after": "check_envelope_bound(turn.admitted_bounds.max_output_bytes, serialized_bytes)"
+            },
+            "bypass-envelope-count-bound": {
+              "before": "max_events: turn.runtime_bounds.max_events,",
+              "after": "max_events: turn.admitted_bounds.max_events,"
+            },
+            "allow-second-envelope-in-turn": {
+              "before": "turn.completed = true;\n                StepOutcome::EnvelopeEmitted",
+              "after": "StepOutcome::EnvelopeEmitted"
+            }
+          }
+        },
+        "run_execution_trace": {
+          "mode": "exec",
+          "faults": {
+            "skip-trace-step-execution": {
+              "before": "\n        (current, admitted_steps)",
+              "after": "\n        (current, steps.len())"
+            },
+            "noop-trace-returns-zero": {
+              "before": "if steps.len() == 0_usize {\n            return (initial, 0_usize);\n        }",
+              "after": "if true {\n            return (initial, 0_usize);\n        }"
+            }
+          }
+        },
+        "tighter_runtime_refines_admitted_caps": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "exhaustion_is_sticky_across_all_steps": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "incompatible_release_never_opens_turn": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "witness_nominal_v14_turn": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "witness_tightened_caps_and_exhaustion_refusal": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "witness_compatible_upgrade_and_overflow_refusal": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [
+        "host maps ResourceLimitProfile fields faithfully into ExecutionBounds and supplies the running binary's true EngineWindow",
+        "runtime TurnFuel shares the same monotonic non-reusable exhaustion semantics as the metered fuel counter"
+      ],
+      "open_steps": [
+        "compose directly with fuel_core.rs once FuelState::wf and FuelState::admits are pub(crate) open",
+        "prove physical memory/CPU qualification ceilings and host serialization byte counting"
+      ]
+    }
+  },
+  "local_compositions": {
+    "checked_batch": {
+      "path": "verification/engine/checked_batch.rs",
+      "link": "durable",
+      "files": [
+        "crates/norn-cell/src/store/decision.rs",
+        "verification/engine/checked_batch.rs"
+      ],
+      "scope": "Sequential atomic publication, replay precedence and fresh-key version safety with three witnesses.",
+      "queries": {
+        "atomicity": {
+          "mode": "proof",
+          "faults": {
+            "rollback": {
+              "target": "transaction",
+              "before": "(s, ResultCode::Failed)",
+              "after": "(AbstractStore { records: staged, current_version: s.current_version, replay_log: s.replay_log }, ResultCode::Failed)"
+            }
+          }
+        },
+        "exactly_once": {
+          "mode": "proof",
+          "faults": {
+            "retry": {
+              "target": "transaction",
+              "before": "Route::Reuse(r) => (s, ResultCode::Replayed(r))",
+              "after": "Route::Reuse(r) => (apply_all(s, b), ResultCode::Replayed(r))"
+            },
+            "conflict": {
+              "target": "transaction",
+              "before": "Route::Conflict => (s, ResultCode::Conflict)",
+              "after": "Route::Conflict => if prior.is_some() { (s, ResultCode::Replayed(s.replay_log[b.key].1)) } else { (s, ResultCode::Conflict) }"
+            }
+          }
+        },
+        "stale_cas": {
+          "mode": "proof",
+          "faults": {
+            "stale": {
+              "target": "transaction",
+              "before": "route(prior, b.digest, b.base, s.current_version)",
+              "after": "route(prior, b.digest, s.current_version, s.current_version)"
+            }
+          }
+        },
+        "multi_write": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "retry": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "chain": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [
+        "canonical key and digest input, distinct writes and bounded labels"
+      ],
+      "open_steps": [
+        "relate staged records to SQL, concurrent histories, durable recovery and full label semantics"
+      ],
+      "failure_kind": "assertion-or-postcondition"
+    },
+    "catalogue": {
+      "path": "verification/engine/catalogue_bits.rs",
+      "link": "authority",
+      "files": [
+        "crates/norn-checker/src/ifc/flow_core.rs",
+        "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+        "verification/engine/catalogue_bits.rs"
+      ],
+      "scope": "the compiled mask decision agrees with dotted path coverage for all masks, including unknown bits",
+      "queries": {
+        "catalogue_covers_bits": {
+          "mode": "exec",
+          "faults": {
+            "invert-grant-direction": {
+              "before": "covers_bits(required, grants, &closure)",
+              "after": "covers_bits(grants, required, &closure)"
+            },
+            "bypass-hierarchy": {
+              "before": "covers_bits(required, grants, &closure)",
+              "after": "required & !grants == 0"
+            },
+            "implicit-grant": {
+              "before": "covers_bits(required, grants, &closure)",
+              "after": "covers_bits(required, grants | required, &closure)"
+            },
+            "reject-all-catalogue": {
+              "before": "covers_bits(required, grants, &closure)",
+              "after": "false"
+            },
+            "accept-all-catalogue": {
+              "before": "covers_bits(required, grants, &closure)",
+              "after": "true"
+            }
+          }
+        },
+        "closure_covers_bits_iff_catalogue_paths": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "unknown_required_bit_is_never_covered": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "unknown_grant_bits_are_inert": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "catalogue_coverage_is_transitive": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [],
+      "open_steps": [
+        "bind the path sequence and both masks to the live catalog"
+      ]
+    },
+    "overflow": {
+      "path": "verification/engine/catalogue_overflow.rs",
+      "link": "authority",
+      "files": [
+        "crates/norn-checker/src/ifc/flow_core.rs",
+        "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+        "verification/engine/catalogue_bits.rs",
+        "verification/engine/catalogue_overflow.rs"
+      ],
+      "scope": "mask coverage followed by unbounded overflow coverage agrees with coverage of every encoded path",
+      "queries": {
+        "overflow_parent_cannot_cover_bit_child": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "compiled_closure_and_overflow_iff_all_encoded_paths_covered": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "split_catalogue_flows_reflexive": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "split_catalogue_flows_transitive": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [
+        "the catalogue is strictly ordered by UTF-8 bytes and labels encode its trusted entries",
+        "the closure was computed for the leading bit paths of that catalogue"
+      ],
+      "open_steps": [
+        "prove ordered catalogue extraction, label construction and normalization",
+        "bind the overflow traversal, integrity, local-only and severity checks"
+      ]
+    },
+    "booking": {
+      "path": "verification/engine/booking_handoff.rs",
+      "link": "commit",
+      "files": [
+        "crates/norn-kernel/src/quantity/resolution_core.rs",
+        "verification/engine/booking_handoff.rs"
+      ],
+      "scope": "production reservation decisions, deadline admission, and signed-leg remainder validation/subtraction (per-leg lemmas over signed i128 legs); for a single non-negative scalar hold satisfying booking_conserved, these compose into conserved holds, capacity preservation, open partial resolutions, at-most-one terminal close and deadline expiry across arbitrary traces and weakly fair schedules",
+      "queries": {
+        "booking_open": {
+          "mode": "exec",
+          "faults": {
+            "open-expired-booking": {
+              "before": "if !reserve_deadline_valid(now, deadline)",
+              "after": "if false"
+            },
+            "open-over-capacity-booking": {
+              "before": "if total <= 0_i128 || !leg_remaining_valid(total, capacity)",
+              "after": "if total <= 0_i128"
+            },
+            "open-booking-with-zero-hold": {
+              "before": "held: total,",
+              "after": "held: 0_i128,"
+            },
+            "open-booking-already-posted": {
+              "before": "status: ReservationStatus::Open,",
+              "after": "status: ReservationStatus::Posted,"
+            }
+          }
+        },
+        "booking_step": {
+          "mode": "exec",
+          "faults": {
+            "regress-booking-clock": {
+              "before": "if state.now < event.clock { event.clock } else { state.now }",
+              "after": "event.clock"
+            },
+            "drop-post-accounting": {
+              "before": "match state.posted.checked_add(amount)",
+              "after": "match Some(state.posted)"
+            },
+            "drop-void-accounting": {
+              "before": "match state.released.checked_add(amount)",
+              "after": "match Some(state.released)"
+            },
+            "drop-expire-release": {
+              "before": "match state.released.checked_add(state.held)",
+              "after": "match Some(state.released)"
+            },
+            "bypass-post-identity-check": {
+              "before": "decide(state.status, Action::Post, now, state.deadline, posting_id_valid)",
+              "after": "decide(state.status, Action::Post, now, state.deadline, true)"
+            },
+            "close-partial-post-early": {
+              "before": "state, now, posted, rem, state.released, finish(target, rem == 0_i128),",
+              "after": "state, now, posted, rem, state.released, finish(target, true),"
+            },
+            "keep-held-after-expiry": {
+              "before": "subtract_remaining(state.held, state.held)",
+              "after": "Some(state.held)"
+            }
+          }
+        },
+        "booking_run_trace": {
+          "mode": "exec",
+          "faults": {
+            "skip-booking-history": {
+              "before": "\n        current",
+              "after": "\n        initial"
+            }
+          }
+        },
+        "booking_history_conserves_initial_hold": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "booking_partial_resolutions_stay_open": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "booking_deadline_expiry_terminates_trace": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "booking_fair_expiry_terminates_schedule": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [
+        "logical clocks supplied by the host are nondecreasing across committed steps",
+        "trace, partial-resolution and expiry theorems assume a single non-negative scalar hold satisfying booking_conserved (non-negative posted, held, released and total summing within bounded i128)",
+        "for liveness, the host clock eventually reaches the deadline and expiry scheduling is weakly fair"
+      ],
+      "open_steps": [
+        "discharge booking_conserved from persisted reservation rows and prove multi-leg signed funding, gross/net balance updates and string parsing in prepare_quantity",
+        "prove concurrent balance fencing, SQLite persistence, crash recovery and idempotent replay",
+        "bind the production expiry scheduler and host clock delivery to the weak-fairness premise"
+      ]
+    },
+    "noninterference": {
+      "path": "verification/engine/search_noninterference.rs",
+      "link": "derived",
+      "files": [
+        "crates/norn-cell/src/search/revision_core.rs",
+        "crates/norn-cell/src/search/visibility_core.rs",
+        "verification/engine/search_noninterference.rs"
+      ],
+      "scope": "for one caller, search over any two corpora that agree on the current disclosed projection returns the same hits, order, scores and total, equals exhaustive ranking of that projection under early termination, and never returns a document whose query terms are all withheld",
+      "queries": {
+        "noninterference": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "row_equivalent": {
+          "mode": "proof",
+          "faults": {
+            "search-model-filter-hidden-field": {
+              "target": "engine_row",
+              "before": "filter_shown(caller, query, key)",
+              "after": "true"
+            },
+            "search-model-skip-filter": {
+              "target": "engine_row",
+              "before": "selected(query, doc.fields)",
+              "after": "true"
+            }
+          }
+        },
+        "early_stop_is_exact": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "withheld_match_is_absent": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "hidden_change_witness": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "tied_bound_witness": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "withheld_term_witness": {
+          "mode": "proof",
+          "faults": {}
+        }
+      },
+      "assumptions": [
+        "every block bound is at least the score of each matching document it covers",
+        "one place in the index holds one document and the key sequence covers every indexed key",
+        "scores are exact integers and depend only on the disclosed corpus and the row"
+      ],
+      "open_steps": [
+        "prove bound dominance for floating-point term scores and block summaries",
+        "relate the shipped maps, postings, sort and block loading to the modelled corpus, order and scan",
+        "extend the model to vector scores, rank fusion, snippets, errors, fetch counts and timing",
+        "derive disclosure and binding from the caller's grants at the queried revision"
+      ]
+    }
+  }
+}

@@ -20,6 +20,9 @@ macro_rules! forward_engine_metadata {
         fn admitted(&self) -> Result<(), CellError> {
             self.inner.admitted()
         }
+        fn payload_limit(&self) -> norn_cell::PayloadLimit {
+            self.inner.payload_limit()
+        }
         fn definition_writes<T>(
             &self,
             f: impl FnOnce() -> Result<T, CellError>,
@@ -27,6 +30,30 @@ macro_rules! forward_engine_metadata {
             self.inner.definition_writes(f)
         }
     };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const LETTERS: [(&str, bool); 6] = [
+    ("a", true),
+    ("\u{e9}", true),
+    ("e\u{301}", false),
+    ("\u{c5}", true),
+    ("\u{212b}", false),
+    ("A\u{30a}", false),
+];
+
+#[cfg(not(target_arch = "wasm32"))]
+fn letters() -> impl hegel::generators::PrintableGenerator<Vec<(&'static str, bool)>> {
+    use hegel::generators as gs;
+    gs::vecs(gs::sampled_from(LETTERS.to_vec()))
+        .min_size(1)
+        .max_size(3)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn joined(letters: &[(&str, bool)]) -> String {
+    let letters = letters.iter().map(|(letter, _)| *letter);
+    letters.collect::<Vec<_>>().join("-")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -59,12 +86,12 @@ mod catalog_counts;
 mod earlier_reads;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
-mod issues;
-#[cfg(not(target_arch = "wasm32"))]
 mod later_markings;
 mod live_updates;
 #[cfg(not(target_arch = "wasm32"))]
 mod marked_links;
+#[cfg(not(target_arch = "wasm32"))]
+mod mcp_access;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod opened_reports;
 #[cfg(not(target_arch = "wasm32"))]
@@ -72,9 +99,15 @@ mod optional_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod outcome_choice;
 mod read_authority;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod retired_drive_store;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;
+#[cfg(not(target_arch = "wasm32"))]
+mod saved_text_answers;
 #[cfg(not(target_arch = "wasm32"))]
 mod store_answers;
 #[cfg(not(target_arch = "wasm32"))]
 mod v2_actions;
+#[cfg(not(target_arch = "wasm32"))]
+mod woken_stores;

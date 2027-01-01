@@ -384,9 +384,7 @@ fn check_emissions(
         .map(str::to_owned)
         .collect();
     let mut files = Vec::new();
-    for dir in ["crates/norn-checker/src", "crates/norn-ui-checker/src"] {
-        rust_files(&root.join(dir), &mut files)?;
-    }
+    rust_files(&root.join("crates/norn-checker/src"), &mut files)?;
     files.sort();
     let mut emitted = BTreeMap::<String, BTreeSet<String>>::new();
     for file in files

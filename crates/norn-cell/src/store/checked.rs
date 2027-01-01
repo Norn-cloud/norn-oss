@@ -1,14 +1,30 @@
 use super::{
     CellError, CommitBatch, CommitOrigin, HostStore, Model, Receipt, SqlEngine, hash_json,
 };
+use crate::engine_release::KEPT_VALUES_VERSION;
+use crate::export::ExportRecord;
 use crate::host::VerifiedSubmission;
+use norn_kernel::action_commit::v2_commit::V2Admitted;
 use std::collections::BTreeSet;
 
-pub(crate) struct WritePermit<'a>(&'a CommitBatch, u64, BTreeSet<String>);
+#[derive(Clone, Copy)]
+pub(crate) struct KeptValues(());
+
+impl KeptValues {
+    pub(crate) const fn of_action(_admitted: &V2Admitted) -> Self {
+        Self(())
+    }
+
+    fn of_record(record: &ExportRecord) -> Option<Self> {
+        (record.storage_version.effective() >= KEPT_VALUES_VERSION).then_some(Self(()))
+    }
+}
+
+pub(crate) struct WritePermit<'a>(&'a CommitBatch, u64, BTreeSet<String>, Option<KeptValues>);
 
 impl<'a> WritePermit<'a> {
-    pub(crate) fn into_parts(self) -> (&'a CommitBatch, u64, BTreeSet<String>) {
-        (self.0, self.1, self.2)
+    pub(crate) fn into_parts(self) -> (&'a CommitBatch, u64, BTreeSet<String>, Option<KeptValues>) {
+        (self.0, self.1, self.2, self.3)
     }
 }
 
@@ -29,6 +45,7 @@ fn forge(raw: Vec<FactWriteRow>) -> CheckedBatch {
         digest: String::new(),
         evidence: missing(),
         traversed: Default::default(),
+        keeps: missing(),
     }
 }
 ```"]
@@ -45,6 +62,7 @@ pub struct CheckedBatch {
     digest: String,
     evidence: Evidence,
     traversed: BTreeSet<String>,
+    keeps: Option<KeptValues>,
 }
 
 impl CheckedBatch {
@@ -78,6 +96,13 @@ impl CheckedBatch {
         if !permitted {
             return Err(CellError::DefinitionSnapshotConflict);
         }
+        let keeps = if let Evidence::Submitted(proof) = &evidence {
+            proof.keeps()
+        } else if let CommitOrigin::Retained(record) = origin {
+            KeptValues::of_record(record)
+        } else {
+            None
+        };
         let digest = hash_json(&ops)?;
         Ok(Self {
             ops,
@@ -85,6 +110,7 @@ impl CheckedBatch {
             digest,
             evidence,
             traversed,
+            keeps,
         })
     }
 
@@ -106,7 +132,7 @@ impl CheckedBatch {
             .base
             .checked_add(1)
             .ok_or(CellError::OutOfRange("commit sequence"))?;
-        let receipt = write(WritePermit(&self.ops, seq, self.traversed))?;
+        let receipt = write(WritePermit(&self.ops, seq, self.traversed, self.keeps))?;
         let body = &receipt.body;
         if seq != body.commit_seq
             || body.request_hash != self.digest

@@ -65,6 +65,7 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
     let commit = git(root, &["rev-parse", "--verify", "--end-of-options", &rev])?;
     let commit = commit.trim_end();
     let mut out = Vec::new();
+    let retired = crate::assurance::retirements(root)?;
 
     if let Some(old_raw) = base_blob(root, commit, crate::cli_compat::PATH)? {
         let old: crate::cli_compat::Command = serde_json::from_str(&old_raw)
@@ -73,7 +74,7 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
             serde_json::from_str(&read(&root.join(crate::cli_compat::PATH))?)
                 .map_err(|e| format!("{}: {e}", crate::cli_compat::PATH))?;
         if !cur.is_v1_to_v2_transition(&old) {
-            cur.compare(&old, "norn", &mut out);
+            cur.compare(&old, "norn", &retired, &mut out);
         }
     }
     if let Some(old_raw) = base_blob(root, commit, VERUS_MANIFEST_PATH)? {
@@ -84,6 +85,7 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
         for dropped in old.modules.difference(&cur.modules) {
             if crate::soundness_guards::retired_duplicate_replacement(dropped)
                 .is_some_and(|canonical| cur.modules.contains(canonical))
+                || retired.unit(dropped)
             {
                 continue;
             }
@@ -93,12 +95,13 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
             ));
         }
     }
-    let contracts: [(&str, CompareFn); 2] = [
+    let contracts: [(&str, CompareFn); 3] = [
         (crate::laws::MANIFEST, crate::laws::monotonic),
         (
             crate::ci::size_budget::MANIFEST,
             crate::ci::size_budget::monotonic,
         ),
+        (crate::norn_style::BASELINE, crate::norn_style::monotonic),
     ];
     for (path, compare) in contracts {
         if let Some(old) = base_blob(root, commit, path)? {

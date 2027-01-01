@@ -190,6 +190,24 @@ fn warned<'a>(messages: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'static 
     warned
 }
 
+fn placed(finding: &Value, definitions: &[ArtifactEnvelope]) {
+    let text = |named: &Value, field: &str| {
+        let value = named.get(field).and_then(Value::as_str);
+        value.unwrap_or_default().to_owned()
+    };
+    let overlap = text(finding, "code") == "setting.dates.overlap";
+    assert_eq!(finding.get("with").is_some(), overlap, "{finding}");
+    for named in std::iter::once(finding).chain(finding.get("with")) {
+        let id = text(named, "artifactId");
+        let own = definitions
+            .iter()
+            .find(|found| found.artifact_id == id)
+            .unwrap();
+        assert_eq!(named.get("scope"), Some(&json!(own.scope)), "{finding}");
+        assert!(text(finding, "message").contains(&id), "{finding}");
+    }
+}
+
 fn expected(cells: &[Vec<ArtifactEnvelope>]) -> BTreeSet<&'static str> {
     KEYS.into_iter()
         .filter(|key| cells.iter().any(|cell| refuses(cell, key)))
@@ -212,8 +230,55 @@ fn installed_with(
     latest.into_values().cloned().collect()
 }
 
+fn told_as_refused(installed: &[ArtifactEnvelope], submitted: &[ArtifactEnvelope], own: &str) {
+    let after = installed_with(installed, submitted);
+    let reports = scope_reports(submitted, installed, &BTreeSet::new(), None);
+    let found = reports
+        .iter()
+        .filter_map(|report| report.pointer("/checks/settingDates/findings"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .inspect(|finding| placed(finding, &after))
+        .filter_map(|finding| finding.get("message").and_then(Value::as_str));
+    assert_eq!(
+        warned(found),
+        expected(&PLACES.map(|place| cell(place, &after)))
+    );
+
+    let live = admit_kernel_set(&cell(own, installed)).unwrap();
+    let added = cell(own, submitted);
+    let planned = admit_over(
+        &crate::change_lock::ChangeLock::default().whenever_free(),
+        live.canonical_set(),
+        Some(live.receipt()),
+        &added,
+    )
+    .unwrap();
+    let after = retained_artifacts(planned.canonical_set()).unwrap();
+    let advice = installed_advice(&after, planned.receipt()).unwrap();
+    let found = advice
+        .iter()
+        .filter(|row| row.code.starts_with("setting.dates."))
+        .inspect(|row| {
+            let witness = row.witness.as_ref().unwrap();
+            let finding = witness.pointer("/findings/0").unwrap();
+            placed(finding, &after);
+            assert_eq!(witness.get("scope"), finding.get("scope"));
+        })
+        .map(|row| row.message.as_str());
+    assert_eq!(warned(found), expected(&[after]));
+}
+
 #[test]
 fn a_setting_is_reported_exactly_when_a_cell_would_refuse_its_rules() {
+    let never = Version {
+        org: false,
+        place: None,
+        from: 1,
+        to: Some(1),
+    };
+    let same = [0, 1].map(|at| never.definition("demo.limit", at));
+    told_as_refused(&[record("Item")], &same, "north");
     let mut met = [0_u64; 3];
     Hegel::new(|tc: TestCase| {
         let mut installed = vec![record("Item")];
@@ -241,29 +306,7 @@ fn a_setting_is_reported_exactly_when_a_cell_would_refuse_its_rules() {
             *cases = cases.saturating_add(u64::from(seen));
         }
 
-        let after = installed_with(&installed, &submitted);
-        let reports = scope_reports(&submitted, &installed, &BTreeSet::new());
-        let found = reports
-            .iter()
-            .filter_map(|report| report["checks"]["settingDates"]["findings"].as_array())
-            .flatten()
-            .filter_map(|finding| finding["message"].as_str());
-        assert_eq!(
-            warned(found),
-            expected(&PLACES.map(|place| cell(place, &after)))
-        );
-
-        let place = place_of(&tc);
-        let live = admit_kernel_set(&cell(place, &installed)).unwrap();
-        let added = cell(place, &submitted);
-        let planned = admit_over(live.canonical_set(), Some(live.receipt()), &added).unwrap();
-        let after = retained_artifacts(planned.canonical_set()).unwrap();
-        let advice = installed_advice(&after, planned.receipt()).unwrap();
-        let found = advice
-            .iter()
-            .filter(|row| row.code.starts_with("setting.dates."))
-            .map(|row| row.message.as_str());
-        assert_eq!(warned(found), expected(&[after]));
+        told_as_refused(&installed, &submitted, place_of(&tc));
     })
     .settings(crate::hegel_cases(48))
     .run();

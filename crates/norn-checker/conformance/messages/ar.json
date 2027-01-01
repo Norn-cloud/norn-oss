@@ -2357,6 +2357,10 @@
       "message": "خصائص الروابط الموسومة تتطلب تصنيف الحواف، وهو غير مدعوم",
       "review": "needs_review"
     },
+    "object_type.validation.link_property_needs_default": {
+      "message": "الحقل {$property} في الرابط {$link} يحتاج إلى قيمة، ولا شيء يعطي حقول الروابط قيمًا؛ اجعله يقبل الفراغ أو أعطه قيمة افتراضية من نوعه",
+      "review": "needs_review"
+    },
     "object_type.validation.link_property_protection_unsupported": {
       "message": "خصائص الروابط المحمية تتطلب صلاحية روابط مختومة، وهي غير مدعومة",
       "review": "needs_review"
@@ -3370,7 +3374,7 @@
       "review": "needs_review"
     },
     "widget.validation.ring1_required": {
-      "message": "تتطلب أدوات الأداة الرسومية التحقق عبر norn-ui-checker في Ring-1 ولا يمكن قبولها بواسطة norn-checker في Ring-0 وحده",
+      "message": "لا يقبل norn-checker أدوات الواجهة الرسومية (widget)",
       "review": "needs_review"
     },
     "widget.validation.unsafe_action_binding": {

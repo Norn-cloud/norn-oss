@@ -41,7 +41,7 @@ fn unreadable(name: &str, (from, to): Dates) -> Vec<String> {
         .into_iter()
         .filter_map(|(field, text)| text.map(|text| (field, text)))
         .filter(|(_, text)| *text != READABLE.0)
-        .map(|(field, text)| format!("yard.{name} ({field} {text:?})"))
+        .map(|(field, text)| format!("yard.{name} ({field} {text:?}) in yard.{name}.setting"))
         .collect()
 }
 

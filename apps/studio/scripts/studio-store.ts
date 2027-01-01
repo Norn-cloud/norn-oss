@@ -16,6 +16,7 @@ import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts
 import { rebaseDraft } from "./studio-rebase.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
+import { publicationFailure, recheckReview } from "./studio-release-refusal.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
@@ -23,7 +24,7 @@ import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
 export type Review = { digest: string; groups: ReleaseGroup[]; details: string[]; plan: DefinitionsPlan }
 
-type Preview = Review & { binding:string; impactContext:string; artifacts:string }
+export type Preview = Review & { binding:string; impactContext:string; artifacts:string }
 type Row = { revision: number; content: string; digest: string }
 type DraftRow = { base: number; stamp: string; content: string }
 
@@ -306,9 +307,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const affected=domainImpact(live.blueprint,project).affected
     const records:string[]=[]
     for (const id of affected) {
-      const count=await session.visibleCount?.(live.blueprint,id)
-      records.push(id+" · "+(count===undefined ? "Record count unavailable for this account." :
-        count+" visible record"+(count===1?"":"s")+" in the current workspace."))
+      const total=await session.visibleCount?.(live.blueprint,id)
+      records.push(id+" · "+(total===undefined ? "Record count unavailable for this account." :
+        (total.approximate?"At least ":"")+total.count+" visible record"+(total.count===1?"":"s")+" in the current workspace."))
     }
     const confirmed=await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot})
     if (!isDeepStrictEqual(confirmed,plan)) throw Error("The reviewed inputs changed. Check the release again.")
@@ -345,14 +346,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   async function revalidate(actor:string,binding:string,native:NativeRequest) {
     const preview=activeReview(actor,binding)
-    if (!preview?.plan.impactSnapshot) return
-    const {artifacts,plan,impactContext}=preview
-    try {
-      const result=await native("plan",artifacts,plan.baseVersion,{impactContext,expectedSnapshot:preview.plan.impactSnapshot})
-      if (!isDeepStrictEqual(result,plan)) throw Error("The comparison changed.")
-    } catch {
-      if (previews.get(actor)===preview) previews.delete(actor)
-    }
+    if (preview) await recheckReview(previews,actor,preview,native)
   }
   async function review(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession) {
     previews.delete(editor.id)
@@ -387,10 +381,10 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         publishedFinance=policies
         roomsInstalled=!!target.rooms
         publishedReports=nextReports
-      } catch {
-        previews.delete(editor.id)
+      } catch (error) {
+        const failure = publicationFailure(previews,editor.id,error)
         await recover()
-        if (live.revision !== value.revision) throw Error("Publication failed. Your saved draft is still available.")
+        if (live.revision !== value.revision) throw failure
       }
       return live
     } finally { busy = false }

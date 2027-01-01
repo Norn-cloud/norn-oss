@@ -260,6 +260,7 @@ pub fn match_table_can_trap(spec: &MatchTable, report: Option<&MatchReport>) -> 
 pub struct SummaryReport {
     pub summary: IfcSummary,
     pub findings: Vec<DiagnosticWitness>,
+    pub written_releases: BTreeSet<ValueId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -561,6 +562,7 @@ struct Walk<'a> {
     interner: PathInterner,
     values: BTreeMap<ValueId, Labels>,
     deps: BTreeMap<ValueId, Vec<ValueId>>,
+    relabeled: BTreeMap<ValueId, ValueId>,
     commit: Sym,
     sites: Vec<DeclassifySite>,
     endorsements: Vec<EndorseSite>,
@@ -575,6 +577,7 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
         interner: PathInterner::default(),
         values: BTreeMap::new(),
         deps: BTreeMap::new(),
+        relabeled: BTreeMap::new(),
         commit: Sym::default(),
         sites: Vec::new(),
         endorsements: Vec::new(),
@@ -607,6 +610,7 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
         .iter()
         .map(|target| walk.write(target, &write_set))
         .collect();
+    let written_releases = walk.written_releases();
     SummaryReport {
         summary: IfcSummary {
             commit_pc: walk.commit.expr(&walk.interner),
@@ -617,6 +621,7 @@ pub fn summarize(catalog: &LabelCatalog, input: &SummaryInput<'_>) -> SummaryRep
             endorse: walk.endorsements,
         },
         findings: walk.findings,
+        written_releases,
     }
 }
 
@@ -634,6 +639,22 @@ impl Walk<'_> {
 
     fn raw(&self, value: ValueId) -> Sym {
         self.labels(value).raw
+    }
+
+    fn written_releases(&self) -> BTreeSet<ValueId> {
+        if self.sites.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut open: Vec<ValueId> = self.input.writes.iter().map(|to| to.value).collect();
+        let mut used = BTreeSet::new();
+        while let Some(value) = open.pop() {
+            if used.insert(value) {
+                open.extend(self.deps.get(&value).into_iter().flatten());
+                open.extend(self.relabeled.get(&value));
+            }
+        }
+        let released = self.sites.iter().map(|site| site.at);
+        released.filter(|at| used.contains(at)).collect()
     }
 
     fn everything(&self) -> Sym {
@@ -823,6 +844,7 @@ impl Walk<'_> {
             });
             return (source, vec![value]);
         };
+        self.relabeled.insert(at, value);
         self.sites.push(DeclassifySite {
             at,
             rule: rule.to_owned(),
@@ -851,6 +873,7 @@ impl Walk<'_> {
             });
             return (source, vec![value]);
         };
+        self.relabeled.insert(at, value);
         self.endorsements.push(EndorseSite {
             at,
             rule: rule.to_owned(),

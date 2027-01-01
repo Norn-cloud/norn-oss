@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::{AdmittedCore, CoreEnv, EvalExit, ValidatedInputs, Value, admit_core, eval};
+use norn_core::{
+    Abs, AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval,
+};
 use norn_ir::PropertyId;
 use norn_ir::v2::core::{
     BinOp, Block, CoreProgram, Let, Literal, Op, Param, ReadPath, RulePayloadV3, UnOp,
@@ -237,6 +239,30 @@ enum Woven {
     Op(Op),
 }
 
+fn any_member(domain: &Abs) -> Option<Value> {
+    Some(match domain {
+        Abs::Bool => Value::Bool(false),
+        Abs::Int { lo, .. } => Value::Int(*lo),
+        Abs::Dec { scale, lo, .. } => Value::Dec(Dec::new(*lo, *scale)?),
+        Abs::Currency => Value::Text((*norn_ir::ISO_4217.first()?).to_owned()),
+        Abs::Text { .. } => Value::Text(String::new()),
+        Abs::Enum(values) => Value::Text(values.first()?.clone()),
+        Abs::Instant => Value::Instant(0),
+        Abs::Date { lo, .. } => Value::Date(*lo),
+        Abs::Duration => Value::Duration(0),
+        Abs::Opt { may_none: true, .. } => Value::None,
+        Abs::Opt { inner, .. } => Value::Some(Box::new(any_member(inner)?)),
+        Abs::List { .. } => Value::List(Vec::new()),
+        Abs::Record(members) => Value::Record(
+            members
+                .iter()
+                .map(|(name, member)| Some((name.clone(), any_member(member)?)))
+                .collect::<Option<_>>()?,
+        ),
+        Abs::Json => Value::Json("null".to_owned()),
+    })
+}
+
 pub(super) fn evaluate(
     rule: &RulePayloadV3,
     resolve: Resolve<'_>,
@@ -251,11 +277,18 @@ pub(super) fn evaluate(
     };
     let facts = ProgramFacts::admit_rule(rule, &env(&rule.slice)).ok()?;
     let core = facts.admitted();
+    let used = rule.program.used_params();
     let params = rule
         .program
         .params
         .iter()
-        .map(|param| value(&Slot::Input(param.name.clone()), &param.ty))
+        .map(|param| {
+            if used.contains(param.name.as_str()) {
+                value(&Slot::Input(param.name.clone()), &param.ty)
+            } else {
+                any_member(&Abs::of(&param.ty).ok()?)
+            }
+        })
         .collect::<Option<Vec<_>>>()?;
     let mut reads = BTreeMap::new();
     for (path, ty) in core.read_types() {

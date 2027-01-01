@@ -195,6 +195,9 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
     fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
         self.inner.checkpoint_key()
     }
+    fn payload_limit(&self) -> crate::PayloadLimit {
+        self.inner.payload_limit()
+    }
     fn definition_writes<T>(
         &self,
         f: impl FnOnce() -> Result<T, CellError>,

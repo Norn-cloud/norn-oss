@@ -20,7 +20,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   check [PATHS...]       Full CI-confidence check (default): guards + rustfmt/locks/name-gate + Verus/Spock proofs + cargo
                          Opt out: --no-proofs, --no-locks, --no-fmt, --no-cargo; narrow: --verus, --spock, --only; lint: --clippy
   lint | local           Run guards/lints, rustfmt, optional --proofs/--check/--clippy/--test (aliases: pre-push, preflight)
-  prove                  Verify Verus modules and Spock models. --json --bind includes the source identity
+  prove                  Verify Verus modules and Spock models (--controls runs formal controls; --json --bind includes source identity)
   assurance              Reconcile feature contracts with sources and print the open obligations
                          --json, --require-complete, --verus, --spock, --cold, --cached-only
                          --entry ENTRY --profile ID --observer ID selects one declared journey
@@ -51,8 +51,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "prove",
-        "--verus --spock --cold --cached-only --print-key --no-cache --json --bind",
-        "--root --spock-bin --cache-dir --jobs",
+        "--verus --spock --controls --cold --cached-only --print-key --no-cache --json --bind",
+        "--root --spock-bin --cache-dir --jobs --controls-out",
     ),
     (
         "assurance",
@@ -314,10 +314,16 @@ pub(crate) fn validate_proof_flags(p: &Parsed) -> Result<(), String> {
 }
 
 fn proof_stages(p: &Parsed) -> Stages {
-    match (p.has("--verus"), p.has("--spock")) {
-        (true, false) => Stages::VERUS,
-        (false, true) => Stages::SPOCK,
-        (true, true) | (false, false) => Stages::BOTH,
+    let verus = p.has("--verus");
+    let spock = p.has("--spock");
+    let controls = p.has("--controls");
+    if !verus && !spock && !controls {
+        return Stages::BOTH;
+    }
+    Stages {
+        verus,
+        spock,
+        controls,
     }
 }
 
@@ -567,9 +573,26 @@ struct BoundProofReport<'a> {
     replay: &'a proofs::Report,
 }
 
+fn write_controls_file(path: &Path, controls: &proofs::ControlsReport) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let payload = serde_json::to_string_pretty(controls).map_err(|e| e.to_string())?;
+    std::fs::write(path, format!("{payload}\n"))
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
     if p.has("--bind") && (!p.has("--json") || p.has("--print-key")) {
         return Err("--bind requires a JSON replay report".to_owned());
+    }
+    if p.has("--bind") && p.has("--controls") {
+        return Err("--bind cannot be combined with --controls".to_owned());
+    }
+    if p.path("--controls-out").is_some() && !p.has("--controls") {
+        return Err("--controls-out requires --controls".to_owned());
     }
     let initial = p
         .has("--bind")
@@ -608,8 +631,21 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
         spock: p.path("--spock-bin"),
     };
     let report = proofs::run(root, &opts)?;
+    if let Some(controls_path) = p.path("--controls-out")
+        && let Some(controls) = &report.controls
+    {
+        write_controls_file(controls_path, controls)?;
+    }
+    let controls_only_json = p.has("--controls")
+        && !p.has("--verus")
+        && !p.has("--spock")
+        && p.has("--json")
+        && p.path("--controls-out").is_none();
     let mut out = io::stdout().lock();
-    if p.has("--json") {
+    if controls_only_json && let Some(controls) = &report.controls {
+        let line = serde_json::to_string_pretty(controls).map_err(|e| e.to_string())?;
+        writeln!(out, "{line}").map_err(|e| e.to_string())?;
+    } else if p.has("--json") {
         let line = if let Some(binding) = initial {
             if binding != norn_skeleton_guard::assurance::binding(root)? {
                 return Err("engine sources changed during proof replay".to_owned());

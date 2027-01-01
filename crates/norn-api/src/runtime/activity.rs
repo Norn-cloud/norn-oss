@@ -79,7 +79,7 @@ impl<E: SqlEngine> CellRuntime<E> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
 
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
     use norn_cell::{ObjectRecord, StoreOptions};
@@ -98,6 +98,8 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, LocalCellPacks};
     use crate::scope::{CellScope, ScopeQuery};
 
+    mod answers;
+
     const CARD: &str = "sample.Card";
     const READER: &str = "clerk@demo";
     const DAY_MS: u64 = 86_400_000;
@@ -111,10 +113,18 @@ mod tests {
     type Written = (u64, usize, u64, bool);
     type Answered = (Option<BTreeSet<String>>, BTreeSet<(String, u64)>);
 
+    #[derive(Clone, Copy, Debug)]
+    enum AfterInstall {
+        Keep,
+        ReopenEmpty,
+        ReopenSame,
+    }
+
     struct Case {
         writes: Vec<Written>,
         unseen: BTreeSet<String>,
         released: Option<usize>,
+        after: AfterInstall,
         limit: usize,
     }
 
@@ -164,12 +174,30 @@ mod tests {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
         };
-        said(CellRuntime::open_file(
-            stored,
+        let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
+        said(CellRuntime::open_engine(
+            engine,
             scope,
             DEFAULT_LOCAL_CLOCK_MS,
             &packs,
+            None,
         ))
+    }
+
+    fn base_cards_db() -> Test<&'static [u8]> {
+        static DB: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+        let build = || -> Test<Vec<u8>> {
+            let directory = tempfile::tempdir()?;
+            let stored = directory.path().join("cards.sqlite");
+            let runtime = opened(&stored, &documents(false)?)?;
+            let _ = said(runtime.checkpoint_wal_truncate())?;
+            drop(runtime);
+            Ok(std::fs::read(&stored)?)
+        };
+        match DB.get_or_init(|| build().map_err(|error| error.to_string())) {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.as_str().into()),
+        }
     }
 
     fn documents(marked: bool) -> Test<Vec<Value>> {
@@ -222,8 +250,8 @@ mod tests {
         Ok(documents)
     }
 
-    fn release(stored: &Path, id: &str, version: u64) -> Test {
-        let engine = NativeEngine::open(stored, StoreOptions::default())?;
+    fn release(stored: &Path, id: &str, version: u64, field: &str) -> Test {
+        let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
         let version = i64::try_from(version)?;
         for lifted in include_str!("../../tests/fixtures/release_marking.sql").split(';') {
             let held = r#"["sample.first"]"#;
@@ -234,7 +262,7 @@ mod tests {
                     id.into(),
                     version.into(),
                     held.into(),
-                    "note".into(),
+                    field.into(),
                 ],
             )?;
         }
@@ -245,7 +273,8 @@ mod tests {
         stored: &Path,
         case: &Case,
     ) -> Test<(CellRuntime<NativeEngine>, BTreeMap<String, u64>)> {
-        let runtime = opened(stored, &documents(false)?)?;
+        std::fs::write(stored, base_cards_db()?)?;
+        let runtime = opened(stored, &[])?;
         let mut versions = BTreeMap::<String, u64>::new();
         let mut time = DEFAULT_LOCAL_CLOCK_MS;
         let mut cell = said(runtime.host.cell())?;
@@ -287,12 +316,34 @@ mod tests {
         drop(cell);
         drop(runtime);
         let marked = documents(true)?;
-        drop(opened(stored, &marked)?);
+        let runtime = opened(stored, &marked)?;
         if let Some(record) = case.released {
+            drop(runtime);
             let id = format!("c{record}");
-            release(stored, &id, *versions.get(&id).ok_or("never saved")?)?;
+            release(
+                stored,
+                &id,
+                *versions.get(&id).ok_or("never saved")?,
+                "note",
+            )?;
+            let reload = match case.after {
+                AfterInstall::ReopenSame => marked.as_slice(),
+                AfterInstall::Keep | AfterInstall::ReopenEmpty => &[],
+            };
+            return Ok((opened(stored, reload)?, versions));
         }
-        Ok((opened(stored, &marked)?, versions))
+        let runtime = match case.after {
+            AfterInstall::Keep => runtime,
+            AfterInstall::ReopenEmpty => {
+                drop(runtime);
+                opened(stored, &[])?
+            }
+            AfterInstall::ReopenSame => {
+                drop(runtime);
+                opened(stored, &marked)?
+            }
+        };
+        Ok((runtime, versions))
     }
 
     fn answered(
@@ -313,7 +364,7 @@ mod tests {
         let reader = LocalActor::new(READER, roles);
         with_actor(Some(&reader), || {
             let (host, reader) = (&runtime.host, Some(READER));
-            activity_within(host, &scope, reader, &params, access, allowed)
+            activity_within(host, &scope, reader, &params, access, allowed, None)
         })
     }
 
@@ -410,6 +461,11 @@ mod tests {
         };
         let case = Case {
             released: pushed.then_some(PUSHED),
+            after: match tc.draw(crate::ints(0_u8, 2)) {
+                0 => AfterInstall::Keep,
+                1 => AfterInstall::ReopenEmpty,
+                _ => AfterInstall::ReopenSame,
+            },
             unseen: (0..tc.draw(crate::ints(0_usize, 2)))
                 .map(|_| format!("c{}", tc.draw(crate::ints(0_usize, last))))
                 .collect(),
@@ -419,7 +475,8 @@ mod tests {
         assert_eq!(
             charged_for_each_walked_version(&case).map_err(|error| error.to_string()),
             Ok(()),
-            "{:?} {:?} {}",
+            "{:?} {:?} {:?} {}",
+            case.after,
             case.writes,
             case.unseen,
             case.limit
@@ -465,7 +522,11 @@ mod tests {
     }
 
     fn ruled(rules: [Rule; 3], wide: Option<(&str, &str)>) -> Test<Vec<Value>> {
-        let mut documents = documents(true)?;
+        stated(rules, wide, true)
+    }
+
+    fn stated(rules: [Rule; 3], wide: Option<(&str, &str)>, marked: bool) -> Test<Vec<Value>> {
+        let mut documents = documents(marked)?;
         let named = |documents: &[Value], id: &str| -> Test<Value> {
             let found = documents
                 .iter()

@@ -52,19 +52,18 @@ fn encode_row<'c>(
     columns: &'c [PropertyColumn],
     has_overflow: bool,
     row: &mut (Vec<&'c str>, Vec<SqlValue>),
+    kept_empty: &BTreeSet<String>,
     value_of: impl Fn(&str) -> Result<Value, CellError>,
 ) -> Result<(), CellError> {
     let mut overflow = BTreeMap::new();
     for col in columns {
         let name = col.property.as_str();
         let val = value_of(name)?;
-        if val.is_null() && !col.nullable {
-            return Err(CellError::MissingValue {
-                owner: owner.to_owned(),
-                property: name.to_owned(),
-            });
-        }
-        let encoded = encode(owner, col, &val)?;
+        let encoded = if val.is_null() && kept_empty.contains(name) {
+            SqlValue::Null
+        } else {
+            encode(owner, col, &val)?
+        };
         if let Some(col_name) = &col.column {
             row.0.push(col_name);
             row.1.push(encoded);
@@ -78,6 +77,46 @@ fn encode_row<'c>(
             .push(SqlValue::Text(canonical_json(&Value::Object(overflow))?));
     }
     Ok(())
+}
+
+fn values_error(object_type: &str, error: EffectiveValuesError) -> CellError {
+    match error {
+        e
+        @ (EffectiveValuesError::Unsupported { .. } | EffectiveValuesError::ValueBound { .. }) => {
+            CellError::EffectiveValues(e)
+        }
+        EffectiveValuesError::Runtime(e) => CellError::Value(e),
+        EffectiveValuesError::ViewRefused(r) => CellError::EffectiveViewRefused(r),
+        EffectiveValuesError::Required { property } => CellError::MissingValue {
+            owner: object_type.to_owned(),
+            property,
+        },
+        EffectiveValuesError::ValueType { property, expected } => CellError::ValueType {
+            owner: object_type.to_owned(),
+            property,
+            expected,
+        },
+    }
+}
+
+struct PreparedPut {
+    changed: BTreeSet<String>,
+    effective: BTreeMap<String, Value>,
+    saved: BTreeMap<String, Value>,
+    kept_empty: BTreeSet<String>,
+}
+
+pub(crate) fn in_one_form(text: &str) -> bool {
+    text.is_ascii() || norn_ir::canonical::nfc(text) == text
+}
+
+fn accept_new_id(object_type: &str, key: &str) -> Result<(), CellError> {
+    if in_one_form(key) {
+        return Ok(());
+    }
+    Err(CellError::RecordIdForm {
+        object_type: object_type.to_owned(),
+    })
 }
 
 pub(crate) struct Writer<'a, E: SqlEngine> {
@@ -95,6 +134,8 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     joined_markings: Option<&'a std::cell::Cell<bool>>,
     pub(crate) recorded: Option<&'a [WrittenRow]>,
     pub(crate) link_order_needed: bool,
+    keeps: Option<crate::store::KeptValues>,
+    pub(crate) keeps_values: bool,
 }
 
 impl<'a, E: SqlEngine> Writer<'a, E> {
@@ -103,7 +144,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         model: &'a Model,
         permit: crate::store::WritePermit<'a>,
     ) -> Self {
-        let (batch, commit_seq, traversed_link_markings) = permit.into_parts();
+        let (batch, commit_seq, traversed_link_markings, keeps) = permit.into_parts();
         Self {
             conn,
             model,
@@ -119,6 +160,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             joined_markings: None,
             recorded: None,
             link_order_needed: false,
+            keeps,
+            keeps_values: false,
         }
     }
 
@@ -261,13 +304,13 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 .filter(|(k, _)| k.object_type.as_str() == ty && k.key == key)
                 .flat_map(|(_, ps)| ps.iter().cloned())
                 .collect();
-            let (changed, precomputed_eff, precomputed_materialized) =
-                self.prepare_write_put(write)?;
+            let prepared = self.prepare_write_put(write)?;
             let created = matches!(write, FactWriteRow::Put { .. })
                 && self.reader().version(self.world, ty, key)? == 0;
-            let mut row = self.write_with_effective(write, precomputed_eff.as_ref())?;
-            let cached_snapshot =
-                precomputed_materialized.map(|vals| (self.batch.scope.clone(), vals));
+            let mut row = self.write_with_effective(write, prepared.as_ref())?;
+            let (changed, cached_snapshot) = prepared.map_or_else(Default::default, |put| {
+                (put.changed, Some((self.batch.scope.clone(), put.saved)))
+            });
             self.finalize_written_row(
                 &mut row,
                 created,
@@ -616,7 +659,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     fn write_with_effective(
         &mut self,
         write: &FactWriteRow,
-        precomputed: Option<&BTreeMap<String, Value>>,
+        prepared: Option<&PreparedPut>,
     ) -> Result<WrittenRow, CellError> {
         let (ty, key) = write.target();
         let current = self.reader().version(self.world, ty, key)?;
@@ -626,8 +669,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         match write {
             FactWriteRow::Put { values, .. } => match live {
                 Some(c) if c != ty => return Err(self.obj_exists(ty, key)),
-                Some(_) => self.replace_with_effective(ty, key, values, precomputed, version)?,
-                None => self.create_with_effective(ty, key, values, precomputed)?,
+                Some(_) => self.replace_with_effective(ty, key, values, prepared, version)?,
+                None => self.create_with_effective(ty, key, values, prepared)?,
             },
             FactWriteRow::Delete { .. } => {
                 if let Some(c) = live {
@@ -636,6 +679,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     if self.reader().root_row(self.world, ty, key)?.is_some() {
                         return Err(self.obj_missing(ty, key));
                     }
+                    accept_new_id(ty, key)?;
                     concrete = self.reader().deleted_type(
                         self.world,
                         self.recorded,
@@ -758,17 +802,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         self.catalog
             .get_or_init(|| self.model.type_catalog())
             .effective_object_values(&norn_ir::ObjectTypeName(object_type.to_owned()), values)
-            .map_err(|err| match err {
-                e @ (EffectiveValuesError::Unsupported { .. }
-                | EffectiveValuesError::ValueBound { .. }) => CellError::EffectiveValues(e),
-                EffectiveValuesError::Runtime(e) => CellError::Value(e),
-                EffectiveValuesError::ViewRefused(r) => CellError::EffectiveViewRefused(r),
-                EffectiveValuesError::ValueType { property, expected } => CellError::ValueType {
-                    owner: object_type.to_owned(),
-                    property,
-                    expected,
-                },
-            })
+            .map_err(|error| values_error(object_type, error))
     }
 
     fn create(
@@ -785,17 +819,21 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         object_type: &str,
         key: &str,
         raw_values: &BTreeMap<String, Value>,
-        precomputed: Option<&BTreeMap<String, Value>>,
+        prepared: Option<&PreparedPut>,
     ) -> Result<(), CellError> {
+        accept_new_id(object_type, key)?;
         for name in raw_values.keys() {
             self.model.column(object_type, name)?;
         }
-        let owned_values;
-        let values = if let Some(v) = precomputed {
-            v
+        let (strict, none_kept);
+        let (values, kept_empty) = if let Some(put) = prepared {
+            (&put.effective, &put.kept_empty)
         } else {
-            owned_values = self.effective_values(object_type, raw_values)?;
-            &owned_values
+            (strict, none_kept) = (
+                self.effective_values(object_type, raw_values)?,
+                BTreeSet::new(),
+            );
+            (&strict, &none_kept)
         };
         let version = next(
             self.reader().high_water(self.world, object_type, key)?,
@@ -828,6 +866,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &table.columns,
                 table.has_overflow,
                 &mut row,
+                kept_empty,
                 |n| Ok(values.get(n).cloned().unwrap_or(Value::Null)),
             )?;
             self.conn
@@ -852,18 +891,21 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         object_type: &str,
         key: &str,
         raw_values: &BTreeMap<String, Value>,
-        precomputed: Option<&BTreeMap<String, Value>>,
+        prepared: Option<&PreparedPut>,
         version: u64,
     ) -> Result<(), CellError> {
         for name in raw_values.keys() {
             self.model.column(object_type, name)?;
         }
-        let owned_values;
-        let values = if let Some(v) = precomputed {
-            v
+        let (strict, none_kept);
+        let (values, kept_empty) = if let Some(put) = prepared {
+            (&put.effective, &put.kept_empty)
         } else {
-            owned_values = self.effective_values(object_type, raw_values)?;
-            &owned_values
+            (strict, none_kept) = (
+                self.effective_values(object_type, raw_values)?,
+                BTreeSet::new(),
+            );
+            (&strict, &none_kept)
         };
         self.record_version(object_type, key, version)?;
         let tables = self.model.tables(object_type)?;
@@ -879,6 +921,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &table.columns,
                 table.has_overflow,
                 &mut row,
+                kept_empty,
                 |n| Ok(values.get(n).cloned().unwrap_or(Value::Null)),
             )?;
             if row.0.is_empty() {
@@ -1240,51 +1283,68 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         )
     }
 
-    #[allow(
-        clippy::type_complexity,
-        reason = "returns changed properties, effective values, and materialized snapshot values in one pass"
-    )]
     fn prepare_write_put(
-        &self,
+        &mut self,
         write: &FactWriteRow,
-    ) -> Result<
-        (
-            BTreeSet<String>,
-            Option<BTreeMap<String, Value>>,
-            Option<BTreeMap<String, Value>>,
-        ),
-        CellError,
-    > {
+    ) -> Result<Option<PreparedPut>, CellError> {
         let FactWriteRow::Put {
             object_type,
             key,
             values,
         } = write
         else {
-            return Ok((BTreeSet::new(), None, None));
+            return Ok(None);
         };
-        let eff = self.effective_values(object_type, values)?;
-        let mut materialized = BTreeMap::new();
+        let (effective, beyond) = if self.keeps.is_some() {
+            self.catalog
+                .get_or_init(|| self.model.type_catalog())
+                .normalized_object_values(&norn_ir::ObjectTypeName(object_type.clone()), values)
+                .map_err(|error| values_error(object_type, error))?
+        } else {
+            (self.effective_values(object_type, values)?, BTreeMap::new())
+        };
+        let existing = self.reader().object(self.world, object_type, key)?;
+        let held = |name: &str| existing.as_ref()?.values.get(name);
+        let keeps = self.keeps.is_some()
+            && existing
+                .as_ref()
+                .is_some_and(|row| row.object_type == *object_type);
+        let (mut saved, mut kept_empty) = (BTreeMap::new(), BTreeSet::new());
         for table in self.model.tables(object_type)? {
             for col in &table.columns {
                 let name = col.property.as_str();
-                let val = eff.get(name).unwrap_or(&Value::Null);
-                let mat = self.materialized_value(object_type, name, val)?;
-                materialized.insert(name.to_owned(), mat);
+                let value = effective.get(name).unwrap_or(&Value::Null);
+                let empty = value.is_null() && !col.nullable;
+                let value = if keeps && empty && held(name).is_none_or(Value::is_null) {
+                    kept_empty.insert(name.to_owned());
+                    Value::Null
+                } else {
+                    self.materialized_value(object_type, name, value)?
+                };
+                saved.insert(name.to_owned(), value);
             }
         }
-        let existing = self.reader().object(self.world, object_type, key)?;
-        let changed = materialized
+        let keeps_values = !beyond.is_empty() || !kept_empty.is_empty();
+        for (name, error) in beyond {
+            if !keeps || held(&name) != saved.get(&name) {
+                return Err(values_error(object_type, error));
+            }
+        }
+        let changed = saved
             .iter()
-            .filter(
-                |(p, v)| match existing.as_ref().and_then(|r| r.values.get(*p)) {
-                    Some(prev) => prev != *v,
-                    None => !v.is_null(),
-                },
-            )
-            .map(|(p, _)| p.clone())
+            .filter(|(name, value)| match held(name) {
+                Some(before) => before != *value,
+                None => !value.is_null(),
+            })
+            .map(|(name, _)| name.clone())
             .collect();
-        Ok((changed, Some(eff), Some(materialized)))
+        self.keeps_values |= keeps_values;
+        Ok(Some(PreparedPut {
+            changed,
+            effective,
+            saved,
+            kept_empty,
+        }))
     }
 
     pub(crate) fn fact_target(fact: &FactChange) -> (&str, &str) {
@@ -1981,6 +2041,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             &table.columns,
             table.has_overflow,
             &mut row,
+            &BTreeSet::new(),
             |name| {
                 if let Some(v) = values.get(name) {
                     return Ok(v.clone());
@@ -2170,6 +2231,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     pub(crate) fn write_receipt(&mut self, body: ReceiptBody) -> Result<Receipt, CellError> {
+        let key = body.idempotency_key.as_deref();
+        if !in_one_form(&body.world) || !key.is_none_or(in_one_form) {
+            return Err(CellError::ReceiptForm);
+        }
         let (encoded, hash) = canonical_json_and_hash(&body)?;
         let stored_receipt = crate::compression::encode_payload_with_conn(
             self.conn,

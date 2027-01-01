@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -38,12 +40,12 @@ pub(super) fn capture(program: &Path, args: &[&str], root: &Path) -> Result<Outp
     clippy::disallowed_methods,
     reason = "host boundary for explicitly requested proof tools"
 )]
-pub(super) fn capture_with(
+fn build_command(
     program: &Path,
     args: &[&str],
     root: &Path,
     resolved: Option<&Resolved>,
-) -> Result<Output, String> {
+) -> Command {
     let mut cmd = Command::new(program);
     cmd.current_dir(root).args(args);
     if let Some(res) = resolved {
@@ -60,8 +62,92 @@ pub(super) fn capture_with(
             cmd.env("VERUS_Z3_PATH", z3);
         }
     }
-    cmd.output()
+    cmd
+}
+
+pub(super) fn capture_with(
+    program: &Path,
+    args: &[&str],
+    root: &Path,
+    resolved: Option<&Resolved>,
+) -> Result<Output, String> {
+    build_command(program, args, root, resolved)
+        .output()
         .map_err(|err| format!("{} unavailable: {err}", program.display()))
+}
+
+pub(super) fn capture_with_timeout(
+    program: &Path,
+    args: &[&str],
+    root: &Path,
+    resolved: Option<&Resolved>,
+    timeout: Duration,
+) -> Result<Output, String> {
+    let mut cmd = build_command(program, args, root, resolved);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("{} unavailable: {err}", program.display()))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("{}: stdout pipe unavailable", program.display()))?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("{}: stderr pipe unavailable", program.display()))?;
+    let stdout_reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut pipe = stdout_pipe;
+        let mut buf = Vec::new();
+        let _bytes = pipe.read_to_end(&mut buf)?;
+        Ok(buf)
+    });
+    let stderr_reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut pipe = stderr_pipe;
+        let mut buf = Vec::new();
+        let _bytes = pipe.read_to_end(&mut buf)?;
+        Ok(buf)
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    drop(child.kill());
+                    drop(child.wait());
+                    return Err(format!(
+                        "{} timed out after {}s",
+                        program.display(),
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                drop(child.kill());
+                drop(child.wait());
+                return Err(format!("{} wait failed: {err}", program.display()));
+            }
+        }
+    };
+    let stdout = match stdout_reader.join() {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(format!("{} stdout read failed: {err}", program.display())),
+        Err(_panic) => return Err(format!("{} stdout reader panicked", program.display())),
+    };
+    let stderr = match stderr_reader.join() {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(format!("{} stderr read failed: {err}", program.display())),
+        Err(_panic) => return Err(format!("{} stderr reader panicked", program.display())),
+    };
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn which(name: &str) -> Option<PathBuf> {
@@ -367,5 +453,41 @@ mod tests {
         let z3_tools = tools_b.join("z3-4.15.4.0/bin/z3");
         touch(&z3_tools);
         assert_eq!(find_z3_in(&[tools_b]), Some(z3_tools));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_with_timeout_returns_promptly_when_descendant_holds_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let res = capture_with_timeout(
+            Path::new("sh"),
+            &["-c", "sleep 10 & echo started; sleep 10"],
+            dir.path(),
+            None,
+            Duration::from_millis(200),
+        );
+        let elapsed = started.elapsed();
+        assert!(res.is_err(), "expected timeout error, got {res:?}");
+        assert!(
+            res.unwrap_err().contains("timed out"),
+            "expected timeout message"
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "timeout waited on descendant holding pipe: {elapsed:?}"
+        );
+
+        let fast = capture_with_timeout(
+            Path::new("sh"),
+            &["-c", "printf out; printf err >&2"],
+            dir.path(),
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(fast.status.success());
+        assert_eq!(fast.stdout, b"out");
+        assert_eq!(fast.stderr, b"err");
     }
 }

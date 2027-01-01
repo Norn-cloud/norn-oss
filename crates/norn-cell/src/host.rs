@@ -33,8 +33,8 @@ use crate::read::{HostReader, PendingTimer};
 use crate::store::StoreOptions;
 use crate::store::{
     At, CommitBatch, CommitOutcome, Consumption, EffectRow, FactWriteRow, GuardedError, HostStore,
-    InstalledDefinitionInput, InstalledDefinitionSet, LinkChange, MAIN_WORLD, MarkingReveal,
-    OutboxCommand, SystemWrite, TimerEntry,
+    InstalledDefinitionInput, InstalledDefinitionSet, KeptValues, LinkChange, MAIN_WORLD,
+    MarkingReveal, OutboxCommand, SystemWrite, TimerEntry,
 };
 
 use helpers::Publication;
@@ -43,6 +43,7 @@ pub(crate) struct VerifiedSubmission {
     base: u64,
     submitted: Box<CommitBatch>,
     versions: CommitVersions,
+    keeps: Option<KeptValues>,
 }
 
 impl VerifiedSubmission {
@@ -58,7 +59,20 @@ impl VerifiedSubmission {
             base,
             submitted: Box::new(batch.clone()),
             versions: checked.into_versions(),
+            keeps: None,
         })
+    }
+
+    const fn admitted_by(mut self, admission: &Publication<'_>) -> Self {
+        self.keeps = match admission {
+            Publication::Standard => None,
+            Publication::V2(admitted) => Some(KeptValues::of_action(admitted)),
+        };
+        self
+    }
+
+    pub(crate) const fn keeps(&self) -> Option<KeptValues> {
+        self.keeps
     }
 
     pub(crate) fn event(
@@ -498,19 +512,19 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(installed)
     }
 
-    pub fn install_reviewed_definitions<'a>(
+    pub fn install_reviewed_definitions(
         &mut self,
         candidate: Model,
         input: &InstalledDefinitionInput,
         expected: Option<u64>,
-        snapshot: impl Into<crate::store::guest::DefinitionReview<'a>>,
+        snapshot: &crate::store::DefinitionSnapshot,
     ) -> Result<InstalledDefinitionSet, CellError> {
         let installed = self.store.install_definitions_at(
             candidate,
             input,
             expected,
             &self.scope,
-            Some(snapshot.into()),
+            Some(snapshot),
         )?;
         self.advance_to(LogicalTime::from_millis(installed.installed_at));
         Ok(installed)
@@ -1047,14 +1061,20 @@ where
     fn normalize_commit_values(
         &self,
         commit: &mut CellCommit<E, C, I>,
+        admission: &Publication<'_>,
     ) -> Result<(), CommitError<CellError>> {
         let catalog = self.store.model().type_catalog();
+        let normalize = |object_type: &ObjectTypeName, values: &_| match admission {
+            Publication::Standard => catalog.effective_object_values(object_type, values),
+            Publication::V2(_) => catalog
+                .normalized_object_values(object_type, values)
+                .map(|(values, _)| values),
+        };
         let normalized = commit
             .writes
             .iter()
             .map(|w| match &w.mutation {
-                FactMutation::Put { values } => catalog
-                    .effective_object_values(&w.key.object_type, values)
+                FactMutation::Put { values } => normalize(&w.key.object_type, values)
                     .map(Some)
                     .map_err(|e| CommitError::EffectiveValues {
                         key: w.key.clone(),
@@ -1093,6 +1113,7 @@ where
             derived,
             references,
             property_reads,
+            explained,
             write_lineage,
             action_call_markings,
             result_sources,
@@ -1111,7 +1132,7 @@ where
             })
             .transpose()
             .map_err(CommitError::Host)?;
-        let normalization_error = match self.normalize_commit_values(&mut commit) {
+        let normalization_error = match self.normalize_commit_values(&mut commit, &admission) {
             Ok(()) => None,
             Err(error) if quantity.is_some() => Some(error),
             Err(error) => return Err(error),
@@ -1142,9 +1163,7 @@ where
             batch.marking_property_reads = lineage.counter_reads().to_vec();
             batch.marking_write_reads = lineage.value_reads().to_vec();
         }
-        batch
-            .marking_value_reads
-            .retain(|r| !property_reads.iter().any(|(src, _)| src == r));
+        batch.marking_value_reads.retain(|r| !explained.contains(r));
         batch.marking_derived_properties = derived.to_vec();
         batch.marking_action_call_labels = action_call_markings;
         batch.result_sources = result_sources;
@@ -1196,6 +1215,7 @@ where
             let base = reader.head_commit_seq().map_err(CommitError::Host)?;
             VerifiedSubmission::bind(checked, &batch, base)
                 .and_then(|proof| proof.resolve_deletes(reader, &batch))
+                .map(|proof| proof.admitted_by(&admission))
                 .map_err(CommitError::Host)
         };
         match self.store.commit_guarded_submitted_with_fence(

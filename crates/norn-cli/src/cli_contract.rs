@@ -22,6 +22,12 @@ fn arg(a: &clap::Arg) -> Value {
     })
 }
 fn command(cmd: &clap::Command) -> Value {
+    assert_eq!(
+        cmd.get_all_aliases().next(),
+        None,
+        "{} needs one name, the contract lists no command aliases",
+        cmd.get_name()
+    );
     let args: BTreeMap<_, _> = cmd
         .get_arguments()
         .map(|a| (a.get_id().to_string(), arg(a)))

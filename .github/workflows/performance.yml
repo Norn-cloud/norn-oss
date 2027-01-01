@@ -11,6 +11,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/performance.yml"
+      - "scripts/ci/targets-check.ts"
       - "benchmarks/performance/**"
       - "crates/*/examples/*_measure.rs"
 permissions: {}
@@ -18,8 +19,8 @@ jobs:
   sample:
     runs-on: ubuntu-24.04
     concurrency:
-      group: ${{ inputs.from_release && format('performance-release-{0}', github.run_id) || 'performance' }}
-      queue: max
+      group: performance-${{ inputs.from_release && format('release-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     timeout-minutes: 90
     permissions:
       contents: read # Check out the measured revision.
@@ -54,8 +55,8 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           test -x /usr/bin/time || sudo apt-get install -y time
           cargo build --locked --release -p norn-cli --bin norn
-          cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime -p norn-olap-datafusion \
-            --example core_measure --example checker_measure --example cell_measure --example olap_measure \
+          cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime \
+            --example core_measure --example checker_measure --example cell_measure \
             --example totals_measure
       - name: Sample the disposable cell
         run: |
@@ -99,6 +100,14 @@ jobs:
           retention-days: 90
       - name: Check sizes, list pages and the cost of kept counts
         run: bun benchmarks/performance/report.mjs budget performance.json
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Revalidate performance report against master targets baseline
+        run: |
+          args=(benchmarks/performance/targets-baseline.json performance.json)
+          if [[ "$RELEASE_BUILD" == true ]]; then args+=(--release-build); fi
+          bun scripts/ci/targets-check.ts compare "${args[@]}"
       - name: Require the 500 live subscriptions
         if: steps.crowd.outcome != 'success'
         run: exit 1

@@ -253,6 +253,76 @@ impl CoreProgram {
             })
     }
 
+    pub fn each_let<'a>(&'a self, visit: &mut impl FnMut(&'a Let)) {
+        fn walk<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Let)) {
+            for binding in &block.lets {
+                visit(binding);
+                match &binding.op {
+                    Op::If {
+                        then, otherwise, ..
+                    } => {
+                        walk(then, visit);
+                        walk(otherwise, visit);
+                    }
+                    Op::Fold { step, .. } | Op::AgreeBy { step, .. } => walk(step, visit),
+                    Op::Const { .. }
+                    | Op::Param { .. }
+                    | Op::Read { .. }
+                    | Op::Exists { .. }
+                    | Op::Un { .. }
+                    | Op::Bin { .. }
+                    | Op::Div { .. }
+                    | Op::ScaledBinary { .. }
+                    | Op::DateAddMonths { .. }
+                    | Op::IntervalsOverlap { .. }
+                    | Op::StartsWith { .. }
+                    | Op::Take { .. }
+                    | Op::Tokens { .. }
+                    | Op::DaysBetween { .. }
+                    | Op::SecondsBetween { .. }
+                    | Op::AddDays { .. }
+                    | Op::AddSeconds { .. }
+                    | Op::ResolveLocalTimestamp { .. }
+                    | Op::Tally { .. }
+                    | Op::ListQuery { .. }
+                    | Op::Match { .. }
+                    | Op::Unwrap { .. }
+                    | Op::Record { .. }
+                    | Op::List { .. }
+                    | Op::ListConcat { .. }
+                    | Op::Field { .. }
+                    | Op::Declassify { .. }
+                    | Op::Endorse { .. }
+                    | Op::ReadSetting { .. } => {}
+                }
+            }
+        }
+        walk(&self.body, visit);
+        for table in self.tables.iter() {
+            for arm in table.arms.iter() {
+                walk(&arm.body, visit);
+                if let Some(guard) = &arm.guard {
+                    walk(guard, visit);
+                }
+            }
+        }
+    }
+
+    pub fn each_op<'a>(&'a self, visit: &mut impl FnMut(&'a Op)) {
+        self.each_let(&mut |binding| visit(&binding.op));
+    }
+
+    #[must_use]
+    pub fn used_params(&self) -> BTreeSet<&str> {
+        let mut used = BTreeSet::new();
+        self.each_op(&mut |op| {
+            if let Op::Param { param } = op {
+                used.extend(self.params.get(*param).map(|param| param.name.as_str()));
+            }
+        });
+        used
+    }
+
     #[must_use]
     pub fn read_paths(&self) -> BTreeSet<ReadPath> {
         fn visit(current: &Block, out: &mut BTreeSet<ReadPath>) {

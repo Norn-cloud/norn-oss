@@ -27,16 +27,28 @@ The gate records the Git revision, source tree, digest including changed paths a
 
 CI runs the evidence reader with only Git and Python 3.11 or later on its search path and with Python site packages disabled. To reproduce the report, use a clean checkout of the exact tested commit, including its comparison base in the Git history. For a pull request the tested commit can be a temporary merge commit. Check the artifact digests against the trusted workflow run before extracting them.
 
-Place `engine.json`, `lean.json`, `verus.json`, `spock.json`, `controls.json`, `runtime-controls.json`, `match-runtime-controls.json`, `batch-runtime-controls.json`, `evolution-engine-runtime-controls.json` and `evolution-cli-runtime-controls.json` from the eight evidence artifacts in one directory outside the checkout. Use the tested revision, base and the eight report digests from the same run. Compare the output byte for byte with the published `assessment.json`.
+Place `engine.json`, `lean.json`, `verus.json`, `spock.json`, `controls.json`, `controls-report.json`, `runtime-controls.json`, `match-runtime-controls.json`, `batch-runtime-controls.json`, `evolution-engine-runtime-controls.json` and `evolution-cli-runtime-controls.json` from the evidence artifacts in one directory outside the checkout. Use the tested revision, base and the report digests from the same run. Pass `proved` or `cached` as `$lean_outcome` (`cached` when the `proofs` job reused a `main` verdict and `proved` when Lean ran fresh, also shown in `LEAN_OUTCOME` on the `engine assurance` combine step). Pass the JSON object shown there as `RUNTIME_OUTCOMES` as `$runtime_outcomes`. It names `proved` or `cached` for each runtime control suite. Compare the output byte for byte with the published `assessment.json`.
 
 ```sh
 python3 -BS verification/engine/report.py "$evidence" "$revision" "$base" \
   "$verus_sha256" "$spock_sha256" "$controls_sha256" "$runtime_controls_sha256" \
   "$match_runtime_controls_sha256" "$batch_runtime_controls_sha256" \
-  "$evolution_engine_runtime_controls_sha256" "$evolution_cli_runtime_controls_sha256" | cmp - "$evidence/assessment.json"
+  "$evolution_engine_runtime_controls_sha256" "$evolution_cli_runtime_controls_sha256" \
+  "$controls_report_sha256" "$lean_outcome" "$runtime_outcomes" | cmp - "$evidence/assessment.json"
 ```
 
 This checks the binding to source, the required evidence and its interpretation. It relies on the provenance of the artifacts. Rechecking the mathematical proofs requires the [pinned proof tools](../assurance/README.md).
+
+## Reusing runtime control reports
+
+Each runtime control suite plants faults in the engine and requires a named test to reject every one. `scripts/ci/runtime-controls.ts keys` lists every file a suite can read and its digest. `controls.py` builds in a tree that holds only those files, so a suite that needs an unlisted file fails. A pull request reuses a report only from a passing push to `main` that is an ancestor of its base and whose key matches. A changed input, a push to `main` and a manual run execute the suite in full. The assessment counts reused rejections as cached.
+
+To run one suite, write its inputs and pass them.
+
+```sh
+bun scripts/ci/runtime-controls.ts keys --root . --os Linux --arch X64 --toolchain 1.100.0 --out-dir "$inputs"
+python3 -B verification/engine/controls.py --match-runtime --inputs "$inputs/match-runtime.json"
+```
 
 ## Changing a domain
 
@@ -79,6 +91,30 @@ A law sidecar names the reported evidence kind separately from proof credit. A l
 Review [contracts.toml](contracts.toml) against the product requirement before changing an interface. Entries bind HTTP method, template, authorization class and effect, command paths, MCP operations, generated SDK operations, browser exports, actor callbacks and screen sources. The guard checks both directions, validates transitive prerequisites and rejects a removed role, observer, feature, law or proof binding against the base. The primary and legacy clients must each match their own OpenAPI by method, route and operation identifier. Only the primary set populates current SDK rows. The legacy operation map and commit semantics have their own comparison to the base revision. Operations shared by both clients still need evidence for each transport. A typed V2 action dispatched through the client transport can have a route without a generated operation. A missing route or client correspondence remains open.
 
 A new recognized Rust effect requires a distinct mediation entry. The entry names the actual source function, call, layer law and directly invoked contracted function in a registered Verus module. The guard checks that the binding resolves and the site is unique. This is a syntactic check. It cannot establish that the call dominates the effect, that the return value is used correctly or that a callee enforces its advertised semantics. A renamed or ambiguous site requires review. Only production Rust syntax in the module scan is inspected. Indirect calls, generated code, macro bodies, arbitrary external libraries and target-specific linking still need correspondence evidence.
+
+## Retiring a surface
+
+A route, command, SDK operation, hosted actor callback or proof module leaves together with its code. Name it in [contracts.toml](contracts.toml):
+
+```toml
+[retired.example]
+approval = "#123"
+reason = "Replaced by the example pack"
+paths = ["crates/norn-api/src/example.rs"]
+features = ["example"]
+entries = ["GET /v1/example CellAuthz Reads", "sdk get_example", "cli example"]
+units = ["crates/norn-api/src/example.rs"]
+```
+
+`approval` is the issue or pull request that approved the removal. `paths` are the deleted files or folders. Name a folder only if nothing new may be put there. A feature needs all its entries in the same record. An operation needs its route and its `sdk` entry in one record, a command needs all its subcommands in one record, and a proof module has to lie in a deleted path. The guard reads the same record for the feature contracts, the command snapshot, the OpenAPI client, the Verus manifest and the pinned postconditions.
+
+- Everything in the record has to exist in the comparison base and be gone now, from the contracts and from the code. A route also counts as still there under another access class or with a renamed parameter.
+- The record stays unchanged. It can lose an item only when that item is back, and it can't gain one. A further removal needs its own record. When only a part returns, put it in a new file.
+- A caller of a kept proof can go when its file is deleted. Each registered function of a kept proof keeps at least one caller. Naming a file in `paths` therefore approves losing every caller in it.
+- "Gone from the code" means the route table, the literal route dispatches, the command list, the client and the hosted actors. A dispatch that still answers a retired route counts, even under a broader route. A new broader route can't take over a retired one, in the same change or later. The guard doesn't find a hand-written path prefix or a path held in a constant, and it can't tell which method answers when a kept route has the same path. Name the file with the handler in `paths` and review it.
+- Screens, MCP tools, browser exports and Spock models can't be retired this way.
+
+The guard can't tell if the approval covers the removal. A reviewer has to read it.
 
 ## Hosted startup
 

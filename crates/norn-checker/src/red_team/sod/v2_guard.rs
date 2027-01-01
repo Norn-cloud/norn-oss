@@ -274,6 +274,7 @@ pub(super) fn v2_attempted_actor_guard(action: &ActionRoot, object_type: &str) -
         .filter_map(|g| v2_json_get(g, "rule").and_then(decode_v3_rule))
         .any(|rule| {
             rule.params.get(HOST_ACTOR_PARAM) == Some(&sys_ty)
+                && rule.program.used_params().contains(HOST_ACTOR_PARAM)
                 && rule.program.body.lets.iter().any(|entry| {
                     matches!(
                         &entry.op,

@@ -247,9 +247,10 @@ pub(super) fn execute_restore(args: &RestoreArgs) -> Result<(String, bool), Stri
         .unwrap_or(0);
     Ok((
         format!(
-            "restored {commits} commits into {} ({fenced} commands fenced){}{}",
+            "restored {commits} commits into {} ({fenced} commands fenced){}{}{}",
             target.display(),
             left_out_line(&report),
+            not_compared_line(&report, "/restored/addedFieldsNotCompared"),
             missing_lines(&report, "/restored/versionRecordsMissing"),
         ),
         true,
@@ -270,6 +271,56 @@ fn left_out_line(report: &serde_json::Value) -> String {
     }
 }
 
+fn not_compared_line(report: &serde_json::Value, path: &str) -> String {
+    let fields: Vec<_> = report
+        .pointer(path)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|added| {
+            let named = |key: &str| added.get(key).and_then(serde_json::Value::as_str);
+            Some(format!("{}.{}", named("objectType")?, named("field")?))
+        })
+        .collect();
+    if fields.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nthe default of these added fields isn't compared with the original, because their type had no records when they were added: {}",
+        fields.join(", ")
+    )
+}
+
+fn also_refused_line(tried: &serde_json::Value, reason: &str) -> String {
+    let fields: Vec<_> = tried
+        .get("addedFieldsRefused")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|added| {
+            let named = |key: &str| added.get(key).and_then(serde_json::Value::as_str);
+            let place = added
+                .get("commit")
+                .and_then(serde_json::Value::as_u64)
+                .map_or_else(String::new, |commit| format!(", added at commit {commit}"));
+            Some(format!(
+                "`{}.{}`{place}: {}",
+                named("objectType")?,
+                named("field")?,
+                named("reason")?
+            ))
+        })
+        .filter(|field| !reason.contains(field.as_str()))
+        .collect();
+    if fields.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nthese added fields are refused too: {}",
+        fields.join("; ")
+    )
+}
+
 fn later_commits_line(report: &serde_json::Value, consequence: &str) -> String {
     let number = |path: &str| report.pointer(path).and_then(serde_json::Value::as_u64);
     number("/diagnosis/provenThrough")
@@ -287,11 +338,12 @@ fn trial_lines(report: &serde_json::Value) -> String {
     if let Some(reason) = tried.get("unreadable").and_then(serde_json::Value::as_str) {
         return format!("\na restore couldn't be tried: {reason}");
     }
+    let not_compared = not_compared_line(report, "/restoreTried/addedFieldsNotCompared");
     let number = |name: &str| tried.get(name).and_then(serde_json::Value::as_u64);
     let through = number("through").unwrap_or_default();
     let head = number("headCommit").unwrap_or_default();
     let Some(stop) = tried.get("stopped").filter(|stop| !stop.is_null()) else {
-        return format!("\na restore was tried and works through commit {through}");
+        return format!("\na restore was tried and works through commit {through}{not_compared}");
     };
     let reason = stop
         .get("reason")
@@ -310,7 +362,10 @@ fn trial_lines(report: &serde_json::Value) -> String {
             )
         },
     );
-    format!("\na restore was tried and stopped{place}: {reason}\n{rest}")
+    let also_refused = also_refused_line(tried, reason);
+    format!(
+        "\na restore was tried and stopped{place}: {reason}{also_refused}\n{rest}{not_compared}"
+    )
 }
 
 fn marked_lines(report: &serde_json::Value) -> String {
@@ -539,4 +594,59 @@ pub(super) fn execute_verify_proof(args: &VerifyProofArgs) -> Result<(String, bo
         .and_then(serde_json::Value::as_str)
         .unwrap_or("proof");
     Ok((format!("verified RFC 6962 {kind} proof"), true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trial_lines;
+    use crate::test_support::{assert_hegel, flag, range};
+    use serde_json::json;
+
+    #[test]
+    fn a_tried_restore_names_every_refused_field_once() {
+        assert_hegel(64, |tc| {
+            let (told, texts): (Vec<_>, Vec<_>) = (0..range(&tc, 0, 5))
+                .map(|at| {
+                    let commit = flag(&tc).then(|| range(&tc, 1, 12));
+                    let place = commit
+                        .map_or_else(String::new, |commit| format!(", added at commit {commit}"));
+                    (
+                        json!({
+                            "objectType": "Order",
+                            "field": format!("field_{at}"),
+                            "commit": commit,
+                            "reason": "its default can't be read",
+                        }),
+                        format!("`Order.field_{at}`{place}: its default can't be read"),
+                    )
+                })
+                .unzip();
+            let first = range(&tc, 0, texts.len());
+            let reason = texts
+                .iter()
+                .take(first)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ");
+            let shown = trial_lines(&json!({
+                "restoreTried": {
+                    "headCommit": 12,
+                    "through": 12,
+                    "restorableThrough": null,
+                    "addedFieldsRefused": told,
+                    "addedFieldsNotCompared": [],
+                    "stopped": {"commit": 3, "reason": reason},
+                }
+            }));
+            for text in &texts {
+                assert_eq!(shown.matches(text.as_str()).count(), 1, "{shown}");
+            }
+            assert_eq!(
+                shown.contains("are refused too"),
+                first < texts.len(),
+                "{shown}"
+            );
+            Ok(())
+        });
+    }
 }

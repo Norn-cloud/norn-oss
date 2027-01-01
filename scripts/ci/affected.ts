@@ -4,6 +4,7 @@ import {
   type AppError,
   Effect,
   type EnvMap,
+  Result,
   ScriptError,
   closeSync,
   constants,
@@ -28,12 +29,11 @@ import { scanWorkspaceTests } from "./test-tiers.ts"
 
 export const REPO = repoRootFromScript(import.meta.dir, 2)
 export const GROUPS = ["native-1", "native-2", "checks"] as const
+export const NATIVE_TEST_SHARDS = ["native-tests-1"] as const
 export const CHECKS_LINT = new Set(["rust:clippy", "guard:clippy", "wasm:target"])
-export const CHECKS_CELL = new Set(["wasm:compare-cell"])
 
-export const ARCHIVE_SUBSETS: Readonly<Record<"lint" | "cell", ReadonlySet<string>>> = {
+export const ARCHIVE_SUBSETS: Readonly<Record<"lint", ReadonlySet<string>>> = {
   lint: CHECKS_LINT,
-  cell: new Set([...CHECKS_CELL, "wasm:cell", "wasm:cell-conformance", "wasm:cell-oracle"]),
 }
 
 export const EXPLICIT_GROUPS = ["duckdb", "docs"] as const
@@ -110,8 +110,12 @@ function hasNonEmptyCollection(value: unknown): boolean {
   return Boolean(value)
 }
 
-export function splitCell(targets: readonly string[]): boolean {
-  return targets.includes("wasm:compare-checker") && targets.some(t => CHECKS_CELL.has(t))
+export function isNativeTestShardGroup(group: string): boolean {
+  return (NATIVE_TEST_SHARDS as readonly string[]).includes(group)
+}
+
+export function splitLint(targets: readonly string[]): boolean {
+  return targets.includes("wasm:target") && targets.some(t => CHECKS_LINT.has(t) && t !== "wasm:target")
 }
 
 export function shardPackages(
@@ -259,14 +263,14 @@ export class Plan {
       const expandChecks = opts?.expandChecks ?? false
       if (
         group === "native-tests" ||
+        isNativeTestShardGroup(group) ||
         group === "native-aux" ||
         group === "checks-lint" ||
-        group === "checks-runtime" ||
-        group === "checks-cell"
+        group === "checks-runtime"
       ) {
         let shard: string[]
         if (group.startsWith("native-")) {
-          const primary = group === "native-tests"
+          const primary = group === "native-tests" || isNativeTestShardGroup(group)
           const native2 = full ? getDeps("scripts:native-2") : yield* getTargets("native-2")
           shard = native2.filter(target => (target === "rust:tests-2") === primary)
         } else {
@@ -274,15 +278,7 @@ export class Plan {
             return yield* Effect.fail(new ScriptError({ message: "PR shards require affected scope", exitCode: 1 }))
           }
           const checks = yield* getTargets("checks")
-          const cell = splitCell(checks)
-          shard = checks.filter(target => {
-            const bucket = CHECKS_LINT.has(target)
-              ? "checks-lint"
-              : cell && CHECKS_CELL.has(target)
-                ? "checks-cell"
-                : "checks-runtime"
-            return group === bucket
-          })
+          shard = checks.filter(target => CHECKS_LINT.has(target) === (group === "checks-lint"))
         }
         if (shard.length === 0) {
           return yield* Effect.fail(new ScriptError({ message: `planned shard ${group} has no selected targets`, exitCode: 1 }))
@@ -359,12 +355,14 @@ export class Plan {
     })
   }
 
-  groups(opts?: { readonly splitChecks?: boolean }): Effect.Effect<readonly string[], AppError> {
-    const { full } = this
+  groups(opts?: { readonly splitChecks?: boolean; readonly shardNativeTests?: boolean }): Effect.Effect<readonly string[], AppError> {
+    const { full, shard1Crates, untested } = this
     const getTargets = (g: string) => this.targets(g)
     const getDeps = (t: string) => this.deps(t)
+    const getCrates = () => this.crates()
     return Effect.gen(function* () {
       const splitChecks = opts?.splitChecks ?? false
+      const shardNativeTests = opts?.shardNativeTests ?? false
       const groups: string[] = []
       for (const group of GROUPS) {
         const t = yield* getTargets(group)
@@ -372,7 +370,30 @@ export class Plan {
       }
       if (splitChecks && groups.includes("native-2")) {
         const native2 = new Set(full ? getDeps("scripts:native-2") : yield* getTargets("native-2"))
-        if (native2.has("rust:tests-2") && (native2.has("rivet-rust:check") || native2.has("rust:features"))) {
+        const hasTests2 = native2.has("rust:tests-2")
+        const hasAux = [...native2].some(t => t !== "rust:tests-2")
+        let shouldShardTests = false
+        if (shardNativeTests && hasTests2) {
+          if (full) {
+            shouldShardTests = true
+          } else {
+            const selectedCrates = yield* getCrates()
+            if (selectedCrates === null) {
+              shouldShardTests = true
+            } else {
+              const activeShard2 = yield* shardPackages(
+                new Set(selectedCrates.filter(crate => !untested.has(crate))),
+                "shard-2",
+                shard1Crates,
+              )
+              shouldShardTests = activeShard2.has("norn-api") || activeShard2.size >= 4
+            }
+          }
+        }
+        if (hasTests2 && shouldShardTests) {
+          const idx = groups.indexOf("native-2")
+          groups.splice(idx, 1, ...NATIVE_TEST_SHARDS, ...(hasAux ? ["native-aux"] : []))
+        } else if (hasTests2 && (native2.has("rivet-rust:check") || native2.has("rust:features"))) {
           const idx = groups.indexOf("native-2")
           groups.splice(idx, 1, "native-tests", "native-aux")
         }
@@ -381,21 +402,19 @@ export class Plan {
         const targets = yield* getTargets("checks")
         const allLint = targets.every(t => CHECKS_LINT.has(t))
         if (allLint) {
-          groups[groups.indexOf("checks")] = "checks-lint"
-        } else if (splitCell(targets)) {
-          groups.splice(groups.indexOf("checks"), 1)
-          groups.push("checks-runtime", "checks-cell")
-          if (targets.some(t => CHECKS_LINT.has(t))) {
-            groups.push("checks-lint")
-          }
+          groups.splice(groups.indexOf("checks"), 1, "checks-lint")
         } else if (
-          targets.includes("wasm:target") &&
-          targets.some(
-            t =>
-              t === "wasm:compare-checker" ||
-              t === "wasm:compare-cell" ||
-              t === "authoring:suite",
-          )
+          (targets.includes("wasm:compare-checker") &&
+            targets.includes("wasm:compare-cell") &&
+            targets.some(t => CHECKS_LINT.has(t))) ||
+          splitLint(targets) ||
+          (targets.includes("wasm:target") &&
+            targets.some(
+              t =>
+                t === "wasm:compare-checker" ||
+                t === "wasm:compare-cell" ||
+                t === "authoring:suite",
+            ))
         ) {
           groups.splice(groups.indexOf("checks"), 1)
           groups.push("checks-runtime", "checks-lint")
@@ -602,11 +621,13 @@ export function workspacePackages(root: string = REPO): Effect.Effect<readonly s
 
 export function parseCargoTreeFeatures(
   stdout: string,
+  opts?: { readonly allowSectionHeaders?: boolean },
 ): Effect.Effect<ReadonlyMap<string, readonly string[]>, ScriptError> {
   const byPkg = new Map<string, Set<string>>()
   for (const rawLine of stdout.split(/\r?\n/)) {
     const stripped = rawLine.trim().replace(/\s+\(\*\)$/, "")
     if (stripped.length === 0) continue
+    if (opts?.allowSectionHeaders && /^\[(?:dev|build)-dependencies\]$/.test(stripped)) continue
     const sep = stripped.lastIndexOf("|")
     if (sep <= 0) {
       return Effect.fail(new ScriptError({ message: `unexpected cargo tree line: ${stripped}`, exitCode: 1 }))
@@ -638,19 +659,11 @@ export function parseCargoTreeFeatures(
 function buildCargoTreeCommand(opts?: {
   readonly includeDev?: boolean
   readonly scopeArgs?: readonly string[]
+  readonly transitive?: boolean
 }): [string, ...string[]] {
-  const cmd: [string, ...string[]] = [
-    "cargo",
-    "tree",
-    "--locked",
-    "--no-dedupe",
-    "--depth",
-    "0",
-    "--prefix",
-    "none",
-    "-f",
-    "{p}|{f}",
-  ]
+  const cmd: [string, ...string[]] = opts?.transitive
+    ? ["cargo", "tree", "--locked", "--prefix", "none", "-f", "{p}|{f}"]
+    : ["cargo", "tree", "--locked", "--no-dedupe", "--depth", "0", "--prefix", "none", "-f", "{p}|{f}"]
   if (opts?.includeDev === false) cmd.push("-e", "no-dev")
   if (opts?.scopeArgs) {
     cmd.push(...opts.scopeArgs)
@@ -662,7 +675,12 @@ function buildCargoTreeCommand(opts?: {
 
 export function cargoTreeFeatures(
   root: string = REPO,
-  opts?: { readonly includeDev?: boolean; readonly scopeArgs?: readonly string[]; readonly async?: boolean },
+  opts?: {
+    readonly includeDev?: boolean
+    readonly scopeArgs?: readonly string[]
+    readonly async?: boolean
+    readonly transitive?: boolean
+  },
 ): Effect.Effect<ReadonlyMap<string, readonly string[]>, AppError> {
   return Effect.gen(function* () {
     const cmd = buildCargoTreeCommand(opts)
@@ -673,8 +691,68 @@ export function cargoTreeFeatures(
         new ScriptError({ message: `cargo tree failed (exit ${res.exitCode}): ${detail}`, exitCode: 1 }),
       )
     }
-    return yield* parseCargoTreeFeatures(res.stdout)
+    return yield* parseCargoTreeFeatures(res.stdout, { allowSectionHeaders: opts?.transitive === true })
   })
+}
+
+export function isExpectedNarrowedParityFailure(message: string): boolean {
+  return (
+    message.includes("transitive workspace feature mismatch") &&
+    (message.includes("norn-canonical:") || message.includes("norn-ir:"))
+  )
+}
+
+export function assertTransitiveWorkspaceFeatureParity(
+  expectedBaseline: ReadonlyMap<string, readonly string[]>,
+  actual: ReadonlyMap<string, readonly string[]>,
+  workspaceSet: ReadonlySet<string>,
+  context: string,
+  opts?: { readonly ignoreDefaultFeature?: boolean },
+): Effect.Effect<readonly string[], ScriptError> {
+  const normalize = (feats: readonly string[]) =>
+    opts?.ignoreDefaultFeature ? feats.filter(f => f !== "default") : feats
+  const actualWs = [...actual.keys()].filter(pkg => workspaceSet.has(pkg)).sort()
+  if (actualWs.length === 0) {
+    return Effect.fail(
+      new ScriptError({
+        message: `transitive cargo tree output contained no workspace crates (${context})`,
+        exitCode: 1,
+      }),
+    )
+  }
+  const mismatches: string[] = []
+  const ignoredDefaultCrates: string[] = []
+  for (const pkg of actualWs) {
+    const wantRaw = expectedBaseline.get(pkg)
+    if (wantRaw === undefined) {
+      return Effect.fail(
+        new ScriptError({
+          message: `baseline transitive feature map missing workspace crate ${pkg} (${context})`,
+          exitCode: 1,
+        }),
+      )
+    }
+    const gotRaw = actual.get(pkg)!
+    const want = normalize(wantRaw)
+    const got = normalize(gotRaw)
+    if (got.length !== want.length || got.some((f, idx) => want[idx] !== f)) {
+      mismatches.push(`${pkg}: got [${got.join(",")}], expected [${want.join(",")}]`)
+    } else if (
+      opts?.ignoreDefaultFeature &&
+      (gotRaw.length !== wantRaw.length || gotRaw.some((f, idx) => wantRaw[idx] !== f))
+    ) {
+      ignoredDefaultCrates.push(pkg)
+    }
+  }
+  if (mismatches.length > 0) {
+    return Effect.fail(
+      new ScriptError({
+        message: `transitive workspace feature mismatch (${context}): ${mismatches.join("; ")}`,
+        exitCode: 1,
+      }),
+    )
+  }
+  return Effect.succeed(ignoredDefaultCrates)
 }
 
 export function assertCargoTreeFeatureParity(
@@ -880,18 +958,85 @@ export function verifyCargoFeatureParity(root: string = REPO): Effect.Effect<voi
         }),
       { concurrency: 4 },
     )
-    yield* writeLine(`cargo feature parity passed across ${cases.length} selections in ${Date.now() - verifyStart}ms`)
+    const wsSet = new Set(packages)
+    const fullDevTransitive = yield* cargoTreeFeatures(root, { includeDev: true, transitive: true })
+    let shard2Transitive: ReadonlyMap<string, readonly string[]> | null = null
+    for (const shard of ["shard-1", "shard-2"] as const) {
+      const shardScope = yield* cargoArgs("", root, shard, {
+        includeDev: true,
+        resolveFeatures: () => Effect.succeed(fullDev),
+      })
+      const shardTransitive = yield* cargoTreeFeatures(root, {
+        includeDev: true,
+        scopeArgs: shardScope,
+        transitive: true,
+        async: true,
+      })
+      const ignoredDefaultCrates = yield* assertTransitiveWorkspaceFeatureParity(
+        fullDevTransitive,
+        shardTransitive,
+        wsSet,
+        `dev transitive ${shard} vs full workspace`,
+        shard === "shard-1" ? { ignoreDefaultFeature: true } : undefined,
+      )
+      if (shard === "shard-1") {
+        yield* writeLine(
+          `shard-1 ignores default for: ${ignoredDefaultCrates.length > 0 ? ignoredDefaultCrates.join(", ") : "none"}`,
+        )
+      }
+      if (shard === "shard-2") shard2Transitive = shardTransitive
+    }
+    const narrowedShard2Scope = yield* cargoArgs("norn-api norn-cli", root, "shard-2", {
+      includeDev: true,
+      resolveFeatures: () => Effect.succeed(fullDev),
+    })
+    const narrowedShard2Transitive = yield* cargoTreeFeatures(root, {
+      includeDev: true,
+      scopeArgs: narrowedShard2Scope,
+      transitive: true,
+      async: true,
+    })
+    const narrowedCheck = yield* Effect.result(
+      assertTransitiveWorkspaceFeatureParity(
+        shard2Transitive!,
+        narrowedShard2Transitive,
+        wsSet,
+        "negative self-check narrowed shard-2 (norn-api norn-cli)",
+      ),
+    )
+    if (Result.isSuccess(narrowedCheck)) {
+      return yield* Effect.fail(
+        new ScriptError({
+          message:
+            "verifyCargoFeatureParity negative self-check failed: narrowed shard-2 cargoArgs (norn-api norn-cli) unexpectedly passed transitive workspace feature parity",
+          exitCode: 1,
+        }),
+      )
+    }
+    if (!isExpectedNarrowedParityFailure(narrowedCheck.failure.message)) {
+      return yield* Effect.fail(
+        new ScriptError({
+          message: `verifyCargoFeatureParity negative self-check failed for an unexpected reason: ${narrowedCheck.failure.message}`,
+          exitCode: 1,
+        }),
+      )
+    }
+    yield* writeLine(
+      `cargo feature parity passed across ${cases.length} selections + 2 transitive shard checks + 1 negative self-check in ${Date.now() - verifyStart}ms`,
+    )
   })
 }
 
 export function formatPlanReport(
   plan: Plan,
-  opts?: { readonly splitChecks?: boolean },
+  opts?: { readonly splitChecks?: boolean; readonly shardNativeTests?: boolean },
 ): Effect.Effect<string, AppError> {
   return Effect.gen(function* () {
     const selectedCrates = yield* plan.crates()
     const lines = ["| group | targets |", "|---|---|"]
-    const groups = opts?.splitChecks ? yield* plan.groups({ splitChecks: true }) : GROUPS
+    const groups = opts?.splitChecks
+      ? yield* plan.groups({ splitChecks: true, ...(opts.shardNativeTests ? { shardNativeTests: true } : {}) })
+      : GROUPS
     const chosen = new Set<string>()
     const list = (names: readonly string[]) => names.map(name => `\`${name}\``).join(" ") || "none"
     for (const group of ["core", ...groups]) {
@@ -969,7 +1114,7 @@ export function plannedSelection(
   })
 }
 
-export function taskArchives(cache: string, subset?: "lint" | "cell"): string[] {
+export function taskArchives(cache: string, subset?: "lint"): string[] {
   const statesDir = join(cache, "states")
   if (!existsSync(statesDir)) return []
   const archives = new Set<string>()
@@ -1658,11 +1803,11 @@ export function runAffected(
     }
 
     if (cmd === "task-archives") {
-      let subset: "lint" | "cell" | undefined
+      let subset: "lint" | undefined
       for (let i = 0; i < rest.length; i += 1) {
         if (rest[i] === "--subset") {
           const val = rest[i + 1]
-          if (val !== "lint" && val !== "cell") {
+          if (val !== "lint") {
             return yield* Effect.fail(new ScriptError({ message: `invalid --subset: ${val ?? ""}`, exitCode: 2 }))
           }
           subset = val
@@ -1706,6 +1851,7 @@ export function runAffected(
       let summaryPath: string | undefined
       let outputPath: string | undefined
       let splitChecks = false
+      let shardNativeTests = false
       for (let i = 0; i < rest.length; i += 1) {
         const arg = rest[i]!
         if (arg === "--summary") {
@@ -1716,12 +1862,14 @@ export function runAffected(
           i += 1
         } else if (arg === "--split-checks") {
           splitChecks = true
+        } else if (arg === "--shard-native-tests") {
+          shardNativeTests = true
         }
       }
       if (env.NORN_CI_FEATURES_MODE === "pr") {
         yield* plan.pruneEmptyFeatures({ env })
       }
-      const selectedGroups = yield* plan.groups({ splitChecks })
+      const selectedGroups = yield* plan.groups({ splitChecks, shardNativeTests })
       yield* writeLine(JSON.stringify(selectedGroups))
       if (outputPath && !plan.full) {
         const docs = canUseDocsChecks(yield* plan.targets("core")) && (yield* docsOnly(root, env))
@@ -1732,7 +1880,7 @@ export function runAffected(
         })
       }
       if (summaryPath) {
-        const md = `${yield* formatPlanReport(plan, { splitChecks })}\n`
+        const md = `${yield* formatPlanReport(plan, { splitChecks, shardNativeTests })}\n`
         yield* Effect.try({
           try: () => appendFileSync(summaryPath!, md, "utf8"),
           catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),

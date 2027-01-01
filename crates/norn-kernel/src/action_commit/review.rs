@@ -1023,7 +1023,7 @@ pub(super) fn check_correction<X>(
     catalog: &TypeCatalog<'_>,
     fields: &EvidenceFields,
     row: &super::Bound,
-    after: &JsonObject,
+    (after, written): (&JsonObject, Option<&BTreeSet<String>>),
 ) -> Result<(), ActionRefusal<X>> {
     if fields.is_empty() {
         return Ok(());
@@ -1033,12 +1033,18 @@ pub(super) fn check_correction<X>(
         .into_iter()
         .filter_map(|ty| fields.get(&ty))
         .flatten();
+    let written = written.filter(|_| row.state.exists());
     for property in properties {
+        if written.is_some_and(|written| !written.contains(property.as_str())) {
+            continue;
+        }
         let error = || super::invalid("review.history");
         let updated = decode_graph(after, property).map_err(|_error| error())?;
         let graph = checked_history(&updated, &row.key.key, &row.key.object_type)
             .map_err(|_error| error())?;
-        let Some(before) = row.state.values.as_ref() else {
+        row.state.settles(property.as_str());
+        row.state.decides(property.as_str());
+        let Some(before) = row.state.carried() else {
             continue;
         };
         if !before.contains_key(property.as_str()) {
@@ -1068,7 +1074,7 @@ pub(super) fn check_delete<X>(
     fields: &EvidenceFields,
     row: &super::Bound,
 ) -> Result<(), ActionRefusal<X>> {
-    let Some(values) = row.state.values.as_ref() else {
+    let Some(values) = row.state.carried() else {
         return Ok(());
     };
     let properties = catalog
@@ -1077,6 +1083,7 @@ pub(super) fn check_delete<X>(
         .filter_map(|ty| fields.get(&ty))
         .flatten();
     for property in properties {
+        row.state.decides(property.as_str());
         if !values.contains_key(property.as_str()) {
             continue;
         }

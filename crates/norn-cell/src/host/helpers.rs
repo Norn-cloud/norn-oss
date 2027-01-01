@@ -63,6 +63,7 @@ pub(crate) struct CommitOptions<'a> {
     pub(crate) derived: &'a [(FactKey, Vec<String>)],
     pub(crate) references: &'a [norn_kernel::FactExpectation],
     pub(crate) property_reads: &'a [(norn_kernel::FactExpectation, Vec<String>)],
+    pub(crate) explained: &'a [norn_kernel::FactExpectation],
     pub(crate) write_lineage: Option<&'a norn_kernel::action_commit::ActionWriteLineage>,
     pub(crate) action_call_markings: BTreeSet<String>,
     pub(crate) result_sources: Option<norn_kernel::action_commit::v2_exec::ResultSources>,
@@ -115,6 +116,7 @@ impl<'a> CommitOptions<'a> {
         if p.matches_governing_laws_and_settings(model.law_artifacts(), model.setting_artifacts()) {
             (self.references, self.property_reads, self.write_lineage) =
                 (p.reference_reads(), p.property_reads(), p.write_lineage());
+            self.explained = p.explained();
         }
         if !p.action_call_markings().is_empty() {
             p.action_call_markings()
