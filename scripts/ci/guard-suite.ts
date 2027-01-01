@@ -72,7 +72,7 @@ type FormalControls = {
 }
 
 type RuntimeFault = { suite?: string; test?: string; failure: string; edits: { path: string; before: string; after: string }[] }
-type RuntimeFaults = { groups: Record<string, { faults: Record<string, RuntimeFault>; suites?: Record<string, { tests: string; source: string }> }> }
+type RuntimeFaults = { moves?: Record<string, { approval: string; reason: string; controls: string[] }>; groups: Record<string, { faults: Record<string, RuntimeFault>; suites?: Record<string, { tests: string; source: string }> }> }
 
 export function replayGateFailures(binary: string, replayRoot: string): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
@@ -523,12 +523,18 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     }
     const faultName = `runtime/${name}`
     yield* checkFaults("unchanged faults", () => {}, [])
-    yield* checkFaults("added fault", faults => { faults["added-fault"] = planned }, [])
+    yield* checkFaults("added fault", faults => { faults["added-fault"] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] } }, [])
     yield* checkFaults("removed fault", faults => { delete faults[name] }, [faultName])
     yield* checkFaults("swapped fault", faults => { delete faults[name]; faults["added-fault"] = planned }, [faultName])
     yield* checkFaults("changed test", faults => { faults[name] = { ...planned, test: "another" } }, [faultName])
     yield* checkFaults("changed failure", faults => { faults[name] = { ...planned, failure: "another" } }, [faultName])
     yield* checkFaults("weaker fault", faults => { faults[name] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] } }, [faultName])
+    yield* checkFaults("extra edit", faults => { faults[name] = { ...planned, edits: [...planned.edits, { path: suite.source, before: "#[test]", after: "#[test] #[ignore]" }] } }, [faultName])
+    yield* checkFaults("recorded move", (faults, manifest) => {
+      faults[name] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] }
+      manifest.moves = { example: { approval: "#1", reason: "Moved", controls: [faultName] } }
+    }, [])
+    yield* checkFaults("unused move", (_, manifest) => { manifest.moves = { example: { approval: "#1", reason: "Moved", controls: [faultName] } } }, [faultName])
     yield* checkFaults("removed group", (_, manifest) => { delete manifest.groups["match_runtime"] }, ["match_runtime"])
     yield* checkFaults("changed suite", (_, manifest) => { Object.assign(manifest.groups["runtime"]?.suites?.[suiteName] ?? {}, { tests: "another::" }) }, [`runtime/${suiteName}`])
     const original = yield* readFileText(join(cwd, site.path))

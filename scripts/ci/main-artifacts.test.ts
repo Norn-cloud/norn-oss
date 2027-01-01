@@ -2306,9 +2306,15 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
             CONTROL_SUITE_NAMES.map(suite => CONTROL_SUITES[suite].section as string).sort(),
           )
           assert(comparison.startsWith("set -euo pipefail\n"))
-          assert.equal(comparison.match(/jq -e/g)?.length, 1)
-          assert(comparison.includes("(.[$section].rejected_mutants | keys) == ($faults[0].groups[$section] | [.faults, .probes, .examples | values | keys[]] | sort)\n"))
-          assert.equal(comparison.includes("||"), false)
+          assert.equal(
+            comparison.slice(comparison.indexOf("; do\n") + 5),
+            [
+              '  jq -e --arg section "$section" --slurpfile faults "$GITHUB_WORKSPACE/verification/engine/runtime-faults.json" \'',
+              "    (.[$section].rejected_mutants | keys) == ($faults[0].groups[$section] | [.faults, .probes, .examples | values | keys[]] | sort)",
+              '  \' "${section//_/-}-controls.json"',
+              "done\n",
+            ].join("\n"),
+          )
 
           const testNeeds = ci.jobs.test?.needs
           const needsList = Array.isArray(testNeeds) ? testNeeds : typeof testNeeds === "string" ? [testNeeds] : []

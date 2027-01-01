@@ -4,7 +4,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::baseline_shrink::required_base_file;
-use crate::retirements::Retirements;
+use crate::retirements::{Retirements, reference, relative};
 use crate::{Violation, violation};
 
 use super::contracts::unique_keys;
@@ -19,6 +19,16 @@ struct Manifest {
     schema: u32,
     #[serde(deserialize_with = "unique_keys")]
     groups: BTreeMap<String, Group>,
+    #[serde(default, deserialize_with = "unique_keys")]
+    moves: BTreeMap<String, Move>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Move {
+    approval: String,
+    reason: String,
+    controls: Vec<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -94,6 +104,7 @@ fn parse(text: &str) -> Result<Manifest, String> {
         let all = listed
             .faults
             .keys()
+            .chain(listed.suites.keys())
             .chain(listed.probes.keys())
             .chain(listed.examples.keys());
         if listed.faults.is_empty() || !all.into_iter().all(|name| names.insert(name)) {
@@ -125,7 +136,35 @@ fn parse(text: &str) -> Result<Manifest, String> {
             }
         }
     }
+    for (name, record) in &manifest.moves {
+        let reason = record.reason.trim();
+        if !reference(&record.approval) || reason.is_empty() || record.controls.is_empty() {
+            return Err(format!(
+                "{MANIFEST_PATH}: move {name} needs an approval such as #12, a reason and controls"
+            ));
+        }
+    }
+    if let Some(path) = manifest.paths().find(|path| !relative(path)) {
+        return Err(format!("{MANIFEST_PATH}: invalid path {path:?}"));
+    }
     Ok(manifest)
+}
+
+impl Manifest {
+    fn paths(&self) -> impl Iterator<Item = &String> {
+        self.groups.values().flat_map(|group| {
+            let suites = group.suites.values().map(|suite| &suite.source);
+            let edits = group.faults.values().flat_map(|fault| &fault.edits);
+            let probes = group
+                .probes
+                .values()
+                .flat_map(|probe| probe.accepted.iter().chain([&probe.refused]));
+            suites
+                .chain(edits.map(|edit| &edit.path))
+                .chain(probes.map(|snippet| &snippet.path))
+                .chain(group.examples.values().map(|example| &example.path))
+        })
+    }
 }
 
 type Changed = BTreeMap<String, String>;
@@ -133,6 +172,8 @@ type Changed = BTreeMap<String, String>;
 struct Comparison<'a, R> {
     retired: &'a Retirements,
     source: R,
+    moving: BTreeSet<&'a str>,
+    used: BTreeSet<String>,
     out: Vec<Violation>,
 }
 
@@ -170,104 +211,148 @@ impl<R: Fn(&str) -> Result<Option<String>, String>> Comparison<'_, R> {
         Ok(Some(files))
     }
 
+    fn gone(&self, path: &str) -> Result<bool, String> {
+        Ok((self.source)(path)?.is_none())
+    }
+
+    fn moves(&mut self, name: &str) -> bool {
+        let listed = self.moving.contains(name);
+        if listed {
+            self.used.insert(name.to_owned());
+        }
+        listed
+    }
+
     fn group(&mut self, group: &str, old: &Group, new: &Group) -> Result<(), String> {
         for (key, suite) in &old.suites {
-            if (self.source)(&suite.source)?.is_none() {
+            if self.gone(&suite.source)? {
                 continue;
             }
             let name = format!("{group}/{key}");
             match new.suites.get(key) {
                 None => self.report(&name, "was removed"),
-                Some(now) if (&now.tests, &now.source) != (&suite.tests, &suite.source) => {
+                Some(now)
+                    if (&now.tests, &now.source) != (&suite.tests, &suite.source)
+                        && !self.moves(&name) =>
+                {
                     self.report(&name, "now runs other tests although its source remains");
                 }
                 Some(_) => {}
             }
         }
-        for key in old.faults.keys() {
-            self.fault(group, key, old, new)?;
+        for (key, fault) in &old.faults {
+            self.fault(&format!("{group}/{key}"), (key, fault), old, new)?;
         }
         for (key, probe) in &old.probes {
-            let name = format!("{group}/{key}");
-            let Some(now) = new.probes.get(key) else {
-                if !self.retired.path(&probe.refused.path) {
-                    self.report(&name, "was removed");
-                }
-                continue;
-            };
-            let accepted = |probe: &Probe| probe.accepted.as_ref().map(|used| used.path.clone());
-            if (&now.code, &now.refused.path) != (&probe.code, &probe.refused.path)
-                || accepted(now) != accepted(probe)
-            {
-                self.report(&name, "changed its error code or files");
-            }
+            self.probe(&format!("{group}/{key}"), probe, new.probes.get(key))?;
         }
         for (key, example) in &old.examples {
-            let name = format!("{group}/{key}");
-            if self.retired.path(&example.path) || new.examples.get(key) == Some(example) {
-                continue;
+            self.example(&format!("{group}/{key}"), example, new.examples.get(key))?;
+        }
+        Ok(())
+    }
+
+    fn probe(&mut self, name: &str, old: &Probe, new: Option<&Probe>) -> Result<(), String> {
+        let Some(new) = new else {
+            if !self.retired.path(&old.refused.path) {
+                self.report(name, "was removed");
             }
-            let Some(now) = new.examples.get(key) else {
-                self.report(&name, "was removed");
-                continue;
-            };
-            let kept = (self.source)(&example.path)?
-                .is_some_and(|source| source.contains(&example.contains));
-            if (&now.path, &now.code) != (&example.path, &example.code) || kept {
-                self.report(&name, "now names another example");
+            return Ok(());
+        };
+        if new.code != old.code {
+            self.report(name, "changed its error code");
+        }
+        let mut pairs = vec![(&old.refused, Some(&new.refused))];
+        pairs.extend(
+            old.accepted
+                .iter()
+                .map(|twin| (twin, new.accepted.as_ref())),
+        );
+        for (before, after) in pairs {
+            match after {
+                None => self.report(name, "lost its compiling twin"),
+                Some(after)
+                    if after.path != before.path
+                        && !self.gone(&before.path)?
+                        && !self.moves(name) =>
+                {
+                    self.report(name, "changed its file although the old one remains");
+                }
+                Some(_) => {}
             }
+        }
+        Ok(())
+    }
+
+    fn example(&mut self, name: &str, old: &Example, new: Option<&Example>) -> Result<(), String> {
+        let Some(new) = new else {
+            if !self.retired.path(&old.path) {
+                self.report(name, "was removed");
+            }
+            return Ok(());
+        };
+        if new.code != old.code {
+            self.report(name, "changed its error code");
+        }
+        if (&new.path, &new.contains) == (&old.path, &old.contains) {
+            return Ok(());
+        }
+        let source = (self.source)(&old.path)?;
+        let kept = source
+            .as_ref()
+            .is_some_and(|text| text.contains(&old.contains));
+        if (kept || (source.is_some() && new.path != old.path)) && !self.moves(name) {
+            self.report(name, "now names another example");
         }
         Ok(())
     }
 
     fn fault(
         &mut self,
-        group: &str,
-        key: &str,
+        name: &str,
+        (key, old): (&str, &Fault),
         before: &Group,
         head: &Group,
     ) -> Result<(), String> {
-        let Some(old) = before.faults.get(key) else {
-            return Ok(());
-        };
-        let name = format!("{group}/{key}");
         let Some(new) = head.faults.get(key) else {
             if !old.edits.iter().all(|edit| self.retired.path(&edit.path)) {
-                self.report(&name, "was removed");
+                self.report(name, "was removed");
             }
             return Ok(());
         };
-        if new == old {
-            return Ok(());
-        }
-        let suite = old
-            .suite
-            .as_ref()
-            .and_then(|suite| before.suites.get(suite));
-        let moved = match suite {
-            Some(suite) => (self.source)(&suite.source)?.is_none(),
-            None => false,
-        };
-        if (&new.suite, &new.test, &new.failure) != (&old.suite, &old.test, &old.failure) && !moved
-        {
-            self.report(&name, "now expects another test or failure");
+        if (&new.suite, &new.test, &new.failure) != (&old.suite, &old.test, &old.failure) {
+            let suite = old
+                .suite
+                .as_ref()
+                .and_then(|suite| before.suites.get(suite));
+            let gone = match suite {
+                Some(suite) => self.gone(&suite.source)?,
+                None => false,
+            };
+            if !gone && !self.moves(name) {
+                self.report(name, "now expects another test or failure");
+            }
         }
         if new.edits == old.edits {
             return Ok(());
         }
+        if new.edits.len() > old.edits.len() {
+            self.report(name, "gained an edit");
+            return Ok(());
+        }
         for edit in &old.edits {
-            if !new.edits.contains(edit) && self.apply(edit)?.is_some() {
-                self.report(&name, "has a new edit although the old one still applies");
+            if !new.edits.contains(edit) && self.apply(edit)?.is_some() && !self.moves(name) {
+                self.report(name, "has a new edit although the old one still applies");
                 return Ok(());
             }
         }
         let Some(changed) = self.changed(new)? else {
-            self.report(&name, "has an edit that does not apply");
+            self.report(name, "has an edit that does not apply");
             return Ok(());
         };
         for (other, fault) in &head.faults {
             if other != key && self.changed(fault)?.as_ref() == Some(&changed) {
-                self.report(&name, "now repeats another fault");
+                self.report(name, "now repeats another fault");
                 break;
             }
         }
@@ -275,21 +360,38 @@ impl<R: Fn(&str) -> Result<Option<String>, String>> Comparison<'_, R> {
     }
 }
 
-fn compare(
+fn compare<'a>(
     old: &Manifest,
-    new: &Manifest,
-    retired: &Retirements,
+    new: &'a Manifest,
+    retired: &'a Retirements,
     source: impl Fn(&str) -> Result<Option<String>, String>,
 ) -> Result<Vec<Violation>, String> {
     let mut comparison = Comparison {
         retired,
         source,
+        moving: new
+            .moves
+            .iter()
+            .filter(|(name, _)| !old.moves.contains_key(*name))
+            .flat_map(|(_, record)| record.controls.iter().map(String::as_str))
+            .collect(),
+        used: BTreeSet::new(),
         out: Vec::new(),
     };
     for (name, group) in &old.groups {
         match new.groups.get(name) {
             Some(now) => comparison.group(name, group, now)?,
             None => comparison.report(name, "was removed"),
+        }
+    }
+    for (name, record) in &old.moves {
+        if new.moves.get(name).is_some_and(|now| now != record) {
+            comparison.report(name, "is a recorded move and cannot change");
+        }
+    }
+    for name in comparison.moving.clone() {
+        if !comparison.used.contains(name) {
+            comparison.report(name, "is in a move record without needing one");
         }
     }
     Ok(comparison.out)
