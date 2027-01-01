@@ -80,6 +80,7 @@ pub(super) struct Owned {
     ordered: Vec<(String, PropertyId)>,
     implicit: Vec<LabelExpr>,
     pub(super) through: Vec<ReadPath>,
+    parents: BTreeSet<String>,
     staged: (Vec<FactWrite>, Vec<LinkWrite>),
 }
 
@@ -101,6 +102,7 @@ impl Owned {
             ordered: Vec::new(),
             implicit: Vec::new(),
             through: Vec::new(),
+            parents: BTreeSet::new(),
             staged: (Vec::new(), Vec::new()),
         };
         let mut total_inputs = 0_usize;
@@ -116,6 +118,7 @@ impl Owned {
         for decl in &ext.action.owned_rows {
             let row = row_type(&ext.action.input_schema, decl)?;
             let parent = parent(bound, decl)?;
+            owned.parents.insert(parent.name.clone());
             if !sources.insert((parent.key.clone(), decl.collection.clone())) {
                 return Err(unwired(&format!("{} is replaced twice", decl.collection)));
             }
@@ -557,6 +560,10 @@ impl Owned {
 
     pub(super) fn replaced(&self) -> impl Iterator<Item = &ObjectTypeName> {
         self.replaced.iter()
+    }
+
+    pub(super) fn owns_rows(&self, binding: &str) -> bool {
+        self.parents.contains(binding)
     }
 
     pub(super) fn others(&self) -> Vec<&Bound> {

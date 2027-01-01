@@ -2167,16 +2167,32 @@
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/change_core.rs",
       "function": "decide_change",
-      "before": "if append_only && (deleted || altered)",
-      "after": "if append_only && altered"
+      "before": "if append_only && (deleted || relinked || altered)",
+      "after": "if append_only && (relinked || altered)"
     },
     {
       "name": "delete-a-record-in-an-immutable-state",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/change_core.rs",
       "function": "decide_change",
-      "before": "if frozen && (deleted || !moves_only)",
-      "after": "if frozen && !moves_only"
+      "before": "if frozen && (deleted || relinked || !moves_only)",
+      "after": "if frozen && (relinked || !moves_only)"
+    },
+    {
+      "name": "relink-an-append-only-record",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if append_only && (deleted || relinked || altered)",
+      "after": "if append_only && (deleted || altered)"
+    },
+    {
+      "name": "relink-a-record-in-an-immutable-state",
+      "law": "execution-refinement",
+      "module": "crates/norn-kernel/src/commit/change_core.rs",
+      "function": "decide_change",
+      "before": "if frozen && (deleted || relinked || !moves_only)",
+      "after": "if frozen && (deleted || !moves_only)"
     },
     {
       "name": "change-a-create-only-field",

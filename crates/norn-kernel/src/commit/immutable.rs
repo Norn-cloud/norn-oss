@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{Lifecycle, RuntimeObject, RuntimeValue};
 
 use super::change_core::{ChangeVerdict, Edge, FieldChange, Machine, decide_change};
-use super::{ChangeRules, CommitModel, CommitView};
+use super::{CanonicalKey, ChangeRules, CommitModel, CommitView};
 use crate::cell_host::{CellCommit, CommitError, FactKey, FactMutation, FactVersion};
 use crate::decision_commit::TypeCatalog;
 
@@ -72,11 +72,20 @@ impl<'v> Forms<'v> {
 pub(crate) struct RecordChange<'v> {
     before: &'v RuntimeObject,
     after: Option<&'v RuntimeObject>,
+    relinked: bool,
 }
 
 impl<'v> RecordChange<'v> {
-    pub(crate) const fn new(before: &'v RuntimeObject, after: Option<&'v RuntimeObject>) -> Self {
-        Self { before, after }
+    pub(crate) const fn new(
+        before: &'v RuntimeObject,
+        after: Option<&'v RuntimeObject>,
+        relinked: bool,
+    ) -> Self {
+        Self {
+            before,
+            after,
+            relinked,
+        }
     }
 
     pub(crate) fn decide(
@@ -109,7 +118,8 @@ impl<'v> RecordChange<'v> {
                 }
             })
             .collect();
-        match decide_change(rules.append_only(), self.after.is_none(), &changes) {
+        let deleted = self.after.is_none();
+        match decide_change(rules.append_only(), deleted, self.relinked, &changes) {
             ChangeVerdict::Allowed => Ok(()),
             ChangeVerdict::AppendOnly => Err(ChangeRefusal::AppendOnly),
             ChangeVerdict::FrozenState => Err(ChangeRefusal::FrozenState),
@@ -124,6 +134,7 @@ pub(crate) fn check_stored_change(
     catalog: &TypeCatalog<'_>,
     key: &FactKey,
     (before, after): (&RuntimeObject, Option<&RuntimeObject>),
+    relinked: bool,
 ) -> Result<Result<(), ChangeRefusal>, String> {
     let object_type = &key.object_type;
     let Some(rules) = catalog
@@ -141,7 +152,7 @@ pub(crate) fn check_stored_change(
     };
     let before = normal(before)?;
     let after = after.map(normal).transpose()?;
-    Ok(RecordChange::new(&before, after.as_ref())
+    Ok(RecordChange::new(&before, after.as_ref(), relinked)
         .decide(rules, |property| catalog.is_computed(object_type, property)))
 }
 
@@ -150,40 +161,74 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
     model: CommitModel<'_, '_>,
     view: &V,
 ) -> Result<(), CommitError<V::Error>> {
+    let mut relinked: BTreeMap<CanonicalKey, &FactKey> = commit
+        .links
+        .iter()
+        .map(|link| (model.canonical_key(&link.key.source), &link.key.source))
+        .collect();
     for write in &commit.writes {
+        let stored_as = model.canonical_key(&write.key);
+        let relinked = relinked.remove(&stored_as).is_some();
         if write.expected == FactVersion::ABSENT {
             continue;
         }
-        let stored_as = model.canonical_key(&write.key);
-        let stored_as = stored_as.as_fact_key();
-        let object_type = view
-            .concrete(stored_as)
-            .map_err(CommitError::Host)?
-            .unwrap_or_else(|| write.key.object_type.clone());
-        let key = FactKey::new(object_type.0, write.key.key.clone());
-        let unreadable = |reason: String| CommitError::EffectiveValues {
-            key: write.key.clone(),
-            reason,
-        };
-        let restricted = model
-            .catalog
-            .change_rules(&key.object_type)
-            .map_err(|error| unreadable(error.to_string()))?
-            .is_some_and(ChangeRules::restrict_changes);
-        if !restricted {
-            continue;
-        }
-        let before = view
-            .object_values(stored_as)
-            .map_err(CommitError::Host)?
-            .ok_or_else(|| unreadable("the stored values cannot be read".to_owned()))?;
         let after = match &write.mutation {
-            FactMutation::Put { values } => Some(values),
-            FactMutation::Delete => None,
+            FactMutation::Put { values } => After::Saved(values),
+            FactMutation::Delete => After::Deleted,
         };
-        check_stored_change(model.catalog, &key, (&before, after))
-            .map_err(unreadable)?
-            .map_err(|refusal| refusal.into_commit(write.key.clone()))?;
+        check_record((model, view), (&stored_as, &write.key), after, relinked)?;
+    }
+    for (stored_as, key) in relinked {
+        let version = view
+            .version(stored_as.as_fact_key())
+            .map_err(CommitError::Host)?;
+        if version != FactVersion::ABSENT {
+            check_record((model, view), (&stored_as, key), After::Same, true)?;
+        }
     }
     Ok(())
+}
+
+enum After<'v> {
+    Same,
+    Saved(&'v RuntimeObject),
+    Deleted,
+}
+
+fn check_record<V: CommitView + ?Sized>(
+    (model, view): (CommitModel<'_, '_>, &V),
+    (stored_as, named): (&CanonicalKey, &FactKey),
+    after: After<'_>,
+    relinked: bool,
+) -> Result<(), CommitError<V::Error>> {
+    let stored_as = stored_as.as_fact_key();
+    let object_type = view
+        .concrete(stored_as)
+        .map_err(CommitError::Host)?
+        .unwrap_or_else(|| named.object_type.clone());
+    let key = FactKey::new(object_type.0, named.key.clone());
+    let unreadable = |reason: String| CommitError::EffectiveValues {
+        key: named.clone(),
+        reason,
+    };
+    let restricted = model
+        .catalog
+        .change_rules(&key.object_type)
+        .map_err(|error| unreadable(error.to_string()))?
+        .is_some_and(ChangeRules::restrict_changes);
+    if !restricted {
+        return Ok(());
+    }
+    let before = view
+        .object_values(stored_as)
+        .map_err(CommitError::Host)?
+        .ok_or_else(|| unreadable("the stored values cannot be read".to_owned()))?;
+    let after = match after {
+        After::Same => Some(&before),
+        After::Saved(values) => Some(values),
+        After::Deleted => None,
+    };
+    check_stored_change(model.catalog, &key, (&before, after), relinked)
+        .map_err(unreadable)?
+        .map_err(|refusal| refusal.into_commit(named.clone()))
 }

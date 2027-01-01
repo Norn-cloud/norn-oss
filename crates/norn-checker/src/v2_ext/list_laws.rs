@@ -282,13 +282,13 @@ impl<'a> Known<'a> {
     fn new(rules: &'a RuleContracts) -> Self {
         let types = rules.types_by_kind();
         let every: BTreeSet<_> = types.values().flatten().cloned().collect();
-        let roles = every
+        let by_type = every
             .into_iter()
             .map(|name| (name.clone(), rules.roles_of(&name)))
             .collect();
         Self {
             rules,
-            roles,
+            roles: by_type,
             types,
         }
     }

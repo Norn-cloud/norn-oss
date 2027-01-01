@@ -736,7 +736,7 @@ where
         .iter()
         .filter(|row| writes_fact(row) || BTreeSet::contains(&link_sources, row.name.as_str()))
         .collect();
-    let (governing, framed, compared) = produced.governing_paths(catalog, &governed, flow)?;
+    let (governing, framed, mut compared) = produced.governing_paths(catalog, &governed, flow)?;
     let mut snapshot = Snapshot::default();
     let rules = || {
         let guards = guards.iter().flat_map(|(_, rule, payload)| {
@@ -774,6 +774,19 @@ where
         (&bound, inputs),
         &mut snapshot,
     )?;
+    let may_relink: Vec<&Bound> = bound
+        .iter()
+        .filter(|row| row.state.exists())
+        .filter(|row| {
+            BTreeSet::contains(&link_sources, row.name.as_str()) || owned.owns_rows(&row.name)
+        })
+        .collect();
+    let mut deciding = Vec::new();
+    for row in &may_relink {
+        deciding.extend(change::read_by_links(catalog, row)?);
+    }
+    produced.snapshot(catalog, deciding.iter(), &mut snapshot)?;
+    compared.extend(deciding);
     if owned.rows.iter().any(|row| {
         !row.state.exists()
             && crate::naming_series::type_series(catalog, &row.key.object_type).is_some()
@@ -1066,6 +1079,11 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
+        for row in &may_relink {
+            if link_writes.iter().any(|link| link.key.source == row.key) {
+                change::check_relinked(catalog, row)?;
+            }
+        }
         policy.check_named(catalog, &pending, |key, id, value| {
             let unwritten = !owned.rows.iter().any(|row| row.key == *key)
                 && written_props
