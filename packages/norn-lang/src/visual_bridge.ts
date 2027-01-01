@@ -532,7 +532,7 @@ function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens
     if (ch === "\r" && src[i + 1] !== "\n") {
       return { ok: false, error: "bare carriage return is not permitted in confined TypeScript source" }
     }
-    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
       i += 1
       continue
     }

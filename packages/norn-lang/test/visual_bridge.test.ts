@@ -1489,6 +1489,8 @@ permissions desk
               `export type * from\u3000"../secret"`,
               `import\uFEFF"../secret"`,
               `import { Norn } from "@norn/authoring/v2"\nexport const a = 1\u0007`,
+              `import { Norn } from "@norn/authoring/v2"\nexport\u000Bconst a = 1`,
+              `import { Norn } from "@norn/authoring/v2"\nexport\u000Cconst a = 1`,
             ]
 
             const vaultWithBlockDoc = `/* doc note: /// <reference path="example" /> — café */\n${readFileSync(

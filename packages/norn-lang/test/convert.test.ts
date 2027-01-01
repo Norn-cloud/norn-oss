@@ -585,6 +585,19 @@ permissions desk
               }
               expect(hijackExtCode).toBe("NORN-LANG-CONVERT-ADAPTER")
 
+              let badExtCode = ""
+              try {
+                hub.register({
+                  id: "bad_ext",
+                  extensions: ["orn"],
+                  toIr: (src, opts) => baseNorn.toIr(src, opts),
+                  fromIr: (artifacts, rawJson, opts) => baseNorn.fromIr(artifacts, rawJson, opts),
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) badExtCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(badExtCode).toBe("NORN-LANG-CONVERT-ADAPTER")
+
               const lossyIr = `[{"artifactId":"x","irVersion":"2","kind":"entity","namespace":"d","version":"1.0.0","payload":{"hi":9007199254740993},"scope":{}}]`
               const losslessIrToIr = await convertSource({ from: "ir", to: "ir", source: lossyIr })
               expect(losslessIrToIr.output.includes("9007199254740993")).toBe(true)

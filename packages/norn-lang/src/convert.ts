@@ -271,8 +271,30 @@ export class ConvertHub {
         },
       ])
     }
+    const seenExts = new Set<string>()
     for (const ext of adapter.extensions) {
       const lowerExt = ext.toLowerCase()
+      if (!/^\.[a-z0-9]+$/.test(lowerExt)) {
+        throw new NornLangError([
+          {
+            code: "NORN-LANG-CONVERT-ADAPTER",
+            severity: "error",
+            message: `invalid DSL adapter extension '${ext}' (expected '.<alnum>')`,
+            span: ZERO_SPAN,
+          },
+        ])
+      }
+      if (seenExts.has(lowerExt)) {
+        throw new NornLangError([
+          {
+            code: "NORN-LANG-CONVERT-ADAPTER",
+            severity: "error",
+            message: `duplicate extension '${ext}' in DSL adapter '${id}'`,
+            span: ZERO_SPAN,
+          },
+        ])
+      }
+      seenExts.add(lowerExt)
       for (const [existingId, existing] of this.adapters) {
         if (existing.extensions.some((e) => e.toLowerCase() === lowerExt)) {
           throw new NornLangError([
