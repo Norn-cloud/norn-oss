@@ -342,9 +342,14 @@ impl CellActor {
         Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
     }
 
+    pub(crate) async fn standing(&self) -> Arc<Standing> {
+        self.home.now().await
+    }
+
     pub(crate) async fn search_changes(
         &self,
         ctx: &Ctx<Self>,
+        _main: &MainExecution,
         followed: Option<Followed>,
     ) -> Result<SearchChanges> {
         let Some(scope) = scope_from_actor_key(ctx.key()) else {

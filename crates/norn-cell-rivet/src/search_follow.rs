@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::actor::CellActor;
+use crate::home::Standing;
 use crate::search_actor::{LoadedSearchManifest, SearchActorService};
 
 const QUERY_WAITS: Duration = Duration::from_secs(2);
@@ -40,7 +41,11 @@ impl Handler<ReadSearchChanges> for CellActor {
         ctx: Ctx<Self>,
         action: ReadSearchChanges,
     ) -> Result<SearchChanges> {
-        self.search_changes(&ctx, action.followed).await
+        let standing = self.standing().await;
+        let Standing::Main(main) = standing.as_ref() else {
+            anyhow::bail!("the cell does not answer as main");
+        };
+        self.search_changes(&ctx, main, action.followed).await
     }
 }
 
