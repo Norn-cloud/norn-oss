@@ -72,8 +72,8 @@
       "filtered": { "warmMs": { "p50": 11.042 } },
       "sorted": { "refused": 413 },
       "region": {
-        "warmMs": { "p50": 1089.961 },
-        "eightReadersMs": { "p50": 8596.73 }
+        "warmMs": { "p50": 0.414 },
+        "eightReadersMs": { "p50": 1.7 }
       }
     },
     "revised": {
