@@ -62,47 +62,42 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B - <<'PY'
-          import json, os, sys, tempfile
+          import json, os, subprocess, sys, tempfile
           from concurrent.futures import ThreadPoolExecutor
           from pathlib import Path
           sys.path.insert(0, "verification/engine")
           import controls
-
           parts = os.environ["PARTS"].split(",")
-          mistakes = os.environ["MISTAKES"] == "true"
           modules = json.loads(Path("crates/norn-skeleton-guard/verus-manifest.json").read_bytes())["modules"]
-          cases = {}
-          for name, law, unit, function, before, after in controls.CONTROLS:
-              cases.setdefault(unit, []).append((name, law, function, before, after))
-          unknown = [part for part in parts if part not in controls.COMPOSITIONS and part not in modules]
-          if unknown or len(set(parts)) != len(parts):
-              sys.exit(f"unknown or repeated parts: {unknown or parts}")
-
-          def check(job):
-              index, part = job
-              try:
-                  if part in controls.COMPOSITIONS:
-                      if not mistakes:
-                          file = controls.ROOT / controls.COMPOSITIONS[part].path
-                          status, summaries, output = controls.verify(file, work)
-                          if status or len(summaries) != 1 or not int(summaries[0][0]) or int(summaries[0][1]):
-                              raise ValueError(output)
-                          return part, None, f"{summaries[0][0]} verified, mistakes not tried"
-                      material = controls.check_bridge(work / str(index), part)
-                      return part, None, f"{len(material['queries'])} queries, {len(material['rejected_mutants'])} mistakes rejected"
-                  _, rejected = controls.check_module(work / str(index), part, cases.get(part, []) if mistakes else [])
-                  return part, None, f"proved, {len(rejected)} mistakes rejected"
-              except Exception as error:
-                  return part, str(error), None
-
-          with tempfile.TemporaryDirectory() as folder:
-              work = Path(folder)
-              with ThreadPoolExecutor(max_workers=4) as pool:
-                  results = list(pool.map(check, enumerate(parts)))
-          for part, error, done in results:
-              print(f"RESULT {part}: {'FAILED' if error else done}")
-          for part, error, _ in results:
-              if error:
-                  print(f"\n===== {part}\n{error}")
-          sys.exit(any(error for _, error, _ in results))
+          if set(parts) - set(modules):
+              sys.exit("unknown part")
+          def verify(text, folder):
+              folder.mkdir()
+              file = folder / "unit.rs"
+              file.write_text(text, encoding="utf-8")
+              run = subprocess.run(["verus", "--crate-type=lib", "--edition=2024", "--no-cheating", "--multiple-errors=8", str(file)],
+                                   capture_output=True, text=True, cwd=folder)
+              return run.returncode, run.stdout + run.stderr
+          jobs = []
+          for part in parts:
+              source = Path(part).read_text(encoding="utf-8")
+              jobs.append((part, None, source))
+              if os.environ["MISTAKES"] == "true":
+                  for name, _, unit, function, before, after in controls.CONTROLS:
+                      if unit == part:
+                          jobs.append((part, name, controls.mutate_body(source, function, before, after)))
+          failed = False
+          with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(max_workers=4) as pool:
+              results = list(pool.map(lambda job: verify(job[1][2], Path(work) / str(job[0])), enumerate(jobs)))
+          for (part, name, _), (code, output) in zip(jobs, results):
+              if name is None:
+                  good = code == 0 and " 0 errors" in output
+              else:
+                  good = code != 0 and "error: postcondition not satisfied" in output
+              failed |= not good
+              last = [line for line in output.splitlines() if "verification results" in line]
+              print(f"{'ok' if good else 'WRONG'} {part} {name or 'proof'} {last}")
+              if not good:
+                  print(output[:6000])
+          sys.exit(failed)
           PY
