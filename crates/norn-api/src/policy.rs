@@ -6,7 +6,7 @@ use norn_cell::{HostStore, ObjectRecord, engine::SqlEngine};
 use norn_ir::ArtifactKind;
 use norn_ir::access::{
     AUDIT_ACTION, AUDIT_RESOURCE, AccessCondition, AccessRule, DECLASSIFY_ACTION,
-    MARKING_RESOURCE_TYPE, PolicyRoot, REVEAL_ACTION, ScopeDimension,
+    MARKING_RESOURCE_TYPE, REVEAL_ACTION, ScopeDimension,
 };
 use norn_kernel::authz::{ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal};
 use norn_kernel::{
@@ -546,9 +546,9 @@ impl PolicySnapshot {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
             }
-            if let Ok(PolicyRoot::Access(ir)) =
-                artifact.payload.to_json_value().decode::<PolicyRoot>()
-            {
+            if let Some(ir) = crate::kernel_set::json_decode::decode_access_ir_ref(
+                artifact.payload.as_object_map(),
+            ) {
                 for rule in ir.rules {
                     if rule.resource_type.as_str() == MARKING_RESOURCE_TYPE
                         && rule

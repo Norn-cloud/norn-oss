@@ -249,33 +249,42 @@ pub(crate) fn tenant_artifacts(
     let mut malformed = Vec::new();
     let mut tenant = Vec::with_capacity(sources.len());
     for (index, source) in sources.iter().enumerate() {
-        let id = serde_json::from_str::<Named>(source.get())
-            .ok()
-            .and_then(|named| named.artifact_id);
-        match id.as_deref() {
-            Some(id) if kernel_set::is_reserved(id) => reserved.push(RefusalDiagnostic::error(
-                codes::RESERVED_ARTIFACT,
-                format!("{id} is in a reserved namespace"),
-                format!("/artifacts/{index}/artifactId"),
-            )),
-            Some(_) => {
-                let decoded = RuntimeValue::from_json_text(source.get())
-                    .map_err(|error| error.to_string())
-                    .and_then(|value| norn_ir::runtime::decode::<ArtifactEnvelope>(&value));
-                match decoded {
-                    Ok(artifact) => tenant.push(artifact),
-                    Err(error) => malformed.push(RefusalDiagnostic::error(
+        match kernel_set::json_decode::decode_artifact_text(source.get()) {
+            Ok(artifact) => {
+                if kernel_set::is_reserved(&artifact.artifact_id) {
+                    reserved.push(RefusalDiagnostic::error(
+                        codes::RESERVED_ARTIFACT,
+                        format!("{} is in a reserved namespace", artifact.artifact_id),
+                        format!("/artifacts/{index}/artifactId"),
+                    ));
+                } else {
+                    tenant.push(artifact);
+                }
+            }
+            Err(error) => {
+                let id = serde_json::from_str::<Named>(source.get())
+                    .ok()
+                    .and_then(|named| named.artifact_id);
+                match id.as_deref() {
+                    Some(id) if kernel_set::is_reserved(id) => {
+                        reserved.push(RefusalDiagnostic::error(
+                            codes::RESERVED_ARTIFACT,
+                            format!("{id} is in a reserved namespace"),
+                            format!("/artifacts/{index}/artifactId"),
+                        ));
+                    }
+                    Some(_) => malformed.push(RefusalDiagnostic::error(
                         crate::refusal::codes::INVALID_REQUEST,
                         format!("not an artifact envelope: {error}"),
                         format!("/artifacts/{index}"),
                     )),
+                    None => malformed.push(RefusalDiagnostic::error(
+                        crate::refusal::codes::INVALID_REQUEST,
+                        "an artifact envelope names its artifactId",
+                        format!("/artifacts/{index}/artifactId"),
+                    )),
                 }
             }
-            None => malformed.push(RefusalDiagnostic::error(
-                crate::refusal::codes::INVALID_REQUEST,
-                "an artifact envelope names its artifactId",
-                format!("/artifacts/{index}/artifactId"),
-            )),
         }
     }
     if !reserved.is_empty() {
