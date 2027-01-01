@@ -907,7 +907,7 @@ success = "Plan or apply a bounded store update, backup, restore, or proof verif
 forbid = "Opening incompatible state, losing acknowledged commits, or treating a simulation as a write"
 profiles = ["native"]
 layers = ["delivery", "durable", "evolution", "simulation"]
-entries = ["cli cell apply", "cli cell backup", "cli cell plan", "cli cell restore", "cli cell verify-proof", "cli cell verify-proof consistency", "cli cell verify-proof inclusion", "cli serve backup", "cli serve init-systemd"]
+entries = ["cli cell apply", "cli cell backup", "cli cell convert", "cli cell plan", "cli cell restore", "cli cell verify-proof", "cli cell verify-proof consistency", "cli cell verify-proof inclusion", "cli serve backup", "cli serve init-systemd"]
 
 [features.local-metadata]
 role = "Local pack or integration author"
