@@ -89,6 +89,17 @@ impl SearchManifest {
         Ok(())
     }
 
+    pub fn check_analyzer(&self) -> Result<(), SearchError> {
+        let running = AnalyzerPin::default();
+        if self.analyzer == running {
+            return Ok(());
+        }
+        Err(SearchError::PinMismatch(format!(
+            "the index was written with analyzer {} {}, this release reads words with {} {}: compact the index to write it again",
+            self.analyzer.name, self.analyzer.version, running.name, running.version
+        )))
+    }
+
     #[must_use]
     pub fn is_tombstoned(&self, object_type: &str, object_id: &str, version: u64) -> bool {
         self.tombstones
@@ -156,9 +167,19 @@ impl SearchManifest {
                 self.frontier_commit_seq, next.frontier_commit_seq
             )));
         }
-        if next.analyzer != self.analyzer || next.embedding != self.embedding {
+        if next.embedding != self.embedding {
             return Err(SearchError::PinMismatch(
-                "analyzer or embedding pin changed across manifest generations".to_owned(),
+                "embedding pin changed across manifest generations".to_owned(),
+            ));
+        }
+        let keeps_a_segment = next.segments.iter().any(|entry| {
+            self.segments
+                .iter()
+                .any(|old| old.object_path == entry.object_path)
+        });
+        if next.analyzer != self.analyzer && keeps_a_segment {
+            return Err(SearchError::PinMismatch(
+                "analyzer pin changed while a segment written with the old one stays".to_owned(),
             ));
         }
         Ok(())

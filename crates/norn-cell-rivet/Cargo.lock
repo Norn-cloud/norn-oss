@@ -2241,6 +2241,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.20",
  "tracing",
+ "unicode-normalization",
  "wasm-bindgen",
  "zeroize",
 ]

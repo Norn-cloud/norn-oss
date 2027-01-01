@@ -6,8 +6,8 @@ use norn_api::scope::CellScope;
 use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 use norn_cell::search::scoring::{
     AuthorizedCorpus, Bm25Outcome, Bm25WandPlanner, PostingBlockRef, canonical_query_terms,
-    extract_snippet, extract_trigrams, rrf_fuse, score_bm25_exhaustive, score_vectors_exact,
-    term_bucket, trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
+    extract_snippet, rrf_fuse, score_bm25_exhaustive, score_vectors_exact, term_bucket,
+    trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
 };
 use norn_cell::search::segment::{
     BlockKind, DocMetaBlock, DocStoreBlock, EncodedSegment, FilterColBlock, PostingBlock,
@@ -19,7 +19,7 @@ use norn_cell::search::types::{
     AnalyzerPin, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode,
     SearchQuery, SearchResponse, VisibilitySet,
 };
-use norn_cell::search::{LiveDocRef, selects_live_revision};
+use norn_cell::search::{LiveDocRef, extract_trigrams, selects_live_revision};
 use rivetkit::action::Raw;
 use rivetkit::{Actor, ActorHttpResponse, Ctx, Request, Response};
 use serde::de::DeserializeOwned;
@@ -380,6 +380,7 @@ impl SearchActorService {
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
         manifest.validate()?;
+        manifest.check_analyzer()?;
         if let Some(raw_vec) = query.vector.as_deref() {
             let pin = manifest
                 .embedding
@@ -462,6 +463,7 @@ impl SearchActorService {
             .manifest
             .next_generation(current.manifest.frontier_commit_seq)?;
         next.segments.clear();
+        next.analyzer = AnalyzerPin::default();
 
         self.recover_segments(Some(&current)).await?;
         let mut pending: Vec<_> = current
@@ -476,7 +478,7 @@ impl SearchActorService {
             let config = req.build_config.unwrap_or_default();
             let encoded = SegmentBuilder::rebuild_prepared(
                 &seg_id,
-                current.manifest.analyzer.clone(),
+                next.analyzer.clone(),
                 current.manifest.embedding.clone(),
                 &live_docs,
                 config,
@@ -521,6 +523,7 @@ impl SearchActorService {
             });
         };
         let manifest = &loaded.manifest;
+        manifest.check_analyzer()?;
         if manifest.world != norn_cell::MAIN_WORLD {
             return Err(SearchError::InvalidSegment(
                 "unsupported search world".to_owned(),
@@ -1482,6 +1485,7 @@ fn resolve_pins(
     req: &SearchIndexRequest,
 ) -> Result<(AnalyzerPin, Option<EmbeddingPin>), SearchError> {
     if let Some(prev) = current {
+        prev.manifest.check_analyzer()?;
         if let Some(req_analyzer) = &req.analyzer
             && *req_analyzer != prev.manifest.analyzer
         {
@@ -1501,10 +1505,13 @@ fn resolve_pins(
             prev.manifest.embedding.clone(),
         ))
     } else {
-        Ok((
-            req.analyzer.clone().unwrap_or_default(),
-            req.embedding.clone(),
-        ))
+        let analyzer = AnalyzerPin::default();
+        if req.analyzer.as_ref().is_some_and(|pin| *pin != analyzer) {
+            return Err(SearchError::PinMismatch(
+                "request analyzer pin isn't the one this release reads words with".to_owned(),
+            ));
+        }
+        Ok((analyzer, req.embedding.clone()))
     }
 }
 

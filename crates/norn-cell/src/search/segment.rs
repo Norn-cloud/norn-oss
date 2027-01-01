@@ -6,7 +6,8 @@ use transparency_sha2::{Digest as _, Sha256};
 
 use crate::codec::canonical_json;
 
-use super::scoring::{extract_trigrams, term_bucket, tokenize, validate_and_prepare_vector};
+use super::analyzer::{extract_trigrams, tokenize};
+use super::scoring::{term_bucket, validate_and_prepare_vector};
 use super::types::{AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, VectorMetric};
 
 pub const SEGMENT_FORMAT: &str = "norn.search.segment/2";

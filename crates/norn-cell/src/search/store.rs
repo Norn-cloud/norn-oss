@@ -7,13 +7,14 @@ use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions, Update
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::analyzer::extract_trigrams;
 use super::manifest::{
     SearchManifest, SegmentManifestEntry, is_reserved_manifest_path, validate_relative_path,
 };
 use super::scoring::{
     AuthorizedCorpus, Bm25Outcome, Bm25WandPlanner, PostingBlockRef, canonical_query_terms,
-    extract_snippet, extract_trigrams, rrf_fuse, score_bm25_exhaustive, score_vectors_exact,
-    term_bucket, trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
+    extract_snippet, rrf_fuse, score_bm25_exhaustive, score_vectors_exact, term_bucket,
+    trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
 };
 use super::segment::{
     BlockKind, DocMetaBlock, DocStoreBlock, EncodedSegment, FilterColBlock, PostingBlock,
@@ -22,7 +23,8 @@ use super::segment::{
     filter_col_label, is_valid_segment_id, posting_dir_label, sha256_hex, trigram_label,
 };
 use super::types::{
-    SearchDocument, SearchError, SearchHit, SearchMode, SearchQuery, SearchResponse, VisibilitySet,
+    AnalyzerPin, SearchDocument, SearchError, SearchHit, SearchMode, SearchQuery, SearchResponse,
+    VisibilitySet,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,11 +478,12 @@ impl DisaggregatedSearchStore {
             .next_generation(current.manifest.frontier_commit_seq)?;
         next.tombstones.clear();
         next.segments.clear();
+        next.analyzer = AnalyzerPin::default();
 
         if !live_docs.is_empty() {
             let encoded = SegmentBuilder::build_with_config(
                 compacted_segment_id,
-                current.manifest.analyzer.clone(),
+                next.analyzer.clone(),
                 current.manifest.embedding.clone(),
                 &live_docs,
                 config,
@@ -498,6 +501,7 @@ impl DisaggregatedSearchStore {
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
         manifest.validate()?;
+        manifest.check_analyzer()?;
         if let Some(raw_vec) = query.vector.as_deref() {
             let pin = manifest
                 .embedding

@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::analyzer::{extract_trigrams, fold, tokenize};
 use super::revision_core::{LiveDocRef, selects_live_revision};
 use super::segment::{
     DocMetaBlock, FilterColBlock, PostingBlock, PostingBlockSummary, StoredDocFields, VectorBlock,
@@ -23,14 +24,6 @@ const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 #[must_use]
-pub fn tokenize(text: &str) -> Vec<String> {
-    text.split(|ch: char| !ch.is_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-#[must_use]
 pub fn canonical_query_terms(query: &str) -> Vec<(String, u32)> {
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
     for term in tokenize(query) {
@@ -38,19 +31,6 @@ pub fn canonical_query_terms(query: &str) -> Vec<(String, u32)> {
         *entry = entry.saturating_add(1);
     }
     counts.into_iter().collect()
-}
-
-#[must_use]
-pub fn extract_trigrams(text: &str) -> BTreeSet<[u8; 3]> {
-    let lower = text.to_lowercase();
-    let bytes = lower.as_bytes();
-    let mut out = BTreeSet::new();
-    for window in bytes.windows(3) {
-        if let [first, second, third] = *window {
-            out.insert([first, second, third]);
-        }
-    }
-    out
 }
 
 #[must_use]
@@ -622,7 +602,7 @@ pub fn trigram_candidates(
     substring: &str,
     segment_trigrams: &[BTreeMap<String, Vec<u32>>],
 ) -> Vec<(usize, u32)> {
-    let needle = substring.to_lowercase();
+    let needle = fold(substring);
     if needle.is_empty() || corpus.is_empty() {
         return Vec::new();
     }
@@ -681,7 +661,7 @@ pub fn verify_trigram_matches(
     visibility: &VisibilitySet,
     top_k: u32,
 ) -> TrigramOutcome {
-    let needle = substring.to_lowercase();
+    let needle = fold(substring);
     if needle.is_empty() || candidates.is_empty() {
         return TrigramOutcome {
             hits: Vec::new(),
@@ -772,7 +752,7 @@ pub fn extract_snippet(
     query_terms: &[String],
     substring: Option<&str>,
 ) -> Option<String> {
-    let needle_lower = substring.map(str::to_lowercase);
+    let needle_folded = substring.map(fold);
     let mut fallback: Option<(&str, &str)> = None;
 
     for (field, value) in &stored.text_fields {
@@ -782,11 +762,13 @@ pub fn extract_snippet(
         if fallback.is_none() {
             fallback = Some((field.as_str(), value.as_str()));
         }
-        let lower = value.to_lowercase();
-        let matched_sub = needle_lower
+        let folded = fold(value);
+        let matched_sub = needle_folded
             .as_deref()
-            .is_some_and(|needle| !needle.is_empty() && lower.contains(needle));
-        let matched_term = query_terms.iter().any(|term| lower.contains(term.as_str()));
+            .is_some_and(|needle| !needle.is_empty() && folded.contains(needle));
+        let matched_term = query_terms
+            .iter()
+            .any(|term| folded.contains(term.as_str()));
         if matched_sub || matched_term {
             let excerpt = truncate_chars(value, MAX_SNIPPET_CHARS);
             return Some(format!("{field}: {excerpt}"));
@@ -1042,15 +1024,15 @@ fn count_permitted_substring_matches(
     object_type: &str,
     object_id: &str,
     visibility: &VisibilitySet,
-    needle_lower: &str,
+    needle: &str,
 ) -> u32 {
     let mut total: u32 = 0;
     for (field, value) in &stored.text_fields {
         if !visibility.permits_field(object_type, object_id, field) {
             continue;
         }
-        let lower = value.to_lowercase();
-        let count = u32::try_from(lower.matches(needle_lower).count()).unwrap_or(u32::MAX);
+        let folded = fold(value);
+        let count = u32::try_from(folded.matches(needle).count()).unwrap_or(u32::MAX);
         total = total.saturating_add(count);
     }
     total

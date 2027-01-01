@@ -200,7 +200,7 @@ pub struct AnalyzerPin {
 impl Default for AnalyzerPin {
     fn default() -> Self {
         Self {
-            name: "unicode_alnum_lower".to_owned(),
+            name: "folded_words".to_owned(),
             version: 1,
         }
     }

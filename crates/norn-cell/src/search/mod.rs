@@ -1,3 +1,4 @@
+mod analyzer;
 pub mod manifest;
 mod revision_core;
 pub mod scoring;
@@ -13,15 +14,15 @@ pub mod types;
 )]
 mod visibility_core;
 
+pub use analyzer::{extract_trigrams, fold, tokenize};
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 pub use revision_core::{LiveDocRef, selects_live_revision};
 pub use scoring::{
     AuthorizedCorpus, AuthorizedDoc, BM25_B, BM25_K1, Bm25Outcome, Bm25WandPlanner,
     PostingBlockRef, RRF_K, TrigramOutcome, VectorOutcome, bm25_block_upper_bound, bm25_idf,
-    bm25_term_score, canonical_query_terms, cmp_hits, dot_product_f64, extract_snippet,
-    extract_trigrams, rrf_fuse, score_bm25_block_max_wand, score_bm25_exhaustive,
-    score_vectors_exact, tokenize, trigram_candidates, validate_and_prepare_vector,
-    verify_trigram_matches,
+    bm25_term_score, canonical_query_terms, cmp_hits, dot_product_f64, extract_snippet, rrf_fuse,
+    score_bm25_block_max_wand, score_bm25_exhaustive, score_vectors_exact, trigram_candidates,
+    validate_and_prepare_vector, verify_trigram_matches,
 };
 pub use segment::{
     BlockEntry, BlockKind, DocMetaBlock, DocMetaEntry, DocStoreBlock, EncodedSegment,
