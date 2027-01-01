@@ -894,6 +894,14 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
                 && ends_with(
                     block,
                     r#"{
+        let manifest = &loaded.manifest;
+        manifest.check_analyzer()?;
+        whole(manifest)?;
+        if manifest.world != norn_cell::MAIN_WORLD {
+            return Err(SearchError::InvalidSegment(
+                "unsupported search world".to_owned(),
+            ));
+        }
         let stamp = pass
             .stamp(&self.scope, &loaded.sha256)
             .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
@@ -1503,6 +1511,8 @@ mod tests {
                 ("impl SearchActorService {", "struct Other; impl Other {"),
                 (".saturating_add(records.size())", ""),
                 ("self.disclosures.get(stamp)", "self.disclosures.get(other)"),
+                ("        manifest.check_analyzer()?;\n", ""),
+                ("        whole(manifest)?;\n", ""),
                 (
                     "SealedSegment, SearchSnapshot, SegmentHost};",
                     "SealedSegment, Loose as SearchSnapshot, SegmentHost};",

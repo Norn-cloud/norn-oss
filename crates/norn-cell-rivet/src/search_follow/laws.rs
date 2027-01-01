@@ -601,6 +601,65 @@ fn a_search_reads_nothing_unfinished_and_the_manifest_names_no_record() -> Resul
 }
 
 #[test]
+fn an_index_under_older_word_rules_is_refused_and_written_again() -> Result<()> {
+    crate::check_oracle([false, true], |compacts| {
+        now(async {
+            let cell = filled(10..16);
+            let ask = |followed: Option<Followed>| {
+                std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
+            };
+            let source = Arc::new(Dying::default());
+            source.live(usize::MAX);
+            let current = service(&source)?;
+            current.follow(ask).await?;
+            let current_index = current.load_manifest().await?.context("no manifest")?;
+            let documents = live_documents(&current, &current_index.manifest).await?;
+
+            let store = Arc::new(Dying::default());
+            store.live(usize::MAX);
+            let service = service(&store)?;
+            let older = AnalyzerPin {
+                name: "unicode_alnum_lower".to_owned(),
+                version: 1,
+            };
+            let sealed = SealedSegment::build("older", &older, None, &documents)?;
+            let manifest = SearchManifest {
+                analyzer: older,
+                segments: vec![service.segment_entry(&sealed)?],
+                followed: current_index.manifest.followed.clone(),
+                ..service.first_manifest(current_index.manifest.frontier_commit_seq)
+            };
+            service.publish_segment(&sealed).await?;
+            let _stored = service.advance_manifest(None, &manifest).await?;
+            let refused = async || {
+                let query = SearchQuery {
+                    mode: SearchMode::Bm25Wand,
+                    text: Some("text".to_owned()),
+                    vector: None,
+                    substring: None,
+                    filters: Vec::new(),
+                    top_k: 1,
+                    include_snippets: false,
+                };
+                let headers = http::HeaderMap::new();
+                let answer = service.governed_query(&query, &headers, SearchPass::unnamed());
+                matches!(answer.await, Err(SearchError::PinMismatch(_)))
+            };
+            ensure!(refused().await, "a search read older word rules");
+            if compacts {
+                let _compacted = service.compact(&SearchCompactRequest::default()).await?;
+            } else {
+                service.follow(ask).await?;
+            }
+            ensure!(!refused().await, "the index kept its older word rules");
+            let stored = service.load_manifest().await?.context("no manifest")?;
+            let _readable = live_documents(&service, &stored.manifest).await?;
+            holds_exactly(&store, &cell).await
+        })
+    })
+}
+
+#[test]
 fn following_ends_although_saves_go_on_and_catches_up_with_slower_ones() -> Result<()> {
     let cases = [0, 9].map(|held| [(held, PAGE + 1), (held, 2 * PAGE + 1)]);
     crate::check_oracle(cases.into_iter().flatten(), |(held, together)| {

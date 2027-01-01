@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use hegel::generators as gs;
+use norn_testkit::finite::check_property;
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt as _};
@@ -32,7 +33,7 @@ use super::types::{
 
 const ONE_MIB: u64 = 1_048_576;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Format {
     Packed,
     Old,
@@ -41,7 +42,16 @@ enum Format {
 const BOTH: [(Format, Format); 2] = [(Format::Old, Format::Packed), (Format::Packed, Format::Old)];
 
 fn seal(format: Format, id: &str, docs: &[SearchDocument]) -> SealedSegment {
-    let (analyzer, pin) = (AnalyzerPin::default(), default_embedding_pin());
+    seal_under(AnalyzerPin::default(), format, id, docs)
+}
+
+fn seal_under(
+    analyzer: AnalyzerPin,
+    format: Format,
+    id: &str,
+    docs: &[SearchDocument],
+) -> SealedSegment {
+    let pin = default_embedding_pin();
     match format {
         Format::Packed => SealedSegment::build(id, &analyzer, Some(&pin), docs).expect("packed"),
         Format::Old => SegmentBuilder::build(id, analyzer, Some(pin), docs)
@@ -366,6 +376,39 @@ async fn publish_single_segment_store(
         .await
         .expect("publish initial manifest");
     (mem, search_store, loaded)
+}
+
+#[test]
+fn an_index_under_older_word_rules_answers_only_after_compaction() {
+    check_property([Format::Packed, Format::Old], |format| {
+        run_async(async {
+            let older = AnalyzerPin {
+                name: "unicode_alnum_lower".to_owned(),
+                version: 1,
+            };
+            let docs = authorized_fixture_docs();
+            let store = new_store(&Arc::new(InMemory::new()), "org-test/search", None);
+            let sealed = seal_under(older.clone(), format, "seg-01", &docs);
+            let entry = store.publish_segment(&sealed).await.unwrap();
+            let pin = Some(default_embedding_pin());
+            let manifest = SearchManifest {
+                analyzer: older,
+                ..base_manifest(pin, vec![entry], 50)
+            };
+            let loaded = store.advance_manifest(None, &manifest).await.unwrap();
+            let (_, query) = non_interference_queries().remove(0);
+            let visible = bind_segment_docs(0, &docs);
+            let refused = store.query_hybrid(&manifest, &visible, &query).await;
+            assert!(matches!(refused, Err(SearchError::PinMismatch(_))));
+            let compacted = store.compact_segments(&loaded, "seg-02").await.unwrap();
+            let manifest = compacted.manifest();
+            assert_eq!(manifest.analyzer, AnalyzerPin::default());
+            let snapshot = SearchSnapshot::open(&store, manifest).await.unwrap();
+            let visible = bind_segment_docs(0, &snapshot.live_documents(&store).await.unwrap());
+            let found = store.query_hybrid(manifest, &visible, &query).await;
+            assert!(!found.unwrap().hits.is_empty());
+        });
+    });
 }
 
 fn partial_search_queries() -> [SearchQuery; 6] {
