@@ -256,6 +256,49 @@ fn a_damaged_row_gives_the_same_answer_or_an_error() {
     });
 }
 
+fn a_version_moved_to_a_later_commit_is_refused(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+    desk.install()?;
+    for (records, body) in [(0..4, "seed"), (0..2, "sent"), (2..3, "last")] {
+        let rows = records.map(|record| desk.record(record, body)).collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    drop(desk.store.take());
+    let models = [model(desk.edition)?, papers_unknown()?];
+    let engine = NativeEngine::open(&desk.path, Desk::options())?;
+    let asked = asked(&engine)?;
+    let moved = asked.get(draw(tc, 0..asked.len())).ok_or("a version")?;
+    let before = told(&engine, &models, moved);
+    let later = i64::try_from(moved.commit)?.saturating_add(draw(tc, 1..1_000));
+    engine.execute(
+        r#"UPDATE "_norn_saved_row" SET "commit_seq" = ?1 WHERE "version" = ?2
+            AND "subject" = (SELECT "subject" FROM "_norn_version" WHERE "id" = ?3)"#,
+        &[
+            later.into(),
+            i64::try_from(moved.version)?.into(),
+            moved.id.as_str().into(),
+        ],
+    )?;
+    let now = told(&engine, &models, moved);
+    for (now, before) in now.iter().zip(&before) {
+        assert!(
+            now.is_err() || now == before,
+            "{now:?} instead of {before:?}"
+        );
+    }
+    assert_ne!(now, before);
+    Ok(())
+}
+
+#[test]
+fn a_version_moved_to_a_later_commit_gives_an_error() {
+    assert_hegel(24, |tc| {
+        a_version_moved_to_a_later_commit_is_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 fn a_changed_saved_text_is_refused(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;

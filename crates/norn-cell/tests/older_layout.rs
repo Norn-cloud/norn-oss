@@ -409,6 +409,27 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     Ok(())
 }
 
+fn a_long_commit_keeps_its_versions_whole(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), false)?;
+    desk.install()?;
+    let text = "seed".repeat(draw(tc, 300..400));
+    for (many, body) in [(1, "seed"), (64, text.as_str()), (65, "seed")] {
+        let rows = (0..many).map(|record| desk.record(record, body)).collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+        the_newest_commit_is_saved_as_agreed(&mut desk)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_long_commit_never_stands_for_its_versions() {
+    assert_hegel(4, |tc| {
+        a_long_commit_keeps_its_versions_whole(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 #[test]
 fn a_store_moved_to_the_new_layout_answers_as_before_wherever_the_move_stopped() {
     assert_hegel(24, |tc| {
