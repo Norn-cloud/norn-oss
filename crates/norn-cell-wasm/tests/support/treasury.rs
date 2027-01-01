@@ -108,7 +108,6 @@ pub(crate) fn saved(
         consume: claims("shift")?,
         pin: claims("drawer")?,
         produce: claims("count")?,
-        ..ClaimDelta::default()
     };
     let mut record: ActionCallRecord = from_value(json!({
         "actionId": msg.action_id, "actor": snapshot.principal.subject, "turn": msg.idempotency_key,

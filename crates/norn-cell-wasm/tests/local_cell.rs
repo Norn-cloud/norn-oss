@@ -73,7 +73,7 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
         refused.ok_or("one name twice")?.code,
         "commit.v2.delta_unbound"
     );
-    let mut occupied = base.clone();
+    let mut occupied = base;
     let slot = treasury::saved(&mut occupied, &input)?;
     let row = occupied.rows.get(slot).ok_or("slot")?.clone();
     let values = row.values.clone().ok_or("record")?;
