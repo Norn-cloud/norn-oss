@@ -276,9 +276,9 @@ impl EffectiveProperty {
             | PropertyType::Integer { .. }
             | PropertyType::Date {}
             | PropertyType::Timestamp { .. }
-            | PropertyType::Duration { .. }
             | PropertyType::JsonExt { .. } => true,
             PropertyType::Enum { .. }
+            | PropertyType::Duration { .. }
             | PropertyType::Record { .. }
             | PropertyType::Decimal { .. }
             | PropertyType::DecimalBinding { .. }

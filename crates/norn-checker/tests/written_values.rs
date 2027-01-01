@@ -843,7 +843,7 @@ fn a_stored_list_is_sure_to_fit_a_field_with_the_same_limits() {
                 let target = object(TARGET, "held", kind, &json!({"nullable": to}), true);
                 let read = if from { optional(ty) } else { ty.clone() };
                 let found = told(&[source, target], &writes(&read));
-                let named = marked && from && !to;
+                let named = marked && (is(kind, "kind", "duration") || (from && !to));
                 let given = format!("{marked} {kind} {ty} {from} {to} {found:?}");
                 assert_eq!(found.len(), usize::from(named), "{given}");
             }
