@@ -25,7 +25,6 @@
       "refusal-category:visibility"
     ],
     "engine.route": [
-      "route:GET /v1/labels",
       "route:POST /v1/cell/definitions:apply",
       "route:POST /v1/cell/definitions:plan",
       "route:POST /v1/cell:provision",

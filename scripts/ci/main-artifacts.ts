@@ -25,6 +25,7 @@ import {
   writeLine,
   writeStderr,
 } from "./lib/runtime.ts"
+import { MAX_CONTROLS_ENTRIES, MAX_CONTROLS_UNCOMPRESSED_BYTES, commitControls } from "./runtime-controls.ts"
 
 export const MAX_COMPRESSED_BYTES = 16 * 1024 * 1024
 export const MAX_VERDICT_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
@@ -86,7 +87,7 @@ const CRC32_TABLE = (() => {
 })()
 
 export type VerdictKind = "verus" | "spock" | "controls"
-export type ArtifactKind = VerdictKind | "gate" | "lean"
+export type ArtifactKind = VerdictKind | "gate" | "lean" | "runtime-controls"
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
 
 export interface ZipEntry {
@@ -117,6 +118,7 @@ export interface FetchOptions {
   readonly headRepo?: string
   readonly gateKey?: string
   readonly leanKey?: string
+  readonly controlInputs?: string
   readonly output?: string
   readonly summary?: string
   readonly token?: string
@@ -1188,6 +1190,7 @@ function artifactPrefix(kind: ArtifactKind): string {
   if (kind === "spock") return "proof-verdicts-spock"
   if (kind === "controls") return "proof-verdicts-controls"
   if (kind === "lean") return "proof-verdicts-lean"
+  if (kind === "runtime-controls") return "proof-verdicts-runtime-controls"
   return "main-norn-gate"
 }
 
@@ -1515,8 +1518,8 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
     if (!isPr && !isMainPush) {
       return cold(`event ${options.event} on ${options.ref} runs cold`)
     }
-    if (options.kind === "lean" && !isPr) {
-      return cold(`lean only reuses on pull_request (event ${options.event} on ${options.ref} runs cold)`)
+    if ((options.kind === "lean" || options.kind === "runtime-controls") && !isPr) {
+      return cold(`${options.kind} only reuses on pull_request (event ${options.event} on ${options.ref} runs cold)`)
     }
     if (isPr && (!options.headRepo || options.headRepo !== options.repo)) {
       return cold("pull request head repository differs from base repository")
@@ -1532,6 +1535,9 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
     }
     if (options.kind === "lean" && !options.leanKey) {
       return cold("missing lean key")
+    }
+    if (options.kind === "runtime-controls" && !options.controlInputs) {
+      return cold("missing runtime control inputs")
     }
     if (!options.token) {
       return cold("missing GH_TOKEN")
@@ -1657,13 +1663,17 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
             ? MAX_GATE_ENTRIES
             : options.kind === "lean"
               ? MAX_LEAN_ENTRIES
-              : MAX_VERDICT_ENTRIES,
+              : options.kind === "runtime-controls"
+                ? MAX_CONTROLS_ENTRIES
+                : MAX_VERDICT_ENTRIES,
         maxUncompressedBytes:
           options.kind === "gate"
             ? MAX_GATE_UNCOMPRESSED_BYTES
             : options.kind === "lean"
               ? MAX_LEAN_UNCOMPRESSED_BYTES
-              : MAX_VERDICT_UNCOMPRESSED_BYTES,
+              : options.kind === "runtime-controls"
+                ? MAX_CONTROLS_UNCOMPRESSED_BYTES
+                : MAX_VERDICT_UNCOMPRESSED_BYTES,
       })
 
       const fileCount =
@@ -1671,7 +1681,9 @@ export function fetchFromMain(options: FetchOptions): Effect.Effect<FetchResult>
           ? yield* validateAndCommitGate(entries, options.gateKey!, options.dest)
           : options.kind === "lean"
             ? yield* validateAndCommitLean(entries, options.leanKey!, options.dest)
-            : yield* validateAndCommitVerdicts(entries, options.dest, options.kind)
+            : options.kind === "runtime-controls"
+              ? (yield* commitControls(entries, options.controlInputs!, options.dest)).length
+              : yield* validateAndCommitVerdicts(entries, options.dest, options.kind)
 
       appendLineSafe(options.output, "hit=true")
       const summaryLine = `Reused ${options.kind} from main run #${candidate.id} (commit \`${candidate.head_sha.slice(0, 12)}\`, attempt ${selection.artifact.attempt}, artifact ${selection.artifact.id}, ${fileCount} ${fileCount === 1 ? "file" : "files"}).`
@@ -1985,7 +1997,10 @@ export function runCli(
 
     if (subcommand === "fetch") {
       const kind = yield* requireFlag(flags, "kind")
-      if (kind !== "verus" && kind !== "spock" && kind !== "controls" && kind !== "gate" && kind !== "lean") {
+      if (
+        kind !== "verus" && kind !== "spock" && kind !== "controls" && kind !== "gate" && kind !== "lean" &&
+        kind !== "runtime-controls"
+      ) {
         return yield* failScript(`Invalid --kind: ${kind}`)
       }
       yield* fetchFromMain({
@@ -1999,6 +2014,7 @@ export function runCli(
         headRepo: flags.get("head-repo"),
         gateKey: flags.get("gate-key"),
         leanKey: flags.get("lean-key"),
+        controlInputs: flags.get("control-inputs"),
         output: flags.get("output"),
         summary: flags.get("summary"),
         token: env.GH_TOKEN,

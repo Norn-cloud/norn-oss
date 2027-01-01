@@ -87,7 +87,7 @@ pub(crate) fn infer(
     program: &CoreProgram,
     aliases: &BTreeMap<String, ReadSource>,
     trapping: &BTreeSet<ValueId>,
-) -> Footprints {
+) -> (Footprints, Footprint) {
     let mut all = Footprint::default();
     let mut blocks = vec![&program.body];
     for table in program.tables.iter() {
@@ -140,7 +140,7 @@ pub(crate) fn infer(
         }
     }
     if all.reads.is_empty() && all.exists.is_empty() {
-        return Footprints::default();
+        return (Footprints::default(), all);
     }
     let mut deps = Deps {
         program,
@@ -148,10 +148,13 @@ pub(crate) fn infer(
         by_value: BTreeMap::new(),
     };
     let (output, _) = deps.block(&program.body);
-    Footprints {
-        prefetch: ReadSet::classify(&all, aliases),
-        output: ReadSet::classify(&output, aliases),
-    }
+    (
+        Footprints {
+            prefetch: ReadSet::classify(&all, aliases),
+            output: ReadSet::classify(&output, aliases),
+        },
+        all,
+    )
 }
 
 struct Deps<'p> {
