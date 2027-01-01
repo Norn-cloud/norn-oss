@@ -609,21 +609,20 @@ fn for_a_plan(refusal: Refusal) -> Refusal {
     }
 }
 
-pub(crate) struct AuthorizedView<'a> {
+pub(crate) struct AuthorizedView {
     selected: Option<authority::Selected>,
-    epoch: std::sync::RwLockReadGuard<'a, ()>,
     actor: String,
     def_version: u64,
     index_foreign: Option<u64>,
     index: std::sync::Arc<ViewIndex>,
 }
 
-pub(crate) fn authorize_view<'a, E: SqlEngine>(
-    host: &'a Reads<'_, E>,
+pub(crate) fn authorize_view<E: SqlEngine>(
+    host: &Reads<'_, E>,
     (scope, actor): (&ScopeQuery, Option<&str>),
     view_id: &str,
     access: &dyn ObjectAccess,
-) -> Result<AuthorizedView<'a>, Refusal> {
+) -> Result<AuthorizedView, Refusal> {
     let actor_raw = actor.ok_or_else(crate::authz::read_denied)?;
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
@@ -648,7 +647,7 @@ pub(crate) fn authorize_view<'a, E: SqlEngine>(
         });
     };
     let object_type = provisional_view.from.0.clone();
-    let (epoch, actor) =
+    let actor =
         crate::object_routes::collection(host, scope, Some(actor_raw), &object_type, access)?;
     let (def_version, index_foreign, index) = host
         .view_index_under_epoch()?
@@ -662,7 +661,6 @@ pub(crate) fn authorize_view<'a, E: SqlEngine>(
         .select(view, host.scope(), host.authorizer.as_ref(), &actor)?;
     Ok(AuthorizedView {
         selected,
-        epoch,
         actor,
         def_version,
         index_foreign,
@@ -680,7 +678,6 @@ pub(crate) fn with_view<E: SqlEngine, T>(
 ) -> Result<T, Refusal> {
     let AuthorizedView {
         selected,
-        epoch: _epoch,
         actor,
         def_version,
         index_foreign,

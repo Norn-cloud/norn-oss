@@ -264,7 +264,7 @@ impl<E: SqlEngine> DevHost<E> {
 
 impl<E: SqlEngine> Reads<'_, E> {
     pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
-        let _epoch = self.definition_read()?;
+        self.definition_read()?;
         Ok(self.view_index_under_epoch()?.map(|(_, _, index)| index))
     }
 

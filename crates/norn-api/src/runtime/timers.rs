@@ -71,7 +71,8 @@ pub fn get_overdue_timers<E: SqlEngine>(
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
         .ok_or_else(read_denied)?;
-    let _epoch = host.definition_read()?;
+    let reads = host.reads();
+    reads.definition_read()?;
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_refusal| read_denied())?;
@@ -79,7 +80,6 @@ pub fn get_overdue_timers<E: SqlEngine>(
         return Err(read_denied());
     }
     let retained = retained_actions(host)?;
-    let reads = host.reads();
     let mut reader = ChangeReader::open(&reads, actor, access)?;
     let (timers, partial) = overdue(&reads, retained, now_ms, LOOKED_AT)?;
     let mut counted: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();

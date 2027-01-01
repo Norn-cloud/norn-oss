@@ -705,7 +705,7 @@ pub fn get_object_lineage<E: SqlEngine>(
     id: &str,
     access: &dyn ObjectAccess,
 ) -> Result<ObjectLineage, Refusal> {
-    let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+    let actor = collection(host, scope, actor, object_type, access)?;
     let mut start = None;
     let (current, revealed, protected) = locked(host, access, &mut start, |reader| {
         if !reader.model().has_type(object_type) {
