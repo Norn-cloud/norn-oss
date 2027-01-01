@@ -131,7 +131,7 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
   const cards = rows.map(row => {
     const m = row.ms
     const details = [row.error,...row.findings.map(f => [f.kind,f.source,f.detail].join(" · "))].filter(Boolean)
-    const moved = row.moved?.length ? `<details><summary>${row.moved.length} moved elements</summary><pre>${escape(row.moved.join("\n"))}</pre></details>` : ""
+    const moved = row.moved?.length ? `<details><summary>${row.moved.length} recorded moves, each with the score of its whole shift</summary><pre>${escape(row.moved.join("\n"))}</pre></details>` : ""
     const timing = m && row.samples ? timingCells(summarize(row.samples).metrics) : "No timing"
     return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details>${moved}<img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
   })
@@ -139,7 +139,7 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
 <p>${count} geometry findings · ${failed} capture errors · ${errors.length} budget, discovery or fixture errors</p>
 <p>Click to first visible change and last geometry change, followed by 200 ms of stability.
 CLS excludes recent input. Stability excludes continuously animated decorations marked aria-hidden. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
-<p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one, moved elements from every pass.
+<p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one, recorded moves from every pass. The browser names at most five per shift.
 The gate compares the median of each group’s three per-pass peaks with its limit. Receipt measures action to confirmation.</p>
 <details><summary>Group medians (minimum–maximum) / limits</summary><table>${table}</table></details>
 <label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
