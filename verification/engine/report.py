@@ -1169,7 +1169,14 @@ def check_controls_report(controls_report, controls, verus=None):
     return outcomes
 
 
-def progress(engine, units, controls, controls_report):
+def check_runtime_outcomes(outcomes):
+    require(isinstance(outcomes, dict) and set(outcomes) == set(RUNTIME_CONTROL_KEYS)
+            and all(outcome in {"proved", "cached"} for outcome in outcomes.values()),
+            "invalid runtime control outcomes")
+    return outcomes
+
+
+def progress(engine, units, controls, controls_report, runtime_outcomes):
     def coverage(rows):
         return {"checked": sum(row["status"] == "checked-proof" for row in rows), "required": len(rows)}
     network = engine["review"]["network"]
@@ -1202,15 +1209,11 @@ def progress(engine, units, controls, controls_report):
                 formal_cached += count
             else:
                 formal_fresh += count
-    runtime_rejected = (
-        len(controls["match_runtime"]["rejected_mutants"])
-        + len(controls["batch_runtime"]["rejected_mutants"])
-        + len(controls["evolution_engine_runtime"]["rejected_mutants"])
-        + len(controls["evolution_cli_runtime"]["rejected_mutants"])
-        + len(controls["runtime"]["rejected_mutants"])
-    )
-    fresh_rejected = formal_fresh + runtime_rejected
-    cached_rejected = formal_cached
+    runtime = {"proved": 0, "cached": 0}
+    for key, outcome in check_runtime_outcomes(runtime_outcomes).items():
+        runtime[outcome] += len(controls[key]["rejected_mutants"])
+    fresh_rejected = formal_fresh + runtime["proved"]
+    cached_rejected = formal_cached + runtime["cached"]
     total_rejected = fresh_rejected + cached_rejected
     return {
         "journeys": coverage(engine["journeys"]), "handoffs": coverage(network["links"].values()),
@@ -1270,6 +1273,9 @@ MATCH_RUNTIME_CONTROL_KEYS = ("match_runtime",)
 BATCH_RUNTIME_CONTROL_KEYS = ("batch_runtime",)
 EVOLUTION_ENGINE_RUNTIME_CONTROL_KEYS = ("evolution_engine_runtime",)
 EVOLUTION_CLI_RUNTIME_CONTROL_KEYS = ("evolution_cli_runtime",)
+RUNTIME_CONTROL_KEYS = (*ENGINE_RUNTIME_CONTROL_KEYS, *MATCH_RUNTIME_CONTROL_KEYS, *BATCH_RUNTIME_CONTROL_KEYS,
+                        *EVOLUTION_ENGINE_RUNTIME_CONTROL_KEYS, *EVOLUTION_CLI_RUNTIME_CONTROL_KEYS)
+RUNTIME_PROVED = dict.fromkeys(RUNTIME_CONTROL_KEYS, "proved")
 
 
 def merge_runtime_controls(
@@ -1321,8 +1327,9 @@ def build_claims(policy, controls, lean_outcome):
     } for law, definition in policy["laws"].items()}
 
 
-def combine(folder, revision, base, expected, lean_outcome):
+def combine(folder, revision, base, expected, lean_outcome, runtime_outcomes):
     lean_evidence(lean_outcome)
+    check_runtime_outcomes(runtime_outcomes)
     names = ("engine", "lean", "verus", "spock", "controls")
     require("controls_report" in expected, "missing controls report digest")
     require("runtime_controls" in expected, "missing runtime controls digest")
@@ -1495,10 +1502,10 @@ def combine(folder, revision, base, expected, lean_outcome):
     local_compositions = domain_compositions(controls, units, interfaces, network)
     reject(lambda: domain_compositions(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "local composition without a domain binding")
-    totals = progress(engine, units, controls, controls_report)
+    totals = progress(engine, units, controls, controls_report, runtime_outcomes)
     script = next(name for name, result in units.items() if result["scope"] == "trace-or-script")
     mislabeled = {**units, script: {**units[script], "evidence": "checked-proof"}}
-    reject(lambda: progress(engine, mislabeled, controls, controls_report), "trace counted as a proof")
+    reject(lambda: progress(engine, mislabeled, controls, controls_report, runtime_outcomes), "trace counted as a proof")
     require(
         totals["faults"]["required"] == totals["faults"]["rejected"]
         and totals["faults"]["fresh"] + totals["faults"]["cached"] == totals["faults"]["rejected"],
@@ -1822,15 +1829,15 @@ class ReportTest(unittest.TestCase):
                     "evolution_cli_runtime_controls": digest(folder / "evolution-cli-runtime-controls.json"),
                 }
                 with self.assertRaisesRegex(ValueError, missing_msg):
-                    combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != key}, "proved")
+                    combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != key}, "proved", RUNTIME_PROVED)
                 with self.assertRaisesRegex(ValueError, f"wrong job output for {key}"):
-                    combine(folder, "deadbeef", "base", {**expected, key: "0" * 64}, "proved")
+                    combine(folder, "deadbeef", "base", {**expected, key: "0" * 64}, "proved", RUNTIME_PROVED)
                 (folder / filename).write_text("{corrupt")
                 with self.assertRaises(json.JSONDecodeError):
-                    combine(folder, "deadbeef", "base", {**expected, key: digest(folder / filename)}, "proved")
+                    combine(folder, "deadbeef", "base", {**expected, key: digest(folder / filename)}, "proved", RUNTIME_PROVED)
                 (folder / filename).unlink()
                 with self.assertRaises(FileNotFoundError):
-                    combine(folder, "deadbeef", "base", expected, "proved")
+                    combine(folder, "deadbeef", "base", expected, "proved", RUNTIME_PROVED)
 
     def test_progress_separates_fresh_and_cached_controls(self):
         engine = {"journeys": [], "review": {"network": {"links": {}}}}
@@ -1909,7 +1916,8 @@ class ReportTest(unittest.TestCase):
             }
 
         cold_report = make_controls_report(set())
-        cold = progress(engine, units, merged_controls, cold_report)
+        fresh_runtime = RUNTIME_PROVED
+        cold = progress(engine, units, merged_controls, cold_report, fresh_runtime)
         self.assertEqual(cold["faults"]["fresh"], expected_total)
         self.assertEqual(cold["faults"]["cached"], 0)
         self.assertEqual(cold["faults"]["rejected"], expected_total)
@@ -1927,17 +1935,29 @@ class ReportTest(unittest.TestCase):
             + len(formal_controls["handoffs"][cached_handoff]["rejected_mutants"])
             + len(formal_controls["local_compositions"][cached_comp]["rejected_mutants"])
         )
-        partial = progress(engine, units, merged_controls, make_controls_report(partial_ids))
+        partial = progress(engine, units, merged_controls, make_controls_report(partial_ids), fresh_runtime)
         self.assertGreater(expected_partial_cached, 0)
         self.assertEqual(partial["faults"]["cached"], expected_partial_cached)
         self.assertEqual(partial["faults"]["fresh"], expected_total - expected_partial_cached)
         self.assertEqual(partial["faults"]["rejected"], expected_total)
 
         all_ids = {item["id"] for item in cold_report["units"]}
-        warm = progress(engine, units, merged_controls, make_controls_report(all_ids))
+        warm = progress(engine, units, merged_controls, make_controls_report(all_ids), fresh_runtime)
         self.assertEqual(warm["faults"]["cached"], formal_total)
         self.assertEqual(warm["faults"]["fresh"], runtime_total)
         self.assertEqual(warm["faults"]["rejected"], expected_total)
+        for reused in itertools.chain.from_iterable(
+            itertools.combinations(RUNTIME_CONTROL_KEYS, size) for size in range(len(RUNTIME_CONTROL_KEYS) + 1)
+        ):
+            outcomes = {**fresh_runtime, **dict.fromkeys(reused, "cached")}
+            reused_total = sum(len(merged_controls[key]["rejected_mutants"]) for key in reused)
+            mixed = progress(engine, units, merged_controls, cold_report, outcomes)
+            self.assertEqual(mixed["faults"]["cached"], reused_total)
+            self.assertEqual(mixed["faults"]["fresh"], expected_total - reused_total)
+        for bad_runtime in (None, {}, {**fresh_runtime, "runtime": "reused"}, {**fresh_runtime, "extra": "cached"},
+                            {key: "proved" for key in RUNTIME_CONTROL_KEYS[1:]}):
+            with self.assertRaisesRegex(ValueError, "invalid runtime control outcomes"):
+                progress(engine, units, merged_controls, cold_report, bad_runtime)
 
         verus_fp = {"tool_fingerprints": {"verus": "c" * 64}}
         check_controls_report(cold_report, merged_controls, verus_fp)
@@ -2016,7 +2036,7 @@ class ReportTest(unittest.TestCase):
             ):
                 (folder / "controls-report.json").write_text(json.dumps(mutated_report))
                 with self.assertRaisesRegex(ValueError, expected_error):
-                    combine(folder, "deadbeef", "base", expected_digests(), "proved")
+                    combine(folder, "deadbeef", "base", expected_digests(), "proved", RUNTIME_PROVED)
 
             (folder / "controls-report.json").write_text(json.dumps(cold_report))
             expected = expected_digests()
@@ -2040,11 +2060,11 @@ class ReportTest(unittest.TestCase):
             }
             (folder / "lean.json").write_text(json.dumps(tampered_lean))
             with self.assertRaisesRegex(ValueError, "stale proof inputs"):
-                combine(folder, "deadbeef", "base", expected, "proved")
+                combine(folder, "deadbeef", "base", expected, "proved", RUNTIME_PROVED)
             (folder / "lean.json").write_text("{}")
             for bad_outcome in ("", "reused", "checked-proof", None, True):
                 with self.assertRaisesRegex(ValueError, "invalid lean outcome"):
-                    combine(folder, "deadbeef", "base", expected, bad_outcome)
+                    combine(folder, "deadbeef", "base", expected, bad_outcome, RUNTIME_PROVED)
             self.assertEqual(lean_evidence("proved"), "checked-proof")
             self.assertEqual(lean_evidence("cached"), "cached-verdict")
             sample_policy = {"laws": {"admission-soundness": {"domain": "admission", "theorem": "admission_soundness", "requires": []}}}
@@ -2058,12 +2078,12 @@ class ReportTest(unittest.TestCase):
                 "cached-verdict",
             )
             with self.assertRaisesRegex(ValueError, "missing controls report digest"):
-                combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != "controls_report"}, "proved")
+                combine(folder, "deadbeef", "base", {k: v for k, v in expected.items() if k != "controls_report"}, "proved", RUNTIME_PROVED)
             with self.assertRaisesRegex(ValueError, "wrong job output for controls_report"):
-                combine(folder, "deadbeef", "base", {**expected, "controls_report": "0" * 64}, "proved")
+                combine(folder, "deadbeef", "base", {**expected, "controls_report": "0" * 64}, "proved", RUNTIME_PROVED)
             (folder / "controls-report.json").unlink()
             with self.assertRaises(FileNotFoundError):
-                combine(folder, "deadbeef", "base", expected, "proved")
+                combine(folder, "deadbeef", "base", expected, "proved", RUNTIME_PROVED)
 
 
 class TestSpockPins(unittest.TestCase):
@@ -2138,12 +2158,12 @@ class TestSpockPins(unittest.TestCase):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if len(args) != 13:
+    if len(args) != 14:
         raise SystemExit(
             "usage: report.py FOLDER REVISION BASE VERUS SPOCK CONTROLS "
             "RUNTIME_CONTROLS MATCH_RUNTIME_CONTROLS BATCH_RUNTIME_CONTROLS "
             "EVOLUTION_ENGINE_RUNTIME_CONTROLS EVOLUTION_CLI_RUNTIME_CONTROLS "
-            "CONTROLS_REPORT LEAN_OUTCOME"
+            "CONTROLS_REPORT LEAN_OUTCOME RUNTIME_OUTCOMES"
         )
     (
         folder,
@@ -2159,6 +2179,7 @@ if __name__ == "__main__":
         evolution_cli_runtime_controls,
         controls_report,
         lean_outcome,
+        runtime_outcomes,
     ) = args
     expected = {
         "verus": verus,
@@ -2171,5 +2192,5 @@ if __name__ == "__main__":
         "evolution_engine_runtime_controls": evolution_engine_runtime_controls,
         "evolution_cli_runtime_controls": evolution_cli_runtime_controls,
     }
-    report = combine(Path(folder), revision, base, expected, lean_outcome)
+    report = combine(Path(folder), revision, base, expected, lean_outcome, json.loads(runtime_outcomes))
     print(json.dumps(report, indent=2, sort_keys=True))

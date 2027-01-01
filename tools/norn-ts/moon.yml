@@ -55,7 +55,7 @@ tasks:
   suite:
     script: |
       mkdir -p ../../target/tests
-      bun test --reporter=junit --reporter-outfile=../../target/tests/authoring-suite.xml
+      bun ../../scripts/ci/task-env.ts without-cache-credentials bun test --reporter=junit --reporter-outfile=../../target/tests/authoring-suite.xml
     inputs:
       - "package.json"
       - "tsconfig.json"

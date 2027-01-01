@@ -19,7 +19,7 @@
     "Use Effect instead of throw": 1
   },
   "scripts/ci/comparison-base.test.ts": {
-    "Use Effect instead of environment": 2
+    "Use Effect instead of environment": 1
   },
   "scripts/ci/deep-property.test.ts": {
     "Use Effect instead of async": 3,
