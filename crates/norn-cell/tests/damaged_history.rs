@@ -170,7 +170,7 @@ fn damaged(engine: &NativeEngine, tc: &TestCase) -> Outcome<Damaged> {
 
 fn finds_the_newest_version(damaged: &Damaged) -> bool {
     match damaged.table {
-        FACT_VALUES | "_norn_saved_root" => false,
+        "_norn_saved_root" => false,
         VERSIONS => damaged
             .column
             .as_deref()

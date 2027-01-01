@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
@@ -242,6 +242,10 @@ fn without_hashes(text: &str) -> (String, Vec<u8>) {
         rest = after;
     }
     kept.push_str(rest);
+    let different: BTreeSet<&[u8]> = hashes.chunks(32).collect();
+    if different.len().saturating_mul(2) < hashes.chunks(32).len() {
+        return (text.to_owned(), Vec::new());
+    }
     (kept, hashes)
 }
 

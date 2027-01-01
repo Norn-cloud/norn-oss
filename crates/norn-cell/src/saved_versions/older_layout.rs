@@ -312,6 +312,7 @@ impl Moving {
                 self.run(&to.conn, &format!(r#"DROP TABLE IF EXISTS "{table}""#))?;
             }
             crate::system::init_core_tables(&to)?;
+            crate::export_journal::init(&to)?;
             self.run(
                 &to.conn,
                 &format!(

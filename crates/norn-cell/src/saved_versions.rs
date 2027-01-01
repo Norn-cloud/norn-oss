@@ -627,7 +627,7 @@ pub(crate) fn of_commit_in_any_root() -> String {
     )
 }
 
-const CHARGED: &str = r#"v."root_type",r."version",r."commit_seq",r."charge"+128"#;
+const CHARGED: &str = r#"v."root_type",r."version",r."commit_seq",r."charge"+128,v."version"=r."version" OR EXISTS (SELECT 1 FROM "_norn_saved_row" AS n WHERE n."subject"=r."subject" AND n."version"=r."version"+1 AND n."commit_seq">=r."commit_seq")"#;
 
 pub(crate) fn charged_through() -> String {
     let from = from_key();

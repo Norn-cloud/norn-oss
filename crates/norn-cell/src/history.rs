@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -5,7 +6,7 @@ use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{DecodeContext, ValueOwner, decode_stored_value, hash_json};
-use crate::commit_log::MOST_TEXT_BYTES;
+use crate::commit_log::{Entry, MOST_TEXT_BYTES};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
@@ -231,6 +232,82 @@ fn estimate_receipt_bytes(receipt: &Receipt) -> usize {
         .saturating_add(qty_bytes)
 }
 
+struct KeptReceipts<'a> {
+    cache: &'a RefCell<VerifiedReceipts>,
+    revision: (u64, u64),
+    in_transaction: bool,
+}
+
+impl Proven {
+    fn of(entry: Entry) -> (Self, usize) {
+        let journal = Some(entry.journal()).filter(|text| text.len() <= MOST_TEXT_BYTES);
+        let writes_bytes = journal.map_or(0, |text| text.len().saturating_mul(WRITES_TO_TEXT));
+        let bytes = estimate_receipt_bytes(&entry.receipt).saturating_add(writes_bytes);
+        let proven = Self {
+            writes: journal
+                .and_then(|text| SavedWrites::of(text).ok())
+                .map(Arc::new),
+            receipt: Arc::new(entry.receipt),
+        };
+        (proven, bytes)
+    }
+}
+
+impl KeptReceipts<'_> {
+    fn still_holds(&self, conn: &impl SqlEngine) -> bool {
+        self.in_transaction
+            || conn
+                .read_cache_revision()
+                .is_ok_and(|now| now == Some(self.revision))
+    }
+
+    fn get(&self, commit: u64) -> Option<Proven> {
+        let mut held = self.cache.borrow_mut();
+        if held.revision != Some(self.revision) {
+            return None;
+        }
+        let tick = held.tick.wrapping_add(1);
+        let (hit, _, last_used) = held.receipts.get_mut(&commit)?;
+        *last_used = tick;
+        let found = hit.clone();
+        held.tick = tick;
+        Some(found)
+    }
+
+    fn keep(&self, commit: u64, proven: Proven, bytes: usize) {
+        let mut held = self.cache.borrow_mut();
+        if held.revision != Some(self.revision) {
+            *held = VerifiedReceipts {
+                revision: Some(self.revision),
+                ..VerifiedReceipts::default()
+            };
+        }
+        if bytes > VERIFIED_RECEIPTS_MAX_BYTES {
+            return;
+        }
+        while held.receipts.len() >= VERIFIED_RECEIPTS
+            || held.bytes.saturating_add(bytes) > VERIFIED_RECEIPTS_MAX_BYTES
+        {
+            let oldest = held
+                .receipts
+                .iter()
+                .min_by_key(|(_, (_, _, used))| *used)
+                .map(|(&commit, _)| commit);
+            let Some((_, evicted, _)) = oldest.and_then(|oldest| held.receipts.remove(&oldest))
+            else {
+                break;
+            };
+            held.bytes = held.bytes.saturating_sub(evicted);
+        }
+        held.tick = held.tick.wrapping_add(1);
+        let tick = held.tick;
+        if let Some((_, replaced, _)) = held.receipts.insert(commit, (proven, bytes, tick)) {
+            held.bytes = held.bytes.saturating_sub(replaced);
+        }
+        held.bytes = held.bytes.saturating_add(bytes);
+    }
+}
+
 fn unproven(msg: &str) -> CellError {
     CellError::HistoricalValueUnproven(msg.to_owned())
 }
@@ -283,76 +360,78 @@ impl<E: SqlEngine> HostReader<'_, E> {
         kept.map_or_else(|| SavedWrites::at(self.conn, commit), Ok)
     }
 
-    fn proven_at(&self, commit: u64) -> Result<Option<Proven>, CellError> {
-        let cache = match self.verified_receipts {
+    fn kept_receipts(&self) -> Result<Option<KeptReceipts<'_>>, CellError> {
+        Ok(match self.verified_receipts {
             crate::read::ScopedCache::None => None,
-            crate::read::ScopedCache::InTransaction(c) => Some((c, (0, 0), true)),
-            crate::read::ScopedCache::Shared(c) => {
-                self.conn.read_cache_revision()?.map(|r| (c, r, false))
+            crate::read::ScopedCache::InTransaction(cache) => Some(KeptReceipts {
+                cache,
+                revision: (0, 0),
+                in_transaction: true,
+            }),
+            crate::read::ScopedCache::Shared(cache) => {
+                self.conn
+                    .read_cache_revision()?
+                    .map(|revision| KeptReceipts {
+                        cache,
+                        revision,
+                        in_transaction: false,
+                    })
             }
-        };
-        if let Some((c, rev, _)) = cache {
-            let mut g = c.borrow_mut();
-            if g.revision == Some(rev) {
-                let next_tick = g.tick.wrapping_add(1);
-                if let Some((hit, _, last_used)) = g.receipts.get_mut(&commit) {
-                    *last_used = next_tick;
-                    let cloned = hit.clone();
-                    g.tick = next_tick;
-                    return Ok(Some(cloned));
-                }
-            }
+        })
+    }
+
+    fn proven_at(&self, commit: u64) -> Result<Option<Proven>, CellError> {
+        let kept = self.kept_receipts()?;
+        if let Some(found) = kept.as_ref().and_then(|kept| kept.get(commit)) {
+            return Ok(Some(found));
         }
         let Some(entry) = self.entry_at(commit)? else {
             return Ok(None);
         };
-        let journal = Some(entry.journal()).filter(|text| text.len() <= MOST_TEXT_BYTES);
-        let writes_bytes = journal.map_or(0, |text| text.len().saturating_mul(WRITES_TO_TEXT));
-        let entry_bytes = estimate_receipt_bytes(&entry.receipt).saturating_add(writes_bytes);
-        let proven = Proven {
-            writes: journal
-                .and_then(|text| SavedWrites::of(text).ok())
-                .map(Arc::new),
-            receipt: Arc::new(entry.receipt),
-        };
-        if let Some((c, rev, in_tx)) = cache
-            && (in_tx || self.conn.read_cache_revision()? == Some(rev))
-        {
-            let mut g = c.borrow_mut();
-            if g.revision != Some(rev) {
-                g.revision = Some(rev);
-                g.receipts.clear();
-                g.bytes = 0;
-                g.tick = 0;
-            }
-            if entry_bytes <= VERIFIED_RECEIPTS_MAX_BYTES {
-                while g.receipts.len() >= VERIFIED_RECEIPTS
-                    || g.bytes.saturating_add(entry_bytes) > VERIFIED_RECEIPTS_MAX_BYTES
-                {
-                    let Some(oldest_key) = g
-                        .receipts
-                        .iter()
-                        .min_by_key(|(_, (_, _, used))| *used)
-                        .map(|(&k, _)| k)
-                    else {
-                        break;
-                    };
-                    if let Some((_, evicted_bytes, _)) = g.receipts.remove(&oldest_key) {
-                        g.bytes = g.bytes.saturating_sub(evicted_bytes);
-                    }
-                }
-                g.tick = g.tick.wrapping_add(1);
-                let tick = g.tick;
-                if let Some((_, prev_bytes, _)) = g
-                    .receipts
-                    .insert(commit, (proven.clone(), entry_bytes, tick))
-                {
-                    g.bytes = g.bytes.saturating_sub(prev_bytes);
-                }
-                g.bytes = g.bytes.saturating_add(entry_bytes);
-            }
+        let (proven, bytes) = Proven::of(entry);
+        if let Some(kept) = kept.filter(|kept| kept.still_holds(self.conn)) {
+            kept.keep(commit, proven.clone(), bytes);
         }
         Ok(Some(proven))
+    }
+
+    pub(crate) fn page_after(
+        &self,
+        wanted: usize,
+        (after, most): (u64, u32),
+        read: impl FnOnce(u64, u32) -> Result<Vec<Entry>, CellError>,
+    ) -> Result<Vec<Arc<Receipt>>, CellError> {
+        let kept = if wanted <= VERIFIED_RECEIPTS {
+            self.kept_receipts()?
+        } else {
+            None
+        };
+        let found: Vec<Arc<Receipt>> = (after.saturating_add(1)..)
+            .take(usize::try_from(most).unwrap_or(0))
+            .map_while(|commit| Some(kept.as_ref()?.get(commit)?.receipt))
+            .collect();
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        let page: Vec<(u64, Proven, usize)> = read(after, most)?
+            .into_iter()
+            .map(|entry| {
+                let commit = entry.commit_seq;
+                let (proven, bytes) = Proven::of(entry);
+                (commit, proven, bytes)
+            })
+            .collect();
+        let kept = kept.filter(|kept| kept.still_holds(self.conn));
+        Ok(page
+            .into_iter()
+            .map(|(commit, proven, bytes)| {
+                let receipt = Arc::clone(&proven.receipt);
+                if let Some(kept) = &kept {
+                    kept.keep(commit, proven, bytes);
+                }
+                receipt
+            })
+            .collect())
     }
 
     fn verify_snapshot(
@@ -712,6 +791,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
             );
             if !budget.charge_rows(1) || !budget.charge(bytes) {
                 return Ok(HistoricalEvidence::Exhausted);
+            }
+            let next_is_kept: i64 = r.get(4)?;
+            if next_is_kept != 1 {
+                return Err(unproven_snapshot());
             }
             let head =
                 crate::commit_log::head_at(self.conn, commit)?.ok_or_else(unproven_snapshot)?;

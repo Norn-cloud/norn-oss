@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
@@ -317,17 +318,20 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let mut last = after;
         while receipts.len() < limit {
             let most = u32::try_from(limit.saturating_sub(receipts.len())).unwrap_or(u32::MAX);
-            let page = crate::commit_log::entries_after(self.conn, last, most.min(COMMITS_AHEAD))?;
+            let page = self.page_after(limit, (last, most.min(COMMITS_AHEAD)), |after, most| {
+                crate::commit_log::entries_after(self.conn, after, most)
+            })?;
             if page.is_empty() {
                 crate::commit_log::check_end(self.conn, last)?;
                 break;
             }
-            for entry in page {
-                if entry.commit_seq != next(last, "commit_seq")? {
-                    return Err(corrupt(entry.commit_seq, "commit sequence gap"));
+            for receipt in page {
+                let commit_seq = receipt.body.commit_seq;
+                if commit_seq != next(last, "commit_seq")? {
+                    return Err(corrupt(commit_seq, "commit sequence gap"));
                 }
-                last = entry.commit_seq;
-                receipts.push(entry.receipt);
+                last = commit_seq;
+                receipts.push(Arc::unwrap_or_clone(receipt));
             }
         }
         Ok(receipts)

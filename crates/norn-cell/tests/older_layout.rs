@@ -252,6 +252,11 @@ fn as_before(desk: &mut Desk, storage: u32, whole: u64) -> Outcome<Charges> {
         .map(|commit| older_commit(&engine, commit, commit.is_multiple_of(whole)))
         .collect::<Outcome<Vec<_>>>()?;
     engine.conn.execute_batch(OLDER_TABLES)?;
+    if whole == 1 {
+        engine
+            .conn
+            .execute_batch(r#"DROP TABLE "_norn_export_context""#)?;
+    }
     for row in engine.query(EACH_VERSION, &[])? {
         let place = row.get(..4).ok_or("a version")?;
         let saved = engine
