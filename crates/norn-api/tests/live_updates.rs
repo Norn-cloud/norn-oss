@@ -156,7 +156,7 @@ pub(crate) struct Screen {
     at: u64,
     covers: u64,
     behind: Option<u64>,
-    pub(crate) caught_up: usize,
+    pub(crate) caught_up: Vec<String>,
 }
 
 fn place(items: &[Value], step: &Value) -> usize {
@@ -233,7 +233,7 @@ impl Screen {
             at: 0,
             covers: 0,
             behind: None,
-            caught_up: 0,
+            caught_up: Vec::new(),
         }
     }
 
@@ -282,7 +282,8 @@ impl Screen {
             return;
         }
         if message["type"] == "caughtUp" {
-            self.caught_up += 1;
+            let shown = self.held.as_ref().map(|(_, _, shown)| shown.to_string());
+            self.caught_up.push(shown.unwrap_or_default());
             return;
         }
         if message["type"] == "behind" {

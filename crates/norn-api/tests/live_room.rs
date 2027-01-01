@@ -527,10 +527,8 @@ fn a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out(tc: heg
         let signed_out = reader.version != hall.door.version || hall.fragile.ended(reader);
         match reader.closed {
             None => {
-                assert!(
-                    !signed_out && !reader.left,
-                    "a reader without a sign-in stays"
-                );
+                assert!(!signed_out, "still open after its sign-in ended");
+                assert!(!reader.left, "a reader who left stays");
                 let (_, status, document) = reader.screen.held.as_ref().unwrap();
                 assert_eq!((*status, document.clone()), world.body(reader.who));
             }
@@ -687,22 +685,27 @@ fn a_writer_who_never_stops_saving_holds_nobody_back(tc: hegel::TestCase) {
     }
 }
 
-#[hegel::test(crate::hegel_cases(150))]
+#[hegel::test(crate::hegel_cases(300))]
 fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) {
     let mut world = rows(3);
     for row in &mut world.rows {
         row.readers = (0..PEOPLE.len()).collect();
     }
     let mut hall = Hall::new(world);
-    for seat in 0..tc.draw(crate::ints(1_usize, SEATS.all)) {
-        hall.sit(seat % PEOPLE.len());
+    let quiet = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+    for _ in 0..tc.draw(crate::ints(0_usize, SEATS.each)) {
+        hall.sit(quiet);
+    }
+    for _ in 0..tc.draw(crate::ints(1_usize, SEATS.all - SEATS.each)) {
+        hall.sit((quiet + tc.draw(crate::ints(0_usize, 2))) % PEOPLE.len());
     }
     hall.settle();
     let one = Slice { seats: 1, ms: 2 };
-    for round in 1..=tc.draw(crate::ints(1_usize, 5)) {
+    for _ in 0..tc.draw(crate::ints(1_usize, 5)) {
         let (mut writes, mut writers) = (Vec::new(), BTreeSet::new());
+        let stays_quiet = usize::from(tc.draw(gs::booleans()));
         for _ in 0..tc.draw(crate::ints(1_usize, 4)) {
-            let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+            let who = (quiet + tc.draw(crate::ints(stays_quiet, 2))) % PEOPLE.len();
             let mut world = hall.fragile.cell.0.borrow_mut();
             world.rows[who].edits += 1;
             world.seq += 1;
@@ -722,23 +725,22 @@ fn everyone_whose_save_landed_in_a_group_is_answered_first(tc: hegel::TestCase) 
         for _ in 0..waits {
             hall.room.turn(&hall.fragile, &|| hall.moment(), one);
             hall.hear(true);
-            for reader in hall.readers.iter().filter(wrote) {
-                if reader.screen.caught_up < reader.rounds + 1 {
-                    continue;
-                }
-                let edits = hall.fragile.cell.0.borrow().rows[reader.who].edits;
-                let shown = reader.screen.held.as_ref().unwrap().2.to_string();
-                assert!(
-                    shown.contains(&format!("held-{}-{edits}-", reader.who)),
-                    "called up to date without its own save in round {round}"
-                );
-            }
         }
         for reader in &mut hall.readers {
-            reader.rounds += usize::from(writers.contains(&reader.who));
+            if !writers.contains(&reader.who) {
+                continue;
+            }
+            reader.rounds += 1;
             assert_eq!(
-                reader.screen.caught_up, reader.rounds,
+                reader.screen.caught_up.len(),
+                reader.rounds,
                 "a writer waits behind people who saved nothing"
+            );
+            let edits = hall.fragile.cell.0.borrow().rows[reader.who].edits;
+            let shown = reader.screen.caught_up.last().unwrap();
+            assert!(
+                shown.contains(&format!("held-{}-{edits}-", reader.who)),
+                "called up to date without its own save"
             );
         }
         hall.settle();

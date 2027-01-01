@@ -284,6 +284,11 @@ ENGINE_RUNTIME = {
         "after its sign-in ended",
         (("crates/norn-api/src/live/room.rs", "if !who.outlives(epoch) {",
           "if !who.outlives(epoch) && who.outlives(epoch) {"),)),
+    "serve-only-the-last-writer-first": (
+        "sign_ins", "live_room::everyone_whose_save_landed_in_a_group_is_answered_first",
+        "a writer waits behind people who saved nothing",
+        (("crates/norn-api/src/live/room.rs", "writes.iter().filter_map(|(writer, _)| *writer).collect()",
+          "writes.iter().rev().take(1).filter_map(|(writer, _)| *writer).collect()"),)),
     "compress-a-marked-answer": (
         "sign_ins", "live_room::a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
         "a marked answer was compressed",
