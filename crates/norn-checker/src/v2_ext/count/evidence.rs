@@ -153,12 +153,12 @@ struct BandCheck<'a> {
 
 impl BandCheck<'_> {
     fn check(&mut self, scopes: &[&[Let]], id: ValueId) -> bool {
-        if let Some(&cached) = self.memo.get(&id) {
-            return cached;
-        }
         let Some((scope_idx, let_idx, resolved)) = lookup(scopes, id) else {
             return false;
         };
+        if let Some(&cached) = self.memo.get(&id) {
+            return cached;
+        }
         let ok = match resolved {
             Op::Const {
                 value: Literal::Enum(_),

@@ -237,12 +237,12 @@ fn verify_branch_refined_record(marked: bool) -> ResultOf<()> {
     let x_ty = if marked {
         r#"T.protected("calc.private", T.int({ lo: -10, hi: 10 }))"#
     } else {
-        r#"T.int({ lo: -10, hi: 10 })"#
+        "T.int({ lo: -10, hi: 10 })"
     };
     let out_ty = if marked {
         r#"T.protected("calc.private", T.record({ prior: T.int({ lo: -9, hi: 11 }), clipped: T.int({ lo: 0, hi: 11 }) }))"#
     } else {
-        r#"T.record({ prior: T.int({ lo: -9, hi: 11 }), clipped: T.int({ lo: 0, hi: 11 }) })"#
+        "T.record({ prior: T.int({ lo: -9, hi: 11 }), clipped: T.int({ lo: 0, hi: 11 }) })"
     };
     let src = format!(
         r#"import {{ E, Norn, T }} from "@norn/authoring/v2"
