@@ -296,6 +296,16 @@ impl Domain {
             })
     }
 
+    fn has_dynamics(&self, ty: &ObjectTypeName) -> bool {
+        self.acts
+            .iter()
+            .any(|act| act.bindings.iter().any(|b| &b.object_type == ty))
+            || self
+                .kind_of(ty)
+                .and_then(|kind| kind.lifecycle.as_ref())
+                .is_some_and(|lc| lc.transitions.iter().any(|t| t.timer_ticks.is_some()))
+    }
+
     fn report_skips(&self, candidates: &BTreeSet<&str>, out: &mut Vec<Diagnostic>) {
         let mut governed_types: BTreeSet<&ObjectTypeName> = self
             .laws
@@ -313,6 +323,13 @@ impl Domain {
             .collect();
         for law in &self.skipped_laws {
             if !candidates.contains(law.artifact.as_str()) {
+                continue;
+            }
+            let active = law
+                .object_type
+                .as_ref()
+                .map_or(!self.acts.is_empty(), |ty| self.has_dynamics(ty));
+            if !active {
                 continue;
             }
             if let Some(ty) = &law.object_type {
