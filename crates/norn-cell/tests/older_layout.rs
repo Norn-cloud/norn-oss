@@ -89,13 +89,13 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
         let receipt = reader.receipt_for_fact_version(world, object_type, id, version)?;
         told.push(format!("{row:?} {saved:?} {receipt:?}"));
     }
-    let rows = r#"SELECT "rest", * FROM "_norn_saved_row" ORDER BY "row""#;
-    for mut row in store.conn.query(rows, &[])? {
+    let rows = r#"SELECT "rest", "row", "subject", "version", "kind", "root", "commit_seq", "place", "hash"
+        FROM "_norn_saved_row" ORDER BY "row""#;
+    for row in store.conn.query(rows, &[])? {
         let rest = match row.first().ok_or("a row")? {
             SqlValue::Null => None,
             rest => Some(decode_payload(&store.conn, rest)?),
         };
-        assert!(row.pop().is_some());
         told.push(format!("{:?} {rest:?}", row.get(1..)));
     }
     Ok(told)

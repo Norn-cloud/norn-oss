@@ -88,8 +88,11 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
     store.backup_to_file(&path)?;
     let copy = HostStore::open(&path, model()?, StoreOptions::default())?;
     let file = NativeEngine::open(&path, StoreOptions::default())?;
-    let mut record =
-        crate::export_journal::read_record(&file, commit)?.ok_or("the fork record is missing")?;
+    let kept = |commit| crate::export_journal::read_record(&file, commit);
+    let mut record = kept(commit)?.ok_or("the fork record is missing")?;
+    let later = (commit.saturating_add(1)..=store.read().head_commit_seq()?)
+        .map(|commit| kept(commit)?.ok_or_else(|| "a later record is missing".into()))
+        .collect::<Run<Vec<_>>>()?;
     let body = &mut record.receipt.body;
     match (part, body.fork_pin.as_mut()) {
         ("world", _) => "simulation".clone_into(&mut body.world),
@@ -110,13 +113,14 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
     }
     record.batch.world.clone_from(&body.world);
     kept_entries::sealed(&mut record.receipt, &mut record.entries)?;
-    if commit == store.read().head_commit_seq()? {
-        kept_entries::replace_record(&file, &record)?;
-    } else {
-        kept_entries::replace(&file, commit, |kept| {
-            kept.receipt = record.receipt;
-            kept.entries = record.entries;
-        })?;
+    kept_entries::replace_record(&file, &record)?;
+    for mut next in later {
+        next.previous = record.hash()?;
+        let first = next.entries.first_mut().ok_or("a later event")?;
+        first.prev_hash.clone_from(&record.receipt.body.ledger_head);
+        kept_entries::sealed(&mut next.receipt, &mut next.entries)?;
+        kept_entries::replace_record(&file, &next)?;
+        record = next;
     }
     drop(file);
     let refusal = copy
