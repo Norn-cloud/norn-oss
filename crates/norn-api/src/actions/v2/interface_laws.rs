@@ -291,7 +291,9 @@ fn the_browser_leaves_records_with_change_rules_to_the_server() -> TestResult {
     let domain = rules.into_iter().flat_map(|rule| {
         places
             .into_iter()
-            .filter(move |place| *place != Declared::Extension || rule != "immutable")
+            .filter(move |place| {
+                *place != Declared::Extension || ["open", "immutableAfterCreate"].contains(&rule)
+            })
             .map(move |place| (rule, place))
     });
     norn_testkit::finite::check_oracle(domain, |(rule, place)| {
