@@ -980,7 +980,8 @@ jobs:
 
   hosted-forks:
     name: nightly (hosted-forks)
-    if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}
+    needs: [verus-proofs]
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
