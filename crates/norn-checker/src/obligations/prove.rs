@@ -11,6 +11,9 @@ mod weave;
 pub use super::solver::{CoreProofOutcome, prove_core_program};
 pub use linear_solver::LinearSolver;
 pub use preservation::Violation;
+pub(crate) use preservation::{
+    ActionPreservation, Pool as PreservationPool, certify_rule_for_action,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -1,0 +1,1122 @@
+import type {
+  ActionNode,
+  ExprNode,
+  GoalNode,
+  LabelsNode,
+  NornFile,
+  ObjectNode,
+  PermissionsNode,
+  RefusalsNode,
+  TypeNode,
+  ViewNode,
+  ViewSelectExpr,
+} from "./ast.ts"
+import { NornLangError, type Diagnostic, type Span } from "./span.ts"
+
+export interface EmittedTs {
+  readonly code: string
+  readonly lineSpans: ReadonlyMap<number, Span>
+  readonly pointerSpans: ReadonlyMap<string, Span>
+}
+
+const SAFE_INT_MAX = "1000000000000"
+const SAFE_DEC_MAX_INT = "999999999999"
+const MAX_DECIMAL_SCALE = 18
+
+function refusalVar(code: string): string {
+  return `Refusal_${code}`
+}
+
+function ledgerVar(id: string): string {
+  return `Ledger_${id}`
+}
+
+function lawVar(id: string): string {
+  return `Law_${id}`
+}
+
+function noOverlapVar(id: string): string {
+  return `NoOverlap_${id}`
+}
+
+function decimalBoundsForNamed(sign: "any" | "non_negative" | "positive", scale: number): { readonly lo: string; readonly hi: string } {
+  if (!Number.isSafeInteger(scale) || scale < 0 || scale > MAX_DECIMAL_SCALE) {
+    throw new Error(`decimal scale out of bounds: ${scale}`)
+  }
+  const fracZeros = scale > 0 ? `.${"0".repeat(scale)}` : ""
+  const fracNines = scale > 0 ? `.${"9".repeat(scale)}` : ""
+  const minPos = scale > 0 ? `0.${"0".repeat(scale - 1)}1` : "1"
+  const hi = `${SAFE_DEC_MAX_INT}${fracNines}`
+  if (sign === "positive") return { lo: minPos, hi }
+  if (sign === "non_negative") return { lo: `0${fracZeros}`, hi }
+  return { lo: `-${hi}`, hi }
+}
+
+function emitType(ty: TypeNode): string {
+  switch (ty.kind) {
+    case "bool":
+      return "T.bool()"
+    case "date":
+      return "T.date()"
+    case "instant":
+      return "T.instant()"
+    case "int":
+      return `T.int({ lo: ${ty.lo}, hi: ${ty.hi} })`
+    case "namedInt": {
+      const lo = ty.sign === "positive" ? "1" : ty.sign === "non_negative" ? "0" : `-${SAFE_INT_MAX}`
+      return `T.int({ lo: ${lo}, hi: ${SAFE_INT_MAX} })`
+    }
+    case "decimal": {
+      const parts = [`scale: ${ty.scale}`, `lo: ${JSON.stringify(ty.lo)}`, `hi: ${JSON.stringify(ty.hi)}`]
+      if (ty.unit !== undefined) {
+        if (ty.unit.kind === "qualified") {
+          parts.push(`unit: { system: ${JSON.stringify(ty.unit.system)}, code: ${JSON.stringify(ty.unit.code)} }`)
+        } else {
+          parts.push(`unit: ${JSON.stringify(ty.unit.name)}`)
+        }
+      }
+      if (ty.currencySource !== undefined) {
+        parts.push(`currencySource: { property: ${JSON.stringify(ty.currencySource)} }`)
+      }
+      if (ty.additivity !== undefined) {
+        parts.push(`additivity: { kind: ${JSON.stringify(ty.additivity)} }`)
+      }
+      return `T.decimal({ ${parts.join(", ")} })`
+    }
+    case "namedDecimal": {
+      const bounds = decimalBoundsForNamed(ty.sign, ty.scale)
+      const parts = [`scale: ${ty.scale}`, `lo: ${JSON.stringify(bounds.lo)}`, `hi: ${JSON.stringify(bounds.hi)}`]
+      if (ty.currencySource !== undefined) {
+        parts.push(`currencySource: { property: ${JSON.stringify(ty.currencySource)} }`)
+      }
+      const additivity = ty.additivity ?? (ty.isMoney ? "additive" : undefined)
+      if (additivity !== undefined) {
+        parts.push(`additivity: { kind: ${JSON.stringify(additivity)} }`)
+      }
+      return `T.decimal({ ${parts.join(", ")} })`
+    }
+    case "text":
+      return `T.text({ maxBytes: ${ty.maxBytes} })`
+    case "enum":
+      return `T.enum([${ty.values.map((v) => JSON.stringify(v)).join(", ")}])`
+    case "option":
+      return `T.option(${emitType(ty.inner)})`
+    case "link": {
+      const targetExpr = ty.target.includes(".") ? JSON.stringify(ty.target) : ty.target
+      return `T.link(${targetExpr}, ${JSON.stringify(ty.cardinality)})`
+    }
+    case "propRef":
+      return `${ty.object}.properties.${ty.property}`
+  }
+}
+
+interface ExprContext {
+  readonly mode: "action" | "view" | "law"
+  readonly lawAlias?: string
+  readonly bindings: ReadonlySet<string>
+  readonly inputs: ReadonlySet<string>
+  readonly enumsByBindingProp: ReadonlyMap<string, ReadonlySet<string>>
+  readonly diagnostics: Diagnostic[]
+}
+
+const CALL_REWRITES: ReadonlyMap<string, string> = new Map([
+  ["len", "E.len"],
+  ["trim", "E.trim"],
+  ["abs", "E.abs"],
+  ["min", "E.min"],
+  ["max", "E.max"],
+  ["round", "E.round"],
+])
+
+function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: ReadonlySet<string>): string {
+  switch (expr.kind) {
+    case "bool":
+      return expr.value ? "true" : "false"
+    case "int":
+      return `E.int(${expr.value})`
+    case "decimal":
+      return `E.dec(${JSON.stringify(expr.value)})`
+    case "string":
+      return JSON.stringify(expr.value)
+    case "ident": {
+      if (ctx.mode === "view") {
+        return `r.${expr.name}`
+      }
+      if (ctx.mode === "law") {
+        const alias = ctx.lawAlias ?? "self"
+        return expr.name === alias || expr.name === "self" ? alias : `${alias}.${expr.name}`
+      }
+      if (expr.name === "now") {
+        return "ctx.now"
+      }
+      if (expr.name === "actor") {
+        return "ctx.actor"
+      }
+      if (expectedEnum !== undefined && expectedEnum.has(expr.name)) {
+        return JSON.stringify(expr.name)
+      }
+      if (ctx.inputs.has(expr.name)) {
+        return `ctx.input.${expr.name}`
+      }
+      if (ctx.bindings.has(expr.name)) {
+        return `ctx.${expr.name}`
+      }
+      ctx.diagnostics.push({
+        code: "NORN-LANG-UNKNOWN-IDENT",
+        severity: "error",
+        message: `unresolved identifier '${expr.name}' (not a declared binding, input, or enum variant; quote string literals)`,
+        span: expr.span,
+      })
+      return "undefined"
+    }
+    case "field": {
+      if (expr.object.kind === "ident" && expr.object.name === "input" && ctx.mode === "action") {
+        if (!ctx.inputs.has(expr.property)) {
+          ctx.diagnostics.push({
+            code: "NORN-LANG-UNKNOWN-INPUT",
+            severity: "error",
+            message: `unknown action input 'input.${expr.property}'`,
+            span: expr.span,
+          })
+        }
+        return `ctx.input.${expr.property}`
+      }
+      if (expr.object.kind === "ident" && expr.object.name === "actor" && ctx.mode === "action") {
+        return `ctx.actor.${expr.property}`
+      }
+      if (expr.object.kind === "ident" && ctx.bindings.has(expr.object.name) && ctx.mode === "action") {
+        return `ctx.${expr.object.name}.${expr.property}`
+      }
+      return `${emitActionExpr(expr.object, ctx)}.${expr.property}`
+    }
+    case "unary": {
+      if (expr.op === "not") {
+        return `E.not(${emitActionExpr(expr.arg, ctx)})`
+      }
+      if (expr.arg.kind === "int") {
+        return `E.int(-${expr.arg.value})`
+      }
+      if (expr.arg.kind === "decimal") {
+        return `E.dec(${JSON.stringify(`-${expr.arg.value}`)})`
+      }
+      return `E.neg(${emitActionExpr(expr.arg, ctx)})`
+    }
+    case "binary": {
+      const l = emitActionExpr(expr.left, ctx)
+      const r = emitActionExpr(expr.right, ctx)
+      if (ctx.mode === "law") {
+        const rawR = expr.right.kind === "int" ? expr.right.value : r
+        switch (expr.op) {
+          case "and":
+            return `E.and(${l}, ${r})`
+          case "or":
+            return `E.or(${l}, ${r})`
+          case "==":
+            return `${l} === ${rawR}`
+          case "!=":
+            return `${l} !== ${rawR}`
+          case "<":
+            return `${l} < ${rawR}`
+          case "<=":
+            return `${l} <= ${rawR}`
+          case ">":
+            return `${l} > ${rawR}`
+          case ">=":
+            return `${l} >= ${rawR}`
+          case "+":
+            return `E.add(${l}, ${r})`
+          case "-":
+            return `E.sub(${l}, ${r})`
+          case "*":
+            return `E.mul(${l}, ${r})`
+        }
+      }
+      switch (expr.op) {
+        case "and":
+          return `E.and(${l}, ${r})`
+        case "or":
+          return `E.or(${l}, ${r})`
+        case "==":
+          return `E.eq(${l}, ${r})`
+        case "!=":
+          return `E.ne(${l}, ${r})`
+        case "<":
+          return `E.lt(${l}, ${r})`
+        case "<=":
+          return `E.le(${l}, ${r})`
+        case ">":
+          return `E.gt(${l}, ${r})`
+        case ">=":
+          return `E.ge(${l}, ${r})`
+        case "+":
+          return `E.add(${l}, ${r})`
+        case "-":
+          return `E.sub(${l}, ${r})`
+        case "*":
+          return `E.mul(${l}, ${r})`
+      }
+    }
+    case "isVariant": {
+      const target = emitActionExpr(expr.target, ctx)
+      const v = JSON.stringify(expr.variant)
+      return expr.negated ? `${target} !== ${v}` : `${target} === ${v}`
+    }
+    case "isPresent": {
+      if (ctx.mode === "view") {
+        const target = emitActionExpr(expr.target, ctx)
+        return expr.present ? `E.isSome(${target})` : `E.not(E.isSome(${target}))`
+      }
+      if (expr.target.kind === "field" && expr.target.object.kind === "ident" && ctx.bindings.has(expr.target.object.name)) {
+        const ex = `E.exists(${JSON.stringify(expr.target.object.name)}, ${JSON.stringify(expr.target.property)})`
+        return expr.present ? ex : `E.not(${ex})`
+      }
+      const target = emitActionExpr(expr.target, ctx)
+      return expr.present ? `E.isSome(${target})` : `E.not(E.isSome(${target}))`
+    }
+    case "declassify":
+      return `Norn.declassify(${emitActionExpr(expr.value, ctx)}, ${JSON.stringify(expr.marking)}, ${JSON.stringify(expr.reason)})`
+    case "call": {
+      const targetFn = CALL_REWRITES.get(expr.name)
+      if (targetFn === undefined) {
+        ctx.diagnostics.push({
+          code: "NORN-LANG-UNKNOWN-CALL",
+          severity: "error",
+          message: `unknown built-in expression function '${expr.name}'`,
+          span: expr.span,
+        })
+        return "undefined"
+      }
+      return `${targetFn}(${expr.args.map((a) => emitActionExpr(a, ctx)).join(", ")})`
+    }
+  }
+}
+
+function emitNegatedGuard(cond: ExprNode, ctx: ExprContext): string {
+  if (cond.kind === "isPresent") {
+    return emitActionExpr({ ...cond, present: !cond.present }, ctx)
+  }
+  if (cond.kind === "isVariant") {
+    return emitActionExpr({ ...cond, negated: !cond.negated }, ctx)
+  }
+  if (cond.kind === "binary" && cond.op === "==") {
+    return emitActionExpr({ ...cond, op: "!=" }, ctx)
+  }
+  if (cond.kind === "binary" && cond.op === "!=") {
+    return emitActionExpr({ ...cond, op: "==" }, ctx)
+  }
+  if (cond.kind === "unary" && cond.op === "not") {
+    return emitActionExpr(cond.arg, ctx)
+  }
+  return `E.not(${emitActionExpr(cond, ctx)})`
+}
+
+function emitWriteValue(expr: ExprNode, ctx: ExprContext, expectedEnum?: ReadonlySet<string>): string {
+  if (expr.kind === "int") {
+    return expr.value
+  }
+  if (expr.kind === "unary" && expr.op === "neg" && expr.arg.kind === "int") {
+    return `-${expr.arg.value}`
+  }
+  if (expr.kind === "bool") {
+    return expr.value ? "true" : "false"
+  }
+  return emitActionExpr(expr, ctx, expectedEnum)
+}
+
+function emitViewSelectExpr(expr: ViewSelectExpr): string {
+  if (expr.kind === "field") {
+    return `(r) => r.${expr.name}`
+  }
+  if (expr.fn === "count") {
+    return "Agg.count()"
+  }
+  return `Agg.${expr.fn}(${JSON.stringify(expr.field ?? "")})`
+}
+
+function emitLabelTarget(targetKind: string, target: string, ns: string, span: Span, diagnostics: Diagnostic[]): string {
+  const qualify = (id: string): string => (id.includes(".") ? id : `${ns}.${id}`)
+  if (targetKind === "objectType") {
+    return `{ kind: "objectType", objectType: ${JSON.stringify(qualify(target))} }`
+  }
+  if (targetKind === "property") {
+    const parts = target.split(".")
+    if (parts.length < 2) {
+      diagnostics.push({
+        code: "NORN-LANG-LABEL-TARGET",
+        severity: "error",
+        message: `property label target '${target}' must be '<Object>.<property>' or '<ns>.<Object>.<property>'`,
+        span,
+      })
+      return "{}"
+    }
+    const prop = parts[parts.length - 1]!
+    const obj = qualify(parts.slice(0, -1).join("."))
+    return `{ kind: "property", objectType: ${JSON.stringify(obj)}, property: ${JSON.stringify(prop)} }`
+  }
+  if (targetKind === "enumValue") {
+    const parts = target.split(".")
+    if (parts.length < 3) {
+      diagnostics.push({
+        code: "NORN-LANG-LABEL-TARGET",
+        severity: "error",
+        message: `enumValue label target '${target}' must be '<Object>.<property>.<value>'`,
+        span,
+      })
+      return "{}"
+    }
+    const val = parts[parts.length - 1]!
+    const prop = parts[parts.length - 2]!
+    const obj = qualify(parts.slice(0, -2).join("."))
+    return `{ kind: "enumValue", objectType: ${JSON.stringify(obj)}, property: ${JSON.stringify(prop)}, value: ${JSON.stringify(val)} }`
+  }
+  if (targetKind === "action") {
+    return `{ kind: "action", actionId: ${JSON.stringify(qualify(target))} }`
+  }
+  if (targetKind === "rule") {
+    return `{ kind: "rule", ruleId: ${JSON.stringify(qualify(target))} }`
+  }
+  if (targetKind === "law") {
+    return `{ kind: "law", lawId: ${JSON.stringify(qualify(target))} }`
+  }
+  if (targetKind === "refusal") {
+    return `{ kind: "refusal", code: ${JSON.stringify(qualify(target))} }`
+  }
+  if (targetKind === "page") {
+    const parts = target.split(".")
+    if (parts.length < 2) {
+      diagnostics.push({
+        code: "NORN-LANG-LABEL-TARGET",
+        severity: "error",
+        message: `page label target '${target}' must be '<widgetId>.<pageId>'`,
+        span,
+      })
+      return "{}"
+    }
+    const pageId = parts[parts.length - 1]!
+    const widgetId = parts.slice(0, -1).join(".")
+    return `{ kind: "page", widgetId: ${JSON.stringify(widgetId)}, pageId: ${JSON.stringify(pageId)} }`
+  }
+  if (targetKind === "uiString") {
+    const parts = target.split(".")
+    if (parts.length < 2) {
+      diagnostics.push({
+        code: "NORN-LANG-LABEL-TARGET",
+        severity: "error",
+        message: `uiString label target '${target}' must be '<namespace>.<contentHash>'`,
+        span,
+      })
+      return "{}"
+    }
+    const contentHash = parts[parts.length - 1]!
+    const namespace = parts.slice(0, -1).join(".")
+    return `{ kind: "uiString", namespace: ${JSON.stringify(namespace)}, contentHash: ${JSON.stringify(contentHash)} }`
+  }
+  diagnostics.push({
+    code: "NORN-LANG-LABEL-TARGET",
+    severity: "error",
+    message: `unknown label target kind '${targetKind}'`,
+    span,
+  })
+  return "{}"
+}
+
+export function emitTs(ast: NornFile): EmittedTs {
+  const diagnostics: Diagnostic[] = []
+  const objectByName = new Map<string, ObjectNode>()
+  const actionByName = new Map<string, ActionNode>()
+  const refusalCodes = new Set<string>()
+  const ledgerIds = new Set<string>()
+  const actionNames = new Set<string>()
+  const lawNames = new Set<string>()
+  const viewNames = new Set<string>()
+
+  for (const decl of ast.declarations) {
+    if (decl.kind === "object") {
+      if (objectByName.has(decl.name)) {
+        diagnostics.push({
+          code: "NORN-LANG-DUP-OBJECT",
+          severity: "error",
+          message: `duplicate object declaration '${decl.name}'`,
+          span: decl.span,
+        })
+      }
+      objectByName.set(decl.name, decl)
+      for (const l of decl.ledgers) {
+        ledgerIds.add(l.id)
+      }
+      for (const law of decl.laws) {
+        lawNames.add(law.name)
+      }
+    } else if (decl.kind === "refusals") {
+      for (const e of decl.entries) {
+        refusalCodes.add(e.code)
+      }
+    } else if (decl.kind === "action") {
+      actionNames.add(decl.name)
+      actionByName.set(decl.name, decl)
+    } else if (decl.kind === "view") {
+      viewNames.add(decl.name)
+    }
+  }
+
+  for (const obj of objectByName.values()) {
+    if (obj.lifecycle === undefined) continue
+    for (const tr of obj.lifecycle.transitions) {
+      const act = actionByName.get(tr.by)
+      if (act === undefined) {
+        diagnostics.push({
+          code: "NORN-LANG-LIFECYCLE-MISMATCH",
+          severity: "error",
+          message: `lifecycle transition '${tr.from} -> ${tr.to}' names undeclared action '${tr.by}'`,
+          span: tr.span,
+        })
+        continue
+      }
+      const matchingBindings = act.bindings
+        .filter((b) => b.objectType === obj.name || b.objectType === `${ast.domain.namespace}.${obj.name}`)
+        .map((b) => b.name)
+      if (matchingBindings.length === 0) {
+        diagnostics.push({
+          code: "NORN-LANG-LIFECYCLE-MISMATCH",
+          severity: "error",
+          message: `lifecycle action '${tr.by}' does not bind object '${obj.name}'`,
+          span: tr.span,
+        })
+        continue
+      }
+      const writesTargetState = act.sets.some(
+        (w) =>
+          matchingBindings.includes(w.binding) &&
+          w.property === "status" &&
+          w.value.kind === "ident" &&
+          w.value.name === tr.to,
+      )
+      if (!writesTargetState) {
+        diagnostics.push({
+          code: "NORN-LANG-LIFECYCLE-MISMATCH",
+          severity: "error",
+          message: `lifecycle transition '${tr.from} -> ${tr.to} by ${tr.by}' does not match any 'status = ${tr.to}' write in action '${tr.by}'`,
+          span: tr.span,
+        })
+      }
+    }
+  }
+
+  for (const decl of ast.declarations) {
+    if (decl.kind === "goal") {
+      for (const c of decl.constraints) {
+        if (!lawNames.has(c)) {
+          diagnostics.push({
+            code: "NORN-LANG-UNKNOWN-LAW",
+            severity: "error",
+            message: `goal constraint '${c}' is not a declared law`,
+            span: decl.span,
+          })
+        }
+      }
+      for (const o of decl.objectives) {
+        if (!viewNames.has(o.view)) {
+          diagnostics.push({
+            code: "NORN-LANG-UNKNOWN-VIEW",
+            severity: "error",
+            message: `goal objective view '${o.view}' is not declared`,
+            span: o.span,
+          })
+        }
+      }
+    }
+    if (decl.kind !== "action") continue
+    const bindingTypes = new Map<string, string>()
+    const inputNames = new Set<string>()
+    for (const b of decl.bindings) {
+      bindingTypes.set(b.name, b.objectType)
+    }
+    for (const i of decl.inputs) {
+      if (bindingTypes.has(i.name)) {
+        diagnostics.push({
+          code: "NORN-LANG-SHADOW",
+          severity: "error",
+          message: `input '${i.name}' shadows action binding '${i.name}' (G5/G6)`,
+          span: i.span,
+        })
+      }
+      inputNames.add(i.name)
+    }
+    for (const g of decl.requires) {
+      if (!refusalCodes.has(g.refusal)) {
+        diagnostics.push({
+          code: "NORN-LANG-UNKNOWN-REFUSAL",
+          severity: "error",
+          message: `refusal code '${g.refusal}' is not declared in 'refusals'`,
+          span: g.span,
+        })
+      }
+    }
+    for (const w of decl.sets) {
+      const objName = bindingTypes.get(w.binding)
+      if (objName === undefined) {
+        diagnostics.push({
+          code: "NORN-LANG-UNKNOWN-BINDING",
+          severity: "error",
+          message: `write target '${w.binding}' is not a declared binding on action '${decl.name}'`,
+          span: w.span,
+        })
+        continue
+      }
+      const obj = objectByName.get(objName)
+      if (obj !== undefined && w.value.kind === "ident" && inputNames.has(w.value.name)) {
+        const enumValues =
+          w.property === "status" && obj.lifecycle !== undefined
+            ? obj.lifecycle.states
+            : obj.properties.find((p) => p.name === w.property)?.ty.kind === "enum"
+              ? (obj.properties.find((p) => p.name === w.property)!.ty as { readonly values: readonly string[] }).values
+              : []
+        if (enumValues.includes(w.value.name)) {
+          diagnostics.push({
+            code: "NORN-LANG-SHADOW",
+            severity: "error",
+            message: `identifier '${w.value.name}' collides between input parameter and enum/lifecycle variant (G6)`,
+            span: w.value.span,
+          })
+        }
+      }
+    }
+    for (const tr of decl.transfers) {
+      if (!ledgerIds.has(tr.ledger)) {
+        diagnostics.push({
+          code: "NORN-LANG-UNKNOWN-LEDGER",
+          severity: "error",
+          message: `ledger '${tr.ledger}' is not declared on any object`,
+          span: tr.span,
+        })
+      }
+    }
+    for (const tm of decl.timers) {
+      if (!actionNames.has(tm.action)) {
+        diagnostics.push({
+          code: "NORN-LANG-UNKNOWN-ACTION",
+          severity: "error",
+          message: `timer action '${tm.action}' is not declared`,
+          span: tm.span,
+        })
+      }
+    }
+  }
+
+  const lines: string[] = []
+  const lineSpans = new Map<number, Span>()
+  const pointerSpans = new Map<string, Span>()
+  const push = (line: string, span: Span): void => {
+    lines.push(line)
+    lineSpans.set(lines.length, span)
+  }
+
+  const ns = ast.domain.namespace
+  const domVar = "__domain"
+  const declaredObjectsSoFar = new Set<string>()
+  const needsAgg = ast.declarations.some((d) => d.kind === "view" && d.show.some((s) => s.expr.kind === "agg"))
+  const needsMarking = ast.declarations.some(
+    (d) => d.kind === "object" && d.properties.some((p) => p.markings.length > 0),
+  )
+  const imports = ["E", "Norn", "T"]
+  if (needsAgg) imports.unshift("Agg")
+  if (needsMarking) imports.push("marking")
+  push(`import { ${imports.join(", ")} } from "@norn/authoring/v2"`, ast.domain.span)
+  push("", ast.domain.span)
+
+  const domFields = [
+    `namespace: ${JSON.stringify(ns)}`,
+    `version: ${JSON.stringify(ast.domain.version)}`,
+    `scope: [${ast.domain.scope.map((s) => JSON.stringify(s)).join(", ")}]`,
+    `access: ${JSON.stringify(ast.domain.access.includes(".") ? ast.domain.access : `${ns}.${ast.domain.access}`)}`,
+  ]
+  if (ast.domain.timezone !== undefined) {
+    domFields.push(`timezone: ${JSON.stringify(ast.domain.timezone)}`)
+  }
+  push(`export const ${domVar} = Norn.domain({ ${domFields.join(", ")} })`, ast.domain.span)
+
+  for (const decl of ast.declarations) {
+    push("", decl.span)
+    if (decl.kind === "refusals") {
+      emitRefusals(decl, domVar, push)
+    } else if (decl.kind === "object") {
+      emitObject(decl, ns, domVar, declaredObjectsSoFar, push, pointerSpans, diagnostics)
+      declaredObjectsSoFar.add(decl.name)
+    } else if (decl.kind === "action") {
+      emitAction(decl, ns, domVar, objectByName, push, pointerSpans, diagnostics)
+    } else if (decl.kind === "view") {
+      emitView(decl, ns, domVar, push, pointerSpans, diagnostics)
+    } else if (decl.kind === "goal") {
+      emitGoal(decl, ns, domVar, push, pointerSpans)
+    } else if (decl.kind === "permissions") {
+      emitPermissions(decl, ns, domVar, actionNames, push, pointerSpans, diagnostics)
+    } else if (decl.kind === "labels") {
+      emitLabels(decl, ns, domVar, push, pointerSpans, diagnostics)
+    }
+  }
+
+  if (diagnostics.length > 0) {
+    throw new NornLangError(diagnostics)
+  }
+
+  return {
+    code: `${lines.join("\n")}\n`,
+    lineSpans,
+    pointerSpans,
+  }
+}
+
+function emitRefusals(decl: RefusalsNode, domVar: string, push: (line: string, span: Span) => void): void {
+  for (const entry of decl.entries) {
+    const fields = [`code: ${JSON.stringify(entry.code)}`]
+    if (entry.category !== undefined) {
+      fields.push(`status: ${JSON.stringify(entry.category)}`)
+    }
+    push(`export const ${refusalVar(entry.code)} = Norn.refusal(${domVar}, { ${fields.join(", ")} })`, entry.span)
+  }
+}
+
+function emitObject(
+  decl: ObjectNode,
+  ns: string,
+  domVar: string,
+  declaredObjectsSoFar: ReadonlySet<string>,
+  push: (line: string, span: Span) => void,
+  pointerSpans: Map<string, Span>,
+  diagnostics: Diagnostic[],
+): void {
+  const artifactId = `${ns}.${decl.name}.entity`
+  pointerSpans.set(artifactId, decl.span)
+  pointerSpans.set(`${artifactId}#/payload/objectType`, decl.span)
+  push(`export const ${decl.name} = Norn.object(${domVar}, {`, decl.span)
+  push(`  name: ${JSON.stringify(decl.name)},`, decl.span)
+  if (decl.extends !== undefined) {
+    push(`  extends: ${decl.extends},`, decl.span)
+  }
+  if (decl.implements.length > 0) {
+    push(`  implements: [${decl.implements.map((i) => JSON.stringify(i)).join(", ")}],`, decl.span)
+  }
+  if (decl.consumption !== "unrestricted") {
+    push(`  consumption: ${JSON.stringify(decl.consumption)},`, decl.span)
+  }
+  if (decl.markings.length > 0) {
+    push(`  markings: [${decl.markings.map((m) => JSON.stringify(m)).join(", ")}],`, decl.span)
+  }
+  push("  properties: {", decl.span)
+  for (const prop of decl.properties) {
+    pointerSpans.set(`${artifactId}#/payload/objectType/properties/${prop.name}`, prop.span)
+    let tyExpr = emitType(prop.ty)
+    for (const m of prop.markings) {
+      tyExpr = `marking(${JSON.stringify(m)}, ${tyExpr})`
+    }
+    if (prop.protectedBy !== undefined) {
+      tyExpr = `T.protected(${JSON.stringify(prop.protectedBy)}, ${tyExpr})`
+    }
+    push(`    ${prop.name}: ${tyExpr},`, prop.span)
+  }
+  push("  },", decl.span)
+  if (decl.links.length > 0) {
+    push("  links: {", decl.span)
+    for (const link of decl.links) {
+      const targetExpr = link.target.includes(".")
+        ? JSON.stringify(link.target)
+        : declaredObjectsSoFar.has(link.target)
+          ? link.target
+          : JSON.stringify(`${ns}.${link.target}`)
+      push(`    ${link.name}: T.link(${targetExpr}, ${JSON.stringify(link.cardinality)}),`, link.span)
+    }
+    push("  },", decl.span)
+  }
+  if (decl.ownedRows.length > 0) {
+    const entries = decl.ownedRows.map((o) => {
+      const fields = [`of: ${o.of}`, `max: ${o.max}`]
+      if (!o.cascade) fields.push("cascade: false")
+      return `${o.name}: { ${fields.join(", ")} }`
+    })
+    push(`  ownedRows: { ${entries.join(", ")} },`, decl.ownedRows[0]!.span)
+  }
+  if (decl.unique.length > 0) {
+    const groups = decl.unique.map((g) => `[${g.map((f) => JSON.stringify(f)).join(", ")}]`).join(", ")
+    push(`  unique: [${groups}],`, decl.span)
+  }
+  if (decl.lifecycle !== undefined) {
+    const lc = decl.lifecycle
+    const states = lc.states.map((s) => JSON.stringify(s)).join(", ")
+    push(`  lifecycle: { states: [${states}], initial: ${JSON.stringify(lc.initial)} },`, lc.span)
+  }
+  push("})", decl.span)
+
+  for (const ledger of decl.ledgers) {
+    const fields = [
+      `id: ${JSON.stringify(ledger.id)}`,
+      `on: ${decl.name}`,
+      `quantity: ${JSON.stringify(ledger.property)}`,
+    ]
+    if (ledger.unit !== undefined) {
+      fields.push(`unit: ${JSON.stringify(ledger.unit)}`)
+    }
+    if (ledger.negative) {
+      fields.push("negative: true")
+    }
+    push(`export const ${ledgerVar(ledger.id)} = Norn.ledger(${domVar}, { ${fields.join(", ")} })`, ledger.span)
+  }
+
+  for (const no of decl.noOverlaps) {
+    const fields = [
+      `id: ${JSON.stringify(no.id)}`,
+      `on: ${decl.name}`,
+      `start: ${JSON.stringify(no.start)}`,
+      `end: ${JSON.stringify(no.end)}`,
+    ]
+    if (no.groupBy.length > 0) {
+      fields.push(`groupBy: [${no.groupBy.map((g) => JSON.stringify(g)).join(", ")}]`)
+    }
+    push(`export const ${noOverlapVar(no.id)} = Norn.noOverlap(${domVar}, { ${fields.join(", ")} })`, no.span)
+  }
+
+  for (const law of decl.laws) {
+    const ctx: ExprContext = {
+      mode: "law",
+      lawAlias: law.alias,
+      bindings: new Set(),
+      inputs: new Set(),
+      enumsByBindingProp: new Map(),
+      diagnostics,
+    }
+    const bodyExpr =
+      law.condition !== undefined
+        ? `E.or(E.not(${emitActionExpr(law.condition, ctx)}), ${emitActionExpr(law.body, ctx)})`
+        : emitActionExpr(law.body, ctx)
+    push(
+      `export const ${lawVar(law.name)} = Norn.law(${domVar}, { id: ${JSON.stringify(law.name)}, on: ${decl.name}, invariant: (${law.alias}) => ${bodyExpr} })`,
+      law.span,
+    )
+  }
+}
+
+function emitAction(
+  decl: ActionNode,
+  ns: string,
+  domVar: string,
+  objectByName: ReadonlyMap<string, ObjectNode>,
+  push: (line: string, span: Span) => void,
+  pointerSpans: Map<string, Span>,
+  diagnostics: Diagnostic[],
+): void {
+  const artifactId = `${ns}.${decl.name}.action`
+  pointerSpans.set(artifactId, decl.span)
+  pointerSpans.set(`${artifactId}#/payload/extensions/norn.v2~11.0.0/action`, decl.span)
+
+  const pins = decl.bindings.filter((b) => b.mode === "pins")
+  const consumes = decl.bindings.filter((b) => b.mode === "consumes")
+  const creates = decl.bindings.filter((b) => b.mode === "creates")
+
+  const bindingSet = new Set(decl.bindings.map((b) => b.name))
+  const inputSet = new Set(decl.inputs.map((i) => i.name))
+  const enumsByBindingProp = new Map<string, ReadonlySet<string>>()
+  for (const b of decl.bindings) {
+    const obj = objectByName.get(b.objectType)
+    if (obj === undefined) continue
+    if (obj.lifecycle !== undefined) {
+      enumsByBindingProp.set(`${b.name}.status`, new Set(obj.lifecycle.states))
+    }
+    for (const p of obj.properties) {
+      if (p.ty.kind === "enum") {
+        enumsByBindingProp.set(`${b.name}.${p.name}`, new Set(p.ty.values))
+      }
+    }
+  }
+  const ctx: ExprContext = {
+    mode: "action",
+    bindings: bindingSet,
+    inputs: inputSet,
+    enumsByBindingProp,
+    diagnostics,
+  }
+
+  push(`export const ${decl.name} = Norn.action(${domVar}, {`, decl.span)
+  push(`  id: ${JSON.stringify(decl.name)},`, decl.span)
+  if (decl.access !== undefined) {
+    const acc = decl.access.includes(".") ? decl.access : `${ns}.${decl.access}`
+    push(`  access: ${JSON.stringify(acc)},`, decl.span)
+  }
+  if (decl.confidentialOutcome.length > 0) {
+    push(
+      `  confidentialOutcome: [${decl.confidentialOutcome.map((m) => JSON.stringify(m)).join(", ")}],`,
+      decl.span,
+    )
+  }
+  if (consumes.length > 0) {
+    push(`  consumes: { ${consumes.map((b) => `${b.name}: ${b.objectType}`).join(", ")} },`, consumes[0]!.span)
+  }
+  if (pins.length > 0) {
+    push(`  pins: { ${pins.map((b) => `${b.name}: ${b.objectType}`).join(", ")} },`, pins[0]!.span)
+  }
+  if (creates.length > 0) {
+    push(`  produces: { ${creates.map((b) => `${b.name}: ${b.objectType}`).join(", ")} },`, creates[0]!.span)
+  }
+  if (decl.ownedRows.length > 0) {
+    const grouped = new Map<string, string[]>()
+    for (const o of decl.ownedRows) {
+      const list = grouped.get(o.binding) ?? []
+      list.push(`${o.collection}: ${JSON.stringify(o.inputKey)}`)
+      grouped.set(o.binding, list)
+    }
+    const entries = [...grouped.entries()].map(([b, cols]) => `${b}: { ${cols.join(", ")} }`)
+    push(`  ownedRows: { ${entries.join(", ")} },`, decl.ownedRows[0]!.span)
+  }
+  if (decl.inputs.length > 0) {
+    push("  input: {", decl.inputs[0]!.span)
+    for (const inp of decl.inputs) {
+      push(`    ${inp.name}: ${emitType(inp.ty)},`, inp.span)
+    }
+    push("  },", decl.inputs[0]!.span)
+  }
+  if (decl.requires.length > 0) {
+    const uniqueRefusals = [...new Set(decl.requires.map((g) => g.refusal))]
+    push(`  refusal: [${uniqueRefusals.map(refusalVar).join(", ")}],`, decl.requires[0]!.span)
+  }
+  if (decl.timers.length > 0) {
+    const ts = decl.timers
+      .map((t) => `{ id: ${JSON.stringify(t.id)}, after: ${JSON.stringify(t.after)}, action: ${t.action} }`)
+      .join(", ")
+    push(`  timers: [${ts}],`, decl.timers[0]!.span)
+  }
+  if (decl.acceptReceipt !== undefined) {
+    const r = decl.acceptReceipt
+    push("  acceptReceipt: {", r.span)
+    push(`    referenceField: ${JSON.stringify(r.referenceField)},`, r.span)
+    push(`    manifestDigest: ${JSON.stringify(r.manifestDigest)},`, r.span)
+    push(`    digestProperty: ${JSON.stringify(r.digestProperty)},`, r.span)
+    if (r.resultBindings.length > 0) {
+      const rb = r.resultBindings.map((b) => `${b.key}: ${JSON.stringify(b.value)}`).join(", ")
+      push(`    resultBindings: { ${rb} },`, r.span)
+    }
+    push("  },", r.span)
+  }
+  if (decl.commands.length > 0) {
+    push("  commands: [", decl.commands[0]!.span)
+    for (const c of decl.commands) {
+      const f = c.fields.map((x) => `${x.key}: ${JSON.stringify(x.value)}`).join(", ")
+      push(
+        `    { connector: ${JSON.stringify(c.connector)}, operation: ${JSON.stringify(c.operation)}, doctype: ${JSON.stringify(c.doctype)}, fields: { ${f} } },`,
+        c.span,
+      )
+    }
+    push("  ],", decl.commands[0]!.span)
+  }
+
+  push("  decide: (ctx) => ({", decl.span)
+  if (decl.requires.length > 0) {
+    push("    refuse: [", decl.requires[0]!.span)
+    for (let i = 0; i < decl.requires.length; i++) {
+      const g = decl.requires[i]!
+      pointerSpans.set(`${artifactId}#/payload/extensions/norn.v2~11.0.0/action/preconditions/${i}/rule`, g.span)
+      push(`      Norn.refuseIf(${emitNegatedGuard(g.condition, ctx)}, ${refusalVar(g.refusal)}),`, g.span)
+    }
+    push("    ],", decl.requires[0]!.span)
+  } else {
+    push("    refuse: [],", decl.span)
+  }
+
+  const byBinding = new Map<string, { readonly property: string; readonly value: ExprNode; readonly span: Span }[]>()
+  for (let i = 0; i < decl.sets.length; i++) {
+    const w = decl.sets[i]!
+    pointerSpans.set(`${artifactId}#/payload/extensions/norn.v2~11.0.0/action/writes/${i}/rule`, w.span)
+    const list = byBinding.get(w.binding) ?? []
+    list.push({ property: w.property, value: w.value, span: w.span })
+    byBinding.set(w.binding, list)
+  }
+  push("    write: {", decl.span)
+  for (const [bName, writes] of byBinding) {
+    push(`      ${bName}: {`, writes[0]!.span)
+    for (const w of writes) {
+      const expectedEnum = enumsByBindingProp.get(`${bName}.${w.property}`)
+      push(`        ${w.property}: ${emitWriteValue(w.value, ctx, expectedEnum)},`, w.span)
+    }
+    push("      },", writes[0]!.span)
+  }
+  push("    },", decl.span)
+
+  if (decl.transfers.length > 0) {
+    push("    transfers: [", decl.transfers[0]!.span)
+    for (const tr of decl.transfers) {
+      push(
+        `      { ledger: ${ledgerVar(tr.ledger)}, from: ${JSON.stringify(tr.from)}, to: ${JSON.stringify(tr.to)}, amount: ${emitActionExpr(tr.amount, ctx)} },`,
+        tr.span,
+      )
+    }
+    push("    ],", decl.transfers[0]!.span)
+  }
+
+  push("  }),", decl.span)
+  push("})", decl.span)
+}
+
+function emitView(
+  decl: ViewNode,
+  ns: string,
+  domVar: string,
+  push: (line: string, span: Span) => void,
+  pointerSpans: Map<string, Span>,
+  diagnostics: Diagnostic[],
+): void {
+  const artifactId = `${ns}.${decl.from}.entity`
+  pointerSpans.set(`${artifactId}#/payload/extensions/norn.v2~11.0.0/views/${decl.name}`, decl.span)
+  const ctx: ExprContext = {
+    mode: "view",
+    bindings: new Set(),
+    inputs: new Set(),
+    enumsByBindingProp: new Map(),
+    diagnostics,
+  }
+  push(`export const ${decl.name} = Norn.view(${domVar}, {`, decl.span)
+  push(`  id: ${JSON.stringify(decl.name)},`, decl.span)
+  push(`  from: ${decl.from},`, decl.span)
+  if (decl.access !== undefined) {
+    const acc = decl.access.includes(".") ? decl.access : `${ns}.${decl.access}`
+    push(`  access: ${JSON.stringify(acc)},`, decl.span)
+  }
+  if (decl.only !== undefined) {
+    push(`  where: (r) => ${emitActionExpr(decl.only, ctx)},`, decl.only.span)
+  }
+  if (decl.groupBy.length > 0) {
+    push(`  groupBy: [${decl.groupBy.map((g) => JSON.stringify(g)).join(", ")}],`, decl.span)
+  }
+  push("  select: {", decl.span)
+  for (const item of decl.show) {
+    push(`    ${item.alias}: ${emitViewSelectExpr(item.expr)},`, item.span)
+  }
+  push("  },", decl.span)
+  if (decl.sortBy.length > 0) {
+    const orders = decl.sortBy
+      .map((o) =>
+        o.direction === "asc"
+          ? `{ column: ${JSON.stringify(o.column)} }`
+          : `{ column: ${JSON.stringify(o.column)}, direction: "desc" }`,
+      )
+      .join(", ")
+    push(`  orderBy: [${orders}],`, decl.span)
+  }
+  if (decl.limitDefault !== undefined) {
+    push(`  limit: { default: ${decl.limitDefault}, max: ${decl.limitMax ?? decl.limitDefault} },`, decl.span)
+  }
+  push("})", decl.span)
+}
+
+function emitGoal(
+  decl: GoalNode,
+  ns: string,
+  domVar: string,
+  push: (line: string, span: Span) => void,
+  pointerSpans: Map<string, Span>,
+): void {
+  const artifactId = `${ns}.${decl.id}.goal`
+  pointerSpans.set(artifactId, decl.span)
+  push(`export const ${decl.id} = Norn.goal(${domVar}, {`, decl.span)
+  push(`  id: ${JSON.stringify(decl.id)},`, decl.span)
+  if (decl.constraints.length > 0) {
+    push(`  constraints: [${decl.constraints.map(lawVar).join(", ")}],`, decl.span)
+  }
+  push("  objectives: {", decl.span)
+  for (const o of decl.objectives) {
+    push(
+      `    ${o.name}: { view: ${o.view}, column: ${JSON.stringify(o.column)}, unit: ${JSON.stringify(o.unit)}, per: ${JSON.stringify(o.per)}, direction: ${JSON.stringify(o.direction)}, weight: ${o.weight}, minWeight: ${o.minWeight}, maxWeight: ${o.maxWeight} },`,
+      o.span,
+    )
+  }
+  push("  },", decl.span)
+  push("})", decl.span)
+}
+
+function emitPermissions(
+  decl: PermissionsNode,
+  ns: string,
+  domVar: string,
+  actionNames: ReadonlySet<string>,
+  push: (line: string, span: Span) => void,
+  pointerSpans: Map<string, Span>,
+  diagnostics: Diagnostic[],
+): void {
+  const artifactId = `${ns}.${decl.id}.policy`
+  pointerSpans.set(artifactId, decl.span)
+  const roles: string[] = []
+  const revealEntries: string[] = []
+  const declassifyEntries: string[] = []
+  const grantsEntries: string[] = []
+
+  for (const r of decl.roles) {
+    const isWildcard = r.run.length === 1 && r.run[0] === "all"
+    if (r.run.includes("all") && !isWildcard) {
+      diagnostics.push({
+        code: "NORN-LANG-PERM-WILDCARD",
+        severity: "error",
+        message: `role '${r.role}' cannot mix wildcard 'all' with explicit actions; qualify an action named 'all' as '${ns}.all'`,
+        span: r.span,
+      })
+    }
+    const hasExplicitActions = r.run.length > 0 && !isWildcard
+    const hasOnlyRevealOrDeclassify =
+      r.run.length === 0 && (r.reveal.length > 0 || r.declassify.length > 0)
+    if (!hasOnlyRevealOrDeclassify && !hasExplicitActions) {
+      roles.push(r.role)
+    }
+    if (hasExplicitActions) {
+      const refs = r.run.map((a) => {
+        if (a === `${ns}.all` && actionNames.has("all")) {
+          return "all"
+        }
+        return actionNames.has(a) ? a : JSON.stringify(a)
+      })
+      grantsEntries.push(`${JSON.stringify(r.role)}: [${refs.join(", ")}]`)
+    }
+    if (r.reveal.length > 0) {
+      revealEntries.push(`${r.role}: [${r.reveal.map((m) => JSON.stringify(m)).join(", ")}]`)
+    }
+    if (r.declassify.length > 0) {
+      declassifyEntries.push(`${r.role}: [${r.declassify.map((m) => JSON.stringify(m)).join(", ")}]`)
+    }
+  }
+
+  push(`export const ${decl.id} = Norn.access(${domVar}, {`, decl.span)
+  push(`  id: ${JSON.stringify(decl.id)},`, decl.span)
+  if (roles.length > 0) {
+    push(`  roles: [${roles.map((r) => JSON.stringify(r)).join(", ")}],`, decl.span)
+  }
+  if (grantsEntries.length > 0) {
+    push(`  grants: { ${grantsEntries.join(", ")} },`, decl.span)
+  }
+  if (revealEntries.length > 0) {
+    push(`  reveal: { ${revealEntries.join(", ")} },`, decl.span)
+  }
+  if (declassifyEntries.length > 0) {
+    push(`  declassify: { ${declassifyEntries.join(", ")} },`, decl.span)
+  }
+  push("})", decl.span)
+}
+
+function emitLabels(
+  decl: LabelsNode,
+  ns: string,
+  domVar: string,
+  push: (line: string, span: Span) => void,
+  pointerSpans: Map<string, Span>,
+  diagnostics: Diagnostic[],
+): void {
+  const artifactId = `${ns}.${decl.id}.labels`
+  pointerSpans.set(artifactId, decl.span)
+  push(`export const ${decl.id} = Norn.lexicon(${domVar}, {`, decl.span)
+  push(`  id: ${JSON.stringify(decl.id)},`, decl.span)
+  push(`  layer: ${JSON.stringify(decl.layer)},`, decl.span)
+  if (decl.requiredLocales.length > 0) {
+    push(`  requiredLocales: [${decl.requiredLocales.map((l) => JSON.stringify(l)).join(", ")}],`, decl.span)
+  }
+  push("  entries: [", decl.span)
+  for (const e of decl.entries) {
+    const targetExpr = emitLabelTarget(e.targetKind, e.target, ns, e.span, diagnostics)
+    const labelMap = e.translations.map((t) => `${JSON.stringify(t.locale)}: ${JSON.stringify(t.text)}`).join(", ")
+    push(`    { target: ${targetExpr}, label: { ${labelMap} } },`, e.span)
+  }
+  push("  ],", decl.span)
+  push("})", decl.span)
+}

@@ -39,6 +39,7 @@ export type Result = {
   findings:ReturnType<typeof detectGeometry>
   error?:string
   samples?:Timing[]
+  moved?:string[]
   ms?:Timing
 }
 
@@ -87,18 +88,31 @@ function startMeasurement() {
     collect(tracker.takeRecords())
     tracker.disconnect()
     let cls = 0, sum = 0, start = 0, end = 0
+    const moved:string[] = []
+    const box = (r:DOMRectReadOnly) => [r.x,r.y,r.width,r.height].map(Math.round).join(",")
+    const named = (node:Node|null) => {
+      const el = node instanceof Element ? node : node?.parentElement
+      const id = el?.closest("[data-testid]")?.getAttribute("data-testid")
+      return [el?.tagName.toLowerCase(),id && "in "+id,el?.textContent?.trim().slice(0,40)].filter(Boolean).join(" ")
+    }
     for (const entry of shifts) {
-      const shift = entry as PerformanceEntry & {hadRecentInput:boolean,value:number}
+      const shift = entry as PerformanceEntry & {
+        hadRecentInput:boolean,value:number
+        sources:{node:Node|null,previousRect:DOMRectReadOnly,currentRect:DOMRectReadOnly}[]
+      }
       if (shift.startTime < begin || shift.hadRecentInput) continue
       if (entry.startTime - end >= 1000 || entry.startTime - start >= 5000) {
         start = entry.startTime
         sum = 0
       }
+      const at = Math.round(entry.startTime-begin)
+      for (const {node,previousRect,currentRect} of shift.sources)
+        moved.push([at+" ms",shift.value.toFixed(4),named(node),box(previousRect)+" to "+box(currentRect)].join(" · "))
       end = entry.startTime
       sum += shift.value
       cls = Math.max(cls,sum)
     }
-    return {content:Math.round((content || changed)-begin),stable:Math.round(changed-begin),cls}
+    return {ms:{content:Math.round((content || changed)-begin),stable:Math.round(changed-begin),cls},moved}
   }
 }
 
@@ -117,14 +131,15 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
   const cards = rows.map(row => {
     const m = row.ms
     const details = [row.error,...row.findings.map(f => [f.kind,f.source,f.detail].join(" · "))].filter(Boolean)
+    const moved = row.moved?.length ? `<details><summary>${row.moved.length} recorded moves, each with the score of its whole shift</summary><pre>${escape(row.moved.join("\n"))}</pre></details>` : ""
     const timing = m && row.samples ? timingCells(summarize(row.samples).metrics) : "No timing"
-    return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details><img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
+    return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details>${moved}<img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
   })
   writeFileSync(join(out,"report.html"),`<!doctype html><meta charset="utf-8"><title>Screen sweep</title><style>body{font:15px system-ui;margin:2em;background:#f6f7f9;color:#162636}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:20px}article{padding:16px;background:white;min-width:0}h2{font-size:16px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}th,td{text-align:left;padding:.6em;border-bottom:1px solid #ccc}strong{color:#982626}img{width:100%;height:340px;object-fit:contain;margin-top:12px;cursor:zoom-in}img:active{position:fixed;inset:0;height:100%;margin:0;background:#fff}</style><h1>Screen sweep · ${rows.length} captures</h1>
 <p>${count} geometry findings · ${failed} capture errors · ${errors.length} budget, discovery or fixture errors</p>
 <p>Click to first visible change and last geometry change, followed by 200 ms of stability.
 CLS excludes recent input. Stability excludes continuously animated decorations marked aria-hidden. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
-<p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one.
+<p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one, recorded moves from every pass. The browser names at most five per shift.
 The gate compares the median of each group’s three per-pass peaks with its limit. Receipt measures action to confirmation.</p>
 <details><summary>Group medians (minimum–maximum) / limits</summary><table>${table}</table></details>
 <label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
@@ -149,7 +164,7 @@ async function capture(page:Page,target:Locator,ready:Screen["ready"],row:Result
   try {
     await target.click()
     await ready(page)
-    row.ms = await finish.evaluate(fn => fn())
+    Object.assign(row,await finish.evaluate(fn => fn()))
   } finally { await finish.dispose() }
   if (pass === 1) row.findings = await page.evaluate(detectGeometry)
 }
@@ -258,6 +273,7 @@ export async function runSweep(config:SweepConfig) {
         }
         row.samples ??= []
         row.samples.push(sample.ms)
+        row.moved = [...(pass > 1 ? row.moved ?? [] : []),...(sample.moved ?? []).map(line => "pass "+pass+" · "+line)]
       }
     }
     for (const row of rows) {

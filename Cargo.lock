@@ -2037,6 +2037,7 @@ dependencies = [
  "p256",
  "percent-encoding",
  "rsa",
+ "rustix",
  "rustls",
  "schemars 1.2.3",
  "serde",

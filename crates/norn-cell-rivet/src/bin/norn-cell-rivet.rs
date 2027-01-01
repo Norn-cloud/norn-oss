@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use axum::serve::ListenerExt as _;
 use norn_api::http_server::install_post_quantum_tls_provider;
 use norn_api::live::HeldBudget;
-use norn_cell_rivet::actor::{install_live_updates, install_resolver};
+use norn_cell_rivet::actor::{install_live_updates, install_pseudonym_secret, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::home::{HomeTrust, install_home_trust};
@@ -52,6 +52,16 @@ async fn shutdown_signal() {
     {
         let _ctrl_c = tokio::signal::ctrl_c().await;
     }
+}
+
+fn read_pseudonym_secret() -> Result<bool> {
+    let Some(path) = std::env::var_os("NORN_PSEUDONYM_SECRET_FILE") else {
+        return Ok(false);
+    };
+    let secret = norn_api::pseudonym_secret::PseudonymSecret::read(path.as_ref())
+        .map_err(anyhow::Error::msg)?;
+    install_pseudonym_secret(secret);
+    Ok(true)
 }
 
 #[tokio::main]
@@ -108,6 +118,7 @@ async fn main() -> Result<()> {
     .map_err(anyhow::Error::msg)?;
     install_live_updates(live_updates);
     let live_cache_bytes = live_cache()?;
+    let pseudonym_masks = read_pseudonym_secret()?;
     let shutdown = CancellationToken::new();
     let (probe, status) = tokio::sync::watch::channel(None);
     let router = Arc::new(
@@ -125,7 +136,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, live_updates, live_cache_bytes, warning, unused_key, unused_git, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, live_cache_bytes, pseudonym_masks, warning, unused_key, unused_git, "norn-cell-rivet serving");
     let routing = axum::serve(listener.tap_io(send_at_once), app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }

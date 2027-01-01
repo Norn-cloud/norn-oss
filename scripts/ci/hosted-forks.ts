@@ -59,6 +59,7 @@ const Order = Schema.Struct({
   values: Schema.Struct({ status: Schema.optional(Schema.String), note: Schema.optional(Schema.String) }),
 })
 const Refusal = Schema.Struct({ code: Schema.String })
+const Stored = Schema.Struct({ rows: Schema.Array(Schema.Struct({ action: Schema.String })) })
 
 interface Answer {
   readonly status: number
@@ -195,6 +196,7 @@ function desk(lab: Lab) {
     NORN_DEV_TOKEN: token,
     NORN_HOME_KEYS: key,
     NORN_HOME_ENFORCED: "true",
+    _RIVET_TEST_INSPECTOR_TOKEN: token,
   })
 
   const ok = (what: string, held: boolean, shown?: unknown): Effect.Effect<void, ScriptError> =>
@@ -260,6 +262,15 @@ function desk(lab: Lab) {
       if (answered.status !== 200) return yield* Effect.fail(refused(JSON.stringify(answered)))
       return yield* shaped(Schema.decodeUnknownEffect(Home)(answered.body))
     })
+  const wakes = (actor: string) =>
+    Effect.gen(function* () {
+      const answered = yield* inside(actor, "/inspector/database/rows?table=_rivet_schedule_events", {
+        headers: { authorization: `Bearer ${token}` },
+      })
+      if (answered.status !== 200) return yield* Effect.fail(refused(JSON.stringify(answered)))
+      const { rows } = yield* shaped(Schema.decodeUnknownEffect(Stored)(answered.body))
+      return rows.filter(row => row.action === "norn.wake").length
+    })
   const standsAs = (actor: string, standing: string) =>
     Effect.map(probe(actor), seen => seen.standing === standing && seen)
   const requested = (source: string, fork: string) => {
@@ -285,7 +296,7 @@ function desk(lab: Lab) {
   const runnerBin = join(lab.bin, "norn-cell-rivet")
   return {
     web, person, settings, watching, homesBin, prepare, engineEnv, runnerEnv, ok, homes, told, toldFork, list,
-    rivet, actors, copy, main, act, order, inside, probe, standsAs, requested,
+    rivet, actors, copy, main, act, order, inside, probe, wakes, standsAs, requested,
     runner: (env: EnvMap) => start(lab, "runner", runnerBin, env),
     refusedRunner: (env: EnvMap) => bounded(runAsyncCapture([runnerBin], { env }), 10),
     passed: () => checks,
@@ -344,9 +355,13 @@ function forksOnce(d: Desk): Effect.Effect<Made, AppError> {
   return Effect.gen(function* () {
     const source = (yield* d.actors).find(actor => !actor.forked_from)?.actor_id ?? ""
     const atFork = (yield* d.probe(source)).commits ?? 0
+    const before = yield* d.wakes(source)
     const first = world()
     const made = yield* d.toldFork("fork", CELL, first, "operator-1")
     const actor = made.forkActorId ?? ""
+    const held = { before, after: yield* d.wakes(source), fork: yield* d.wakes(actor) }
+    yield* d.ok("main holds its wake and both backups when it is forked", before === 3 && held.after === 3, held)
+    yield* d.ok("the fork holds no wake", held.fork === 0, held)
     yield* d.ok("a fork becomes ready", made.stage === "ready" && actor !== "", made)
     const again = yield* d.toldFork("fork", CELL, first, "operator-1")
     yield* d.ok("asking again returns the same fork", again.forkActorId === actor, again)
@@ -436,6 +451,8 @@ function timersStayHome(d: Desk, { actor, atFork }: Made, due: number): Effect.E
     yield* Effect.sleep(4000)
     const quiet = yield* d.probe(actor)
     yield* d.ok("the same timer never fires in the fork", quiet.commits === atFork, quiet)
+    const left = yield* d.wakes(actor)
+    yield* d.ok("the fork still holds no wake", left === 0, left)
   })
 }
 

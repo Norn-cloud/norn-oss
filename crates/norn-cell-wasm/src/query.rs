@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_checker::ifc::v2::row_projection::matches_filter;
+use norn_checker::ifc::v2::row_projection_core::{RowField, project_row};
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::v2::label::LabelSet;
-use norn_ir::{MarkingId, ObjectTypeName, RuntimeObject, RuntimeValue};
+use norn_ir::{MarkingId, ObjectTypeName, RuntimeObject};
 use norn_kernel::FactKey;
 use serde::{Deserialize, Serialize};
 
@@ -84,7 +86,7 @@ pub(crate) fn answer(
             return false;
         }
         if let Some(mut shown) = visible(defs, row, &clearance_label)
-            && matches(&shown, &query.filter)
+            && matches_filter(&query.filter, |name| shown.values.get(name))
         {
             if let Some(select) = &query.select {
                 shown.values.retain(|name, _| select.contains(name));
@@ -115,12 +117,6 @@ pub(crate) fn answer(
     }
 }
 
-fn matches(row: &QueryRow, filter: &RuntimeObject) -> bool {
-    filter
-        .iter()
-        .all(|(name, want)| row.values.get(name).unwrap_or(&RuntimeValue::Null) == want)
-}
-
 fn markings_flow<I>(catalog: &LabelCatalog, markings: I, clearance: &LabelSet) -> bool
 where
     I: IntoIterator<Item = MarkingId>,
@@ -132,28 +128,31 @@ where
 }
 
 fn visible(defs: &Definitions, row: &Row, clearance: &LabelSet) -> Option<QueryRow> {
-    let runtime_cleared = |property: &str| {
-        row.markings.get(property).is_some_and(|marked| {
-            markings_flow(
-                &defs.catalog,
-                marked.iter().cloned().map(MarkingId),
-                clearance,
-            )
-        })
-    };
-    let static_cleared = |property: &str| {
-        defs.properties
-            .get(&(row.object_type.clone(), property.to_owned()))
-            .is_none_or(|ids| {
-                defs.catalog
-                    .label(ids)
-                    .is_ok_and(|required| defs.catalog.flows_to(&required, clearance))
-            })
-    };
-    let values = row.values.as_ref().filter(|_| runtime_cleared(""))?;
-    let values = values
+    let values = row
+        .values
+        .as_ref()
+        .filter(|_| row_is_cleared(defs, row, clearance))?;
+    let fields: Vec<_> = values
         .iter()
-        .filter(|(name, _)| runtime_cleared(name.as_str()) && static_cleared(name.as_str()))
+        .map(|(name, value)| {
+            let property = (row.object_type.clone(), name.clone());
+            let declared = defs.properties.get(&property).into_iter().flatten();
+            RowField {
+                key: name,
+                value,
+                markings: row.markings.get(name).map(|marked| {
+                    let marked = marked.iter().map(String::as_str);
+                    marked.chain(declared.map(MarkingId::as_str)).collect()
+                }),
+            }
+        })
+        .collect();
+    let permits = |id: &&str| {
+        let marking = MarkingId((*id).to_owned());
+        markings_flow(&defs.catalog, [marking], clearance)
+    };
+    let values = project_row(&fields, permits)
+        .into_iter()
         .map(|(name, value)| {
             let shown = defs
                 .types

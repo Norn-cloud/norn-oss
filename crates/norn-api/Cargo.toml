@@ -13,7 +13,7 @@ path = "tests/suites.rs"
 
 [features]
 default = []
-http-server = ["dep:tokio", "dep:ureq", "dep:rustls", "dep:flate2"]
+http-server = ["dep:tokio", "dep:ureq", "dep:rustls", "dep:flate2", "dep:rustix"]
 native = ["norn-cell/native", "http-server"]
 datafusion = ["dep:norn-olap-datafusion"]
 # Trusted local-fixture intake and review assertions for `norn test` only.
@@ -55,6 +55,10 @@ tempfile = { version = "3.27.0", optional = true }
 tokio = { version = "1.48.0", features = ["macros", "net", "rt-multi-thread", "sync", "time"], optional = true }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# No-follow opens and the owner check of secret files.
+rustix = { version = "1.1.4", features = ["fs", "process"], optional = true }
 
 # Native SQLite for this crate's own tests only: a host links the cell engine
 # it brings (NativeEngine or Rivet's).
