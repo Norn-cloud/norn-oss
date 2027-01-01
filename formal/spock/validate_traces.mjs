@@ -215,7 +215,7 @@ function generatedControls(bin, protocol) {
   const bfsReport = JSON.parse(bfs.stdout);
   const covReport = JSON.parse(cov.stdout);
   const expectedActions = new Set(bfsReport.covered_actions);
-  assert.equal(expectedActions.size + 1, bfsReport.total_leaf_actions, protocol + ": incomplete action coverage");
+  assert.equal(expectedActions.size, bfsReport.total_leaf_actions, protocol + ": incomplete action coverage");
   const toSteps = (events) => events.slice(1).map(({ action, args }) => ({ action: action.replace(/^State::/, ""), args: args ?? [] }));
   const candidates = [];
   for (const { events } of bfsReport.traces) {
