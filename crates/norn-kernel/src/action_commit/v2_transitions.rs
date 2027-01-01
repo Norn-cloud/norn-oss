@@ -78,14 +78,19 @@ pub(super) fn transitions<X>(
         let to = match stored_state(catalog, row, (Some(after), property)) {
             Some(to) => to,
             None if from.is_none() && unset => {
-                match (row.state.exists(), lifecycle.initial.as_slice()) {
-                    (false, [only]) => {
-                        after.insert(property.to_owned(), RuntimeValue::String(only.clone()));
-                        only.clone()
-                    }
-                    (true, _) | (false, []) => continue,
-                    (false, _) => return Err(refused(None)),
+                if row.state.exists() || lifecycle.initial.is_empty() {
+                    continue;
                 }
+                let stated = catalog
+                    .default_state(&row.key.object_type, property)
+                    .filter(|state| lifecycle.initial.contains(state));
+                let only = match lifecycle.initial.as_slice() {
+                    [only] => Some(only.clone()),
+                    _ => None,
+                };
+                let first = stated.or(only).ok_or_else(|| refused(None))?;
+                after.insert(property.to_owned(), RuntimeValue::String(first.clone()));
+                first
             }
             None => return Err(refused(None)),
         };

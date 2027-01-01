@@ -520,3 +520,39 @@ fn a_rule_that_cannot_be_read_is_named_at_the_type_or_the_one_below() {
         an_unread_rule_is_named_once(bound, in_base, part);
     });
 }
+
+fn with_stages(tree: &Tree) -> Vec<ArtifactEnvelope> {
+    let staged = |artifact: ArtifactEnvelope| -> ArtifactEnvelope {
+        let mut held = serde_json::to_value(artifact).expect("artifact");
+        let stated = held.pointer_mut("/payload/interface");
+        if let Some(stated) = stated {
+            let name = stated["name"].as_str().expect("name");
+            let stage = name.replace("sample.", "stage_").to_lowercase();
+            stated["lifecycles"] = json!([{"property": stage, "initial": ["open"],
+                "terminal": ["closed"],
+                "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]}]);
+        }
+        serde_json::from_value(held).expect("artifact")
+    };
+    artifacts(tree).into_iter().map(staged).collect()
+}
+
+#[test]
+fn a_type_has_the_lifecycles_of_every_interface_it_reaches() {
+    hegel(80, |tc| each_type_has_the_lifecycles_above_it(&tc));
+}
+
+fn each_type_has_the_lifecycles_above_it(tc: &TestCase) {
+    let tree = tree(tc);
+    let artifacts = with_stages(&tree);
+    let rules = RuleContracts::readable(&artifacts);
+    for (of, name) in TYPES.iter().enumerate() {
+        let reached = reached(&tree, of);
+        for (at, interface) in INTERFACES.iter().enumerate() {
+            let stage = interface.replace("sample.", "stage_").to_lowercase();
+            let found = rules.inherits_lifecycle(&ObjectTypeName((*name).to_owned()), &stage);
+            let expected = reached.contains(&at) && !tree.missing.contains(&at);
+            assert_eq!(found, expected, "{name} {interface} {tree:?}");
+        }
+    }
+}

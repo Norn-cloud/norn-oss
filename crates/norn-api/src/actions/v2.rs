@@ -404,15 +404,7 @@ fn declares_change_rules(envelope: &Value) -> bool {
             };
             set(root.get("immutable"))
                 || each("properties").any(|property| set(property.get("immutableAfterCreate")))
-                || each("lifecycles").any(|lifecycle| {
-                    let states = lifecycle.get("immutable").and_then(Value::as_array);
-                    let has_states = each("properties").any(|property| {
-                        property.get("id") == lifecycle.get("property")
-                            && property.pointer("/type/kind").and_then(Value::as_str)
-                                == Some("enum")
-                    });
-                    !has_states || states.is_some_and(|states| !states.is_empty())
-                })
+                || each("lifecycles").next().is_some()
         })
 }
 

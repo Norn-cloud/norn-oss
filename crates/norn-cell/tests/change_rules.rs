@@ -599,6 +599,59 @@ fn owning(rule: Rule, marked: Marked) -> Vec<Value> {
 }
 
 #[test]
+fn a_new_record_starts_in_the_state_its_type_gives_it() -> TestResult {
+    let starts = [
+        (vec!["open"], None, Some("open")),
+        (vec!["open"], Some("open"), Some("open")),
+        (vec!["open", "closed"], None, None),
+        (vec!["open", "closed"], Some("open"), Some("open")),
+        (vec!["open", "closed"], Some("closed"), Some("closed")),
+    ];
+    let domain = starts
+        .into_iter()
+        .flat_map(|start| [Declared::Own, Declared::Interface].map(|at| (start.clone(), at)));
+    check_oracle(domain, |((initial, default, expected), declared)| {
+        let mut entities = ruled(BIN, (Rule::Open, declared), Marked::default(), &[]);
+        for entity in &mut entities {
+            for stated in ["/objectType", "/interface"] {
+                let place = format!("{stated}/lifecycles/0");
+                if let Some(lifecycle) = entity.pointer_mut(&place) {
+                    lifecycle["initial"] = json!(initial);
+                }
+            }
+            let phase = entity.pointer_mut("/objectType/properties/2");
+            if let (Some(phase), Some(default)) = (phase, default) {
+                phase["default"] = json!(default);
+            }
+        }
+        let definitions = with_markings(entities);
+        let mut action = saving(
+            Named {
+                note: Some(1),
+                held: Some("first"),
+                phase: None,
+            },
+            false,
+        )?;
+        action["extensions"][V2_EXTENSION_SLOT]["action"]["contract"]["bindings"][0]["mode"] =
+            json!("produce");
+        let mut cell = stocked(&definitions, &[], Vec::new())?;
+        let policy = policy_of(&definitions)?;
+        let given = json!({"qty": 1});
+        let asked = ask(&mut cell, &policy, (&action, false), ("bin", &given))?;
+        let [checked, saved] = asked.first;
+        let case = format!("{declared:?} {initial:?} {default:?} {saved:?}");
+        assert_eq!(checked, saved, "{case}");
+        let code = saved.as_ref().err().map(|(code, _)| code.as_str());
+        assert_eq!(code, expected.is_none().then_some(TRANSITION), "{case}");
+        let phase = kept(&cell, BIN, "bin", &["phase"])?;
+        let expected = expected.map(|state| BTreeMap::from([("phase".to_owned(), state.into())]));
+        assert_eq!(phase, expected, "{case}");
+        Ok(())
+    })
+}
+
+#[test]
 fn starting_one_lifecycle_tells_nothing_about_a_hidden_one() -> TestResult {
     check_oracle([false, true], |hidden| {
         let marked = Marked {

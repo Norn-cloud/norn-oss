@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::ObjectTypeName;
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{
     ConfidentialOutcome, ConfidentialOutcomeParse, IntegrityLevel, LabelExpr, LabelSet,
@@ -404,6 +405,14 @@ fn check_comparisons(
 }
 
 pub(super) fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bool {
+    let name = ObjectTypeName(object_type.to_owned());
+    world.rules.inherits_lifecycle(&name, property)
+        || std::iter::once(&name)
+            .chain(world.rules.ancestors(&name))
+            .any(|held| states_lifecycle(world, held.as_str(), property))
+}
+
+fn states_lifecycle(world: &World, object_type: &str, property: &str) -> bool {
     let Some(object) = world.objects.get(object_type) else {
         return false;
     };
