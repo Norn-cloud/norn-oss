@@ -541,7 +541,9 @@ sources = [
     "crates/norn-mc/src/compact.rs",
     "crates/norn-mc/src/explore.rs",
     "crates/norn-mc/src/liveness.rs",
+    "crates/norn-mc/src/memo.rs",
     "crates/norn-mc/src/model.rs",
+    "crates/norn-mc/src/packed.rs",
     "crates/norn-mc/src/state.rs",
     "crates/norn-mc/src/trace.rs",
 ]
