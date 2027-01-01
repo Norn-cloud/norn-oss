@@ -29,6 +29,7 @@ import {
   writeLine,
   writeStdout,
 } from "./lib/runtime.ts"
+import { CACHE_CREDENTIAL_KEYS } from "./task-env.ts"
 
 export function stripMbxIncompatibleRustflags(flags: string): string {
   const tokens = flags.trim().split(/\s+/).filter(Boolean)
@@ -226,6 +227,8 @@ export function runMoonGroup(argv: readonly string[]): Effect.Effect<number, App
         new ScriptError({ message: "NORN_CI_PROFILE must be auto, hosted, warm or local", exitCode: 2 }),
       )
     }
+
+    if (group === "core") for (const key of CACHE_CREDENTIAL_KEYS) delete env[key]
 
     yield* writeLine(
       `CI profile=${profile} group=${group} cpus=${cpus} moon_concurrency=${env.MOON_CONCURRENCY || "auto"} aux_jobs=${env.NORN_CI_AUX_JOBS || "8"}`,
