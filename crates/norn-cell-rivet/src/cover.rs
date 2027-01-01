@@ -15,8 +15,10 @@ impl<'a> Ready<'a> {
 }
 
 pub(crate) fn may_save(method: &str, path: &str) -> bool {
-    !matches!((method, path), ("POST", PROJECTIONS | FORK_ACCESS) | ("GET", ADMISSION))
-        && effect(method, path) != Some(RouteEffect::Reads)
+    !matches!(
+        (method, path),
+        ("POST", PROJECTIONS | FORK_ACCESS) | ("GET", ADMISSION)
+    ) && effect(method, path) != Some(RouteEffect::Reads)
 }
 
 pub(crate) fn ready(

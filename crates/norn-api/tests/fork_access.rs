@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use norn_api::fork_access::ForkAnswer;
+use norn_api::fork_access::{ForkAnswer, ForkQuestion};
 use norn_api::policy::LocalActor;
 use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest};
 use norn_cell::engine::NativeEngine;
@@ -81,7 +81,10 @@ type Cell = CellRuntime<NativeEngine>;
 fn through(main: &Cell, fork: &Cell, role: &str, request: &HttpRequest) -> (u16, Value) {
     let person = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
     let answered = fork.ask_for_fork(request, "nonce").and_then(|question| {
-        let text = serde_json::to_string(&main.answer_fork(&question, Some(&person))?)
+        let sent = serde_json::to_string(&question).map_err(norn_api::refusal::Refusal::host)?;
+        let text = serde_json::to_string(
+            &main.answer_fork(&ForkQuestion::read(&sent)?, Some(&person))?,
+        )
             .map_err(norn_api::refusal::Refusal::host)?;
         let answer: ForkAnswer =
             serde_json::from_str(&text).map_err(norn_api::refusal::Refusal::host)?;

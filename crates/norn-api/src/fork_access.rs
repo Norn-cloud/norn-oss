@@ -27,7 +27,7 @@ pub const MAX_LISTED: usize = 20_000;
 const QUESTION_DOMAIN: &[u8] = b"norn.fork.question/1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, tag = "kind")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[doc = "`pub enum ForkOperation`"]
 pub enum ForkOperation {
     #[doc = "`Read`"]

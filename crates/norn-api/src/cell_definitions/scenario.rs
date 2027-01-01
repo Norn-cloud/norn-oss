@@ -25,6 +25,7 @@ impl Candidate {
             disclosure_catalog: self.disclosure_catalog.as_ref(),
             snapshot: None,
             members: Members::default(),
+            by: None,
         }
     }
 }
