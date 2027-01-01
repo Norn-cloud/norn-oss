@@ -16,8 +16,9 @@ use rivetkit::action::Raw;
 use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::runtime::Handle;
 
-use crate::alarm::{Alarm, Arming, WAKE_ACTION, next_known};
+use crate::alarm::{Alarm, Arming, Covered, WAKE_ACTION, next_known};
 use crate::config::parse_scope_pair;
 use crate::live::{Live, follow};
 use crate::thread::{CellThread, global_ingress_budget};
@@ -112,11 +113,7 @@ impl Actor for CellActor {
 
     async fn create(ctx: &Ctx<Self>) -> Result<Self> {
         let resolver = resolver();
-        let cell = CellThread::spawn(
-            ctx.sql().clone(),
-            tokio::runtime::Handle::current(),
-            Arc::clone(&resolver),
-        )?;
+        let cell = CellThread::spawn(ctx.sql().clone(), Handle::current(), Arc::clone(&resolver))?;
         Ok(Self {
             cell,
             alarm: Arc::default(),
@@ -281,8 +278,7 @@ impl CellActor {
     }
 
     async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) -> bool {
-        let scope_json = json!([scope.org_id, scope.environment_id]).to_string();
-        let kept = self.alarm.keep_scope(ctx, &scope_json).await;
+        let kept = self.alarm.keep_scope(ctx, &stored_scope(scope)).await;
         if let Err(err) = &kept {
             tracing::warn!(error = %err, "failed persisting alarm scope");
         }
@@ -368,8 +364,14 @@ impl CellActor {
                 == Some(norn_api::route_table::RouteEffect::Commits);
         let live = self.live.clone().filter(|_| may_commit);
         let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
-        let announced = norn_api::route_table::installing(&http_req.method, &http_req.path)
-            .map(|_installs| self.cell.announce());
+        let installing =
+            norn_api::route_table::installing(&http_req.method, &http_req.path).is_some();
+        let announced = installing.then(|| self.cell.announce());
+        let (alarm, guard_ctx, guard_scope) =
+            (Arc::clone(&self.alarm), ctx.clone(), stored_scope(&scope));
+        let guard = may_commit.then_some(move |handle: &Handle| {
+            handle.block_on(alarm.guard(&guard_ctx, &guard_scope))
+        });
         let save = self.cell.call_as(
             announced,
             place.until_served(move |slot: &mut crate::thread::Slot| {
@@ -381,6 +383,7 @@ impl CellActor {
                     now,
                     is_mutating,
                     live.as_deref(),
+                    (installing, guard),
                 )
             }),
         );
@@ -435,6 +438,7 @@ pub(crate) fn runtime_on_slot(
             CellRuntime::open_engine(slot.open_engine(), scope, now, &packs, None)?
                 .with_pseudonym_secret(PSEUDONYMS.get()),
         );
+        slot.unasked = true;
     }
     let runtime = slot
         .runtime
@@ -469,6 +473,25 @@ fn next_timer_on(runtime: &CellRuntime<crate::engine::RivetEngine>, now: u64) ->
     next
 }
 
+fn answer(
+    runtime: &CellRuntime<crate::engine::RivetEngine>,
+    http_req: &HttpRequest,
+    actor: Option<&norn_api::LocalActor>,
+    _covered: Covered,
+) -> HttpResponse {
+    if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
+        runtime
+            .project_batch(http_req, actor)
+            .unwrap_or_else(|error| HttpResponse::refusal(&error))
+    } else if http_req.method == "GET" && http_req.path == crate::access::ADMISSION {
+        runtime
+            .admission(actor)
+            .unwrap_or_else(|error| HttpResponse::refusal(&error))
+    } else {
+        runtime.dispatch(http_req, actor)
+    }
+}
+
 fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
     (scope, failed_wakes): (CellScope, u32),
@@ -477,29 +500,34 @@ fn dispatch_on_slot(
     now: u64,
     is_mutating: bool,
     live: Option<&Live>,
+    (installing, guard): (bool, Option<impl FnOnce(&Handle) -> Result<Covered>>),
 ) -> (HttpResponse, Option<u64>) {
-    let opening = slot.runtime.is_none();
-    let runtime = match runtime_on_slot(slot, scope, now) {
-        Ok(runtime) => runtime,
-        Err(refusal) => return (HttpResponse::refusal(&refusal), None),
+    let handle = slot.handle.clone();
+    if let Err(refusal) = runtime_on_slot(slot, scope, now) {
+        return (HttpResponse::refusal(&refusal), None);
+    }
+    let opening = std::mem::take(&mut slot.unasked);
+    let Some(runtime) = slot.runtime.as_ref() else {
+        return (unavailable_response("cell unavailable"), None);
     };
     if opening {
         runtime.timers().resume(failed_wakes);
         let _looked = runtime.next_timer_wake();
     }
+    let covered = match guard {
+        Some(guard) if installing || runtime.needs_timers().unwrap_or(true) => guard(&handle),
+        Some(_) | None => Ok(Covered::without_timers()),
+    };
+    let covered = match covered {
+        Ok(covered) => covered,
+        Err(error) => {
+            tracing::warn!(%error, "refused a save: the wake that covers its timers isn't stored");
+            return (unarmed_response(), None);
+        }
+    };
     let writer = actor.map(|actor| actor.user_id.as_str());
     let resp = waking(live, runtime, writer, |runtime| {
-        if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
-            runtime
-                .project_batch(http_req, actor)
-                .unwrap_or_else(|error| HttpResponse::refusal(&error))
-        } else if http_req.method == "GET" && http_req.path == crate::access::ADMISSION {
-            runtime
-                .admission(actor)
-                .unwrap_or_else(|error| HttpResponse::refusal(&error))
-        } else {
-            runtime.dispatch(http_req, actor)
-        }
+        answer(runtime, http_req, actor, covered)
     });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
         next_timer_on(runtime, now)
@@ -545,6 +573,24 @@ fn overloaded_response(message: &str) -> Response {
         })
         .to_string(),
     ))
+}
+
+fn unarmed_response() -> HttpResponse {
+    HttpResponse::json(
+        503,
+        json!({
+            "format": "norn/refusal@2",
+            "code": "host.unavailable",
+            "message": "the wake for this cell's timers could not be stored",
+            "explanation": "nothing was saved; send the same request again",
+            "retryable": true,
+        })
+        .to_string(),
+    )
+}
+
+fn stored_scope(scope: &CellScope) -> String {
+    json!([scope.org_id, scope.environment_id]).to_string()
 }
 
 fn unavailable_response(message: &str) -> HttpResponse {

@@ -328,6 +328,10 @@ impl AlarmHost for Model {
         Ok(())
     }
 
+    async fn keep_scope(&self, _scope: &str) -> Result<()> {
+        self.0.database().await
+    }
+
     fn wake_at(&self, at: i64) -> Result<()> {
         let now = self.0.time();
         let mut facts = self.0.facts();

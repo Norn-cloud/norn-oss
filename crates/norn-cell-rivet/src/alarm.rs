@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod kill_laws;
 mod known;
 #[cfg(test)]
 mod laws;
@@ -20,6 +22,7 @@ const EARLY_MS: i64 = 0;
 const RETRY_FIRST_MS: i64 = 2_000;
 const RETRY_MAX_MS: i64 = 60_000;
 const LATE_MS: i64 = 5_000;
+const GUARD_MS: i64 = 60_000;
 const WATCH_WAIT: Duration = Duration::from_secs(3);
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS _norn_host_alarm (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL, retries INTEGER NOT NULL, generation INTEGER NOT NULL);
@@ -43,6 +46,7 @@ struct Row {
 struct Armed {
     at: i64,
     generation: i64,
+    kept: bool,
 }
 
 const fn can_skip_resync(armed: Option<Armed>, row: Row, now: i64) -> bool {
@@ -64,6 +68,7 @@ trait AlarmHost: AlarmSchedule + Send {
     async fn write(&self, at: i64, retries: i64) -> Result<i64>;
     async fn clear(&self) -> Result<bool>;
     async fn disarm(&self) -> Result<()>;
+    async fn keep_scope(&self, scope: &str) -> Result<()>;
     fn wake_at(&self, at: i64) -> Result<()>;
 }
 
@@ -124,6 +129,18 @@ impl<A: Actor> AlarmHost for RivetHost<A> {
         disarm(&self.ctx, None).await
     }
 
+    async fn keep_scope(&self, scope: &str) -> Result<()> {
+        self.tables.ensure(self.ctx.sql()).await?;
+        self.ctx
+            .sql()
+            .run(
+                "INSERT INTO _norn_host_scope (id, scope) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET scope = excluded.scope",
+                Some(vec![BindParam::Text(scope.to_owned())]),
+            )
+            .await?;
+        Ok(())
+    }
+
     fn wake_at(&self, at: i64) -> Result<()> {
         self.ctx.set_alarm(Some(at))
     }
@@ -144,6 +161,16 @@ pub struct Alarm {
 impl Drop for Alarm {
     fn drop(&mut self) {
         self.stop.cancel();
+    }
+}
+
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct Covered(());
+
+impl Covered {
+    pub(crate) const fn without_timers() -> Self {
+        Self(())
     }
 }
 
@@ -459,6 +486,7 @@ impl Alarm {
         *armed = Some(Armed {
             at: row.at,
             generation: row.generation,
+            kept: false,
         });
         Ok(())
     }
@@ -490,6 +518,7 @@ impl Alarm {
             *armed = Some(Armed {
                 at: row.at,
                 generation: row.generation,
+                kept: armed.is_some_and(|cur| cur.kept),
             });
             return Ok(());
         }
@@ -526,6 +555,44 @@ impl Alarm {
         Self::arm_row(&mut armed, row, host).await?;
         step.done();
         Ok(())
+    }
+
+    pub(crate) async fn guard<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<Covered> {
+        self.guard_on(&self.host(ctx), scope).await
+    }
+
+    async fn guard_on(&self, host: &impl AlarmHost, scope: &str) -> Result<Covered> {
+        let step = Step::begin(&self.known);
+        let mut armed = self.lock.lock().await;
+        let now = host.now();
+        let latest = now.saturating_add(GUARD_MS);
+        let covers = |cur: &Armed| cur.kept && cur.at > now && cur.at <= latest;
+        if !armed.as_ref().is_some_and(covers) {
+            let row = match host.row().await? {
+                Some(row) if row.at <= latest => row,
+                row => {
+                    let retries = row.map_or(0, |row| row.retries);
+                    Row {
+                        at: latest,
+                        retries,
+                        generation: host.write(latest, retries).await?,
+                    }
+                }
+            };
+            self.known.set_due(Some(row.at));
+            if row.at > now || self.known.waking() {
+                Self::maybe_skip_earliest(&mut armed, row, host).await?;
+            } else {
+                Self::arm_row(&mut armed, row, host).await?;
+            }
+            host.keep_scope(scope).await?;
+            if let Some(cur) = armed.as_mut() {
+                cur.kept = true;
+            }
+        }
+        self.request(latest);
+        step.done();
+        Ok(Covered(()))
     }
 
     #[doc = "`pub async fn prepare(&self, db: &SqliteDb) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
@@ -768,14 +835,7 @@ impl Alarm {
     #[doc = "`pub async fn keep_scope<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn keep_scope<A: Actor>(&self, ctx: &Ctx<A>, scope: &str) -> Result<()> {
         let _held = self.lock.lock().await;
-        self.tables.ensure(ctx.sql()).await?;
-        ctx.sql()
-            .run(
-                "INSERT INTO _norn_host_scope (id, scope) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET scope = excluded.scope",
-                Some(vec![BindParam::Text(scope.to_owned())]),
-            )
-            .await?;
-        Ok(())
+        self.host(ctx).keep_scope(scope).await
     }
 
     #[doc = "`pub async fn forget_scope<A: Actor>(&self, ctx: &Ctx<A>) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
@@ -983,14 +1043,17 @@ mod tests {
             Some(Armed {
                 at: 100,
                 generation: 1,
+                kept: false,
             }),
             Some(Armed {
                 at: 200,
                 generation: 1,
+                kept: false,
             }),
             Some(Armed {
                 at: 300,
                 generation: 1,
+                kept: false,
             }),
         ];
         let rows = [

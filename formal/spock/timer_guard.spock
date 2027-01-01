@@ -1,0 +1,208 @@
+const GUARD: Int;
+const RETRY: Int;
+const LAST: Int;
+const END: Int;
+const SAVES: Int;
+const KILLS: Int;
+const PROMPT: Bool;
+const NO_GUARD: Bool;
+const ROW_ONLY: Bool;
+const GUARD_AFTER_SAVE: Bool;
+const GUARD_BEFORE_QUEUE: Bool;
+const SKIP_UNASKED: Bool;
+const FINISH_FORGETS: Bool;
+const SAVE_UNRECEIVED: Bool;
+const LATE_GUARD: Bool;
+
+type Save = | Idle | Stored | Pushed | Covered | Saved
+type Wake = | Quiet | Fired | Claimed | Turned
+type Timer = | Absent | Waiting | Done
+
+struct State {
+    now: Int,
+    alive: Bool,
+    kills: Int,
+    saves: Int,
+    save: Save,
+    wake: Wake,
+    timer: Timer,
+    due: Int,
+    saved: Int,
+    tried: Int,
+    effects: Int,
+    row: Int,
+    event: Int,
+    queued: Int,
+    sent: Bool,
+    engine: Int,
+    asked: Int,
+    next: Int,
+}
+
+fn larger(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+fn sooner(a: Int, b: Int) -> Int {
+    if a < 0 { b } else if b < 0 || a < b { a } else { b }
+}
+fn least(a: Int, b: Int) -> Int { if a < b { a } else { b } }
+
+impl State {
+    action init() -> State {
+        State { now: 0, alive: true, kills: 0, saves: 0, save: Idle, wake: Quiet,
+            timer: Absent, due: 0, saved: 0, tried: 0, effects: 0, row: -1, event: -1,
+            queued: -1, sent: false, engine: -1, asked: -1, next: -1 }
+    }
+    fn alarm_free(self) -> Bool { self.save != Stored && self.save != Pushed }
+    fn thread_free(self) -> Bool { self.save == Idle || self.save == Saved || (GUARD_BEFORE_QUEUE && self.save == Covered) }
+    fn guard_at(self) -> Int { self.now + (if LATE_GUARD { GUARD + GUARD } else { GUARD }) }
+    fn covered_by_row(self) -> Bool { self.row >= 0 && self.row <= self.guard_at() }
+
+    action guard_row(self) -> State {
+        require self.alive && !NO_GUARD && !GUARD_AFTER_SAVE;
+        require self.save == Idle && self.saves < SAVES && self.timer != Waiting;
+        require self.now <= LAST;
+        let at = self.guard_at();
+        if self.covered_by_row() {
+            Self { ..self, save: if self.sent { Pushed } else { Covered },
+                asked: if SKIP_UNASKED { self.asked } else { sooner(self.asked, at) } }
+        } else {
+            Self { ..self, row: at, save: Stored, asked: sooner(self.asked, at) }
+        }
+    }
+    action guard_push(self) -> State {
+        require self.alive && self.save == Stored;
+        if ROW_ONLY { Self { ..self, save: Covered } }
+        else { Self { ..self, event: self.row, queued: self.row, sent: true,
+            save: if SAVE_UNRECEIVED { Covered } else { Pushed } } }
+    }
+    action guard_kept(self) -> State {
+        require self.alive && self.save == Pushed;
+        Self { ..self, engine: if self.sent { self.queued } else { self.engine }, sent: false, save: Covered }
+    }
+    action commit(self, wait: Int) -> State {
+        require self.alive && self.saves < SAVES && self.timer != Waiting && self.now <= LAST + 1;
+        require self.save == Covered || ((NO_GUARD || GUARD_AFTER_SAVE) && self.save == Idle);
+        Self { ..self, timer: Waiting, due: self.now + wait, saved: self.now,
+            saves: self.saves + 1, save: Saved }
+    }
+    action arm(self) -> State {
+        require self.alive && self.save == Saved;
+        let wanted = if GUARD_AFTER_SAVE { least(self.due, self.guard_at()) } else { self.due };
+        let asked = sooner(self.asked, wanted);
+        if self.timer != Waiting { Self { ..self, save: Idle } }
+        else if self.row >= 0 && self.row <= wanted { Self { ..self, save: Idle, asked: asked } }
+        else { Self { ..self, row: wanted, event: wanted, queued: wanted, sent: true, save: Idle, asked: asked } }
+    }
+    action receive(self) -> State {
+        require self.alive && self.sent;
+        Self { ..self, engine: self.queued, sent: false }
+    }
+    action fire(self) -> State {
+        require self.alive && self.wake == Quiet && self.event >= 0 && self.event <= self.now;
+        Self { ..self, event: -1, wake: Fired }
+    }
+    action claim(self) -> State {
+        require self.alive && self.wake == Fired && self.alarm_free();
+        if self.row < 0 { Self { ..self, wake: Quiet } }
+        else if self.row > self.now { Self { ..self, wake: Quiet, event: self.row, queued: self.row, sent: true } }
+        else {
+            let at = self.now + RETRY;
+            Self { ..self, row: at, event: at, queued: at, sent: true, asked: -1, tried: self.now, wake: Claimed }
+        }
+    }
+    action turn(self) -> State {
+        require self.alive && self.wake == Claimed && self.thread_free();
+        let ran = self.timer == Waiting && self.due <= self.now;
+        Self { ..self, wake: Turned,
+            effects: if ran { self.effects + 1 } else { self.effects },
+            timer: if ran { Done } else { self.timer },
+            next: if self.timer == Waiting && !ran { self.due } else { -1 } }
+    }
+    action finish(self) -> State {
+        require self.alive && self.wake == Turned && self.alarm_free();
+        let at = if FINISH_FORGETS { self.next } else { sooner(self.next, self.asked) };
+        Self { ..self, row: at, event: at, queued: at, sent: true, asked: -1, next: -1, wake: Quiet }
+    }
+    action kill(self) -> State {
+        require self.alive && self.kills < KILLS;
+        Self { ..self, alive: false, kills: self.kills + 1, save: Idle, wake: Quiet,
+            sent: false, queued: -1, event: -1, asked: -1, next: -1 }
+    }
+    action restart(self) -> State {
+        require !self.alive && self.engine >= 0 && self.engine <= self.now;
+        Self { ..self, alive: true, event: self.row, queued: self.row, sent: self.row >= 0 }
+    }
+    fn busy(self) -> Bool {
+        if self.alive { self.wake != Quiet || (self.event >= 0 && self.event <= self.now) }
+        else { self.engine >= 0 && self.engine <= self.now }
+    }
+    action tick(self) -> State {
+        require self.now < END && (!PROMPT || !self.busy());
+        Self { ..self, now: self.now + 1 }
+    }
+    action next(self) -> State {
+        any { self.guard_row(), self.guard_push(), self.guard_kept(), any wait: 0..=3 { self.commit(wait) },
+            self.arm(), self.receive(), self.fire(), self.claim(), self.turn(), self.finish(),
+            self.kill(), self.restart(), self.tick() }
+    }
+
+    fn covered(self) -> Bool {
+        (!self.alive && self.timer == Waiting) ==> (self.engine >= 0
+            && self.engine <= larger(self.due, larger(self.saved + GUARD, self.tried + RETRY)))
+    }
+    fn ran_once(self) -> Bool { self.effects <= self.saves }
+    fn never_early(self, n: State) -> Bool {
+        n.effects > self.effects ==> (self.timer == Waiting && self.due <= self.now)
+    }
+    fn killed_then_ran() -> Temporal { possibly(fn(s: State) { s.kills == 1 && s.effects == 1 && s.alive }) }
+    fn woken_for_nothing() -> Temporal { possibly(fn(s: State) { s.wake == Turned && s.saves == 0 }) }
+    fn delivered() -> Temporal {
+        leads_to(fn(s: State) { s.timer == Waiting }, fn(s: State) { s.timer != Waiting })
+    }
+}
+model timer_guard {
+    const GUARD = 2;
+    const RETRY = 1;
+    const LAST = 3;
+    const END = 10;
+    const SAVES = 2;
+    const KILLS = 2;
+    const PROMPT = false;
+    const NO_GUARD = false;
+    const ROW_ONLY = false;
+    const GUARD_AFTER_SAVE = false;
+    const GUARD_BEFORE_QUEUE = false;
+    const SKIP_UNASKED = false;
+    const FINISH_FORGETS = false;
+    const SAVE_UNRECEIVED = false;
+    const LATE_GUARD = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::covered, State::ran_once];
+    step_properties = [State::never_early];
+    deadlock = false;
+}
+model fair_restart {
+    ..timer_guard;
+    const SAVES = 1;
+    const KILLS = 1;
+    const PROMPT = true;
+    const LAST = 1;
+    const END = 8;
+    fairness = [weakly_fair(State::arm), weakly_fair(State::receive), weakly_fair(State::fire),
+        weakly_fair(State::claim), weakly_fair(State::turn), weakly_fair(State::finish),
+        weakly_fair(State::guard_push), weakly_fair(State::guard_kept),
+        weakly_fair(State::restart), weakly_fair(State::tick)];
+    properties = [State::delivered];
+}
+model guard_paths {
+    ..timer_guard;
+    properties = [State::killed_then_ran, State::woken_for_nothing];
+}
+model no_guard { ..timer_guard; const NO_GUARD = true; expect = invariant(State::covered); }
+model row_only { ..timer_guard; const ROW_ONLY = true; expect = invariant(State::covered); }
+model guard_after_save { ..timer_guard; const GUARD_AFTER_SAVE = true; expect = invariant(State::covered); }
+model guard_before_queue { ..timer_guard; const GUARD_BEFORE_QUEUE = true; expect = invariant(State::covered); }
+model skip_unasked { ..timer_guard; const SKIP_UNASKED = true; expect = invariant(State::covered); }
+model finish_forgets { ..timer_guard; const FINISH_FORGETS = true; expect = invariant(State::covered); }
+model save_unreceived { ..timer_guard; const SAVE_UNRECEIVED = true; expect = invariant(State::covered); }
+model late_guard { ..timer_guard; const LATE_GUARD = true; expect = invariant(State::covered); }
