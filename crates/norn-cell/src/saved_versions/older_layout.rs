@@ -129,20 +129,26 @@ pub fn convert_store_with(
         moving.removed_with_sidecars(&beside(path, ending))?;
     }
     after(ConversionStep::Locked)?;
-    let backup = moving.back_up(&from, path, &stamp)?;
-    after(ConversionStep::BackedUp)?;
-    let next = beside(path, ".converting-22");
-    let refused = |error| {
-        for copy in [&next, &backup] {
+    let without = |copies: &[&Path], error| {
+        for copy in copies {
             let _removed = moving.removed_with_sidecars(copy);
         }
         error
     };
+    let partial = beside(path, ".before-22.partial");
+    let backup = moving
+        .back_up(&from, path, &stamp)
+        .map_err(|error| without(&[&partial], error))?;
+    after(ConversionStep::BackedUp)?;
+    let next = beside(path, ".converting-22");
+    let refused = |error| without(&[&next, &backup], error);
     let versions = moving.build(&from, &next).map_err(refused)?;
     after(ConversionStep::Built)?;
-    moving.compare(&from, &next).map_err(refused)?;
-    rights_of(path, &next).map_err(|error| failed(&error))?;
-    moving.synced(&next)?;
+    moving
+        .compare(&from, &next)
+        .and_then(|()| rights_of(path, &next).map_err(|error| failed(&error)))
+        .and_then(|()| moving.synced(&next))
+        .map_err(refused)?;
     after(ConversionStep::Compared)?;
     moving.mark(&from, &stamp)?;
     after(ConversionStep::Marked)?;
@@ -532,8 +538,6 @@ impl Moving {
     fn compare(&self, from: &NativeEngine, next: &Path) -> Result<(), CellError> {
         let to = NativeEngine::open_read_only(next)?;
         crate::engine_release::require_current(&to)?;
-        let _clock = crate::quantity::clock_floor(&to)
-            .map_err(|_err| damaged("its clock does not match its newest commit"))?;
         if self.has_the_log() {
             self.same_rows(
                 (
@@ -558,7 +562,14 @@ impl Moving {
             let sql = format!(r#"SELECT {columns} FROM "{table}" ORDER BY {order}"#);
             self.same_rows((from, &sql), (&to, &sql))?;
         }
-        self.compare_rest(from, &to)
+        self.compare_rest(from, &to)?;
+        match crate::quantity::clock_floor(&to) {
+            Ok(_) => Ok(()),
+            Err(CellError::Quantity(_)) => {
+                Err(damaged("its clock does not match its newest commit"))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn compare_history(&self, from: &NativeEngine, to: &NativeEngine) -> Result<(), CellError> {

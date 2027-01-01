@@ -83,7 +83,7 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
     for table in ["_norn_saved_row", "_norn_commit_log"] {
         assert!(dump.remove(table).is_some());
     }
-    let _planner = dump.remove("sqlite_stat1");
+    dump.retain(|table, _| !table.starts_with("sqlite_stat"));
     let mut told = vec![
         format!("{dump:?}"),
         format!("{:?}", store.verified_head()?),
