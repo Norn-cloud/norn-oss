@@ -5,11 +5,11 @@ use norn_core::{Date, Value};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::label::LabelSet;
 
+use super::resolve::holds_the_same_request;
 use super::rules::{ActionDecl, Guard, LinkLog, V2Policy, View};
 use super::{ActionCall, ActionRefusal, Bound, Refused, denied, invalid, typed};
-use crate::cell_host::{CellHost, FactKey, FactState};
+use crate::cell_host::{CellHost, FactKey};
 use crate::refusal::RefusalCategory;
-use crate::replay_decision::Recorded;
 
 const ACCESS_ENDED: &str = "action.recorded_access_ended";
 const ACCESS_ENDED_MESSAGE: &str =
@@ -84,13 +84,6 @@ pub(super) fn still_holds<H: CellHost + ?Sized>(
     }
 }
 
-pub(super) fn repeats(state: &FactState, call: &ActionCall<'_>) -> bool {
-    match super::super::recorded_call(state) {
-        Recorded::Record(record) => record.actor == call.actor && record.input == call.input,
-        Recorded::Empty | Recorded::Unreadable => false,
-    }
-}
-
 pub(super) fn ended<H: CellHost + ?Sized>(
     host: &H,
     decl: &ActionDecl,
@@ -109,7 +102,7 @@ pub(super) fn ended<H: CellHost + ?Sized>(
     let Ok(state) = host.load(record_key) else {
         return error;
     };
-    if repeats(&state, call) {
+    if holds_the_same_request(&state, call) {
         typed(
             ACCESS_ENDED,
             RefusalCategory::Permission,

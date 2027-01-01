@@ -893,6 +893,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     tail: RefCell<Option<LedgerHead>>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
+    pub(crate) shared_reads: crate::read::SharedRows,
     pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
     pub(crate) kept_tallies: RefCell<crate::kept_tally::KeptTallies>,
     pub(crate) earlier_markings: RefCell<EarlierMarkings>,
@@ -1286,6 +1287,7 @@ impl<E: SqlEngine> HostStore<E> {
             tail: RefCell::new(Some(LedgerHead::genesis())),
             verified_receipts: RefCell::default(),
             record_proofs: RefCell::default(),
+            shared_reads: Arc::default(),
             kept_counts: RefCell::default(),
             kept_tallies: RefCell::default(),
             earlier_markings: RefCell::default(),
@@ -1643,6 +1645,9 @@ impl<E: SqlEngine> HostStore<E> {
             .with_quantity_boundary(self.quantity_boundary.get())
     }
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
+        self.unshared_reader().with_shared_reads(&self.shared_reads)
+    }
+    pub(crate) fn unshared_reader(&self) -> HostReader<'_, E> {
         self.verifier()
             .with_record_proofs(&self.record_proofs)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
@@ -1656,6 +1661,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.law_checked.get()
     }
     pub fn shrink_memory(&self) {
+        crate::read::forget(&self.shared_reads);
         self.conn.shrink_memory();
     }
 

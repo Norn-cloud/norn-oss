@@ -1074,7 +1074,7 @@ mod tests {
     use crate::proofs::{self, Mode, Options, Outcome, Stages};
 
     const EXPECTED_MODULES: usize = 34;
-    const EXPECTED_CONTROLS: usize = 328;
+    const EXPECTED_CONTROLS: usize = 353;
     const EXPECTED_HANDOFFS: usize = 6;
     const EXPECTED_COMPOSITIONS: usize = 5;
     const EXPECTED_UNITS: usize = EXPECTED_MODULES + EXPECTED_HANDOFFS + EXPECTED_COMPOSITIONS;

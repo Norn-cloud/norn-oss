@@ -386,7 +386,7 @@ class FormalManifestTests(unittest.TestCase):
     def test_manifest_counts_and_every_control_and_bridge_mutates(self):
         raw = json.loads(FORMAL_MANIFEST.read_text(encoding="utf-8"))
         self.assertEqual(raw["schema"], 1)
-        self.assertEqual(len(CONTROLS), 328)
+        self.assertEqual(len(CONTROLS), 353)
         self.assertEqual(len({item[2] for item in CONTROLS}), 34)
         self.assertEqual(len(BRIDGES), 6)
         self.assertEqual(len(LOCAL_COMPOSITIONS), 5)

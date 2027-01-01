@@ -333,11 +333,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let limit = i64::try_from(limit).map_err(|_error| CellError::OutOfRange("count window"))?;
         let rows = self.conn.query(
             &format!(
-                r#"WITH picked AS (
+                r#"SELECT p.id, p.object_type, p.scope, p.version, v.version, {}
+                FROM (
                     SELECT {id} AS id, {kind} AS object_type, {scope} AS scope, {version} AS version
-                    FROM {table} AS o WHERE {world} = ?1 AND {picked} ORDER BY {id} LIMIT ?4)
-                SELECT p.id, p.object_type, p.scope, p.version, v.version, {}
-                FROM picked AS p
+                    FROM {table} AS o WHERE {world} = ?1 AND {picked} ORDER BY {id} LIMIT ?4) AS p
                 LEFT JOIN "{VERSIONS}" AS v ON v.world = ?1 AND v.root_type = ?2 AND v.id = p.id
                 LEFT JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = ?1
                     AND s.object_type = p.object_type AND s.id = p.id AND s.is_current = 1

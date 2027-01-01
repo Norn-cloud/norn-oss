@@ -33,9 +33,10 @@
       "definitions": 5063,
       "post": 131,
       "get": 140,
-      "list": 7675,
-      "wsChange": 7771,
-      "wsSingle": 232
+      "list": 7390,
+      "wsChange": 7486,
+      "wsSingle": 232,
+      "wsInsert": 326
     },
     "wsWriteToUpdateMs": 3.424
   },
@@ -86,8 +87,8 @@
     "added_us": { "1": 41.442, "25": 109.863 }
   },
   "crowd": {
-    "samePage": [{ "subscriptions": 500, "lastUpdateMs": { "p99": 15.486 }, "frameBytes": 558 }],
-    "pagePerPerson": [{ "subscriptions": 500, "lastUpdateMs": { "p99": 102.497 }, "writerUpdateMs": { "p99": 98.868 }, "frameBytes": 559 }],
+    "samePage": [{ "subscriptions": 500, "lastUpdateMs": { "p99": 15.486 }, "frameBytes": 238 }],
+    "pagePerPerson": [{ "subscriptions": 500, "lastUpdateMs": { "p99": 102.497 }, "writerUpdateMs": { "p99": 98.868 }, "frameBytes": 238 }],
     "ownRecord": [{ "subscriptions": 500, "frameBytes": 238 }]
   },
   "fanout": {
@@ -100,7 +101,7 @@
   },
   "slowLink": {
     "firstAnswerMs": 2169.3,
-    "bytesPerWrite": 557.2,
+    "bytesPerWrite": 236.1,
     "updateMs": { "p50": 372.1 },
     "settledMs": 372.7,
     "messages": { "snapshot": 1 }

@@ -375,6 +375,7 @@ fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> 
         let mut answers = Vec::new();
         for role in ROLES {
             for report in REPORTS {
+                runtime.shrink_memory();
                 reads.set(0);
                 let view = format!("/v1/views/shelf.{report}");
                 let answer = told(&runtime, role, &view, None);

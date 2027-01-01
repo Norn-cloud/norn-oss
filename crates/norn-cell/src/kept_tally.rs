@@ -675,7 +675,7 @@ impl<E: SqlEngine> HostStore<E> {
         if !self.has_unfilled_tallies() {
             return Ok(false);
         }
-        let reader = self.served_reader();
+        let reader = self.unshared_reader();
         reader.check_live()?;
         self.conn.read_snapshot(|| {
             let now = self.refresh_kept_tallies(reader.head_commit_seq()?)?;
