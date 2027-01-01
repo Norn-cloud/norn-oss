@@ -73,7 +73,7 @@ jobs:
           if [[ -z $source_commit ]]; then source_commit=$GITHUB_SHA; fi
           [[ $source_commit =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$GITHUB_SHA names no Norn-Source commit"; exit 1; }
           cargo build --locked --release -p norn-cli --bin norn
-          (($(stat -c %s target/release/norn) <= 49000000)) || echo "::warning::norn is larger than 49000000 bytes"
+          (($(stat -c %s target/release/norn) <= 50000000)) || echo "::warning::norn is larger than 50000000 bytes"
           stage=$(mktemp -d)
           cp target/release/norn LICENSE NOTICE "$stage/"
           printf '%s\n' "$source_commit" > "$stage/commit.txt"

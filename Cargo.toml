@@ -273,6 +273,9 @@ codegen-units = 1
 [profile.release.package."*"]
 overflow-checks = false
 
+[profile.release.package.norn-core]
+opt-level = 3
+
 [profile.release.package.norn-cell]
 opt-level = 2
 
@@ -297,6 +300,9 @@ panic = "abort"
 
 [profile.wasm-release.package."*"]
 overflow-checks = false
+
+[profile.wasm-release.package.norn-core]
+opt-level = "z"
 
 [profile.wasm-release.package.norn-cell]
 opt-level = "z"

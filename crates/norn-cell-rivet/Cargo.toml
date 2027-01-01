@@ -152,6 +152,9 @@ strip = "symbols"
 lto = "fat"
 codegen-units = 1
 
+[profile.release.package.norn-core]
+opt-level = 3
+
 [profile.release.package.norn-cell]
 opt-level = 2
 
