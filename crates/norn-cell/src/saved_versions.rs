@@ -627,19 +627,23 @@ pub(crate) fn of_commit_in_any_root() -> String {
     )
 }
 
-const CHARGED: &str = r#"v."root_type",r."version",r."commit_seq",r."charge"+128,v."version"=r."version" OR EXISTS (SELECT 1 FROM "_norn_saved_row" AS n WHERE n."subject"=r."subject" AND n."version"=r."version"+1 AND n."commit_seq">=r."commit_seq")"#;
+fn charged(frontier: &str) -> String {
+    format!(
+        r#"SELECT v."root_type",r."version",r."commit_seq",r."charge"+128,v."version" FROM "{VERSIONS}" AS v LEFT JOIN "{TABLE}" AS r ON r."subject"=v."subject" AND r."commit_seq"<={frontier}"#
+    )
+}
 
 pub(crate) fn charged_through() -> String {
-    let from = from_key();
+    let charged = charged("?4");
     format!(
-        r#"SELECT {CHARGED} {from} WHERE v."world"=?1 AND v."root_type"=?2 AND v."id"=?3 AND r."commit_seq"<=?4 ORDER BY r."commit_seq" DESC,r."version" DESC"#
+        r#"{charged} WHERE v."world"=?1 AND v."root_type"=?2 AND v."id"=?3 ORDER BY r."commit_seq" DESC,r."version" DESC"#
     )
 }
 
 pub(crate) fn charged_through_in_any_root() -> String {
-    let (from, place) = (from_key(), in_any_root());
+    let (charged, place) = (charged("?3"), in_any_root());
     format!(
-        r#"SELECT {CHARGED} {from} WHERE {place} AND r."commit_seq"<=?3 ORDER BY r."commit_seq" DESC,r."version" DESC,v."root_type" ASC"#
+        r#"{charged} WHERE {place} ORDER BY r."commit_seq" DESC,r."version" DESC,v."root_type" ASC"#
     )
 }
 

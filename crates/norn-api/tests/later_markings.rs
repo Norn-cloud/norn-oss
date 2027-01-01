@@ -977,7 +977,7 @@ fn damage(stored: &Path, (at, version): (usize, u64)) -> Result<(), Failure> {
     let (object_type, id) = RECORDS[at];
     let version = i64::try_from(version)?;
     NativeEngine::open_unsynced(stored, StoreOptions::default())?.execute(
-        "UPDATE _norn_saved_row SET hash='damaged' WHERE version=?3 AND kind IN (SELECT id FROM _norn_saved_kind WHERE object_type=?1) AND subject IN (SELECT subject FROM _norn_version WHERE world='main' AND id=?2)",
+        "UPDATE _norn_saved_row SET rest='damaged' WHERE version=?3 AND kind IN (SELECT id FROM _norn_saved_kind WHERE object_type=?1) AND subject IN (SELECT subject FROM _norn_version WHERE world='main' AND id=?2)",
         &[object_type.into(), id.into(), version.into()],
     )?;
     Ok(())

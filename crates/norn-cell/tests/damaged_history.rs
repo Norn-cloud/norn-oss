@@ -21,6 +21,7 @@ struct Asked {
     object_type: String,
     id: String,
     version: u64,
+    commit: u64,
 }
 
 struct Damaged {
@@ -50,7 +51,7 @@ fn papers_unknown() -> Outcome<Model> {
 
 fn asked(engine: &NativeEngine) -> Outcome<Vec<Asked>> {
     let sql = format!(
-        r#"SELECT v."world", k."object_type", v."id", r."version" FROM "{FACT_VALUES}" AS r
+        r#"SELECT v."world", k."object_type", v."id", r."version", r."commit_seq" FROM "{FACT_VALUES}" AS r
         JOIN "{VERSIONS}" AS v ON v."subject" = r."subject"
         JOIN "_norn_saved_kind" AS k ON k."id" = r."kind" ORDER BY r."row""#
     );
@@ -61,6 +62,7 @@ fn asked(engine: &NativeEngine) -> Outcome<Vec<Asked>> {
             SqlValue::Text(object_type),
             SqlValue::Text(id),
             SqlValue::Integer(version),
+            SqlValue::Integer(commit),
         ] = row.as_slice()
         else {
             return Err("a saved version".into());
@@ -70,6 +72,7 @@ fn asked(engine: &NativeEngine) -> Outcome<Vec<Asked>> {
             object_type: object_type.clone(),
             id: id.clone(),
             version: u64::try_from(*version)?,
+            commit: u64::try_from(*commit)?,
         });
     }
     Ok(found)
@@ -99,7 +102,11 @@ fn told(engine: &NativeEngine, models: &[Model; 2], asked: &Asked) -> Vec<Result
                 .map_err(|error| error.to_string()),
         );
     }
-    for model in models {
+    let frontiers = [1 << 20, asked.commit, asked.commit.saturating_sub(1)];
+    for (model, frontier) in models
+        .iter()
+        .flat_map(|model| frontiers.map(|frontier| (model, frontier)))
+    {
         let mut budget = DecodeBudget::new(&ReactiveLimits::from_profile(
             &ResourceLimitProfile::norn_limits_v1(),
         ));
@@ -109,7 +116,7 @@ fn told(engine: &NativeEngine, models: &[Model; 2], asked: &Asked) -> Vec<Result
             id,
             KnowledgeCutoff {
                 recorded_at: LogicalTime::from_millis(1 << 40),
-                frontier: 1 << 20,
+                frontier,
             },
             &mut budget,
         );

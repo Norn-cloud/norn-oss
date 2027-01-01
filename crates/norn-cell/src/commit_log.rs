@@ -431,7 +431,7 @@ fn opened(engine: &impl SqlEngine, (commit_seq, row): &(u64, SqlRow)) -> Result<
     let kept = decode_entry(engine, row.get_ref(3)?);
     let text = match (kept, row.get_ref(2)?) {
         (Ok(kept), SqlValue::Blob(hashes)) => with_hashes(&kept, hashes),
-        (Err(CellError::Encoding(_) | CellError::OutOfRange(_)), _) | (Ok(_), _) => None,
+        (Err(CellError::Encoding(_) | CellError::OutOfRange(_)) | Ok(_), _) => None,
         (Err(error), _) => return Err(error),
     };
     let text = text

@@ -413,18 +413,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if !found.is_empty() {
             return Ok(found);
         }
-        let page: Vec<(u64, Proven, usize)> = read(after, most)?
+        let page = read(after, most)?;
+        let kept = kept.filter(|kept| kept.still_holds(self.conn));
+        Ok(page
             .into_iter()
             .map(|entry| {
                 let commit = entry.commit_seq;
                 let (proven, bytes) = Proven::of(entry);
-                (commit, proven, bytes)
-            })
-            .collect();
-        let kept = kept.filter(|kept| kept.still_holds(self.conn));
-        Ok(page
-            .into_iter()
-            .map(|(commit, proven, bytes)| {
                 let receipt = Arc::clone(&proven.receipt);
                 if let Some(kept) = &kept {
                     kept.keep(commit, proven, bytes);
@@ -624,11 +619,32 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let (commit_seq, snapshot, hash) = self
             .load_snapshot_row(query)?
             .ok_or_else(unproven_snapshot)?;
-        if !snapshot.lineage.iter().any(|n| n == query.object_type) {
-            return Ok(None);
-        }
-        self.verify_snapshot(query, commit_seq, snapshot, &hash)
-            .map(Some)
+        let asked = snapshot.lineage.iter().any(|n| n == query.object_type);
+        let object_type = &snapshot.object_type.clone();
+        let own = SnapshotQuery {
+            object_type,
+            ..*query
+        };
+        let proven = self.verify_snapshot(&own, commit_seq, snapshot, &hash)?;
+        Ok(asked.then_some(proven))
+    }
+
+    fn listed_commit(
+        &self,
+        (world, root, key): (&str, &str, &str),
+        version: u64,
+    ) -> Result<u64, CellError> {
+        let header = self
+            .saved_header((world, root, key), version)?
+            .ok_or_else(unproven_snapshot)?;
+        let commit = to_u64(header.commit_seq, "fact commit")?;
+        let _receipt = self.receipt_listing(
+            commit,
+            (world, root, key),
+            (&header.object_type, key, version),
+            &header.hash,
+        )?;
+        Ok(commit)
     }
 
     fn proven_snapshot(
@@ -781,19 +797,35 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if rows.is_empty() {
             self.no_version_is_lost()?;
         }
+        let mut lowest = BTreeMap::new();
         for raw in rows {
             let r = SqlRow(raw);
-            let (row_root, version, commit, bytes): (String, u64, u64, u64) = (
-                r.get(0)?,
-                to_u64(r.get(1)?, "fact version")?,
+            let row_root: String = r.get(0)?;
+            let begins_later = |version| {
+                Ok::<_, CellError>(
+                    self.listed_commit((world, &row_root, key), version)? > cutoff.frontier,
+                )
+            };
+            let Some(version) = r.get::<Option<i64>>(1)? else {
+                if !begins_later(1)? {
+                    return Err(unproven_snapshot());
+                }
+                continue;
+            };
+            let (version, commit, bytes) = (
+                to_u64(version, "fact version")?,
                 to_u64(r.get(2)?, "fact commit")?,
                 to_u64(r.get(3)?, "snapshot bytes")?,
             );
             if !budget.charge_rows(1) || !budget.charge(bytes) {
                 return Ok(HistoricalEvidence::Exhausted);
             }
-            let next_is_kept: i64 = r.get(4)?;
-            if next_is_kept != 1 {
+            let next = version.saturating_add(1);
+            let none_between = match lowest.insert(row_root.clone(), version) {
+                Some(above) => above == next,
+                None => to_u64(r.get(4)?, "fact version")? == version || begins_later(next)?,
+            };
+            if !none_between {
                 return Err(unproven_snapshot());
             }
             let head =
@@ -838,6 +870,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     receipt: (*receipt).clone(),
                 })));
             }
+        }
+        if lowest.values().any(|version| *version != 1) {
+            return Err(unproven_snapshot());
         }
         Ok(HistoricalEvidence::Missing)
     }
