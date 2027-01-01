@@ -662,11 +662,11 @@ fn dispatch_on_slot(
     let ready = match ready {
         Ok(ready) => ready,
         Err(error) => {
-            let line = format!(
+            let reason = format!(
                 "did not start a request: the wake that covers its timers isn't stored: {error:#}"
             );
-            if let Some(line) = crate::ignored_rule::at_open(!was_refusing, &line) {
-                tracing::warn!("{line}");
+            if let Some(reason) = crate::ignored_rule::at_open(!was_refusing, &reason) {
+                tracing::warn!("{reason}");
             }
             return (unarmed_response(), None);
         }
