@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use rusqlite::{Connection, OpenFlags, Rows, Statement};
 
-use super::{NAME, ROOT, Rest, Row, TABLE};
+use super::{Kind, NAME, ROOT, Rest, Row, TABLE};
 use crate::action_sight::Sight;
 use crate::codec::{canonical_json, hash_json};
 use crate::commit_log::stored_rows;
@@ -731,7 +731,7 @@ impl Moving {
             )
         };
         let mut statement = engine.conn.prepare(&format!(
-            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND NOT ({compared_before}) AND NOT ("type" = 'table' AND "name" IN ('{MARKING_SNAPSHOT}','{MERKLE_NODE}'))"#
+            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND "name" NOT LIKE 'sqlite_stat%' AND NOT ({compared_before}) AND NOT ("type" = 'table' AND "name" IN ('{MARKING_SNAPSHOT}','{MERKLE_NODE}'))"#
         ))?;
         let parts = self
             .rows(&mut statement)?
@@ -1075,6 +1075,7 @@ fn saved_again(
         || (snapshot.world.as_str(), snapshot.root_type.as_str()) != (world, root)
         || nfc(&snapshot.key) != nfc(key)
         || to_i64(snapshot.version, "fact version")? != version
+        || row.kind.as_ref() != Some(&Kind::of(&snapshot))
     {
         return Err(unproven_snapshot());
     }

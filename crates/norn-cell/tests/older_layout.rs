@@ -83,6 +83,7 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
     for table in ["_norn_saved_row", "_norn_commit_log"] {
         assert!(dump.remove(table).is_some());
     }
+    let _planner = dump.remove("sqlite_stat1");
     let mut told = vec![
         format!("{dump:?}"),
         format!("{:?}", store.verified_head()?),
@@ -120,7 +121,7 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
 }
 
 fn tables(desk: &mut Desk) -> Outcome<Vec<Vec<SqlValue>>> {
-    let sql = r#"SELECT m."type", m."name", m."sql", t."wr" FROM sqlite_master AS m LEFT JOIN pragma_table_list AS t ON t."name" = m."name" ORDER BY 1, 2"#;
+    let sql = r#"SELECT m."type", m."name", m."sql", t."wr" FROM sqlite_master AS m LEFT JOIN pragma_table_list AS t ON t."name" = m."name" WHERE m."name" NOT LIKE 'sqlite_stat%' ORDER BY 1, 2"#;
     let found = desk.store()?.conn.query(sql, &[])?;
     for table in ["_norn_marking_snapshot", "_norn_merkle_node"] {
         let keyed = found.iter().any(|row| {
@@ -452,6 +453,9 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     };
     let full_log = draw(tc, 0..2_u8) == 0;
     let charges = as_before(&mut desk, storage, draw(tc, 1..4_u64))?;
+    if draw(tc, 0..2_u8) == 0 {
+        keeps_its_log(&desk.path)?.execute_batch("ANALYZE")?;
+    }
     assert!(is_older(&desk.path, storage)?);
     assert!(refusal(&desk)?.contains("norn cell convert"));
     assert!(matches!(
@@ -675,6 +679,10 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
         )),
         Some(with(r#"DELETE FROM "_norn_version""#)),
         Some(with(r#"DELETE FROM "_norn_saved_name""#)),
+        Some(with(r#"DELETE FROM "_norn_saved_kind""#)),
+        Some(with(
+            r#"UPDATE "_norn_saved_kind" SET "object_type" = "object_type" || 'x'"#,
+        )),
         Some(with(
             r#"UPDATE "_norn_saved_name" SET "name" = randomblob(16)"#,
         )),
