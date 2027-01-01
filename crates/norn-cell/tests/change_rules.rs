@@ -451,7 +451,8 @@ fn ask(
     let mut ids = json!({"bin": bin});
     if action
         .extensions
-        .values()
+        .iter()
+        .flat_map(BTreeMap::values)
         .any(|form| json!(form).pointer("/action/linkWrites/0").is_some())
     {
         ids["shelf"] = json!("new");
