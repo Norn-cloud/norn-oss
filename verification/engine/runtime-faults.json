@@ -1364,18 +1364,8 @@
           "edits": [
             {
               "path": "crates/norn-cell/src/model.rs",
-              "before": "OnceLock<Box<crate::observation_quality::ObservationCache>>",
-              "after": "OnceLock<Arc<crate::observation_quality::ObservationCache>>"
-            },
-            {
-              "path": "crates/norn-cell/src/model.rs",
-              "before": "self.observations.get_or_init(Box::default)",
-              "after": "self.observations.get_or_init(Arc::default)"
-            },
-            {
-              "path": "crates/norn-cell/src/model.rs",
-              "before": "inner: Arc::clone(&self.inner),\n            observations: std::sync::OnceLock::new()",
-              "after": "inner: Arc::clone(&self.inner), observations: self.observations.clone()"
+              "before": "OnceLock<Box<crate::observation_quality::ObservationCache>>,\n}\n\nimpl Clone for Model {\n    fn clone(&self) -> Self {\n        Self {\n            inner: Arc::clone(&self.inner),\n            observations: std::sync::OnceLock::new()",
+              "after": "OnceLock<Arc<crate::observation_quality::ObservationCache>>,\n}\n\nimpl Clone for Model {\n    fn clone(&self) -> Self {\n        Self {\n            inner: Arc::clone(&self.inner), observations: self.observations.clone()"
             }
           ]
         },

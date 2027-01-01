@@ -827,7 +827,7 @@ impl Model {
 
     #[must_use]
     pub(crate) fn observation_cache(&self) -> &crate::observation_quality::ObservationCache {
-        self.observations.get_or_init(Box::default)
+        self.observations.get_or_init(Default::default)
     }
 
     #[must_use]
