@@ -112,7 +112,7 @@ pub(crate) const fn ends_at(signed: &Signed) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == window.admits(now),))]
-pub(crate) const fn holds(window: Window, now: u64) -> bool {
+const fn holds(window: Window, now: u64) -> bool {
     window.from <= now && now < window.until
 }
 

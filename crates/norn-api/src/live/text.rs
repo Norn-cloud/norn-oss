@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use super::changes::{between, quoted};
 
-const COMPRESS_FROM: usize = 256;
 const MAX_KNOWN_TAILS: usize = 256;
 const MAX_KNOWN_CHANGES: usize = 64;
 const MAX_CHANGE_BYTES: usize = 2 * 1_024 * 1_024;
@@ -98,16 +97,6 @@ impl Text {
     #[must_use]
     pub fn is_unmarked(&self) -> bool {
         self.tail.as_ref().is_some_and(|tail| !tail.marked)
-    }
-
-    pub(super) fn len(&self) -> usize {
-        let tail = self.tail.as_ref().map_or(0, |tail| tail.text.len());
-        self.head.len().saturating_add(tail)
-    }
-
-    #[must_use]
-    pub fn may_be_compressed(&self) -> bool {
-        self.is_unmarked() && self.len() >= COMPRESS_FROM
     }
 }
 

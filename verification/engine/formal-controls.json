@@ -2161,6 +2161,182 @@
       "function": "check_envelope_bound",
       "before": "if serialized_bytes > max_output_bytes {",
       "after": "if false {"
+    },
+    {
+      "name": "accept-sign-in-before-issue",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "let start = match nbf {\n        Some(nbf) if nbf > iat => nbf,\n        Some(_) | None => iat,",
+      "after": "let start = match nbf {\n        Some(nbf) => nbf,\n        None => iat,"
+    },
+    {
+      "name": "accept-sign-in-at-expiry",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "holds",
+      "before": "now < window.until",
+      "after": "now <= window.until"
+    },
+    {
+      "name": "accept-sign-in-before-start",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "Some(nbf) if nbf > iat => nbf,\n        Some(_)",
+      "after": "Some(_)"
+    },
+    {
+      "name": "extend-strict-sign-in",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "End::AtExpiry => exp,",
+      "after": "End::AtExpiry => exp.saturating_add(30),"
+    },
+    {
+      "name": "accept-long-sign-in",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "saturating_sub(iat) > 300",
+      "after": "saturating_sub(iat) > 3000"
+    },
+    {
+      "name": "accept-replaced-signing-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "\n                && key.pin.high == signed.pin.high\n                && key.pin.low == signed.pin.low",
+      "after": ""
+    },
+    {
+      "name": "accept-stale-signing-keys",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "\n                && key.age_ms < 300_000",
+      "after": ""
+    },
+    {
+      "name": "accept-missing-signing-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "None => false,\n    }\n}",
+      "after": "None => holds(signed.window, now),\n    }\n}"
+    },
+    {
+      "name": "accept-ended-sign-in",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "holds(signed.window, now)\n                && ",
+      "after": ""
+    },
+    {
+      "name": "open-ended-sign-in",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "sign",
+      "before": "if holds(window, now) {",
+      "after": "if now >= window.from {"
+    },
+    {
+      "name": "accept-half-matching-signing-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "\n                && key.pin.low == signed.pin.low",
+      "after": ""
+    },
+    {
+      "name": "report-late-sign-in-end",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ends_at",
+      "before": "    signed.window.until\n",
+      "after": "    signed.window.until.saturating_add(30)\n"
+    },
+    {
+      "name": "swap-stored-length",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "let head = Some([0, low, high, not_low, not_high]);",
+      "after": "let head = Some([0, high, low, not_low, not_high]);"
+    },
+    {
+      "name": "end-stream-at-stored-head",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "let head = Some([0, low, high, not_low, not_high]);",
+      "after": "let head = Some([1, low, high, not_low, not_high]);"
+    },
+    {
+      "name": "mark-stored-head-compressed",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "let head = Some([0, low, high, not_low, not_high]);",
+      "after": "let head = Some([2, low, high, not_low, not_high]);"
+    },
+    {
+      "name": "wrong-stored-complement",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "65_535_u32.checked_sub(len)",
+      "after": "65_536_u32.checked_sub(len)"
+    },
+    {
+      "name": "refuse-stored-head",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "let head = Some([0, low, high, not_low, not_high]);",
+      "after": "let head = if len == 0 { Some([0u8, low, high, not_low, not_high]) } else { None };"
+    },
+    {
+      "name": "compress-marked-text",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "if marked || head.saturating_add(tail) < 256 {",
+      "after": "if head.saturating_add(tail) < 256 {"
+    },
+    {
+      "name": "compress-large-marked-text",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "if marked || head.saturating_add(tail) < 256 {",
+      "after": "if (marked && tail < 1_024) || head.saturating_add(tail) < 256 {"
+    },
+    {
+      "name": "split-oversized-head",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "} else if tail < 1_024 || head > 65_535 {",
+      "after": "} else if tail < 1_024 {"
+    },
+    {
+      "name": "compress-per-reader",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "} else if tail < 1_024 || head > 65_535 {",
+      "after": "} else if tail < 1_024_000 || head > 65_535 {"
+    },
+    {
+      "name": "never-compress-text",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "if marked || head.saturating_add(tail) < 256 {",
+      "after": "if marked || head.saturating_add(tail) < 2_560_000 {"
     }
   ],
   "bridges": {

@@ -1,4 +1,19 @@
 {
+  "crates/norn-api/src/auth_lease_core.rs": {
+    "@specification": "a9cb75acf546bf7f1b6030d1b288de47f2ec5462648fd4707e2e8dbb54ffc238",
+    "ends_at": "r => ensures\n    forall|now: u64, later: u64|\n        #[trigger] signed.window_spec().admits(now) && now <= later\n            ==> (#[trigger] signed.window_spec().admits(later) <==> later < r),",
+    "holds": "r => ensures r == window.admits(now),",
+    "proof:an_ended_sign_in_never_returns": "proof fn an_ended_sign_in_never_returns(exp: u64, iat: u64, nbf: Option<u64>, end: End, earlier: u64, later: u64)\n        requires\n            usable(exp, iat, nbf, end, earlier),\n            earlier <= later,\n            !usable(exp, iat, nbf, end, later),\n        ensures\n            forall|after: u64| later <= after ==> !usable(exp, iat, nbf, end, after),",
+    "sign": "r => ensures\n    !window.admits(now) ==> r is None,\n    window.admits(now) ==> r is Some,\n    r matches Some(signed) ==> signed.window_spec() == window && signed.pinned() == pin,",
+    "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
+    "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),"
+  },
+  "crates/norn-api/src/live/frames_core.rs": {
+    "@specification": "6290476b3ca7642c038dcd56f7fd6d00b9d88b0ab4e7db4f52936cd213a5ce8b",
+    "packing": "r => ensures\n    marked ==> r is Plain,\n    r is Plain ==> marked || head + tail < 256,\n    r is Whole ==> tail < 1_024 || head > 65_535,\n    r is Split ==> head <= 65_535,",
+    "proof:a_head_reads_back": "proof fn a_head_reads_back(head: Seq<u8>, text: Seq<u8>, rest: Seq<u8>)\n        requires\n            head.len() == 5,\n            head[0] == 0,\n            head[1] + 256 * head[2] == text.len(),\n            head[1] + 256 * head[2] + head[3] + 256 * head[4] == 65_535,\n        ensures\n            read_stored_block(head + text + rest) == Some(StoredBlock { last: false, text, rest }),",
+    "stored_head": "r => ensures\n    r is None <==> len > 65_535,\n    r matches Some(head) ==> forall|text: Seq<u8>, rest: Seq<u8>| text.len() == len\n        ==> #[trigger] read_stored_block(head@ + text + rest)\n            == Some(StoredBlock { last: false, text, rest }),"
+  },
   "crates/norn-api/src/privacy/projection_core.rs": {
     "@specification": "b2c43437dec2ee4c5fe81561fb89d5209d46d6e9c970eeaed2a8a423ac68ac8b",
     "apply_mask": "result => ensures\n    result == apply_mask_spec(policy, value, value_is_null, has_pseudonym_key),",

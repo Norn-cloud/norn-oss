@@ -183,7 +183,7 @@
       "crates/norn-cell/src/federation/actor.rs": "98745f1e6a48cebcd003c1aa5fcf444903de70b449c7eb3f2fa851a5263a58a5",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "12d8b758f32503421d24fe6b0db544eec6a3548e2b25ea6990c5d2f752ab41a7",
+      "crates/norn-cell-rivet/src/actor.rs": "6700f894043ea59322327b22ee8aac4fc287f2d53db5f3aa1d935e767a5705f3",
       "crates/norn-cell-rivet/src/config.rs": "247cf5df155602c1f140322cb03fa24dc2b539b14d5255b25065034343644d9f",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -196,7 +196,7 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "00d5a733a1742d3d967f2e837019551c766700b346ac9740db062d9e40e1e970",
-      "formal/spock/validate_traces.mjs": "2a23bb17567bcdabfe2d9e59e85470e3e6b188f410e15ff91371c93186a1270e"
+      "formal/spock/validate_traces.mjs": "7fc0020c306eee6cd7978ee2a1f5761491d9f5d80707e4b4a7aedec8029a5f7f"
     }
   },
   "timerRetryCorrespondence": {

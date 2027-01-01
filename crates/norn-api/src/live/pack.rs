@@ -3,10 +3,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use flate2::{Compress, Compression, FlushCompress, Status};
 
-use super::frames_core::stored_head;
+use super::frames_core::{Packing, packing, stored_head};
 use super::text::{Shared, Text};
-
-const SPLIT_FROM: usize = 1_024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame {
@@ -73,6 +71,16 @@ impl Frame {
 }
 
 impl Text {
+    fn packing(&self) -> Packing {
+        let tail = self.tail.as_ref().map_or(0, |tail| tail.text().len());
+        packing(!self.is_unmarked(), self.head.len(), tail)
+    }
+
+    #[must_use]
+    pub fn may_be_compressed(&self) -> bool {
+        self.packing() != Packing::Plain
+    }
+
     fn plain(self) -> Frame {
         Frame::Text {
             head: self.head,
@@ -82,17 +90,18 @@ impl Text {
 
     #[must_use]
     pub fn pack(self, compresses: bool) -> Frame {
-        if !compresses || !self.may_be_compressed() {
-            return self.plain();
-        }
-        let Some(tail) = &self.tail else {
-            return self.plain();
-        };
-        let packed = if tail.text().len() < SPLIT_FROM {
-            deflated(&[self.head.as_bytes(), tail.text().as_bytes()])
-                .map(|head| Frame::Packed { head, tail: None })
+        let packing = if compresses {
+            self.packing()
         } else {
-            split(&self.head, tail)
+            Packing::Plain
+        };
+        let packed = match (packing, &self.tail) {
+            (Packing::Plain, _) | (_, None) => None,
+            (Packing::Whole, Some(tail)) => {
+                deflated(&[self.head.as_bytes(), tail.text().as_bytes()])
+                    .map(|head| Frame::Packed { head, tail: None })
+            }
+            (Packing::Split, Some(tail)) => split(&self.head, tail),
         };
         packed.unwrap_or_else(|| self.plain())
     }

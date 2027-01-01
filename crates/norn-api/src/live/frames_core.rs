@@ -1,6 +1,14 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Packing {
+    Plain,
+    Whole,
+    Split,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) struct StoredBlock {
@@ -62,4 +70,20 @@ pub(crate) fn stored_head(len: u32) -> Option<[u8; 5]> {
         }
     }
     head
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    marked ==> r is Plain,
+    r is Plain ==> marked || head + tail < 256,
+    r is Whole ==> tail < 1_024 || head > 65_535,
+    r is Split ==> head <= 65_535,
+))]
+pub(crate) const fn packing(marked: bool, head: usize, tail: usize) -> Packing {
+    if marked || head.saturating_add(tail) < 256 {
+        Packing::Plain
+    } else if tail < 1_024 || head > 65_535 {
+        Packing::Whole
+    } else {
+        Packing::Split
+    }
 }
