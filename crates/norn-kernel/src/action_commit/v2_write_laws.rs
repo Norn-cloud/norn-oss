@@ -1,4 +1,5 @@
 use super::super::super::v2_commit::{LawObservation, WriteLaw};
+use super::super::super::v2_labels::visited;
 use super::super::super::v2_lcwa::{SliceClosure, evaluate_slice_closure};
 use super::{
     BTreeMap, BTreeSet, Bound, CellHost, FactKey, Framed, IfcSummary, ObjectTypeName, ReadPath,
@@ -65,6 +66,20 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             ..*self
         };
         post.snapshot(catalog, paths.iter(), snapshot)?;
+        for path in paths {
+            let passed = (1..path.hops.len()).map(|hop| visited(path, hop));
+            let ended = (!path.hops.is_empty()).then(|| path.clone());
+            for reached in passed.chain(ended) {
+                if let Some((key, _)) = snapshot.0.get_mut(&reached)
+                    && self
+                        .policy
+                        .can_be(&key.object_type)
+                        .any(|held| *held != key.object_type)
+                {
+                    *key = self.exact(key)?;
+                }
+            }
+        }
         summary
             .implicit_reads
             .extend(paths.iter().map(|path| ImplicitRead {

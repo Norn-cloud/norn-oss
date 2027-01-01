@@ -271,7 +271,7 @@ impl Stock {
                 Stored::OnMember | Stored::Restated | Stored::OnTwoTypes => {
                     add_link(stored.kind(key), "bin", key, *bin)
                 }
-                Stored::OnOwner => add_link(BIN, "crates", *bin, key),
+                Stored::OnOwner => add_link(PLACE, "crates", *bin, key),
             })
             .collect();
         let crates = crates.iter().map(|(key, (_, held))| {
@@ -304,7 +304,7 @@ impl Stock {
             let mut found = None;
             for kind in [CRATE, TRAY] {
                 let held = reader.object("main", kind, key)?;
-                found = found.or(held.map(|held| (kind, held)));
+                found = found.or_else(|| held.map(|held| (kind, held)));
             }
             let Some((kind, held)) = found else {
                 continue;
@@ -341,14 +341,17 @@ fn definitions(hidden: bool, stored: Stored) -> Vec<Value> {
     } else {
         json!([])
     };
-    let (boxes, crates, bins) = match stored {
+    let (boxes, crates, places) = match stored {
         Stored::OnMember | Stored::OnTwoTypes => (json!([]), json!([named]), json!([])),
         Stored::Restated => (json!([plain]), json!([named]), json!([])),
         Stored::OnOwner => (json!([]), json!([]), json!([down])),
     };
     documents(vec![
-        object(&json!({"name": PLACE, "properties": [{"id": "note", "type": whole}]})),
-        object(&json!({"name": BIN, "extends": PLACE, "properties": [], "links": bins})),
+        object(
+            &json!({"name": PLACE, "properties": [{"id": "note", "type": whole}],
+            "links": places}),
+        ),
+        object(&json!({"name": BIN, "extends": PLACE, "properties": []})),
         object(&json!({"name": BOX, "properties": [], "links": boxes})),
         object(&json!({"name": CRATE, "extends": BOX,
             "properties": [{"id": "note", "type": whole, "markings": marks},
@@ -567,7 +570,8 @@ fn a_save_keeps_the_law_over_every_list_it_changes() -> TestResult {
         let saved = commit(&mut cell, &policy, step)?;
         let case = format!("{stored:?} {sum:?} {subject} {before:?} {step:?} {saved:?}");
         let named_exactly = !matches!(step, Step::TotalAsPlace(_));
-        let keeps = named_exactly && before.keeps(&after, sum);
+        let listed = subject == BIN || stored == Stored::OnOwner;
+        let keeps = named_exactly && listed && before.keeps(&after, sum);
         assert_eq!(saved.is_ok(), keeps, "{case}");
         let expected = if keeps { after } else { before };
         assert_eq!(Stock::read(&cell)?, expected, "{case}");
@@ -725,7 +729,7 @@ fn rows_a_record_owns_are_added_up_after_they_are_replaced() -> TestResult {
             .flat_map(move |(held, total)| lists.map(move |notes| (sum, held, total, notes)))
     });
     check_oracle(domain, |(sum, held, total, notes)| {
-        let policy = policy_of(&definitions, sum.law(PLACE)?)?;
+        let policy = policy_of(&definitions, sum.law(BIN)?)?;
         let mut cell = Stock::of(1, &[]).stocked(&definitions, Stored::OnMember)?;
         if held {
             let first = save_rows(&mut cell, &policy, ("first", 1), &[1])?;
@@ -925,7 +929,7 @@ fn a_crate_that_arrives_before_the_save_ends_stops_it() -> TestResult {
         let saved = commit_given(&mut raced, &policy, ("pick", action), given)?;
         assert_eq!(saved.is_ok(), !arrives, "{leaves} {arrives} {saved:?}");
         if let Err(refused) = saved {
-            assert!(refused.contains("LinkRead"), "{refused}");
+            assert!(refused.contains("link_read_conflict"), "{refused}");
         }
         Ok(())
     })
@@ -1034,6 +1038,8 @@ fn definitions_with_a_law_that_no_save_would_apply_are_not_installed() -> TestRe
         let mut definitions = definitions(false, Stored::OnMember);
         definitions.push(sum.law(subject)?);
         let (model, install) = installing(&definitions, 1)?;
+        let artifacts: Vec<ArtifactEnvelope> = from_value(json!(definitions))?;
+        let model = model.with_governing_laws(&artifacts)?;
         let mut store = HostStore::open_in_memory(model.clone())?;
         store.bind("scope", SCOPE)?;
         let installed = store.install_definitions(model, install, Some(0), SCOPE);
@@ -1045,7 +1051,7 @@ fn definitions_with_a_law_that_no_save_would_apply_are_not_installed() -> TestRe
             }
             Err(other) => return Err(format!("{subject} {sum:?} {other:?}").into()),
         };
-        assert_eq!(refused, subject == CRATE, "{subject} {sum:?}");
+        assert_eq!(refused, subject != BIN, "{subject} {sum:?}");
         Ok(())
     })
 }

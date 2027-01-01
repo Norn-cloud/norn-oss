@@ -337,7 +337,7 @@ fn holding(definitions: &[Value], holder: &str, (tags, other): (&[i64], i64)) ->
     let note = |note: i64| BTreeMap::from([("note".to_owned(), RuntimeValue::from(note))]);
     let mut writes = vec![
         put_row(BIN, "bin", note(1)),
-        put_row(BIN, "other", note(other)),
+        put_row(PLACE, "other", note(other)),
         put_row(holder, "crate", note(1)),
     ];
     let mut links = vec![add_link(CRATE, "bin", "crate", "bin")];
@@ -447,7 +447,7 @@ fn a_link_changed_under_a_general_name_keeps_the_law_of_the_record() -> TestResu
         let mut cell = holding(&definitions, holder, (&[], other))?;
         let (action, given) = moving(Move::Point)?;
         let saved = commit_given(&mut cell, &policy, &action, &given)?;
-        let holds = holder == CRATE || other == 1;
+        let holds = holder == CRATE;
         assert_eq!(saved.is_ok(), holds, "{holder} {other} {saved:?}");
         let edges = cell
             .owner()

@@ -406,11 +406,6 @@ impl Owned {
                 property: PropertyId(property.to_owned()),
             }));
         }
-        for (row, _, cascade) in &self.removed {
-            if !*cascade && self.lets_go(row) {
-                paths.extend(change::read_by_links(view.host, catalog, row)?);
-            }
-        }
         let deleted = self.removed.iter().filter(|(.., cascade)| *cascade);
         let replaced = self.rows.iter().chain(deleted.map(|(row, ..)| row));
         let mut whole = BTreeMap::new();
@@ -536,11 +531,6 @@ impl Owned {
             &mut Vec<LinkWrite>,
         ),
     ) -> Result<(), Refused<X>> {
-        for (row, _, cascade) in &self.removed {
-            if !*cascade && self.lets_go(row) {
-                change::check_relinked(catalog, row)?;
-            }
-        }
         let (mut staged, mut linked) = (Vec::new(), std::mem::take(&mut self.backlinks));
         for (row, (after, link)) in self.rows.iter().zip(&self.posts) {
             let mut after = after.clone();
@@ -580,11 +570,6 @@ impl Owned {
 
     pub(super) fn replaced(&self) -> impl Iterator<Item = &ObjectTypeName> {
         self.replaced.iter()
-    }
-
-    fn lets_go(&self, row: &Bound) -> bool {
-        let mut backlinks = self.backlinks.iter();
-        row.state.exists() && backlinks.any(|link| link.key.source == row.key)
     }
 
     pub(super) fn owns_rows(&self, binding: &str) -> bool {
