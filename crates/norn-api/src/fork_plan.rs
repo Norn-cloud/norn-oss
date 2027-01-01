@@ -448,8 +448,8 @@ impl<E: SqlEngine> CellRuntime<E> {
         let (names, planned) = {
             let cell = self.host().cell()?;
             let reader = cell.owner().read();
-            let planned = (question.operation != ForkOperation::Define)
-                .then(|| roots(&reader, usable));
+            let planned =
+                (question.operation != ForkOperation::Define).then(|| roots(&reader, usable));
             (
                 Arc::new(reader.type_names().map_err(Refusal::host)?),
                 planned,

@@ -83,10 +83,9 @@ fn through(main: &Cell, fork: &Cell, role: &str, request: &HttpRequest) -> (u16,
     let person = LocalActor::new(format!("{role}@demo"), roles);
     let answered = fork.ask_for_fork(request, "nonce").and_then(|question| {
         let sent = serde_json::to_string(&question).map_err(norn_api::refusal::Refusal::host)?;
-        let text = serde_json::to_string(
-            &main.answer_fork(&ForkQuestion::read(&sent)?, Some(&person))?,
-        )
-            .map_err(norn_api::refusal::Refusal::host)?;
+        let text =
+            serde_json::to_string(&main.answer_fork(&ForkQuestion::read(&sent)?, Some(&person))?)
+                .map_err(norn_api::refusal::Refusal::host)?;
         let answer: ForkAnswer =
             serde_json::from_str(&text).map_err(norn_api::refusal::Refusal::host)?;
         Ok(fork.dispatch_in_fork(request, Some(&person), &question, answer))
