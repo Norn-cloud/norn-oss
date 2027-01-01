@@ -1153,9 +1153,11 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     }
     for (const jobId of ["plan", "names", "core", "test", "studio", "proofs", "runtime_controls", "assurance"]) {
       const name = jobId.toUpperCase()
+      const required = finalJob.split("\n").filter(line => line.startsWith(`          [ "$${name}" = success ] || `))
       if (
         !finalJob.includes(`          ${name}: \${{ needs.${jobId}.result }}\n`) ||
-        !finalJob.includes(`\n          [ "$${name}" = success ] || `)
+        required.length !== 1 ||
+        !required[0]!.endsWith(`|| { echo "::error::${jobId} ended $${name}"; exit 1; }`)
       ) {
         errors.push(`ci.yml ci job must require ${jobId} to pass`)
       }

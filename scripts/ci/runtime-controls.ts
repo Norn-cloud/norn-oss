@@ -24,15 +24,21 @@ export const MAX_CONTROLS_ENTRIES = 6
 export const MAX_CONTROLS_UNCOMPRESSED_BYTES = 4 * 1024 * 1024
 
 const POLICY = "crates/norn-checker/src/proof_policy.json"
-const SHARED_INPUTS: readonly string[] = [
+export const SHARED_INPUTS: readonly string[] = [
   ".cargo",
   "Cargo.lock",
   "Cargo.toml",
   POLICY,
   "scripts/ci/install-mbx.ts",
+  "scripts/ci/lib/runtime.ts",
   "scripts/ci/main-artifacts.ts",
   "scripts/ci/moon-crates.ts",
   "scripts/ci/runtime-controls.ts",
+  "tools/norn-ts/bun.lock",
+  "tools/norn-ts/src/environment.ts",
+  "tools/norn-ts/src/file-system.ts",
+  "tools/norn-ts/src/runtime-process.ts",
+  "tools/norn-ts/src/script-runtime.ts",
   "verification/engine/controls.py",
   "verification/engine/formal-controls.json",
   "verification/engine/report.py",

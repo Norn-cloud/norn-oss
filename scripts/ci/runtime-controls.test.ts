@@ -1,7 +1,7 @@
 import { describe, test } from "bun:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
 import { Arbitrary, Effect, between, checkProperty, constantFrom } from "../../tools/norn-ts/test/property.ts"
 import {
   Result,
@@ -19,6 +19,7 @@ import {
   CONTROL_SUITE_NAMES,
   CONTROLS_JOB,
   CONTROLS_WORKFLOW,
+  SHARED_INPUTS,
   type ControlInputs,
   type ControlSuite,
   commitControls,
@@ -64,13 +65,9 @@ const FILES: Readonly<Record<string, string>> = {
   "Cargo.toml": `[workspace]\nmembers = [${Object.keys(MANIFESTS).map(name => `"crates/${name}"`).join(", ")}]\n`,
   [CONTROLS_WORKFLOW]: WORKFLOW,
   [POLICY]: "{}\n",
-  "scripts/ci/install-mbx.ts": "export {}\n",
-  "scripts/ci/main-artifacts.ts": "export {}\n",
-  "scripts/ci/moon-crates.ts": "export {}\n",
-  "scripts/ci/runtime-controls.ts": "export {}\n",
-  "verification/engine/report.py": "pass\n",
-  "verification/engine/controls.py": "pass\n",
-  "verification/engine/formal-controls.json": "{}\n",
+  ...Object.fromEntries(
+    SHARED_INPUTS.filter(path => /^(scripts|tools|verification)\//.test(path)).map(path => [path, "text\n"]),
+  ),
   "crates/norn-api/tests/fixtures/v2_confidential_treasury.json": "{}\n",
   "fixtures/ir/a.json": "{}\n",
   "fixtures/law-ir/a.json": "{}\n",
@@ -96,11 +93,7 @@ const CLOSURES: Readonly<Record<ControlSuite, readonly string[]>> = {
   "evolution-engine-runtime": CELL,
   "evolution-cli-runtime": ["norn-pack-lock"],
 }
-const SHARED = new Set([
-  ".cargo/config.toml", "Cargo.lock", "Cargo.toml", CONTROLS_WORKFLOW, POLICY, "scripts/ci/install-mbx.ts",
-  "scripts/ci/main-artifacts.ts", "scripts/ci/moon-crates.ts", "scripts/ci/runtime-controls.ts",
-  "verification/engine/controls.py", "verification/engine/formal-controls.json", "verification/engine/report.py",
-])
+const SHARED = new Set([".cargo/config.toml", CONTROLS_WORKFLOW, ...SHARED_INPUTS])
 
 function affects(path: string, suite: ControlSuite): boolean {
   if (path === "docs/unrelated.md") return false
@@ -284,6 +277,22 @@ describe("runtime control reuse", () => {
         }),
       ),
     ), 30_000)
+
+  test("the key covers every file the reuse scripts import", () => {
+    const transpiler = new Bun.Transpiler({ loader: "ts" })
+    const pending = ["scripts/ci/main-artifacts.ts", "scripts/ci/runtime-controls.ts"]
+    const seen = new Set<string>()
+    while (pending.length > 0) {
+      const path = pending.pop()!
+      if (seen.has(path)) continue
+      seen.add(path)
+      for (const { path: target } of transpiler.scanImports(readFileSync(join(REPO_ROOT, path), "utf8"))) {
+        if (target.startsWith(".")) pending.push(relative(REPO_ROOT, resolve(REPO_ROOT, dirname(path), target)))
+      }
+    }
+    assert(seen.size >= 8)
+    assert.deepEqual([...seen].filter(path => !SHARED_INPUTS.includes(path)), [])
+  })
 
   test("this repository can key every suite and its workflow job stays readable", () =>
     Effect.runPromise(

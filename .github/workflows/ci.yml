@@ -309,6 +309,13 @@ jobs:
           NORN_GUARD_CACHE_HIT: ${{ steps.guard-cache.outputs.cache-hit }}
           NORN_GATE_PREBUILT: "true"
         run: bun scripts/ci/moon-group.ts core --summary detailed
+      - name: Mark the records of this attempt
+        if: ${{ always() }}
+        env:
+          RECORDS_JOB: core
+        run: |
+          mkdir -p target/tests
+          echo "$GITHUB_RUN_ATTEMPT" > "target/tests/attempt-$RECORDS_JOB.txt"
       - name: Record which tests ran
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -316,7 +323,7 @@ jobs:
           name: tests-core-${{ github.run_attempt }}
           path: target/tests
           retention-days: 3
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: Record the tested gate checksum
         id: gate
         if: needs.plan.outputs.docs_only != 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
@@ -578,6 +585,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/norn-interop-cache
           key: ${{ steps.interop-cache.outputs.cache-primary-key }}
+      - name: Mark the records of this attempt
+        if: ${{ always() }}
+        env:
+          RECORDS_JOB: ${{ matrix.task }}
+        run: |
+          mkdir -p target/tests
+          echo "$GITHUB_RUN_ATTEMPT" > "target/tests/attempt-$RECORDS_JOB.txt"
       - name: Record which tests ran
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -585,7 +599,7 @@ jobs:
           name: tests-${{ matrix.task }}-${{ github.run_attempt }}
           path: target/tests
           retention-days: 3
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: Check for a CLI contract mismatch
         id: contract
         if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests' || startsWith(matrix.task, 'native-tests-')) && steps.tasks.outcome == 'failure'
@@ -1408,6 +1422,7 @@ jobs:
             --toolchain "$RUSTUP_TOOLCHAIN" \
             --out-dir "$RUNNER_TEMP/control-inputs"
       - name: Fetch runtime control reports from main
+        id: reuse
         if: ${{ github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1430,8 +1445,11 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
       - name: Select the suites without a matching report
         id: suites
+        env:
+          REUSED: ${{ steps.reuse.outputs.hit }}
         run: |
           set -euo pipefail
+          [[ $REUSED == true ]] || rm -rf -- "$RUNNER_TEMP/control-reports"
           mkdir -p "$RUNNER_TEMP/control-reports"
           missing=()
           outcomes='{}'

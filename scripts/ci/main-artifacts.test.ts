@@ -2289,6 +2289,10 @@ describe("workflow wiring for main artifacts and pull_request caches", () => {
           const controlSteps = ci.jobs.runtime_controls?.steps ?? []
           const reuseControls = controlSteps.find(step => String(step.run ?? "").includes("--kind runtime-controls"))
           assert.equal(reuseControls?.if, "${{ github.event_name == 'pull_request' }}", "only pull requests may reuse runtime controls")
+          const selectControls = controlSteps.find(step => step.id === "suites")
+          assert.equal(reuseControls?.id, "reuse")
+          assert.deepEqual(selectControls?.env, { REUSED: "${{ steps.reuse.outputs.hit }}" })
+          assert(String(selectControls?.run).includes('[[ $REUSED == true ]] || rm -rf -- "$RUNNER_TEMP/control-reports"\n'))
           assert.equal(controlSteps.some(step => String(step.uses ?? "").startsWith("actions/cache")), false)
           const stageSteps = controlSteps.filter(step => JSON.stringify(step).includes("proof-verdicts-runtime-controls"))
           assert.equal(stageSteps.length, 2)
