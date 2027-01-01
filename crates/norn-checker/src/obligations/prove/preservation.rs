@@ -46,17 +46,13 @@ struct Law {
     siblings: Vec<RulePayloadV3>,
 }
 
-struct HoudiniRound<'a, 'b> {
-    steps: &'a [Step<'b>],
-    timers: &'a [TimerStep<'b>],
-    writers: &'a Writers,
+struct HoudiniRound<'a> {
     context: &'a GoalContext,
     budget: &'a CertBudget,
     solver: &'a mut dyn Solver,
     fuel: &'a mut TurnFuel,
     all_certs: &'a mut Vec<crate::residual_slicer::VerifiedCertificate>,
     all_expected: &'a mut BTreeSet<[u8; 32]>,
-    identity_pairs: &'a mut Vec<(String, [u8; 32])>,
 }
 
 struct TimerStep<'a> {
@@ -248,8 +244,21 @@ impl Law {
         }
         let mut timers = Vec::new();
         for lifecycle in writers.lifecycles.iter().filter(governed) {
+            let Some(CoreType::Enum { values }) = fields.get(&lifecycle.property) else {
+                if lifecycle
+                    .transitions
+                    .iter()
+                    .any(|transition| transition.trigger.is_some())
+                {
+                    return None;
+                }
+                continue;
+            };
             for transition in &lifecycle.transitions {
                 if transition.trigger.is_some() {
+                    if !values.iter().any(|value| value == &transition.to) {
+                        return None;
+                    }
                     timers.push(TimerStep {
                         property: &lifecycle.property,
                         transition_id: transition.id.0.as_str(),
@@ -325,6 +334,11 @@ impl Law {
         for (timer, core) in timers.iter().zip(&timer_cores) {
             identity.push((timer.name(), core.digest()));
         }
+        self.site.writer_set_digest = norn_canonical::digest_of(
+            norn_canonical::HashProfile::Norn1,
+            &("per-action-writers", identity),
+        )
+        .ok()?;
         let context = GoalContext::for_site(
             &self.site,
             self.site.semantics_version,
@@ -374,11 +388,6 @@ impl Law {
             }
         }
         if complete {
-            self.site.writer_set_digest = norn_canonical::digest_of(
-                norn_canonical::HashProfile::Norn1,
-                &("per-action-writers", identity),
-            )
-            .ok()?;
             self.site.expected_goals = expected;
             return LawCertificate::seal(self.site, certificates)
                 .map(|bundle| Verdict::Preserved(Box::new(bundle)));
@@ -386,50 +395,44 @@ impl Law {
         self.induct_houdini(writers, solver)
     }
 
-    fn check_houdini_candidate(
+    fn build_houdini_obligations(
         cand_rule: &RulePayloadV3,
         active_rules: &[&RulePayloadV3],
         combined_fields: &BTreeMap<PropertyId, CoreType>,
-        round: &mut HoudiniRound<'_, '_>,
-    ) -> bool {
-        for step in round.steps {
-            let Some(ob) = Self::obligation_with_fields(
+        steps: &[Step<'_>],
+        timers: &[TimerStep<'_>],
+        writers: &Writers,
+        fuel: &mut TurnFuel,
+    ) -> Option<Vec<(String, AdmittedCore)>> {
+        let mut built = Vec::with_capacity(steps.len().saturating_add(timers.len()));
+        for step in steps {
+            let ob = Self::obligation_with_fields(
                 cand_rule,
                 active_rules,
                 combined_fields,
                 step,
-                round.writers,
-                round.fuel,
-            ) else {
-                return false;
-            };
-            round.identity_pairs.push((
+                writers,
+                fuel,
+            )?;
+            built.push((
                 format!("{}::{}", cand_rule.rule_id, ob.step.name()),
-                *ob.core.digest(),
+                ob.core,
             ));
-            match prove_core_program_metered(
-                &ob.core,
-                (round.context, round.budget),
-                Some(&mut *round.solver),
-                round.all_expected,
-                round.fuel,
-            ) {
-                CoreProofOutcome::Proved { certificates } => round.all_certs.extend(certificates),
-                CoreProofOutcome::Refuted { .. } | CoreProofOutcome::Unknown(_) => return false,
-            }
         }
-        for timer in round.timers {
-            let Some(core) =
-                Self::timer_obligation(cand_rule, active_rules, combined_fields, timer)
-            else {
-                return false;
-            };
-            round.identity_pairs.push((
-                format!("{}::{}", cand_rule.rule_id, timer.name()),
-                *core.digest(),
-            ));
+        for timer in timers {
+            let core = Self::timer_obligation(cand_rule, active_rules, combined_fields, timer)?;
+            built.push((format!("{}::{}", cand_rule.rule_id, timer.name()), core));
+        }
+        Some(built)
+    }
+
+    fn prove_houdini_candidate(
+        obligations: &[(String, AdmittedCore)],
+        round: &mut HoudiniRound<'_>,
+    ) -> bool {
+        for (_, core) in obligations {
             match prove_core_program_metered(
-                &core,
+                core,
                 (round.context, round.budget),
                 Some(&mut *round.solver),
                 round.all_expected,
@@ -442,12 +445,8 @@ impl Law {
         true
     }
 
-    fn induct_houdini(mut self, writers: &Writers, solver: &mut dyn Solver) -> Option<Verdict> {
-        if self.siblings.is_empty() {
-            return None;
-        }
-        let mut candidates: Vec<(RulePayloadV3, BTreeMap<PropertyId, CoreType>)> =
-            vec![(self.rule.clone(), self.fields.clone())];
+    fn houdini_candidates(&self) -> Vec<(RulePayloadV3, BTreeMap<PropertyId, CoreType>)> {
+        let mut candidates = vec![(self.rule.clone(), self.fields.clone())];
         for sibling in &self.siblings {
             let Ok(facts) = ProgramFacts::admit_rule(sibling, &env(&sibling.slice)) else {
                 continue;
@@ -460,6 +459,14 @@ impl Law {
                 .collect();
             candidates.push((sibling.clone(), sib_fields));
         }
+        candidates
+    }
+
+    fn induct_houdini(mut self, writers: &Writers, solver: &mut dyn Solver) -> Option<Verdict> {
+        if self.siblings.is_empty() {
+            return None;
+        }
+        let candidates = self.houdini_candidates();
         if candidates.len() <= 1 {
             return None;
         }
@@ -483,52 +490,65 @@ impl Law {
                 .filter_map(|&idx| candidates.get(idx).map(|(r, _)| r))
                 .collect();
             let mut fuel = TurnFuel::new(LAW_FUEL);
-            let mut next_active = Vec::with_capacity(active.len());
-            let mut all_certs = Vec::new();
-            let mut all_expected = BTreeSet::new();
-            let mut identity_pairs: Vec<(String, [u8; 32])> = Vec::new();
+            let mut built_all: Vec<(usize, Vec<(String, AdmittedCore)>)> =
+                Vec::with_capacity(active.len());
+            let mut pruned = Vec::with_capacity(active.len());
+            for &cand_idx in &active {
+                let Some((cand_rule, _)) = candidates.get(cand_idx) else {
+                    continue;
+                };
+                if let Some(built) = Self::build_houdini_obligations(
+                    cand_rule,
+                    &active_rules,
+                    &combined_fields,
+                    &steps,
+                    &timers,
+                    writers,
+                    &mut fuel,
+                ) {
+                    pruned.push(cand_idx);
+                    built_all.push((cand_idx, built));
+                } else if cand_idx == 0 {
+                    return None;
+                }
+            }
+            if pruned.len() < active.len() {
+                active = pruned;
+                continue;
+            }
+            let id_refs: Vec<(String, &[u8; 32])> = built_all
+                .iter()
+                .flat_map(|(_, obs)| obs.iter().map(|(name, core)| (name.clone(), core.digest())))
+                .collect();
+            self.site.writer_set_digest = norn_canonical::digest_of(
+                norn_canonical::HashProfile::Norn1,
+                &("per-action-writers-houdini", id_refs),
+            )
+            .ok()?;
             let context = GoalContext::for_site(
                 &self.site,
                 self.site.semantics_version,
                 self.site.arithmetic_scale,
             );
+            let mut next_active = Vec::with_capacity(active.len());
+            let mut all_certs = Vec::new();
+            let mut all_expected = BTreeSet::new();
             let mut round_state = HoudiniRound {
-                steps: &steps,
-                timers: &timers,
-                writers,
                 context: &context,
                 budget: &budget,
                 solver,
                 fuel: &mut fuel,
                 all_certs: &mut all_certs,
                 all_expected: &mut all_expected,
-                identity_pairs: &mut identity_pairs,
             };
-            for &cand_idx in &active {
-                let Some((cand_rule, _)) = candidates.get(cand_idx) else {
-                    continue;
-                };
-                if Self::check_houdini_candidate(
-                    cand_rule,
-                    &active_rules,
-                    &combined_fields,
-                    &mut round_state,
-                ) {
-                    next_active.push(cand_idx);
-                } else if cand_idx == 0 {
+            for (cand_idx, obs) in &built_all {
+                if Self::prove_houdini_candidate(obs, &mut round_state) {
+                    next_active.push(*cand_idx);
+                } else if *cand_idx == 0 {
                     return None;
                 }
             }
             if next_active.len() == active.len() {
-                let id_refs: Vec<(String, &[u8; 32])> = identity_pairs
-                    .iter()
-                    .map(|(name, digest)| (name.clone(), digest))
-                    .collect();
-                self.site.writer_set_digest = norn_canonical::digest_of(
-                    norn_canonical::HashProfile::Norn1,
-                    &("per-action-writers-houdini", id_refs),
-                )
-                .ok()?;
                 self.site.expected_goals = all_expected;
                 return LawCertificate::seal(self.site, all_certs)
                     .map(|bundle| Verdict::Preserved(Box::new(bundle)));

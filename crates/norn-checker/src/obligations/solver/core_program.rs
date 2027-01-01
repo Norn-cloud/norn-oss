@@ -305,7 +305,7 @@ fn lower_core_op_dag(
                     }
                     _ => Err("a number where a Boolean was expected".to_owned()),
                 },
-                BinOp::Mul | BinOp::TryMul => match (left, right) {
+                BinOp::Mul => match (left, right) {
                     (LinearVal::Num(l), LinearVal::Num(r)) if l.terms.is_empty() => {
                         let factor = unscaled_const(l.constant, scope.factor)?;
                         Ok(LinearVal::Num(r.scale(factor)?))
@@ -316,7 +316,7 @@ fn lower_core_op_dag(
                     }
                     _ => Err("nonlinear multiplication in linear CoreProgram fragment".to_owned()),
                 },
-                BinOp::Min | BinOp::Max | BinOp::NearestQuotients => {
+                BinOp::Min | BinOp::Max | BinOp::TryMul | BinOp::NearestQuotients => {
                     Err("unsupported binary op in linear CoreProgram fragment".to_owned())
                 }
             }
