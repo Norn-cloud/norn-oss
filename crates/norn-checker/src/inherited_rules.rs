@@ -448,7 +448,7 @@ impl RuleContracts {
                 }
             }
         }
-        let contracts = self.contracts_of(name.as_str()).into_iter();
+        let contracts = self.contracts_of(name.as_str()).into_iter().rev();
         for asked in contracts.flat_map(|contract| &contract.links) {
             let held = found
                 .iter_mut()

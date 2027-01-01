@@ -14,6 +14,7 @@ const ITEM: &str = "sample.Item";
 const PART: &str = "sample.Part";
 const NAMED: &str = "sample.Named";
 const HELD: &str = "sample.Held";
+const HELD_ABOVE: &str = "sample.HeldAbove";
 const REFUSED: &str = "law.validation.not_applied";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,13 +328,18 @@ fn kept_types(kept: Kept, form: Form) -> Vec<ArtifactEnvelope> {
         "implements": if kept == Kept::InverseFromInterface { json!([HELD]) } else { json!([]) }
     }});
     let held = json!({"entityVersion": "2.0", "interface": {
-        "name": HELD, "properties": [], "links": up(false, Some("parts"))
+        "name": HELD, "properties": [], "links": up(false, Some("parts")),
+        "extends": [HELD_ABOVE]
+    }});
+    let above = json!({"entityVersion": "2.0", "interface": {
+        "name": HELD_ABOVE, "properties": [], "links": up(false, Some("others"))
     }});
     [
         ("sample.item", item),
         ("sample.part", part),
         ("sample.named", named),
         ("sample.held", held),
+        ("sample.held_above", above),
     ]
     .map(|(id, payload)| envelope(id, "entity", &payload))
     .to_vec()
@@ -460,7 +466,13 @@ fn a_law_over_linked_records_is_applied_or_refused() {
         );
         assert_eq!(!refused(&every, &[]).is_empty(), refuses, "{case}");
         let (named, types): (Vec<_>, Vec<_>) = every.iter().cloned().partition(|held| {
-            ["sample.law", "sample.named", "sample.held"].contains(&held.artifact_id.as_str())
+            [
+                "sample.law",
+                "sample.named",
+                "sample.held",
+                "sample.held_above",
+            ]
+            .contains(&held.artifact_id.as_str())
         });
         if sound && kept.declared() {
             assert_eq!(!refused(&types, &named).is_empty(), refuses, "{case}");
