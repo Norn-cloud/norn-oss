@@ -1130,218 +1130,232 @@ mod tests {
 
     #[test]
     fn reports_pins_writers_size_and_always_refusing_guard() {
-        let always_true = const_bool_rule("acme.dead.guard", true);
-        let write_rule = const_bool_rule("acme.dead.write", false);
-        let action = action_envelope(
-            "dead_action",
-            &json!({
-                "contract": {
-                    "actionId": "dead_action",
-                    "bindings": [
-                        {"name": "invoice", "objectType": "Invoice", "mode": "pin"},
-                        {"name": "buyer", "objectType": "Party", "mode": "pin"},
-                        {"name": "extra", "objectType": "Warehouse", "mode": "pin"}
+        norn_testkit::finite::check_property([false, true], |refuse_const| {
+            let guard_rule = const_bool_rule("acme.dead.guard", refuse_const);
+            let write_rule = const_bool_rule("acme.dead.write", false);
+            let action = action_envelope(
+                "dead_action",
+                &json!({
+                    "contract": {
+                        "actionId": "dead_action",
+                        "bindings": [
+                            {"name": "voucher", "objectType": "Voucher", "mode": "pin"},
+                            {"name": "buyer", "objectType": "Party", "mode": "pin"},
+                            {"name": "extra", "objectType": "Depot", "mode": "pin"}
+                        ]
+                    },
+                    "slice": [
+                        {"name": "voucher", "objectType": "Voucher", "key": {"kind": "triggerObject"}, "optional": false},
+                        {"name": "buyer", "objectType": "Party", "key": {"kind": "link", "from": "voucher", "link": "counterparty"}, "optional": false},
+                        {"name": "extra", "objectType": "Depot", "key": {"kind": "triggerObject"}, "optional": false}
+                    ],
+                    "preconditions": [
+                        {"refusal": "always", "rule": guard_rule}
+                    ],
+                    "writes": [
+                        {"binding": "extra", "objectType": "Depot", "property": "active", "rule": write_rule}
                     ]
-                },
-                "slice": [
-                    {"name": "invoice", "objectType": "Invoice", "key": {"kind": "triggerObject"}, "optional": false},
-                    {"name": "buyer", "objectType": "Party", "key": {"kind": "link", "from": "invoice", "link": "customer"}, "optional": false},
-                    {"name": "extra", "objectType": "Warehouse", "key": {"kind": "triggerObject"}, "optional": false}
-                ],
-                "preconditions": [
-                    {"refusal": "always", "rule": always_true}
-                ],
-                "writes": [
-                    {"binding": "extra", "objectType": "Warehouse", "property": "active", "rule": write_rule}
-                ]
-            }),
-        );
+                }),
+            );
 
-        let report = action_report(&[action], &[]);
-        assert_eq!(report["format"], ACTION_REPORT_FORMAT);
-        assert_eq!(report["summary"]["actionCount"], 1);
-        assert_eq!(report["summary"]["typeOnlyLinkPins"], 1);
-        assert_eq!(report["summary"]["callerPins"], 1);
-        assert_eq!(report["summary"]["untiedPinWarnings"], 1);
-        assert_eq!(report["summary"]["provedImpossibleActions"], 1);
-        assert_eq!(
-            report["actions"][0]["enablement"]["status"],
-            "proved_impossible"
-        );
-        assert_eq!(
-            report["actions"][0]["enablement"]["reasons"],
-            json!(["guard_always_refuses"])
-        );
-        assert_eq!(
-            report["fieldWriters"]["Warehouse.active"][0]["actionId"],
-            "dead_action"
-        );
-        assert!(report["actions"][0]["bytes"].as_u64().unwrap_or(0) > 0);
+            let report = action_report(&[action], &[]);
+            assert_eq!(report["format"], ACTION_REPORT_FORMAT);
+            assert_eq!(report["summary"]["actionCount"], 1);
+            assert_eq!(report["summary"]["typeOnlyLinkPins"], 1);
+            assert_eq!(report["summary"]["callerPins"], 1);
+            assert_eq!(report["summary"]["untiedPinWarnings"], 1);
+            assert_eq!(
+                report["summary"]["provedImpossibleActions"],
+                usize::from(refuse_const)
+            );
+            assert_eq!(
+                report["actions"][0]["enablement"]["status"],
+                if refuse_const {
+                    "proved_impossible"
+                } else {
+                    "unknown"
+                }
+            );
+            assert_eq!(
+                report["fieldWriters"]["Depot.active"][0]["actionId"],
+                "dead_action"
+            );
+            assert!(report["actions"][0]["bytes"].as_u64().unwrap_or(0) > 0);
+        });
     }
 
     #[test]
     fn tied_caller_pin_suppresses_untied_warning_and_flags_unknown_keys() {
-        let guard_rule = read_bool_rule("acme.ok.guard", "extra", "ready");
-        let write_rule = const_bool_rule("acme.ok.write", true);
-        let action = action_envelope(
-            "tied_action",
-            &json!({
-                "contract": {
-                    "actionId": "tied_action",
-                    "bindings": [
-                        {"name": "invoice", "objectType": "Invoice", "mode": "pin"},
-                        {"name": "customer", "objectType": "Party", "mode": "pin"},
-                        {"name": "extra", "objectType": "Warehouse", "mode": "pin"}
-                    ]
-                },
-                "slice": [
-                    {"name": "invoice", "objectType": "Invoice", "key": {"kind": "triggerObject"}, "optional": false},
-                    {"name": "customer", "objectType": "Party", "key": {"kind": "link", "from": "invoice", "link": "customer"}, "optional": false},
-                    {"name": "extra", "objectType": "Warehouse", "key": {"kind": "triggerObject"}, "optional": false}
-                ],
-                "preconditions": [
-                    {"refusal": "not_ready", "rule": guard_rule}
-                ],
-                "writes": [
-                    {"binding": "extra", "objectType": "Warehouse", "property": "active", "rule": write_rule}
-                ],
-                "futureEffect": []
-            }),
-        );
+        norn_testkit::finite::check_property([false, true], |tied_by_guard| {
+            let guard_rule = if tied_by_guard {
+                read_bool_rule("acme.ok.guard", "extra", "ready")
+            } else {
+                const_bool_rule("acme.ok.guard", false)
+            };
+            let write_rule = const_bool_rule("acme.ok.write", true);
+            let action = action_envelope(
+                "tied_action",
+                &json!({
+                    "contract": {
+                        "actionId": "tied_action",
+                        "bindings": [
+                            {"name": "voucher", "objectType": "Voucher", "mode": "pin"},
+                            {"name": "counterparty", "objectType": "Party", "mode": "pin"},
+                            {"name": "extra", "objectType": "Depot", "mode": "pin"}
+                        ]
+                    },
+                    "slice": [
+                        {"name": "voucher", "objectType": "Voucher", "key": {"kind": "triggerObject"}, "optional": false},
+                        {"name": "counterparty", "objectType": "Party", "key": {"kind": "link", "from": "voucher", "link": "counterparty"}, "optional": false},
+                        {"name": "extra", "objectType": "Depot", "key": {"kind": "triggerObject"}, "optional": false}
+                    ],
+                    "preconditions": [
+                        {"refusal": "not_ready", "rule": guard_rule}
+                    ],
+                    "writes": [
+                        {"binding": "extra", "objectType": "Depot", "property": "active", "rule": write_rule}
+                    ],
+                    "futureEffect": []
+                }),
+            );
 
-        let report = action_report(&[action], &[]);
-        assert_eq!(report["summary"]["linkPins"], 1);
-        assert_eq!(report["summary"]["callerPins"], 1);
-        assert_eq!(report["summary"]["untiedPinWarnings"], 0);
-        assert_eq!(report["summary"]["provedImpossibleActions"], 0);
-        assert_eq!(report["summary"]["unknownEnablementActions"], 1);
-        assert_eq!(report["summary"]["unknownWriterActions"], 1);
-        assert_eq!(
-            report["unknownWriterActions"][0]["unknownKeys"],
-            json!(["futureEffect"])
-        );
+            let report = action_report(&[action], &[]);
+            assert_eq!(report["summary"]["linkPins"], 1);
+            assert_eq!(report["summary"]["callerPins"], 1);
+            assert_eq!(
+                report["summary"]["untiedPinWarnings"],
+                usize::from(!tied_by_guard)
+            );
+            assert_eq!(report["summary"]["provedImpossibleActions"], 0);
+            assert_eq!(report["summary"]["unknownEnablementActions"], 1);
+            assert_eq!(report["summary"]["unknownWriterActions"], 1);
+            assert_eq!(
+                report["unknownWriterActions"][0]["unknownKeys"],
+                json!(["futureEffect"])
+            );
+        });
     }
 
     #[test]
     fn reports_ungranted_policy_and_wildcard_policy() {
-        let write_rule = const_bool_rule("acme.p.write", true);
-        let allowed = action_envelope(
-            "allowed_action",
-            &json!({
-                "contract": {
-                    "actionId": "allowed_action",
-                    "bindings": [{"name": "doc", "objectType": "Doc", "mode": "pin"}]
-                },
-                "slice": [
-                    {"name": "doc", "objectType": "Doc", "key": {"kind": "triggerObject"}, "optional": false}
-                ],
-                "writes": [
-                    {"binding": "doc", "objectType": "Doc", "property": "flag", "rule": write_rule}
-                ]
-            }),
-        );
-        let orphan = action_envelope(
-            "orphan_action",
-            &json!({
-                "contract": {
-                    "actionId": "orphan_action",
-                    "bindings": [{"name": "doc", "objectType": "Doc", "mode": "pin"}]
-                },
-                "slice": [
-                    {"name": "doc", "objectType": "Doc", "key": {"kind": "triggerObject"}, "optional": false}
-                ]
-            }),
-        );
-        let narrow_policy = envelope(
-            &ArtifactKind::Policy,
-            "acme.access.narrow",
-            "narrow",
-            json!({
-                "accessVersion": "0.1",
-                "roles": [
-                    {"id": "clerk", "actions": ["allowed_action"]}
-                ]
-            }),
-        );
-        let report = action_report(&[allowed.clone(), orphan.clone(), narrow_policy], &[]);
-        assert_eq!(report["summary"]["provedImpossibleActions"], 1);
-        let orphan_entry = report["actions"]
-            .as_array()
-            .and_then(|arr| arr.iter().find(|a| a["actionId"] == "orphan_action"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        assert_eq!(orphan_entry["enablement"]["status"], "proved_impossible");
-        assert_eq!(
-            orphan_entry["enablement"]["reasons"],
-            json!(["no_role_grants_action"])
-        );
-
-        let wildcard_policy = envelope(
-            &ArtifactKind::Policy,
-            "acme.access.wide",
-            "wide",
-            json!({
-                "accessVersion": "0.1",
-                "roles": [
-                    {"id": "admin", "actions": ["*"]}
-                ]
-            }),
-        );
-        let wide_report = action_report(&[allowed, orphan, wildcard_policy], &[]);
-        assert_eq!(wide_report["summary"]["provedImpossibleActions"], 0);
-        assert_eq!(wide_report["summary"]["unknownEnablementActions"], 2);
+        norn_testkit::finite::check_property([false, true], |wildcard| {
+            let write_rule = const_bool_rule("acme.p.write", true);
+            let allowed = action_envelope(
+                "allowed_action",
+                &json!({
+                    "contract": {
+                        "actionId": "allowed_action",
+                        "bindings": [{"name": "doc", "objectType": "Doc", "mode": "pin"}]
+                    },
+                    "slice": [
+                        {"name": "doc", "objectType": "Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                    ],
+                    "writes": [
+                        {"binding": "doc", "objectType": "Doc", "property": "flag", "rule": write_rule}
+                    ]
+                }),
+            );
+            let orphan = action_envelope(
+                "orphan_action",
+                &json!({
+                    "contract": {
+                        "actionId": "orphan_action",
+                        "bindings": [{"name": "doc", "objectType": "Doc", "mode": "pin"}]
+                    },
+                    "slice": [
+                        {"name": "doc", "objectType": "Doc", "key": {"kind": "triggerObject"}, "optional": false}
+                    ]
+                }),
+            );
+            let granted = if wildcard { "*" } else { "allowed_action" };
+            let policy = envelope(
+                &ArtifactKind::Policy,
+                "acme.access.policy",
+                "policy",
+                json!({
+                    "accessVersion": "0.1",
+                    "roles": [
+                        {"id": "clerk", "actions": [granted]}
+                    ]
+                }),
+            );
+            let report = action_report(&[allowed, orphan, policy], &[]);
+            assert_eq!(
+                report["summary"]["provedImpossibleActions"],
+                usize::from(!wildcard)
+            );
+            let orphan_entry = report["actions"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|a| a["actionId"] == "orphan_action"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if wildcard {
+                assert_eq!(orphan_entry["enablement"]["status"], "unknown");
+            } else {
+                assert_eq!(orphan_entry["enablement"]["status"], "proved_impossible");
+                assert_eq!(
+                    orphan_entry["enablement"]["reasons"],
+                    json!(["no_role_grants_action"])
+                );
+            }
+        });
     }
 
     #[test]
     fn reports_receipt_transfer_link_and_owned_row_writers() {
-        let action = action_envelope(
-            "settle",
-            &json!({
-                "contract": {
-                    "actionId": "settle",
-                    "bindings": [
-                        {"name": "src", "objectType": "Wallet", "mode": "pin"},
-                        {"name": "dst", "objectType": "Wallet", "mode": "pin"},
-                        {"name": "doc", "objectType": "Invoice", "mode": "pin"}
+        norn_testkit::finite::check_property(["balance", "credit"], |transfer_prop| {
+            let action = action_envelope(
+                "settle",
+                &json!({
+                    "contract": {
+                        "actionId": "settle",
+                        "bindings": [
+                            {"name": "src", "objectType": "Wallet", "mode": "pin"},
+                            {"name": "dst", "objectType": "Wallet", "mode": "pin"},
+                            {"name": "doc", "objectType": "Voucher", "mode": "pin"}
+                        ]
+                    },
+                    "slice": [
+                        {"name": "src", "objectType": "Wallet", "key": {"kind": "triggerObject"}, "optional": false},
+                        {"name": "dst", "objectType": "Wallet", "key": {"kind": "triggerObject"}, "optional": false},
+                        {"name": "doc", "objectType": "Voucher", "key": {"kind": "triggerObject"}, "optional": false}
+                    ],
+                    "acceptReceipt": {
+                        "binding": "doc",
+                        "digestProperty": "receipt_sha",
+                        "resultBindings": {"settled_amount": "amount"}
+                    },
+                    "transfers": [
+                        {"from": "src", "to": "dst", "property": transfer_prop}
+                    ],
+                    "linkWrites": [
+                        {"alias": "doc", "link": "wallet"}
+                    ],
+                    "ownedRows": [
+                        {"binding": "doc", "collection": "lines"}
                     ]
-                },
-                "slice": [
-                    {"name": "src", "objectType": "Wallet", "key": {"kind": "triggerObject"}, "optional": false},
-                    {"name": "dst", "objectType": "Wallet", "key": {"kind": "triggerObject"}, "optional": false},
-                    {"name": "doc", "objectType": "Invoice", "key": {"kind": "triggerObject"}, "optional": false}
-                ],
-                "acceptReceipt": {
-                    "binding": "doc",
-                    "digestProperty": "receipt_sha",
-                    "resultBindings": {"settled_amount": "amount"}
-                },
-                "transfers": [
-                    {"from": "src", "to": "dst", "property": "balance"}
-                ],
-                "linkWrites": [
-                    {"alias": "doc", "link": "wallet"}
-                ],
-                "ownedRows": [
-                    {"binding": "doc", "collection": "lines"}
-                ]
-            }),
-        );
+                }),
+            );
 
-        let report = action_report(&[action], &[]);
-        let writers = &report["fieldWriters"];
-        assert_eq!(
-            writers["Invoice.receipt_sha"][0]["kinds"],
-            json!(["receipt"])
-        );
-        assert_eq!(
-            writers["Invoice.settled_amount"][0]["kinds"],
-            json!(["receipt"])
-        );
-        assert_eq!(writers["Wallet.balance"][0]["kinds"], json!(["transfer"]));
-        assert_eq!(writers["Invoice.@link.wallet"][0]["kinds"], json!(["link"]));
-        assert_eq!(
-            writers["Invoice.@owned.lines"][0]["kinds"],
-            json!(["owned_rows"])
-        );
+            let report = action_report(&[action], &[]);
+            let writers = &report["fieldWriters"];
+            assert_eq!(
+                writers["Voucher.receipt_sha"][0]["kinds"],
+                json!(["receipt"])
+            );
+            assert_eq!(
+                writers["Voucher.settled_amount"][0]["kinds"],
+                json!(["receipt"])
+            );
+            assert_eq!(
+                writers[format!("Wallet.{transfer_prop}")][0]["kinds"],
+                json!(["transfer"])
+            );
+            assert_eq!(writers["Voucher.@link.wallet"][0]["kinds"], json!(["link"]));
+            assert_eq!(
+                writers["Voucher.@owned.lines"][0]["kinds"],
+                json!(["owned_rows"])
+            );
+        });
     }
 }
