@@ -274,12 +274,14 @@ impl<E: SqlEngine> HostReader<'_, E> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ObjectRecord>, CellError> {
-        let ids = self.type_ids_after(world, object_type, after, limit)?;
-        self.governed_objects(
-            world,
-            object_type,
-            &ids.iter().map(String::as_str).collect::<Vec<_>>(),
-        )
+        self.shared_page(world, (object_type, after, limit), || {
+            let ids = self.type_ids_after(world, object_type, after, limit)?;
+            self.governed_objects(
+                world,
+                object_type,
+                &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        })
     }
 
     #[must_use]

@@ -3,14 +3,16 @@ use std::collections::BTreeMap;
 use norn_ir::PropertyId;
 use norn_ir::v2::claims::ClaimRef;
 
-use crate::compact_core::{Domain, Frame, Image, Raw, Shape, pack, plan, read_bits, unpack};
+use crate::compact_core::{
+    Domain, Frame, Image, Raw, Shape, Slot, Span, pack, plan, read_bits, unpack,
+};
 use crate::model::{FieldDomain, FieldValue, McError, McModel};
 use crate::state::{ClaimStatus, Instance, McState};
 
 #[derive(Debug, Clone)]
-struct PackedObject {
-    claim: ClaimRef,
-    properties: Vec<PropertyId>,
+pub(crate) struct PackedObject {
+    pub(crate) claim: ClaimRef,
+    pub(crate) properties: Vec<PropertyId>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +123,27 @@ impl CompactLayout {
 
     pub(crate) fn object_id(&self, claim: &ClaimRef) -> Option<usize> {
         self.object_index.get(claim).copied()
+    }
+
+    pub(crate) fn frame(&self, obj_id: usize) -> Option<&Frame> {
+        self.frames.get(obj_id)
+    }
+
+    pub(crate) fn frame_for(&self, claim: &ClaimRef) -> Option<(usize, &Frame)> {
+        let obj_id = self.object_id(claim)?;
+        Some((obj_id, self.frames.get(obj_id)?))
+    }
+
+    pub(crate) fn slot(&self, claim: &ClaimRef, property: &PropertyId) -> Option<(Span, &Slot)> {
+        let obj_id = self.object_id(claim)?;
+        let object = self.objects.get(obj_id)?;
+        let frame = self.frames.get(obj_id)?;
+        let prop_idx = object.properties.iter().position(|p| p == property)?;
+        Some((frame.claim, frame.slots.get(prop_idx)?))
+    }
+
+    pub(crate) fn objects(&self) -> &[PackedObject] {
+        &self.objects
     }
 
     pub(crate) fn contains_all<'a>(&self, claims: impl IntoIterator<Item = &'a ClaimRef>) -> bool {

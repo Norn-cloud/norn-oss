@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::baseline_shrink::base_blob;
+use crate::baseline_shrink::{base_blob, required_base_file};
 use crate::{Violation, proofs, violation};
 
 use super::super::{CONTRACTS, Contracts, effects};
@@ -685,47 +685,32 @@ pub(super) fn compare(
     };
     impact.sources(&changes, contracts, manifest, &unit_inputs);
     let after_obligations = crate::workspace_policy::read(&root.join(OBLIGATIONS))?;
-    match base_blob(root, base, OBLIGATIONS)? {
-        Some(before) => {
-            for domain in changed_obligations(&before, &after_obligations, contracts)? {
-                impact.boundary(OBLIGATIONS, &domain, manifest)?;
-            }
-        }
-        None => impact.all(contracts, manifest),
+    let before = required_base_file(root, base, OBLIGATIONS)?;
+    for domain in changed_obligations(&before, &after_obligations, contracts)? {
+        impact.boundary(OBLIGATIONS, &domain, manifest)?;
     }
     let after_spock = crate::workspace_policy::read(&root.join(SPOCK_OBLIGATIONS))?;
-    match base_blob(root, base, SPOCK_OBLIGATIONS)? {
-        Some(before) => {
-            for domain in changed_spock_obligations(&before, &after_spock, contracts)? {
-                impact.boundary(SPOCK_OBLIGATIONS, &domain, manifest)?;
-            }
-        }
-        None => impact.all(contracts, manifest),
+    let before = required_base_file(root, base, SPOCK_OBLIGATIONS)?;
+    for domain in changed_spock_obligations(&before, &after_spock, contracts)? {
+        impact.boundary(SPOCK_OBLIGATIONS, &domain, manifest)?;
     }
-    if let (Some(text), Some(interfaces)) = (
-        base_blob(root, base, CONTRACTS)?,
-        base_blob(root, base, INTERFACES)?,
-    ) {
-        let old_contracts = Contracts::parse(&text)?;
-        let old_manifest = Manifest::parse(&interfaces)?;
-        let old = Snapshot {
-            contracts: &old_contracts,
-            manifest: &old_manifest,
-        };
-        let current = Snapshot {
-            contracts,
-            manifest,
-        };
-        impact.ownership(old, current, &unit_inputs)?;
-        if !impact.full_review {
-            impact.changed_boundaries(root, &changes, old, current, &unit_inputs)?;
-        }
-        let allow_retired_assurance = changes.contains("verification/engine/PROMISES.md");
-        impact.interfaces(&old_manifest, manifest, allow_retired_assurance, findings)?;
-        impact.contracts(&old_contracts, contracts, manifest)?;
-    } else {
-        impact.all(contracts, manifest);
+    let old_contracts = Contracts::parse(&required_base_file(root, base, CONTRACTS)?)?;
+    let old_manifest = Manifest::parse(&required_base_file(root, base, INTERFACES)?)?;
+    let old = Snapshot {
+        contracts: &old_contracts,
+        manifest: &old_manifest,
+    };
+    let current = Snapshot {
+        contracts,
+        manifest,
+    };
+    impact.ownership(old, current, &unit_inputs)?;
+    if !impact.full_review {
+        impact.changed_boundaries(root, &changes, old, current, &unit_inputs)?;
     }
+    let allow_retired_assurance = changes.contains("verification/engine/PROMISES.md");
+    impact.interfaces(&old_manifest, manifest, allow_retired_assurance, findings)?;
+    impact.contracts(&old_contracts, contracts, manifest)?;
     Ok(impact)
 }
 
@@ -740,6 +725,23 @@ mod tests {
 
     const INTERFACES: &str = include_str!("../../../../../verification/engine/interfaces.toml");
     const SPEC: &str = include_str!("../../../../../verification/engine/contracts.toml");
+
+    #[test]
+    fn a_comparison_without_its_base_files_is_an_error() -> Result<(), String> {
+        let manifest = Manifest::parse(INTERFACES)?;
+        let contracts = Contracts::parse(SPEC)?;
+        let required = [
+            super::OBLIGATIONS,
+            super::SPOCK_OBLIGATIONS,
+            super::CONTRACTS,
+            super::INTERFACES,
+        ];
+        crate::assurance::base_tests::requires_each_base_file(&required, &[], |root, base| {
+            let scopes = BTreeMap::new();
+            let mut findings = Vec::new();
+            super::compare(root, base, &contracts, &manifest, &scopes, &mut findings).map(drop)
+        })
+    }
 
     #[test]
     fn private_edits_are_local_and_unowned_inputs_fail_closed() -> Result<(), String> {

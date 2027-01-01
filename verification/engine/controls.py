@@ -241,6 +241,8 @@ SUITES = {
                      "crates/norn-core/tests/observations.rs"),
     "packed": (("-p", "norn-tests-core", "--test", "suites"), "norn_mc::", "crates/norn-mc/tests/suites.rs"),
     "search": (("-p", "norn-cell", "--lib"), "search::tests::", "crates/norn-cell/src/search/tests.rs"),
+    "repeats": (("-p", "norn-kernel", "--test", "suites"), "repeat_answers::", "crates/norn-kernel/tests/repeat_answers.rs"),
+    "call_plan": (("-p", "norn-kernel", "--lib"), "action_commit::v2_commit::tests::", "crates/norn-kernel/src/action_commit/v2_commit.rs"),
 }
 EVOLUTION_ENGINE_SUITES = {
     "cell_engine_release": (("-p", "norn-cell", "-p", "norn-kernel", "--lib"), "engine_release::tests::", "crates/norn-cell/src/engine_release.rs"),
@@ -253,6 +255,21 @@ SCORING = "crates/norn-cell/src/search/scoring.rs"
 SEGMENTS = "crates/norn-cell/src/search/store.rs"
 CELL_ENGINE_RELEASE = "crates/norn-cell/src/engine_release.rs"
 KERNEL_LIMITS = "crates/norn-kernel/src/limits.rs"
+RESOLVE = "crates/norn-kernel/src/action_commit/resolve.rs"
+BIND = "crates/norn-kernel/src/action_commit/v2_bind.rs"
+EXECUTOR = "crates/norn-kernel/src/action_commit/v2_exec.rs"
+CONFIDENTIAL = "crates/norn-kernel/src/action_commit/v2_confidential.rs"
+AUTHORITY = "crates/norn-kernel/src/action_commit/v2_authority.rs"
+PLAN = "crates/norn-kernel/src/action_commit/v2_commit.rs"
+PUBLICATION = "crates/norn-kernel/src/action_commit/v2_publication.rs"
+
+
+def _repeat_mutant(row, *edits):
+    return "repeats", "repeated_calls_keep_their_answers", f"changed: {row} -> ", edits
+
+
+UNREAD = ".map_err(super::super::host_failure)?;\n"
+EMPTY = ".unwrap_or(FactState { version: FactVersion::ABSENT, values: None });\n"
 PACK_LOCK_STORE = "crates/norn-pack-lock/src/store.rs"
 PACK_LOCK_MOD = "crates/norn-pack-lock/src/lib.rs"
 ENGINE_RUNTIME = {
@@ -427,12 +444,11 @@ ENGINE_RUNTIME = {
           "for (word_idx, &word) in hi.iter().enumerate().skip(1) {"),)),
     "write-fields-in-sequence": (
         "packed", "packed_swap_reads_the_old_state", "a write read an earlier write of the same step",
-        (("crates/norn-mc/src/state.rs", "values.push(compute(action.action, write, &next)?);",
-          "let value = compute(action.action, write, &next)?;\n"
-          "        if let Some(instance) = next.instance_mut(write.object) {\n"
-          "            instance.fields.insert(write.property.clone(), value.clone());\n"
+        (("crates/norn-mc/src/packed.rs", "        write_codes.push(computed);",
+          "        if let (Some(field_span), Some(val)) = (write.field_span, computed) {\n"
+          "            write_bits_in_place(next, field_span, val);\n"
           "        }\n"
-          "        values.push(value);"),)),
+          "        write_codes.push(computed);"),)),
     "unencodable-successor": (
         "packed", "packed_swap_reads_the_old_state", 'Invalid("one is outside its state layout")',
         (("crates/norn-mc/src/state.rs", "Some(instance) if write.domain.admits(&value) => {",
@@ -462,7 +478,201 @@ ENGINE_RUNTIME = {
         "tampered disk file must fail verification",
         ((SEGMENTS, "        if actual != expected_sha256 {\n            if let Err(_err)",
           "        if actual != expected_sha256 && bytes.is_empty() {\n            if let Err(_err)"),)),
+    "repeat-answers-with-the-new-record": _repeat_mutant(
+        "price Same",
+        (RESOLVE, "V2ReplayDecision::Replayed(record) => V2ReplayDecision::Replayed(record.clone()),",
+         "V2ReplayDecision::Replayed(record) => V2ReplayDecision::Replayed(match *asked {\n"
+         "            Asked::Named { record, .. } => record.clone(),\n"
+         "            Asked::Generated { .. } => record.clone(),\n"
+         "        }),")),
+    "repeat-compares-one-input-with-itself": _repeat_mutant(
+        "price OtherInput",
+        (RESOLVE, "(exact_text(&record.input), exact_text(asked.input()))",
+         "(exact_text(asked.input()), exact_text(asked.input()))")),
+    "repeat-compares-the-computed-input": _repeat_mutant(
+        "note_on Same",
+        (RESOLVE, "(exact_text(&record.input), exact_text(asked.input()))",
+         "(exact_text(record.effective_input.as_ref().unwrap_or(&record.input)), exact_text(asked.input()))")),
+    "repeat-compares-one-identity-with-itself": _repeat_mutant(
+        "price OtherActor",
+        (RESOLVE, "identity: call_identity(record),\n                    effect_kind",
+         "identity: call_identity(match *asked {\n"
+         "                        Asked::Named { record, .. } => record,\n"
+         "                        Asked::Generated { .. } => record,\n"
+         "                    }),\n                    effect_kind")),
+    "repeat-reads-a-damaged-record-as-none": _repeat_mutant(
+        "note Damaged",
+        (RESOLVE, "Recorded::Unreadable => StoredCall::Unreadable,", "Recorded::Unreadable => StoredCall::Empty,")),
+    "named-repeat-reads-a-failure-as-none": _repeat_mutant(
+        "price Same Read(1)", (RESOLVE, UNREAD + "    let earlier", EMPTY + "    let earlier")),
+    "generated-repeat-reads-a-failure-as-none": _repeat_mutant(
+        "note Same Read(1)", (RESOLVE, UNREAD + "    let fixed_trigger", EMPTY + "    let fixed_trigger")),
+    "lost-race-reads-a-failure-as-none": _repeat_mutant(
+        "price Empty RaceThenRead", (RESOLVE, UNREAD + "    let record", EMPTY + "    let record")),
+    "named-repeat-skips-the-created-rows": _repeat_mutant(
+        "pack Same GivenForbidden", (RESOLVE, "named.request.gate.admit_created(named.bound)?;", "")),
+    "generated-repeat-skips-the-created-rows": _repeat_mutant(
+        "note_on Same GivenForbidden",
+        (RESOLVE, "gate.admit_created(&bound)?;", "let _ = (gate, &bound);")),
+    "named-repeat-skips-the-access-decision": _repeat_mutant(
+        "price Same ReadThenForbidden",
+        (RESOLVE, "caller\n"
+         "                    .authorize_request(&named.request, named.record)\n"
+         "                    .map_err(denied)?;", "")),
+    "generated-repeat-skips-the-access-decision": _repeat_mutant(
+        "note Same ReadThenForbidden",
+        (RESOLVE, "gate.admit_created(&bound)?;\n                caller.authorize_recorded(host, &record)?;",
+         "gate.admit_created(&bound)?;")),
+    "generated-race-skips-the-access-decision": _repeat_mutant(
+        "note Empty RaceThenForbidden",
+        (RESOLVE, "Path::GeneratedRace => {\n                caller.authorize_recorded(host, &record)?;",
+         "Path::GeneratedRace => {")),
+    "authority-race-answers-without-a-new-attempt": _repeat_mutant(
+        "settle Empty RaceThenForbidden",
+        (EXECUTOR, "LostRace::Repeat(_) if decl.authority.is_some() => Ok(None),\n", "")),
+    "repeat-skips-the-current-guards": _repeat_mutant(
+        "settle Same TargetChanged",
+        (RESOLVE, "authority::still_holds(\n"
+         "                    host,\n"
+         "                    (caller.decl, holding.guards),\n"
+         "                    (named.bound, holding.inputs, holding.today),\n"
+         "                    (holding.policy, holding.labels, holding.clearance),\n"
+         "                )?;", "let _ = holding;")),
+    "ended-access-ignores-the-actor": _repeat_mutant(
+        "settle OtherActor TargetForbidden",
+        (RESOLVE, "record.actor == call.actor && record.input == call.input", "record.input == call.input")),
+    "ended-access-ignores-the-input": _repeat_mutant(
+        "settle OtherInput TargetForbidden",
+        (RESOLVE, "record.actor == call.actor && record.input == call.input", "record.actor == call.actor")),
+    "repeat-leaves-a-closed-outcome-closed": _repeat_mutant(
+        "pay_too_much cleared Same",
+        (RESOLVE, "        caller.project(host, *record, known_version)",
+         "        let _ = known_version;\n        Ok(ActionOutcome::Replayed { record: *record })")),
+    "lost-race-leaves-a-closed-outcome-closed": _repeat_mutant(
+        "pay_too_much cleared Empty Race { rival: Same, at: 1 }",
+        (RESOLVE, "Path::RefusalRace if caller.opening.asked == OutcomeClearance::Uncleared => {",
+         "Path::RefusalRace => {")),
+    "retry-after-any-conflict": _repeat_mutant(
+        "note_on Empty Race { rival: TargetChange, at: 1 }",
+        (RESOLVE, "if attempted.series_conflict_keys.contains(key) =>",
+         "if attempted.series_conflict_keys.contains(key) || !key.key.is_empty() =>")),
+    "number-before-the-repeat": _repeat_mutant(
+        "note Same NumbersUsedUp",
+        (BIND, "    let (vacant, mut slots) = match resolve_generated(",
+         "    allocate_series_slots(\n"
+         "        host,\n        catalog,\n        (caller.call, decl, &series_indices, inputs),\n"
+         "        &mut std::iter::repeat_with(|| None).take(slots.len()).collect::<Vec<_>>(),\n"
+         "        (clearance, log, today),\n    )?;\n"
+         "    let (vacant, mut slots) = match resolve_generated(")),
+    "generated-repeat-asks-about-another-record": _repeat_mutant(
+        "note Same RecordedForbidden",
+        (RESOLVE, "self.authorize(&record.object, state.values.as_ref())",
+         "self.authorize(&FactKey::new(record.object.object_type.as_str(), \"\"), state.values.as_ref())")),
+    "named-repeat-uses-the-stored-mandate": _repeat_mutant(
+        "finish Same MandateRenewed",
+        (RESOLVE, ".authorize_request(&named.request, named.record)", ".authorize_request(&named.request, &record)")),
+    "repeat-forgets-the-earlier-claims": _repeat_mutant(
+        "trim EarlierClaims", (RESOLVE, "earlier: earlier.as_ref(),", "earlier: earlier.as_ref().filter(|_| false),")),
+    "earlier-claims-ignore-the-mode": _repeat_mutant(
+        "trim ForgedMode",
+        (BIND, "            (row.mode, claim)\n        })\n        .collect();\n    let as_named",
+         "            (BindingMode::Consume, claim)\n        })\n        .collect();\n    let as_named")),
+    "marked-field-refuses-a-repeat": _repeat_mutant(
+        "finish Same FieldMarked",
+        (EXECUTOR, "        && !resolve::holds_the_same_request(\n"
+         "            &host.load(slot.key()).map_err(super::host_failure)?,\n"
+         "            call,\n"
+         "        )\n", "")),
+    "marked-field-reads-a-failure-as-none": _repeat_mutant(
+        "finish Same FieldMarked Read(1)",
+        (EXECUTOR, "&host.load(slot.key()).map_err(super::host_failure)?,",
+         "&host.load(slot.key()).unwrap_or_default(),")),
+    "ended-access-answers-a-failed-read": _repeat_mutant(
+        "settle Same TargetForbidden Read(1)",
+        (AUTHORITY, "let Ok(state) = host.load(record_key) else {\n        return error;\n    };",
+         "let Ok(state) = host.load(record_key) else {\n"
+         "        return typed(ACCESS_ENDED, RefusalCategory::Permission, ACCESS_ENDED_MESSAGE);\n    };")),
+    "opened-outcome-is-not-told": _repeat_mutant(
+        "pay_too_much cleared Same",
+        (CONFIDENTIAL, "    if told.is_err() {\n        opening.authorizer.tells_refused_outcome();\n    }\n", "")),
+    "projection-reads-a-failure-as-the-first-version": _repeat_mutant(
+        "pay_too_much cleared Empty RaceThenProjectionRead",
+        (CONFIDENTIAL, ".or_else(|| host.load(record_key).ok().map(|state| state.version))",
+         ".or_else(|| Some(host.load(record_key).map_or(crate::cell_host::FactVersion(1), |state| state.version)))")),
+    "retry-forgets-a-saved-repeat": _repeat_mutant(
+        "open Empty IdTaken SavedBeforeRetry",
+        (EXECUTOR, "Ok(Some(_)) | Err(_) if !vacant.reached()", "Err(_) if !vacant.reached()")),
+    "retry-answers-after-reaching-the-store": _repeat_mutant(
+        "open Empty IdTaken",
+        (EXECUTOR, "Ok(Some(_)) | Err(_) if !vacant.reached() && captured.is_none()",
+         "Ok(Some(_)) | Err(_) if captured.is_none()")),
+    "plan-skips-its-claims": (
+        "call_plan", "exact_retries_replay_before_authorization_and_stale_coverage_refuses",
+        "right: Err(DeltaDigestUnbound)",
+        ((PLAN, "            delta,\n            earlier: None,",
+          "            delta: ClaimDeltaShape { consume: 0, produce: 0, pin: 0 },\n            earlier: None,"),)),
+    "plan-publishes-over-a-used-slot": (
+        "call_plan", "a_call_is_published_only_in_its_own_slot_and_with_an_exact_text", "a used slot at 1",
+        ((PUBLICATION, "if call.expected != FactVersion::ABSENT\n                || call.mutation",
+          "if call.mutation"),)),
 }
+
+def _keep_a_slot(outside, inside):
+    return ("\nfn _keep_a_slot<H: CellHost + ?Sized>(\n"
+            "    slot: &CallSlot, host: &H, record: &ActionCallRecord, delta: &norn_ir::v2::claims::ClaimDelta,\n"
+            ") {\n"
+            f"    {outside}\n"
+            "    resolve::attempt(|attempt| {\n"
+            f"        {inside}\n"
+            "        if let Ok(read) = slot.read(attempt, host) {\n"
+            "            kept.push(read.resolve(host, record, delta));\n"
+            "        }\n"
+            "    });\n"
+            "}\n")
+
+
+def _plan_with(slot):
+    return ("\nfn _plan_with_another_slot<'a, H: CellHost + ?Sized>(\n"
+            f"    plan: V2CommitPlan<'a, H>, slot: &'a {slot},\n"
+            ") -> V2CommitPlan<'a, H> {\n"
+            "    V2CommitPlan { slot, ..plan }\n"
+            "}\n")
+
+
+def _release(calls):
+    return ("\nfn _release<H: CellHost + ?Sized>(repeat: resolve::PendingRepeat<'_>, host: &H) -> bool {\n"
+            f"    {calls}\n"
+            "}\n")
+
+
+def _read_a_repeat(module):
+    return (f"\nfn _read_a_repeat<'a>(repeat: &'a {module}PendingRepeat<'_>) -> &'a ActionCallRecord {{\n"
+            "    &repeat.record\n"
+            "}\n")
+
+
+def _make_a_slot(module):
+    return (f"\nfn _make_a_slot<'id>(slot: CallSlot) -> {module}VacantSlot<'id> {{\n"
+            f"    {module}VacantSlot {{ slot, form: loop {{}}, attempt: std::marker::PhantomData }}\n"
+            "}\n")
+
+
+REPEAT_COMPILE_FAIL = {
+    "plan-takes-a-slot-nobody-read": (
+        "E0308", (EXECUTOR, _plan_with("CallSlot")), (EXECUTOR, _plan_with("resolve::VacantSlot<'a>"))),
+    "slot-outlives-its-attempt": (
+        "E0521", (EXECUTOR, _keep_a_slot("let mut kept = Vec::new();", "")),
+        (EXECUTOR, _keep_a_slot("", "let mut kept = Vec::new();"))),
+    "repeat-read-before-its-release": (
+        "E0616", (EXECUTOR, _read_a_repeat("resolve::")), (RESOLVE, _read_a_repeat(""))),
+    "repeat-released-twice": (
+        "E0382", (EXECUTOR, _release("repeat.release(host).is_ok() && repeat.release(host).is_ok()")),
+        (EXECUTOR, _release("repeat.release(host).is_ok()"))),
+    "slot-made-outside-its-module": (
+        "E0451", (EXECUTOR, _make_a_slot("resolve::")), (RESOLVE, _make_a_slot(""))),
+}
+
+
 EVOLUTION_ENGINE_RUNTIME = {
     "cell-engine-release-skip-downgrade-gate": (
         "cell_engine_release", "engine_release_admit_and_export_delegate_to_verified_kernel_gate",
@@ -599,8 +809,37 @@ def runtime_material():
         mutants[name] = changed_files
         rejected[name] = {"test": SUITES[suite][1] + test, "failure": failure,
                           "mutant_sha256": {path: sha(text.encode()) for path, text in sorted(changed_files.items())}}
+    for name, (code, *probes) in REPEAT_COMPILE_FAIL.items():
+        paths.update(path for path, _ in probes)
+        (path, refused), (twin_path, accepted) = probes
+        rejected[name] = {
+            "failure": code,
+            "mutant_sha256": {path: sha(((ROOT / path).read_text() + refused).encode())},
+            "compiling_twin_sha256": {twin_path: sha(((ROOT / twin_path).read_text() + accepted).encode())},
+        }
     return {"inputs_sha256": {path: sha((ROOT / path).read_bytes()) for path in sorted(paths)},
             "rejected_mutants": rejected}, mutants
+
+
+def check_repeat_compile_fail(work, build):
+    def compiled(snippets):
+        try:
+            for path, snippet in snippets:
+                with (work / path).open("a") as source:
+                    source.write(snippet)
+            return build()
+        finally:
+            for path, _ in snippets:
+                (work / path).write_bytes((ROOT / path).read_bytes())
+
+    twins = compiled([twin for _, _, twin in REPEAT_COMPILE_FAIL.values()])
+    if twins.returncode:
+        raise ValueError(f"a permitted use did not compile\n{twins.stdout}{twins.stderr}")
+    for name, (code, refused, _) in REPEAT_COMPILE_FAIL.items():
+        probe = compiled([refused])
+        if probe.returncode != 101 or re.findall(r"^error\[(E\d+)\]", probe.stderr, re.M) != [code]:
+            raise ValueError(f"{name}: expected only {code}\n{probe.stdout}{probe.stderr}")
+        print(f"rejected {name} with {code}", file=sys.stderr)
 
 
 def _evolution_suite_material(suites, runtime_specs):
@@ -907,6 +1146,7 @@ def check_runtime(work, files):
             raise ValueError(f"{name}: expected {test} to reject this change\n{result.stdout}{result.stderr}")
         print(f"rejected {name} in {test} ({time.monotonic() - mutant_started:.1f}s)", file=sys.stderr)
     print(f"runtime mutants total: {time.monotonic() - mutants_started:.1f}s ({len(mutants)} mutants)", file=sys.stderr)
+    check_repeat_compile_fail(work, lambda: cargo("repeats", no_run=True, env=mutant_env))
     return material
 
 
