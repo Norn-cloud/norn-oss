@@ -748,6 +748,14 @@ function isNativeExampleMetric(reportPath: string): boolean {
   return NATIVE_EXAMPLE_PREFIXES.some(prefix => reportPath.startsWith(prefix))
 }
 
+function hasCoreMedian(core: unknown): boolean {
+  if (!isPlainObject(core) || core.simple_rule_evaluations !== 20_000) return false
+  const rates = core.simple_rule_rates
+  if (!Array.isArray(rates) || rates.length !== 31) return false
+  if (!rates.every(rate => typeof rate === "number" && Number.isFinite(rate) && rate > 0)) return false
+  return [...rates].sort((a, b) => a - b)[15] === core.simple_rule_evaluations_per_second
+}
+
 export interface CompareOptions {
   readonly toleranceOverride?: number
   readonly releaseBuild?: boolean
@@ -879,6 +887,11 @@ export function comparePerformanceReports(
             : "missing or non-finite candidate metric",
       })
       continue
+    }
+
+    if (target.id === "kpi_core_rule_eval") {
+      if (!hasCoreMedian(baseline.core)) return err("baseline Core rate must be the median of 31 runs of 20,000 evaluations")
+      if (!hasCoreMedian(candidate.core)) return err("candidate Core rate must be the median of 31 runs of 20,000 evaluations")
     }
 
     if (target.gate === "abs_max") {
