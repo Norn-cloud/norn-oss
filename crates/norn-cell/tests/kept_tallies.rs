@@ -51,8 +51,8 @@ pub(super) fn fill_some(store: &HostStore, steps: usize) -> Outcome<()> {
     if store.wants_tally_plans()? {
         store.plan_tallies(Some(&(u64::MAX, "other".to_owned())), plans())?;
         assert!(store.wants_tally_plans()?);
+        store.plan_tallies(definitions.as_ref(), plans())?;
     }
-    store.plan_tallies(definitions.as_ref(), plans())?;
     for _ in 0..steps {
         if !store.fill_next_tallies()? {
             break;
