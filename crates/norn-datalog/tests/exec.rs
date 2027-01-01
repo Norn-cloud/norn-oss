@@ -459,15 +459,16 @@ fn geometric_runs_handle_deep_chain_and_secondary_lookups() {
             ),
         ],
     };
-    let n = 64_usize;
-    let edges: Vec<Tuple> = (0..n)
-        .map(|i| vec![Value::Text(name(i)), Value::Text(name(i + 1))])
-        .collect();
-    let facts = Facts::from([
-        ("seed".to_owned(), vec![vec![Value::Text(name(0))]]),
-        ("edge".to_owned(), edges),
-    ]);
-    let result = evaluate(&program, &facts, Budget::default(), ExecBudget::default()).unwrap();
-    assert_eq!(result.tuples("reach").len(), n + 1);
-    assert_eq!(result.tuples("pair").len(), n * (n + 1) / 2);
+    norn_testkit::finite::check_property([1_usize, 2, 4, 8, 16, 32, 64], |n| {
+        let edges: Vec<Tuple> = (0..n)
+            .map(|i| vec![Value::Text(name(i)), Value::Text(name(i + 1))])
+            .collect();
+        let facts = Facts::from([
+            ("seed".to_owned(), vec![vec![Value::Text(name(0))]]),
+            ("edge".to_owned(), edges),
+        ]);
+        let result = evaluate(&program, &facts, Budget::default(), ExecBudget::default()).unwrap();
+        assert_eq!(result.tuples("reach").len(), n + 1);
+        assert_eq!(result.tuples("pair").len(), n * (n + 1) / 2);
+    });
 }
