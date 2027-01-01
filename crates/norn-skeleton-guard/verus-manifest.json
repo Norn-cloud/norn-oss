@@ -40,6 +40,7 @@
     "crates/norn-ir/src/calendar.rs",
     "crates/norn-ir/src/exact_sum.rs",
     "crates/norn-ir/src/i18n_core.rs",
+    "crates/norn-ir/src/labels_core.rs",
     "crates/norn-ir/src/marking_core.rs",
     "crates/norn-ir/src/v2/integrity.rs",
     "crates/norn-kernel/src/action_commit/ifc_core.rs",
