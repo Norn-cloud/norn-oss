@@ -341,7 +341,7 @@ fn shared() -> impl Iterator<Item = Shared> {
 
 fn shared_model(case: Shared) -> TestResult<Model> {
     let text = json!([{"id": "text", "type": {"kind": "text"}}]);
-    let held = |interface: Option<&str>| interface.into_iter().collect::<Vec<_>>();
+    let held = |interface: Option<&'static str>| interface.into_iter().collect::<Vec<_>>();
     let links = json!([link((false, false), SHEET)]);
     let mut types = [
         json!({"name": SHEET, "properties": text}),
