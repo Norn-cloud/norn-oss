@@ -870,4 +870,448 @@ describe("norn-lang visual builder bridge, concurrency, studio RPC, inventory co
           }),
       ),
     ))
+
+  test("round-2 regressions lock scenario file-path isolation, type-snippet modifiers, receipt/lifecycle validation, canonical state order, and comment preservation", () =>
+    Effect.runPromise(
+      checkContract(
+        "bridge and Studio RPC reject host-path scenario fields, property modifiers in type snippets, bad field types, deep nesting, and silent comment stripping while keeping lifecycle edits drift-free",
+        ["r2_regressions"] as const,
+        () =>
+          Effect.tryPromise(async () => {
+            const standaloneFirstNorn = `domain lc_demo version 1.0.0
+  scoped_by org, environment
+  access lc_demo.desk
+
+object Ticket [core.Process]
+  status as open | parked | settled | confirmed
+  states starts at open
+    | parked
+    | open -> settled by settle
+    | settled -> confirmed by confirm
+
+action settle
+  pins t as Ticket
+  set
+    | t.status = settled
+
+action confirm
+  pins t as Ticket
+  set
+    | t.status = confirmed
+
+action skip
+  pins t as Ticket
+  set
+    | t.status = confirmed
+
+permissions desk
+  role clerk
+`
+            const lcSession = VisualBuilderSession.fromNorn(standaloneFirstNorn, {
+              file: "lc_demo.norn",
+              foundation: true,
+            })
+            const lcSnap0 = lcSession.getSnapshot()
+            expect(lcSnap0.diagnostics).toEqual([])
+            expect(lcSnap0.draftSource.norn).not.toBeNull()
+
+            const ticketObj = lcSnap0.draft.declarations.find((d) => d.kind === "object") as VisualObjectDecl
+            const lcNode = ticketObj.lifecycle!
+            const firstTrId = lcNode.transitions[0]!.nodeId
+            const secondTrId = lcNode.transitions[1]!.nodeId
+
+            const insertBefore = await lcSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "tr-insert-before",
+              op: {
+                kind: "insertNode",
+                parentNodeId: lcNode.nodeId,
+                collection: "transitions",
+                beforeNodeId: firstTrId,
+                node: { from: "open", to: "confirmed", by: "skip" },
+              },
+            })
+            expect(insertBefore.ok).toBe(true)
+            if (insertBefore.ok) {
+              expect(insertBefore.diagnostics).toEqual([])
+              expect(insertBefore.draftSource.norn).not.toBeNull()
+            }
+
+            const moveBefore = await lcSession.applyCommand({
+              expectedRevision: 2,
+              commandId: "tr-move-before",
+              op: {
+                kind: "moveNode",
+                nodeId: secondTrId,
+                beforeNodeId: firstTrId,
+              },
+            })
+            expect(moveBefore.ok).toBe(true)
+            if (moveBefore.ok) {
+              expect(moveBefore.diagnostics).toEqual([])
+              expect(moveBefore.draftSource.norn).not.toBeNull()
+            }
+
+            const reTarget = await lcSession.applyCommand({
+              expectedRevision: 3,
+              commandId: "tr-retarget",
+              op: {
+                kind: "updateNodeField",
+                nodeId: secondTrId,
+                fieldPath: "to",
+                value: "archived",
+              },
+            })
+            expect(reTarget.ok).toBe(true)
+            if (reTarget.ok) {
+              expect(reTarget.diagnostics.some((d) => d.code === "NORN-BRIDGE-AST-DRIFT")).toBe(false)
+              expect(reTarget.diagnostics.some((d) => d.code === "NORN-LANG-LIFECYCLE-MISMATCH")).toBe(true)
+            }
+
+            const restoreTr = await lcSession.applyCommand({
+              expectedRevision: 4,
+              commandId: "tr-restore",
+              op: {
+                kind: "updateNodeField",
+                nodeId: secondTrId,
+                fieldPath: "to",
+                value: "confirmed",
+              },
+            })
+            expect(restoreTr.ok).toBe(true)
+            if (restoreTr.ok) {
+              expect(restoreTr.diagnostics).toEqual([])
+              expect(restoreTr.draftSource.norn).not.toBeNull()
+            }
+
+            const insertLcNoEndings = await lcSession.applyCommand({
+              expectedRevision: 5,
+              commandId: "obj-lc-no-endings",
+              op: {
+                kind: "insertNode",
+                parentNodeId: lcSnap0.draft.rootNodeId,
+                collection: "declarations",
+                node: {
+                  kind: "object",
+                  name: "Task",
+                  implements: ["core.Process"],
+                  consumption: "unrestricted",
+                  markings: [],
+                  properties: [{ name: "status", ty: { kind: "enum", values: ["open", "done"] }, markings: [] }],
+                  links: [],
+                  ownedRows: [],
+                  unique: [],
+                  lifecycle: {
+                    initial: "open",
+                    states: ["open", "done"],
+                    transitions: [],
+                  },
+                  ledgers: [],
+                  noOverlaps: [],
+                  laws: [],
+                },
+              },
+            })
+            expect(insertLcNoEndings.ok).toBe(true)
+            if (insertLcNoEndings.ok) {
+              expect(insertLcNoEndings.diagnostics).toEqual([])
+              expect(insertLcNoEndings.draftSource.norn).not.toBeNull()
+            }
+
+            const insertBadEndings = await lcSession.applyCommand({
+              expectedRevision: 6,
+              commandId: "obj-lc-bad-endings",
+              op: {
+                kind: "insertNode",
+                parentNodeId: lcSnap0.draft.rootNodeId,
+                collection: "declarations",
+                node: {
+                  kind: "object",
+                  name: "BadTask",
+                  implements: [],
+                  consumption: "unrestricted",
+                  markings: [],
+                  properties: [],
+                  links: [],
+                  ownedRows: [],
+                  unique: [],
+                  lifecycle: {
+                    initial: "open",
+                    states: ["open"],
+                    transitions: [],
+                    endings: "bad",
+                  },
+                  ledgers: [],
+                  noOverlaps: [],
+                  laws: [],
+                },
+              },
+            })
+            expect(insertBadEndings.ok).toBe(false)
+            if (!insertBadEndings.ok) {
+              expect(insertBadEndings.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+            }
+
+            const insertValidReceipt = await lcSession.applyCommand({
+              expectedRevision: 6,
+              commandId: "act-valid-receipt",
+              op: {
+                kind: "insertNode",
+                parentNodeId: lcSnap0.draft.rootNodeId,
+                collection: "declarations",
+                node: {
+                  kind: "action",
+                  name: "verify_receipt",
+                  confidentialOutcome: [],
+                  bindings: [{ mode: "pins", name: "t", objectType: "Ticket" }],
+                  ownedRows: [],
+                  inputs: [],
+                  requires: [],
+                  sets: [],
+                  transfers: [],
+                  timers: [],
+                  commands: [],
+                  acceptReceipt: {
+                    referenceField: "receipt_id",
+                    manifestDigest: "sha256:abc",
+                    digestProperty: "status",
+                    resultBindings: [{ key: "status", value: "out_status" }],
+                  },
+                },
+              },
+            })
+            expect(insertValidReceipt.ok).toBe(true)
+            if (insertValidReceipt.ok) {
+              expect(insertValidReceipt.diagnostics).toEqual([])
+              expect(insertValidReceipt.draftSource.norn).not.toBeNull()
+            }
+
+            const insertBadReceipt = await lcSession.applyCommand({
+              expectedRevision: 7,
+              commandId: "act-bad-receipt",
+              op: {
+                kind: "insertNode",
+                parentNodeId: lcSnap0.draft.rootNodeId,
+                collection: "declarations",
+                node: {
+                  kind: "action",
+                  name: "bad_receipt",
+                  confidentialOutcome: [],
+                  bindings: [],
+                  ownedRows: [],
+                  inputs: [],
+                  requires: [],
+                  sets: [],
+                  transfers: [],
+                  timers: [],
+                  commands: [],
+                  acceptReceipt: { key: "k", issuer: "i", maxAge: "1m" },
+                },
+              },
+            })
+            expect(insertBadReceipt.ok).toBe(false)
+            if (!insertBadReceipt.ok) {
+              expect(insertBadReceipt.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+            }
+
+            const fullSession = VisualBuilderSession.fromNorn(FULL_COVERAGE_NORN, { file: "full_coverage.norn" })
+            const fullSnap = fullSession.getSnapshot()
+            const fullObj = fullSnap.draft.declarations.find((d) => d.kind === "object" && d.unique.length > 0) as VisualObjectDecl
+            const propId = fullObj.properties[0]!.nodeId
+            const uniqId = fullObj.unique[0]!.nodeId
+
+            const restrictedSnippet = await fullSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "snippet-restricted",
+              op: {
+                kind: "updateNodeField",
+                nodeId: propId,
+                fieldPath: "ty",
+                value: "1 to 365, restricted to full_cov.secret",
+              },
+            })
+            expect(restrictedSnippet.ok).toBe(false)
+            if (!restrictedSnippet.ok) {
+              expect(restrictedSnippet.code).toBe("NORN-BRIDGE-FIELD-VALUE")
+            }
+
+            const protectedSnippet = await fullSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "snippet-protected",
+              op: {
+                kind: "updateNodeField",
+                nodeId: propId,
+                fieldPath: "ty",
+                value: "1 to 365, protected by q",
+              },
+            })
+            expect(protectedSnippet.ok).toBe(false)
+            if (!protectedSnippet.ok) {
+              expect(protectedSnippet.code).toBe("NORN-BRIDGE-FIELD-VALUE")
+            }
+
+            const badUniqueFields = await fullSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "bad-unique-fields",
+              op: {
+                kind: "updateNodeField",
+                nodeId: uniqId,
+                fieldPath: "fields",
+                value: null,
+              },
+            })
+            expect(badUniqueFields.ok).toBe(false)
+            if (!badUniqueFields.ok) {
+              expect(badUniqueFields.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+            }
+
+            const badDomainAccessType = await fullSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "bad-domain-access-num",
+              op: {
+                kind: "updateNodeField",
+                nodeId: fullSnap.draft.domain.nodeId,
+                fieldPath: "access",
+                value: 5,
+              },
+            })
+            expect(badDomainAccessType.ok).toBe(false)
+            if (!badDomainAccessType.ok) {
+              expect(badDomainAccessType.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+            }
+
+            let deepObj: Record<string, unknown> = { __proto__: { evil: true } }
+            for (let i = 0; i < 40; i++) {
+              deepObj = { nested: deepObj }
+            }
+            const deepProtoAttempt = await fullSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "deep-proto",
+              op: {
+                kind: "updateNodeField",
+                nodeId: propId,
+                fieldPath: "ty",
+                value: deepObj,
+              },
+            })
+            expect(deepProtoAttempt.ok).toBe(false)
+
+            const commentReplace = await fullSession.applyCommand({
+              expectedRevision: 1,
+              commandId: "comment-src",
+              op: {
+                kind: "replaceFromSource",
+                dsl: "norn",
+                source: `# keep me\n${LIVE_WORKFLOW_NORN}`,
+              },
+            })
+            expect(commentReplace.ok).toBe(true)
+            if (commentReplace.ok) {
+              expect(commentReplace.draftSource.norn).toBeNull()
+              expect(commentReplace.diagnostics.some((d) => d.code === "NORN-LANG-FMT-COMMENTS")).toBe(true)
+            }
+
+            const liveSession = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+              file: "leave_visual.norn",
+              foundation: true,
+            })
+            await liveSession.verify()
+            const sessions = new Map<string, VisualBuilderSession>([["org_demo/dev/s1", liveSession]])
+            const handler = createStudioBuilderHandler({
+              authenticate: async () => ({
+                actorId: "u-edit",
+                orgId: "org_demo",
+                envId: "dev",
+                grants: ["builder.read", "builder.write", "builder.verify", "builder.scenario"] as readonly BuilderGrant[],
+              }),
+              resolveSession: async (grant, sessionId) => sessions.get(`${grant.orgId}/${grant.envId}/${sessionId}`) ?? null,
+            })
+
+            const basePacksRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/scenario", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 1,
+                  target: "admitted",
+                  scenario: { ...LIVE_WORKFLOW_SCENARIO, basePacks: ["/etc/shadow"] },
+                }),
+              }),
+            )
+            const packFieldRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/scenario", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 1,
+                  target: "admitted",
+                  scenario: { ...LIVE_WORKFLOW_SCENARIO, pack: { source: "/etc/passwd" } },
+                }),
+              }),
+            )
+            const applyStepRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/scenario", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 1,
+                  target: "admitted",
+                  scenario: {
+                    name: "probe",
+                    org: "org_demo",
+                    env: "dev",
+                    steps: [{ op: "apply", source: "/etc/passwd" }],
+                  },
+                }),
+              }),
+            )
+            const forkPlanStepRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/scenario", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 1,
+                  target: "admitted",
+                  scenario: {
+                    name: "fork_probe",
+                    org: "org_demo",
+                    env: "dev",
+                    steps: [{ op: "fork", world: "w1", steps: [{ op: "plan", artifacts: "/etc/shadow" }] }],
+                  },
+                }),
+              }),
+            )
+            const okScenarioRes = await handler(
+              new Request("http://studio.local/api/studio/builder/sessions/s1/scenario", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  expectedRevision: 1,
+                  target: "admitted",
+                  scenario: LIVE_WORKFLOW_SCENARIO,
+                }),
+              }),
+            )
+            const okScenarioText = await okScenarioRes.text()
+
+            return {
+              basePacksStatus: basePacksRes.status,
+              packFieldStatus: packFieldRes.status,
+              applyStepStatus: applyStepRes.status,
+              forkPlanStepStatus: forkPlanStepRes.status,
+              okScenarioStatus: okScenarioRes.status,
+              leaksTempDir: okScenarioText.includes("norn-lang-test-"),
+            }
+          }),
+        (_tag, out) =>
+          Effect.sync(() => {
+            expect(out.basePacksStatus).toBe(400)
+            expect(out.packFieldStatus).toBe(400)
+            expect(out.applyStepStatus).toBe(400)
+            expect(out.forkPlanStepStatus).toBe(400)
+            expect(out.okScenarioStatus).toBe(200)
+            expect(out.leaksTempDir).toBe(false)
+          }),
+      ),
+    ))
 })

@@ -23,6 +23,105 @@ export interface StudioBuilderHandlerConfig {
 
 const DEFAULT_BASE_PATH = "/api/studio/builder"
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024
+
+const ALLOWED_SCENARIO_KEYS: ReadonlySet<string> = new Set([
+  "name",
+  "org",
+  "env",
+  "clockMs",
+  "functionAuthorities",
+  "steps",
+])
+
+const ALLOWED_SCENARIO_STEP_OPS: ReadonlySet<string> = new Set([
+  "advance_clock",
+  "observation",
+  "assert_invariant",
+  "assert_quarantine",
+  "question",
+  "fork",
+  "defs",
+  "action",
+  "seed",
+  "get_object",
+  "reveal",
+  "list_objects",
+])
+
+function hasForbiddenKeysRpc(value: unknown, depth = 0): boolean {
+  if (depth > 32) return true
+  if (value === null || typeof value !== "object") return false
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenKeysRpc(item, depth + 1))
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") return true
+    if (hasForbiddenKeysRpc((value as Record<string, unknown>)[key], depth + 1)) return true
+  }
+  return false
+}
+
+function validateScenarioSteps(steps: unknown, depth = 0): string | null {
+  if (depth > 4) return "scenario step nesting exceeds limit"
+  if (!Array.isArray(steps)) return "scenario.steps must be an array"
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]
+    if (step === null || typeof step !== "object" || Array.isArray(step)) {
+      return `scenario.steps[${i}] must be a JSON object`
+    }
+    const rec = step as Record<string, unknown>
+    const op = rec["op"]
+    if (typeof op !== "string" || !ALLOWED_SCENARIO_STEP_OPS.has(op)) {
+      return `scenario.steps[${i}] has disallowed or invalid op '${String(op)}'`
+    }
+    if ("source" in rec || "artifacts" in rec) {
+      return `scenario.steps[${i}] must not reference host paths ('source'/'artifacts')`
+    }
+    if (op === "fork") {
+      const nestedErr = validateScenarioSteps(rec["steps"], depth + 1)
+      if (nestedErr !== null) return nestedErr
+    }
+  }
+  return null
+}
+
+function validateRpcScenario(raw: unknown): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly error: string } {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "scenario must be a JSON object" }
+  }
+  if (hasForbiddenKeysRpc(raw)) {
+    return { ok: false, error: "scenario contains forbidden property name or exceeds nesting depth" }
+  }
+  const obj = raw as Record<string, unknown>
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_SCENARIO_KEYS.has(key)) {
+      return { ok: false, error: `scenario field '${key}' is not allowed over Studio RPC` }
+    }
+  }
+  if (typeof obj["name"] !== "string" || obj["name"].trim().length === 0) {
+    return { ok: false, error: "scenario.name must be a non-empty string" }
+  }
+  if (obj["org"] !== undefined && typeof obj["org"] !== "string") {
+    return { ok: false, error: "scenario.org must be a string when present" }
+  }
+  if (obj["env"] !== undefined && typeof obj["env"] !== "string") {
+    return { ok: false, error: "scenario.env must be a string when present" }
+  }
+  if (obj["clockMs"] !== undefined && (typeof obj["clockMs"] !== "number" || !Number.isInteger(obj["clockMs"]) || obj["clockMs"] < 0)) {
+    return { ok: false, error: "scenario.clockMs must be a non-negative integer" }
+  }
+  if (
+    obj["functionAuthorities"] !== undefined &&
+    (!Array.isArray(obj["functionAuthorities"]) || !obj["functionAuthorities"].every((x) => typeof x === "string"))
+  ) {
+    return { ok: false, error: "scenario.functionAuthorities must be a string array" }
+  }
+  const stepsErr = validateScenarioSteps(obj["steps"])
+  if (stepsErr !== null) {
+    return { ok: false, error: stepsErr }
+  }
+  return { ok: true, value: obj }
+}
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 function hasGrant(grant: StudioSessionGrant, required: BuilderGrant): boolean {
@@ -321,15 +420,24 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
     const targetRaw = body["target"]
     const target = targetRaw === undefined ? "draft" : targetRaw === "draft" || targetRaw === "admitted" ? targetRaw : null
     const scenario = body["scenario"]
-    if (target === null || scenario === null || typeof scenario !== "object" || Array.isArray(scenario)) {
+    if (target === null) {
       return jsonResponse(400, {
         ok: false,
         code: "NORN-STUDIO-INVALID-SCENARIO",
-        message: "scenario endpoint requires scenario object and optional target ('draft' | 'admitted')",
+        message: "scenario endpoint requires target ('draft' | 'admitted')",
         currentRevision: session.getSnapshot().revision,
       })
     }
-    const scenarioObj = scenario as Record<string, unknown>
+    const scenarioCheck = validateRpcScenario(scenario)
+    if (!scenarioCheck.ok) {
+      return jsonResponse(400, {
+        ok: false,
+        code: "NORN-STUDIO-INVALID-SCENARIO",
+        message: scenarioCheck.error,
+        currentRevision: session.getSnapshot().revision,
+      })
+    }
+    const scenarioObj = scenarioCheck.value
     if (
       (scenarioObj["org"] !== undefined && scenarioObj["org"] !== grant.orgId) ||
       (scenarioObj["env"] !== undefined && scenarioObj["env"] !== grant.envId)
@@ -343,9 +451,12 @@ export function createStudioBuilderHandler(config: StudioBuilderHandlerConfig): 
       })
     }
     const scopedScenario: Record<string, unknown> = {
-      ...scenarioObj,
+      name: scenarioObj["name"],
       org: grant.orgId,
       env: grant.envId,
+      ...(scenarioObj["clockMs"] !== undefined ? { clockMs: scenarioObj["clockMs"] } : {}),
+      ...(scenarioObj["functionAuthorities"] !== undefined ? { functionAuthorities: scenarioObj["functionAuthorities"] } : {}),
+      steps: scenarioObj["steps"],
     }
     try {
       const result = await session.runScenario(scopedScenario, {

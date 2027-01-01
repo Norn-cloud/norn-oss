@@ -39,6 +39,7 @@ import type {
 import { emitTs, type EmittedTs } from "./emit_ts.ts"
 import { formatAst } from "./fmt.ts"
 import { canonicalJson, sha256Hex } from "./hash.ts"
+import { lexWithMeta } from "./lexer.ts"
 import { parseNorn } from "./parser.ts"
 import { printIrToNorn } from "./print_ir.ts"
 import { checkNorn, compileNorn, compileTsFile, testNorn, type RunOptions, type ScenarioTestResult } from "./runner.ts"
@@ -486,7 +487,8 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
 }
 
 function hasForbiddenKeysDeep(value: unknown, depth = 0): boolean {
-  if (depth > 32 || value === null || typeof value !== "object") return false
+  if (depth > 32) return true
+  if (value === null || typeof value !== "object") return false
   if (Array.isArray(value)) {
     return value.some((item) => hasForbiddenKeysDeep(item, depth + 1))
   }
@@ -499,6 +501,53 @@ function hasForbiddenKeysDeep(value: unknown, depth = 0): boolean {
     }
   }
   return false
+}
+
+function canonicalizeLifecycleStates(lc: {
+  readonly initial: string
+  readonly states: readonly string[]
+  readonly transitions: readonly { readonly from: string; readonly to: string }[]
+}): readonly string[] {
+  const seen = new Set<string>()
+  const ordered: string[] = []
+  const add = (s: string): void => {
+    if (!seen.has(s)) {
+      seen.add(s)
+      ordered.push(s)
+    }
+  }
+  add(lc.initial)
+  for (const tr of lc.transitions) {
+    add(tr.from)
+    add(tr.to)
+  }
+  for (const s of lc.states) {
+    add(s)
+  }
+  return ordered
+}
+
+function normalizeDocument(doc: VisualDocument): VisualDocument {
+  let changed = false
+  const nextDecls = doc.declarations.map((decl) => {
+    if (decl.kind !== "object" || decl.lifecycle === undefined) return decl
+    const canonicalStates = canonicalizeLifecycleStates(decl.lifecycle)
+    const statesChanged =
+      canonicalStates.length !== decl.lifecycle.states.length ||
+      canonicalStates.some((s, i) => s !== decl.lifecycle!.states[i])
+    const endingsMissing = !Array.isArray(decl.lifecycle.endings)
+    if (!statesChanged && !endingsMissing) return decl
+    changed = true
+    return {
+      ...decl,
+      lifecycle: {
+        ...decl.lifecycle,
+        states: canonicalStates,
+        endings: endingsMissing ? [] : decl.lifecycle.endings,
+      },
+    }
+  })
+  return changed ? { ...doc, declarations: nextDecls } : doc
 }
 
 function deepFreeze<T>(value: T): T {
@@ -588,7 +637,9 @@ function indexExistingIds(doc: VisualDocument | undefined): Map<string, VisualNo
         for (const p of decl.properties) out.set(`${dk}:prop:${p.name}`, p.nodeId)
         for (const l of decl.links) out.set(`${dk}:link:${l.name}`, l.nodeId)
         for (const o of decl.ownedRows) out.set(`${dk}:owned:${o.name}`, o.nodeId)
-        for (const u of decl.unique) out.set(`${dk}:uniq:${u.fields.join(",")}`, u.nodeId)
+        for (const u of decl.unique) {
+          if (Array.isArray(u.fields)) out.set(`${dk}:uniq:${u.fields.join(",")}`, u.nodeId)
+        }
         if (decl.lifecycle !== undefined) {
           out.set(`${dk}:lifecycle`, decl.lifecycle.nodeId)
           for (const t of decl.lifecycle.transitions) {
@@ -725,6 +776,8 @@ function astToVisualDocument(ast: NornFile, gen: OpaqueIdGenerator, previous?: V
             ? {
                 lifecycle: {
                   ...lifecycle,
+                  states: canonicalizeLifecycleStates(lifecycle),
+                  endings: [...lifecycle.endings],
                   nodeId: reconcileId(reuse, `${dk}:lifecycle`, gen),
                   transitions: lifecycle.transitions.map((t) => ({
                     ...t,
@@ -827,9 +880,9 @@ export function visualDocumentToAst(doc: VisualDocument): NornFile {
             ? {
                 lifecycle: {
                   initial: decl.lifecycle.initial,
-                  states: [...decl.lifecycle.states],
+                  states: [...canonicalizeLifecycleStates(decl.lifecycle)],
                   transitions: decl.lifecycle.transitions.map(({ nodeId: _id, ...rest }) => rest),
-                  endings: [...decl.lifecycle.endings],
+                  endings: Array.isArray(decl.lifecycle.endings) ? [...decl.lifecycle.endings] : [],
                   span: decl.lifecycle.span,
                 },
               }
@@ -1306,9 +1359,13 @@ function validateInsertNode(
           !isPlainRecord(lc) ||
           !isStringArray(lc["states"]) ||
           typeof lc["initial"] !== "string" ||
+          lc["initial"].length === 0 ||
           !Array.isArray(lc["transitions"])
         ) {
           return { ok: false, error: "object lifecycle requires states, initial, and transitions" }
+        }
+        if (lc["endings"] !== undefined && (!Array.isArray(lc["endings"]) || lc["endings"].length > 0)) {
+          return { ok: false, error: "object lifecycle endings must be omitted or an empty array" }
         }
         for (const tr of lc["transitions"]) {
           const sub = validateInsertNode("transitions", "lifecycle", tr)
@@ -1339,8 +1396,20 @@ function validateInsertNode(
       }
       if (raw["acceptReceipt"] !== undefined) {
         const rc = raw["acceptReceipt"]
-        if (!isPlainRecord(rc) || typeof rc["key"] !== "string" || typeof rc["issuer"] !== "string" || typeof rc["maxAge"] !== "string") {
-          return { ok: false, error: "action acceptReceipt requires key, issuer, and maxAge" }
+        if (
+          !isPlainRecord(rc) ||
+          typeof rc["referenceField"] !== "string" ||
+          rc["referenceField"].length === 0 ||
+          typeof rc["manifestDigest"] !== "string" ||
+          rc["manifestDigest"].length === 0 ||
+          typeof rc["digestProperty"] !== "string" ||
+          rc["digestProperty"].length === 0 ||
+          !isKeyValueArray(rc["resultBindings"])
+        ) {
+          return {
+            ok: false,
+            error: "action acceptReceipt requires referenceField, manifestDigest, digestProperty, and resultBindings array",
+          }
         }
       }
       return { ok: true }
@@ -1461,8 +1530,8 @@ function validateInsertNode(
     return { ok: true }
   }
   if (collection === "entries" && parentKind === "labels") {
-    if (typeof raw["targetKind"] !== "string" || typeof raw["target"] !== "string" || !Array.isArray(raw["translations"])) {
-      return { ok: false, error: "label entry requires targetKind, target, and translations" }
+    if (typeof raw["targetKind"] !== "string" || typeof raw["target"] !== "string" || !isTranslationsArray(raw["translations"])) {
+      return { ok: false, error: "label entry requires targetKind, target, and translations array" }
     }
     return { ok: true }
   }
@@ -1503,8 +1572,8 @@ function validateInsertNode(
     return { ok: true }
   }
   if (collection === "commands") {
-    if (typeof raw["connector"] !== "string" || typeof raw["operation"] !== "string" || typeof raw["doctype"] !== "string" || !Array.isArray(raw["fields"])) {
-      return { ok: false, error: "command requires connector, operation, doctype, and fields" }
+    if (typeof raw["connector"] !== "string" || typeof raw["operation"] !== "string" || typeof raw["doctype"] !== "string" || !isKeyValueArray(raw["fields"])) {
+      return { ok: false, error: "command requires connector, operation, doctype, and fields array" }
     }
     return { ok: true }
   }
@@ -1582,10 +1651,37 @@ function withFreshIds<T extends Record<string, unknown>>(raw: T, gen: OpaqueIdGe
     }
   }
   if (isPlainRecord(base["lifecycle"])) {
-    base["lifecycle"] = withFreshIds(base["lifecycle"], gen)
+    const lc = withFreshIds(base["lifecycle"], gen) as Record<string, unknown>
+    if (!Array.isArray(lc["endings"])) {
+      lc["endings"] = []
+    }
+    if (typeof lc["initial"] === "string" && isStringArray(lc["states"]) && Array.isArray(lc["transitions"])) {
+      lc["states"] = canonicalizeLifecycleStates({
+        initial: lc["initial"],
+        states: lc["states"],
+        transitions: lc["transitions"] as readonly { readonly from: string; readonly to: string }[],
+      })
+    }
+    base["lifecycle"] = lc
   }
   if (isPlainRecord(base["acceptReceipt"])) {
-    base["acceptReceipt"] = withFreshIds(base["acceptReceipt"], gen)
+    const rc = withFreshIds(base["acceptReceipt"], gen) as Record<string, unknown>
+    if (Array.isArray(rc["resultBindings"])) {
+      rc["resultBindings"] = rc["resultBindings"].map((rb) =>
+        isPlainRecord(rb) ? { ...rb, span: rb["span"] ?? ZERO_SPAN } : rb,
+      )
+    }
+    base["acceptReceipt"] = rc
+  }
+  if (Array.isArray(base["fields"]) && typeof base["connector"] === "string") {
+    base["fields"] = base["fields"].map((f) =>
+      isPlainRecord(f) ? { ...f, span: f["span"] ?? ZERO_SPAN } : f,
+    )
+  }
+  if (Array.isArray(base["translations"]) && typeof base["targetKind"] === "string") {
+    base["translations"] = base["translations"].map((t) =>
+      isPlainRecord(t) ? { ...t, span: t["span"] ?? ZERO_SPAN } : t,
+    )
   }
   return base as T & { readonly nodeId: VisualNodeId }
 }
@@ -1639,7 +1735,229 @@ function parseSnippetType(typeSource: string): TypeNode {
   ) {
     throw new Error(`invalid type '${typeSource}'`)
   }
-  return obj.properties[0]!.ty
+  const prop = obj.properties[0]!
+  if (prop.markings.length !== 0 || prop.protectedBy !== undefined) {
+    throw new Error("type snippet must not include property modifiers; edit markings or protectedBy fields directly")
+  }
+  return prop.ty
+}
+
+function isKeyValueArray(v: unknown): boolean {
+  return (
+    Array.isArray(v) &&
+    v.every(
+      (item) =>
+        isPlainRecord(item) &&
+        typeof item["key"] === "string" &&
+        item["key"].length > 0 &&
+        typeof item["value"] === "string",
+    )
+  )
+}
+
+function isTranslationsArray(v: unknown): boolean {
+  return (
+    Array.isArray(v) &&
+    v.every(
+      (item) =>
+        isPlainRecord(item) &&
+        typeof item["locale"] === "string" &&
+        item["locale"].length > 0 &&
+        typeof item["text"] === "string",
+    )
+  )
+}
+
+function isNonEmptyString(v: unknown): v is string {
+  return typeof v === "string" && v.length > 0
+}
+
+function isOptionalString(v: unknown): boolean {
+  return v === undefined || v === null || typeof v === "string"
+}
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v)
+}
+
+const VALID_REFUSAL_CATEGORIES: ReadonlySet<string> = new Set(["precondition", "permission", "conflict", "invalid", "limit"])
+const VALID_CONSUMPTIONS: ReadonlySet<string> = new Set(["unrestricted", "affine", "linear"])
+const VALID_CARDINALITIES: ReadonlySet<string> = new Set(["one", "optional", "many", "oneOrMore"])
+const VALID_BINDING_MODES: ReadonlySet<string> = new Set(["pins", "consumes", "creates"])
+const VALID_LABEL_LAYERS: ReadonlySet<string> = new Set(["base", "industry", "tenant"])
+
+function validateEditableFieldValue(nodeKind: string, fieldPath: string, value: unknown): string | null {
+  switch (`${nodeKind}.${fieldPath}`) {
+    case "domain.namespace":
+    case "domain.version":
+    case "domain.access":
+    case "refusalEntry.code":
+    case "object.name":
+    case "property.name":
+    case "link.name":
+    case "link.target":
+    case "ownedRow.name":
+    case "ownedRow.of":
+    case "lifecycle.initial":
+    case "transition.from":
+    case "transition.to":
+    case "transition.by":
+    case "ledger.id":
+    case "ledger.property":
+    case "noOverlap.id":
+    case "noOverlap.start":
+    case "noOverlap.end":
+    case "objectLaw.name":
+    case "objectLaw.alias":
+    case "action.name":
+    case "actionBinding.name":
+    case "actionBinding.objectType":
+    case "actionOwnedRow.binding":
+    case "actionOwnedRow.collection":
+    case "actionOwnedRow.inputKey":
+    case "actionInput.name":
+    case "guard.refusal":
+    case "write.binding":
+    case "write.property":
+    case "transfer.ledger":
+    case "transfer.from":
+    case "transfer.to":
+    case "timer.id":
+    case "timer.after":
+    case "timer.action":
+    case "command.connector":
+    case "command.operation":
+    case "command.doctype":
+    case "receipt.referenceField":
+    case "receipt.manifestDigest":
+    case "receipt.digestProperty":
+    case "view.name":
+    case "view.from":
+    case "viewSelect.alias":
+    case "viewOrder.column":
+    case "goal.id":
+    case "goalObjective.name":
+    case "goalObjective.view":
+    case "goalObjective.column":
+    case "goalObjective.unit":
+    case "goalObjective.per":
+    case "permissions.id":
+    case "roleGrant.role":
+    case "labels.id":
+    case "labelEntry.targetKind":
+    case "labelEntry.target":
+      return isNonEmptyString(value) ? null : `${nodeKind}.${fieldPath} must be a non-empty string`
+
+    case "domain.timezone":
+    case "object.extends":
+    case "property.protectedBy":
+    case "ledger.unit":
+    case "action.access":
+    case "view.access":
+      return isOptionalString(value) ? null : `${nodeKind}.${fieldPath} must be a string or null`
+
+    case "refusalEntry.category":
+      return value === undefined || value === null || (typeof value === "string" && VALID_REFUSAL_CATEGORIES.has(value))
+        ? null
+        : "refusalEntry.category must be a valid refusal category or null"
+
+    case "object.consumption":
+      return typeof value === "string" && VALID_CONSUMPTIONS.has(value)
+        ? null
+        : "object.consumption must be 'unrestricted', 'affine', or 'linear'"
+
+    case "link.cardinality":
+      return typeof value === "string" && VALID_CARDINALITIES.has(value)
+        ? null
+        : "link.cardinality must be 'one', 'optional', 'many', or 'oneOrMore'"
+
+    case "actionBinding.mode":
+      return typeof value === "string" && VALID_BINDING_MODES.has(value)
+        ? null
+        : "actionBinding.mode must be 'pins', 'consumes', or 'creates'"
+
+    case "viewOrder.direction":
+      return value === "asc" || value === "desc" ? null : "viewOrder.direction must be 'asc' or 'desc'"
+
+    case "goalObjective.direction":
+      return value === "min" || value === "max" ? null : "goalObjective.direction must be 'min' or 'max'"
+
+    case "labels.layer":
+      return typeof value === "string" && VALID_LABEL_LAYERS.has(value)
+        ? null
+        : "labels.layer must be 'base', 'industry', or 'tenant'"
+
+    case "ownedRow.cascade":
+    case "ledger.negative":
+      return typeof value === "boolean" ? null : `${nodeKind}.${fieldPath} must be a boolean`
+
+    case "ownedRow.max":
+      return isFiniteNumber(value) && Number.isInteger(value) && value >= 1 ? null : "ownedRow.max must be a positive integer"
+
+    case "goalObjective.weight":
+    case "goalObjective.minWeight":
+    case "goalObjective.maxWeight":
+      return isFiniteNumber(value) ? null : `${nodeKind}.${fieldPath} must be a finite number`
+
+    case "view.limitDefault":
+    case "view.limitMax":
+      return value === undefined || value === null || (isFiniteNumber(value) && Number.isInteger(value) && value >= 1)
+        ? null
+        : `${nodeKind}.${fieldPath} must be a positive integer or null`
+
+    case "uniqueKey.fields":
+      return isStringArray(value) && value.length > 0 ? null : "uniqueKey.fields must be a non-empty string array"
+
+    case "domain.scope":
+    case "object.implements":
+    case "object.markings":
+    case "property.markings":
+    case "lifecycle.states":
+    case "noOverlap.groupBy":
+    case "action.confidentialOutcome":
+    case "view.groupBy":
+    case "goal.constraints":
+    case "roleGrant.run":
+    case "roleGrant.reveal":
+    case "roleGrant.declassify":
+    case "labels.requiredLocales":
+      return isStringArray(value) ? null : `${nodeKind}.${fieldPath} must be a string array`
+
+    case "command.fields":
+    case "receipt.resultBindings":
+      return isKeyValueArray(value) ? null : `${nodeKind}.${fieldPath} must be an array of { key, value } entries`
+
+    case "labelEntry.translations":
+      return isTranslationsArray(value) ? null : "labelEntry.translations must be an array of { locale, text } entries"
+
+    case "property.ty":
+    case "actionInput.ty":
+      return typeof value === "string" || (isPlainRecord(value) && typeof value["kind"] === "string")
+        ? null
+        : `${nodeKind}.ty must be a type snippet string or typed TypeNode object`
+
+    case "guard.condition":
+    case "write.value":
+    case "transfer.amount":
+    case "objectLaw.body":
+      return typeof value === "string" || (isPlainRecord(value) && typeof value["kind"] === "string")
+        ? null
+        : `${nodeKind}.${fieldPath} must be an expression snippet string or ExprNode object`
+
+    case "objectLaw.condition":
+    case "view.only":
+      return value === undefined || value === null || typeof value === "string" || (isPlainRecord(value) && typeof value["kind"] === "string")
+        ? null
+        : `${nodeKind}.${fieldPath} must be an expression snippet string, ExprNode object, or null`
+
+    case "viewSelect.expr":
+      return isPlainRecord(value) && (value["kind"] === "field" || value["kind"] === "agg")
+        ? null
+        : "viewSelect.expr must be a valid ViewSelectExpr object"
+
+    default:
+      return `unsupported field '${nodeKind}.${fieldPath}'`
+  }
 }
 
 function updateRecordField<T extends Record<string, unknown>>(
@@ -1656,18 +1974,28 @@ function updateRecordField<T extends Record<string, unknown>>(
     return { ok: false, error: `field '${fieldPath}' is not editable on '${nodeKind}'` }
   }
   if (hasForbiddenKeysDeep(value)) {
-    return { ok: false, error: `value for '${fieldPath}' contains forbidden property name` }
+    return { ok: false, error: `value for '${fieldPath}' contains forbidden property name or exceeds nesting depth` }
+  }
+  const valueErr = validateEditableFieldValue(nodeKind, fieldPath, value)
+  if (valueErr !== null) {
+    return { ok: false, error: valueErr }
   }
   const next = cloneSafe(node) as Record<string, unknown>
-  if (fieldPath === "ty" && typeof value === "string") {
+  if (value === undefined || value === null) {
+    delete next[fieldPath]
+  } else if (fieldPath === "ty" && typeof value === "string") {
     next[fieldPath] = parseSnippetType(value)
   } else if (
     (fieldPath === "value" || fieldPath === "condition" || fieldPath === "body" || fieldPath === "amount" || fieldPath === "only") &&
     typeof value === "string"
   ) {
     next[fieldPath] = parseSnippetExpr(value)
-  } else if (value === undefined) {
-    delete next[fieldPath]
+  } else if (fieldPath === "fields" && nodeKind === "command" && Array.isArray(value)) {
+    next[fieldPath] = cloneSafe(value).map((f) => ({ ...(f as Record<string, unknown>), span: (f as Record<string, unknown>)["span"] ?? ZERO_SPAN }))
+  } else if (fieldPath === "resultBindings" && nodeKind === "receipt" && Array.isArray(value)) {
+    next[fieldPath] = cloneSafe(value).map((f) => ({ ...(f as Record<string, unknown>), span: (f as Record<string, unknown>)["span"] ?? ZERO_SPAN }))
+  } else if (fieldPath === "translations" && nodeKind === "labelEntry" && Array.isArray(value)) {
+    next[fieldPath] = cloneSafe(value).map((f) => ({ ...(f as Record<string, unknown>), span: (f as Record<string, unknown>)["span"] ?? ZERO_SPAN }))
   } else {
     next[fieldPath] = cloneSafe(value)
   }
@@ -2158,10 +2486,11 @@ export class VisualBuilderSession {
         if ("error" in res) {
           return { ok: false, code: "NORN-BRIDGE-INSERT-INVALID", message: res.error }
         }
-        const synced = this.syncDraftOutputs(res.nextDraft)
+        const normalized = normalizeDocument(res.nextDraft)
+        const synced = this.syncDraftOutputs(normalized)
         return {
           ok: true,
-          nextDraft: res.nextDraft,
+          nextDraft: normalized,
           changedNodeIds: [op.parentNodeId, insertedNodeId],
           insertedNodeId,
           ...synced,
@@ -2173,10 +2502,11 @@ export class VisualBuilderSession {
         if ("error" in res) {
           return { ok: false, code: "NORN-BRIDGE-MOVE-INVALID", message: res.error }
         }
-        const synced = this.syncDraftOutputs(res.nextDraft)
+        const normalized = normalizeDocument(res.nextDraft)
+        const synced = this.syncDraftOutputs(normalized)
         return {
           ok: true,
-          nextDraft: res.nextDraft,
+          nextDraft: normalized,
           changedNodeIds: [res.parentNodeId, op.nodeId],
           ...synced,
         }
@@ -2189,7 +2519,7 @@ export class VisualBuilderSession {
           if ("error" in res) {
             return { ok: false, code: "NORN-BRIDGE-UPDATE-INVALID", message: res.error }
           }
-          nextDraft = res.nextDraft
+          nextDraft = normalizeDocument(res.nextDraft)
         } catch (err) {
           return {
             ok: false,
@@ -2211,10 +2541,11 @@ export class VisualBuilderSession {
         if ("error" in res) {
           return { ok: false, code: "NORN-BRIDGE-DELETE-INVALID", message: res.error }
         }
-        const synced = this.syncDraftOutputs(res.nextDraft)
+        const normalized = normalizeDocument(res.nextDraft)
+        const synced = this.syncDraftOutputs(normalized)
         return {
           ok: true,
-          nextDraft: res.nextDraft,
+          nextDraft: normalized,
           changedNodeIds: [res.parentNodeId, op.nodeId],
           ...synced,
         }
@@ -2223,8 +2554,19 @@ export class VisualBuilderSession {
       case "replaceFromSource": {
         if (op.dsl === "norn") {
           try {
+            const lexed = lexWithMeta(op.source, this.draft.file)
+            if (lexed.commentSpans.length > 0) {
+              throw new NornLangError([
+                {
+                  code: "NORN-LANG-FMT-COMMENTS",
+                  severity: "error",
+                  message: "visual bridge refuses to strip '#' comments; remove comments before syncing source",
+                  span: lexed.commentSpans[0]!,
+                },
+              ])
+            }
             const ast = parseNorn(op.source, this.draft.file)
-            const nextDraft = astToVisualDocument(ast, this.idGen, this.draft)
+            const nextDraft = normalizeDocument(astToVisualDocument(ast, this.idGen, this.draft))
             const synced = this.syncDraftOutputs(nextDraft)
             return {
               ok: true,

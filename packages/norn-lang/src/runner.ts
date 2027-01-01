@@ -445,6 +445,23 @@ export async function checkNorn(source: string, options: RunOptions = {}): Promi
   }
 }
 
+function redactDirDeep(value: unknown, dir: string, replacement: string): unknown {
+  if (typeof value === "string") {
+    return value.replaceAll(dir, replacement)
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactDirDeep(item, dir, replacement))
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      out[key] = redactDirDeep((value as Record<string, unknown>)[key], dir, replacement)
+    }
+    return out
+  }
+  return value
+}
+
 export async function testNorn(
   source: string,
   scenario: Record<string, unknown>,
@@ -471,11 +488,12 @@ export async function testNorn(
 
     const proc = Bun.spawnSync([bin, ...args], { stdout: "pipe", stderr: "pipe" })
     const stdout = Buffer.from(proc.stdout).toString("utf8").trim()
-    const stderr = Buffer.from(proc.stderr).toString("utf8").trim()
+    const stderr = Buffer.from(proc.stderr).toString("utf8").trim().replaceAll(dir, "<scenario-dir>")
     if (stdout.length === 0) {
       throw new Error(`norn test produced no output (exit ${proc.exitCode}): ${stderr}`)
     }
-    const report = JSON.parse(stdout) as Record<string, unknown>
+    const rawParsed = JSON.parse(stdout) as Record<string, unknown>
+    const report = redactDirDeep(rawParsed, dir, "<scenario-dir>") as Record<string, unknown>
     const scenarios = report["scenarios"]
     if (!Array.isArray(scenarios) || scenarios.length === 0) {
       return {
