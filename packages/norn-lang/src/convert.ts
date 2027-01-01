@@ -196,6 +196,23 @@ export const irAdapter: DslAdapter = {
   },
 }
 
+function readUniformScope(
+  envelopes: readonly Record<string, unknown>[],
+): { readonly org?: string; readonly env?: string } {
+  try {
+    return extractEnvelopeScope(envelopes)
+  } catch (err) {
+    throw new NornLangError([
+      {
+        code: "NORN-LANG-CONVERT-SCOPE-CONFLICT",
+        severity: "error",
+        message: err instanceof Error ? err.message : String(err),
+        span: ZERO_SPAN,
+      },
+    ])
+  }
+}
+
 export class ConvertHub {
   private readonly adapters = new Map<string, DslAdapter>()
 
@@ -256,7 +273,7 @@ export class ConvertHub {
     const inputArtifacts = validateEnvelopeArray(inputIr.rawJson)
     const inputHash = semanticSetHashFromJson(inputIr.rawJson)
     const inputDefHashes = definitionHashesFromJson(inputIr.rawJson)
-    const inputScope = extractEnvelopeScope(inputArtifacts)
+    const inputScope = readUniformScope(inputArtifacts)
 
     if (
       (baseOpts.org !== undefined && baseOpts.org !== inputScope.org) ||
@@ -286,7 +303,7 @@ export class ConvertHub {
     const verifiedArtifacts = validateEnvelopeArray(verifiedIr.rawJson)
     const verifiedHash = semanticSetHashFromJson(verifiedIr.rawJson)
     const verifiedDefHashes = definitionHashesFromJson(verifiedIr.rawJson)
-    const verifiedScope = extractEnvelopeScope(verifiedArtifacts)
+    const verifiedScope = readUniformScope(verifiedArtifacts)
 
     if (
       verifiedHash !== inputHash ||

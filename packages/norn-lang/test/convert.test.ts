@@ -44,6 +44,16 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             const bigExpB = `[{"artifactId":"d.a","n":1e9007199254740991}]`
             const smallFloatJson = `[{"artifactId":"d.a","n":1e-7}]`
             const smallFloatObj = [{ artifactId: "d.a", n: 1e-7 }]
+            const bigIntPow = 10n ** 1000n
+            const bigIntPowJson = `[{"artifactId":"d.a","n":${bigIntPow.toString(10)}}]`
+            const bigIntPowObj = [{ artifactId: "d.a", n: bigIntPow }]
+            const hugeExpJson = `[{"artifactId":"d.a","n":1e${"9".repeat(1001)}}]`
+            let hugeExpRejected = false
+            try {
+              semanticSetHashFromJson(hugeExpJson)
+            } catch {
+              hugeExpRejected = true
+            }
             const dupKeys = `[{"artifactId":"d.a","kind":"deny","kind":"allow"}]`
             const dupUnicodeKeys = `[{"artifactId":"d.a","a":1,"\\u0061":2}]`
 
@@ -85,6 +95,10 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
               smallFloatParity:
                 semanticSetHashFromJson(smallFloatJson) === semanticSetHash(smallFloatObj) &&
                 canonicalJsonText(`{"n":1e-7}`) === canonicalJson({ n: 1e-7 }),
+              bigIntParity:
+                semanticSetHashFromJson(bigIntPowJson) === semanticSetHash(bigIntPowObj) &&
+                canonicalJsonText(`{"n":${bigIntPow.toString(10)}}`) === canonicalJson({ n: bigIntPow }),
+              hugeExpRejected,
               dupRejected,
               dupKeysRejected,
               dupUnicodeKeysRejected,
@@ -103,6 +117,8 @@ describe("norn-lang verified any-DSL-to-any-DSL hub, AST identifier safety, rese
             expect(out.canonA).toBe(`{"a":1,"b":9007199254740993,"c":100}`)
             expect(out.bigExpDistinct).toBe(true)
             expect(out.smallFloatParity).toBe(true)
+            expect(out.bigIntParity).toBe(true)
+            expect(out.hugeExpRejected).toBe(true)
             expect(out.dupRejected).toBe(true)
             expect(out.dupKeysRejected).toBe(true)
             expect(out.dupUnicodeKeysRejected).toBe(true)
@@ -429,6 +445,22 @@ permissions desk
                 if (err instanceof NornLangError) scopelessConflictCode = err.diagnostics[0]?.code ?? ""
               }
               expect(scopelessConflictCode).toBe("NORN-LANG-CONVERT-SCOPE-CONFLICT")
+
+              let splitScopeConflictCode = ""
+              try {
+                await convertSource({
+                  from: "ir",
+                  to: "ir",
+                  source: JSON.stringify([
+                    { artifactId: "x", irVersion: "2", kind: "entity", namespace: "d", version: "1.0.0", payload: {}, scope: { orgId: "acme" } },
+                    { artifactId: "y", irVersion: "2", kind: "entity", namespace: "d", version: "1.0.0", payload: {}, scope: { environmentId: "prod" } },
+                  ]),
+                  options: { org: "acme", env: "prod" },
+                })
+              } catch (err) {
+                if (err instanceof NornLangError) splitScopeConflictCode = err.diagnostics[0]?.code ?? ""
+              }
+              expect(splitScopeConflictCode).toBe("NORN-LANG-CONVERT-SCOPE-CONFLICT")
               return
             }
 

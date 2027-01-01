@@ -286,6 +286,14 @@ async function main(argv: readonly string[]): Promise<number> {
       const org = flagRes.parsed.values.get("--org")
       const env = flagRes.parsed.values.get("--env")
       const scenario = JSON.parse(readBoundedTextFile(scenarioPath, MAX_SCENARIO_JSON_BYTES)) as Record<string, unknown>
+      if (org !== undefined && typeof scenario["org"] === "string" && scenario["org"] !== org) {
+        process.stderr.write(`flag '--org' (${org}) conflicts with scenario org (${scenario["org"]})\n`)
+        return 2
+      }
+      if (env !== undefined && typeof scenario["env"] === "string" && scenario["env"] !== env) {
+        process.stderr.write(`flag '--env' (${env}) conflicts with scenario env (${scenario["env"]})\n`)
+        return 2
+      }
       const res = await testNorn(readBoundedTextFile(target, MAX_SOURCE_BYTES), scenario, {
         file: target,
         ...(org !== undefined ? { org } : {}),

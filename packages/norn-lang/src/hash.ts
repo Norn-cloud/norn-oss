@@ -17,6 +17,7 @@ type LosslessJson =
   | { readonly kind: "object"; readonly entries: readonly (readonly [string, LosslessJson])[] }
 
 const MAX_JSON_DEPTH = 256
+const MAX_EXPONENT_DIGITS = 1000
 
 function normalizeJsonNumberLexeme(raw: string): string {
   const m = /^(-)?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw)
@@ -26,7 +27,14 @@ function normalizeJsonNumberLexeme(raw: string): string {
   const neg = m[1] === "-"
   const intPart = m[2]!
   const fracPart = m[3] ?? ""
-  const expPart = m[4] !== undefined ? BigInt(m[4]) : 0n
+  const expRaw = m[4]
+  if (expRaw !== undefined) {
+    const expDigits = expRaw.startsWith("+") || expRaw.startsWith("-") ? expRaw.slice(1) : expRaw
+    if (expDigits.length > MAX_EXPONENT_DIGITS) {
+      throw new Error(`JSON number exponent exceeds ${MAX_EXPONENT_DIGITS} digits`)
+    }
+  }
+  const expPart = expRaw !== undefined ? BigInt(expRaw) : 0n
 
   let digits = `${intPart}${fracPart}`
   let exp = expPart - BigInt(fracPart.length)
@@ -285,7 +293,7 @@ export function canonicalJson(value: unknown): string {
     return normalizeJsonNumberLexeme(Object.is(value, -0) ? "0" : JSON.stringify(value))
   }
   if (typeof value === "bigint") {
-    return value.toString(10)
+    return normalizeJsonNumberLexeme(value.toString(10))
   }
   if (Array.isArray(value)) {
     return `[${value.map((item) => canonicalJson(item)).join(",")}]`
@@ -385,27 +393,27 @@ export function semanticSetHashFromJson(rawJson: string): string {
 export function extractEnvelopeScope(
   envelopes: readonly Record<string, unknown>[],
 ): { readonly org?: string; readonly env?: string } {
+  let seenAny = false
   let org: string | undefined
   let env: string | undefined
   for (const item of envelopes) {
     const scope = item["scope"]
-    if (scope === null || typeof scope !== "object" || Array.isArray(scope)) {
+    const rec = scope !== null && typeof scope === "object" && !Array.isArray(scope)
+      ? (scope as Record<string, unknown>)
+      : undefined
+    const orgId = rec !== undefined && typeof rec["orgId"] === "string" ? rec["orgId"] : undefined
+    const envId = rec !== undefined && typeof rec["environmentId"] === "string" ? rec["environmentId"] : undefined
+    if (!seenAny) {
+      seenAny = true
+      org = orgId
+      env = envId
       continue
     }
-    const rec = scope as Record<string, unknown>
-    const orgId = typeof rec["orgId"] === "string" ? rec["orgId"] : undefined
-    const envId = typeof rec["environmentId"] === "string" ? rec["environmentId"] : undefined
-    if (orgId !== undefined) {
-      if (org !== undefined && org !== orgId) {
-        throw new Error(`mixed scope.orgId values in artifact set: '${org}' vs '${orgId}'`)
-      }
-      org = orgId
+    if (org !== orgId) {
+      throw new Error(`mixed scope.orgId values in artifact set: '${org ?? "<none>"}' vs '${orgId ?? "<none>"}'`)
     }
-    if (envId !== undefined) {
-      if (env !== undefined && env !== envId) {
-        throw new Error(`mixed scope.environmentId values in artifact set: '${env}' vs '${envId}'`)
-      }
-      env = envId
+    if (env !== envId) {
+      throw new Error(`mixed scope.environmentId values in artifact set: '${env ?? "<none>"}' vs '${envId ?? "<none>"}'`)
     }
   }
   return { ...(org !== undefined ? { org } : {}), ...(env !== undefined ? { env } : {}) }
