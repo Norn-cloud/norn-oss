@@ -24,7 +24,6 @@ const LABELS: &str = "/v1/views/treasury.labels";
 const COUNT: &str = "/v1/views/treasury.count";
 const SAFE: &str = "treasury.Safe";
 const CHEST: &str = "treasury.Chest";
-const SOURCE: &str = "treasury.Source";
 const LOOKUP: &str = "/v1/views/treasury.labels/lookup";
 pub(crate) const REVEAL: &str = "/v1/views/reveal";
 
@@ -719,18 +718,7 @@ fn held_markings(chosen: usize) -> Vec<&'static str> {
         .collect()
 }
 
-fn marked_source(ledger: &Value, chosen: usize) -> Result<Value, Failure> {
-    let text = ledger.to_string().replace("treasury.Ledger", SOURCE);
-    let mut source: Value = serde_json::from_str(&text)?;
-    let marks = json!(held_markings(chosen));
-    source["name"] = json!("Source");
-    let payload = &mut source["payload"];
-    payload["objectType"]["properties"][0]["markings"] = marks.clone();
-    payload["extensions"][EXTENSION]["object"]["properties"]["note"]["markings"] = marks;
-    Ok(source)
-}
-
-fn marked_columns(source: usize) -> Result<Vec<Value>, Failure> {
+fn marked_columns(field: usize) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
     let declared = documents[0]["payload"]["markings"]
@@ -742,40 +730,37 @@ fn marked_columns(source: usize) -> Result<Vec<Value>, Failure> {
             "mask": {"kind": "null"}
         })
     }));
-    let columns: Vec<String> = (1..8).map(|chosen| format!("field_{chosen}")).collect();
+    documents[3]["payload"]["extensions"][EXTENSION]["action"]
+        .as_object_mut()
+        .ok_or("no action")?
+        .remove("confidentialOutcome");
+    let own = format!("field_{field}");
+    let (open, marks) = (json!([]), json!(held_markings(field)));
     let vault = &mut documents[2]["payload"];
-    for (chosen, column) in (1_usize..).zip(&columns) {
-        let marks = json!(held_markings(chosen));
-        vault["objectType"]["properties"]
-            .as_array_mut()
-            .ok_or("no properties")?
-            .push(json!({"id": column, "type": {"kind": "integer"}, "markings": marks}));
-        vault["extensions"][EXTENSION]["object"]["properties"][column] =
-            json!({"type": {"kind": "int", "lo": 0, "hi": 1000}, "markings": marks});
-    }
-    vault["objectType"]["properties"]
+    let listed = vault["objectType"]["properties"]
         .as_array_mut()
-        .ok_or("no properties")?
-        .push(json!({"id": "copied", "type": {"kind": "integer"}}));
-    vault["extensions"][EXTENSION]["object"]["properties"]["copied"] =
-        json!({"type": {"kind": "int", "lo": 0, "hi": 1000}});
-    vault["extensions"][EXTENSION]["views"] = columns
-        .iter()
-        .map(String::as_str)
-        .chain(["copied"])
+        .ok_or("no properties")?;
+    listed.retain(|property| property["id"] != "balance");
+    for (column, marks) in [
+        ("balance", &open),
+        ("copied", &open),
+        (own.as_str(), &marks),
+    ] {
+        listed.push(json!({"id": column, "type": {"kind": "integer"}, "markings": marks}));
+    }
+    let ty = json!({"kind": "int", "lo": 0, "hi": 1000});
+    let typed = &mut vault["extensions"][EXTENSION]["object"]["properties"];
+    for (column, marks) in [
+        ("balance", &open),
+        ("copied", &open),
+        (own.as_str(), &marks),
+    ] {
+        typed[column] = json!({"type": ty, "markings": marks});
+    }
+    vault["extensions"][EXTENSION]["views"] = [own.as_str(), "copied"]
         .map(|column| view(&format!("treasury.{column}"), &["label", column]))
-        .collect();
-    let source = marked_source(&documents[1], source)?;
-    documents.push(source);
+        .into();
     let access = &mut documents[4]["payload"];
-    let rules = access["rules"].as_array_mut().ok_or("no rules")?;
-    let read = rules
-        .iter()
-        .find(|rule| rule["ruleId"] == json!("read_Ledger"));
-    let mut read = read.cloned().ok_or("no read rule")?;
-    read["ruleId"] = json!("read_Source");
-    read["resourceType"] = json!(SOURCE);
-    rules.push(read);
     for chosen in 0..8 {
         let role = json!(format!("reader_{chosen}"));
         access["extensions"][EXTENSION]["access"]["roles"]
@@ -807,33 +792,20 @@ fn marked_columns(source: usize) -> Result<Vec<Value>, Failure> {
 
 fn opened_columns(path: &Path, field: usize) -> Result<CellRuntime<NativeEngine>, Failure> {
     drop(opened(path, &marked_columns(field)?)?);
-    let row = |copied: i64| {
+    let (own, value) = (format!("field_{field}"), i64::try_from(field)?);
+    for (tick, copied) in [(1, 0), (2, value)] {
         let values = [
             ("label", "main".into()),
             ("balance", 7_i64.into()),
             ("copied", copied.into()),
-            ("field_1", 1_i64.into()),
-            ("field_2", 2_i64.into()),
-            ("field_3", 3_i64.into()),
-            ("field_4", 4_i64.into()),
-            ("field_5", 5_i64.into()),
-            ("field_6", 6_i64.into()),
-            ("field_7", 7_i64.into()),
+            (own.as_str(), value.into()),
         ];
-        put_row(VAULT, "main", values)
-    };
-    for (tick, copied) in [(1, 0), (2, i64::try_from(field)?)] {
         let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
-        let mut batch = writes(demo_scope().key(), time, vec![row(copied)]);
-        if copied > 0 {
-            batch.marking_reads = vec![FactExpectation {
-                key: FactKey::new(SOURCE, "source"),
-                expected: FactVersion(1),
-            }];
-        } else {
-            let source = put_row(SOURCE, "source", [("note", "main".into())]);
-            batch.writes.push(source);
-        }
+        let batch = writes(
+            demo_scope().key(),
+            time,
+            vec![put_row(VAULT, "main", values)],
+        );
         drop(commit_owned(kept(path)?, &batch)?);
     }
     opened(path, &[])
@@ -849,7 +821,7 @@ fn an_opened_report_needs_every_marking_of_its_fields() -> Result<(), Failure> {
         {
             let body = json!({
                 "views": [{"viewId": format!("treasury.{column}")}],
-                "purpose": "audit", "idempotencyKey": column
+                "purpose": "audit", "idempotencyKey": format!("{column}-{held}")
             });
             let (status, answer) = told(&runtime, &format!("reader_{held}"), REVEAL, Some(&body));
             if field & !held == 0 {
