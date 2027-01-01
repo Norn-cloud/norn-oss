@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::baseline_shrink::{base_blob, base_registry};
+use crate::baseline_shrink::{base_blob, required_base_file};
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
@@ -119,7 +119,7 @@ impl Policy {
         commit: &str,
         findings: &mut Vec<Violation>,
     ) -> Result<(), String> {
-        let previous = base_registry(root, commit, POLICY)?;
+        let previous = required_base_file(root, commit, POLICY)?;
         let old: Self = serde_json::from_str(&previous).map_err(|e| e.to_string())?;
         for (id, law) in old.laws {
             if !self.laws.get(&id).is_some_and(|new| {
@@ -132,7 +132,7 @@ impl Policy {
             }
         }
         let page = read(&root.join(PAGE))?;
-        if same_words(&base_registry(root, commit, PAGE)?, &page) {
+        if same_words(&required_base_file(root, commit, PAGE)?, &page) {
             for path in DEFINITIONS {
                 let current = read(&root.join(path))?;
                 let changed = base_blob(root, commit, path)?

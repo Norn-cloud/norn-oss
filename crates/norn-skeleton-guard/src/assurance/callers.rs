@@ -4,7 +4,7 @@ use std::path::Path;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ImplItem, Item, Stmt, Type};
 
-use crate::baseline_shrink::base_registry;
+use crate::baseline_shrink::required_base_file;
 use crate::production_ast::{ModuleGraph, imports, name};
 use crate::proofs::Scope;
 use crate::soundness_guards::VERUS_MANIFEST_PATH;
@@ -292,7 +292,7 @@ pub(super) fn require_new_callers(root: &Path, base: &str, index: &Index) -> Res
     struct Inventory {
         modules: Names,
     }
-    let raw = base_registry(root, base, VERUS_MANIFEST_PATH)?;
+    let raw = required_base_file(root, base, VERUS_MANIFEST_PATH)?;
     let previous = serde_json::from_str::<Inventory>(&raw)
         .map_err(|e| format!("{VERUS_MANIFEST_PATH}: {e}"))?
         .modules;

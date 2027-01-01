@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::baseline_shrink::{base_blob, base_registry};
+use crate::baseline_shrink::{base_blob, required_base_file};
 use crate::{Violation, proofs, violation};
 
 use super::super::{CONTRACTS, Contracts, effects};
@@ -685,17 +685,17 @@ pub(super) fn compare(
     };
     impact.sources(&changes, contracts, manifest, &unit_inputs);
     let after_obligations = crate::workspace_policy::read(&root.join(OBLIGATIONS))?;
-    let before = base_registry(root, base, OBLIGATIONS)?;
+    let before = required_base_file(root, base, OBLIGATIONS)?;
     for domain in changed_obligations(&before, &after_obligations, contracts)? {
         impact.boundary(OBLIGATIONS, &domain, manifest)?;
     }
     let after_spock = crate::workspace_policy::read(&root.join(SPOCK_OBLIGATIONS))?;
-    let before = base_registry(root, base, SPOCK_OBLIGATIONS)?;
+    let before = required_base_file(root, base, SPOCK_OBLIGATIONS)?;
     for domain in changed_spock_obligations(&before, &after_spock, contracts)? {
         impact.boundary(SPOCK_OBLIGATIONS, &domain, manifest)?;
     }
-    let old_contracts = Contracts::parse(&base_registry(root, base, CONTRACTS)?)?;
-    let old_manifest = Manifest::parse(&base_registry(root, base, INTERFACES)?)?;
+    let old_contracts = Contracts::parse(&required_base_file(root, base, CONTRACTS)?)?;
+    let old_manifest = Manifest::parse(&required_base_file(root, base, INTERFACES)?)?;
     let old = Snapshot {
         contracts: &old_contracts,
         manifest: &old_manifest,

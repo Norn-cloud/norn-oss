@@ -78,7 +78,7 @@ pub(crate) fn base_blob(root: &Path, commit: &str, path: &str) -> Result<Option<
     }
 }
 
-pub(crate) fn base_registry(root: &Path, commit: &str, path: &str) -> Result<String, String> {
+pub(crate) fn required_base_file(root: &Path, commit: &str, path: &str) -> Result<String, String> {
     base_blob(root, commit, path)?
         .ok_or_else(|| format!("{commit}:{path}: the base revision lacks this required file"))
 }
@@ -86,7 +86,7 @@ pub(crate) fn base_registry(root: &Path, commit: &str, path: &str) -> Result<Str
 fn pair<T: DeserializeOwned>(root: &Path, commit: &str, path: &str) -> Result<(T, T), String> {
     let parse = |text: &str| serde_json::from_str(text).map_err(|e| format!("{path}: {e}"));
     Ok((
-        parse(&base_registry(root, commit, path)?)?,
+        parse(&required_base_file(root, commit, path)?)?,
         parse(&read(&root.join(path))?)?,
     ))
 }
@@ -125,7 +125,7 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
         (crate::norn_style::BASELINE, crate::norn_style::monotonic),
     ];
     for (path, compare) in contracts {
-        let old = base_registry(root, commit, path)?;
+        let old = required_base_file(root, commit, path)?;
         out.extend(compare(&old, &read(&root.join(path))?)?);
     }
     let (old, cur): (Literals, Literals) = pair(root, commit, NON_CODE_LITERALS)?;

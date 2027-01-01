@@ -3,7 +3,7 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::baseline_shrink::{base_registry, git, in_base};
+use crate::baseline_shrink::{git, in_base, required_base_file};
 use crate::production_ast::ModuleGraph;
 use crate::retirements::{Retirements, Surface, present};
 use crate::{Violation, violation};
@@ -427,7 +427,7 @@ impl Contracts {
         let rev = format!("{base}^{{commit}}");
         let commit = git(root, &["rev-parse", "--verify", "--end-of-options", &rev])?;
         let commit = commit.trim_end();
-        let old = Self::parse(&base_registry(root, commit, CONTRACTS)?)?;
+        let old = Self::parse(&required_base_file(root, commit, CONTRACTS)?)?;
         self.regressions(&old, findings);
         self.retired.compare(
             &old.retired,
@@ -443,7 +443,7 @@ impl Contracts {
                 bad(&format!("removed or reassigned mediation binding {key}")),
             ));
         }
-        let (old, writes) = surfaces::api(&base_registry(root, commit, surfaces::OPENAPI)?)?;
+        let (old, writes) = surfaces::api(&required_base_file(root, commit, surfaces::OPENAPI)?)?;
         for lost in self.lost_operations(&old, &writes, inventory) {
             findings.push(violation(
                 "lost-client-operation",
@@ -460,7 +460,7 @@ impl Contracts {
                 format!("{}: {key}", surfaces::OPENAPI),
             ));
         }
-        let raw = base_registry(root, commit, surfaces::LEGACY_API)?;
+        let raw = required_base_file(root, commit, surfaces::LEGACY_API)?;
         let (old, writes) =
             surfaces::api(&raw).map_err(|e| e.replace(surfaces::OPENAPI, surfaces::LEGACY_API))?;
         if inventory.legacy_client != old || inventory.legacy_committing_operations != writes {
