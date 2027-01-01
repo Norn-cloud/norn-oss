@@ -610,15 +610,37 @@ fn a_damaged_hash_is_refused(tc: &TestCase) -> Outcome<()> {
     let batch = desk.batch(rows);
     let _written = desk.store()?.commit(&batch)?;
     let _charges = as_before(&mut desk, FIRST_LAYOUT_VERSION, 1)?;
+    let one = r#"WHERE "row" = (SELECT "row" FROM "_norn_saved_row" WHERE "hash" GLOB '*[a-f]*' ORDER BY "row" LIMIT 1 OFFSET ?1)"#;
+    let hash = |changed: &str| format!(r#"UPDATE "_norn_saved_row" SET "hash" = {changed} {one}"#);
+    let with = |change: &str| format!("{change} WHERE ?1 IS NOT NULL");
     for (kind, damage) in [
         None,
-        Some(r#"upper("hash")"#),
-        Some(r#"substr("hash", 2)"#),
-        Some(r#""hash" || '0'"#),
-        Some(r#"substr("hash", 2) || 'g'"#),
-        Some(r#"substr("hash", 3) || char(233)"#),
-        Some(r#"CAST("hash" AS BLOB)"#),
-        Some(r#"unhex("hash")"#),
+        Some(hash(r#"upper("hash")"#)),
+        Some(hash(r#"substr("hash", 2)"#)),
+        Some(hash(r#""hash" || '0'"#)),
+        Some(hash(r#"substr("hash", 2) || 'g'"#)),
+        Some(hash(r#"substr("hash", 3) || char(233)"#)),
+        Some(hash(r#"CAST("hash" AS BLOB)"#)),
+        Some(hash(r#"unhex("hash")"#)),
+        Some(hash(r#"substr("hash", 2) || iif("hash" LIKE '0%', '1', '0')"#)),
+        Some(format!(r#"DELETE FROM "_norn_saved_row" {one}"#)),
+        Some(format!(
+            r#"UPDATE "_norn_saved_row" SET "version" = "version" + 1 {one}"#
+        )),
+        Some(format!(
+            r#"UPDATE "_norn_saved_row" SET "commit_seq" = "commit_seq" + 1 {one}"#
+        )),
+        Some(with(
+            r#"UPDATE "_norn_version" SET "version" = "version" + 1"#,
+        )),
+        Some(with(r#"DELETE FROM "_norn_version""#)),
+        Some(with(r#"DELETE FROM "_norn_saved_name""#)),
+        Some(with(r#"DELETE FROM "_norn_ledger""#)),
+        Some(with(r#"DELETE FROM "_norn_receipt_key""#)),
+        Some(with(r#"DELETE FROM "_norn_commit_log""#)),
+        Some(format!(
+            r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq" = (SELECT MAX("commit_seq") FROM "_norn_commit_log") AND ?1 IS NOT NULL"#
+        )),
     ]
     .iter()
     .enumerate()
@@ -627,22 +649,31 @@ fn a_damaged_hash_is_refused(tc: &TestCase) -> Outcome<()> {
         std::fs::copy(&desk.path, &copy)?;
         if let Some(damage) = damage {
             let conn = rusqlite::Connection::open(&copy)?;
-            let sql = format!(
-                r#"UPDATE "_norn_saved_row" SET "hash" = {damage} WHERE "row" = (SELECT "row" FROM "_norn_saved_row" WHERE "hash" GLOB '*[a-f]*' ORDER BY "row" LIMIT 1 OFFSET ?1)"#
-            );
-            assert_eq!(
-                conn.execute(&sql, [draw(tc, 0..i64::try_from(many)?)])?,
-                1,
-                "{damage}"
-            );
+            conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+            let changed = conn.execute(damage, [draw(tc, 0..i64::try_from(many)?)])?;
+            assert_ne!(changed, 0, "{damage}");
         }
         let told = convert_store(&copy);
         match (&told, damage) {
-            (Ok(_), None) | (Err(CellError::HistoricalValueUnproven(_)), Some(_)) => {}
+            (Ok(_), None)
+            | (
+                Err(CellError::HistoricalValueUnproven(_) | CellError::LedgerCorrupt { .. }),
+                Some(_),
+            ) => {}
             _ => panic!("after {damage:?}: {told:?}"),
         }
         assert_eq!(is_older(&copy, FIRST_LAYOUT_VERSION)?, damage.is_some());
     }
+    let conn = rusqlite::Connection::open(&desk.path)?;
+    let marked = "UPDATE _norn_meta SET key = 'converting' WHERE key = ?1";
+    assert_eq!(conn.execute(marked, [STAMP_KEY])?, 1);
+    drop(conn);
+    let told = convert_store(&desk.path);
+    assert!(
+        told.as_ref()
+            .is_err_and(|error| error.to_string().contains("no engine stamp")),
+        "without a stamp: {told:?}"
+    );
     Ok(())
 }
 
