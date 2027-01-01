@@ -908,8 +908,11 @@ def check_controls(controls, units):
             "unbound counter identity or version comparison theorem")
     revisions = units["crates/norn-cell/src/search/revision_core.rs"]
     visibility = units["crates/norn-cell/src/search/visibility_core.rs"]
-    require("selects_live_revision" in revisions["executable_contracts"]
-            and {"latest_live_is_maximum", "scan_order_and_duplicate_entries_are_inert"}
+    require({"selects_live_revision", "retains_deletion", "advance_deletion"}
+            <= revisions["executable_contracts"].keys()
+            and {"latest_live_is_maximum", "scan_order_and_duplicate_entries_are_inert",
+                 "retained_deletions_compose", "compaction_then_late_writes_keep_the_answer",
+                 "losing_the_deletion_alone_revives_a_late_write"}
             <= revisions["theorem_statements"].keys()
             and {"matches_document_binding", "include_bound_document"} <= visibility["executable_contracts"].keys()
             and "mismatched_binding_is_rejected" in visibility["theorem_statements"],
@@ -2105,6 +2108,7 @@ class TestSpockPins(unittest.TestCase):
             "spock:prove:timers": ("verification/kernel-v2/models/timers.spock", "timers"),
             "spock:prove:overlay": ("verification/kernel-v2/models/overlay.spock", "overlay"),
             "spock:prove:outbox": ("verification/kernel-v2/models/outbox.spock", "outbox"),
+            "spock:prove:search-deletions": ("verification/kernel-v2/models/search-deletions.spock", "search_deletions"),
         }
         self.assertEqual(set(pins), set(specs))
         for unit_id, (rel, model) in specs.items():

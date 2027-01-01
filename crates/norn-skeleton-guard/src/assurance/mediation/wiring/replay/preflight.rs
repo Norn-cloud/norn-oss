@@ -121,6 +121,16 @@ const FUNCTIONS: &[(&str, &[&str], &str)] = &[
 }",
     ),
     (
+        "earlier_form",
+        &["recorded", "delta", "as_named"],
+        r"{
+    if !recorded.exists() || as_named == delta {
+        return Ok(None);
+    }
+    claim_delta_digest(as_named).map(Some)
+}",
+    ),
+    (
         "decide",
         &["state", "asked"],
         r"{
@@ -214,15 +224,17 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
     (
         "ReadSlot",
         "resolve",
-        "self, host: &H, record: &ActionCallRecord, delta: &ClaimDelta",
+        "self, host: &H, record: &ActionCallRecord, delta: &ClaimDelta, as_named: &ClaimDelta",
         r"{
     if !host.supports_v2_commit() {
         return Err(V2Stop::Unwired);
     }
+    let older =
+        earlier_form(&self.state, delta, as_named).map_err(|_err| V2Stop::DeltaDigestUnbound)?;
     let asked = Asked::Named {
         record,
         delta,
-        earlier: None,
+        earlier: older.as_ref(),
     };
     match decide(&self.state, &asked) {
         V2ReplayDecision::Fresh => Ok(self.slot.vacant(self.attempt, Form::Named)),
@@ -342,29 +354,33 @@ fn check_decide(file: &syn::File) -> Option<()> {
         same_expr(e, "CallSlot::of(&msg.action_id, &msg.idempotency_key)")
     })?;
     let load = local_try(run, "read_slot", "call_slot.read(attempt, ctx.host)")?;
-    let slot = local_try(run, "slot", "read_slot.resolve(ctx.host, &record, &delta)")?;
+    let slot = local_try(
+        run,
+        "slot",
+        "read_slot.resolve(ctx.host, &record, &delta, &as_named)",
+    )?;
     let plan = local(
         run,
         "plan",
         |e| matches!(e, syn::Expr::Struct(p) if p.qself.is_none() && p.path.is_ident("V2CommitPlan") && [("host", "ctx.host"), ("slot", "&slot"), ("record", "&record"), ("authorize", "&authorize")].into_iter().all(|(f, v)| p.fields.iter().any(|x| matches!(&x.member, syn::Member::Named(id) if id == f) && same_expr(&x.expr, v)))),
     )?;
-    let commit = local(run, "admitted", |e| {
-        try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "check_v2_commit_with_declassify") && c.args.first().is_some_and(|a| same_expr(a, "&plan"))))
+    let commit = run.stmts.iter().position(|s| {
+        matches!(s, syn::Stmt::Expr(e, Some(_)) if try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "check_v2_commit_with_declassify") && c.args.first().is_some_and(|a| same_expr(a, "&plan")))))
     })?;
-    let writes = local(run, "writes", |e| {
-        try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "build_writes") && c.args.iter().nth(1).is_some_and(|a| is_ident(a, "record")) && c.args.iter().nth(3).is_some_and(|a| same_expr(a, "(call_slot.key().clone(), FactVersion::ABSENT)"))))
+    let withheld = run.stmts.iter().position(|s| {
+        matches!(s, syn::Stmt::Expr(syn::Expr::If(i), _) if same_expr(&i.cond, "(ctx.withheld)(call_slot.key())") && i.else_branch.is_none() && matches!(i.then_branch.stmts.as_slice(), [syn::Stmt::Expr(syn::Expr::Return(_), _)]))
     })?;
-    let ord = record_pos < gate && authz < gate && gate < load && key < load;
+    let ord = record_pos < gate && authz < gate && gate < withheld && key < withheld;
     let early = ["load", "read", "resolve", "check_v2_commit_with_declassify"]
         .into_iter()
         .any(|wanted| {
             let mut calls = Calls { wanted, found: 0 };
-            for statement in run.stmts.iter().take(gate) {
+            for statement in run.stmts.iter().take(withheld) {
                 calls.visit_stmt(statement);
             }
             calls.found > 0
         });
-    (ord && [load, slot, plan, commit, writes].is_sorted_by(|a, b| a < b) && !early).then_some(())
+    (ord && [withheld, load, slot, plan, commit].is_sorted_by(|a, b| a < b) && !early).then_some(())
 }
 
 fn valid_resolver(file: &syn::File) -> bool {
@@ -379,7 +395,7 @@ fn valid_resolver(file: &syn::File) -> bool {
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
-    let decide_msg = "decide::run must authorize before reading the slot of the action id and idempotency key, resolve it before the plan is checked, and write fresh records as FactVersion::ABSENT";
+    let decide_msg = "decide::run must authorize before reading the slot of the action id and idempotency key, leave a record with cleared fields to the server before it is read, and resolve the slot before the plan is checked";
     if check_decide(&parse(root, "crates/norn-cell-wasm/src/decide.rs")?).is_none() {
         fail(findings, "wasm replay preflight", decide_msg);
     }
@@ -408,6 +424,17 @@ fn guards_wasm_replay_preflight_order_and_fields() {
         .replacen(auth, "", 1)
         .replacen(load, &format!("{load}\n    {auth}"), 1);
     assert!(swap != decide && !ok_d(&parsed(&swap)));
+    let peek = decide.replacen(
+        auth,
+        &format!("{auth}\n    ctx.host.load(&record.object);"),
+        1,
+    );
+    assert!(peek != decide && !ok_d(&parsed(&peek)));
+    let gap = "if (ctx.withheld)";
+    let late = decide
+        .replacen(load, "", 1)
+        .replacen(gap, &format!("{load}\n    {gap}"), 1);
+    assert!(late != decide && !ok_d(&parsed(&late)));
     let bad = |source: &str, old: &str, new: &str, f: fn(&syn::File) -> bool| {
         let mutated = source.replacen(old, new, 1);
         assert!(mutated != source && !f(&parsed(&mutated)), "{old}");
@@ -415,11 +442,22 @@ fn guards_wasm_replay_preflight_order_and_fields() {
     for (old, new) in [
         ("&msg.idempotency_key)", "&record.turn)"),
         (
-            "resolve(ctx.host, &record, &delta)",
-            "resolve(ctx.host, &other, &delta)",
+            "resolve(ctx.host, &record, &delta, &as_named)",
+            "resolve(ctx.host, &other, &delta, &as_named)",
+        ),
+        (
+            "resolve(ctx.host, &record, &delta, &as_named)",
+            "resolve(ctx.host, &record, &delta, &delta)",
         ),
         ("slot: &slot,", "slot: &other,"),
-        ("FactVersion::ABSENT", "FactVersion(1)"),
+        (
+            "(ctx.withheld)(call_slot.key())",
+            "(ctx.withheld)(&record.object)",
+        ),
+        (
+            "return Err(Box::new(only_the_server_decides(&msg.action_id)));",
+            "",
+        ),
     ] {
         bad(decide, old, new, ok_d);
     }
@@ -460,6 +498,8 @@ fn guards_the_resolver_adapter() {
             "earlier: earlier.map(norn_ir::function::Digest::as_str),",
             "earlier: None,",
         ),
+        ("earlier: older.as_ref(),", "earlier: None,"),
+        ("|| as_named == delta", "|| as_named != delta"),
         (
             "fixed_object: fixed_trigger.map(|key| (key.object_type.as_str(), key.key.as_str())),",
             "fixed_object: None,",

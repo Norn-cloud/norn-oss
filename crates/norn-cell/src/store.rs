@@ -1310,7 +1310,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.check_writable()?;
         self.conn.transaction(|| {
             crate::open_checkpoint::check_fence(&self.conn)?;
-            self.refuse_closed_fork()?;
+            self.refuse_fork_write()?;
             f()
         })
     }
