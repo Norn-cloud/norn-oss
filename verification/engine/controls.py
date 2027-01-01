@@ -233,13 +233,14 @@ def check_match(work, files):
     return evidence
 
 
+NATIVE_API = ("-p", "norn-api", "--features", "native")
 SUITES = {
     "observation_cache": (("-p", "norn-cell", "--lib"), "observation_quality::", "crates/norn-cell/src/observation_quality.rs"),
     "cached_laws": (("-p", "norn-kernel", "--lib"), "action_commit::v2_exec::rules::", "crates/norn-kernel/src/action_commit/v2_rules.rs"),
-    "action_mount": (("-p", "norn-api", "--lib"), "actions::v2::", "crates/norn-api/src/actions/v2.rs"),
-    "tenant_open": (("-p", "norn-api", "--features", "native", "--lib"), "runtime::changes::", "crates/norn-api/src/runtime/changes.rs"),
-    "warm_store": (("-p", "norn-api", "--test", "suites"), "woken_stores::", "crates/norn-api/tests/woken_stores.rs"),
-    "residency": (("-p", "norn-api", "--lib"), "pack_registry::tests::", "crates/norn-api/src/pack_registry/tests.rs"),
+    "action_mount": ((*NATIVE_API, "--lib"), "actions::v2::", "crates/norn-api/src/actions/v2.rs"),
+    "tenant_open": ((*NATIVE_API, "--lib"), "runtime::changes::", "crates/norn-api/src/runtime/changes.rs"),
+    "warm_store": ((*NATIVE_API, "--test", "suites"), "woken_stores::", "crates/norn-api/tests/woken_stores.rs"),
+    "residency": ((*NATIVE_API, "--lib"), "pack_registry::tests::", "crates/norn-api/src/pack_registry/tests.rs"),
     "entities": (("-p", "norn-authz", "--lib"), "tests::pdp::", "crates/norn-authz/src/tests.rs"),
     "direct": (("-p", "norn-core", "--lib"), "check::tests::", "crates/norn-core/src/check.rs"),
     "grants": (("-p", "norn-authz", "--lib"), "grants::differential_tests::", "crates/norn-authz/src/grants.rs"),
