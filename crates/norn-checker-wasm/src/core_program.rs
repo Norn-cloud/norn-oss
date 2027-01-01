@@ -155,7 +155,7 @@ fn render_report(report: norn_core::EvalReport) -> String {
         "value": value,
         "trap": trap,
         "fuelUsed": report.fuel_used,
-        "executedReads": report.executed_reads,
+        "executedReads": &*report.executed_reads,
     }))
 }
 

@@ -500,6 +500,6 @@ fn observe(program: CoreProgram, mut reads: BTreeMap<ReadPath, Value>) -> Option
     };
     Some(json!({
         "value": observed, "fuel": report.fuel_used,
-        "executed": report.executed_reads, "prefetch": snapshot,
+        "executed": &*report.executed_reads, "prefetch": snapshot,
     }))
 }
