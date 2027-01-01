@@ -3,6 +3,16 @@
   "groups": {
     "runtime": {
       "suites": {
+        "conservation": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "conservation_balance::",
+          "source": "crates/norn-checker/tests/conservation_balance.rs"
+        },
         "direct": {
           "cargo": [
             "-p",
@@ -1366,6 +1376,78 @@
               "path": "crates/norn-kernel/src/action_commit/v2_publication.rs",
               "before": "if call.expected != FactVersion::ABSENT\n                || call.mutation",
               "after": "if call.mutation"
+            }
+          ]
+        },
+        "conservation-ignore-dynamic-link-write": {
+          "suite": "conservation",
+          "test": "dynamic_rule_link_write_does_not_certify_as_balanced",
+          "failure": "dynamic_credit=true",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "            at(lw, \"/alias\").as_str() == Some(binding_name)\n                && at(lw, \"/link\").as_str() == Some(event_link)",
+              "after": "            at(lw, \"/alias\").as_str() == Some(binding_name)\n                && at(lw, \"/link\").as_str() == Some(event_link)\n                && at(lw, \"/rule\").is_null()"
+            }
+          ]
+        },
+        "conservation-certify-without-predicate-check": {
+          "suite": "conservation",
+          "test": "bogus_predicate_with_balance_law_id_never_grades_checked_proof",
+          "failure": "must not certify",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "if artifact.kind() == ArtifactKind::Law && is_effects_balance_law(payload) {",
+              "after": "if artifact.kind() == ArtifactKind::Law && at(payload, \"/id\").as_str() == Some(EFFECTS_BALANCE_LAW_ID) {"
+            }
+          ]
+        },
+        "conservation-ignore-subtype-aliasing": {
+          "suite": "conservation",
+          "test": "subtype_and_base_pinned_effects_detected_as_aliased",
+          "failure": "expected law.conservation.key_alias",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "let alias_group = lineage_root(&assembly.object_extends, object_type);\n    PinnedLeg::Leg",
+              "after": "let alias_group = object_type.to_owned();\n    PinnedLeg::Leg"
+            }
+          ]
+        },
+        "conservation-skip-consumed-effect": {
+          "suite": "conservation",
+          "test": "consumed_effect_without_amount_write_does_not_certify",
+          "failure": "with_consume=true",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "BindingMode::Consume => return None,",
+              "after": "BindingMode::Consume => continue,"
+            }
+          ]
+        },
+        "conservation-match-event-link-by-name": {
+          "suite": "conservation",
+          "test": "non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors",
+          "failure": "non-effects inverse must not certify",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "if inv.as_deref() == Some(\"effects\")",
+              "after": "if (inv.as_deref() == Some(\"effects\") || id == \"event\")"
+            }
+          ]
+        },
+        "conservation-miss-event-side-effects-write": {
+          "suite": "conservation",
+          "test": "event_side_effects_link_write_does_not_certify",
+          "failure": "event-side effects write must not certify",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "if writes_event_effects(assembly, payload, action) {\n        return ActionEval::Unknown;\n    }",
+              "after": "let _ = writes_event_effects(assembly, payload, action);"
             }
           ]
         },

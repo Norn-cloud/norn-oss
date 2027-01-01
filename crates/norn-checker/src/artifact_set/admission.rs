@@ -217,7 +217,13 @@ impl<'a> SetPasses<'a> {
             || super::pack_instances::check_pack_instances(artifacts, base),
         ));
         early.extend(observe.run(CheckPhase::V2Programs, || {
-            crate::v2_ext::check_all_scoped(artifacts, base, views)
+            let mut findings = crate::v2_ext::check_all_scoped(artifacts, base, views);
+            if !findings.iter().any(Diagnostic::is_error) {
+                findings.extend(crate::obligations::conservation::check_artifact_set(
+                    artifacts, base,
+                ));
+            }
+            findings
         }));
         early.extend(observe.when(
             self.kinds.contains(&ArtifactKind::Connector),
