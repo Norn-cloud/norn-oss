@@ -31,3 +31,4 @@ mod sod_typed_paths;
 mod v2_extension;
 mod value_flows;
 mod weighted_goal;
+mod written_values;
