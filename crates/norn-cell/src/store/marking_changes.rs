@@ -406,12 +406,8 @@ pub(super) fn holds_commit<E: SqlEngine>(
     if crate::history_selection::decode_high_water(Some(known), newest).is_none() {
         return Ok(false);
     }
-    let held = engine.query_optional(
-        r#"SELECT "hash" FROM "_norn_export_journal" WHERE "commit_seq" = ?1"#,
-        params![known],
-        |row| row.get::<String>(0),
-    )?;
-    Ok(held.as_ref() == Some(hash))
+    let held = crate::commit_log::head_at(engine, *commit_seq)?;
+    Ok(held.is_some_and(|head| head.export == *hash))
 }
 
 fn follow_head<E: SqlEngine>(engine: &E, earlier: &mut EarlierMarkings) -> Result<u64, CellError> {

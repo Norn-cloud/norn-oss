@@ -1,21 +1,50 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use norn_ir::RuntimeValue as Value;
+use serde::{Deserialize, Serialize};
 
 use crate::codec::canonical_json;
-use crate::engine::{SqlEngine, params};
+use crate::engine::SqlEngine;
 use crate::error::CellError;
-use crate::read::to_i64;
 use crate::store::{CommitBatch, FactWriteRow, HostStore};
 
 const VERSION_DIGITS: usize = 20;
-pub(crate) const INSERT: &str =
-    r#"INSERT INTO "_norn_action_sight" ("commit_seq","call","body") VALUES (?1,?2,?3)"#;
 
-pub(crate) const DDL: [&str; 1] = [r#"CREATE TABLE IF NOT EXISTS "_norn_action_sight" (
-  "commit_seq" INTEGER NOT NULL PRIMARY KEY, "call" TEXT NOT NULL, "body" TEXT NOT NULL
-)"#];
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Sight {
+    None,
+    Unknown,
+    Kept { call: String, body: Value },
+    AsWritten { call: String, body: String },
+}
+
+impl Sight {
+    pub(crate) fn kept(call: String, body: String) -> Result<Self, CellError> {
+        if let Ok(value) = Value::from_json_text(&body)
+            && canonical_json(&value)? == body
+        {
+            return Ok(Self::Kept { call, body: value });
+        }
+        Ok(Self::AsWritten { call, body })
+    }
+
+    pub(crate) fn into_texts(self) -> Result<Option<(String, String)>, CellError> {
+        Ok(match self {
+            Self::None | Self::Unknown => None,
+            Self::Kept { call, body } => Some((call, canonical_json(&body)?)),
+            Self::AsWritten { call, body } => Some((call, body)),
+        })
+    }
+
+    pub(crate) fn not_kept(batch: &CommitBatch) -> Self {
+        let called = puts(batch)
+            .iter()
+            .any(|(object_type, _)| *object_type == norn_kernel::ACTION_CALL_TYPE);
+        if called { Self::Unknown } else { Self::None }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GivenVersion {
@@ -112,17 +141,21 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(KeptSight(Arc::clone(&self.action_sight)))
     }
 
-    pub(crate) fn record_sight(
+    pub(crate) fn sight_of(
         &self,
         batch: &CommitBatch,
         commit_seq: u64,
-    ) -> Result<(), CellError> {
+    ) -> Result<Sight, CellError> {
+        #[cfg(feature = "native")]
+        if let Some((call, body)) = self.restored_sights.get(&commit_seq) {
+            return Sight::kept(call.clone(), body.clone());
+        }
         let slot = self.action_sight.lock().map_err(poisoned)?;
         let puts = puts(batch);
         let Some(sight) = slot.as_ref().filter(|sight| {
             crate::sight_core::writes_call(&puts, norn_kernel::ACTION_CALL_TYPE, &sight.call)
         }) else {
-            return Ok(());
+            return Ok(Sight::not_kept(batch));
         };
         let records = sight.records.as_ref().map_err(|reason| {
             CellError::Engine(format!("the action's sight is unavailable: {reason}"))
@@ -131,13 +164,6 @@ impl<E: SqlEngine> HostStore<E> {
             .iter()
             .map(|(binding, record)| (binding.as_str(), stored(record)))
             .collect();
-        self.conn.execute(
-            INSERT,
-            params![
-                to_i64(commit_seq, "sight commit")?,
-                sight.call,
-                canonical_json(&body)?
-            ],
-        )
+        Sight::kept(sight.call.clone(), canonical_json(&body)?)
     }
 }

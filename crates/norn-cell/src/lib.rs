@@ -21,6 +21,7 @@ pub mod engine;
 #[cfg(feature = "native")]
 pub use engine::WalCheckpoint;
 #[cfg(feature = "native")]
+mod commit_log;
 mod companion;
 pub mod engine_release;
 pub mod error;
@@ -74,6 +75,7 @@ pub use scrub::ScrubStatus;
 mod saved_versions;
 #[cfg(feature = "native")]
 pub use saved_versions::{ConversionStep, Converted, convert_store, convert_store_with};
+#[cfg(feature = "native")]
 pub(crate) mod sealed_fields;
 pub mod search;
 mod shown_seal;

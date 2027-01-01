@@ -64,6 +64,8 @@ impl PayloadLimit {
         }
     }
 
+    const ENTRY: Self = Self(4 * MAX_PAYLOAD_BYTES);
+
     pub(crate) const fn admit(self, bytes: usize) -> Result<(), CellError> {
         if bytes > self.0 {
             return Err(CellError::PayloadTooLarge { limit: self.0 });
@@ -289,7 +291,36 @@ pub(crate) fn encode_payload_with_conn<E: SqlEngine>(
     canonical_utf8: &str,
     dict: Option<&PackDictionary>,
 ) -> Result<SqlValue, CellError> {
-    let value = encode_payload(canonical_utf8, dict, conn.payload_limit())?;
+    encode_within(conn, canonical_utf8, dict, conn.payload_limit())
+}
+
+pub(crate) fn stored_bytes(
+    text: &str,
+    dict: &PackDictionary,
+    limit: PayloadLimit,
+) -> Result<usize, CellError> {
+    Ok(match encode_payload(text, Some(dict), limit)? {
+        SqlValue::Text(text) => text.len(),
+        SqlValue::Blob(bytes) => bytes.len(),
+        SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => 0,
+    })
+}
+
+pub(crate) fn encode_entry<E: SqlEngine>(
+    conn: &E,
+    text: &str,
+    dict: Option<&PackDictionary>,
+) -> Result<SqlValue, CellError> {
+    encode_within(conn, text, dict, PayloadLimit::ENTRY)
+}
+
+fn encode_within<E: SqlEngine>(
+    conn: &E,
+    text: &str,
+    dict: Option<&PackDictionary>,
+    limit: PayloadLimit,
+) -> Result<SqlValue, CellError> {
+    let value = encode_payload(text, dict, limit)?;
     if let (SqlValue::Blob(bytes), Some(d)) = (&value, dict)
         && bytes.get(..4) == Some(MAGIC_DICT.as_slice())
     {
@@ -302,11 +333,21 @@ pub(crate) fn decode_payload<E: SqlEngine>(
     conn: &E,
     value: &SqlValue,
 ) -> Result<String, CellError> {
+    decode_within(conn, value, PayloadLimit::default())
+}
+
+pub(crate) fn decode_entry<E: SqlEngine>(conn: &E, value: &SqlValue) -> Result<String, CellError> {
+    decode_within(conn, value, PayloadLimit::ENTRY)
+}
+
+fn decode_within<E: SqlEngine>(
+    conn: &E,
+    value: &SqlValue,
+    limit: PayloadLimit,
+) -> Result<String, CellError> {
     match value {
         SqlValue::Text(s) => Ok(s.clone()),
-        SqlValue::Blob(bytes) => decode_blob(bytes, PayloadLimit::default(), |id| {
-            load_pack_dictionary(conn, id)
-        }),
+        SqlValue::Blob(bytes) => decode_blob(bytes, limit, |id| load_pack_dictionary(conn, id)),
         SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => Err(CellError::Encoding(
             "expected text or compressed blob payload".to_owned(),
         )),

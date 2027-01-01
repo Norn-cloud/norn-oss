@@ -594,7 +594,9 @@ impl HostStore<NativeEngine> {
             first_installed,
             manifest.head_commit_seq,
         ));
+        store.restored_sights = sights.by_commit();
         let replayed = Self::replay_records(&mut store, records, &mut attempt.replaying);
+        store.restored_sights.clear();
         if let Some(defaults) = store.replayed.take() {
             if replayed.is_ok() {
                 defaults.compare(&store.conn, &store.model)?;
@@ -607,7 +609,7 @@ impl HostStore<NativeEngine> {
             return Err(RestoreError::AddedFields(refused_fields.clone()));
         }
         replayed?;
-        crate::sight_restore::restore_sights(&store.conn, &sights, records, &mut attempt.replaying)
+        crate::sight_restore::keep_gaps(&store.conn, &sights, records, &mut attempt.replaying)
             .map_err(|error| match error {
                 CellError::HistoricalValueUnproven(_) => refused,
                 other => RestoreError::Cell(other),
@@ -919,12 +921,7 @@ fn diagnose(engine: &NativeEngine) -> Result<(HistoryDiagnosis, Vec<ExportRecord
         let reader =
             crate::read::HostReader::new(engine, &model).with_transaction_verified_receipts(&pass);
         let mut head_commit = 0_u64;
-        for table in [
-            crate::system::RECEIPT,
-            crate::system::LEDGER,
-            "_norn_export_journal",
-            "_norn_clock",
-        ] {
+        for table in [crate::commit_log::LOG, crate::system::LEDGER, "_norn_clock"] {
             let max: Option<i64> = engine.query_optional(
                 &format!("SELECT COALESCE(MAX(\"commit_seq\"),0) FROM \"{table}\""),
                 params![],
@@ -972,7 +969,7 @@ fn latest_model(records: &[ExportRecord]) -> Result<Model, CellError> {
         })?
 }
 
-fn retained_model(record: &ExportRecord) -> Option<Result<Model, CellError>> {
+pub(crate) fn retained_model(record: &ExportRecord) -> Option<Result<Model, CellError>> {
     let installed = record.definition_install.as_ref();
     installed.map(Model::from_retained_install).or_else(|| {
         let initial = record.initial_model.as_ref();

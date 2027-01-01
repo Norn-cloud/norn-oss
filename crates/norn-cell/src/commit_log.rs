@@ -1,0 +1,743 @@
+use std::collections::BTreeMap;
+
+use norn_ir::RuntimeValue as Value;
+use serde::{Deserialize, Serialize};
+use transparency_sha2::{Digest as _, Sha256};
+
+use crate::action_sight::Sight;
+use crate::codec::{canonical_json, hash_json};
+use crate::compression::{PackDictionary, decode_entry, encode_entry};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params_ref};
+use crate::error::CellError;
+use crate::read::{LedgerEntry, entry_hash_with_pin, to_i64, to_u64};
+use crate::store::{Receipt, ReceiptBody};
+use crate::system::{GENESIS_HASH, LEDGER};
+
+pub(crate) const LOG: &str = "_norn_commit_log";
+pub(crate) const KEYS: &str = "_norn_receipt_key";
+pub(crate) const QUANTITIES: &str = "_norn_receipt_quantity";
+
+pub(crate) const DDL: [&str; 3] = [
+    r#"CREATE TABLE IF NOT EXISTS "_norn_commit_log" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "head" BLOB NOT NULL, "hashes" BLOB NOT NULL, "body" TEXT NOT NULL)"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_receipt_key" ("world" TEXT NOT NULL, "idempotency_key" TEXT NOT NULL, "commit_seq" INTEGER NOT NULL, PRIMARY KEY ("world", "idempotency_key")) WITHOUT ROWID"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_receipt_quantity" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "first_event_seq" INTEGER NOT NULL)"#,
+];
+
+const FORMAT: u8 = 1;
+const COLUMNS: &str = r#""commit_seq", "head", "hashes", "body""#;
+const PART_END: char = '\n';
+const HASH_HERE: char = '\u{1}';
+const HASH_DIGITS: usize = 64;
+pub(crate) const MOST_WRITES: usize = 64;
+const MOST_TEXT_BYTES: usize = 64 * 1_024;
+const BYTES_AHEAD: u32 = 4 * 1_024 * 1_024;
+const BYTES_A_ROW: u32 = 512;
+pub(crate) const COMMITS_AHEAD: u32 = 32;
+
+type Hash = [u8; 32];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub(crate) charge: u32,
+    pub(crate) export: String,
+    pub(crate) receipt: String,
+    request: String,
+    pub(crate) ledger: String,
+    text: Hash,
+}
+
+struct Opened {
+    commit_seq: u64,
+    head: Head,
+    text: String,
+}
+
+pub(crate) struct Entry {
+    pub(crate) commit_seq: u64,
+    pub(crate) head: Head,
+    pub(crate) receipt: Receipt,
+    text: String,
+}
+
+pub(crate) struct NewEntry<'a> {
+    pub(crate) export_hash: &'a str,
+    pub(crate) journal: String,
+    pub(crate) receipt: &'a Receipt,
+    pub(crate) charge: u32,
+    pub(crate) entries: &'a [LedgerEntry],
+    pub(crate) sight: &'a Sight,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SavedHashes {
+    From(i64),
+    Here(Vec<String>),
+}
+
+#[derive(Clone, Copy)]
+enum Part {
+    Journal,
+    Receipt,
+    SavedHashes,
+    Events,
+    Sight,
+}
+
+fn corrupt(commit_seq: u64, reason: &str) -> CellError {
+    CellError::LedgerCorrupt {
+        seq: commit_seq,
+        reason: reason.to_owned(),
+    }
+}
+
+fn hash_bytes(text: &str) -> Option<Hash> {
+    if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return None;
+    }
+    let mut hash = [0_u8; 32];
+    hex::decode_to_slice(text, &mut hash).ok().map(|()| hash)
+}
+
+fn taken<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+    let (first, rest) = bytes.split_first_chunk::<N>()?;
+    *bytes = rest;
+    Some(*first)
+}
+
+impl Head {
+    fn fields(&self) -> Option<Vec<u8>> {
+        let mut bytes = vec![FORMAT];
+        bytes.extend(self.charge.to_le_bytes());
+        for hash in [&self.export, &self.receipt, &self.request, &self.ledger] {
+            bytes.extend(hash_bytes(hash)?);
+        }
+        bytes.extend(self.text);
+        Some(bytes)
+    }
+
+    fn check(commit_seq: u64, fields: &[u8]) -> [u8; 8] {
+        let mut digest = Sha256::new();
+        digest.update(commit_seq.to_le_bytes());
+        digest.update(fields);
+        let digest: Hash = digest.finalize().into();
+        digest.first_chunk().copied().unwrap_or_default()
+    }
+
+    fn encoded(&self, commit_seq: u64) -> Result<Vec<u8>, CellError> {
+        let mut bytes = self
+            .fields()
+            .ok_or_else(|| corrupt(commit_seq, "a hash of the commit is not a SHA-256 hash"))?;
+        let check = Self::check(commit_seq, &bytes);
+        bytes.extend(check);
+        Ok(bytes)
+    }
+
+    fn decoded(commit_seq: u64, bytes: &[u8]) -> Result<Self, CellError> {
+        let damaged = || corrupt(commit_seq, "the commit's head does not verify");
+        let (fields, check) = bytes.split_last_chunk::<8>().ok_or_else(damaged)?;
+        if Self::check(commit_seq, fields) != *check {
+            return Err(damaged());
+        }
+        let mut rest = fields;
+        if taken::<1>(&mut rest) != Some([FORMAT]) {
+            return Err(corrupt(commit_seq, "the commit is in an unknown format"));
+        }
+        let charge = taken(&mut rest).map(u32::from_le_bytes);
+        let mut next = || taken::<32>(&mut rest).ok_or_else(damaged);
+        let [export, receipt, request, ledger] =
+            [next()?, next()?, next()?, next()?].map(hex::encode);
+        let text = next()?;
+        if !rest.is_empty() {
+            return Err(damaged());
+        }
+        Ok(Self {
+            charge: charge.ok_or_else(damaged)?,
+            export,
+            receipt,
+            request,
+            ledger,
+            text,
+        })
+    }
+}
+
+fn next_hash(text: &str) -> Option<(&str, Hash, &str)> {
+    let mut digits = 0_usize;
+    for (at, byte) in text.bytes().enumerate() {
+        digits = if matches!(byte, b'0'..=b'9' | b'a'..=b'f') {
+            digits.saturating_add(1)
+        } else {
+            0
+        };
+        if digits == HASH_DIGITS {
+            let (found, after) = text.split_at_checked(at.saturating_add(1))?;
+            let (before, hash) = found.split_at_checked(found.len().saturating_sub(HASH_DIGITS))?;
+            return Some((before, hash_bytes(hash)?, after));
+        }
+    }
+    None
+}
+
+fn without_hashes(text: &str) -> (String, Vec<u8>) {
+    let (mut kept, mut hashes) = (String::with_capacity(text.len()), Vec::new());
+    let mut rest = text;
+    while let Some((before, hash, after)) = next_hash(rest) {
+        kept.push_str(before);
+        kept.push(HASH_HERE);
+        hashes.extend(hash);
+        rest = after;
+    }
+    kept.push_str(rest);
+    (kept, hashes)
+}
+
+fn with_hashes(kept: &str, mut hashes: &[u8]) -> Option<String> {
+    let mut text = String::with_capacity(kept.len().saturating_add(hashes.len().saturating_mul(2)));
+    let mut pieces = kept.split(HASH_HERE);
+    text.push_str(pieces.next()?);
+    for piece in pieces {
+        text.push_str(&hex::encode(taken::<32>(&mut hashes)?));
+        text.push_str(piece);
+    }
+    hashes.is_empty().then_some(text)
+}
+
+fn part(text: &str, part: Part) -> &str {
+    let at = match part {
+        Part::Journal => 0,
+        Part::Receipt => 1,
+        Part::SavedHashes => 2,
+        Part::Events => 3,
+        Part::Sight => 4,
+    };
+    text.split(PART_END).nth(at).unwrap_or_default()
+}
+
+fn without_known_hashes(body: &ReceiptBody) -> ReceiptBody {
+    let mut kept = body.clone();
+    kept.request_hash.clear();
+    kept.ledger_head.clear();
+    for row in &mut kept.written {
+        row.snapshot_sha256 = match row.snapshot_sha256 {
+            Some(_) => None,
+            None => Some(String::new()),
+        };
+    }
+    kept
+}
+
+fn saved_hashes(engine: &impl SqlEngine, body: &ReceiptBody) -> Result<SavedHashes, CellError> {
+    let hashes: Vec<String> = body
+        .written
+        .iter()
+        .filter_map(|row| row.snapshot_sha256.clone())
+        .collect();
+    if hashes.is_empty() {
+        return Ok(SavedHashes::Here(hashes));
+    }
+    let count = row_count(&hashes)?;
+    let first = crate::saved_versions::newest_row(engine)?
+        .saturating_sub(count)
+        .saturating_add(1);
+    let held = held_hashes(
+        engine,
+        &[(first, count, to_i64(body.commit_seq, "commit_seq")?)],
+    )?;
+    let found = hashes_from(first, count, &held);
+    Ok(if found.as_ref() == Some(&hashes) {
+        SavedHashes::From(first)
+    } else {
+        SavedHashes::Here(hashes)
+    })
+}
+
+fn row_count<T>(rows: &[T]) -> Result<i64, CellError> {
+    i64::try_from(rows.len()).map_err(|_err| CellError::OutOfRange("written rows"))
+}
+
+fn hashes_from(first: i64, count: i64, held: &BTreeMap<i64, String>) -> Option<Vec<String>> {
+    (first..first.saturating_add(count))
+        .map(|row| held.get(&row).cloned())
+        .collect()
+}
+
+fn held_hashes(
+    engine: &impl SqlEngine,
+    ranges: &[(i64, i64, i64)],
+) -> Result<BTreeMap<i64, String>, CellError> {
+    if ranges.iter().all(|(_, count, _)| *count == 0) {
+        return Ok(BTreeMap::new());
+    }
+    engine
+        .query_ref(
+            &crate::saved_versions::hashes_of_rows(),
+            params_ref![serde_json::to_string(ranges)?],
+        )?
+        .into_iter()
+        .map(|values| {
+            let row = SqlRow(values);
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .collect()
+}
+
+pub(crate) fn append(
+    engine: &impl SqlEngine,
+    new: NewEntry<'_>,
+    dictionary: Option<&PackDictionary>,
+) -> Result<(), CellError> {
+    let body = &new.receipt.body;
+    let commit_seq = body.commit_seq;
+    let limit = engine.payload_limit();
+    let receipt = canonical_json(&without_known_hashes(body))?;
+    let events = new
+        .entries
+        .iter()
+        .map(|entry| canonical_json(&entry.event))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sight = canonical_json(new.sight)?;
+    for text in [&new.journal, &receipt, &sight].into_iter().chain(&events) {
+        limit.admit(text.len())?;
+    }
+    let events = format!("[{}]", events.join(","));
+    let bytes = [&new.journal, &receipt, &events, &sight]
+        .iter()
+        .fold(0_usize, |sum, text| sum.saturating_add(text.len()));
+    let hashes = if body.written.len() > MOST_WRITES || bytes > MOST_TEXT_BYTES {
+        let hashes = body.written.iter();
+        SavedHashes::Here(
+            hashes
+                .filter_map(|row| row.snapshot_sha256.clone())
+                .collect(),
+        )
+    } else {
+        saved_hashes(engine, body)?
+    };
+    let parts = [
+        new.journal,
+        receipt,
+        canonical_json(&hashes)?,
+        events,
+        sight,
+    ];
+    let text = parts.join("\n");
+    let head = Head {
+        charge: new.charge,
+        export: new.export_hash.to_owned(),
+        receipt: new.receipt.hash.clone(),
+        request: body.request_hash.clone(),
+        ledger: body.ledger_head.clone(),
+        text: Sha256::digest(&text).into(),
+    };
+    let (kept, hashes) = without_hashes(&text);
+    let stored = encode_entry(engine, &kept, dictionary)?;
+    let commit = to_i64(commit_seq, "commit_seq")?;
+    engine.execute_ref(
+        &format!(r#"INSERT INTO "{LOG}" ({COLUMNS}) VALUES (?1, ?2, ?3, ?4)"#),
+        params_ref![commit, head.encoded(commit_seq)?, hashes, stored],
+    )
+}
+
+pub(crate) fn index_receipt(engine: &impl SqlEngine, body: &ReceiptBody) -> Result<(), CellError> {
+    let commit = to_i64(body.commit_seq, "commit_seq")?;
+    if let Some(key) = &body.idempotency_key {
+        engine.execute_ref(
+            &format!(
+                r#"INSERT INTO "{KEYS}" ("world", "idempotency_key", "commit_seq") VALUES (?1, ?2, ?3)"#
+            ),
+            params_ref![body.world, key, commit],
+        )?;
+    }
+    if body.quantity.is_some() {
+        engine.execute_ref(
+            &format!(
+                r#"INSERT INTO "{QUANTITIES}" ("commit_seq", "first_event_seq") VALUES (?1, ?2)"#
+            ),
+            params_ref![commit, to_i64(body.first_event_seq, "first_event_seq")?],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn last_read_together((range, most): (&str, &str)) -> String {
+    format!(
+        r#"(SELECT MAX("at") FROM (SELECT "at", "size", SUM("size") OVER (ORDER BY "at") AS "sum" FROM (SELECT "commit_seq" AS "at", octet_length("hashes") + octet_length("body") + {BYTES_A_ROW} AS "size" FROM "{LOG}" WHERE {range} ORDER BY "commit_seq" LIMIT {most})) WHERE "sum" <= {BYTES_AHEAD} OR "sum" = "size")"#
+    )
+}
+
+fn opened(engine: &impl SqlEngine, values: Vec<SqlValue>) -> Result<Opened, CellError> {
+    let row = SqlRow(values);
+    let commit_seq = to_u64(row.get(0)?, "commit_seq")?;
+    let head = Head::decoded(commit_seq, &row.get::<Vec<u8>>(1)?)?;
+    let kept = decode_entry(engine, row.get_ref(3)?)?;
+    let text = with_hashes(&kept, &row.get::<Vec<u8>>(2)?)
+        .filter(|text| Hash::from(Sha256::digest(text)) == head.text)
+        .ok_or_else(|| corrupt(commit_seq, "the commit's text does not verify"))?;
+    Ok(Opened {
+        commit_seq,
+        head,
+        text,
+    })
+}
+
+fn all_opened(engine: &impl SqlEngine, rows: Vec<Vec<SqlValue>>) -> Result<Vec<Opened>, CellError> {
+    rows.into_iter()
+        .map(|values| opened(engine, values))
+        .collect()
+}
+
+fn with_receipts(engine: &impl SqlEngine, opened: Vec<Opened>) -> Result<Vec<Entry>, CellError> {
+    let mut found = Vec::with_capacity(opened.len());
+    let mut ranges = Vec::new();
+    for entry in opened {
+        let body: ReceiptBody = serde_json::from_str(part(&entry.text, Part::Receipt))?;
+        let hashes: SavedHashes = serde_json::from_str(part(&entry.text, Part::SavedHashes))?;
+        if let SavedHashes::From(first) = hashes {
+            let derived = body
+                .written
+                .iter()
+                .filter(|row| row.snapshot_sha256.is_none());
+            let count = row_count(&derived.collect::<Vec<_>>())?;
+            ranges.push((first, count, to_i64(entry.commit_seq, "commit_seq")?));
+        }
+        found.push((entry, body, hashes));
+    }
+    let held = held_hashes(engine, &ranges)?;
+    found
+        .into_iter()
+        .map(|(entry, body, hashes)| entry.with_receipt(body, hashes, &held))
+        .collect()
+}
+
+impl Opened {
+    fn with_receipt(
+        self,
+        mut body: ReceiptBody,
+        hashes: SavedHashes,
+        held: &BTreeMap<i64, String>,
+    ) -> Result<Entry, CellError> {
+        let damaged = || corrupt(self.commit_seq, "receipt hash does not verify");
+        let mut hashes: Box<dyn Iterator<Item = String>> = match hashes {
+            SavedHashes::From(first) => {
+                Box::new((first..).map_while(|row| held.get(&row).cloned()))
+            }
+            SavedHashes::Here(hashes) => Box::new(hashes.into_iter()),
+        };
+        for row in &mut body.written {
+            row.snapshot_sha256 = match row.snapshot_sha256 {
+                Some(_) => None,
+                None => Some(hashes.next().ok_or_else(damaged)?),
+            };
+        }
+        drop(hashes);
+        body.request_hash.clone_from(&self.head.request);
+        body.ledger_head.clone_from(&self.head.ledger);
+        if body.commit_seq != self.commit_seq || hash_json(&body)? != self.head.receipt {
+            return Err(damaged());
+        }
+        Ok(Entry {
+            commit_seq: self.commit_seq,
+            receipt: Receipt {
+                body,
+                hash: self.head.receipt.clone(),
+            },
+            head: self.head,
+            text: self.text,
+        })
+    }
+}
+
+pub(crate) fn entries_after(
+    engine: &impl SqlEngine,
+    after: u64,
+    most: u32,
+) -> Result<Vec<Entry>, CellError> {
+    let last = last_read_together((r#""commit_seq" > ?1"#, "?2"));
+    let rows = engine.query_ref(
+        &format!(
+            r#"SELECT {COLUMNS} FROM "{LOG}" WHERE "commit_seq" > ?1 AND "commit_seq" <= {last} ORDER BY "commit_seq""#
+        ),
+        params_ref![to_i64(after, "commit_seq")?, i64::from(most)],
+    )?;
+    with_receipts(engine, all_opened(engine, rows)?)
+}
+
+pub(crate) fn entries_at(
+    engine: &impl SqlEngine,
+    commits: &[i64],
+) -> Result<Vec<Entry>, CellError> {
+    let rows = engine.query_ref(
+        &format!(
+            r#"SELECT {COLUMNS} FROM "{LOG}" WHERE "commit_seq" IN (SELECT value FROM json_each(?1)) ORDER BY "commit_seq""#
+        ),
+        params_ref![serde_json::to_string(commits)?],
+    )?;
+    with_receipts(engine, all_opened(engine, rows)?)
+}
+
+fn opened_at(engine: &impl SqlEngine, commit_seq: u64) -> Result<Option<Opened>, CellError> {
+    let rows = engine.query_ref(
+        &format!(r#"SELECT {COLUMNS} FROM "{LOG}" WHERE "commit_seq" = ?1"#),
+        params_ref![to_i64(commit_seq, "commit_seq")?],
+    )?;
+    Ok(all_opened(engine, rows)?
+        .into_iter()
+        .find(|entry| entry.commit_seq == commit_seq))
+}
+
+pub(crate) fn entry_at(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+) -> Result<Option<Entry>, CellError> {
+    let opened = opened_at(engine, commit_seq)?.into_iter().collect();
+    Ok(with_receipts(engine, opened)?.into_iter().next())
+}
+
+pub(crate) fn newest(engine: &impl SqlEngine) -> Result<Option<Entry>, CellError> {
+    let commits = newest_commit(engine)?;
+    if commits == 0 {
+        return Ok(None);
+    }
+    entry_at(engine, commits)
+}
+
+pub(crate) fn newest_commit(engine: &impl SqlEngine) -> Result<u64, CellError> {
+    let newest = engine.query_row(
+        &format!(r#"SELECT COALESCE(MAX("commit_seq"), 0) FROM "{LOG}""#),
+        &[],
+        |row| row.get(0),
+    )?;
+    to_u64(newest, "commit_seq")
+}
+
+pub(crate) fn head_at(engine: &impl SqlEngine, commit_seq: u64) -> Result<Option<Head>, CellError> {
+    Ok(heads_after(engine, commit_seq.saturating_sub(1), 1)?
+        .into_iter()
+        .find_map(|(found, head)| (found == commit_seq).then_some(head)))
+}
+
+pub(crate) fn heads_after(
+    engine: &impl SqlEngine,
+    after: u64,
+    most: u32,
+) -> Result<Vec<(u64, Head)>, CellError> {
+    engine
+        .query_ref(
+            &format!(
+                r#"SELECT "commit_seq", "head" FROM "{LOG}" WHERE "commit_seq" > ?1 ORDER BY "commit_seq" LIMIT ?2"#
+            ),
+            params_ref![to_i64(after, "commit_seq")?, i64::from(most)],
+        )?
+        .into_iter()
+        .map(|values| {
+            let row = SqlRow(values);
+            let commit_seq = to_u64(row.get(0)?, "commit_seq")?;
+            Ok((
+                commit_seq,
+                Head::decoded(commit_seq, &row.get::<Vec<u8>>(1)?)?,
+            ))
+        })
+        .collect()
+}
+
+pub(crate) fn hashes_before(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+) -> Result<(String, String), CellError> {
+    let before = commit_seq.saturating_sub(1);
+    if before == 0 {
+        return Ok((GENESIS_HASH.to_owned(), GENESIS_HASH.to_owned()));
+    }
+    let head =
+        head_at(engine, before)?.ok_or_else(|| corrupt(before, "the commit's entry is missing"))?;
+    Ok((head.export, head.ledger))
+}
+
+pub(crate) fn journal_at(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+) -> Result<Option<String>, CellError> {
+    Ok(opened_at(engine, commit_seq)?.map(|entry| part(&entry.text, Part::Journal).to_owned()))
+}
+
+pub(crate) fn sight_at(
+    engine: &impl SqlEngine,
+    commit_seq: u64,
+) -> Result<Option<Sight>, CellError> {
+    opened_at(engine, commit_seq)?
+        .map(|entry| Ok(serde_json::from_str(part(&entry.text, Part::Sight))?))
+        .transpose()
+}
+
+pub(crate) fn commit_of_key(
+    engine: &impl SqlEngine,
+    world: &str,
+    key: &str,
+) -> Result<Option<u64>, CellError> {
+    engine.query_optional_ref(
+        &format!(
+            r#"SELECT "commit_seq" FROM "{KEYS}" WHERE "world" = ?1 AND "idempotency_key" = ?2"#
+        ),
+        params_ref![world, key],
+        |row| to_u64(row.get(0)?, "commit_seq"),
+    )
+}
+
+impl Entry {
+    pub(crate) fn journal(&self) -> &str {
+        part(&self.text, Part::Journal)
+    }
+
+    pub(crate) fn saves_hashes_here(&self) -> Result<bool, CellError> {
+        let hashes: SavedHashes = serde_json::from_str(part(&self.text, Part::SavedHashes))?;
+        Ok(matches!(hashes, SavedHashes::Here(_)))
+    }
+
+    pub(crate) fn ledger_entries(
+        &self,
+        engine: &impl SqlEngine,
+    ) -> Result<Vec<LedgerEntry>, CellError> {
+        let body = &self.receipt.body;
+        let events: Vec<Value> = serde_json::from_str(part(&self.text, Part::Events))?;
+        let damaged = || corrupt(self.commit_seq, "receipt head does not match the ledger");
+        if u64::try_from(events.len()).ok() != Some(body.event_count) {
+            return Err(damaged());
+        }
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (_, mut prev) = hashes_before(engine, self.commit_seq)?;
+        let mut entries = Vec::with_capacity(events.len());
+        for (seq, event) in (body.first_event_seq..=MAX_SAFE_INTEGER.unsigned_abs()).zip(events) {
+            let hash = entry_hash_with_pin(
+                seq,
+                self.commit_seq,
+                &body.world,
+                &event,
+                &prev,
+                body.fork_pin.as_ref(),
+            )?;
+            entries.push(LedgerEntry {
+                seq,
+                commit_seq: self.commit_seq,
+                world: body.world.clone(),
+                event,
+                prev_hash: std::mem::replace(&mut prev, hash.clone()),
+                hash,
+                fork_pin: body.fork_pin.clone(),
+            });
+        }
+        if prev != self.head.ledger {
+            return Err(damaged());
+        }
+        Ok(entries)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Indexed {
+    keys: i64,
+    quantities: i64,
+}
+
+impl Indexed {
+    pub(crate) fn count(&mut self, body: &ReceiptBody) {
+        self.keys = self
+            .keys
+            .saturating_add(i64::from(body.idempotency_key.is_some()));
+        self.quantities = self
+            .quantities
+            .saturating_add(i64::from(body.quantity.is_some()));
+    }
+
+    pub(crate) fn check(&self, engine: &impl SqlEngine) -> Result<(), CellError> {
+        for (table, expected) in [(KEYS, self.keys), (QUANTITIES, self.quantities)] {
+            let held: i64 =
+                engine.query_row(&format!(r#"SELECT COUNT(*) FROM "{table}""#), &[], |row| {
+                    row.get(0)
+                })?;
+            if held != expected {
+                return Err(corrupt(0, &format!("{table} does not match the commits")));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn check_indexes(
+    engine: &impl SqlEngine,
+    entry: &Entry,
+    entries: &[LedgerEntry],
+) -> Result<(), CellError> {
+    let body = &entry.receipt.body;
+    let commit = to_i64(entry.commit_seq, "commit_seq")?;
+    let differs = || corrupt(entry.commit_seq, "a search row does not match the commit");
+    if let Some(key) = &body.idempotency_key
+        && commit_of_key(engine, &body.world, key)? != Some(entry.commit_seq)
+    {
+        return Err(differs());
+    }
+    if body.quantity.is_some() {
+        let first: Option<i64> = engine.query_optional_ref(
+            &format!(r#"SELECT "first_event_seq" FROM "{QUANTITIES}" WHERE "commit_seq" = ?1"#),
+            params_ref![commit],
+            |row| row.get(0),
+        )?;
+        if first != Some(to_i64(body.first_event_seq, "first_event_seq")?) {
+            return Err(differs());
+        }
+    }
+    let rows = engine.query_ref(
+        &format!(
+            r#"SELECT {LEDGER_COLUMNS} FROM "{LEDGER}" WHERE "commit_seq" = ?1 ORDER BY "seq""#
+        ),
+        params_ref![commit],
+    )?;
+    let expected = entries
+        .iter()
+        .map(ledger_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows != expected {
+        return Err(differs());
+    }
+    Ok(())
+}
+
+const LEDGER_COLUMNS: &str = r#""seq", "commit_seq", "world", "event_kind", "qty_ledger", "qty_original_id", "fact_type", "fact_key""#;
+
+fn ledger_row(entry: &LedgerEntry) -> Result<Vec<SqlValue>, CellError> {
+    let index = crate::system::classify_ledger_event(&entry.event);
+    let text = |text: Option<&str>| text.map_or(SqlValue::Null, SqlValue::from);
+    Ok(vec![
+        SqlValue::Integer(to_i64(entry.seq, "seq")?),
+        SqlValue::Integer(to_i64(entry.commit_seq, "commit_seq")?),
+        SqlValue::Text(entry.world.clone()),
+        index.event_kind.map_or(SqlValue::Null, SqlValue::Integer),
+        text(index.qty_ledger),
+        text(index.qty_original_id),
+        text(index.fact_type),
+        text(index.fact_key),
+    ])
+}
+
+pub(crate) fn index_event(engine: &impl SqlEngine, entry: &LedgerEntry) -> Result<(), CellError> {
+    engine.execute(
+        &format!(r#"INSERT INTO "{LEDGER}" ({LEDGER_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"#),
+        &ledger_row(entry)?,
+    )
+}
+
+pub(crate) fn check_end(engine: &impl SqlEngine, last: u64) -> Result<(), CellError> {
+    let clock: i64 = engine
+        .query_optional(
+            r#"SELECT "commit_seq" FROM "_norn_clock" WHERE "id" = 1"#,
+            &[],
+            |row| row.get(0),
+        )?
+        .ok_or_else(|| corrupt(last, "the clock is missing"))?;
+    if to_u64(clock, "clock commit")? > last {
+        return Err(corrupt(last, "the commit after this one is missing"));
+    }
+    Ok(())
+}

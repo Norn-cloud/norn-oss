@@ -21,10 +21,10 @@ use crate::store::{
     Receipt, ReceiptBody, TimerEntry, WrittenRow,
 };
 use crate::system::{
-    INBOX, LEDGER, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE,
-    MARKING_SNAPSHOT, META, MarkingSlot, MarkingTarget, OUTBOX, RECEIPT, RUN, SlotEdit, TIMER,
-    apply_sparse_declassification, edit_marking_slot, ensure_marking_subject, has_marking_snapshot,
-    marking_subject, persist_sparse_marking_rows, query_marking_slot,
+    INBOX, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT,
+    META, MarkingSlot, MarkingTarget, OUTBOX, RUN, SlotEdit, TIMER, apply_sparse_declassification,
+    edit_marking_slot, ensure_marking_subject, has_marking_snapshot, marking_subject,
+    persist_sparse_marking_rows, query_marking_slot,
 };
 
 type DestinationMarkings = BTreeMap<(String, String), BTreeSet<String>>;
@@ -2129,12 +2129,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             &self.batch.events,
         )?;
         let (mut seq, mut prev) = self.reader().ledger_tail()?;
-        let (first, commit_seq, mut entries) = (
+        let (first, mut entries) = (
             next(seq, "seq")?,
-            self.commit_seq_sql()?,
             Vec::with_capacity(self.batch.events.len()),
         );
-        let dict = self.model.pack_dictionary();
         for ev in &self.batch.events {
             seq = next(seq, "seq")?;
             let encoded = canonical_json(ev)?;
@@ -2148,14 +2146,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &prev,
                 fork_pin,
             )?;
-            let idx = crate::system::classify_ledger_event(&stored);
-            let stored_event =
-                crate::compression::encode_payload_with_conn(self.conn, &encoded, Some(dict))?;
-            let seq_sql = to_i64(seq, "seq")?;
-            self.conn.execute_ref(
-                &format!("INSERT INTO \"{LEDGER}\" (\"seq\",\"commit_seq\",\"world\",\"event\",\"prev_hash\",\"hash\",\"event_kind\",\"qty_ledger\",\"qty_original_id\",\"fact_type\",\"fact_key\") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"),
-                params_ref![seq_sql, commit_seq, self.world, stored_event, prev, hash, idx.event_kind, idx.qty_ledger, idx.qty_original_id, idx.fact_type, idx.fact_key],
-            )?;
             let entry = LedgerEntry {
                 seq,
                 commit_seq: self.commit_seq,
@@ -2165,6 +2155,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 hash: hash.clone(),
                 fork_pin: fork_pin.cloned(),
             };
+            crate::commit_log::index_event(self.conn, &entry)?;
             prev = hash;
             entries.push(entry);
         }
@@ -2271,25 +2262,22 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         )
     }
 
-    pub(crate) fn write_receipt(&mut self, body: ReceiptBody) -> Result<Receipt, CellError> {
+    pub(crate) fn write_receipt(&mut self, body: ReceiptBody) -> Result<(Receipt, u32), CellError> {
         let key = body.idempotency_key.as_deref();
         if !in_one_form(&body.world) || !key.is_none_or(in_one_form) {
             return Err(CellError::ReceiptForm);
         }
         let (encoded, hash) = canonical_json_and_hash(&body)?;
-        let stored_receipt = crate::compression::encode_payload_with_conn(
-            self.conn,
+        let charge = crate::compression::stored_bytes(
             &encoded,
-            Some(self.model.pack_dictionary()),
-        )?;
-        let cseq_sql = to_i64(body.commit_seq, "commit_seq")?;
-        let first_event_sql = to_i64(body.first_event_seq, "first_event_seq")?;
-        let has_quantity = i64::from(body.quantity.is_some());
-        self.conn.execute_ref(
-            &format!("INSERT INTO \"{RECEIPT}\" (\"commit_seq\",\"world\",\"idempotency_key\",\"request_hash\",\"receipt\",\"receipt_hash\",\"first_event_seq\",\"has_quantity\") VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"),
-            params_ref![cseq_sql, body.world, body.idempotency_key, body.request_hash, stored_receipt, hash, first_event_sql, has_quantity],
-        )?;
-        Ok(Receipt { body, hash })
+            self.model.pack_dictionary(),
+            self.conn.payload_limit(),
+        )?
+        .saturating_add(hash.len());
+        let charge =
+            u32::try_from(charge).map_err(|_err| CellError::OutOfRange("receipt bytes"))?;
+        crate::commit_log::index_receipt(self.conn, &body)?;
+        Ok((Receipt { body, hash }, charge))
     }
 }
 

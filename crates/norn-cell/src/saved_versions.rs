@@ -7,7 +7,7 @@ use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{canonical_json, canonical_json_and_hash, hash_json};
-use crate::compression::{decode_payload, encode_payload, encode_payload_with_conn};
+use crate::compression::{PackDictionary, decode_payload, encode_payload_with_conn, stored_bytes};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
 use crate::history::{FactSnapshot, unproven_snapshot};
@@ -25,7 +25,6 @@ const TABLE: &str = "_norn_saved_row";
 pub(crate) const TABLE: &str = "_norn_saved_row";
 const KIND: &str = "_norn_saved_kind";
 const ROOT: &str = "_norn_saved_root";
-const JOURNAL: &str = "_norn_export_journal";
 
 pub(crate) const DDL: [&str; 6] = [
     r#"CREATE TABLE IF NOT EXISTS "_norn_saved_root" ("id" INTEGER NOT NULL PRIMARY KEY, "name" TEXT NOT NULL UNIQUE)"#,
@@ -35,9 +34,6 @@ pub(crate) const DDL: [&str; 6] = [
     r#"CREATE INDEX IF NOT EXISTS "_norn_saved_row/commit" ON "_norn_saved_row" ("subject", "commit_seq")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_saved_row/root" ON "_norn_saved_row" ("root", "commit_seq", "subject")"#,
 ];
-
-const MOST_WRITES: usize = 64;
-const MOST_JOURNAL_BYTES: usize = 64 * 1_024;
 
 const ROW: &str = r#"v."world", v."root_type", v."id", r."version", r."commit_seq", r."hash", r."place", r."rest", k."object_type", k."lineage", k."model", k."scope", k."fields""#;
 
@@ -244,7 +240,7 @@ fn rebuilt(engine: &impl SqlEngine, row: &Row) -> Result<FactSnapshot, CellError
     if let Some(Rest::Whole(snapshot)) = &row.rest {
         return Ok(snapshot.as_ref().clone());
     }
-    let (writes, _) = saved_writes(engine, row.commit_seq)?;
+    let writes = saved_writes(engine, row.commit_seq)?;
     let written = written_at(&writes, row.place)?;
     let values = row.values(written).ok_or_else(unproven_snapshot)?;
     if let Some(kind) = &row.kind {
@@ -288,23 +284,11 @@ fn written_at(writes: &SavedWrites, place: Option<i64>) -> Result<&FactWriteRow,
         .ok_or_else(unproven_snapshot)
 }
 
-fn saved_writes(
-    engine: &impl SqlEngine,
-    commit_seq: i64,
-) -> Result<(SavedWrites, usize), CellError> {
-    let encoded = engine
-        .query_optional_ref(
-            &format!(r#"SELECT "record", "commit_seq" FROM "{JOURNAL}" WHERE "commit_seq" = ?1"#),
-            params_ref![commit_seq],
-            |row| {
-                crate::history_selection::decode_high_water(Some(row.get(1)?), commit_seq)
-                    .ok_or_else(unproven_snapshot)?;
-                decode_payload(engine, row.get_ref(0)?)
-            },
-        )?
-        .ok_or_else(unproven_snapshot)?;
-    let writes = serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
-    Ok((writes, encoded.len()))
+fn saved_writes(engine: &impl SqlEngine, commit_seq: i64) -> Result<SavedWrites, CellError> {
+    let commit_seq = to_u64(commit_seq, "fact commit")?;
+    let journal =
+        crate::commit_log::journal_at(engine, commit_seq)?.ok_or_else(unproven_snapshot)?;
+    serde_json::from_str(&journal).map_err(|_err| unproven_snapshot())
 }
 
 fn context_model(engine: &impl SqlEngine, context: i64) -> Result<String, CellError> {
@@ -452,13 +436,9 @@ impl<E: SqlEngine> Writer<'_, E> {
     ) -> Result<NewRow, CellError> {
         let dictionary = self.model.pack_dictionary();
         let (encoded, hash) = canonical_json_and_hash(&snapshot)?;
-        let charge = match encode_payload(&encoded, Some(dictionary), self.conn.payload_limit())? {
-            SqlValue::Text(text) => text.len(),
-            SqlValue::Blob(bytes) => bytes.len(),
-            SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => 0,
-        };
+        let charge = stored_bytes(&encoded, dictionary, self.conn.payload_limit())?;
         let written = place
-            .filter(|_| self.batch().writes.len() <= MOST_WRITES)
+            .filter(|_| self.batch().writes.len() <= crate::commit_log::MOST_WRITES)
             .and_then(|place| self.batch().writes.get(place));
         let (place, rest) = match (written, &snapshot.values) {
             (Some(FactWriteRow::Put { values, .. }), Some(saved)) => {
@@ -493,12 +473,16 @@ impl<E: SqlEngine> Writer<'_, E> {
         )
     }
 
-    pub(crate) fn settle_saved_rows(&self) -> Result<(), CellError> {
+    pub(crate) fn check_entry(&self) -> Result<(), CellError> {
+        let entry = crate::commit_log::entry_at(self.conn, self.commit_seq)?
+            .ok_or_else(unproven_snapshot)?;
+        crate::export_journal::check_entry(self.conn, &entry)?;
         let waiting = self.pending_snapshots();
         if waiting.is_empty() {
             return Ok(());
         }
-        let (writes, bytes) = saved_writes(self.conn, to_i64(self.commit_seq, "commit_seq")?)?;
+        let writes: SavedWrites = serde_json::from_str(entry.journal())?;
+        let long = entry.saves_hashes_here()?;
         for snapshot in waiting {
             let Some(root) =
                 crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
@@ -514,7 +498,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                     |row| Row::read(self.conn, row),
                 )?
                 .ok_or_else(unproven_snapshot)?;
-            let reads_back = bytes <= MOST_JOURNAL_BYTES
+            let reads_back = !long
                 && written_at(&writes, row.place)
                     .ok()
                     .and_then(|written| row.values(written))
@@ -530,17 +514,26 @@ impl<E: SqlEngine> Writer<'_, E> {
     }
 
     fn save_whole(&self, snapshot: &FactSnapshot) -> Result<(), CellError> {
-        let root = crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
-            .ok_or_else(unproven_snapshot)?;
-        let rest = self.stored_rest(&Rest::Whole(Box::new(snapshot.clone())))?;
-        let version = to_i64(snapshot.version, "snapshot version")?;
-        self.conn.execute_ref(
+        save_whole(self.conn, snapshot, Some(self.model.journal_dictionary()))
+    }
+}
+
+fn save_whole(
+    engine: &impl SqlEngine,
+    snapshot: &FactSnapshot,
+    dictionary: Option<&PackDictionary>,
+) -> Result<(), CellError> {
+    let root = crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
+        .ok_or_else(unproven_snapshot)?;
+    let rest = Rest::Whole(Box::new(snapshot.clone()));
+    let rest = encode_payload_with_conn(engine, &canonical_json(&rest)?, dictionary)?;
+    let version = to_i64(snapshot.version, "snapshot version")?;
+    engine.execute_ref(
             &format!(
                 r#"UPDATE "{TABLE}" SET "place"=NULL, "rest"=?5 WHERE "version"=?4 AND "subject"=(SELECT "subject" FROM "{VERSIONS}" WHERE "world"=?1 AND "root_type"=?2 AND "id"=?3)"#
             ),
-            params_ref![self.world, root, snapshot.key, version, rest],
+            params_ref![snapshot.world, root, snapshot.key, version, rest],
         )
-    }
 }
 
 fn from_key() -> String {
@@ -721,5 +714,22 @@ pub(crate) fn older_hashes() -> String {
             AND v.id = json_extract(q.value, '$[0]')
         CROSS JOIN "{TABLE}" AS f ON f.subject = v.subject
             AND f.version = json_extract(q.value, '$[1]')"#
+    )
+}
+
+pub(crate) fn newest_row(engine: &impl SqlEngine) -> Result<i64, CellError> {
+    engine.query_row(
+        &format!(r#"SELECT COALESCE(MAX("row"), 0) FROM "{TABLE}""#),
+        &[],
+        |row| row.get(0),
+    )
+}
+
+pub(crate) fn hashes_of_rows() -> String {
+    format!(
+        r#"SELECT r."row", r."hash" FROM json_each(?1) AS q CROSS JOIN "{TABLE}" AS r
+        WHERE r."row" >= json_extract(q.value, '$[0]')
+            AND r."row" < json_extract(q.value, '$[0]') + json_extract(q.value, '$[1]')
+            AND r."commit_seq" = json_extract(q.value, '$[2]')"#
     )
 }

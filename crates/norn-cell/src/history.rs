@@ -12,7 +12,7 @@ use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
 use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
 use crate::record_proof::vouch;
 use crate::saved_versions::{self, SavedVersion};
-use crate::system::{RECEIPT, RUN};
+use crate::system::RUN;
 use crate::{HostStore, Receipt};
 
 #[cfg(test)]
@@ -691,17 +691,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if !budget.charge_rows(1) || !budget.charge(bytes) {
                 return Ok(HistoricalEvidence::Exhausted);
             }
-            let r_bytes: Option<i64> = self.conn.query_optional(
-                &format!("SELECT octet_length(\"receipt\")+octet_length(\"receipt_hash\")+64 FROM \"{RECEIPT}\" WHERE \"commit_seq\"=?1"),
-                params![to_i64(commit, "fact commit")?],
-                |r| r.get(0),
-            )?;
-            if !budget.charge_rows(1)
-                || !budget.charge(to_u64(
-                    r_bytes.ok_or_else(unproven_snapshot)?,
-                    "receipt bytes",
-                )?)
-            {
+            let head =
+                crate::commit_log::head_at(self.conn, commit)?.ok_or_else(unproven_snapshot)?;
+            if !budget.charge_rows(1) || !budget.charge(u64::from(head.charge).saturating_add(64)) {
                 return Ok(HistoricalEvidence::Exhausted);
             }
             let (snapshot, receipt) = if let Some(root) = known_root {

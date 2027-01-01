@@ -4,23 +4,32 @@ use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+
 use rusqlite::{Connection, OpenFlags, Rows, Statement};
 
-use super::{MOST_JOURNAL_BYTES, MOST_WRITES, Rest, Row, SavedWrites, TABLE};
-use crate::codec::canonical_json;
-use crate::compression::{decode_payload, encode_payload};
-use crate::engine::{NativeEngine, SqlEngine, SqlValue, params_ref};
+use super::{Rest, Row, TABLE};
+use crate::action_sight::Sight;
+use crate::codec::{canonical_json, hash_json};
+use crate::compression::{PackDictionary, decode_payload, encode_payload_with_conn};
+use crate::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue, params_ref};
 use crate::engine_release::{
     EXPORTS, EngineStamp, LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, StoredVersion, admit,
 };
 use crate::error::CellError;
+use crate::export::ExportRecord;
+use crate::export_journal::{Around, Contexts};
 use crate::history::{FactSnapshot, unproven_snapshot};
 use crate::open_checkpoint::CHECKPOINT_META_KEY;
-use crate::read::{to_i64, to_u64};
-use crate::store::{FactWriteRow, has_table, meta_get, meta_insert};
-use crate::system::{META, VERSIONS};
+use crate::read::{LedgerEntry, entry_hash_with_pin, to_i64, to_u64};
+use crate::store::{FactWriteRow, Receipt, ReceiptBody, has_table, meta_get, meta_insert};
+use crate::system::{GENESIS_HASH, LEDGER, META, PACK_DICT, VERSIONS};
 
 const CONVERTING: &str = "converting";
+const OLD_RECEIPT: &str = "_norn_receipt";
+const OLD_JOURNAL: &str = "_norn_export_journal";
+const OLD_SIGHT: &str = "_norn_action_sight";
+const CONTEXT: &str = "_norn_export_context";
 const OPENED: &str = "another process has it open";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +50,20 @@ pub struct Converted {
 
 struct Moving {
     held: u32,
+}
+
+struct OlderCommit {
+    record: ExportRecord,
+    hash: String,
+    charge: u32,
+    sight: Sight,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OlderPrevious {
+    #[serde(default)]
+    previous: Option<String>,
 }
 
 struct Older {
@@ -284,6 +307,9 @@ impl Moving {
                     r#"CREATE TEMP TABLE "kept_versions" AS SELECT * FROM "{VERSIONS}" ORDER BY rowid; DROP TABLE "{VERSIONS}""#
                 ),
             )?;
+            for table in [OLD_HISTORY, OLD_RECEIPT, OLD_JOURNAL, OLD_SIGHT, LEDGER] {
+                self.run(&to.conn, &format!(r#"DROP TABLE IF EXISTS "{table}""#))?;
+            }
             crate::system::init_core_tables(&to)?;
             self.run(
                 &to.conn,
@@ -291,8 +317,7 @@ impl Moving {
                     r#"INSERT INTO "{VERSIONS}" ("world","root_type","id","version","subject") SELECT "world","root_type","id","version",ROW_NUMBER() OVER (ORDER BY rowid) FROM "kept_versions""#
                 ),
             )?;
-            let versions = self.move_versions(&to)?;
-            self.run(&to.conn, &format!(r#"DROP TABLE "{OLD_HISTORY}""#))?;
+            let versions = self.move_commits(from, &to)?;
             self.forget_meta(&to, CHECKPOINT_META_KEY)?;
             self.forget_meta(&to, CONVERTING)?;
             self.set_meta(&to, STAMP_KEY, &self.new_stamp()?)?;
@@ -303,58 +328,98 @@ impl Moving {
         Ok(versions)
     }
 
-    fn older_places(&self, engine: &NativeEngine) -> Result<Vec<i64>, CellError> {
-        let sql = format!(r#"SELECT rowid FROM "{OLD_HISTORY}" ORDER BY "commit_seq", rowid"#);
+    fn commits(&self, from: &NativeEngine) -> Result<u64, CellError> {
+        let clock: i64 = self.one(
+            &from.conn,
+            r#"SELECT "commit_seq" FROM "_norn_clock" WHERE "id" = 1"#,
+        )?;
+        for table in [OLD_RECEIPT, OLD_JOURNAL] {
+            let held: i64 = self.one(&from.conn, &format!(r#"SELECT COUNT(*) FROM "{table}""#))?;
+            if held > clock {
+                return Err(stopped(&format!("{table} has rows after the last commit")));
+            }
+        }
+        to_u64(clock, "clock commit")
+    }
+
+    fn older_places(&self, engine: &NativeEngine) -> Result<Vec<(i64, i64)>, CellError> {
+        let sql = format!(
+            r#"SELECT "commit_seq", rowid FROM "{OLD_HISTORY}" ORDER BY "commit_seq", rowid"#
+        );
         let mut statement = engine.conn.prepare(&sql)?;
-        let places = self.rows(&mut statement)?.mapped(|row| row.get(0));
+        let places = self
+            .rows(&mut statement)?
+            .mapped(|row| Ok((row.get(0)?, row.get(1)?)));
         Ok(places.collect::<Result<_, _>>()?)
     }
 
-    fn move_versions(&self, to: &NativeEngine) -> Result<u64, CellError> {
-        let mut journal: Option<(i64, Option<SavedWrites>)> = None;
-        let mut moved = 0_u64;
-        for place in self.older_places(to)? {
-            let old = older(to, place)?;
-            if journal
-                .as_ref()
-                .is_none_or(|(commit, _)| *commit != old.commit_seq)
-            {
-                journal = Some((old.commit_seq, short_writes(to, old.commit_seq)));
+    fn move_commits(&self, from: &NativeEngine, to: &NativeEngine) -> Result<u64, CellError> {
+        let mut places = self.older_places(from)?.into_iter().peekable();
+        let (mut contexts, mut dictionary, mut moved) = (Contexts::new(), None, 0_u64);
+        for commit_seq in 1..=self.commits(from)? {
+            let old = older_commit(from, commit_seq, &mut contexts)?;
+            if let Some(Ok(model)) = crate::restore::retained_model(&old.record) {
+                dictionary = Some(model.journal_dictionary().clone());
             }
-            let writes = journal.as_ref().and_then(|(_, writes)| writes.as_ref());
-            self.move_version(to, &old, writes)?;
-            moved = moved.saturating_add(1);
+            let commit = to_i64(commit_seq, "commit_seq")?;
+            let mut versions = Vec::new();
+            while let Some((_, place)) = places.next_if(|(at, _)| *at == commit) {
+                versions.push(older(from, place)?);
+            }
+            move_commit(to, &old, &versions, dictionary.as_ref())?;
+            moved = moved.saturating_add(u64::try_from(versions.len()).unwrap_or(u64::MAX));
+        }
+        if places.next().is_some() {
+            return Err(stopped("a version has no commit"));
         }
         Ok(moved)
     }
 
-    fn move_version(
-        &self,
-        to: &NativeEngine,
-        old: &Older,
-        writes: Option<&SavedWrites>,
-    ) -> Result<(), CellError> {
-        if let Some((place, rest)) = writes.and_then(|writes| written_in(old, writes)) {
-            insert(to, old, Some(place), rest.as_ref())?;
-            if reads_back(to, old)? {
-                return Ok(());
-            }
-            let last =
-                format!(r#"DELETE FROM "{TABLE}" WHERE "row"=(SELECT MAX("row") FROM "{TABLE}")"#);
-            self.change(&to.conn, &last, &[])?;
-        }
-        let whole = Rest::Whole(Box::new(old.snapshot.clone()));
-        insert(to, old, None, Some(&whole))
-    }
-
     fn compare(&self, from: &NativeEngine, next: &Path) -> Result<(), CellError> {
         let to = NativeEngine::open_read_only(next)?;
-        let places = self.older_places(from)?;
-        let kept: i64 = self.one(&to.conn, &format!(r#"SELECT COUNT(*) FROM "{TABLE}""#))?;
-        if usize::try_from(kept).ok() != Some(places.len()) {
-            return Err(stopped("the new file has another number of versions"));
+        let (mut contexts, mut moved) = (Contexts::new(), Contexts::new());
+        let (mut events, mut sights) = (0_usize, 0_usize);
+        let commits = self.commits(from)?;
+        for commit_seq in 1..=commits {
+            let old = older_commit(from, commit_seq, &mut contexts)?;
+            let entry = crate::commit_log::entry_at(&to, commit_seq)?
+                .ok_or_else(|| stopped("the new file lost a commit"))?;
+            let record = crate::export_journal::record_of_entry(&to, &entry, &mut moved)?;
+            crate::commit_log::check_indexes(&to, &entry, &record.entries)?;
+            let sight = crate::commit_log::sight_at(&to, commit_seq)?;
+            if record != old.record
+                || entry.head.charge != old.charge
+                || sight != Some(old.sight.clone())
+            {
+                return Err(stopped(&format!(
+                    "commit {commit_seq} reads differently in the new file"
+                )));
+            }
+            events = events.saturating_add(record.entries.len());
+            sights = sights.saturating_add(usize::from(old.sight.into_texts()?.is_some()));
         }
-        for place in places {
+        let places = self.older_places(from)?;
+        for (engine, table, expected) in [
+            (&to, TABLE, places.len()),
+            (&to, LEDGER, events),
+            (from, LEDGER, events),
+            (from, OLD_SIGHT, sights),
+            (
+                &to,
+                crate::commit_log::LOG,
+                usize::try_from(commits).unwrap_or(0),
+            ),
+        ] {
+            if table == OLD_SIGHT && !has_table(engine, table)? {
+                continue;
+            }
+            let held: i64 =
+                self.one(&engine.conn, &format!(r#"SELECT COUNT(*) FROM "{table}""#))?;
+            if usize::try_from(held).ok() != Some(expected) {
+                return Err(stopped(&format!("{table} has another number of rows")));
+            }
+        }
+        for (_, place) in places {
             if !reads_back(&to, &older(from, place)?)? {
                 return Err(stopped("a version reads differently in the new file"));
             }
@@ -380,10 +445,27 @@ impl Moving {
             }
             if kind == "table" && name != META {
                 let table = norn_projections::sqlite_ddl::quote_identifier(name);
-                self.same_rows(from, &to, &format!("SELECT * FROM {table} NOT INDEXED"))?;
+                let kept = match name.as_str() {
+                    PACK_DICT => self.older_ids(from, &table, "dict_id")?,
+                    CONTEXT => self.older_ids(from, &table, "id")?,
+                    _ => String::new(),
+                };
+                self.same_rows(
+                    from,
+                    &to,
+                    &format!("SELECT * FROM {table} NOT INDEXED{kept}"),
+                )?;
             }
         }
         Ok(())
+    }
+
+    fn older_ids(&self, from: &NativeEngine, table: &str, id: &str) -> Result<String, CellError> {
+        let ids: String = self.one(
+            &from.conn,
+            &format!(r#"SELECT COALESCE(GROUP_CONCAT("{id}"), '') FROM {table}"#),
+        )?;
+        Ok(format!(r#" WHERE "{id}" IN ({ids}) ORDER BY "{id}""#))
     }
 
     fn parts(
@@ -391,7 +473,7 @@ impl Moving {
         engine: &NativeEngine,
     ) -> Result<BTreeMap<(String, String), String>, CellError> {
         let mut statement = engine.conn.prepare(&format!(
-            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND "tbl_name" NOT IN ('{OLD_HISTORY}','{VERSIONS}')"#
+            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND "tbl_name" NOT IN ('{OLD_HISTORY}','{VERSIONS}','{OLD_RECEIPT}','{OLD_JOURNAL}','{OLD_SIGHT}','{LEDGER}')"#
         ))?;
         let parts = self
             .rows(&mut statement)?
@@ -473,19 +555,172 @@ fn older(engine: &NativeEngine, place: i64) -> Result<Older, CellError> {
     found.ok_or_else(unproven_snapshot)
 }
 
-fn short_writes(engine: &NativeEngine, commit_seq: i64) -> Option<SavedWrites> {
-    super::saved_writes(engine, commit_seq)
-        .ok()
-        .filter(|(writes, bytes)| {
-            *bytes <= MOST_JOURNAL_BYTES && writes.batch.writes.len() <= MOST_WRITES
-        })
-        .map(|(writes, _)| writes)
+fn lost(commit_seq: u64, what: &str) -> CellError {
+    stopped(&format!("commit {commit_seq} {what}"))
 }
 
-fn written_in(old: &Older, writes: &SavedWrites) -> Option<(usize, Option<Rest>)> {
+fn older_receipt(engine: &NativeEngine, commit_seq: u64) -> Result<(Receipt, u32), CellError> {
+    let found = engine.query_optional_ref(
+        &format!(
+            r#"SELECT "world","idempotency_key","request_hash","receipt","receipt_hash",octet_length("receipt")+octet_length("receipt_hash") FROM "{OLD_RECEIPT}" WHERE "commit_seq"=?1"#
+        ),
+        params_ref![to_i64(commit_seq, "commit_seq")?],
+        |row| {
+            let body: ReceiptBody =
+                serde_json::from_str(&decode_payload(engine, row.get_ref(3)?)?)?;
+            let hash: String = row.get(4)?;
+            if body.commit_seq != commit_seq
+                || body.world != row.get::<String>(0)?
+                || body.idempotency_key != row.get::<Option<String>>(1)?
+                || body.request_hash != row.get::<String>(2)?
+                || hash_json(&body)? != hash
+            {
+                return Err(lost(commit_seq, "has a receipt that does not verify"));
+            }
+            let charge = u32::try_from(row.get::<i64>(5)?)
+                .map_err(|_err| CellError::OutOfRange("receipt bytes"))?;
+            Ok((Receipt { body, hash }, charge))
+        },
+    )?;
+    found.ok_or_else(|| lost(commit_seq, "has no receipt"))
+}
+
+fn older_entries(engine: &NativeEngine, receipt: &Receipt) -> Result<Vec<LedgerEntry>, CellError> {
+    let body = &receipt.body;
+    let rows = engine.query_ref(
+        &format!(
+            r#"SELECT "seq","world","event","prev_hash","hash" FROM "{LEDGER}" WHERE "commit_seq"=?1 ORDER BY "seq""#
+        ),
+        params_ref![to_i64(body.commit_seq, "commit_seq")?],
+    )?;
+    rows.into_iter()
+        .map(|values| {
+            let row = SqlRow(values);
+            let event = decode_payload(engine, row.get_ref(2)?)?;
+            let entry = LedgerEntry {
+                seq: to_u64(row.get(0)?, "seq")?,
+                commit_seq: body.commit_seq,
+                world: row.get(1)?,
+                event: norn_ir::RuntimeValue::from_json_text(&event)?,
+                prev_hash: row.get(3)?,
+                hash: row.get(4)?,
+                fork_pin: body.fork_pin.clone(),
+            };
+            let hash = entry_hash_with_pin(
+                entry.seq,
+                entry.commit_seq,
+                &entry.world,
+                &entry.event,
+                &entry.prev_hash,
+                body.fork_pin.as_ref(),
+            )?;
+            if hash != entry.hash {
+                return Err(lost(body.commit_seq, "has an event that does not verify"));
+            }
+            Ok(entry)
+        })
+        .collect()
+}
+
+fn older_sight(
+    engine: &NativeEngine,
+    record: &ExportRecord,
+    commit_seq: u64,
+) -> Result<Sight, CellError> {
+    let found = if has_table(engine, OLD_SIGHT)? {
+        engine.query_optional_ref(
+            &format!(r#"SELECT "call","body" FROM "{OLD_SIGHT}" WHERE "commit_seq"=?1"#),
+            params_ref![to_i64(commit_seq, "commit_seq")?],
+            |row| Sight::kept(row.get(0)?, row.get(1)?),
+        )?
+    } else {
+        None
+    };
+    Ok(found.unwrap_or_else(|| Sight::not_kept(&record.batch)))
+}
+
+fn older_commit(
+    engine: &NativeEngine,
+    commit_seq: u64,
+    contexts: &mut Contexts,
+) -> Result<OlderCommit, CellError> {
+    let (receipt, charge) = older_receipt(engine, commit_seq)?;
+    let entries = older_entries(engine, &receipt)?;
+    let (hash, text) = engine
+        .query_optional_ref(
+            &format!(r#"SELECT "hash","record" FROM "{OLD_JOURNAL}" WHERE "commit_seq"=?1"#),
+            params_ref![to_i64(commit_seq, "commit_seq")?],
+            |row| {
+                let text = decode_payload(engine, row.get_ref(1)?)?;
+                Ok((row.get::<String>(0)?, text))
+            },
+        )?
+        .ok_or_else(|| lost(commit_seq, "has no export record"))?;
+    let record = if text.contains("\"nornExportJournal\"") {
+        let OlderPrevious { previous } = serde_json::from_str(&text)?;
+        let around = Around {
+            receipt,
+            entries,
+            previous: previous.unwrap_or_else(|| GENESIS_HASH.to_owned()),
+        };
+        crate::export_journal::record_of_journal(engine, &text, around, contexts)?
+    } else {
+        let record: ExportRecord = serde_json::from_str(&text)?;
+        if record.receipt != receipt || record.entries != entries {
+            return Err(lost(commit_seq, "disagrees with its export record"));
+        }
+        record
+    };
+    if record.hash()? != hash {
+        return Err(lost(
+            commit_seq,
+            "has an export record that does not verify",
+        ));
+    }
+    let sight = older_sight(engine, &record, commit_seq)?;
+    Ok(OlderCommit {
+        record,
+        hash,
+        charge,
+        sight,
+    })
+}
+
+fn move_commit(
+    to: &NativeEngine,
+    old: &OlderCommit,
+    versions: &[Older],
+    dictionary: Option<&PackDictionary>,
+) -> Result<(), CellError> {
+    let body = &old.record.receipt.body;
+    for entry in &old.record.entries {
+        crate::commit_log::index_event(to, entry)?;
+    }
+    crate::commit_log::index_receipt(to, body)?;
+    let writes = &old.record.batch.writes;
+    let short = writes.len() <= crate::commit_log::MOST_WRITES;
+    for version in versions {
+        let found = short.then(|| written_in(version, writes)).flatten();
+        let whole = Rest::Whole(Box::new(version.snapshot.clone()));
+        let (place, rest) = found.map_or((None, Some(whole)), |(place, rest)| (Some(place), rest));
+        insert(to, version, place, rest.as_ref(), dictionary)?;
+    }
+    let kept = (old.hash.as_str(), old.charge, &old.sight);
+    crate::export_journal::keep_record(to, dictionary, &old.record, kept)?;
+    let entry = crate::commit_log::entry_at(to, body.commit_seq)?.ok_or_else(unproven_snapshot)?;
+    let long = entry.saves_hashes_here()?;
+    for version in versions {
+        if long || !reads_back(to, version)? {
+            super::save_whole(to, &version.snapshot, dictionary)?;
+        }
+    }
+    Ok(())
+}
+
+fn written_in(old: &Older, writes: &[FactWriteRow]) -> Option<(usize, Option<Rest>)> {
     let saved = old.snapshot.values.as_ref()?;
     let mut found = None;
-    for (place, write) in writes.batch.writes.iter().enumerate() {
+    for (place, write) in writes.iter().enumerate() {
         let FactWriteRow::Put { values, .. } = write else {
             continue;
         };
@@ -506,6 +741,7 @@ fn insert(
     old: &Older,
     place: Option<usize>,
     rest: Option<&Rest>,
+    dictionary: Option<&PackDictionary>,
 ) -> Result<(), CellError> {
     let root =
         crate::history_selection::storage_root(&old.snapshot.object_type, &old.snapshot.lineage)
@@ -515,7 +751,7 @@ fn insert(
         .transpose()
         .map_err(|_err| CellError::OutOfRange("write place"))?;
     let rest = match rest {
-        Some(rest) => encode_payload(&canonical_json(rest)?, None, to.payload_limit())?,
+        Some(rest) => encode_payload_with_conn(to, &canonical_json(rest)?, dictionary)?,
         None => SqlValue::Null,
     };
     to.execute_ref(

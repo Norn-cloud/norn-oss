@@ -320,7 +320,8 @@ impl<E: SqlEngine> HostStore<E> {
             let mut tables = BTreeMap::from([("sqlite_master".to_owned(), catalog)]);
             for name in self.conn.query(&format!("SELECT name FROM sqlite_master WHERE type='table'{filter} ORDER BY name"), &globs)? {
                 let name: String = SqlRow(name).get(0)?;
-                let rows = self.conn.query(&format!("SELECT rowid,* FROM {} ORDER BY rowid", norn_projections::sqlite_ddl::quote_identifier(&name)), &[])?;
+                let order = if name == crate::commit_log::KEYS { ("*", "1,2") } else { ("rowid,*", "rowid") };
+                let rows = self.conn.query(&format!("SELECT {} FROM {} ORDER BY {}", order.0, norn_projections::sqlite_ddl::quote_identifier(&name), order.1), &[])?;
                 tables.insert(name, rows);
             }
             Ok(StoreImage { tables })
