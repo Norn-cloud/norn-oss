@@ -323,7 +323,7 @@ fn run<H: CellHost + ?Sized>(
     let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(stop_to_stopped)?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
-    check_named((ctx.defs, action), catalog, &after, &rows)?;
+    check_fields((ctx.defs, action), catalog, &after, &rows)?;
     let write_laws = evaluate_write_laws(ctx, &clearance, &after, &rows)?;
     let final_admitted = if write_laws.is_empty() {
         admitted
@@ -562,7 +562,7 @@ fn evaluate_law(law: &LocalLaw, values: &RuntimeObject) -> Evaluated {
     }
 }
 
-fn check_named(
+fn check_fields(
     (defs, action): (&Definitions, &Action),
     catalog: Option<&TypeCatalog<'_>>,
     after: &BTreeMap<&str, RuntimeObject>,
