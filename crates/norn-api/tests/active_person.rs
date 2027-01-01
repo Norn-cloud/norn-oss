@@ -2606,6 +2606,12 @@ fn another_saves_during_reads(tc: &hegel::TestCase) -> Result<(), Failure> {
             previewed || before.1.contains(&label),
             "{route:?} {before:?}"
         );
+        let emptied = |told: &(u16, String)| {
+            route.is_none()
+                && told.0 == 200
+                && serde_json::from_str::<Value>(&told.1)
+                    .is_ok_and(|told| told[1] == json!([null, null]))
+        };
         let comes_at = tc.draw(crate::ints(0, statements.saturating_sub(1)));
         next_day.comes_at.set(Some(comes_at));
         let (during, _statements) = ask();
@@ -2616,13 +2622,13 @@ fn another_saves_during_reads(tc: &hegel::TestCase) -> Result<(), Failure> {
             .iter()
             .any(|code| during.1.contains(code));
         assert!(
-            during == before || (refused || route.is_none()) && !during.1.contains(&label),
+            during == before || (refused || emptied(&during)) && !during.1.contains(&label),
             "{route:?} {comes_at} of {statements}: {during:?}"
         );
         let (after, _statements) = ask();
         let refused = after.1.contains("authz.no_active_access");
         assert!(!after.1.contains(&label), "{route:?} {after:?}");
-        assert!(refused || route.is_none(), "{route:?} {after:?}");
+        assert!(refused || emptied(&after), "{route:?} {after:?}");
     }
     Ok(())
 }

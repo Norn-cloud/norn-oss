@@ -198,11 +198,11 @@ fn read_while_others_save(steps: &[Step], path: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-#[hegel::test(crate::hegel_cases(40))]
+#[hegel::test(crate::hegel_cases(60))]
 fn nothing_saved_after_access_ended_is_read_with_the_time_before(tc: hegel::TestCase) {
     let paths = ["/v1/objects/sample.Card", "/v1/objects/sample.Card/c1"];
     let path = tc.draw(gs::sampled_from(paths.to_vec()));
-    let saves = || gs::sampled_from(vec![Step::Saved, Step::SavedElsewhere]);
+    let moves = || gs::sampled_from(vec![Step::Saved, Step::SavedElsewhere, Step::OnlyTimeMoves]);
     let any = || {
         gs::sampled_from(vec![
             Step::DayPasses,
@@ -212,12 +212,13 @@ fn nothing_saved_after_access_ended_is_read_with_the_time_before(tc: hegel::Test
             Step::Read,
         ])
     };
-    let mut steps: Vec<Step> = (0..tc.draw(crate::ints(0, 6_usize)))
+    let drawn = if tc.draw(gs::booleans()) { 6_usize } else { 0 };
+    let mut steps: Vec<Step> = (0..tc.draw(crate::ints(0, drawn)))
         .map(|_| tc.draw(any()))
         .collect();
     steps.push(Step::Read);
     if tc.draw(gs::booleans()) {
-        steps.extend([Step::DayPasses, tc.draw(saves()), Step::Read]);
+        steps.extend([Step::DayPasses, tc.draw(moves()), Step::Read]);
     }
     let told = read_while_others_save(&steps, path).map_err(|error| error.to_string());
     assert_eq!(told, Ok(()), "{steps:?} {path}");
