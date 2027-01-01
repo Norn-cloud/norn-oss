@@ -887,6 +887,15 @@ where
             .chain(owned.lists.iter().map(|(held, list)| (held, list.as_str())))
             .collect(),
     };
+    let started = bound.iter().chain(&owned.rows);
+    let started: BTreeMap<_, _> = started
+        .map(|row| (row.name.as_str(), &row.key.object_type))
+        .collect();
+    for path in governing.iter().chain(&owned.through) {
+        let from = started.get(path.alias.as_str());
+        let reached = from.and_then(|from| policy.stages(from, &path.hops));
+        gate.consults(reached.iter().flatten().flatten())?;
+    }
     let far = policy.far_laws_touched(labels, &touched);
     for (label, types) in listed.into_iter().chain(far) {
         if outcome_label.is_some() {

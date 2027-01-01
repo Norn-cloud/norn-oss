@@ -15,6 +15,7 @@ use norn_testkit::finite::check_oracle;
 use serde_json::{Value, from_value, json};
 
 use super::builders::{add_link, put_row, writes_links_batch};
+use super::list_laws::{self, Raced};
 use super::saved_values::{documents, installing, object, stock_definition};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -462,15 +463,32 @@ fn a_link_changed_under_a_general_name_keeps_the_law_of_the_record() -> TestResu
     }
     definitions.extend(added);
     let policy = policy_of(&definitions)?;
-    let domain = [CRATE, BOX]
+    let domain = [(CRATE, false), (BOX, false), (BOX, true)]
         .into_iter()
-        .flat_map(|holder| [1, 2].map(|other| (holder, other)));
-    check_oracle(domain, |(holder, other)| {
+        .flat_map(|case| [1, 2].map(|other| (case, other)));
+    check_oracle(domain, |((holder, twice), other)| {
         let mut cell = holding(&definitions, holder, (&[], other))?;
-        let (action, given) = moving(Move::Point)?;
+        let (mut action, mut given) = moving(Move::Point)?;
+        if twice {
+            let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+            stated["contract"]["bindings"] = json!([
+                {"mode": "pin", "name": "bin", "objectType": BOX},
+                {"mode": "pin", "name": "again", "objectType": CRATE},
+                {"mode": "pin", "name": "place", "objectType": PLACE}
+            ]);
+            stated["linkWrites"][0]["alias"] = json!("again");
+            let ids = &mut action["inputSchema"]["properties"]["ids"];
+            ids["required"] = json!(["again", "bin", "place"]);
+            ids["properties"]["again"] = json!({"type": "string"});
+            given["ids"]["again"] = json!("crate");
+        }
         let saved = commit_given(&mut cell, &policy, &action, &given)?;
-        let holds = holder == CRATE;
-        assert_eq!(saved.is_ok(), holds, "{holder} {other} {saved:?}");
+        let case = format!("{holder} {twice} {other} {saved:?}");
+        let holds = holder == CRATE || twice && other == 1;
+        assert_eq!(saved.is_ok(), holds, "{case}");
+        if let Err(refused) = saved {
+            assert_eq!(!refused.contains("unknown_marking"), twice, "{case}");
+        }
         let edges = cell
             .owner()
             .read()
@@ -478,6 +496,78 @@ fn a_link_changed_under_a_general_name_keeps_the_law_of_the_record() -> TestResu
         let held = edges.into_iter().find(|edge| edge.link == "bin");
         let expected = if holds { "other" } else { "bin" };
         assert_eq!(held.map(|edge| edge.target).as_deref(), Some(expected));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_marking_on_the_record_a_general_link_reaches_counts() -> TestResult {
+    let definitions = tagged(false);
+    let policy = policy_of(&definitions)?;
+    let domain = [
+        ("bin", ""),
+        ("bin", "note"),
+        ("other", ""),
+        ("other", "note"),
+    ];
+    check_oracle(domain, |marked| {
+        let mut answers = Vec::new();
+        for note in [1, 2] {
+            let cell = with_tags(&definitions, &[1], 1)?;
+            let model = cell.owner().model().clone();
+            let mut host = Raced {
+                cell,
+                before_commit: Vec::new(),
+                marked: Some(marked),
+            };
+            let (action, given) = moving(Move::Tag(note))?;
+            let given = (&model.action_catalog(), given);
+            let saved = list_laws::commit_given(&mut host, &policy, ("pick", action), given)?;
+            answers.push(saved);
+        }
+        let told: Vec<_> = answers.iter().map(Result::is_ok).collect();
+        if marked.0 == "bin" {
+            answers.dedup();
+            assert_eq!(answers.len(), 1, "{marked:?} {answers:?}");
+            let uncleared = |saved: &Result<(), String>| {
+                let refused = saved.as_ref().err();
+                refused.is_some_and(|refused| refused.contains("ncleared"))
+            };
+            assert!(answers.iter().all(uncleared), "{marked:?} {answers:?}");
+        } else {
+            assert_eq!(told, [true, false], "{marked:?} {answers:?}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_record_is_judged_by_its_own_law_only_with_the_read_grants_it_needs() -> TestResult {
+    let definitions = tagged(false);
+    let policy = policy_of(&definitions)?;
+    let domain = ["action_governed", "explicit_grant"]
+        .into_iter()
+        .flat_map(|reads| [None, Some(CRATE), Some(BIN)].map(|unread| (reads, unread)));
+    check_oracle(domain, |(reads, unread)| {
+        let mut answers = Vec::new();
+        for note in [1, 2] {
+            let mut cell = with_tags(&definitions, &[1], 1)?;
+            let (mut action, given) = moving(Move::Tag(note))?;
+            action["sliceReadPolicy"] = json!(reads);
+            let caller = Allow {
+                policy: &policy,
+                unread,
+            };
+            answers.push(commit_as(&mut cell, &caller, &action, &given)?);
+        }
+        if reads == "explicit_grant" && unread.is_some() {
+            answers.dedup();
+            assert_eq!(answers.len(), 1, "{unread:?} {answers:?}");
+            assert!(answers.iter().all(Result::is_err), "{unread:?} {answers:?}");
+        } else {
+            let told: Vec<_> = answers.iter().map(Result::is_ok).collect();
+            assert_eq!(told, [true, false], "{unread:?} {answers:?}");
+        }
         Ok(())
     })
 }

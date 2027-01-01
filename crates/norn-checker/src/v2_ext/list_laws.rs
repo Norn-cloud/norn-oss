@@ -366,8 +366,7 @@ impl<'a> Known<'a> {
         }
         if own.is_none() && child.is_none() && target.is_none() && found.is_empty() {
             return Err(format!(
-                "neither {} nor {} has a list {role} of linked records",
-                law.subject.as_str(),
+                "{} has no list {role} of linked records",
                 owner.as_str()
             ));
         }

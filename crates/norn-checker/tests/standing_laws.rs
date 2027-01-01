@@ -500,6 +500,56 @@ fn a_law_no_saved_record_starts_is_refused() {
     });
 }
 
+#[test]
+fn a_law_on_a_type_reads_only_through_links_the_type_has() {
+    norn_testkit::finite::check_property(0_usize..4, |at| {
+        let (spelled, on_parent) = (at & 1 != 0, at & 2 != 0);
+        let link = if spelled { "item" } else { "itme" };
+        let law = json!({
+            "ruleId": "sample.law", "ruleVersion": "3", "params": {}, "output": {"kind": "bool"},
+            "slice": [{"key": "triggerObject", "name": "self", "objectType": PART}],
+            "program": {"params": [], "body": {"result": 0, "lets": [{
+                "id": 0, "ty": {"kind": "bool"},
+                "op": {"kind": "read",
+                    "path": {"alias": "self", "hops": [link], "property": "open"}}
+            }]}}
+        });
+        let links = json!([{"id": "item", "target": ITEM,
+            "cardinality": {"from": "many", "to": "one"}}]);
+        let (above, own) = if on_parent {
+            (links, json!([]))
+        } else {
+            (json!([]), links)
+        };
+        let open = json!([{"id": "open", "type": {"kind": "boolean"}}]);
+        let entity = |id: &str, object: Value, form: Value| {
+            let payload = json!({
+                "entityVersion": "2.0", "objectType": object, "extensions": form
+            });
+            envelope(id, "entity", &payload)
+        };
+        let held = [
+            entity(
+                "sample.item",
+                json!({"name": ITEM, "properties": open}),
+                json!({}),
+            ),
+            entity(
+                "sample.base",
+                json!({"name": "sample.Base", "properties": [], "links": above}),
+                json!({}),
+            ),
+            entity(
+                "sample.part",
+                json!({"name": PART, "extends": "sample.Base", "properties": [], "links": own}),
+                json!({(EXTENSION_KEY): {"laws": [law]}}),
+            ),
+        ];
+        assert_eq!(refused(&held, &[]).is_empty(), spelled, "{at}");
+        assert_eq!(never_applied(&held, &[]).is_empty(), spelled, "{at}");
+    });
+}
+
 fn named(names: &[&str]) -> BTreeSet<ObjectTypeName> {
     let names = names.iter();
     names

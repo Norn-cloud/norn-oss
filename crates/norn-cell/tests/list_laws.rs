@@ -493,7 +493,7 @@ fn commit(cell: &mut Cell, policy: &V2Policy, step: Step) -> TestResult<Result<(
     commit_given(cell, policy, ("pick", action), given)
 }
 
-fn commit_given<H>(
+pub(super) fn commit_given<H>(
     cell: &mut H,
     policy: &V2Policy,
     (key, action): (&str, Value),
@@ -764,10 +764,10 @@ fn save_rows(
     commit_given(cell, policy, (key, action), given)
 }
 
-struct Raced {
-    cell: Cell,
-    before_commit: Vec<LinkWrite>,
-    marked: Option<(&'static str, &'static str)>,
+pub(super) struct Raced {
+    pub(super) cell: Cell,
+    pub(super) before_commit: Vec<LinkWrite>,
+    pub(super) marked: Option<(&'static str, &'static str)>,
 }
 
 type Commit = CellCommit<FactEvent, JsonObject, JsonObject>;

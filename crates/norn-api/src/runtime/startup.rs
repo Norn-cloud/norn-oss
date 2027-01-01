@@ -21,9 +21,9 @@ const KEEPS_RUNNING: &str = ". The installed definitions keep running, and what 
 
 const UNREAD_KEEPS_RUNNING: &str = ". The installed definitions keep running until an admin or owner installs corrected definitions. A type or a field of a type whose marking can't be read stays hidden until then";
 
-const LAW_KEEPS_RUNNING: &str = ". The installed definitions keep running, and no save applies this law until an admin or owner installs corrected definitions";
+const LAW_KEEPS_RUNNING: &str = ". The installed definitions keep running. Until an admin or owner installs corrected definitions, no save applies this law, and actions on the records it is about can be refused";
 
-const LAW_STAYS_IN_BASE: &str = ". The base this cell was created with holds this law, and an install doesn't replace it. No save applies it";
+const LAW_STAYS_IN_BASE: &str = ". The base this cell was created with holds this law, and an install doesn't replace it. No save applies it, and actions on the records it is about can be refused";
 
 const STAYS_IN_BASE: &str = ". The base this cell was created with holds this definition, and an install doesn't replace it. What this names stays hidden or refused";
 

@@ -26,16 +26,25 @@ pub(super) fn fence<E, C, I>(
     log: &LinkLog,
 ) {
     let written = commit.writes.iter();
-    let mut seen: BTreeSet<CanonicalKey> = written
+    let written: BTreeSet<CanonicalKey> = written
         .map(|write| model.canonical_key(&write.key))
         .collect();
     let bound = bound.iter().filter(|row| row.state.exists());
     let bound = bound.map(|row| (&row.key, row.state.version));
     let read = rows.values().map(|(key, version)| (key, *version));
-    let reads: BTreeMap<&FactKey, FactVersion> = bound
-        .chain(read)
-        .filter(|(key, _)| seen.insert(model.canonical_key(key)))
-        .collect();
+    let mut exact = BTreeMap::<CanonicalKey, (&FactKey, FactVersion)>::new();
+    for (key, version) in bound.chain(read) {
+        let canonical = model.canonical_key(key);
+        if written.contains(&canonical) {
+            continue;
+        }
+        let held = exact.entry(canonical).or_insert((key, version));
+        let (named, known) = (&key.object_type, &held.0.object_type);
+        if named != known && model.is_a(named, known) {
+            *held = (key, version);
+        }
+    }
+    let reads: BTreeMap<&FactKey, FactVersion> = exact.into_values().collect();
     let reads = reads
         .into_iter()
         .map(|(key, expected)| FactExpectation {

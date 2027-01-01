@@ -236,6 +236,39 @@ fn unattached(artifact: &ArtifactEnvelope, payload: &Value) -> Vec<StandingLaw> 
     found
 }
 
+fn through_links(payload: &Value) -> impl Iterator<Item = (usize, &Value, CoreProgram)> {
+    let laws = array(at(at(payload, EXT), "/laws"));
+    laws.iter().enumerate().filter_map(|(index, law)| {
+        let program = serde_json::from_value::<CoreProgram>(at(law, "/program").clone()).ok()?;
+        let mut paths = program.read_paths().into_iter();
+        let linked = paths.any(|path| !path.hops.is_empty()) && !trigger(law).is_empty();
+        linked.then_some((index, law, program))
+    })
+}
+
+fn leading_nowhere(
+    artifact: &ArtifactEnvelope,
+    payload: &Value,
+    known: Contracts<'_>,
+) -> Vec<StandingLaw> {
+    let Some(owner) = at(payload, "/objectType/name").as_str() else {
+        return Vec::new();
+    };
+    through_links(payload)
+        .filter_map(|(index, law, program)| {
+            let held = without_link(&program, owner, known)?;
+            Some(StandingLaw {
+                artifact_id: artifact.artifact_id.clone(),
+                law_id: at(law, "/ruleId").as_str().unwrap_or_default().to_owned(),
+                pointer: format!("{SLOT}/laws/{index}"),
+                reach: LawReach::Nowhere(format!(
+                    "it reads through a link that {held} doesn't lead on"
+                )),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn of_artifacts<'a>(
     artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
     rules: &RuleContracts,
@@ -258,6 +291,7 @@ pub(crate) fn of_artifacts<'a>(
             });
         }
         found.extend(unattached(artifact, &payload));
+        found.extend(leading_nowhere(artifact, &payload, known));
     }
     found
 }
@@ -344,10 +378,12 @@ pub fn never_applied(
 }
 
 pub(crate) fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    let documents = artifacts
-        .iter()
-        .any(|artifact| artifact.kind() == ArtifactKind::Law);
-    let rules = if documents {
+    let follows_links = artifacts.iter().any(|artifact| {
+        let payload = payload_json(artifact);
+        let linked = through_links(&payload).next().is_some();
+        linked || artifact.kind() == ArtifactKind::Law
+    });
+    let rules = if follows_links {
         RuleContracts::readable(base.iter().chain(artifacts))
     } else {
         RuleContracts::default()
