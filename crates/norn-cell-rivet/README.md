@@ -52,10 +52,11 @@ fetches what was saved since the last one. If that isn't done within two
 seconds, the query gets a 503 with `search.catching_up`. Send it again: the
 index goes on in the background. If the index can't be updated, for example
 because the disk is full, the code is `search.index_unavailable` and the log
-names the reason. A first search, new definitions, a restored workspace, a new
-version of the word rules, damaged index files or many deletions start a full
-rebuild, and large workspaces answer 503 until it is done. A query can take
-longer while small parts of the index are being merged or an admin runs
+names the reason. `search.snapshot_moved` means that records changed during the
+search; send it again. A first search, new definitions, a restored workspace, a
+new version of the word rules, damaged index files or many deletions start a
+full rebuild, and large workspaces answer 503 until it is done. A query can
+take longer while small parts of the index are being merged or an admin runs
 `POST /v2/search/compact`.
 
 Text fields are searched, and choice fields can be used in filters. Marked
@@ -63,8 +64,8 @@ fields, and records that only some people may know about, stay out of the index.
 A record without text fields is not found. One record adds at most 256 KB,
 counting its field names; fields beyond that are not found.
 Filters match values up to 256 bytes. Text that is changed, deleted or marked
-later is no longer found, but its old copy stays in `NORN_LAKE_DIR` until that
-part of the index is rewritten. Words match in any letter case and with or
+later is no longer found, but its old copy can stay in `NORN_LAKE_DIR` until
+the index is rebuilt or compacted. Words match in any letter case and with or
 without Latin accents and Arabic vowel marks.
 
 `POST /v2/search/index` is gone, because nothing else writes to the index.

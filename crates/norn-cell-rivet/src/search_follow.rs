@@ -98,9 +98,12 @@ fn position(manifest: &SearchManifest) -> Option<Followed> {
     manifest.followed.clone().filter(|_| usable)
 }
 
+const fn unfinished(followed: &Followed) -> bool {
+    followed.listed_to.is_some() || followed.rows_of_next > 0
+}
+
 pub(crate) fn whole(manifest: &SearchManifest) -> Result<(), SearchError> {
-    let listing = |followed: &Followed| followed.listed_to.is_some();
-    if manifest.followed.as_ref().is_some_and(listing) {
+    if manifest.followed.as_ref().is_some_and(unfinished) {
         return Err(SearchError::SnapshotMoved);
     }
     Ok(())
@@ -152,7 +155,7 @@ impl SearchActorService {
     where
         Asked: Future<Output = Result<SearchChanges, SearchError>>,
     {
-        let mut start_over = self.damaged.swap(false, Ordering::AcqRel);
+        let mut start_over = self.damaged.load(Ordering::Acquire);
         if !self.recovered.load(Ordering::Acquire) {
             let _writer = self.coordination.gate.write().await;
             let current = self.load_manifest().await?;
@@ -177,10 +180,13 @@ impl SearchActorService {
             let moved = followed.as_ref() != Some(&now);
             if moved {
                 self.apply(current, changes).await?;
+                if start_over {
+                    self.damaged.store(false, Ordering::Release);
+                }
                 start_over = false;
                 self.recovered.store(true, Ordering::Release);
             }
-            if now.listed_to.is_none() && now.through >= reached {
+            if !unfinished(&now) && now.through >= reached {
                 return Ok(());
             }
             if !moved {

@@ -752,11 +752,17 @@ impl SearchActorService {
             return Ok(cached);
         }
         self.record_cache_miss();
-        let bytes = self
-            .store
-            .get_range(object_path, start, end)
-            .await
-            .map_err(|err| SearchError::Storage(err.to_string()))?;
+        let bytes = match self.store.get_range(object_path, start, end).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let held = self.store.len(object_path).await;
+                if matches!(held, Err(BlobError::NotFound(_))) || held.is_ok_and(|held| held < end)
+                {
+                    self.damaged.store(true, Ordering::Release);
+                }
+                return Err(SearchError::Storage(err.to_string()));
+            }
+        };
         self.record_remote_get(bytes.len());
         let actual = sha256_hex(&bytes);
         if actual != expected_sha256 {

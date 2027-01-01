@@ -85,6 +85,11 @@ impl DisaggregatedBlobStore for Dying {
         self.store.get_range(key, start, end).await
     }
 
+    async fn len(&self, key: &str) -> Result<u64, BlobError> {
+        self.call()?;
+        self.store.len(key).await
+    }
+
     async fn delete(&self, key: &str) -> Result<bool, BlobError> {
         self.call()?;
         let gone = self.store.delete(key).await?;
@@ -107,6 +112,7 @@ struct ModelCell {
     written: Vec<(u8, u64, bool, u64)>,
     definitions: u64,
     made: u64,
+    halves: bool,
 }
 
 impl ModelCell {
@@ -157,6 +163,9 @@ impl ModelCell {
         });
         let held = self.held();
         let (through, listed_to, touched): (u64, _, Vec<String>) = match known {
+            Some(known) if self.halves && !unfinished(known) && known.through < saved => {
+                (known.through, None, Vec::new())
+            }
             Some(known) if known.listed_to.is_none() => {
                 let next = known.through.saturating_add(1).min(saved);
                 let skipped = usize::try_from(known.through).unwrap_or(usize::MAX);
@@ -181,6 +190,8 @@ impl ModelCell {
                 (known.map_or(saved, |known| known.through), listed_to, page)
             }
         };
+        let half =
+            self.halves && known.is_some_and(|known| !unfinished(known) && known.through < saved);
         let mut changes = SearchChanges {
             from_start: known.is_none(),
             complete: through == saved && listed_to.is_none(),
@@ -189,7 +200,7 @@ impl ModelCell {
                 head: saved,
                 receipt: self.receipt(saved),
                 definitions,
-                rows_of_next: 0,
+                rows_of_next: usize::from(half),
                 listed_to,
             },
             documents: Vec::new(),
@@ -521,12 +532,18 @@ fn a_merge_never_undoes_a_rebuild() -> Result<()> {
 }
 
 #[test]
-fn a_search_reads_no_unfinished_list_and_the_manifest_names_no_record() -> Result<()> {
-    crate::check_oracle(2..9_usize, |pages| {
+fn a_search_reads_nothing_unfinished_and_the_manifest_names_no_record() -> Result<()> {
+    let cases = (2..9_usize).flat_map(|pages| [(pages, false), (2, true)]);
+    crate::check_oracle(cases, |(pages, halves)| {
         now(async {
             let store = Arc::new(Dying::default());
             store.live(usize::MAX);
-            let (service, cell) = (service(&store)?, filled(10..30));
+            let (service, mut cell) = (service(&store)?, filled(10..30));
+            if halves {
+                follow(&store, &cell, usize::MAX).await?;
+                cell.halves = true;
+                cell.save(Save::Put(10));
+            }
             let answers = std::cell::Cell::new(0_usize);
             let ask = |followed: Option<Followed>| {
                 answers.set(answers.get().saturating_add(1));
@@ -534,7 +551,7 @@ fn a_search_reads_no_unfinished_list_and_the_manifest_names_no_record() -> Resul
                 let changes = cell.changes(followed.as_ref());
                 std::future::ready((answers.get() < pages).then_some(changes).ok_or(gone))
             };
-            ensure!(service.follow(ask).await.is_err(), "the list is finished");
+            ensure!(service.follow(ask).await.is_err(), "the index is finished");
             let query = SearchQuery {
                 mode: SearchMode::Bm25Wand,
                 text: Some("text".to_owned()),
@@ -548,7 +565,7 @@ fn a_search_reads_no_unfinished_list_and_the_manifest_names_no_record() -> Resul
             let answer = service.governed_query(&query, &headers);
             ensure!(
                 matches!(answer.await, Err(SearchError::SnapshotMoved)),
-                "a search read an unfinished list"
+                "a search read an unfinished index"
             );
             let mut stored = service.load_manifest().await?.context("no manifest")?;
             stored.manifest.record_tombstone(KIND, "n10", u64::MAX);
@@ -586,32 +603,63 @@ fn a_search_catches_up_although_saves_go_on() -> Result<()> {
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    Changed,
+    Cut,
+    Lost,
+}
+
 #[test]
 fn a_damaged_file_is_replaced_once_a_reader_finds_it() -> Result<()> {
-    now(async {
-        let (store, cell) = (Arc::new(Dying::default()), filled(10..16));
-        follow(&store, &cell, usize::MAX).await?;
-        let service = service(&store)?;
-        let ask = |followed: Option<Followed>| {
-            std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
-        };
-        service.follow(ask).await?;
-        let loaded = service.load_manifest().await?.context("no manifest")?;
-        for entry in &loaded.manifest.segments {
-            let (mut bytes, version) = store.store.get(&entry.object_path).await?;
-            let header = usize::try_from(entry.header_len)?.saturating_add(8);
-            for byte in bytes.iter_mut().skip(header) {
-                *byte ^= 1;
+    let kinds = [Damage::Changed, Damage::Cut, Damage::Lost];
+    let cases = kinds.map(|damage| [(damage, false), (damage, true)]);
+    crate::check_oracle(cases.into_iter().flatten(), |(damage, unanswered)| {
+        now(async {
+            let (store, cell) = (Arc::new(Dying::default()), filled(10..16));
+            follow(&store, &cell, usize::MAX).await?;
+            let service = service(&store)?;
+            let ask = |followed: Option<Followed>| {
+                std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
+            };
+            service.follow(ask).await?;
+            let loaded = service.load_manifest().await?.context("no manifest")?;
+            for entry in &loaded.manifest.segments {
+                let (mut bytes, version) = store.store.get(&entry.object_path).await?;
+                let header = usize::try_from(entry.header_len)?.saturating_add(8);
+                match damage {
+                    Damage::Changed => bytes.iter_mut().skip(header).for_each(|byte| *byte ^= 1),
+                    Damage::Cut => bytes.truncate(header),
+                    Damage::Lost => {
+                        let _was_there = store.store.delete(&entry.object_path).await?;
+                        continue;
+                    }
+                }
+                let put = store
+                    .store
+                    .put_cas(&entry.object_path, Some(&version), bytes);
+                let _damaged = put.await?;
             }
-            let put = store
-                .store
-                .put_cas(&entry.object_path, Some(&version), bytes);
-            let _damaged = put.await?;
-        }
-        let read = service.collect_live_documents(&loaded.manifest).await;
-        ensure!(read.is_err(), "a damaged file was read");
-        service.follow(ask).await?;
-        holds_exactly(&store, &cell).await
+            let read = service.collect_live_documents(&loaded.manifest).await;
+            ensure!(read.is_err(), "a damaged file was read");
+            if unanswered {
+                let gone = |_followed| {
+                    let gone = SearchError::Storage("the cell is gone".to_owned());
+                    std::future::ready(Err::<SearchChanges, _>(gone))
+                };
+                ensure!(
+                    service.follow(gone).await.is_err(),
+                    "followed without a cell"
+                );
+            }
+            service.follow(ask).await?;
+            holds_exactly(&store, &cell).await?;
+            let before = service.load_manifest().await?.map(|loaded| loaded.sha256);
+            service.follow(ask).await?;
+            let after = service.load_manifest().await?.map(|loaded| loaded.sha256);
+            ensure!(before == after, "the index was rebuilt twice");
+            anyhow::Ok(())
+        })
     })
 }
 
