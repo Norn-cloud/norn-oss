@@ -10,7 +10,6 @@ pub mod cardinality;
 pub mod carried_markings;
 pub mod codes;
 pub mod connector_path;
-pub mod consumption;
 pub mod decision;
 mod diagnostic;
 pub(crate) mod engine_release;
@@ -147,10 +146,7 @@ pub use receipt::{
     check_artifact_set_with_verified_receipt_by, recover_legacy_admission_receipt,
     verify_admission_receipt,
 };
-pub use residual_slicer::{
-    LawCertificate, LawSite, ResidualCheck, ResidualPlan, ResidualReason, SliceRefusal,
-    residual_runtime_checks, slice_residual_plan,
-};
+pub use residual_slicer::{LawCertificate, LawSite};
 pub use ripple::{
     BudgetRefusal, DEFAULT_RIPPLE_BUDGET, ImpactKind, RIPPLE_FORMAT, RippleEntry, RippleReport,
     RippleStatus, compute_ripple_effects, compute_ripple_effects_with_budget,

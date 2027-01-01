@@ -24,7 +24,6 @@
       ],
       "sourcePaths": [
         "crates/norn-cert/src/cert_core.rs",
-        "crates/norn-cert/src/proof_log.rs",
         "crates/norn-ir/src/v2/proof.rs",
         "crates/norn-skeleton-guard/src/proofs.rs",
         ".github/workflows/ci.yml",

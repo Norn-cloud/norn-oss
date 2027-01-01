@@ -1,21 +1,16 @@
 use std::collections::BTreeSet;
 
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub mod agreement;
-pub mod conservation;
 pub mod evidence;
 pub mod explicit;
-pub mod finite;
 pub(crate) mod frame_core;
 pub mod layers;
 pub mod prove;
-pub mod quint;
 pub mod solver;
-pub mod transition;
-pub mod translation;
 pub(crate) mod translation_text_core;
 
 #[must_use]
@@ -91,11 +86,6 @@ impl DefinitionSource {
 }
 
 #[derive(Debug, Clone)]
-pub struct ApprovedContract {
-    body: Value,
-}
-
-#[derive(Debug, Clone)]
 pub struct Challenge {
     body: Value,
     sha256: String,
@@ -110,55 +100,6 @@ impl Challenge {
     #[must_use]
     pub fn sha256(&self) -> &str {
         &self.sha256
-    }
-}
-
-impl ApprovedContract {
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "public compatibility signature"
-    )]
-    pub fn approve(
-        _source: &DefinitionSource,
-        _registry: &BTreeSet<PropertyTypeName>,
-        semantics: Value,
-        assumptions: Value,
-        assurance: Value,
-    ) -> Result<Self, ChallengeError> {
-        if semantics.is_null() || assumptions.is_null() || assurance.is_null() {
-            return Err(ChallengeError::MissingProfile);
-        }
-        Ok(Self {
-            body: json!({
-                "generatorProfile": GENERATOR_PROFILE,
-                "lawStatements": [],
-                "writerStatements": [],
-                "openBoundaries": [],
-                "obligations": [],
-            }),
-        })
-    }
-
-    pub fn challenge(
-        &self,
-        _source: &DefinitionSource,
-        _registry: &BTreeSet<PropertyTypeName>,
-    ) -> Result<Challenge, ChallengeError> {
-        let bytes = norn_canonical::canonical_json_exact_of(&self.body)
-            .map_err(|_err| ChallengeError::LossyInput)?;
-        Ok(Challenge {
-            body: self.body.clone(),
-            sha256: format!("sha256:{:x}", Sha256::digest(bytes)),
-        })
-    }
-
-    pub fn quint(
-        &self,
-        _source: &DefinitionSource,
-        _registry: &BTreeSet<PropertyTypeName>,
-        _bounds: &quint::Bounds,
-    ) -> Result<quint::Batch, ChallengeError> {
-        Err(ChallengeError::Closure)
     }
 }
 

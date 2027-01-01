@@ -11,9 +11,7 @@ path = "src/lib.rs"
 doctest = false
 
 [dependencies]
-norn-canonical = { path = "../norn-canonical" }
 norn-ir = { path = "../norn-ir" }
-serde = { version = "1.0.228", features = ["derive"] }
 sha2 = "0.10.9"
 
 [dev-dependencies]
