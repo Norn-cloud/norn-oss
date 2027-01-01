@@ -21,7 +21,7 @@ price Empty Race { rival: OtherInput, at: 1 } -> refused action.idempotency_conf
 price Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotency_conflict (conflict): idempotency key "k" was already used for a different call of this action | wrote nothing, raced
 price Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): shop.Item/i1 changed before commit (expected v1, current v2) | wrote nothing, raced
 price Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
-price Empty StoreRefuses -> refused decision.invalid_output (invalid): invalid decision output: treasury.Ledger/l1 is immutable | wrote nothing
+price Empty StoreRefuses -> refused commit.refused (precondition): the store refused the change | wrote nothing
 price Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
 price Same replay-only -> repeat shop.Item/i1 by clerk at 1.0.0: price | wrote nothing
 take Empty -> saved shop.Item/i1 by clerk at 2.0.0: take v2 | wrote shop.Item/i1 + claim + call | kept {"actionArtifactId":"shop.action","actionId":"take","actionVersion":"2.0.0","actor":"clerk","claimDeltaDigest":"sha256:74d6c78390c8d49fad409d4ec25e831fea0f6760ff3cbe890d2ee374346b4b39","derivedValues":[],"effectKind":"v2","from":"","input":{"ids":{"item":"i1"},"input":{"value":"a"}},"object":{"key":"i1","objectType":"shop.Item"},"preconditionOutcomes":[],"rowOperations":[],"to":"","transition":"take","turn":"turn-2.0.0"}
@@ -247,7 +247,7 @@ pay cleared Empty Race { rival: OtherActor, at: 1 } -> refused action.idempotenc
 pay cleared Empty Race { rival: AnotherCall, at: 1 } -> refused decision.stale_state (conflict): treasury.Vault/v1 changed before commit (expected v1, current v2) | wrote nothing, raced
 pay cleared Empty RaceThenRead -> refused decision.host (internal): the cell could not complete the request; nothing was committed | wrote nothing, raced
 pay cleared Empty RaceThenProjectionRead -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing, raced
-pay cleared Empty StoreRefuses -> refused decision.invalid_output (invalid): invalid decision output: treasury.Ledger/l1 is immutable | wrote treasury.Vault/v1 + call, 2 attempts, told 1
+pay cleared Empty StoreRefuses -> refused commit.refused (precondition): the recorded confidential call was refused | wrote treasury.Vault/v1 + call, 2 attempts, told 1
 pay cleared Empty StoreRefusesThenRace -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing, 2 attempts, raced
 pay cleared Empty replay-only -> refused action.target_not_found (visibility): not found | wrote nothing
 pay cleared Same replay-only -> repeat treasury.Ledger/l1 by clerk at 1.0.0: treasury.disburse | wrote nothing
