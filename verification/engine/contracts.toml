@@ -548,7 +548,7 @@ gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, genera
 "crates/norn-cell-rivet/src/live_delivery.rs#passes" = ["crates/norn-cell-rivet/src/live_route.rs::pass", "crates/norn-cell-rivet/src/agent_actor.rs::answer"]
 "crates/norn-cell-rivet/src/live_delivery.rs#same_cell" = ["crates/norn-cell-rivet/src/live.rs::serve", "crates/norn-cell-rivet/src/agent_actor.rs::AgentActor::load", "crates/norn-cell-rivet/src/agent_actor.rs::Ledger::encode"]
 "crates/norn-cell-rivet/src/live_delivery.rs#same_reader" = ["crates/norn-cell-rivet/src/live.rs::Outlet::deliver", "crates/norn-cell-rivet/src/live.rs::Follower::take_turn"]
-"crates/norn-cell-rivet/src/ignored_rule.rs#at_open" = ["crates/norn-cell-rivet/src/alarm.rs::watch", "crates/norn-cell-rivet/src/thread.rs::CellThread::call", "crates/norn-cell-rivet/src/thread.rs::Slot::tell", "crates/norn-cell-rivet/src/readiness.rs::Probe::refresh"]
+"crates/norn-cell-rivet/src/ignored_rule.rs#at_open" = ["crates/norn-cell-rivet/src/actor.rs::dispatch_on_slot", "crates/norn-cell-rivet/src/alarm.rs::watch", "crates/norn-cell-rivet/src/thread.rs::CellThread::call", "crates/norn-cell-rivet/src/thread.rs::Slot::tell", "crates/norn-cell-rivet/src/readiness.rs::Probe::refresh"]
 
 [layers.ui]
 requires = ["delivery"]
@@ -1076,6 +1076,12 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::slot_count_after"
+
+[mediation."crates/norn-cell-rivet/src/actor.rs::dispatch_on_slot -> tracing::warn!"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/ignored_rule.rs"
+law = "diagnostic-redaction"
+guard = "crate::ignored_rule::at_open"
 
 [mediation."crates/norn-cell-rivet/src/alarm.rs::watch -> tracing::warn!"]
 layer = "delivery"
