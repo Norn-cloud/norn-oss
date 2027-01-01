@@ -512,7 +512,7 @@ impl Plan {
         if self.retried {
             let (saved, at) = (EPOCH_MS, EPOCH_MS.saturating_add(5 * SECOND));
             facts.orders.push(Order { due: at, saved });
-            facts.saved = 1;
+            (facts.saved, facts.generation) = (1, 1);
             facts.row = Some(Row {
                 at,
                 retries: 9,
@@ -594,13 +594,19 @@ fn plans() -> Vec<Plan> {
         restarts: false,
     };
     let mut plans: Vec<Plan> = (20..=110)
-        .flat_map(|at| [(at, false), (at, true)])
-        .filter(|(at, retried)| *retried || *at <= 90)
-        .map(|(at, retried)| Plan {
+        .flat_map(|at| {
+            [
+                (at, false, SECOND),
+                (at, true, SECOND),
+                (at, true, 4 * SECOND),
+            ]
+        })
+        .filter(|(at, retried, _)| *retried || *at <= 90)
+        .map(|(at, retried, after)| Plan {
             earlier: (!retried).then_some(5 * SECOND),
             retried,
             begins: (5 * SECOND).saturating_sub(20),
-            requests: [Some((SECOND, 0)), None],
+            requests: [Some((after, 0)), None],
             pause: 130 * SECOND,
             outage: Some((at, 0)),
             refusals: false,
