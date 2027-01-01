@@ -318,10 +318,11 @@ impl<E: SqlEngine> HostStore<E> {
             crate::open_checkpoint::check_fence(&self.conn)?;
             let catalog = self.conn.query(&format!("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE 1{filter} ORDER BY type,name"), &globs)?;
             let mut tables = BTreeMap::from([("sqlite_master".to_owned(), catalog)]);
-            for name in self.conn.query(&format!("SELECT name FROM sqlite_master WHERE type='table'{filter} ORDER BY name"), &globs)? {
-                let name: String = SqlRow(name).get(0)?;
-                let order = if name == crate::commit_log::KEYS { ("*", "1,2") } else { ("rowid,*", "rowid") };
-                let rows = self.conn.query(&format!("SELECT {} FROM {} ORDER BY {}", order.0, norn_projections::sqlite_ddl::quote_identifier(&name), order.1), &[])?;
+            for table in self.conn.query(&format!("SELECT name, CASE WHEN sql LIKE '%) WITHOUT ROWID' THEN (SELECT group_concat(cid+1) FROM pragma_table_info(sqlite_master.name)) END FROM sqlite_master WHERE type='table'{filter} ORDER BY name"), &globs)? {
+                let table = SqlRow(table);
+                let (name, columns): (String, Option<String>) = (table.get(0)?, table.get(1)?);
+                let (read, order) = columns.as_deref().map_or(("rowid,*", "rowid"), |columns| ("*", columns));
+                let rows = self.conn.query(&format!("SELECT {read} FROM {} ORDER BY {order}", norn_projections::sqlite_ddl::quote_identifier(&name)), &[])?;
                 tables.insert(name, rows);
             }
             Ok(StoreImage { tables })
