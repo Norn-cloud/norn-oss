@@ -111,6 +111,48 @@ impl super::EffectiveProperty {
         self.check_bounds(value, limits, &|_| Some(longest))
     }
 
+    pub fn check_text_patterns(&self, value: &norn_ir::RuntimeValue) -> Result<(), String> {
+        if value.is_null() {
+            return Ok(());
+        }
+        match &self.kind {
+            EffectiveKind::Base(norn_ir::PropertyType::Text { .. }) => {
+                if let Some(text) = value.as_str() {
+                    for (pattern, regex) in &self.patterns {
+                        if !regex.as_ref().is_some_and(|regex| regex.is_match(text)) {
+                            return Err(format!("does not match pattern {pattern:?}"));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            EffectiveKind::Base(norn_ir::PropertyType::Record { .. }) => {
+                if let norn_ir::RuntimeValue::Object(values) = value {
+                    for member in &self.record_members {
+                        if let Some(member_value) = values.get(member.id.as_str()) {
+                            member.check_text_patterns(member_value)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            EffectiveKind::Base(
+                norn_ir::PropertyType::Integer { .. }
+                | norn_ir::PropertyType::Decimal { .. }
+                | norn_ir::PropertyType::DecimalBinding { .. }
+                | norn_ir::PropertyType::Boolean {}
+                | norn_ir::PropertyType::Timestamp { .. }
+                | norn_ir::PropertyType::Date {}
+                | norn_ir::PropertyType::Duration {}
+                | norn_ir::PropertyType::Enum { .. }
+                | norn_ir::PropertyType::Ref { .. }
+                | norn_ir::PropertyType::JsonExt { .. },
+            )
+            | EffectiveKind::Registry(_)
+            | EffectiveKind::Unresolved => Ok(()),
+        }
+    }
+
     fn check_bounds(
         &self,
         value: &norn_ir::RuntimeValue,

@@ -1497,42 +1497,8 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
     assert!(missed.is_empty(), "{missed:#?}");
 }
 
-#[test]
-fn non_blank_text_emits_pattern_composes_reloads_and_refuses_weakening_or_nesting() {
-    let base_src = r#"import { Norn, T } from "@norn/authoring/v2"
-export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
-export const BaseCard = Norn.object(app, {
-  name: "BaseCard",
-  properties: {
-    code: T.text({ maxBytes: 32, nonBlank: true }),
-    plain: T.text({ maxBytes: 32 }),
-    note: T.option(T.text({ maxBytes: 64, nonBlank: true })),
-    secret: T.protected("desk.hidden", T.text({ maxBytes: 32, nonBlank: true })),
-  },
-})
-export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
-
-    let base_out = expect_ok(&[("/base.ts", base_src)], &Options::default());
-    let base_docs = envelopes(&base_out, &EnvelopeOptions::default()).unwrap();
-    let entity = find_artifact(&base_docs, "desk.BaseCard.entity");
-    let props = entity["payload"]["objectType"]["properties"]
-        .as_array()
-        .unwrap();
-    let prop = |id: &str| props.iter().find(|p| p["id"] == id).unwrap();
-    let pat = super::types::NON_BLANK_TEXT_PATTERN;
-    assert_eq!(prop("code")["constraints"]["pattern"], pat);
-    assert!(prop("plain").get("constraints").is_none());
-    assert_eq!(prop("note")["constraints"]["pattern"], pat);
-    assert_eq!(prop("note")["constraints"]["nullable"], true);
-    assert_eq!(prop("secret")["constraints"]["pattern"], pat);
-
-    let reloaded = base_objects_from_envelopes(&base_docs);
-    let base_opts = Options {
-        base_objects: reloaded,
-        ..Options::default()
-    };
-
-    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5], |case| match case {
+fn verify_non_blank_authoring_case(case: u8, base_opts: &Options, pat: &str) {
+    match case {
         0 => {
             let tighter = r#"import { Norn, T } from "@norn/authoring/v2"
 export const app = Norn.domain({ namespace: "ext", version: "1.0.0", scope: ["org", "environment"], access: "ext.ops" })
@@ -1545,7 +1511,7 @@ export const StrictCard = Norn.object(app, {
   },
 })
 export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
-            let out = expect_ok(&[("/ext.ts", tighter)], &base_opts);
+            let out = expect_ok(&[("/ext.ts", tighter)], base_opts);
             let docs = envelopes(&out, &EnvelopeOptions::default()).unwrap();
             let sub = find_artifact(&docs, "ext.StrictCard.entity");
             let sub_props = sub["payload"]["objectType"]["properties"]
@@ -1565,7 +1531,7 @@ export const WeakCard = Norn.object(app, {
   properties: { code: T.text({ maxBytes: 32 }) },
 })
 export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
-            let Outcome::Err { diagnostics } = compile_files(&[("/weak.ts", weaker)], &base_opts)
+            let Outcome::Err { diagnostics } = compile_files(&[("/weak.ts", weaker)], base_opts)
             else {
                 panic!("expected subtype weakening nonBlank to fail");
             };
@@ -1629,6 +1595,46 @@ export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             };
             assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-LITERAL"));
         }
+    }
+}
+
+#[test]
+fn non_blank_text_emits_pattern_composes_reloads_and_refuses_weakening_or_nesting() {
+    let base_src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
+export const BaseCard = Norn.object(app, {
+  name: "BaseCard",
+  properties: {
+    code: T.text({ maxBytes: 32, nonBlank: true }),
+    plain: T.text({ maxBytes: 32 }),
+    note: T.option(T.text({ maxBytes: 64, nonBlank: true })),
+    secret: T.protected("desk.hidden", T.text({ maxBytes: 32, nonBlank: true })),
+  },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+
+    let base_out = expect_ok(&[("/base.ts", base_src)], &Options::default());
+    let base_docs = envelopes(&base_out, &EnvelopeOptions::default()).unwrap();
+    let entity = find_artifact(&base_docs, "desk.BaseCard.entity");
+    let props = entity["payload"]["objectType"]["properties"]
+        .as_array()
+        .unwrap();
+    let prop = |id: &str| props.iter().find(|p| p["id"] == id).unwrap();
+    let pat = super::types::NON_BLANK_TEXT_PATTERN;
+    assert_eq!(prop("code")["constraints"]["pattern"], pat);
+    assert!(prop("plain").get("constraints").is_none());
+    assert_eq!(prop("note")["constraints"]["pattern"], pat);
+    assert_eq!(prop("note")["constraints"]["nullable"], true);
+    assert_eq!(prop("secret")["constraints"]["pattern"], pat);
+
+    let reloaded = base_objects_from_envelopes(&base_docs);
+    let base_opts = Options {
+        base_objects: reloaded,
+        ..Options::default()
+    };
+
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5], |case| {
+        verify_non_blank_authoring_case(case, &base_opts, pat);
     });
 }
 

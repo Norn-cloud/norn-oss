@@ -19,6 +19,7 @@ use super::review_journey::{Cell, ResultOf, call, documents, installable};
 struct OpenPolicy {
     policy: V2Policy,
     reveal: BTreeSet<String>,
+    opens_outcome: bool,
 }
 
 impl ActionAuthorizer for OpenPolicy {
@@ -41,6 +42,10 @@ impl ActionAuthorizer for OpenPolicy {
     fn reveals_marking(&self, _: &str, id: &str) -> bool {
         self.reveal.contains(id)
     }
+
+    fn opens_outcome(&self) -> bool {
+        self.opens_outcome
+    }
 }
 
 fn compile_and_check(
@@ -62,33 +67,62 @@ fn compile_and_check(
     Ok((docs, artifacts, diags))
 }
 
-fn open_cell(
-    docs: Vec<Value>,
-    reveal: &[&str],
-) -> ResultOf<(
-    tempfile::TempDir,
-    Cell,
-    Model,
-    OpenPolicy,
-    Vec<ArtifactEnvelope>,
-)> {
-    let (model, artifacts, install) = installable(docs)?;
-    let policy = V2Policy::from_artifacts(&artifacts)?;
-    let dir = tempfile::tempdir()?;
-    let mut cell = Cell::open(
-        &dir.path().join("cell.db"),
-        model.clone(),
-        StoreOptions::default(),
-        "example/dev",
-        |_| RuntimeObject::new(),
-    )?;
-    cell.install_definitions(model.clone(), install, Some(0))?;
-    cell.advance_to(LogicalTime::from_millis(100));
-    let auth = OpenPolicy {
-        policy,
-        reveal: reveal.iter().map(|s| (*s).to_owned()).collect(),
-    };
-    Ok((dir, cell, model, auth, artifacts))
+struct CellHarness {
+    _dir: tempfile::TempDir,
+    cell: Cell,
+    model: Model,
+    auth: OpenPolicy,
+    artifacts: Vec<ArtifactEnvelope>,
+}
+
+impl CellHarness {
+    fn open(docs: Vec<Value>, reveal: &[&str], opens_outcome: bool) -> ResultOf<Self> {
+        let (model, artifacts, install) = installable(docs)?;
+        let policy = V2Policy::from_artifacts(&artifacts)?;
+        let dir = tempfile::tempdir()?;
+        let mut cell = Cell::open(
+            &dir.path().join("cell.db"),
+            model.clone(),
+            StoreOptions::default(),
+            "example/dev",
+            |_| RuntimeObject::new(),
+        )?;
+        cell.install_definitions(model.clone(), install, Some(0))?;
+        cell.advance_to(LogicalTime::from_millis(100));
+        let auth = OpenPolicy {
+            policy,
+            reveal: reveal.iter().map(|s| (*s).to_owned()).collect(),
+            opens_outcome,
+        };
+        Ok(Self {
+            _dir: dir,
+            cell,
+            model,
+            auth,
+            artifacts,
+        })
+    }
+
+    fn run_action(
+        &mut self,
+        artifact_id: &str,
+        key: &str,
+        ids: &BTreeMap<String, String>,
+        input: &Value,
+    ) -> ResultOf<Result<ActionOutcome, String>> {
+        let spec = find_action(&self.artifacts, artifact_id)?;
+        let mut request = call(&spec, artifact_id, key);
+        request.actor = "clerk".into();
+        request.input = from_value(json!({ "ids": ids, "input": input }))?;
+        let catalog = self
+            .model
+            .type_catalog()
+            .with_governing_laws(self.model.law_artifacts());
+        let result = self.cell.with_definitions_version(1, |cell| {
+            commit_action(cell, &catalog, &request, &self.auth)
+        })?;
+        Ok(result.map_err(|error| error.refusal().code))
+    }
 }
 
 fn seed_object(cell: &mut Cell, ty: &str, id: &str, props: Value) -> ResultOf<()> {
@@ -120,33 +154,11 @@ fn find_action(artifacts: &[ArtifactEnvelope], artifact_id: &str) -> ResultOf<Ac
     Ok(doc.payload.to_json_value().decode()?)
 }
 
-fn run_action(
-    cell: &mut Cell,
-    model: &Model,
-    artifacts: &[ArtifactEnvelope],
-    auth: &OpenPolicy,
-    artifact_id: &str,
-    key: &str,
-    ids: BTreeMap<String, String>,
-    input: Value,
-) -> ResultOf<Result<ActionOutcome, String>> {
-    let spec = find_action(artifacts, artifact_id)?;
-    let mut request = call(&spec, artifact_id, key);
-    request.actor = "clerk".into();
-    request.input = from_value(json!({ "ids": ids, "input": input }))?;
-    let catalog = model
-        .type_catalog()
-        .with_governing_laws(model.law_artifacts());
-    let result =
-        cell.with_definitions_version(1, |cell| commit_action(cell, &catalog, &request, auth))?;
-    Ok(result.map_err(|error| error.refusal().code.to_owned()))
-}
-
 fn vault_source(marked: bool, confidential_outcome: bool) -> String {
     let level_ty = if marked {
         r#"T.protected("vault.private", T.int({ lo: 0, hi: 100 }))"#
     } else {
-        r#"T.int({ lo: 0, hi: 100 })"#
+        "T.int({ lo: 0, hi: 100 })"
     };
     let outcome_line = if confidential_outcome {
         r#"confidentialOutcome: ["vault.private"],"#
@@ -184,10 +196,11 @@ export const ops = Norn.access(vault, {{
 }
 
 fn verify_vault_mode(mode: u8) -> ResultOf<()> {
-    let (marked, confidential) = match mode {
-        0 => (false, false),
-        1 => (true, false),
-        _ => (true, true),
+    let (marked, confidential, opens_outcome) = match mode {
+        0 => (false, false, false),
+        1 => (true, false, false),
+        2 => (true, true, true),
+        _ => (true, true, false),
     };
     let src = vault_source(marked, confidential);
     let (docs, artifacts, diags) = compile_and_check(&src)?;
@@ -211,56 +224,50 @@ fn verify_vault_mode(mode: u8) -> ResultOf<()> {
     );
 
     let reveal: &[&str] = if marked { &["vault.private"] } else { &[] };
-    let (_dir, mut cell, model, auth, installed_artifacts) = open_cell(docs, reveal)?;
-    seed_object(&mut cell, "vault.Tank", "t1", json!({ "level": 40 }))?;
+    let mut h = CellHarness::open(docs, reveal, opens_outcome)?;
+    seed_object(&mut h.cell, "vault.Tank", "t1", json!({ "level": 40 }))?;
 
     let mut ids = BTreeMap::new();
     ids.insert("tank".to_owned(), "t1".to_owned());
-    let ok_res = run_action(
-        &mut cell,
-        &model,
-        &installed_artifacts,
-        &auth,
+    let ok_res = h.run_action(
         "vault.drain.action",
         "drain-ok",
-        ids.clone(),
-        json!({ "amount": 40 }),
+        &ids,
+        &json!({ "amount": 40 }),
     )?;
     assert!(matches!(ok_res, Ok(ActionOutcome::Committed { .. })));
     assert_eq!(
-        read_prop(&cell, "vault.Tank", "t1", "level")?,
+        read_prop(&h.cell, "vault.Tank", "t1", "level")?,
         Some(json!(0))
     );
 
-    let before = cell.load(&FactKey::new("vault.Tank", "t1"))?;
-    let bad_res = run_action(
-        &mut cell,
-        &model,
-        &installed_artifacts,
-        &auth,
+    let before = h.cell.load(&FactKey::new("vault.Tank", "t1"))?;
+    let bad_res = h.run_action(
         "vault.drain.action",
         "drain-over",
-        ids.clone(),
-        json!({ "amount": 1 }),
+        &ids,
+        &json!({ "amount": 1 }),
     )?;
-    let Err(code) = bad_res else {
-        return Err("expected out_of_range refusal".into());
-    };
-    assert!(
-        code == "core.out_of_range" || (confidential && !code.is_empty()),
-        "unexpected refusal code {code}"
-    );
-    assert_eq!(cell.load(&FactKey::new("vault.Tank", "t1"))?, before);
+    if confidential && !opens_outcome {
+        let Ok(ActionOutcome::Committed { record, .. }) = bad_res else {
+            return Err(format!("expected opaque confidential refusal, got {bad_res:?}").into());
+        };
+        assert_eq!(record.effect_kind(), Some("confidential.refused"));
+        assert_eq!(record.transition, "refused:core.out_of_range");
+    } else {
+        assert_eq!(
+            bad_res.err().as_deref(),
+            Some("core.out_of_range"),
+            "expected exact core.out_of_range refusal for mode {mode}"
+        );
+    }
+    assert_eq!(h.cell.load(&FactKey::new("vault.Tank", "t1"))?, before);
 
-    let replay = run_action(
-        &mut cell,
-        &model,
-        &installed_artifacts,
-        &auth,
+    let replay = h.run_action(
         "vault.drain.action",
         "drain-ok",
-        ids,
-        json!({ "amount": 40 }),
+        &ids,
+        &json!({ "amount": 40 }),
     )?;
     assert!(matches!(replay, Ok(ActionOutcome::Replayed { .. })));
     Ok(())
@@ -268,7 +275,7 @@ fn verify_vault_mode(mode: u8) -> ResultOf<()> {
 
 #[test]
 fn bounded_arithmetic_refuses_out_of_range_and_preserves_ifc_boundary() {
-    check_property([0_u8, 1, 2], |mode| {
+    check_property([0_u8, 1, 2, 3], |mode| {
         let outcome = verify_vault_mode(mode);
         assert!(outcome.is_ok(), "{outcome:?}");
     });
@@ -280,19 +287,15 @@ fn verify_non_blank_case(
     subtitle: Option<&str>,
     should_commit: bool,
 ) -> ResultOf<()> {
-    let (_dir, mut cell, model, auth, artifacts) = open_cell(docs.to_vec(), &[])?;
-    seed_object(&mut cell, "desk.Tag", "t1", json!({ "label": "init" }))?;
+    let mut h = CellHarness::open(docs.to_vec(), &[], false)?;
+    seed_object(&mut h.cell, "desk.Tag", "t1", json!({ "label": "init" }))?;
     let mut ids = BTreeMap::new();
     ids.insert("tag".to_owned(), "t1".to_owned());
-    let outcome = run_action(
-        &mut cell,
-        &model,
-        &artifacts,
-        &auth,
+    let outcome = h.run_action(
         "desk.rename.action",
         "rename-1",
-        ids,
-        json!({ "label": label, "subtitle": subtitle }),
+        &ids,
+        &json!({ "label": label, "subtitle": subtitle }),
     )?;
     if should_commit {
         assert!(
@@ -300,7 +303,7 @@ fn verify_non_blank_case(
             "expected commit for ({label:?}, {subtitle:?}), got {outcome:?}"
         );
         assert_eq!(
-            read_prop(&cell, "desk.Tag", "t1", "label")?,
+            read_prop(&h.cell, "desk.Tag", "t1", "label")?,
             Some(json!(label))
         );
     } else {
@@ -310,9 +313,36 @@ fn verify_non_blank_case(
             "expected core.out_of_range for ({label:?}, {subtitle:?})"
         );
         assert_eq!(
-            read_prop(&cell, "desk.Tag", "t1", "label")?,
+            read_prop(&h.cell, "desk.Tag", "t1", "label")?,
             Some(json!("init"))
         );
+    }
+
+    let mut direct = CellHarness::open(docs.to_vec(), &[], false)?;
+    let direct_res = seed_object(
+        &mut direct.cell,
+        "desk.Tag",
+        "t2",
+        json!({ "label": label, "subtitle": subtitle }),
+    );
+    if should_commit {
+        assert!(
+            direct_res.is_ok(),
+            "expected direct commit to accept ({label:?}, {subtitle:?}), got {direct_res:?}"
+        );
+        assert_eq!(
+            read_prop(&direct.cell, "desk.Tag", "t2", "label")?,
+            Some(json!(label))
+        );
+    } else {
+        let err = direct_res
+            .err()
+            .ok_or("expected direct commit to refuse blank text")?;
+        assert!(
+            err.to_string().contains("does not match pattern"),
+            "unexpected direct commit error for ({label:?}, {subtitle:?}): {err}"
+        );
+        assert_eq!(read_prop(&direct.cell, "desk.Tag", "t2", "label")?, None);
     }
     Ok(())
 }
@@ -382,15 +412,15 @@ fn verify_overlap_case(
     b_end: &str,
     expected: Option<bool>,
 ) -> ResultOf<()> {
-    let (_dir, mut cell, model, auth, artifacts) = open_cell(docs.to_vec(), &[])?;
+    let mut h = CellHarness::open(docs.to_vec(), &[], false)?;
     seed_object(
-        &mut cell,
+        &mut h.cell,
         "sched.Window",
         "w1",
         json!({ "start_at": a_start, "end_at": a_end, "overlapped": false }),
     )?;
     seed_object(
-        &mut cell,
+        &mut h.cell,
         "sched.Window",
         "w2",
         json!({ "start_at": b_start, "end_at": b_end, "overlapped": false }),
@@ -398,30 +428,21 @@ fn verify_overlap_case(
     let mut ids = BTreeMap::new();
     ids.insert("a".to_owned(), "w1".to_owned());
     ids.insert("b".to_owned(), "w2".to_owned());
-    let outcome = run_action(
-        &mut cell,
-        &model,
-        &artifacts,
-        &auth,
-        "sched.check.action",
-        "overlap-1",
-        ids,
-        json!({}),
-    )?;
+    let outcome = h.run_action("sched.check.action", "overlap-1", &ids, &json!({}))?;
     if let Some(expect_bool) = expected {
         assert!(
             matches!(outcome, Ok(ActionOutcome::Committed { .. })),
             "expected commit, got {outcome:?}"
         );
         assert_eq!(
-            read_prop(&cell, "sched.Window", "w1", "overlapped")?,
+            read_prop(&h.cell, "sched.Window", "w1", "overlapped")?,
             Some(json!(expect_bool))
         );
     } else {
         assert_eq!(
             outcome.err().as_deref(),
             Some("core.trap"),
-            "expected core.trap for reversed interval"
+            "expected core.trap for invalid interval"
         );
     }
     Ok(())
@@ -461,7 +482,7 @@ export const ops = Norn.access(sched, { id: "ops", grants: { clerk: [check] } })
     let errors: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
     assert!(errors.is_empty(), "expected admission: {errors:#?}");
 
-    let cases: [(&str, &str, &str, &str, Option<bool>); 4] = [
+    let cases: [(&str, &str, &str, &str, Option<bool>); 6] = [
         (
             "2026-06-01T10:00:00Z",
             "2026-06-01T12:00:00Z",
@@ -488,6 +509,20 @@ export const ops = Norn.access(sched, { id: "ops", grants: { clerk: [check] } })
             "2026-06-01T10:00:00Z",
             "2026-06-01T11:00:00Z",
             "2026-06-01T13:00:00Z",
+            None,
+        ),
+        (
+            "2026-06-01T10:00:00Z",
+            "2026-06-01T10:00:00Z",
+            "2026-06-01T09:00:00Z",
+            "2026-06-01T11:00:00Z",
+            None,
+        ),
+        (
+            "2026-06-01T09:00:00Z",
+            "2026-06-01T11:00:00Z",
+            "2026-06-01T10:00:00Z",
+            "2026-06-01T10:00:00Z",
             None,
         ),
     ];

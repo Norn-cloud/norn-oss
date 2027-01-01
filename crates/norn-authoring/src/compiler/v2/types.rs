@@ -193,26 +193,16 @@ fn text(
     spec: P<Node>,
     contract: Option<&mut PropertyContract>,
 ) -> Result<CoreType, CompileError> {
-    let allowed: &[&str] = if contract.is_some() {
-        &["maxBytes", "nonBlank"]
-    } else {
-        &["maxBytes"]
-    };
-    let record = if contract.is_none() {
-        let parsed = scope.record(spec, &["maxBytes"], &["maxBytes", "nonBlank"])?;
-        if let Some(flag) = parsed.get("nonBlank") {
+    let record = scope.record(spec, &["maxBytes", "nonBlank"], &["maxBytes"])?;
+    let max_bytes = scope.unsigned(record.require("maxBytes")?)?;
+    if let Some(flag) = record.get("nonBlank") {
+        let Some(contract) = contract else {
             return Err(CompileError::new(
                 "NORN-V2-LITERAL",
                 "nonBlank is supported on object properties; in action inputs or nested values, refuse blank text with E.len(E.trim(...)) === 0",
                 flag,
             ));
-        }
-        parsed
-    } else {
-        scope.record(spec, &["maxBytes"], allowed)?
-    };
-    let max_bytes = scope.unsigned(record.require("maxBytes")?)?;
-    if let (Some(contract), Some(flag)) = (contract, record.get("nonBlank")) {
+        };
         if !scope.boolean(flag)? {
             return Err(CompileError::new(
                 "NORN-V2-LITERAL",
