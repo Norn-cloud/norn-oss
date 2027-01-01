@@ -315,20 +315,24 @@ fn build_inventory(
         );
     }
 
+    let local_ids: BTreeSet<&str> = artifacts.iter().map(|a| a.artifact_id.as_str()).collect();
     for ((artifact_id, law_id), decl_opt) in law::declarations(base) {
-        if let Some(decl) = decl_opt
-            && decl.is_standalone()
-        {
-            add_declaration_law(
-                &artifact_id,
-                &law_id,
-                &decl,
-                false,
-                solver,
-                &mut by_owner,
-                &mut unreadable_standalone,
-            );
+        if local_ids.contains(artifact_id.as_str()) {
+            continue;
         }
+        let Some(decl) = decl_opt else {
+            unreadable_standalone = true;
+            continue;
+        };
+        add_declaration_law(
+            &artifact_id,
+            &law_id,
+            &decl,
+            false,
+            solver,
+            &mut by_owner,
+            &mut unreadable_standalone,
+        );
     }
 
     collect_inherited_laws(world, solver, &mut by_owner, &mut incomplete_types);
@@ -1285,17 +1289,82 @@ mod tests {
             namespace: "acme".to_owned(),
             name: name.to_owned(),
             version: "1.0.0".to_owned(),
-            lifecycle: ArtifactLifecycle::Active,
-            scope: ScopeRef::default(),
+            lifecycle: ArtifactLifecycle::Draft,
+            scope: ScopeRef {
+                org_id: Some("acme".to_owned()),
+                environment_id: Some("dev".to_owned()),
+                ..ScopeRef::default()
+            },
             dependencies: Vec::new(),
             provenance: ArtifactProvenance {
                 source: ProvenanceSource::AuthoringSdk,
-                source_path: None,
+                source_path: Some("fixture.ts".to_owned()),
                 actor_id: None,
                 created_at: None,
             },
             payload: artifact_payload,
         }
+    }
+
+    fn access_policy(
+        entity: &str,
+        actions: &[&str],
+        with_negative_refusal: bool,
+    ) -> ArtifactEnvelope {
+        let mut rules: Vec<Value> = actions
+            .iter()
+            .map(|action| {
+                let rule_id = action.split('.').nth(1).unwrap_or(action);
+                json!({
+                    "ruleId": rule_id,
+                    "resourceType": entity,
+                    "actions": [action],
+                    "allOf": [{"role": {"anyOf": ["operator"]}}],
+                    "scope": {"dimensions": ["org", "environment"]}
+                })
+            })
+            .collect();
+        let read_id = format!("read_{}", entity.split('.').nth(1).unwrap_or(entity));
+        rules.push(json!({
+            "ruleId": read_id,
+            "resourceType": entity,
+            "actions": ["norn.read"],
+            "allOf": [{"role": {"anyOf": ["operator"]}}],
+            "scope": {"dimensions": ["org", "environment"]}
+        }));
+        let mut ext = serde_json::Map::new();
+        ext.insert(
+            "access".to_owned(),
+            json!({"policyId": "acme.read", "roles": ["operator"], "version": "1.0.0"}),
+        );
+        ext.insert("declared".to_owned(), json!(true));
+        ext.insert(
+            "domain".to_owned(),
+            json!({
+                "access": "acme.read",
+                "namespace": "acme",
+                "scope": ["org", "environment"],
+                "timezone": "UTC",
+                "version": "1.0.0"
+            }),
+        );
+        if with_negative_refusal {
+            ext.insert(
+                "refusals".to_owned(),
+                json!([{"category": "invalid", "code": "acme.negative"}]),
+            );
+        }
+        envelope(
+            &ArtifactKind::Policy,
+            "acme.read.policy",
+            "read",
+            json!({
+                "accessVersion": "0.1",
+                "policyId": "acme.read",
+                "extensions": { "norn.v2/1.0.0": ext },
+                "rules": rules
+            }),
+        )
     }
 
     fn int_ty(lo: i64, hi: i64) -> CoreType {
@@ -1389,6 +1458,9 @@ mod tests {
                     "norn.v2/1.0.0": {
                         "object": {
                             "name": "acme.Meter",
+                            "version": "1.0.0",
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
                             "properties": {
                                 "level": {"type": {"kind": "int", "lo": -100, "hi": 100}}
                             }
@@ -1406,12 +1478,18 @@ mod tests {
             name: "next".to_owned(),
             ty: int_ty(-100, 100),
         };
+        let target_slice = vec![SliceDeclaration {
+            name: "m".to_owned(),
+            object_type: ObjectTypeName("acme.Meter".to_owned()),
+            key: SliceKey::TriggerObject,
+            optional: false,
+        }];
         let guard_rule = RulePayloadV3 {
             rule_id: "acme.set.guard".to_owned(),
             rule_version: RuleVersionV3::V3,
             params: set_params.clone(),
             output: CoreType::Bool,
-            slice: Vec::new(),
+            slice: target_slice.clone(),
             program: CoreProgram {
                 params: single_param(set_param.clone()),
                 tables: IdxVec::new(),
@@ -1452,7 +1530,7 @@ mod tests {
             rule_version: RuleVersionV3::V3,
             params: set_params,
             output: int_ty(-100, 100),
-            slice: Vec::new(),
+            slice: target_slice,
             program: CoreProgram {
                 params: single_param(set_param),
                 tables: IdxVec::new(),
@@ -1476,37 +1554,78 @@ mod tests {
     fn meter_set_action(with_guard: bool) -> ArtifactEnvelope {
         let (guard_rule, write_rule) = meter_set_rules();
         let preconditions = if with_guard {
-            json!([{"refusal": "negative", "rule": guard_rule}])
+            json!([{"refusal": "acme.negative", "rule": guard_rule}])
         } else {
             json!([])
         };
+        let mut action_body = serde_json::Map::new();
+        action_body.insert("access".to_owned(), json!("acme.read"));
+        action_body.insert(
+            "contract".to_owned(),
+            json!({
+                "actionId": "acme.set",
+                "actionVersion": "2",
+                "bindings": [{"name": "m", "objectType": "acme.Meter", "mode": "pin"}]
+            }),
+        );
+        action_body.insert(
+            "slice".to_owned(),
+            json!([{"name": "m", "objectType": "acme.Meter", "key": "triggerObject"}]),
+        );
+        action_body.insert(
+            "inputSchema".to_owned(),
+            json!({"next": {"kind": "int", "lo": -100, "hi": 100}}),
+        );
+        action_body.insert("preconditions".to_owned(), preconditions);
+        if with_guard {
+            action_body.insert("refusals".to_owned(), json!(["acme.negative"]));
+        }
+        action_body.insert("scope".to_owned(), json!(["org", "environment"]));
+        action_body.insert("timezone".to_owned(), json!("UTC"));
+        action_body.insert(
+            "writes".to_owned(),
+            json!([{"binding": "m", "objectType": "acme.Meter", "property": "level", "rule": write_rule}]),
+        );
+        let mut v2_ext = serde_json::Map::new();
+        v2_ext.insert("action".to_owned(), Value::Object(action_body));
+        if with_guard {
+            v2_ext.insert(
+                "refusals".to_owned(),
+                json!([{"category": "invalid", "code": "acme.negative"}]),
+            );
+        }
         envelope(
             &ArtifactKind::Action,
             "acme.set.action",
             "set",
             json!({
-                "actionVersion": "0.1.0",
+                "access": {"artifactId": "acme.read.policy", "version": "1.0.0"},
                 "actionId": "acme.set",
-                "extensions": {
-                    "norn.v2/1.0.0": {
-                        "action": {
-                            "contract": {
-                                "actionId": "acme.set",
-                                "bindings": [{"name": "m", "objectType": "acme.Meter", "mode": "pin"}]
-                            },
-                            "slice": [
-                                {"name": "m", "objectType": "acme.Meter", "key": {"kind": "triggerObject"}, "optional": false}
-                            ],
-                            "inputSchema": {
-                                "next": {"kind": "int", "lo": -100, "hi": 100}
-                            },
-                            "preconditions": preconditions,
-                            "writes": [
-                                {"binding": "m", "objectType": "acme.Meter", "property": "level", "rule": write_rule}
-                            ]
+                "idempotent": false,
+                "ledgered": true,
+                "scopeRequired": ["orgId", "environmentId"],
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["ids", "input"],
+                    "properties": {
+                        "ids": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["m"],
+                            "properties": {"m": {"type": "string"}}
+                        },
+                        "input": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["next"],
+                            "properties": {"next": {"type": "integer"}}
                         }
                     }
-                }
+                },
+                "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+                "writes": [{"change": "modified", "entityKind": "acme.Meter"}],
+                "extensions": {"norn.v2/1.0.0": v2_ext}
             }),
         )
     }
@@ -1540,16 +1659,43 @@ mod tests {
             "acme.create.action",
             "create",
             json!({
-                "actionVersion": "0.1.0",
+                "access": {"artifactId": "acme.read.policy", "version": "1.0.0"},
                 "actionId": "acme.create",
+                "idempotent": false,
+                "ledgered": true,
+                "scopeRequired": ["orgId", "environmentId"],
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["ids"],
+                    "properties": {
+                        "ids": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["m"],
+                            "properties": {"m": {"type": "string"}}
+                        },
+                        "input": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [],
+                            "properties": {}
+                        }
+                    }
+                },
+                "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+                "writes": [{"change": "created", "entityKind": "acme.Meter"}],
                 "extensions": {
                     "norn.v2/1.0.0": {
                         "action": {
+                            "access": "acme.read",
                             "contract": {
                                 "actionId": "acme.create",
+                                "actionVersion": "2",
                                 "bindings": [{"name": "m", "objectType": "acme.Meter", "mode": "produce"}]
                             },
-                            "slice": [],
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
                             "writes": [
                                 {"binding": "m", "objectType": "acme.Meter", "property": "level", "rule": zero_rule}
                             ]
@@ -1558,15 +1704,7 @@ mod tests {
                 }
             }),
         );
-        let access = envelope(
-            &ArtifactKind::Policy,
-            "acme.access.policy",
-            "access",
-            json!({
-                "accessVersion": "0.1",
-                "roles": [{"id": "operator", "actions": ["*"]}]
-            }),
-        );
+        let access = access_policy("acme.Meter", &["acme.create", "acme.set"], with_guard);
         vec![
             meter_entity(with_law),
             create,
@@ -1756,6 +1894,9 @@ mod tests {
                     "norn.v2/1.0.0": {
                         "object": {
                             "name": "acme.Gauge",
+                            "version": "1.0.0",
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
                             "properties": {
                                 "active": {"type": {"kind": "bool"}},
                                 "reading": {"type": {"kind": "int", "lo": 0, "hi": 10}},
@@ -1825,16 +1966,43 @@ mod tests {
             "acme.create_gauge.action",
             "create_gauge",
             json!({
-                "actionVersion": "0.1.0",
+                "access": {"artifactId": "acme.read.policy", "version": "1.0.0"},
                 "actionId": "acme.create_gauge",
+                "idempotent": false,
+                "ledgered": true,
+                "scopeRequired": ["orgId", "environmentId"],
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["ids"],
+                    "properties": {
+                        "ids": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["g"],
+                            "properties": {"g": {"type": "string"}}
+                        },
+                        "input": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [],
+                            "properties": {}
+                        }
+                    }
+                },
+                "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+                "writes": [{"change": "created", "entityKind": "acme.Gauge"}],
                 "extensions": {
                     "norn.v2/1.0.0": {
                         "action": {
+                            "access": "acme.read",
                             "contract": {
                                 "actionId": "acme.create_gauge",
+                                "actionVersion": "2",
                                 "bindings": [{"name": "g", "objectType": "acme.Gauge", "mode": "produce"}]
                             },
-                            "slice": [],
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
                             "writes": [
                                 {"binding": "g", "objectType": "acme.Gauge", "property": "active", "rule": const_true},
                                 {"binding": "g", "objectType": "acme.Gauge", "property": "reading", "rule": const_five},
@@ -1856,7 +2024,12 @@ mod tests {
             rule_version: RuleVersionV3::V3,
             params: p_map,
             output: int_ty(0, 10),
-            slice: Vec::new(),
+            slice: vec![SliceDeclaration {
+                name: "g".to_owned(),
+                object_type: ObjectTypeName("acme.Gauge".to_owned()),
+                key: SliceKey::TriggerObject,
+                optional: false,
+            }],
             program: CoreProgram {
                 params: single_param(p_def),
                 tables: IdxVec::new(),
@@ -1879,21 +2052,49 @@ mod tests {
             "acme.update_gauge.action",
             "update_gauge",
             json!({
-                "actionVersion": "0.1.0",
+                "access": {"artifactId": "acme.read.policy", "version": "1.0.0"},
                 "actionId": "acme.update_gauge",
+                "idempotent": false,
+                "ledgered": true,
+                "scopeRequired": ["orgId", "environmentId"],
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["ids", "input"],
+                    "properties": {
+                        "ids": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["g"],
+                            "properties": {"g": {"type": "string"}}
+                        },
+                        "input": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["val"],
+                            "properties": {"val": {"type": "integer"}}
+                        }
+                    }
+                },
+                "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+                "writes": [{"change": "modified", "entityKind": "acme.Gauge"}],
                 "extensions": {
                     "norn.v2/1.0.0": {
                         "action": {
+                            "access": "acme.read",
                             "contract": {
                                 "actionId": "acme.update_gauge",
+                                "actionVersion": "2",
                                 "bindings": [{"name": "g", "objectType": "acme.Gauge", "mode": "pin"}]
                             },
                             "slice": [
-                                {"name": "g", "objectType": "acme.Gauge", "key": {"kind": "triggerObject"}, "optional": false}
+                                {"name": "g", "objectType": "acme.Gauge", "key": "triggerObject"}
                             ],
                             "inputSchema": {
                                 "val": {"kind": "int", "lo": 0, "hi": 10}
                             },
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
                             "writes": [
                                 {"binding": "g", "objectType": "acme.Gauge", "property": "active", "rule": const_true},
                                 {"binding": "g", "objectType": "acme.Gauge", "property": "reading", "rule": read_param},
@@ -1904,14 +2105,10 @@ mod tests {
                 }
             }),
         );
-        let access = envelope(
-            &ArtifactKind::Policy,
-            "acme.access.policy",
-            "access",
-            json!({
-                "accessVersion": "0.1",
-                "roles": [{"id": "operator", "actions": ["*"]}]
-            }),
+        let access = access_policy(
+            "acme.Gauge",
+            &["acme.create_gauge", "acme.update_gauge"],
+            false,
         );
         vec![gauge_entity(with_laws), create, update, access]
     }
@@ -1973,64 +2170,60 @@ mod tests {
                 assert_eq!(drop_row["outcome"], "caught_by_law", "{drop_row}");
             } else {
                 let mut artifacts = meter_model(false, true);
-                let standalone_rule = RulePayloadV3 {
-                    rule_id: "acme.standalone.nonneg".to_owned(),
-                    rule_version: RuleVersionV3::V3,
-                    params: BTreeMap::new(),
-                    output: CoreType::Bool,
-                    slice: vec![SliceDeclaration {
-                        name: "self".to_owned(),
-                        object_type: ObjectTypeName("acme.Meter".to_owned()),
-                        key: SliceKey::TriggerObject,
-                        optional: false,
-                    }],
-                    program: CoreProgram {
-                        params: IdxVec::new(),
-                        tables: IdxVec::new(),
-                        body: Block {
-                            lets: vec![
-                                Let {
-                                    id: ValueId::from_raw(0),
-                                    ty: int_ty(-100, 100),
-                                    op: Op::Read {
-                                        path: ReadPath {
-                                            alias: "self".to_owned(),
-                                            hops: Vec::new(),
-                                            property: PropertyId("level".to_owned()),
-                                        },
+                let standalone_prog = CoreProgram {
+                    params: IdxVec::new(),
+                    tables: IdxVec::new(),
+                    body: Block {
+                        lets: vec![
+                            Let {
+                                id: ValueId::from_raw(0),
+                                ty: int_ty(-100, 100),
+                                op: Op::Read {
+                                    path: ReadPath {
+                                        alias: "self".to_owned(),
+                                        hops: Vec::new(),
+                                        property: PropertyId("level".to_owned()),
                                     },
                                 },
-                                Let {
-                                    id: ValueId::from_raw(1),
-                                    ty: int_ty(0, 0),
-                                    op: Op::Const {
-                                        value: Literal::Int(0),
-                                    },
+                            },
+                            Let {
+                                id: ValueId::from_raw(1),
+                                ty: int_ty(0, 0),
+                                op: Op::Const {
+                                    value: Literal::Int(0),
                                 },
-                                Let {
-                                    id: ValueId::from_raw(2),
-                                    ty: CoreType::Bool,
-                                    op: Op::Bin {
-                                        fun: BinOp::Ge,
-                                        lhs: ValueId::from_raw(0),
-                                        rhs: ValueId::from_raw(1),
-                                    },
+                            },
+                            Let {
+                                id: ValueId::from_raw(2),
+                                ty: CoreType::Bool,
+                                op: Op::Bin {
+                                    fun: BinOp::Ge,
+                                    lhs: ValueId::from_raw(0),
+                                    rhs: ValueId::from_raw(1),
                                 },
-                            ],
-                            result: ValueId::from_raw(2),
-                        },
+                            },
+                        ],
+                        result: ValueId::from_raw(2),
                     },
-                    bound: None,
-                    on_unknown: LawPolicy::default(),
                 };
                 let standalone = envelope(
                     &ArtifactKind::Law,
                     "acme.standalone.law",
                     "standalone",
                     json!({
-                        "lawVersion": "1.0.0",
-                        "lawId": "acme.standalone.nonneg",
-                        "rule": standalone_rule
+                        "id": "acme.standalone.nonneg",
+                        "lawVersion": "0.1",
+                        "modality": {"kind": "always"},
+                        "owner": "acme",
+                        "provenance": {"source": "authoring_sdk", "sourcePath": "fixture.ts"},
+                        "rationale": "level must stay non-negative",
+                        "response": {"kind": "predicate", "expression": standalone_prog},
+                        "scope": {
+                            "objectTypes": ["acme.Meter"],
+                            "root": {"id": "acme.Meter", "kind": "entity"}
+                        },
+                        "severity": "error",
+                        "subject": "acme.Meter"
                     }),
                 );
                 artifacts.push(standalone);
