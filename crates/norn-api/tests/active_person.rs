@@ -2375,38 +2375,50 @@ fn whole_answer(
     runtime: &CellRuntime<Passing>,
     actor: &LocalActor,
     route: Option<&(&str, String)>,
+    key: &str,
 ) -> (u16, String) {
-    let request = |method: &str, path: &str, body: &str| HttpRequest {
+    let request = |method: &str, path: &str, body: String| HttpRequest {
         method: method.to_owned(),
         path: path.to_owned(),
         query: "orgId=org_demo&environmentId=dev".to_owned(),
         headers: BTreeMap::new(),
-        body: body.to_owned(),
+        body,
     };
     let answer = match route {
         Some((method, path)) => {
-            let body = if *method == "GET" { "" } else { "{}" };
+            let body = if *method == "GET" {
+                String::new()
+            } else if path.starts_with("/v2/actions/") {
+                relabelling(key).to_string()
+            } else {
+                "{}".to_owned()
+            };
             runtime.dispatch(&request(method, path, body), Some(actor))
         }
-        None => match runtime.project_batch(
-            &request("POST", "", r#"[["sample.Card","c1"],["sample.Card","c1"]]"#),
-            Some(actor),
-        ) {
-            Ok(answer) => answer,
-            Err(refusal) => return (refusal.status, refusal.code),
-        },
+        None => {
+            let body = json!([["sample.Card", "c1"], ["sample.Card", "c1"]]);
+            match runtime.project_batch(&request("POST", "", body.to_string()), Some(actor)) {
+                Ok(answer) => answer,
+                Err(refusal) => return (refusal.status, refusal.code),
+            }
+        }
     };
     (answer.status, answer.body)
 }
 
-fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
-    let directory = tempfile::tempdir()?;
-    let stored = directory.path().join("sample.sqlite");
-    let days = [0_u64, 1, 2, 3, 4, 5];
-    let now = DEFAULT_LOCAL_CLOCK_MS;
-    let mut rows = vec![card(), keeper("kept")];
+fn relabelling(key: &str) -> Value {
+    json!({"ids": {"card": "c1"}, "input": {"label": key}, "idempotencyKey": key})
+}
+
+fn leaving(days: std::ops::Range<u64>) -> Result<(Vec<Value>, Vec<FactWriteRow>), Failure> {
+    let mut documents: Vec<Value> = serde_json::from_str(include_str!("fixtures/members.json"))?;
+    documents.push(declaration("1.0.0", &["active"], &["keeper"], &[]));
+    let mut rows = vec![
+        put_row("sample.Card", "c1", [("label", "one".into())]),
+        keeper("kept"),
+    ];
     for day in days {
-        let last = day_in(now.saturating_add(day.saturating_mul(DAY_MS)), ZONE)?;
+        let at = DEFAULT_LOCAL_CLOCK_MS.saturating_add(day.saturating_mul(DAY_MS));
         rows.push(put_row(
             MEMBER,
             &format!("m{day}"),
@@ -2414,15 +2426,23 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
                 ("person", format!("user:m{day}").as_str().into()),
                 ("role", "clerk".into()),
                 ("status", "active".into()),
-                ("ends", last.as_str().into()),
+                ("ends", day_in(at, ZONE)?.as_str().into()),
             ],
         ));
     }
-    filled(
-        &stored,
-        &documents()?,
-        &writes(demo_scope().key(), now.saturating_add(10), rows),
-    )?;
+    Ok((documents, rows))
+}
+
+const SAVING: &str = "/v2/actions/sample.relabel";
+
+fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let now = DEFAULT_LOCAL_CLOCK_MS;
+    let days = 0_u64..6;
+    let (documents, rows) = leaving(days.clone())?;
+    let batch = writes(demo_scope().key(), now.saturating_add(10), rows);
+    filled(&stored, &documents, &batch)?;
     let native = NativeEngine::open_unsynced(&stored, StoreOptions::default())?;
     let next_day = Rc::new(NextDay::default());
     let engine = Passing {
@@ -2434,28 +2454,49 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
         .map_err(|refusal| refusal.explanation)?;
     let runtime = Rc::new(runtime);
     assert!(next_day.runtime.set(Rc::downgrade(&runtime)).is_ok());
-    let mut routes = routes().into_iter().map(Some).collect::<Vec<_>>();
-    routes.push(None);
+    let routes = routes()
+        .into_iter()
+        .map(|(method, path)| Some((method, path.replace("sample.from_scan", "sample.relabel"))))
+        .chain([None])
+        .collect::<Vec<_>>();
+    let saving = Some(("POST", SAVING.to_owned()));
+    let nothing = Some(("GET", "/v1/nothing".to_owned()));
     for day in days {
         let actor = person(&format!("m{day}")).attested();
-        let at = tc.draw(crate::ints(0, routes.len().saturating_sub(1)));
-        let route = routes[at].as_ref();
-        let reads =
-            route.is_none_or(|(method, path)| effect(method, path) == Some(RouteEffect::Reads));
-        next_day.asked.set(0);
-        let before = whole_answer(&runtime, &actor, route);
-        let statements = next_day.asked.replace(0);
-        let comes_at = if reads {
-            tc.draw(crate::ints(0, statements.saturating_sub(1)))
+        let at = tc.draw(crate::ints(0, routes.len().saturating_add(4)));
+        let route = routes.get(at).unwrap_or(&saving);
+        let saves = *route == saving;
+        let reads = route.as_ref().is_none_or(|(method, path)| {
+            *method == "GET" || effect(method, path) == Some(RouteEffect::Reads)
+        });
+        let ask = |route: &Option<(&str, String)>, key: &str| {
+            next_day.asked.set(0);
+            let answer = whole_answer(&runtime, &actor, route.as_ref(), &format!("{day}-{key}"));
+            (answer, next_day.asked.get())
+        };
+        let (before, _statements) = ask(route, "before");
+        if saves
+            || route.as_ref().is_some_and(|(method, path)| {
+                *method == "GET" && path.starts_with("/v1/objects/sample.Card")
+            })
+        {
+            assert_eq!(before.0, 200, "{route:?} {before:?}");
+        }
+        let (again, statements) = ask(route, "before");
+        assert!(!reads || before == again, "{route:?} {before:?} {again:?}");
+        let (_missing, admission) = ask(&nothing, "");
+        let last = if reads {
+            statements.saturating_sub(1)
+        } else if saves {
+            admission
         } else {
             0
         };
+        let comes_at = tc.draw(crate::ints(0, last));
         next_day.comes_at.set(Some(comes_at));
-        let during = whole_answer(&runtime, &actor, route);
-        if next_day.comes_at.take().is_some() {
-            let _now = runtime.advance_clock(DAY_MS);
-        }
-        let after = whole_answer(&runtime, &actor, route);
+        let (during, _statements) = ask(route, if reads { "before" } else { "during" });
+        assert_eq!(next_day.comes_at.take(), None, "{route:?} {comes_at}");
+        let (after, _statements) = ask(route, "after");
         if route.is_some() {
             assert_eq!(after.0, 403, "{route:?} {after:?}");
             assert!(after.1.contains("authz.no_active_access"), "{after:?}");
@@ -2471,4 +2512,52 @@ fn a_day_passes_during_requests(tc: &hegel::TestCase) -> Result<(), Failure> {
 fn a_read_is_answered_for_the_time_it_began_and_a_change_for_the_present(tc: hegel::TestCase) {
     let told = a_day_passes_during_requests(&tc);
     assert_eq!(told.map_err(|error| error.to_string()), Ok(()));
+}
+
+fn last_of_the_day() -> Result<u64, Failure> {
+    let mut at = DEFAULT_LOCAL_CLOCK_MS;
+    let today = day_in(at, ZONE)?;
+    for step in [3_600_000, 60_000, 1_000, 1] {
+        while day_in(at.saturating_add(step), ZONE)? == today {
+            at = at.saturating_add(step);
+        }
+    }
+    Ok(at)
+}
+
+fn both_answers(ahead: u64, installs: u64) -> Result<(u16, u16), Failure> {
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let (documents, rows) = leaving(0..1)?;
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    filled(&stored, &documents, &writes(demo_scope().key(), time, rows))?;
+    let runtime = opened(&stored, &[])?;
+    let _now = runtime.advance_clock_to(last_of_the_day()?.saturating_sub(ahead));
+    for install in 1..=installs {
+        let free = format!("service:s{install}");
+        let next = declaration(
+            &format!("1.0.{install}"),
+            &["active"],
+            &["keeper"],
+            &[&free],
+        );
+        let _plan = installed(&runtime, &person("kept").attested(), &next)?;
+    }
+    let leaver = person("m0").attested();
+    let (read, _code) = asked(&runtime, Some(&leaver), ("GET", "/v1/objects/sample.Card"));
+    let (saved, _told) = posted(&runtime, &leaver, SAVING, &relabelling("once"))?;
+    Ok((read, saved))
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn a_read_and_a_change_agree_on_the_day_after_changed_definitions(tc: hegel::TestCase) {
+    let ahead = tc.draw(crate::ints(0_u64, 3));
+    let installs = tc.draw(crate::ints(0_u64, 5));
+    let told = both_answers(ahead, installs).map_err(|error| error.to_string());
+    let wanted = if installs > ahead.saturating_add(1) {
+        403
+    } else {
+        200
+    };
+    assert_eq!(told, Ok((wanted, wanted)), "{ahead} {installs}");
 }

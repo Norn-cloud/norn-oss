@@ -12,11 +12,18 @@ pub trait Clock: Send + Sync {
 pub struct ManualClock(AtomicU64);
 
 thread_local! {
-    static HELD: Cell<Option<(usize, LogicalTime)>> = const { Cell::new(None) };
+    static HELD: Cell<Option<Held>> = const { Cell::new(None) };
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    place: usize,
+    at: LogicalTime,
+    settled: bool,
 }
 
 pub(crate) struct HeldTime {
-    before: Option<(usize, LogicalTime)>,
+    before: Option<Held>,
     on_this_thread: PhantomData<*const ()>,
 }
 
@@ -42,16 +49,31 @@ impl ManualClock {
 
     #[must_use]
     pub(crate) fn hold(&self) -> HeldTime {
+        let held = self.held().unwrap_or_else(|| Held {
+            place: self.place(),
+            at: self.now(),
+            settled: false,
+        });
         HeldTime {
-            before: HELD.replace(Some((self.place(), self.now()))),
+            before: HELD.replace(Some(held)),
             on_this_thread: PhantomData,
         }
     }
 
-    pub(crate) fn held(&self) -> Option<LogicalTime> {
-        HELD.get()
-            .filter(|(place, _)| *place == self.place())
-            .map(|(_, at)| at)
+    pub(crate) fn not_before(&self, own: LogicalTime) -> LogicalTime {
+        let Some(mut held) = self.held() else {
+            return self.now().max(own);
+        };
+        if !held.settled {
+            held.at = held.at.max(own);
+            held.settled = true;
+            HELD.set(Some(held));
+        }
+        held.at
+    }
+
+    fn held(&self) -> Option<Held> {
+        HELD.get().filter(|held| held.place == self.place())
     }
 
     fn place(&self) -> usize {
@@ -61,8 +83,10 @@ impl ManualClock {
 
 impl Clock for ManualClock {
     fn now(&self) -> LogicalTime {
-        self.held()
-            .unwrap_or_else(|| LogicalTime::from_millis(self.0.load(Ordering::SeqCst)))
+        self.held().map_or_else(
+            || LogicalTime::from_millis(self.0.load(Ordering::SeqCst)),
+            |held| held.at,
+        )
     }
 }
 

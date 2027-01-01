@@ -375,10 +375,7 @@ impl Door {
     }
 
     fn now<E: SqlEngine>(&self, cell: &ActionCell<E>) -> u64 {
-        self.clock.held().map_or_else(
-            || self.clock.now().as_millis().max(cell.now().as_millis()),
-            LogicalTime::as_millis,
-        )
+        self.clock.not_before(cell.now()).as_millis()
     }
 
     fn today<E: SqlEngine>(
