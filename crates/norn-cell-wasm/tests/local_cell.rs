@@ -159,15 +159,19 @@ fn a_call_saved_with_earlier_claims_is_recognised() -> Res {
     let types = bundle["authoring"]["definitions"]
         .as_array_mut()
         .ok_or("definitions")?;
-    let drawer = types
-        .iter_mut()
-        .find(|def| def["binding"] == "CashDrawer")
-        .ok_or("drawer")?;
-    let mut till = drawer.clone();
-    till["binding"] = json!("Till");
-    till["payload"]["name"] = json!("treasury.Till");
-    drawer["payload"]["extends"] = json!("treasury.Till");
-    types.push(till);
+    for name in ["CashShift", "CashDrawer", "CashCount"] {
+        let kind = types
+            .iter_mut()
+            .find(|def| def["binding"] == name)
+            .ok_or(name)?;
+        let root = format!("Any{name}");
+        let mut parent = kind.clone();
+        parent["binding"] = json!(root);
+        parent["payload"]["name"] = json!(format!("treasury.{root}"));
+        parent["payload"]["invariants"] = json!([]);
+        kind["payload"]["extends"] = json!(format!("treasury.{root}"));
+        types.push(parent);
+    }
     let definitions = bundle.to_string();
     let defs = Definitions::from_json(&definitions)?;
     let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
@@ -190,21 +194,24 @@ fn a_call_saved_with_earlier_claims_is_recognised() -> Res {
     assert!(free.can_run, "{:?}", free.refusal);
     let (known, other) = ("commit.v2.replayed", "commit.v2.replay_mismatch");
     let kept = [
-        ("treasury.Till", "d1", false, known),
-        ("treasury.CashDrawer", "d1", false, known),
-        ("treasury.CashDrawer", "d1", true, other),
-        ("treasury.CashDrawer", "d2", false, other),
-        ("treasury.Till", "d2", false, other),
+        (["Any", "Any", "Any"], "d1", false, known),
+        (["", "", ""], "d1", false, known),
+        (["Any", "", ""], "d1", false, other),
+        (["", "Any", ""], "d1", false, other),
+        (["", "", "Any"], "d1", false, other),
+        (["", "", ""], "d1", true, other),
+        (["", "", ""], "d2", false, other),
+        (["Any", "Any", "Any"], "d2", false, other),
     ];
-    norn_testkit::finite::check_oracle(kept, |(object_type, id, consumed, code)| -> Res {
+    norn_testkit::finite::check_oracle(kept, |(roots, id, consumed, code)| -> Res {
         let mut snapshot = base.clone();
-        treasury::saved_with(&mut snapshot, &input, (object_type, id, consumed))?;
+        treasury::saved_with(&mut snapshot, &input, (roots, id, consumed))?;
         let local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
         let told = local.preflight(&input, Some(&token), 10).refusal;
         assert_eq!(
             told.ok_or("refusal")?.code,
             code,
-            "{object_type} {id} {consumed}"
+            "{roots:?} {id} {consumed}"
         );
         Ok(())
     })
