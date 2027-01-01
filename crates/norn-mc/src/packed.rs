@@ -493,7 +493,9 @@ impl<'m> PackedModel<'m> {
         let packed_steps = steps
             .iter()
             .map(|step| match step {
-                Step::Action(act) => Ok(PackedStep::Action(compile_action(act, layout, &mut pool)?)),
+                Step::Action(act) => {
+                    Ok(PackedStep::Action(compile_action(act, layout, &mut pool)?))
+                }
                 Step::Tick(tick) => Ok(PackedStep::Tick(compile_tick(tick, layout))),
                 Step::Timer(timer) => Ok(PackedStep::Timer(compile_timer(timer, layout))),
             })
@@ -800,12 +802,13 @@ fn fire_action(
                     });
                 };
                 let raw = read_bits(next, field_span);
-                let current_wide = i128::from(lo).checked_add(i128::from(raw)).ok_or_else(|| {
-                    Property::Domain {
-                        object: write.object.clone(),
-                        property: write.property.clone(),
-                    }
-                })?;
+                let current_wide =
+                    i128::from(lo).checked_add(i128::from(raw)).ok_or_else(|| {
+                        Property::Domain {
+                            object: write.object.clone(),
+                            property: write.property.clone(),
+                        }
+                    })?;
                 let current = i64::try_from(current_wide).map_err(|_ovf| Property::Domain {
                     object: write.object.clone(),
                     property: write.property.clone(),
