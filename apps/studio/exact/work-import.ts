@@ -1,6 +1,7 @@
 import { sourceSelection } from "./record-views.ts"
 import { MAX_ROWS, planFeed } from "./pipeline.ts"
 import { installedAction, preflightAction } from "./installed.ts"
+import { fetchOptionalWorkLabels, refusalCatalogMessage, type LabelCatalog } from "./labels.ts"
 import type { ImportRow, WorkAdapter } from "./work-items.ts"
 import { digest, importState } from "./work-items.ts"
 import { openWork, type Send } from "./work-session.ts"
@@ -30,7 +31,13 @@ function recorded(entries: ImportRow[], created: number, paused: boolean) {
   return result(entries, summary + next, "", created, false, outcome)
 }
 
-function heldReason({ code, message, explanation }: { code: string; message: string; explanation: string }, adapter: WorkAdapter) {
+function heldReason(
+  { code, message, explanation }: { code: string; message: string; explanation: string },
+  adapter: WorkAdapter,
+  catalog?: LabelCatalog,
+) {
+  const translated = refusalCatalogMessage(catalog, code)
+  if (translated) return translated
   const domain = adapter.refusalMessage?.(code)
   if (domain) return domain
   if (code === "source.changed") return "The source record changed. Review the records again."
@@ -86,6 +93,15 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
     if (work.incomplete) throw Error("Incomplete source")
     const sourceApp=csv ? "" : work.active.designs.find(design=>design.id===page)?.sourceId
     if (!csv && !sourceApp) throw Error("Missing import app")
+    let labelsLoaded = false
+    let labelCatalog: LabelCatalog | undefined
+    const loadLabels = async () => {
+      if (!labelsLoaded) {
+        labelsLoaded = true
+        labelCatalog = await fetchOptionalWorkLabels(work.request, work.active.pin)
+      }
+      return labelCatalog
+    }
     const newOrders = new Map<string,string>()
     for (const row of entries) if (row.command) {
       const {command} = row
@@ -101,7 +117,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         const check = await preflightAction(work.request,command.action,command.ids,command.input,await identity(work,command))
         if (check.kind !== "ready") {
           row.status = "Held"
-          row.reason = check.kind === "refused" ? heldReason(check,work.adapter) : "Couldn’t check this row. Nothing was recorded. Review the rows again."
+          row.reason = check.kind === "refused" ? heldReason(check,work.adapter,await loadLabels()) : "Couldn’t check this row. Nothing was recorded. Review the rows again."
           delete row.command
         } else if (command.action === "receivables.open_receivable" && command.ids.receivable) {
           newOrders.set(command.ids.receivable,row.line)
@@ -144,7 +160,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         entry.status = uncertain ? "Unconfirmed" : "Held"
         entry.reason = uncertain ? "No receipt was confirmed. Check the destination for this row before retrying."
           : answer.kind === "unknown" ? "Couldn’t check this row, so nothing was recorded. Review the rows again."
-            : heldReason(answer,work.adapter)
+            : heldReason(answer,work.adapter,await loadLabels())
       }
     }
     await work.check()
