@@ -4,16 +4,22 @@ const GLANCES_PAST_THE_ROWS: Bool;
 const FORGETS_BEHIND: Bool;
 const TRIMS_SILENTLY: Bool;
 
-struct View { touched: Int, row: Int, read: Int, due: Bool, behind: Bool }
+struct View { one: Bool, two: Bool, three: Bool, row: Int, read: Int, due: Bool, behind: Bool }
 struct State {
     a: View, b: View, head: Int, from: Int, to: Int, glanced: Int,
     pulsing: Int, current: Int, gaps: Bool, refused: Bool,
 }
 fn saved(view: View, touches: Bool, at: Int) -> View {
-    if touches { View { ..view, touched: at } } else { view }
+    if !touches { view }
+    else if at == 1 { View { ..view, one: true } }
+    else if at == 2 { View { ..view, two: true } }
+    else { View { ..view, three: true } }
 }
 fn listed(view: View, to: Int) -> View {
-    if view.touched > view.row && view.touched <= to { View { ..view, row: view.touched } } else { view }
+    if view.three && to == 3 { View { ..view, row: 3 } }
+    else if view.two && to == 2 { View { ..view, row: 2 } }
+    else if view.one && to == 1 { View { ..view, row: 1 } }
+    else { view }
 }
 fn wanted(view: View, glanced: Int, every: Bool) -> View {
     View { ..view, due: every || view.behind || view.row > glanced }
@@ -23,11 +29,13 @@ fn answered(view: View, settled: Bool, head: Int) -> View {
     else { View { ..view, due: false, behind: !FORGETS_BEHIND } }
 }
 fn covered(view: View, through: Int) -> Bool {
-    view.touched > through || view.read >= view.touched || view.due || view.behind
+    let missed = (view.one && view.read < 1 && through >= 1) || (view.two && view.read < 2 && through >= 2)
+        || (view.three && view.read < 3 && through >= 3);
+    !missed || view.due || view.behind
 }
 impl State {
     action init() -> State {
-        let view = View { touched: 0, row: 0, read: 0, due: false, behind: false };
+        let view = View { one: false, two: false, three: false, row: 0, read: 0, due: false, behind: false };
         State { a: view, b: view, head: 0, from: 0, to: 0, glanced: 0, pulsing: 0, current: 0,
             gaps: false, refused: false }
     }
@@ -86,7 +94,7 @@ impl State {
     fn no_change_is_missed(self) -> Bool { covered(self.a, self.glanced) && covered(self.b, self.glanced) }
     fn current_is_true(self) -> Bool { self.a.read >= self.current && self.b.read >= self.current }
     fn recovers() -> Temporal {
-        possibly(fn(s: State) { s.gaps && s.refused && s.head == 3 && s.current == 3 && s.a.touched == 3 })
+        possibly(fn(s: State) { s.gaps && s.refused && s.head == 3 && s.current == 3 && s.a.three })
     }
 }
 model live_follow {

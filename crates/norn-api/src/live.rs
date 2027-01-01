@@ -1154,7 +1154,13 @@ impl LiveSession {
         self.pulsing = Some(cell.now_ms());
         self.glanced = self.glanced.max(reads.latest());
         let mut out = self.follow_rules(reads, cell).unwrap_or_default();
-        self.due = self.subscriptions.keys().cloned().collect();
+        let waiting = std::mem::take(&mut self.due);
+        let held = |id: &String| self.subscriptions.contains_key(id);
+        let waiting = waiting.into_iter().filter(held).collect::<VecDeque<_>>();
+        let others = self.subscriptions.keys();
+        let others = others.filter(|id| !waiting.contains(id)).cloned();
+        let others = others.collect::<Vec<_>>();
+        self.due = waiting.into_iter().chain(others).collect();
         self.finish_round(cell, &mut out);
         out
     }

@@ -718,6 +718,36 @@ fn a_pulse_ends_whoever_leaves_during_it(tc: hegel::TestCase) {
     }
 }
 
+#[hegel::test(crate::hegel_cases(100))]
+fn pulses_that_start_over_still_read_every_page(tc: hegel::TestCase) {
+    let cell = Cell(RefCell::default(), RefCell::default());
+    cell.0.borrow_mut().rows.push(Row {
+        id: 0,
+        edits: 1,
+        readers: [0].into(),
+    });
+    let reads = LiveReads::default();
+    let mut session = Screen::open(0, &cell).session;
+    let pages = tc.draw(crate::ints(1_u8, 6));
+    for id in 0..pages {
+        let path = format!("/v1/objects/demo.Row?limit={}", id + 1);
+        let ask = json!({ "type": "subscribe", "id": id.to_string(), "path": path });
+        session.receive(&reads, &cell, &ask.to_string());
+    }
+    for _ in 0..tc.draw(crate::ints(1_usize, 4)) {
+        let mut world = cell.0.borrow_mut();
+        world.rows[0].edits += 1;
+        world.seq += 1;
+        drop(world);
+        reads.committed(&cell, Some(PEOPLE[1]));
+        for _ in 0..pages {
+            session.begin_pulse(&reads, &cell);
+            let out = session.next_due(&reads, &cell).unwrap();
+            assert!(says(out.first(), "change") || says(out.first(), "snapshot"));
+        }
+    }
+}
+
 #[hegel::test(crate::hegel_cases(200))]
 fn a_page_is_called_current_as_of_its_read(tc: hegel::TestCase) {
     let busy = Busy {

@@ -13,8 +13,6 @@ pub trait Outlet: Send + Sync {
     fn send(&self, lease: &Arc<AuthLease>, purpose: Purpose, frame: Frame) -> bool;
     fn close(&self, code: u16, reason: &'static str);
 
-    fn filled(&self) {}
-
     fn renew(&self, _lease: &Arc<AuthLease>) {}
 
     fn restart(&self, _lease: &Arc<AuthLease>) -> Vec<String> {
@@ -33,10 +31,6 @@ impl<T: Outlet> Outlet for Arc<T> {
 
     fn close(&self, code: u16, reason: &'static str) {
         (**self).close(code, reason);
-    }
-
-    fn filled(&self) {
-        (**self).filled();
     }
 
     fn renew(&self, lease: &Arc<AuthLease>) {
@@ -158,14 +152,13 @@ impl Outlet for Outbox {
             return false;
         }
         waiting.bytes = waiting.bytes.saturating_add(frame.len());
+        let writer_sleeps = waiting.frames.is_empty();
         waiting.frames.push_back((purpose, frame));
-        true
-    }
-
-    fn filled(&self) {
-        if !self.waiting().frames.is_empty() {
+        drop(waiting);
+        if writer_sleeps {
             self.filled.notify_one();
         }
+        true
     }
 
     fn close(&self, code: u16, reason: &'static str) {

@@ -654,6 +654,31 @@ fn a_reader_who_never_stops_asking_still_sees_every_change(tc: hegel::TestCase) 
     }
 }
 
+#[hegel::test(crate::hegel_cases(50))]
+fn a_writer_who_never_stops_saving_holds_nobody_back(tc: hegel::TestCase) {
+    let mut hall = Hall::new(rows(3));
+    let people = tc.draw(crate::ints(2_usize, 3));
+    for who in 0..people {
+        hall.sit(who % PEOPLE.len());
+    }
+    hall.settle();
+    let one = Slice { seats: 1, ms: 2 };
+    for _ in 0..tc.draw(crate::ints(1_usize, 5)) {
+        let before = hall.fragile.cell.0.borrow().rows[0].edits;
+        for _ in 0..people * 4 {
+            hall.fragile.cell.0.borrow_mut().rows[0].edits += 1;
+            hall.committed(0);
+            hall.room.turn(&hall.fragile, &|| hall.moment(), one);
+            hall.hear(true);
+            hall.now.set(hall.now.get() + 1);
+        }
+        for reader in hall.readers.iter().filter(|reader| reader.who < 2) {
+            let shown = &reader.screen.held.as_ref().unwrap().2;
+            assert!(shown["records"][0]["version"].as_u64() > Some(before));
+        }
+    }
+}
+
 #[hegel::test(crate::hegel_cases(100))]
 fn what_waited_under_old_rules_is_dropped_when_a_sign_in_is_renewed(tc: hegel::TestCase) {
     let mut hall = Hall::new(rows(3));

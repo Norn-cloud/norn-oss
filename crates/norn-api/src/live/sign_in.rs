@@ -42,9 +42,6 @@ impl SignIn {
                 kept.insert(name.to_owned(), values.clone());
             }
         }
-        if self.0.headers.contains_key(DEV_TOKEN) {
-            kept.insert(DEV_TOKEN.to_owned(), vec![String::new()]);
-        }
         Asserted((!kept.is_empty()).then(|| Box::new(kept)))
     }
 }

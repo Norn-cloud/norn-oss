@@ -115,7 +115,9 @@ struct Taken<O> {
 struct Table<O> {
     next: u64,
     seats: BTreeMap<u64, Taken<O>>,
+    first: VecDeque<u64>,
     ready: VecDeque<u64>,
+    first_had_a_turn: bool,
     wakes: BTreeSet<(u64, u64)>,
     pulses: u64,
     pulse_at: Option<u64>,
@@ -149,7 +151,7 @@ impl<O> Table<O> {
             Place::Idle => {
                 taken.place = Place::Ready;
                 if first {
-                    self.ready.push_front(id);
+                    self.first.push_back(id);
                 } else {
                     self.ready.push_back(id);
                 }
@@ -157,6 +159,20 @@ impl<O> Table<O> {
             Place::Served => taken.place = Place::ServedAgain,
             Place::Ready | Place::ServedAgain => {}
         }
+    }
+
+    fn next_ready(&mut self) -> Option<u64> {
+        let others_wait = !self.ready.is_empty();
+        self.first_had_a_turn = !self.first.is_empty() && !(self.first_had_a_turn && others_wait);
+        if self.first_had_a_turn {
+            self.first.pop_front()
+        } else {
+            self.ready.pop_front()
+        }
+    }
+
+    fn all_served(&self) -> bool {
+        self.first.is_empty() && self.ready.is_empty()
     }
 
     fn sleep(&mut self, id: u64, at: Option<u64>) {
@@ -196,7 +212,7 @@ impl<O> Table<O> {
         if self.seats.is_empty() {
             return Pause::Empty;
         }
-        if !self.ready.is_empty() {
+        if !self.all_served() {
             return Pause::More;
         }
         let first = self.wakes.first().map(|(at, _)| *at);
@@ -224,7 +240,9 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             table: Mutex::new(Table {
                 next: 0,
                 seats: BTreeMap::new(),
+                first: VecDeque::new(),
                 ready: VecDeque::new(),
+                first_had_a_turn: false,
                 wakes: BTreeSet::new(),
                 pulses: 0,
                 pulse_at: None,
@@ -360,11 +378,9 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     }
 
     fn close_ended(&self, cell: &dyn LiveCell) {
-        let Some(newest) = cell.newest_end_of_sign_ins() else {
-            return;
-        };
+        let newest = cell.newest_end_of_sign_ins();
         let table = self.table();
-        if table.swept >= newest {
+        if newest.is_some_and(|newest| table.swept >= newest) {
             return;
         }
         let seats = table.seats.iter();
@@ -377,7 +393,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             }
         }
         let mut table = self.table();
-        table.swept = table.swept.max(newest);
+        table.swept = table.swept.max(newest.unwrap_or_default());
     }
 
     fn tell(&self, writers: &BTreeSet<&str>) {
@@ -409,6 +425,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
     pub fn close_all(&self, code: u16, reason: &'static str) {
         let mut table = self.table();
         let seats = std::mem::take(&mut table.seats);
+        table.first.clear();
         table.ready.clear();
         table.wakes.clear();
         table.renewals.clear();
@@ -448,9 +465,9 @@ impl<O: Outlet + 'static> LiveRoom<O> {
 
     pub fn rest(&self, longest: Duration) {
         let table = self.table();
-        let _rested = self.rung.wait_timeout_while(table, longest, |table| {
-            table.ready.is_empty() && !table.closed
-        });
+        let _rested = self
+            .rung
+            .wait_timeout_while(table, longest, |table| table.all_served() && !table.closed);
     }
 
     #[must_use]
@@ -467,7 +484,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                 break;
             }
             let mut table = self.table();
-            let Some(id) = table.ready.pop_front() else {
+            let Some(id) = table.next_ready() else {
                 break;
             };
             let Some(taken) = table.seats.get_mut(&id) else {
@@ -527,7 +544,6 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             }
             step = self.serve(seat, cell, (clock, pulses));
         }
-        seat.1.outlet.filled();
         step
     }
 
@@ -631,14 +647,17 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             None => None,
         };
         let before = state.session.authority();
-        if let Some(message) = seat.inbox.take(keeps_up) {
-            state.heard = true;
-            let out = state.session.receive(&self.reads, cell, &message);
-            Self::restart(seat, state, before);
-            return Ok(out);
-        }
-        if !state.session.keeps_up() && seat.inbox.is_full() {
-            return Err(Step::Ended(TOO_MANY_WAITING.0, TOO_MANY_WAITING.1));
+        match seat.inbox.take(keeps_up) {
+            Ok(message) => {
+                state.heard = true;
+                let out = state.session.receive(&self.reads, cell, &message);
+                Self::restart(seat, state, before);
+                return Ok(out);
+            }
+            Err(nothing) if nothing.full && !state.session.keeps_up() => {
+                return Err(Step::Ended(TOO_MANY_WAITING.0, TOO_MANY_WAITING.1));
+            }
+            Err(_) => {}
         }
         if !keeps_up {
             return Err(Step::At(state.kept_up.saturating_add(TOO_SLOW_MS)));
