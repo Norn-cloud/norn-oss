@@ -23,7 +23,7 @@ pub fn entity_object_type(payload: &OpaquePayload) -> Result<Option<EntityObject
     if payload.0.get("entityVersion").and_then(JsonValue::as_str) != Some(ENTITY_IR_V2_VERSION) {
         return Err("EntityIR v1 payload is retired; author entityVersion \"2.0\"".to_owned());
     }
-    let value = serde_json::to_value(payload.to_json_value()).map_err(|e| e.to_string())?;
+    let value = crate::ir_json::object_to_serde(&payload.0);
     if payload.0.contains_key("objectType") {
         let root = serde_json::from_value::<EntityRootV2>(value).map_err(|e| e.to_string())?;
         return Ok(Some(EntityObjectType {

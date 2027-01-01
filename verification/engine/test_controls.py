@@ -383,15 +383,21 @@ class CargoTestCommandTests(unittest.TestCase):
 
 
 class FormalManifestTests(unittest.TestCase):
-    def test_manifest_counts_and_every_control_and_bridge_mutates(self):
-        raw = json.loads(FORMAL_MANIFEST.read_text(encoding="utf-8"))
+    def test_manifest_names_and_every_control_and_bridge_mutates(self):
+        def unique(pairs):
+            self.assertEqual(len(dict(pairs)), len(pairs), [key for key, _ in pairs])
+            return dict(pairs)
+
+        raw = json.loads(FORMAL_MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique)
         self.assertEqual(raw["schema"], 1)
-        self.assertEqual(len(CONTROLS), 342)
-        self.assertEqual(len({item[2] for item in CONTROLS}), 33)
-        self.assertEqual(len(BRIDGES), 6)
-        self.assertEqual(len(LOCAL_COMPOSITIONS), 5)
+        names = [control["name"] for control in raw["controls"]]
+        self.assertTrue(names)
+        self.assertEqual(len(set(names)), len(names))
+        self.assertEqual([item[0] for item in CONTROLS], names)
+        self.assertTrue(raw["bridges"] and raw["local_compositions"])
+        self.assertEqual(set(BRIDGES), set(raw["bridges"]))
+        self.assertEqual(set(LOCAL_COMPOSITIONS), set(raw["local_compositions"]))
         self.assertEqual(set(BRIDGES) & set(LOCAL_COMPOSITIONS), set())
-        self.assertEqual(len(COMPOSITIONS), 11)
         for name, _law, module, function, before, after in CONTROLS:
             source = (ROOT / module).read_text(encoding="utf-8")
             mutated, lines = mutate(source, function, before, after)

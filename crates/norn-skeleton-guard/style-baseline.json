@@ -105,7 +105,7 @@
       "crates/norn-cell-rivet/src/actor.rs": 1,
       "crates/norn-cell-rivet/tests/signed/mod.rs": 1,
       "crates/norn-cli/src/host_tools.rs": 1,
-      "crates/norn-skeleton-guard/src/baseline_shrink.rs": 2,
+      "crates/norn-skeleton-guard/src/baseline_shrink.rs": 1,
       "crates/norn-skeleton-guard/src/bin/norn_guard.rs": 3,
       "crates/norn-skeleton-guard/src/bin/norn_guard/local.rs": 3,
       "crates/norn-skeleton-guard/src/ci/cache.rs": 1,

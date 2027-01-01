@@ -5,32 +5,8 @@ use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::{ArtifactEnvelope, ArtifactKind, Lifecycle, PropertyId};
 use serde_json::Value as Json;
 
-use crate::v2_ext::{EXT, array, at, decode, payload_json};
+use crate::v2_ext::{ACTION_KEYS, EXT, array, at, decode, payload_json};
 
-const ACTION_KEYS: [&str; 22] = [
-    "acceptReceipt",
-    "access",
-    "authority",
-    "commands",
-    "confidentialOutcome",
-    "contract",
-    "countBinding",
-    "decisionBasis",
-    "distinctFrom",
-    "inputSchema",
-    "linkWrites",
-    "ownedRows",
-    "preconditions",
-    "refusals",
-    "review",
-    "scope",
-    "slice",
-    "systemParams",
-    "timers",
-    "timezone",
-    "transfers",
-    "writes",
-];
 const EXTENSION_KEYS: [&str; 8] = [
     "action",
     "commands",

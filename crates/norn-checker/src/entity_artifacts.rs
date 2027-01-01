@@ -313,13 +313,28 @@ pub(crate) fn check_entity_layer_with_markings(
         .into_iter()
         .chain(markings)
         .chain(path_findings)
-        .chain(currency_findings(artifacts, views))
+        .chain(currency_findings(artifacts, context.base, views))
         .collect()
 }
 
-fn currency_findings(artifacts: &[ArtifactEnvelope], views: &ScopedViews<'_>) -> Vec<Diagnostic> {
+fn currency_findings(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    views: &ScopedViews<'_>,
+) -> Vec<Diagnostic> {
     use crate::entity_instance::EffectiveKind;
     use norn_ir::{JsonValue, PropertyType};
+
+    let any_currency_source = artifacts.iter().chain(base).any(|artifact| {
+        matches!(
+            &artifact.payload,
+            ArtifactPayload::Entity(payload)
+                if crate::ir_json::has_key_anywhere(&payload.0, "currencySource")
+        )
+    });
+    if !any_currency_source {
+        return Vec::new();
+    }
 
     let mut findings = Vec::new();
     for artifact in artifacts {
@@ -668,20 +683,8 @@ pub(crate) fn decode_v2(artifact: &ArtifactEnvelope) -> Decoded {
     {
         return Decoded::NotV2;
     }
-    let Ok(value) = serde_json::to_value(payload.to_json_value()) else {
-        return Decoded::Invalid;
-    };
-    let root = if payload.0.contains_key("objectType") {
-        serde_json::from_value(value).map(EntityRoot::V2)
-    } else if payload.0.contains_key("interface") {
-        serde_json::from_value(value).map(EntityRoot::V2Interface)
-    } else if payload.0.contains_key("objectTypeExtension") {
-        serde_json::from_value(value).map(EntityRoot::V2Extension)
-    } else if payload.0.contains_key("propertyTypes") {
-        serde_json::from_value(value).map(EntityRoot::V2PropertyTypes)
-    } else {
-        serde_json::from_value(value).map(EntityRoot::V2Markings)
-    };
+    let value = crate::ir_json::object_to_serde(&payload.0);
+    let root = crate::ir_json::decode_entity_root_from_value(&payload.0, value);
     root.map_or(Decoded::Invalid, |root| Decoded::Root(Box::new(root)))
 }
 

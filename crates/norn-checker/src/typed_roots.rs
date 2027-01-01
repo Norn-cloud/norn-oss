@@ -23,30 +23,20 @@ const RETIRED_KINDS: &[(&str, &str)] = &[(
 
 macro_rules! decode_typed {
     ($ty:ty, $payload:expr, $code:expr, $diagnostics:expr, $artifact_id:expr) => {{
-        match serde_json::to_value($payload.to_json_value()) {
-            Ok(value) => match serde_path_to_error::deserialize::<_, $ty>(value) {
-                Ok(root) => Some(root),
-                Err(error) => {
-                    let p = error.path().to_string();
-                    let path = if p.is_empty() || p == "." {
-                        "payload".to_owned()
-                    } else {
-                        format!("payload.{p}")
-                    };
-                    $diagnostics.push(invalid_diagnostic(
-                        $code,
-                        error.into_inner().to_string(),
-                        path,
-                        $artifact_id,
-                    ));
-                    None
-                }
-            },
-            Err(_) => {
+        let value = crate::ir_json::object_to_serde($payload.as_object_map());
+        match serde_path_to_error::deserialize::<_, $ty>(value) {
+            Ok(root) => Some(root),
+            Err(error) => {
+                let p = error.path().to_string();
+                let path = if p.is_empty() || p == "." {
+                    "payload".to_owned()
+                } else {
+                    format!("payload.{p}")
+                };
                 $diagnostics.push(invalid_diagnostic(
                     $code,
-                    "payload cannot be represented as JSON",
-                    "payload",
+                    error.into_inner().to_string(),
+                    path,
                     $artifact_id,
                 ));
                 None
@@ -124,13 +114,21 @@ fn check_entity_typed_root(
         ));
         return;
     }
-    if let Some(root) = decode_typed!(
-        EntityRoot,
-        payload,
-        "entity.validation.invalid_payload",
-        diagnostics,
-        artifact_id
-    ) {
+    let decoded = crate::ir_json::decode_entity_root_from_value(
+        &entity.0,
+        crate::ir_json::object_to_serde(&entity.0),
+    )
+    .ok()
+    .or_else(|| {
+        decode_typed!(
+            EntityRoot,
+            payload,
+            "entity.validation.invalid_payload",
+            diagnostics,
+            artifact_id
+        )
+    });
+    if let Some(root) = decoded {
         match root {
             EntityRoot::V2(obj) => push_local(
                 crate::entity_model::check_object_type_local(&obj.object_type),
@@ -173,8 +171,16 @@ pub(crate) fn check_typed_root(
         ArtifactPayload::Entity(entity) => {
             check_entity_typed_root(payload, entity, diagnostics, artifact_id);
         }
-        ArtifactPayload::Policy(_) => {
-            check_decode!(PolicyRoot, "policy.validation.invalid_payload");
+        ArtifactPayload::Policy(policy) => {
+            let map = payload.as_object_map();
+            let decoded_access = !policy.access_version.is_absent()
+                && serde_json::from_value::<norn_ir::AccessIr>(crate::ir_json::object_to_serde(
+                    map,
+                ))
+                .is_ok();
+            if !decoded_access {
+                check_decode!(PolicyRoot, "policy.validation.invalid_payload");
+            }
         }
         ArtifactPayload::Setting(_) => {
             check_decode!(SettingRoot, "setting.validation.invalid_payload");
