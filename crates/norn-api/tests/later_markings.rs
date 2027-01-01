@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use crate::carried_markings::{Failure, filled, holds, kept, opened, settled, template_db};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::query_support::governed::{Governed, commit_on};
-use crate::store_answers::faulty;
+use crate::store_answers::{a_failed_call_is_never_told_as_an_answer, faulty};
 
 const FIRST: &str = "sample.first";
 const SECOND: &str = "sample.second";
@@ -977,10 +977,32 @@ fn damage(stored: &Path, (at, version): (usize, u64)) -> Result<(), Failure> {
     let (object_type, id) = RECORDS[at];
     let version = i64::try_from(version)?;
     NativeEngine::open_unsynced(stored, StoreOptions::default())?.execute(
-        "UPDATE _norn_saved_row SET rest='damaged' WHERE version=?3 AND kind IN (SELECT id FROM _norn_saved_kind WHERE object_type=?1) AND subject IN (SELECT subject FROM _norn_version WHERE world='main' AND id=?2)",
+        "UPDATE _norn_saved_row SET rest=CASE version % 2 WHEN 0 THEN 'damaged' ELSE x'00' END WHERE version=?3 AND kind IN (SELECT id FROM _norn_saved_kind WHERE object_type=?1) AND subject IN (SELECT subject FROM _norn_version WHERE world='main' AND id=?2)",
         &[object_type.into(), id.into(), version.into()],
     )?;
     Ok(())
+}
+
+fn person(role: &str, roles: &[&str]) -> LocalActor {
+    let roles = roles.iter().chain(&["member"]);
+    LocalActor::new(
+        format!("{role}@demo"),
+        roles.map(|role| (*role).to_owned()).collect(),
+    )
+}
+
+fn asks(path: &str, asked: &str) -> HttpRequest {
+    HttpRequest {
+        method: "GET".to_owned(),
+        path: path.to_owned(),
+        query: format!("orgId=org_demo&environmentId=dev{asked}"),
+        headers: BTreeMap::new(),
+        body: String::new(),
+    }
+}
+
+fn feed(asked: &str) -> HttpRequest {
+    asks("/v1/activity", asked)
 }
 
 fn listed<E: SqlEngine>(
@@ -988,22 +1010,7 @@ fn listed<E: SqlEngine>(
     (role, roles): (&str, &[&str]),
     asked: &str,
 ) -> Result<(Vec<Value>, Option<String>), Failure> {
-    let request = HttpRequest {
-        method: "GET".to_owned(),
-        path: "/v1/activity".to_owned(),
-        query: format!("orgId=org_demo&environmentId=dev{asked}"),
-        headers: BTreeMap::new(),
-        body: String::new(),
-    };
-    let actor = LocalActor::new(
-        format!("{role}@demo"),
-        roles
-            .iter()
-            .chain(&["member"])
-            .map(|role| (*role).to_owned())
-            .collect(),
-    );
-    let answer = runtime.dispatch(&request, Some(&actor));
+    let answer = runtime.dispatch(&feed(asked), Some(&person(role, roles)));
     if answer.status == 404 {
         return Ok((Vec::new(), None));
     }
@@ -1526,7 +1533,7 @@ fn a_marked_action_record_hides_only_its_name_from_those_it_is_closed_to(tc: heg
     );
 }
 
-fn a_failed_read_closes_one_entry(steps: &[(u64, bool, Step)]) -> Result<(), Failure> {
+fn a_failed_read_refuses_the_page(steps: &[(u64, bool, Step)]) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("feed.sqlite");
     let saves = lived(&stored, steps, true)?.beside;
@@ -1541,45 +1548,34 @@ fn a_failed_read_closes_one_entry(steps: &[(u64, bool, Step)]) -> Result<(), Fai
     }
     let reader = READERS[2];
     let (whole, _) = listed(&opened(&stored, &[])?, reader, "&limit=100")?;
-    assert_ne!(whole, Vec::<Value>::new());
-    for entry in &whole {
+    let whole = (200, whole);
+    assert_ne!(whole.1, Vec::<Value>::new());
+    for entry in &whole.1 {
         let at = entry.pointer("/change/at").and_then(Value::as_u64);
         let by = *at.and_then(|at| taken.get(&at)).ok_or("never saved")?;
         let named = by.map(|by| json!({"actionId": format!("sample.{by}"), "actor": by}));
         let named: Vec<Value> = named.into_iter().collect();
         assert_eq!(entry["change"]["actions"], json!(named), "{entry}");
     }
-    let named = whole
-        .iter()
-        .any(|entry| entry["change"]["attribution"] == "recorded");
-    let mut closed = BTreeSet::new();
+    let (role, roles) = reader;
+    let (runtime, faults) = faulty(&stored)?;
+    let request = feed("&limit=100");
+    let ask = || -> Result<(u16, Vec<Value>), Failure> {
+        let answer = runtime.dispatch(&request, Some(&person(role, roles)));
+        let page: Value = serde_json::from_str(&answer.body)?;
+        let entries = page["entries"].as_array().cloned();
+        Ok((answer.status, entries.unwrap_or_default()))
+    };
     for step in 0..1_000 {
-        let (runtime, faults) = faulty(&stored)?;
         faults.action_markings.set(Some(step));
-        let found = listed(&runtime, reader, "&limit=100");
+        let found = ask()?;
         if faults.action_markings.take().is_some() {
-            assert_eq!(found?.0, whole);
-            assert_eq!(!closed.is_empty(), named, "{closed:?}");
+            assert_eq!(found, whole);
+            assert!(step > 0, "no action record was read");
             return Ok(());
         }
-        let Ok((found, _)) = found else { continue };
-        if found.is_empty() {
-            continue;
-        }
-        assert_eq!(found.len(), whole.len());
-        let mut changed = Vec::new();
-        for (at, (found, whole)) in found.iter().zip(&whole).enumerate() {
-            if found != whole {
-                let mut expected = whole.clone();
-                assert_eq!(expected["change"]["attribution"], "recorded");
-                expected["change"]["attribution"] = json!("unclear");
-                expected["change"]["actions"] = json!([]);
-                assert_eq!(*found, expected);
-                changed.push(at);
-            }
-        }
-        assert!(changed.len() < 2, "{step}: {changed:?}");
-        closed.extend(changed);
+        assert_eq!(found, (500, Vec::new()), "{step}");
+        assert_eq!(ask()?, whole, "{step}");
     }
     Err("more than 1,000 reads".into())
 }
@@ -1604,8 +1600,63 @@ fn a_failed_read_of_an_action_record_is_not_remembered(tc: hegel::TestCase) {
         })
         .collect();
     assert_eq!(
-        a_failed_read_closes_one_entry(&steps).map_err(|error| error.to_string()),
+        a_failed_read_refuses_the_page(&steps).map_err(|error| error.to_string()),
         Ok(()),
         "{steps:?}"
     );
+}
+
+#[test]
+fn a_failed_call_never_changes_what_a_history_shows() -> Result<(), Failure> {
+    let end = |record: (&str, &str), label: u8| {
+        let at = RECORDS.iter().position(|known| *known == record);
+        (at.unwrap_or_default(), label, None)
+    };
+    let steps = [
+        Step::Save(
+            vec![end(LINKED.0, 0), end(LINKED.1, 0)],
+            None,
+            Beside::default(),
+        ),
+        Step::Save(
+            vec![end(LINKED.0, 1)],
+            Some("kim"),
+            Beside {
+                label: Some(FIRST),
+                link: true,
+            },
+        ),
+        Step::Save(
+            vec![end(LINKED.1, 2), (2, 1, None)],
+            Some("lee"),
+            Beside::default(),
+        ),
+        Step::Remove(2),
+    ]
+    .map(|step| (0, false, step));
+    let of_note = format!("&objectType={}&id={}", LINKED.0.0, LINKED.0.1);
+    let lineage = format!("/v1/objects/{}/{}/lineage", LINKED.0.0, LINKED.0.1);
+    let requests = [
+        asks(&lineage, ""),
+        feed(""),
+        feed("&actor=kim"),
+        feed(&of_note),
+    ];
+    let cases = READERS.map(|reader| requests.each_ref().map(|request| (reader, request)));
+    norn_testkit::finite::check_oracle(
+        cases.into_iter().flatten(),
+        |((role, roles), request)| -> Result<(), Failure> {
+            let directory = tempfile::tempdir()?;
+            let stored = directory.path().join("feed.sqlite");
+            drop(lived(&stored, &steps, true)?);
+            let actor = person(role, roles);
+            a_failed_call_is_never_told_as_an_answer(
+                &stored,
+                &actor,
+                request,
+                (&[true, false], false),
+                |told| told,
+            )
+        },
+    )
 }
