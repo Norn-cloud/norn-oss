@@ -1,7 +1,30 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::marking_core::{MaskPolicyCore, join_strongest, mask_strength, mask_weakened_by};
+
 pub const MARKING_ID_PATTERN: &str = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$";
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum EffectiveMarkingMode {
+    #[default]
+    Full,
+    AsSaved,
+}
 
 #[doc = " Stable identity of a data marking."]
 #[derive(
@@ -67,20 +90,51 @@ pub enum MaskPolicy {
 
 impl MaskPolicy {
     #[must_use]
-    pub const fn strength(&self) -> u8 {
+    const fn to_core_tagged(&self, pseudonym_tag: u32) -> MaskPolicyCore {
         match self {
-            Self::LastN { .. } => 1,
-            Self::Pseudonym { .. } => 2,
-            Self::Redacted {} | Self::Null {} => 3,
-            Self::Refuse {} => 4,
+            Self::LastN { count } => MaskPolicyCore::LastN(*count),
+            Self::Pseudonym { .. } => MaskPolicyCore::Pseudonym(pseudonym_tag),
+            Self::Redacted {} => MaskPolicyCore::Redacted,
+            Self::Null {} => MaskPolicyCore::Null,
+            Self::Refuse {} => MaskPolicyCore::Refuse,
         }
     }
 
     #[must_use]
+    const fn to_core(&self) -> MaskPolicyCore {
+        self.to_core_tagged(0)
+    }
+
+    #[must_use]
+    pub const fn strength(&self) -> u8 {
+        mask_strength(self.to_core())
+    }
+
+    #[must_use]
     pub const fn weakened_by(&self, candidate: &Self) -> bool {
-        match (self, candidate) {
-            (Self::LastN { count: old }, Self::LastN { count: new }) => *new > *old,
-            _ => candidate.strength() < self.strength(),
+        mask_weakened_by(self.to_core(), candidate.to_core())
+    }
+
+    #[must_use]
+    pub const fn strongest<'a>(&'a self, other: &'a Self) -> &'a Self {
+        let first = self.to_core_tagged(0);
+        let second = other.to_core_tagged(1);
+        let chosen = join_strongest(first, second);
+        if matches!(
+            (first, chosen),
+            (MaskPolicyCore::LastN(a), MaskPolicyCore::LastN(b)) if a == b
+        ) || matches!(
+            (first, chosen),
+            (MaskPolicyCore::Pseudonym(a), MaskPolicyCore::Pseudonym(b)) if a == b
+        ) || matches!(
+            (first, chosen),
+            (MaskPolicyCore::Redacted, MaskPolicyCore::Redacted)
+                | (MaskPolicyCore::Null, MaskPolicyCore::Null)
+                | (MaskPolicyCore::Refuse, MaskPolicyCore::Refuse)
+        ) {
+            self
+        } else {
+            other
         }
     }
 }
