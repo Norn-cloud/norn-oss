@@ -274,7 +274,8 @@ fn refuses_while_told_to(tc: &TestCase, engine: &impl SqlEngine, hosted: bool) {
         let refused = matches!(&ended, Err(CellError::Engine(why)) if why == "a read may not save");
         assert!(refused || ended.is_ok(), "{by:?} {sql} {ended:?}");
         if refusing {
-            let (after, always) = (kept(), by == By::Batch || writes && hosted);
+            let sure = hosted || !sql.contains(" EXISTS ");
+            let (after, always) = (kept(), by == By::Batch || writes && sure);
             assert_eq!(before, after, "{by:?} {sql}");
             assert!(refused || !always, "{by:?} {sql}");
             assert!(!refused || writes || by == By::Batch, "{by:?} {sql}");
