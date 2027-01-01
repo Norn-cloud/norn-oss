@@ -21,7 +21,7 @@ use super::lineage::{
 use super::{Cursor, ObjectAccess, Population, continued, locked, mapped, not_found};
 use crate::authz::{ReadRequest, read_denied};
 use crate::host::DevHost;
-use crate::object_query::cursor_invalid;
+use crate::object_query::{Bound, cursor_invalid};
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
 
@@ -935,15 +935,12 @@ impl Position {
         })
     }
 
-    fn cursor(&self, [q, s, a]: [String; 3]) -> String {
+    fn cursor(&self, bound: Bound) -> String {
         let cursor = Cursor {
-            v: 2,
-            q,
-            s,
-            a,
-            c: 0,
-            r: None,
-            p: self.text(),
+            bound,
+            commit: 0,
+            revision: None,
+            position: self.text(),
         };
         cursor.encode()
     }
@@ -1443,14 +1440,13 @@ pub(crate) fn activity_within<E: SqlEngine>(
         return Err(Refusal::invalid("limit must be 1 to 100"));
     }
     let filters = Filters::parse(params)?;
-    let bound = [
-        format!("{filters:?}"),
-        Cursor::scope_digest(&host.scope().key()),
-        Cursor::actor_digest(actor),
-    ];
-    let [asked, cell, reader_digest] = &bound;
-    let after = continued(params.cursor.as_deref(), [asked, cell, reader_digest])?
-        .map(|cursor| Position::parse(&cursor.p).ok_or_else(cursor_invalid))
+    let bound = Cursor::bound(&format!("{filters:?}"), &host.scope().key(), actor);
+    let after = continued(params.cursor.as_deref(), bound)?
+        .map(|cursor| {
+            Position::parse(&cursor.position)
+                .filter(|position| Some(position.cursor(bound)) == params.cursor)
+                .ok_or_else(cursor_invalid)
+        })
         .transpose()?;
     let mut reader = ChangeReader::open(host, actor, access)?;
     reader.versions = versions;

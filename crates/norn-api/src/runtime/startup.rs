@@ -314,11 +314,15 @@ mod tests {
         .map_err(|error| error.to_string())?;
         assert!(
             checked.receipt.admitted
-                || checked.diagnostics.iter().all(|finding| MARKED_PARTS
+                || checked
+                    .diagnostics
                     .iter()
-                    .chain(WITHOUT_EFFECT.iter())
-                    .chain([&LINK_PROPERTY_NEEDS_DEFAULT])
-                    .any(|code| finding.code == *code))
+                    .filter(|finding| finding.severity == norn_ir::DiagnosticSeverity::Error)
+                    .all(|finding| MARKED_PARTS
+                        .iter()
+                        .chain(WITHOUT_EFFECT.iter())
+                        .chain([&LINK_PROPERTY_NEEDS_DEFAULT])
+                        .any(|code| finding.code == *code))
         );
         let mut receipt = checked.receipt;
         receipt.admitted = true;

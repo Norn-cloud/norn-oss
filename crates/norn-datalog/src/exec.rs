@@ -612,7 +612,7 @@ impl Pass<'_, '_> {
         let key = state.scratch.values.get(mark..).unwrap_or_default();
         let ids = index.lookup(&table.rows, key, delta);
         state.scratch.values.truncate(mark);
-        for &row_id in ids {
+        for row_id in ids.iter() {
             self.step_row(atom, position, table.rows.row(as_usize(row_id)), state)?;
         }
         Ok(())
@@ -777,7 +777,7 @@ fn render(
         }
         let table = full.get(*relation).ok_or_else(broken)?;
         let mut tuples = Vec::with_capacity(table.rows.count);
-        for &row_idx in table.primary.lookup(&table.rows, &[], false) {
+        for row_idx in table.primary.sorted_ids(&table.rows) {
             let row = table.rows.row(as_usize(row_idx));
             let mut tuple = Tuple::with_capacity(row.len());
             for &number in row {

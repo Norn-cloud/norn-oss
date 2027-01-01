@@ -1073,6 +1073,31 @@ impl Model {
         Ok(property_markings(self.query_contract(object_type)?))
     }
 
+    pub fn marks_any_property(
+        &self,
+        object_type: &str,
+        named: &BTreeSet<&str>,
+    ) -> Result<bool, CellError> {
+        for name in self.object_types().map(|object| object.name.as_str()) {
+            if !self.is_a(name, object_type) {
+                continue;
+            }
+            let mut markings = self
+                .effective_property_markings(name)?
+                .into_iter()
+                .map(|(property, ids)| (property, ids.into_iter().collect()))
+                .collect::<BTreeMap<String, BTreeSet<String>>>();
+            self.close_computed_markings(name, &mut markings)?;
+            if markings
+                .iter()
+                .any(|(property, ids)| named.contains(property.as_str()) && !ids.is_empty())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn computed_property_inputs(
         &self,
         object_type: &str,
