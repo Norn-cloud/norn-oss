@@ -36,8 +36,29 @@ assumptions = ["explicit conformance feature", "trusted WASM harness"]
 [layers.source]
 requires = []
 laws = ["deterministic-extraction", "canonical-roundtrip", "scope-and-identity", "pack-composition"]
-sources = ["crates/norn-api/foundation.rs", "crates/norn-api/src/provision.rs", "crates/norn-api/src/label_routes.rs", "crates/norn-cell-rivet/build.rs", "crates/norn-cli/build.rs", "crates/norn-authoring/src/program.rs", "crates/norn-authoring/src/imports.rs", "crates/norn-canonical/src/lib.rs", "crates/norn-ir/src/i18n.rs", "crates/norn-ir/src/labels.rs", "crates/norn-ir/src/marking.rs", "crates/norn-ir/src/v2/integrity.rs", "crates/norn-cli/src/authoring/base_packs.rs", "crates/norn-checker/src/ifc/v2/lattice.rs"]
-units = ["crates/norn-ir/src/artifact_governance.rs", "crates/norn-ir/src/i18n_core.rs", "crates/norn-ir/src/labels_core.rs", "crates/norn-ir/src/marking_core.rs", "crates/norn-ir/src/v2/integrity.rs"]
+sources = [
+    "crates/norn-api/foundation.rs",
+    "crates/norn-api/src/label_routes.rs",
+    "crates/norn-api/src/provision.rs",
+    "crates/norn-authoring/src/imports.rs",
+    "crates/norn-authoring/src/program.rs",
+    "crates/norn-canonical/src/lib.rs",
+    "crates/norn-cell-rivet/build.rs",
+    "crates/norn-checker/src/ifc/v2/lattice.rs",
+    "crates/norn-cli/build.rs",
+    "crates/norn-cli/src/authoring/base_packs.rs",
+    "crates/norn-ir/src/i18n.rs",
+    "crates/norn-ir/src/labels.rs",
+    "crates/norn-ir/src/marking.rs",
+    "crates/norn-ir/src/v2/integrity.rs",
+]
+units = [
+    "crates/norn-ir/src/artifact_governance.rs",
+    "crates/norn-ir/src/i18n_core.rs",
+    "crates/norn-ir/src/labels_core.rs",
+    "crates/norn-ir/src/marking_core.rs",
+    "crates/norn-ir/src/v2/integrity.rs",
+]
 gap = "Correspondence from typed source, imported packs and ordered foundation artifacts to admitted IR and the deployed bundle"
 
 [layers.source.callers]
@@ -54,8 +75,28 @@ gap = "Correspondence from typed source, imported packs and ordered foundation a
 [layers.checker]
 requires = ["source"]
 laws = ["admission-soundness", "certificate-checking", "totality", "coverage", "influence-and-dependency-soundness"]
-sources = ["crates/norn-checker/src/admitted_world.rs", "crates/norn-checker/src/artifact_set.rs", "crates/norn-checker/src/entity_instance.rs", "crates/norn-checker/src/entity_model.rs", "crates/norn-checker/src/feature_reachability.rs", "crates/norn-checker/src/metric_interchange/validate.rs", "crates/norn-checker/src/obligations/evidence.rs", "crates/norn-checker/src/law_honesty.rs", "crates/norn-checker/src/v2_ext/law_flow.rs", "crates/norn-checker/src/v2_ext/view.rs", "crates/norn-cert/src/farkas.rs", "crates/norn-match/src/lib.rs", "crates/norn-cert/src/lib.rs"]
-units = ["crates/norn-cert/src/cert_core.rs", "crates/norn-checker/src/admitted_world_core.rs", "crates/norn-checker/src/feature_reachability/rank_core.rs", "crates/norn-checker/src/obligations/frame_core.rs", "crates/norn-checker/src/obligations/translation_text_core.rs"]
+sources = [
+    "crates/norn-cert/src/farkas.rs",
+    "crates/norn-cert/src/lib.rs",
+    "crates/norn-checker/src/admitted_world.rs",
+    "crates/norn-checker/src/artifact_set.rs",
+    "crates/norn-checker/src/entity_instance.rs",
+    "crates/norn-checker/src/entity_model.rs",
+    "crates/norn-checker/src/feature_reachability.rs",
+    "crates/norn-checker/src/law_honesty.rs",
+    "crates/norn-checker/src/metric_interchange/validate.rs",
+    "crates/norn-checker/src/obligations/evidence.rs",
+    "crates/norn-checker/src/v2_ext/law_flow.rs",
+    "crates/norn-checker/src/v2_ext/view.rs",
+    "crates/norn-match/src/lib.rs",
+]
+units = [
+    "crates/norn-cert/src/cert_core.rs",
+    "crates/norn-checker/src/admitted_world_core.rs",
+    "crates/norn-checker/src/feature_reachability/rank_core.rs",
+    "crates/norn-checker/src/obligations/frame_core.rs",
+    "crates/norn-checker/src/obligations/translation_text_core.rs",
+]
 gap = "Admission and certificate completeness beyond checked fragments"
 
 [layers.checker.callers]
@@ -77,8 +118,35 @@ gap = "Admission and certificate completeness beyond checked fragments"
 [layers.execution]
 requires = ["checker"]
 laws = ["tree-vm-equivalence", "columnar-equivalence", "fuel-and-traps", "exact-arithmetic", "temporal-semantics", "ordered-footprints"]
-sources = ["crates/norn-core/src/eval.rs", "crates/norn-core/src/predicate.rs", "crates/norn-core/src/vm.rs", "crates/norn-core/src/batch.rs", "crates/norn-core/src/compiled/dispatch.rs", "crates/norn-core/src/ops.rs", "crates/norn-core/src/temporal.rs", "crates/norn-expr/src/temporal/allen.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-checker-wasm/src/wasm.rs", "crates/norn-core/src/fuel.rs", "crates/norn-core/src/scaled.rs", "crates/norn-ir/src/decimal_sum.rs", "crates/norn-match/src/compile.rs", "crates/norn-match/src/domain.rs"]
-units = ["crates/norn-core/src/fuel_core.rs", "crates/norn-core/src/observation_core.rs", "crates/norn-core/src/predicate_core.rs", "crates/norn-core/src/scaled_alignment.rs", "crates/norn-core/src/scaled_policy.rs", "crates/norn-core/src/scaled_quotient.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-ir/src/calendar.rs", "crates/norn-ir/src/exact_sum.rs", "crates/norn-match/src/soundness.rs"]
+sources = [
+    "crates/norn-checker-wasm/src/wasm.rs",
+    "crates/norn-core/src/batch.rs",
+    "crates/norn-core/src/compiled/dispatch.rs",
+    "crates/norn-core/src/eval.rs",
+    "crates/norn-core/src/fuel.rs",
+    "crates/norn-core/src/ops.rs",
+    "crates/norn-core/src/predicate.rs",
+    "crates/norn-core/src/scaled.rs",
+    "crates/norn-core/src/temporal.rs",
+    "crates/norn-core/src/vm.rs",
+    "crates/norn-expr/src/temporal/allen.rs",
+    "crates/norn-expr/src/temporal/allen_core.rs",
+    "crates/norn-ir/src/decimal_sum.rs",
+    "crates/norn-match/src/compile.rs",
+    "crates/norn-match/src/domain.rs",
+]
+units = [
+    "crates/norn-core/src/fuel_core.rs",
+    "crates/norn-core/src/observation_core.rs",
+    "crates/norn-core/src/predicate_core.rs",
+    "crates/norn-core/src/scaled_alignment.rs",
+    "crates/norn-core/src/scaled_policy.rs",
+    "crates/norn-core/src/scaled_quotient.rs",
+    "crates/norn-expr/src/temporal/allen_core.rs",
+    "crates/norn-ir/src/calendar.rs",
+    "crates/norn-ir/src/exact_sum.rs",
+    "crates/norn-match/src/soundness.rs",
+]
 gap = "Refinement of every lowering, fast path, native and WASM binary"
 
 [layers.execution.callers]
@@ -105,8 +173,50 @@ gap = "Refinement of every lowering, fast path, native and WASM binary"
 [layers.authority]
 requires = ["execution"]
 laws = ["identity-binding", "default-denial", "purpose-limitation", "revocation", "implicit-flows", "explicit-declassification", "relational-ifc"]
-sources = ["crates/norn-authz/src/pdp.rs", "crates/norn-authz/src/grants.rs", "crates/norn-authz/src/by_resource.rs", "crates/norn-authz/src/principal_inputs.rs", "crates/norn-api/src/principal.rs", "crates/norn-checker/src/ifc/mod.rs", "crates/norn-checker/src/ifc/v2/lattice.rs", "crates/norn-kernel/src/action_commit/v2_labels.rs", "crates/norn-kernel/src/action_commit/v2_confidential.rs", "crates/norn-kernel/src/action_commit/v2_sources.rs", "crates/norn-cell/src/disclosure/mod.rs", "crates/norn-api/src/authz.rs", "crates/norn-api/src/refusal_disclosure.rs", "crates/norn-api/src/host.rs", "crates/norn-api/src/policy.rs", "crates/norn-api/src/pack_registry.rs", "crates/norn-api/src/runtime.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/declared_reads.rs", "crates/norn-api/src/scope.rs", "crates/norn-api/src/privacy/disclosure.rs", "crates/norn-api/src/privacy/cell_disclosure.rs", "crates/norn-api/src/object_routes.rs", "crates/norn-api/src/object_routes/indexed_grid.rs", "crates/norn-api/src/goal_routes.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-api/src/privacy.rs", "crates/norn-authz/src/request.rs"]
-units = ["crates/norn-api/src/privacy/projection_core.rs", "crates/norn-api/src/privacy/read_binding.rs", "crates/norn-api/src/privacy/row_visibility.rs", "crates/norn-authz/src/permission_core.rs", "crates/norn-authz/src/scope_core.rs", "crates/norn-checker/src/ifc/flow_core.rs", "crates/norn-checker/src/ifc/v2/coverage_core.rs", "crates/norn-checker/src/ifc/v2/normalize_core.rs", "crates/norn-kernel/src/action_commit/ifc_core.rs", "spock:prove:visibility", "spock:prove:approval"]
+sources = [
+    "crates/norn-api/src/actions/timers.rs",
+    "crates/norn-api/src/authz.rs",
+    "crates/norn-api/src/declared_reads.rs",
+    "crates/norn-api/src/goal_routes.rs",
+    "crates/norn-api/src/host.rs",
+    "crates/norn-api/src/object_routes.rs",
+    "crates/norn-api/src/object_routes/indexed_grid.rs",
+    "crates/norn-api/src/pack_registry.rs",
+    "crates/norn-api/src/policy.rs",
+    "crates/norn-api/src/principal.rs",
+    "crates/norn-api/src/privacy.rs",
+    "crates/norn-api/src/privacy/cell_disclosure.rs",
+    "crates/norn-api/src/privacy/disclosure.rs",
+    "crates/norn-api/src/refusal_disclosure.rs",
+    "crates/norn-api/src/runtime.rs",
+    "crates/norn-api/src/scope.rs",
+    "crates/norn-api/src/view_routes.rs",
+    "crates/norn-api/src/view_routes/pages.rs",
+    "crates/norn-authz/src/by_resource.rs",
+    "crates/norn-authz/src/grants.rs",
+    "crates/norn-authz/src/pdp.rs",
+    "crates/norn-authz/src/principal_inputs.rs",
+    "crates/norn-authz/src/request.rs",
+    "crates/norn-cell/src/disclosure/mod.rs",
+    "crates/norn-checker/src/ifc/mod.rs",
+    "crates/norn-checker/src/ifc/v2/lattice.rs",
+    "crates/norn-kernel/src/action_commit/v2_confidential.rs",
+    "crates/norn-kernel/src/action_commit/v2_labels.rs",
+    "crates/norn-kernel/src/action_commit/v2_sources.rs",
+]
+units = [
+    "crates/norn-api/src/privacy/projection_core.rs",
+    "crates/norn-api/src/privacy/read_binding.rs",
+    "crates/norn-api/src/privacy/row_visibility.rs",
+    "crates/norn-authz/src/permission_core.rs",
+    "crates/norn-authz/src/scope_core.rs",
+    "crates/norn-checker/src/ifc/flow_core.rs",
+    "crates/norn-checker/src/ifc/v2/coverage_core.rs",
+    "crates/norn-checker/src/ifc/v2/normalize_core.rs",
+    "crates/norn-kernel/src/action_commit/ifc_core.rs",
+    "spock:prove:approval",
+    "spock:prove:visibility",
+]
 gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
 
 [layers.authority.callers]
@@ -128,8 +238,52 @@ gap = "Credential and policy translation, release authorization and two-run cove
 [layers.commit]
 requires = ["authority"]
 laws = ["conservation", "affine-consumption", "linear-discharge", "atomic-publication", "refusal-frame", "version-conflicts", "replay-idempotence"]
-sources = ["crates/norn-cell/src/action_sight.rs", "crates/norn-cell/src/sight_restore.rs", "crates/norn-kernel/src/commit/acyclic.rs", "crates/norn-kernel/src/commit/canonical_key.rs", "crates/norn-kernel/src/commit/mod.rs", "crates/norn-kernel/src/commit/ownership_guard.rs", "crates/norn-kernel/src/decision_commit.rs", "crates/norn-kernel/src/decision_commit/object_index.rs", "crates/norn-kernel/src/action_commit/v2_commit.rs", "crates/norn-kernel/src/action_commit/v2_witness.rs", "crates/norn-kernel/src/action_commit/v2_publication.rs", "crates/norn-kernel/src/action_commit/v2_exec.rs", "crates/norn-kernel/src/action_commit/v2_lineage.rs", "crates/norn-kernel/src/action_commit/v2_owned_guard.rs", "crates/norn-kernel/src/action_commit/receipt.rs", "crates/norn-kernel/src/action_commit/series.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/quantity/replay.rs", "crates/norn-kernel/src/quantity.rs", "crates/norn-kernel/src/quantity/status.rs", "crates/norn-kernel/src/action_commit/mod.rs", "crates/norn-kernel/src/action_commit/v2_claims.rs", "crates/norn-kernel/src/action_commit/v2_lcwa.rs", "crates/norn-kernel/src/cell_host.rs", "crates/norn-kernel/src/read_envelope.rs"]
-units = ["crates/norn-cell/src/sight_core.rs", "crates/norn-kernel/src/action_commit/v2_claims_core.rs", "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs", "crates/norn-kernel/src/action_commit/v2_replay_core.rs", "crates/norn-kernel/src/commit/overlay_core.rs", "crates/norn-kernel/src/commit/ownership_core.rs", "crates/norn-kernel/src/commit_versions.rs", "crates/norn-kernel/src/counter_identity.rs", "crates/norn-kernel/src/quantity/resolution_core.rs", "crates/norn-kernel/src/read_token_check.rs", "crates/norn-kernel/src/replay_decision.rs", "crates/norn-kernel/src/version_check.rs", "spock:prove:commitment", "spock:prove:quantity-ledger", "spock:prove:overlay", "spock:quantity", "spock:admission"]
+sources = [
+    "crates/norn-cell/src/action_sight.rs",
+    "crates/norn-cell/src/migration.rs",
+    "crates/norn-cell/src/quantity/replay.rs",
+    "crates/norn-cell/src/sight_restore.rs",
+    "crates/norn-kernel/src/action_commit/mod.rs",
+    "crates/norn-kernel/src/action_commit/receipt.rs",
+    "crates/norn-kernel/src/action_commit/resolve.rs",
+    "crates/norn-kernel/src/action_commit/series.rs",
+    "crates/norn-kernel/src/action_commit/v2_claims.rs",
+    "crates/norn-kernel/src/action_commit/v2_commit.rs",
+    "crates/norn-kernel/src/action_commit/v2_exec.rs",
+    "crates/norn-kernel/src/action_commit/v2_lcwa.rs",
+    "crates/norn-kernel/src/action_commit/v2_lineage.rs",
+    "crates/norn-kernel/src/action_commit/v2_owned_guard.rs",
+    "crates/norn-kernel/src/action_commit/v2_publication.rs",
+    "crates/norn-kernel/src/action_commit/v2_witness.rs",
+    "crates/norn-kernel/src/cell_host.rs",
+    "crates/norn-kernel/src/commit/acyclic.rs",
+    "crates/norn-kernel/src/commit/canonical_key.rs",
+    "crates/norn-kernel/src/commit/mod.rs",
+    "crates/norn-kernel/src/commit/ownership_guard.rs",
+    "crates/norn-kernel/src/decision_commit.rs",
+    "crates/norn-kernel/src/decision_commit/object_index.rs",
+    "crates/norn-kernel/src/quantity.rs",
+    "crates/norn-kernel/src/quantity/status.rs",
+    "crates/norn-kernel/src/read_envelope.rs",
+]
+units = [
+    "crates/norn-cell/src/sight_core.rs",
+    "crates/norn-kernel/src/action_commit/v2_claims_core.rs",
+    "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs",
+    "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+    "crates/norn-kernel/src/commit/overlay_core.rs",
+    "crates/norn-kernel/src/commit/ownership_core.rs",
+    "crates/norn-kernel/src/commit_versions.rs",
+    "crates/norn-kernel/src/counter_identity.rs",
+    "crates/norn-kernel/src/quantity/resolution_core.rs",
+    "crates/norn-kernel/src/read_token_check.rs",
+    "crates/norn-kernel/src/version_check.rs",
+    "spock:admission",
+    "spock:prove:commitment",
+    "spock:prove:overlay",
+    "spock:prove:quantity-ledger",
+    "spock:quantity",
+]
 gap = "Atomic publication and ownership across facts, links, classifications, reservations, receipts and pending effects"
 
 [layers.commit.callers]
@@ -137,7 +291,8 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 "crates/norn-kernel/src/action_commit/v2_claims_core.rs#decide" = ["crates/norn-kernel/src/action_commit/v2_claims.rs::check_delta"]
 "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs#check_watermark" = ["crates/norn-kernel/src/action_commit/v2_lcwa.rs::evaluate_slice_closure"]
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#check_publication_sources" = ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"]
-"crates/norn-kernel/src/action_commit/v2_replay_core.rs#decide_v2_replay" = ["crates/norn-kernel/src/action_commit/v2_commit.rs::Checks::replay"]
+"crates/norn-kernel/src/action_commit/v2_replay_core.rs#classify_replay_slot" = ["crates/norn-kernel/src/action_commit/resolve.rs::recorded_call"]
+"crates/norn-kernel/src/action_commit/v2_replay_core.rs#decide_v2_replay" = ["crates/norn-kernel/src/action_commit/resolve.rs::decide", "crates/norn-kernel/src/action_commit/v2_commit.rs::Checks::replay"]
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#reusable_source_version" = ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"]
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#same_authorized_call" = ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::matches_slot"]
 "crates/norn-kernel/src/commit/overlay_core.rs#edge_delta" = ["crates/norn-kernel/src/commit/acyclic.rs::AcyclicRoles::check", "crates/norn-kernel/src/commit/mod.rs::check_link_cardinality"]
@@ -157,17 +312,55 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 "crates/norn-kernel/src/quantity/resolution_core.rs#slice_remainder" = ["crates/norn-kernel/src/quantity.rs::selected_legs"]
 "crates/norn-kernel/src/quantity/resolution_core.rs#subtract_remaining" = ["crates/norn-kernel/src/quantity.rs::subtract_legs"]
 "crates/norn-kernel/src/read_token_check.rs#validate_read_token" = ["crates/norn-kernel/src/read_envelope.rs::ReadToken::validate"]
-"crates/norn-kernel/src/replay_decision.rs#classify_replay_slot" = ["crates/norn-kernel/src/action_commit/mod.rs::recorded_call"]
-"crates/norn-kernel/src/replay_decision.rs#decide_generated_replay" = ["crates/norn-kernel/src/action_commit/series.rs::recorded_v2_generated_call"]
-"crates/norn-kernel/src/replay_decision.rs#decide_replay" = ["crates/norn-kernel/src/action_commit/mod.rs::replay"]
 "crates/norn-kernel/src/version_check.rs#checked_next_version" = ["crates/norn-kernel/src/cell_host.rs::FactVersion::checked_next"]
 "crates/norn-kernel/src/version_check.rs#has_committed_deletion" = ["crates/norn-kernel/src/cell_host.rs::FactVersion::has_committed_deletion"]
 
 [layers.durable]
 requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
-sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/store/checked.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/link_lineage.rs", "crates/norn-cell/src/record_proof.rs", "crates/norn-cell/src/kept_count.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/added_fields.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs", "crates/norn-cell/src/companion.rs", "crates/norn-cell/src/sight_restore.rs", "crates/norn-cell/src/read/late_markings.rs", "crates/norn-cell/src/read/holders.rs", "crates/norn-cell/src/store/marking_changes.rs", "crates/norn-cell/src/store/held_texts.rs", "crates/norn-cell/src/store/held_records.rs", "crates/norn-cell/src/engine_release.rs"]
-units = ["crates/norn-cell/src/companion_core.rs", "crates/norn-cell/src/count_groups.rs", "crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/record_vouch.rs", "crates/norn-cell/src/review_subjects.rs", "crates/norn-cell/src/store/decision.rs", "spock:traces"]
+sources = [
+    "crates/norn-cell/src/added_fields.rs",
+    "crates/norn-cell/src/companion.rs",
+    "crates/norn-cell/src/engine.rs",
+    "crates/norn-cell/src/engine_release.rs",
+    "crates/norn-cell/src/flow_run.rs",
+    "crates/norn-cell/src/fork.rs",
+    "crates/norn-cell/src/history.rs",
+    "crates/norn-cell/src/host.rs",
+    "crates/norn-cell/src/host/helpers.rs",
+    "crates/norn-cell/src/host/v2_commit.rs",
+    "crates/norn-cell/src/kept_count.rs",
+    "crates/norn-cell/src/link_lineage.rs",
+    "crates/norn-cell/src/migration.rs",
+    "crates/norn-cell/src/model.rs",
+    "crates/norn-cell/src/observation_quality.rs",
+    "crates/norn-cell/src/read/holders.rs",
+    "crates/norn-cell/src/read/late_markings.rs",
+    "crates/norn-cell/src/read/ledger.rs",
+    "crates/norn-cell/src/read/markings_batch.rs",
+    "crates/norn-cell/src/read/objects.rs",
+    "crates/norn-cell/src/record_proof.rs",
+    "crates/norn-cell/src/restore.rs",
+    "crates/norn-cell/src/sight_restore.rs",
+    "crates/norn-cell/src/store.rs",
+    "crates/norn-cell/src/store/checked.rs",
+    "crates/norn-cell/src/store/guest.rs",
+    "crates/norn-cell/src/store/held_records.rs",
+    "crates/norn-cell/src/store/held_texts.rs",
+    "crates/norn-cell/src/store/marking_changes.rs",
+    "crates/norn-cell/src/system.rs",
+    "crates/norn-cell/src/write.rs",
+]
+units = [
+    "crates/norn-cell/src/companion_core.rs",
+    "crates/norn-cell/src/count_groups.rs",
+    "crates/norn-cell/src/history_selection.rs",
+    "crates/norn-cell/src/marking_evidence.rs",
+    "crates/norn-cell/src/record_vouch.rs",
+    "crates/norn-cell/src/review_subjects.rs",
+    "crates/norn-cell/src/store/decision.rs",
+    "spock:traces",
+]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
 
 [layers.durable.callers]
@@ -192,8 +385,31 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 [layers.external]
 requires = ["durable"]
 laws = ["fencing", "eventual-discharge", "outbox-order", "timers", "cancellation", "deduplication", "lost-ack-reconciliation"]
-sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell-rivet/src/alarm/known.rs", "crates/norn-cell-rivet/src/blob_store.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts", "crates/norn-cell/src/due_retry.rs", "crates/norn-cell/src/timer_hold.rs", "crates/norn-api/src/timer_service.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-api/src/actions/timers.rs"]
-units = ["crates/norn-cell-rivet/src/blob_upload_core.rs", "crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox", "crates/norn-cell/src/timer_hold_core.rs"]
+sources = [
+    "crates/norn-api/src/actions/timers.rs",
+    "crates/norn-api/src/timer_service.rs",
+    "crates/norn-cell-rivet/src/actor.rs",
+    "crates/norn-cell-rivet/src/alarm.rs",
+    "crates/norn-cell-rivet/src/alarm/known.rs",
+    "crates/norn-cell-rivet/src/blob_store.rs",
+    "crates/norn-cell/src/due_retry.rs",
+    "crates/norn-cell/src/host.rs",
+    "crates/norn-cell/src/host/helpers.rs",
+    "crates/norn-cell/src/outbox_ledger.rs",
+    "crates/norn-cell/src/timer_hold.rs",
+    "crates/norn-kernel/src/timer_schedule.rs",
+    "packages/norn-reconcile/src/retry.ts",
+    "packages/norn-sdk/src/perform.ts",
+]
+units = [
+    "crates/norn-cell-rivet/src/blob_upload_core.rs",
+    "crates/norn-cell/src/timer_hold_core.rs",
+    "crates/norn-kernel/src/timer_schedule.rs",
+    "spock:prove:handoff",
+    "spock:prove:outbox",
+    "spock:prove:reconciliation",
+    "spock:prove:timers",
+]
 gap = "Actor first-open state, persistent receipt identity, clock advancement, fairness, real delivery, handoff and provider guarantees"
 
 [layers.external.callers]
@@ -225,8 +441,26 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 [layers.derived]
 requires = ["durable"]
 laws = ["provenance", "quarantine", "incremental-equivalence", "authorized-snapshot", "hidden-counts-and-rank", "cache-invalidation", "export-confinement"]
-sources = ["crates/norn-datalog/src/lib.rs", "crates/norn-projections/src/lib.rs", "crates/norn-olap-datafusion/src/lib.rs", "crates/norn-olap-datafusion/src/v2_view.rs", "crates/norn-olap-datafusion/src/v2_view/grouped.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-cell/src/search/scoring.rs", "crates/norn-cell/src/search/types.rs", "crates/norn-cell/src/search/store.rs", "crates/norn-cell-rivet/src/search_actor.rs", "crates/norn-cell/src/export.rs", "crates/norn-cell/src/lake_store/manifest.rs"]
-units = ["crates/norn-cell/src/search/revision_core.rs", "crates/norn-cell/src/search/visibility_core.rs", "spock:projection"]
+sources = [
+    "crates/norn-api/src/view_routes.rs",
+    "crates/norn-api/src/view_routes/pages.rs",
+    "crates/norn-cell-rivet/src/search_actor.rs",
+    "crates/norn-cell/src/export.rs",
+    "crates/norn-cell/src/lake_store/manifest.rs",
+    "crates/norn-cell/src/search/scoring.rs",
+    "crates/norn-cell/src/search/store.rs",
+    "crates/norn-cell/src/search/types.rs",
+    "crates/norn-datalog/src/lib.rs",
+    "crates/norn-olap-datafusion/src/lib.rs",
+    "crates/norn-olap-datafusion/src/v2_view.rs",
+    "crates/norn-olap-datafusion/src/v2_view/grouped.rs",
+    "crates/norn-projections/src/lib.rs",
+]
+units = [
+    "crates/norn-cell/src/search/revision_core.rs",
+    "crates/norn-cell/src/search/visibility_core.rs",
+    "spock:projection",
+]
 gap = "Index, incremental maintenance, top-k, aggregate and mirror observations at the authorized revision"
 
 [layers.derived.callers]
@@ -238,8 +472,35 @@ gap = "Index, incremental maintenance, top-k, aggregate and mirror observations 
 [layers.delivery]
 requires = ["authority"]
 laws = ["protocol-fidelity", "complete-mediation", "scoped-discovery", "reconnect", "response-redaction", "diagnostic-redaction", "client-correspondence"]
-sources = ["crates/norn-cell-rivet/src/agent_actor.rs", "crates/norn-cell-rivet/src/router.rs", "crates/norn-cell-rivet/src/readiness.rs", "crates/norn-cell-rivet/src/bin/norn-cell-rivet.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell-rivet/src/live.rs", "crates/norn-cell-rivet/src/live_route.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/index.ts", "tools/norn-ts/src/client/index.ts", "tools/norn-ts/src/client/http.ts", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/openapi/norn-api.openapi.json", "sdks/python/prepare.py", "crates/norn-cell-rivet/src/thread.rs"]
-units = ["crates/norn-cell-rivet/src/ignored_rule.rs", "crates/norn-cell-rivet/src/live_delivery.rs"]
+sources = [
+    "crates/norn-api/src/http_server.rs",
+    "crates/norn-api/src/mcp.rs",
+    "crates/norn-api/src/route_table.rs",
+    "crates/norn-cell-rivet/src/actor.rs",
+    "crates/norn-cell-rivet/src/agent_actor.rs",
+    "crates/norn-cell-rivet/src/alarm.rs",
+    "crates/norn-cell-rivet/src/bin/norn-cell-rivet.rs",
+    "crates/norn-cell-rivet/src/live.rs",
+    "crates/norn-cell-rivet/src/live_route.rs",
+    "crates/norn-cell-rivet/src/readiness.rs",
+    "crates/norn-cell-rivet/src/router.rs",
+    "crates/norn-cell-rivet/src/thread.rs",
+    "crates/norn-cli/src/local/serve_live.rs",
+    "crates/norn-cli/src/main.rs",
+    "crates/norn-cli/src/mcp.rs",
+    "packages/norn-sdk/src/client.ts",
+    "packages/norn-sdk/src/generated/norn-api.ts",
+    "packages/norn-sdk/src/index.ts",
+    "packages/norn-sdk/src/live.ts",
+    "sdks/openapi/norn-api.openapi.json",
+    "sdks/python/prepare.py",
+    "tools/norn-ts/src/client/http.ts",
+    "tools/norn-ts/src/client/index.ts",
+]
+units = [
+    "crates/norn-cell-rivet/src/ignored_rule.rs",
+    "crates/norn-cell-rivet/src/live_delivery.rs",
+]
 gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
 
 [layers.delivery.callers]
@@ -253,15 +514,41 @@ gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, genera
 [layers.ui]
 requires = ["delivery"]
 laws = ["discoverability", "actionable-input", "control-dispatch", "observable-result", "offline-isolation", "conflict-and-retry", "server-revalidation"]
-sources = ["crates/norn-cell-wasm/src/wasm.rs", "apps/studio/exact/screens.ts", "apps/studio/scripts/screen-admission.ts", "packages/norn-reconcile/src/apply.ts"]
-units = []
+sources = [
+    "apps/studio/exact/screens.ts",
+    "apps/studio/scripts/screen-admission.ts",
+    "crates/norn-cell-wasm/src/wasm.rs",
+    "packages/norn-reconcile/src/apply.ts",
+]
+units = [
+]
 gap = "Role-specific interaction, rendering, local storage and offline reconciliation"
 
 [layers.simulation]
 requires = ["execution"]
 laws = ["branch-isolation", "pinned-replay", "proposal-revalidation", "objective-recomputation", "optimality-certificate"]
-sources = ["crates/norn-checker/src/decision.rs", "crates/norn-api/src/actions/v2/native/capacity.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-ir/src/v2/decision.rs", "crates/norn-mc/src/model.rs", "crates/norn-mc/src/compact.rs", "crates/norn-mc/src/explore.rs", "crates/norn-mc/src/memo.rs", "crates/norn-mc/src/packed.rs", "crates/norn-mc/src/trace.rs", "crates/norn-mc/src/state.rs", "crates/norn-mc/src/liveness.rs", "crates/norn-cell/src/compute.rs", "crates/norn-cell/src/fork_evidence.rs", "crates/norn-cell/src/function_receipt.rs", "crates/norn-kernel/src/connector_function.rs"]
-units = ["crates/norn-checker/src/decision/frontier_core.rs", "crates/norn-mc/src/compact_core.rs"]
+sources = [
+    "crates/norn-api/src/actions/v2/native/capacity.rs",
+    "crates/norn-api/src/view_routes.rs",
+    "crates/norn-cell/src/compute.rs",
+    "crates/norn-cell/src/fork_evidence.rs",
+    "crates/norn-cell/src/function_receipt.rs",
+    "crates/norn-checker/src/decision.rs",
+    "crates/norn-ir/src/v2/decision.rs",
+    "crates/norn-kernel/src/connector_function.rs",
+    "crates/norn-mc/src/compact.rs",
+    "crates/norn-mc/src/explore.rs",
+    "crates/norn-mc/src/liveness.rs",
+    "crates/norn-mc/src/memo.rs",
+    "crates/norn-mc/src/model.rs",
+    "crates/norn-mc/src/packed.rs",
+    "crates/norn-mc/src/state.rs",
+    "crates/norn-mc/src/trace.rs",
+]
+units = [
+    "crates/norn-checker/src/decision/frontier_core.rs",
+    "crates/norn-mc/src/compact_core.rs",
+]
 gap = "Production step evaluation, hash indexing, depth truncation, partial-order reduction and early exits, feasibility and score construction, forecast fidelity, arbitrary solver claims, application and merge safety"
 
 [layers.simulation.callers]
@@ -276,8 +563,16 @@ gap = "Production step evaluation, hash indexing, depth truncation, partial-orde
 [layers.evolution]
 requires = []
 laws = ["resource-bounds", "overload", "tenant-isolation", "compatibility", "audit-continuity", "evidence-freshness"]
-sources = ["crates/norn-checker/src/engine_release.rs", "crates/norn-cell/src/engine_release.rs", "crates/norn-kernel/src/limits_core.rs", "crates/norn-kernel/src/action_commit/record_codec.rs", "crates/norn-kernel/src/limits.rs"]
-units = ["crates/norn-kernel/src/limits_core.rs"]
+sources = [
+    "crates/norn-cell/src/engine_release.rs",
+    "crates/norn-checker/src/engine_release.rs",
+    "crates/norn-kernel/src/action_commit/record_codec.rs",
+    "crates/norn-kernel/src/limits.rs",
+    "crates/norn-kernel/src/limits_core.rs",
+]
+units = [
+    "crates/norn-kernel/src/limits_core.rs",
+]
 gap = "Cross-version compatibility, total resources, timing and shared-resource interference"
 
 [layers.evolution.callers]
@@ -1129,3 +1424,9 @@ paths = ["crates/norn-api/src/guest", "crates/norn-api/src/guest.rs", "crates/no
 features = ["guest"]
 entries = ["GET /v1/guest/access CellAuthz Reads", "GET /v1/guest/audit CellAuthz Reads", "POST /v1/guest/evidence CellAuthz Commits", "POST /v1/guest/grants CellAuthz Commits", "POST /v1/guest/proposals CellAuthz Commits", "POST /v1/guest/proposals:preflight CellAuthz Reads", "POST /v1/guest/proposals:publish CellAuthz Commits", "POST /v1/guest/proposals:review CellAuthz Reads", "sdk change_guest_grants", "sdk guest_access", "sdk guest_audit", "sdk preflight_guest_proposal", "sdk publish_guest_proposal", "sdk read_guest_evidence", "sdk review_guest_proposal", "sdk submit_guest_proposal"]
 units = ["crates/norn-api/src/guest/admission.rs"]
+
+[retired.replay-decision]
+approval = "#976"
+reason = "The two separate decisions about repeated calls are now the one in v2_replay_core.rs"
+paths = ["crates/norn-kernel/src/replay_decision.rs"]
+units = ["crates/norn-kernel/src/replay_decision.rs"]

@@ -5,32 +5,8 @@ use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::{ArtifactEnvelope, ArtifactKind, Lifecycle, PropertyId};
 use serde_json::Value as Json;
 
-use crate::v2_ext::{EXT, array, at, decode, payload_json};
+use crate::v2_ext::{ACTION_KEYS, EXT, array, at, decode, payload_json};
 
-const ACTION_KEYS: [&str; 22] = [
-    "acceptReceipt",
-    "access",
-    "authority",
-    "commands",
-    "confidentialOutcome",
-    "contract",
-    "countBinding",
-    "decisionBasis",
-    "distinctFrom",
-    "inputSchema",
-    "linkWrites",
-    "ownedRows",
-    "preconditions",
-    "refusals",
-    "review",
-    "scope",
-    "slice",
-    "systemParams",
-    "timers",
-    "timezone",
-    "transfers",
-    "writes",
-];
 const EXTENSION_KEYS: [&str; 8] = [
     "action",
     "commands",
@@ -136,6 +112,35 @@ impl<'a> Pool<'a> {
                 && item.id == artifact
                 && at(&item.payload, "/objectType/name").as_str() == Some(object)
         })
+    }
+
+    pub(super) fn sibling_laws(
+        &self,
+        artifact: &str,
+        object: &str,
+        exclude_id: &str,
+    ) -> Vec<RulePayloadV3> {
+        let mut out = Vec::new();
+        for item in &self.0 {
+            if !item.local || item.id != artifact {
+                continue;
+            }
+            for (_, source) in crate::v2_ext::laws(&item.payload) {
+                let Ok(rule) = decode(&source) else {
+                    continue;
+                };
+                if rule.rule_id == exclude_id || !rule.params.is_empty() {
+                    continue;
+                }
+                if let [entry] = rule.slice.as_slice()
+                    && entry.object_type.as_str() == object
+                    && rule.on_unknown.effective() == norn_ir::v2::closure::UnknownPolicy::Refuse
+                {
+                    out.push(rule);
+                }
+            }
+        }
+        out
     }
 }
 

@@ -291,12 +291,27 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
         JSON.stringify({ format: "norn-cli-contract/1", args: {}, subcommands: { run: { args: argsObj, subcommands: {} } } }),
       )
 
+    const comparedFiles = [
+      "crates/norn-skeleton-guard/verus-manifest.json",
+      "crates/norn-skeleton-guard/src/laws/registry.rs",
+      "crates/norn-skeleton-guard/src/ci/size_budget/budgets.rs",
+      "crates/norn-skeleton-guard/style-baseline.json",
+      "crates/norn-checker/tests/non_code_literals.baseline.json",
+    ]
+    yield* Effect.sync(() => {
+      for (const path of comparedFiles) cpSync(join(cwd, path), join(replayRoot, path))
+    })
+    const commitBase = (...change: readonly string[]) =>
+      Effect.gen(function* () {
+        yield* runChecked(["git", "-C", replayRoot, ...change])
+        yield* runChecked([
+          "git", "-C", replayRoot, "-c", "user.name=Replay", "-c", "user.email=replay@example.invalid",
+          "commit", "-qm", "base",
+        ])
+      })
+
     yield* writeSnapshot({ mode: arg })
-    yield* runChecked(["git", "-C", replayRoot, "add", contract])
-    yield* runChecked([
-      "git", "-C", replayRoot, "-c", "user.name=Replay", "-c", "user.email=replay@example.invalid",
-      "commit", "-qm", "contract",
-    ])
+    yield* commitBase("add", contract, ...comparedFiles)
 
     const checkRule = (guardName: string, rule: string, expected: number) =>
       Effect.gen(function* () {
@@ -375,6 +390,16 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     ] as const) {
       yield* writeSnapshot({ mode: { ...arg, ...change } })
       yield* checkRule("baseline-shrink-only", "cli-contract", expected)
+    }
+    for (const path of ["crates/norn-cli/cli.contract.json", ...comparedFiles]) {
+      yield* commitBase("rm", "-q", "--cached", path)
+      const res = yield* runCapture([binary, "check", "--root", replayRoot, "--base", "HEAD", "--no-cargo", "--only", "baseline-shrink-only"])
+      if (res.exitCode !== 2 || !res.stderr.includes(`${path}: the base revision lacks this required file`)) {
+        return yield* Effect.fail(
+          new ScriptError({ message: `a base without ${path} was accepted (rc=${res.exitCode}): ${res.stdout}${res.stderr}`, exitCode: 1 }),
+        )
+      }
+      yield* commitBase("add", path)
     }
 
     const toolsDir = join(replayRoot, "tools")

@@ -548,6 +548,17 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
     ];
     let [contracts, cli, verus] = names;
     write("README.md", "")?;
+    for path in [
+        crate::laws::MANIFEST,
+        crate::ci::size_budget::MANIFEST,
+        crate::norn_style::BASELINE,
+        crate::baseline_shrink::NON_CODE_LITERALS,
+    ] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path);
+        write(path, &std::fs::read_to_string(source).map_err(io)?)?;
+    }
     write(cli, &cli_contract()?)?;
     write(verus, MANIFEST)?;
     git(root, &["init", "-q"])?;

@@ -174,25 +174,22 @@ pub(crate) fn keeps_markings<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     key: &str,
     version: u64,
-) -> bool {
-    reader
-        .fact_occurrence_markings(MAIN_WORLD, ACTION_CALL_TYPE, key, Some(version))
-        .ok()
-        .flatten()
-        .is_none_or(|markings| !markings.is_empty())
+) -> Result<bool, CellError> {
+    let markings =
+        reader.fact_occurrence_markings(MAIN_WORLD, ACTION_CALL_TYPE, key, Some(version))?;
+    Ok(markings.is_none_or(|markings| !markings.is_empty()))
 }
 
 pub(super) fn stays_closed<E: SqlEngine>(
     store: &HostStore<E>,
     action_id: &str,
     idempotency_key: &str,
-) -> bool {
+) -> Result<bool, CellError> {
     let key = format!("{action_id}/{idempotency_key}");
     let reader = store.read();
     reader
         .version(MAIN_WORLD, ACTION_CALL_TYPE, &key)
-        .ok()
-        .is_none_or(|version| keeps_markings(&reader, &key, version))
+        .and_then(|version| keeps_markings(&reader, &key, version))
 }
 
 pub(super) fn told_refused(outcome: Option<&ActionOutcome>) -> bool {
