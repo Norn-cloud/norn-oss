@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Result, anyhow};
@@ -176,6 +177,7 @@ pub struct SearchActorService {
     pub(crate) coordination: Arc<crate::blob_store::StorageScope>,
     cache: DisposableByteCache,
     stats: Mutex<SearchServiceStats>,
+    pub(crate) recovered: AtomicBool,
 }
 
 impl SearchActorService {
@@ -204,6 +206,7 @@ impl SearchActorService {
             scope,
             prefix,
             stats: Mutex::new(SearchServiceStats::default()),
+            recovered: AtomicBool::new(false),
         })
     }
 
@@ -1528,7 +1531,7 @@ fn resolve_pins(
     }
 }
 
-fn resolve_live_doc_refs(
+pub(crate) fn resolve_live_doc_refs(
     segments: &[LoadedSegmentHeader],
     manifest: &SearchManifest,
 ) -> BTreeMap<(String, String), LiveDocRef> {

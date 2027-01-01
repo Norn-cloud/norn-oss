@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -82,6 +83,12 @@ impl SearchActorService {
     where
         Asked: Future<Output = Result<SearchChanges, SearchError>>,
     {
+        if !self.recovered.load(Ordering::Acquire) {
+            let _writer = self.coordination.gate.write().await;
+            self.recover_segments(self.load_manifest().await?.as_ref())
+                .await?;
+            self.recovered.store(true, Ordering::Release);
+        }
         loop {
             let current = self.load_manifest().await?;
             let followed = current
@@ -192,3 +199,6 @@ impl SearchActorService {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod laws;

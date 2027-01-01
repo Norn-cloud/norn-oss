@@ -1,0 +1,301 @@
+use std::sync::{MutexGuard, PoisonError};
+
+use anyhow::{Context as _, ensure};
+use norn_api::scope::CellScope;
+use norn_cell::search::SearchDocument;
+
+use super::*;
+use crate::blob_store::{
+    BlobError, DisaggregatedBlobStore, InMemoryBlobStore, ObjectVersion, StorageScope,
+};
+use crate::search_actor::{SEARCH_DEFAULT_CACHE_BYTES, resolve_live_doc_refs};
+
+const KIND: &str = "shelf.Note";
+const PAGE: usize = 2;
+
+#[derive(Debug, Default)]
+struct Calls {
+    made: usize,
+    last: usize,
+    kept: BTreeSet<String>,
+}
+
+#[derive(Debug, Default)]
+struct Dying {
+    store: InMemoryBlobStore,
+    calls: std::sync::Mutex<Calls>,
+}
+
+impl Dying {
+    fn calls(&self) -> MutexGuard<'_, Calls> {
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn live(&self, last: usize) {
+        let mut calls = self.calls();
+        (calls.made, calls.last) = (0, last);
+    }
+
+    fn call(&self) -> Result<(), BlobError> {
+        let mut calls = self.calls();
+        calls.made = calls.made.saturating_add(1);
+        if calls.made > calls.last {
+            return Err(BlobError::Internal("the runner is gone".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl DisaggregatedBlobStore for Dying {
+    fn storage_scope(&self, _prefix: &str) -> Arc<StorageScope> {
+        Arc::default()
+    }
+
+    async fn put_create(&self, key: &str, bytes: Vec<u8>) -> Result<ObjectVersion, BlobError> {
+        self.call()?;
+        let stored = self.store.put_create(key, bytes).await?;
+        self.calls().kept.insert(key.to_owned());
+        self.call()?;
+        Ok(stored)
+    }
+
+    async fn put_cas(
+        &self,
+        key: &str,
+        expected: Option<&ObjectVersion>,
+        bytes: Vec<u8>,
+    ) -> Result<ObjectVersion, BlobError> {
+        self.call()?;
+        let stored = self.store.put_cas(key, expected, bytes).await?;
+        self.calls().kept.insert(key.to_owned());
+        self.call()?;
+        Ok(stored)
+    }
+
+    async fn get(&self, key: &str) -> Result<(Vec<u8>, ObjectVersion), BlobError> {
+        self.call()?;
+        self.store.get(key).await
+    }
+
+    async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, BlobError> {
+        self.call()?;
+        self.store.get_range(key, start, end).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<bool, BlobError> {
+        self.call()?;
+        let gone = self.store.delete(key).await?;
+        self.calls().kept.remove(key);
+        self.call()?;
+        Ok(gone)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Save {
+    Put(u8),
+    Delete(u8),
+    NewDefinitions,
+}
+
+#[derive(Clone, Default)]
+struct ModelCell {
+    written: Vec<(u8, u64, bool)>,
+    definitions: u64,
+}
+
+impl ModelCell {
+    fn save(&mut self, save: Save) {
+        let version = |record: u8| {
+            let earlier = self.written.iter().filter(|(of, ..)| *of == record);
+            u64::try_from(earlier.count()).map_or(u64::MAX, |count| count.saturating_add(1))
+        };
+        match save {
+            Save::Put(record) => self.written.push((record, version(record), true)),
+            Save::Delete(record) => self.written.push((record, version(record), false)),
+            Save::NewDefinitions => self.definitions = self.definitions.saturating_add(1),
+        }
+    }
+
+    fn held(&self) -> BTreeMap<String, u64> {
+        let mut held = BTreeMap::new();
+        for (record, version, there) in &self.written {
+            if *there {
+                held.insert(format!("n{record}"), *version);
+            } else {
+                held.remove(&format!("n{record}"));
+            }
+        }
+        held
+    }
+
+    fn changes(&self, followed: Option<&Followed>) -> SearchChanges {
+        let saved = u64::try_from(self.written.len()).unwrap_or(u64::MAX);
+        let definitions = self.definitions.to_string();
+        let known = followed.filter(|known| known.definitions == definitions);
+        let held = self.held();
+        let (through, listed_to, touched): (u64, _, Vec<String>) = match known {
+            Some(known) if known.listed_to.is_none() => {
+                let next = known.through.saturating_add(1).min(saved);
+                let skipped = usize::try_from(known.through).unwrap_or(usize::MAX);
+                let touched = self.written.iter().skip(skipped).take(1);
+                let touched = touched.map(|(record, ..)| format!("n{record}"));
+                (next, None, touched.collect())
+            }
+            _ => {
+                let from = known.and_then(|known| known.listed_to.as_ref());
+                let after = |name: &&String| from.is_none_or(|(_, last)| *name > last);
+                let page: Vec<String> = held.keys().filter(after).take(PAGE).cloned().collect();
+                let more = held.keys().filter(after).count() > PAGE;
+                let last = page.last().filter(|_| more);
+                let listed_to = last.map(|last| (KIND.to_owned(), last.clone()));
+                (known.map_or(saved, |known| known.through), listed_to, page)
+            }
+        };
+        let mut changes = SearchChanges {
+            from_start: known.is_none(),
+            complete: through == saved && listed_to.is_none(),
+            now: Followed {
+                through,
+                receipt: through.to_string(),
+                definitions,
+                rows_of_next: 0,
+                listed_to,
+            },
+            documents: Vec::new(),
+            removed: Vec::new(),
+        };
+        for name in touched {
+            let Some(version) = held.get(&name) else {
+                let last = self
+                    .written
+                    .iter()
+                    .rfind(|(record, ..)| format!("n{record}") == name);
+                changes.removed.push(Removed {
+                    object_type: KIND.to_owned(),
+                    version: last.map_or(0, |(_, version, _)| *version),
+                    object_id: name,
+                });
+                continue;
+            };
+            let doc_id = u32::try_from(changes.documents.len()).unwrap_or(u32::MAX);
+            let fields = BTreeMap::from([("title".to_owned(), format!("{name} {version}"))]);
+            changes.documents.push(SearchDocument {
+                doc_id,
+                object_type: KIND.to_owned(),
+                object_id: name,
+                version: *version,
+                commit_seq: through,
+                text_fields: fields.clone(),
+                filter_fields: fields,
+                embedding: None,
+            });
+        }
+        changes
+    }
+}
+
+fn service(store: &Arc<Dying>) -> Result<SearchActorService> {
+    let scope = CellScope {
+        org_id: "example".to_owned(),
+        environment_id: "dev".to_owned(),
+    };
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::<Dying>::clone(store);
+    Ok(SearchActorService::new(
+        store,
+        scope,
+        SEARCH_DEFAULT_CACHE_BYTES,
+    )?)
+}
+
+async fn follow(store: &Arc<Dying>, cell: &ModelCell, last: usize) -> Result<()> {
+    store.live(last);
+    let ask = |followed: Option<Followed>| {
+        std::future::ready(Ok::<_, SearchError>(cell.changes(followed.as_ref())))
+    };
+    Ok(service(store)?.follow(ask).await?)
+}
+
+async fn holds_exactly(store: &Arc<Dying>, cell: &ModelCell) -> Result<()> {
+    store.live(usize::MAX);
+    let service = service(store)?;
+    let stored = service.load_manifest().await?.context("no manifest")?;
+    let segments = service.load_segment_headers(&stored.manifest).await?;
+    let found: BTreeMap<String, u64> = resolve_live_doc_refs(&segments, &stored.manifest)
+        .into_iter()
+        .map(|((_, id), live)| (id, live.version))
+        .collect();
+    ensure!(
+        found == cell.held(),
+        "the index holds {found:?}, the cell {:?}",
+        cell.held()
+    );
+    let mut wanted: BTreeSet<String> = stored
+        .manifest
+        .segments
+        .iter()
+        .map(|entry| entry.object_path.clone())
+        .collect();
+    wanted.insert(service.manifest_key());
+    let kept = store.calls().kept.clone();
+    ensure!(kept == wanted, "kept {kept:?} instead of {wanted:?}");
+    Ok(())
+}
+
+async fn every_stop(before: &[Save], after: &[Save]) -> Result<usize> {
+    for last in 0_usize.. {
+        let (store, mut cell) = (Arc::new(Dying::default()), ModelCell::default());
+        for save in before {
+            cell.save(*save);
+        }
+        follow(&store, &cell, usize::MAX).await?;
+        for save in after {
+            cell.save(*save);
+        }
+        let stopped = follow(&store, &cell, last).await.is_err();
+        let place = || format!("{before:?}, then {after:?} stopped after {last} calls");
+        follow(&store, &cell, usize::MAX)
+            .await
+            .with_context(place)?;
+        holds_exactly(&store, &cell).await.with_context(place)?;
+        if !stopped {
+            return Ok(last);
+        }
+    }
+    Ok(0)
+}
+
+#[test]
+fn an_index_stopped_at_any_call_follows_its_cell_again() -> Result<()> {
+    let saves = [
+        Save::Put(0),
+        Save::Put(1),
+        Save::Put(2),
+        Save::Delete(0),
+        Save::NewDefinitions,
+    ];
+    let mut plans: Vec<(Vec<Save>, Vec<Save>)> = Vec::new();
+    for first in saves {
+        for second in saves {
+            plans.push((Vec::new(), vec![first, second]));
+            plans.push((vec![Save::Put(0), Save::Put(1)], vec![first, second]));
+        }
+    }
+    let many = |from: u8, to: u8| (from..to).map(|record| Save::Put(record % 5));
+    plans.push((many(0, 20).collect(), many(20, 40).collect()));
+    let remade = many(20, 24).chain([Save::NewDefinitions]);
+    plans.push((many(0, 20).collect(), remade.collect()));
+    let mut stops = 0_usize;
+    crate::check_oracle(plans, |(before, after)| {
+        let made = tokio::runtime::Builder::new_current_thread()
+            .build()?
+            .block_on(every_stop(&before, &after))?;
+        stops = stops.saturating_add(made);
+        anyhow::Ok(())
+    })?;
+    crate::check_oracle([stops], |stops| {
+        ensure!(stops > 500, "only {stops} stops");
+        anyhow::Ok(())
+    })
+}
