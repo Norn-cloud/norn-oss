@@ -508,22 +508,21 @@ impl<'a> Core<'a> {
         }
         let mut leaf_property = PropertyId((*property).to_owned());
         let mut ty = match current {
-            Some(decl) => match decl.properties.get(*property) {
-                Some(prop) => {
-                    if let Some(through) = &prop.through {
-                        links.extend(through.hops.iter().cloned());
-                        leaf_property = through.property.clone();
-                    }
+            Some(decl) => {
+                if let Some(prop) = decl.properties.get(*property) {
                     prop.ty.clone()
-                }
-                None => {
+                } else if let Some(through) = decl.through.get(*property) {
+                    links.extend(through.path.hops.iter().cloned());
+                    leaf_property = through.path.property.clone();
+                    through.ty.clone()
+                } else {
                     return Err(CompileError::new(
                         "NORN-V2-NAME",
                         format!("{} has no property {property:?}", decl.name.0),
                         at,
                     ));
                 }
-            },
+            }
             None => CoreType::JsonExt,
         };
         if optional && !matches!(ty, CoreType::Option { .. } | CoreType::JsonExt) {

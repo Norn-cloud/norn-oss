@@ -434,10 +434,11 @@ impl<'a, 'r> State<'a, 'r> {
         links: &[EffectiveLink],
         req: &InterfaceLink,
     ) -> bool {
-        if let Some(actual) = links.iter().find(|link| link.id == req.id)
-            && self.link_target_narrows(&actual.target, &req.target)
-            && cardinality_narrows(actual.cardinality, req.cardinality)
-        {
+        if let Some(actual) = links.iter().find(|link| link.id == req.id) {
+            return self.link_target_narrows(&actual.target, &req.target)
+                && cardinality_narrows(actual.cardinality, req.cardinality);
+        }
+        if !req.cardinality.required {
             return true;
         }
         for (&source_name, entry) in &self.types {
@@ -593,10 +594,24 @@ impl<'a, 'r> State<'a, 'r> {
             TypeResolution::Base(PropertyType::Enum { values }) => Some(values.as_slice()),
             TypeResolution::Base(_) | TypeResolution::Registry | TypeResolution::Unresolved => None,
         };
+        let decimal_upscale = match (actual.resolution, contract.resolution) {
+            (
+                TypeResolution::Base(PropertyType::Decimal {
+                    scale: actual_scale,
+                    ..
+                }),
+                TypeResolution::Base(PropertyType::Decimal {
+                    scale: target_scale,
+                    ..
+                }),
+            ) if actual_scale.0 < target_scale.0 => Some(target_scale.0),
+            _ => None,
+        };
         if !interface_constraints_narrow(
             &property.constraints,
             &actual.chain,
             actual_enum,
+            decimal_upscale,
             &required.constraints,
             &contract.chain,
         ) {
@@ -1054,11 +1069,28 @@ fn interface_constraints_narrow(
     actual: &PropertyConstraints,
     actual_chain: &[&PropertyConstraints],
     actual_enum: Option<&[norn_ir::EnumValue]>,
+    decimal_upscale: Option<u64>,
     expected: &PropertyConstraints,
     expected_chain: &[&PropertyConstraints],
 ) -> bool {
     let actual_bounds = effective_bounds(actual, actual_chain);
     let expected_bounds = effective_bounds(expected, expected_chain);
+    if let Some(target_scale) = decimal_upscale {
+        let Ok(scale) = u8::try_from(target_scale) else {
+            return false;
+        };
+        let (Some(min), Some(max)) = (actual_bounds.min, actual_bounds.max) else {
+            return false;
+        };
+        let fits = |bound: norn_ir::Decimal| {
+            norn_core::Dec::parse(&bound.to_string())
+                .and_then(|d| norn_core::persisted::rescale(d, scale))
+                .is_some()
+        };
+        if !fits(min) || !fits(max) {
+            return false;
+        }
+    }
     if let Some(emin) = expected_bounds.min
         && actual_bounds.min.is_none_or(|a| a < emin)
     {
@@ -1224,7 +1256,7 @@ fn required_interface_properties_follow_both_inheritance_chains() -> Result<(), 
         ("kind", &additive, &balance, false, mismatch),
         ("kind", &amount, &rounded, false, mismatch),
         ("kind", &rounded, &amount, false, mismatch),
-        ("kind", &amount, &smaller_scale, false, None),
+        ("kind", &amount, &smaller_scale, false, mismatch),
         ("kind", &smaller_scale, &amount, false, mismatch),
         ("kind", &count, &total, false, None),
         (
@@ -1321,7 +1353,7 @@ fn pointer<'a>(root: &'a [&'a str], index: &'a str) -> Vec<&'a str> {
 #[test]
 fn interface_disjoint_links_and_bounds_are_enforced() {
     use serde_json::json;
-    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5], |case| match case {
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5, 6, 7, 8], |case| match case {
         0 => {
             let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
                 {"name":"demo.Promise"},
@@ -1461,7 +1493,7 @@ fn interface_disjoint_links_and_bounds_are_enforced() {
             );
             assert!(findings.is_empty(), "{findings:?}");
         }
-        _ => {
+        5 => {
             let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
                 "name":"demo.Bounded",
                 "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"0","max":"100"}}]
@@ -1470,6 +1502,89 @@ fn interface_disjoint_links_and_bounds_are_enforced() {
             let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
                 "name":"demo.Loose","implements":["demo.Bounded"],
                 "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"-5","max":"100"}}]
+            }]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.code.as_str() == codes::INTERFACE_PROPERTY_TYPE_MISMATCH)
+            );
+        }
+        6 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+                {"name":"demo.Target"},
+                {"name":"demo.WithOptional","links":[
+                    {"id":"source","target":"demo.Target","cardinality":{"to":"one","from":"many","required":false}}
+                ]}
+            ]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+                {"name":"demo.Bare","implements":["demo.WithOptional"]}
+            ]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(findings.is_empty(), "{findings:?}");
+        }
+        7 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+                "name":"demo.Measure",
+                "properties":[{"id":"qty","type":{"kind":"decimal","scale":6}}]
+            }]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+                "name":"demo.BoundedScale","implements":["demo.Measure"],
+                "properties":[{"id":"qty","type":{"kind":"decimal","scale":2},"constraints":{"min":"0.00","max":"100000.00"}}]
+            }]))
+            .unwrap();
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(findings.is_empty(), "{findings:?}");
+        }
+        _ => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+                "name":"demo.Measure",
+                "properties":[{"id":"qty","type":{"kind":"decimal","scale":6}}]
+            }]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+                "name":"demo.OverflowScale","implements":["demo.Measure"],
+                "properties":[{"id":"qty","type":{"kind":"decimal","scale":2},"constraints":{"min":"0.00","max":"70000000000000000000000000.00"}}]
             }]))
             .unwrap();
             let findings = check_entity_model(

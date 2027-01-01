@@ -321,9 +321,7 @@ impl<'a> Module<'a> {
         let properties: Vec<Value> = object
             .properties
             .iter()
-            .filter(|(id, property)| {
-                property.through.is_none() && !BTreeSet::contains(&object.inherited.properties, *id)
-            })
+            .filter(|(id, _)| !BTreeSet::contains(&object.inherited.properties, *id))
             .map(|(id, property)| property_value(id, property, ledgered.contains_key(id.as_str())))
             .collect();
         let mut object_type = Map::new();
@@ -341,9 +339,6 @@ impl<'a> Module<'a> {
         }
         if !object.consumption.is_unrestricted() {
             object_type.insert("consumption".to_owned(), json!(object.consumption));
-        }
-        if object.immutable {
-            object_type.insert("immutable".to_owned(), Value::Bool(true));
         }
         object_type.insert("properties".to_owned(), Value::Array(properties));
         let links: Vec<Value> = object

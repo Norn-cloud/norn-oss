@@ -127,7 +127,6 @@ fn naming_series(
                     markings: Vec::new(),
                     prose: false,
                     create_only: false,
-                    through: None,
                     snapshot: None,
                 },
             );
@@ -162,6 +161,7 @@ fn owned_rows(
     };
     if !is_member_id(collection)
         || decl.properties.contains_key(collection)
+        || decl.through.contains_key(collection)
         || decl.owned_rows.contains_key(collection)
         || child_type == decl.name
         || !child.owned_rows.is_empty()
@@ -169,6 +169,15 @@ fn owned_rows(
         return Err(rows_error(
             prop,
             format!("{collection:?} must be a new link to a child type that owns no rows itself"),
+        ));
+    }
+    if child.properties.values().any(|p| p.snapshot.is_some()) {
+        return Err(rows_error(
+            prop,
+            format!(
+                "{} declares a T.snapshot property; owned rows cannot bypass snapshot synthesis",
+                child_type.0
+            ),
         ));
     }
     let max_rows = match record.get("max") {

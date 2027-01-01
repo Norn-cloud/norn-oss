@@ -24,7 +24,7 @@ struct DerivedLifecycle {
 pub(super) fn parse_decl(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, CompileError> {
     let record = scope.record(
         node,
-        &["states", "initial", "endings", "immutableStates"],
+        &["states", "initial", "endings"],
         &["states", "initial"],
     )?;
     let states = names(scope, record.require("states")?)?;
@@ -42,52 +42,11 @@ pub(super) fn parse_decl(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, 
         None => Vec::new(),
         Some(endings_node) => parse_endings(scope, &declared, endings_node)?,
     };
-    let immutable = match record.get("immutableStates") {
-        None => Vec::new(),
-        Some(imm_node) => parse_immutable_states(scope, &declared, imm_node)?,
-    };
     Ok(LifecycleDecl {
         states,
         initial: initial.to_owned(),
         endings,
-        immutable,
     })
-}
-
-fn parse_immutable_states(
-    scope: &Scope,
-    declared: &BTreeSet<&str>,
-    node: P<Node>,
-) -> Result<Vec<String>, CompileError> {
-    let items = scope.list(node)?;
-    if items.is_empty() {
-        return Err(CompileError::new(
-            "NORN-V2-LIFECYCLE",
-            "immutableStates must list at least one state, or omit immutableStates",
-            node,
-        ));
-    }
-    let mut out = Vec::with_capacity(items.len());
-    let mut seen = BTreeSet::new();
-    for item in items {
-        let state = scope.string(item)?;
-        if !BTreeSet::contains(declared, state) {
-            return Err(CompileError::new(
-                "NORN-V2-LIFECYCLE",
-                format!("immutable state {state:?} is not one of the states"),
-                item,
-            ));
-        }
-        if !seen.insert(state) {
-            return Err(CompileError::new(
-                "NORN-V2-LIFECYCLE",
-                format!("duplicate immutable state {state:?}"),
-                item,
-            ));
-        }
-        out.push(state.to_owned());
-    }
-    Ok(out)
 }
 
 fn parse_endings(
@@ -154,27 +113,18 @@ pub(super) fn parse_json_endings(
 }
 
 pub(super) fn merge_inherited_endings(child: &mut LifecycleDecl, parent: &LifecycleDecl) {
-    let states: BTreeSet<&str> = child.states.iter().map(String::as_str).collect();
-    if !parent.endings.is_empty() {
-        let mut own: BTreeSet<String> = child
-            .endings
-            .iter()
-            .map(|entry| entry.state.clone())
-            .collect();
-        for ending in &parent.endings {
-            if BTreeSet::contains(&states, ending.state.as_str())
-                && own.insert(ending.state.clone())
-            {
-                child.endings.push(ending.clone());
-            }
-        }
+    if parent.endings.is_empty() {
+        return;
     }
-    if !parent.immutable.is_empty() {
-        let mut own: BTreeSet<String> = child.immutable.iter().cloned().collect();
-        for state in &parent.immutable {
-            if BTreeSet::contains(&states, state.as_str()) && own.insert(state.clone()) {
-                child.immutable.push(state.clone());
-            }
+    let states: BTreeSet<&str> = child.states.iter().map(String::as_str).collect();
+    let mut own: BTreeSet<String> = child
+        .endings
+        .iter()
+        .map(|entry| entry.state.clone())
+        .collect();
+    for ending in &parent.endings {
+        if BTreeSet::contains(&states, ending.state.as_str()) && own.insert(ending.state.clone()) {
+            child.endings.push(ending.clone());
         }
     }
 }
@@ -209,9 +159,6 @@ pub(super) fn lower_json(
         }
         if !lifecycle.endings.is_empty() {
             map.insert("endings".to_owned(), json!(lifecycle.endings));
-        }
-        if !lifecycle.immutable.is_empty() {
-            map.insert("immutable".to_owned(), json!(lifecycle.immutable));
         }
     }
     Ok(out)

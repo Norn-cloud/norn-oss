@@ -81,12 +81,11 @@ export type LifecycleEndings<State extends string = string> = {
   readonly [S in State]?: LifecycleOutcome
 }
 
-/** Required fields: `states`, `initial`. Optional fields: `endings`, `immutableStates`. */
+/** Required fields: `states`, `initial`. Optional fields: `endings`. */
 export interface Lifecycle<State extends string> {
   readonly states: readonly [State, ...State[]]
   readonly initial: NoInfer<State>
   readonly endings?: LifecycleEndings<NoInfer<State>>
-  readonly immutableStates?: ReadonlyArray<NoInfer<State>>
 }
 
 type CatalogValue<V> = V extends Decimal ? DecimalString : V extends CalendarDate ? IsoDate : V extends Currency<infer C> ? C : V
@@ -596,8 +595,6 @@ export const Define = {
       readonly extends?: Base
       readonly implements?: readonly [InterfaceName, ...InterfaceName[]]
       readonly consumption?: Consumption
-      readonly immutable?: true
-      readonly createOnly?: ReadonlyArray<keyof Merged<BaseProps<Base>, Props> & string>
       readonly properties: Props
       readonly links?: Links
       readonly lifecycle?: Lifecycle<State>

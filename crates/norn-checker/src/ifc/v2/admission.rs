@@ -153,7 +153,16 @@ pub(crate) fn within(range: &Abs, target: &Abs) -> bool {
                 hi: thi,
                 ..
             },
-        ) => scale == tscale && tlo <= lo && hi <= thi,
+        ) => {
+            scale <= tscale
+                && norn_core::Dec::new(*lo, *scale)
+                    .and_then(|d| norn_core::persisted::rescale(d, *tscale))
+                    .zip(
+                        norn_core::Dec::new(*hi, *scale)
+                            .and_then(|d| norn_core::persisted::rescale(d, *tscale)),
+                    )
+                    .is_some_and(|(slo, shi)| *tlo <= slo.mantissa() && shi.mantissa() <= *thi)
+        }
         (Abs::Text { max_bytes }, Abs::Text { max_bytes: tmax }) => max_bytes <= tmax,
         (Abs::Enum(values), Abs::Enum(tvalues)) => values.is_subset(tvalues),
         (Abs::Enum(values), Abs::Text { max_bytes }) => values

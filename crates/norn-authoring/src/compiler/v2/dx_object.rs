@@ -73,6 +73,18 @@ pub(super) fn inherit(
             }
         }
     }
+    for (id, through) in parent.through {
+        if decl.properties.contains_key(&id) || decl.links.contains_key(&id) {
+            return Err(extends_error(
+                at,
+                format!(
+                    "{id:?} is an inherited T.through property; it cannot become a stored property or link"
+                ),
+            ));
+        }
+        decl.inherited.through.insert(id.clone());
+        decl.through.insert(id, through);
+    }
     for (id, link) in parent.links {
         match decl.links.get(&id) {
             Some(own) if *own == link => {
@@ -126,9 +138,6 @@ pub(super) fn inherit(
             at,
             "a subtype may tighten the supertype's consumption, never loosen it",
         ));
-    }
-    if parent.immutable {
-        decl.immutable = true;
     }
     inherit_meta(decl, parent.implements, parent.markings, parent.unique);
     decl.extends = Some(parent.name);
@@ -207,61 +216,6 @@ pub(super) fn rebind(
     Ok(inherited_rule_ids)
 }
 
-pub(super) fn create_only(
-    scope: &Scope,
-    decl: &mut ObjectDecl,
-    node: Option<P<Node>>,
-) -> Result<(), CompileError> {
-    let Some(node) = node else {
-        return Ok(());
-    };
-    let items = scope.list(node)?;
-    if items.is_empty() {
-        return Err(CompileError::new(
-            "NORN-V2-LITERAL",
-            "createOnly must list at least one property, or omit createOnly",
-            node,
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    for item in items {
-        let id = scope.string(item)?;
-        if decl.lifecycle.is_some() && id == super::lifecycle::STATUS {
-            return Err(CompileError::new(
-                "NORN-V2-LIFECYCLE",
-                "status is governed by the lifecycle; use lifecycle.immutableStates instead of createOnly",
-                item,
-            ));
-        }
-        let Some(prop) = decl.properties.get_mut(id) else {
-            return Err(CompileError::new(
-                "NORN-V2-NAME",
-                format!("{id:?} is not a property of {}", decl.name.0),
-                item,
-            ));
-        };
-        if prop.through.is_some() {
-            return Err(CompileError::new(
-                "NORN-V2-LITERAL",
-                format!("{id:?} is a T.through read-through property and cannot be createOnly"),
-                item,
-            ));
-        }
-        if !seen.insert(id) {
-            return Err(CompileError::new(
-                "NORN-V2-LITERAL",
-                format!("duplicate createOnly property {id:?}"),
-                item,
-            ));
-        }
-        if !prop.create_only {
-            prop.create_only = true;
-            decl.inherited.properties.remove(id);
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn unique(
     scope: &Scope,
     decl: &mut ObjectDecl,
@@ -280,7 +234,7 @@ pub(super) fn unique(
             let scalar = decl
                 .properties
                 .get(id)
-                .is_some_and(|prop| prop.through.is_none() && is_key_type(&prop.ty));
+                .is_some_and(|prop| is_key_type(&prop.ty));
             if !scalar || !members.insert(id) {
                 return Err(CompileError::new(
                     "NORN-V2-UNIQUE",
@@ -329,12 +283,7 @@ pub(super) fn no_overlap(
         let node = record.require(key)?;
         let name = scope.string(node)?;
         super::dx_prose::refuse(Some(decl), name, "a noOverlap bound", node)?;
-        match decl
-            .properties
-            .get(name)
-            .filter(|prop| prop.through.is_none())
-            .map(|prop| &prop.ty)
-        {
+        match decl.properties.get(name).map(|prop| &prop.ty) {
             Some(ty @ (CoreType::Date | CoreType::Instant)) => {
                 Ok((PropertyId(name.to_owned()), ty.clone()))
             }
@@ -367,7 +316,7 @@ pub(super) fn no_overlap(
                 || decl
                     .properties
                     .get(name)
-                    .is_some_and(|prop| prop.through.is_none() && is_key_type(&prop.ty));
+                    .is_some_and(|prop| is_key_type(&prop.ty));
             if !known || !partitions.insert(name) {
                 return Err(CompileError::new(
                     "NORN-V2-OVERLAP",
@@ -398,10 +347,59 @@ pub(super) fn no_overlap(
     })
 }
 
+fn fits_core_decimal_at_scale(text: &str, target_scale: u8) -> bool {
+    const MAX_MANTISSA: i128 = 79_228_162_514_264_337_593_543_950_335;
+    if target_scale > 28 {
+        return false;
+    }
+    let text = text.trim();
+    let (negative, rest) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
+    let (whole, raw_frac) = rest.split_once('.').unwrap_or((rest, ""));
+    let frac = raw_frac.trim_end_matches('0');
+    let Ok(frac_len) = u8::try_from(frac.len()) else {
+        return false;
+    };
+    let Some(pad) = target_scale.checked_sub(frac_len) else {
+        return false;
+    };
+    let mut mag: i128 = 0;
+    for ch in whole.bytes().chain(frac.bytes()) {
+        if !ch.is_ascii_digit() {
+            return false;
+        }
+        let Some(digit) = ch.checked_sub(b'0') else {
+            return false;
+        };
+        let Some(next) = mag
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(i128::from(digit)))
+        else {
+            return false;
+        };
+        mag = next;
+    }
+    for _ in 0..pad {
+        let Some(next) = mag.checked_mul(10) else {
+            return false;
+        };
+        mag = next;
+    }
+    let Some(signed) = (if negative {
+        mag.checked_neg()
+    } else {
+        Some(mag)
+    }) else {
+        return false;
+    };
+    (-MAX_MANTISSA..=MAX_MANTISSA).contains(&signed)
+}
+
 fn decimal_narrows(own: &norn_ir::v2::ty::DecimalTy, wider: &norn_ir::v2::ty::DecimalTy) -> bool {
     own.scale <= wider.scale
         && norn_ir::Rounding::effective(own.rounding)
             == norn_ir::Rounding::effective(wider.rounding)
+        && fits_core_decimal_at_scale(own.lo.as_str(), wider.scale)
+        && fits_core_decimal_at_scale(own.hi.as_str(), wider.scale)
         && norn_ir::Decimal::parse(own.lo.as_str())
             .ok()
             .zip(norn_ir::Decimal::parse(wider.lo.as_str()).ok())
@@ -412,7 +410,7 @@ fn decimal_narrows(own: &norn_ir::v2::ty::DecimalTy, wider: &norn_ir::v2::ty::De
             .is_some_and(|(o, w)| o <= w)
 }
 
-fn narrows(own: &CoreType, inherited: &CoreType) -> bool {
+pub(super) fn narrows(own: &CoreType, inherited: &CoreType) -> bool {
     match (own, inherited) {
         (CoreType::Enum { values }, CoreType::Enum { values: wider }) => values.is_subset(wider),
         (CoreType::Int(own), CoreType::Int(wider)) => wider.lo <= own.lo && own.hi <= wider.hi,
@@ -441,7 +439,6 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         && (inherited.contract.additivity.is_undeclared()
             || own.contract.additivity == inherited.contract.additivity)
         && inherited.prose == own.prose
-        && inherited.through == own.through
         && inherited.snapshot == own.snapshot
 }
 

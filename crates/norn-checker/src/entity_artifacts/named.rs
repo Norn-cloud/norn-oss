@@ -287,11 +287,17 @@ fn exact(
     scale: u64,
     rounding: Option<norn_ir::Rounding>,
 ) -> bool {
+    let Ok(target_scale) = u8::try_from(scale) else {
+        return false;
+    };
     u64::from(spec.scale) <= scale
         && norn_ir::Rounding::effective(rounding) == norn_ir::Rounding::effective(spec.rounding)
         && norn_core::Abs::of(&CoreType::Decimal(Box::new(spec.clone()))).is_ok()
         && [&spec.lo, &spec.hi].into_iter().all(|bound| {
             norn_ir::Decimal::parse(bound.as_str())
                 .is_ok_and(|value| property.check_runtime_value(&value.into()).is_ok())
+                && norn_core::Dec::parse(bound.as_str())
+                    .and_then(|d| norn_core::persisted::rescale(d, target_scale))
+                    .is_some()
         })
 }

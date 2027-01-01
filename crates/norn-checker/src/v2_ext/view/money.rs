@@ -61,8 +61,12 @@ fn fixed_currencies(view: &ViewIrV2) -> BTreeMap<ViewPath, BTreeSet<&str>> {
 fn collect_rule_equalities(
     rule: &RulePayloadV3,
     object_type: &norn_ir::ObjectTypeName,
+    is_law: bool,
     edges: &mut BTreeMap<ViewPath, BTreeSet<ViewPath>>,
 ) {
+    if is_law && rule.on_unknown.effective() != norn_ir::v2::closure::UnknownPolicy::Refuse {
+        return;
+    }
     let [row] = rule.slice.as_slice() else {
         return;
     };
@@ -90,6 +94,7 @@ fn collect_rule_equalities(
                 (ops.get(lhs).copied(), ops.get(rhs).copied())
             && left.alias == row.name
             && right.alias == row.name
+            && (!is_law || (left.hops.len() <= 1 && right.hops.len() <= 1))
         {
             let a = ViewPath {
                 hops: left.hops.clone(),
@@ -113,10 +118,10 @@ fn path_equivalences(
 ) -> BTreeMap<ViewPath, BTreeSet<ViewPath>> {
     let mut edges = BTreeMap::new();
     if let Some(filter) = &view.filter {
-        collect_rule_equalities(filter, &view.from, &mut edges);
+        collect_rule_equalities(filter, &view.from, false, &mut edges);
     }
     for law in laws {
-        collect_rule_equalities(law, &view.from, &mut edges);
+        collect_rule_equalities(law, &view.from, true, &mut edges);
     }
     edges
 }
@@ -199,9 +204,12 @@ impl<'a> Labels<'a> {
     }
 
     fn covers_currency(&self, column: Option<&str>, path: &ViewPath) -> bool {
-        equivalent_paths(&self.equivalences, path)
-            .iter()
-            .any(|eq| self.fixed_currencies.contains_key(eq) || self.includes(column, eq))
+        equivalent_paths(&self.equivalences, path).iter().any(|eq| {
+            self.fixed_currencies
+                .get(eq)
+                .is_some_and(|codes| codes.len() == 1)
+                || self.includes(column, eq)
+        })
     }
 
     fn includes_or_equiv(&self, column: Option<&str>, path: &ViewPath) -> bool {
@@ -614,11 +622,55 @@ fn linked_fixed_currency_and_path_equality_cover_currency_source() {
     }))
     .unwrap();
 
-    norn_testkit::finite::check_property([0_u8, 1, 2], |case| {
+    let approval_law: RulePayloadV3 = serde_json::from_value(json!({
+        "ruleId": "demo.row.approval_ccy",
+        "ruleVersion": "3",
+        "onUnknown": "require_approval",
+        "params": {},
+        "output": {"kind": "bool"},
+        "slice": [{"name": "self", "objectType": "demo.Row", "key": "triggerObject"}],
+        "program": {
+            "params": [],
+            "body": {
+                "lets": [
+                    {"id": 0, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "self", "property": "currency"}}},
+                    {"id": 1, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "self", "hops": ["folder"], "property": "currency"}}},
+                    {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1}}
+                ],
+                "result": 2
+            }
+        }
+    }))
+    .unwrap();
+    let two_hop_law: RulePayloadV3 = serde_json::from_value(json!({
+        "ruleId": "demo.row.two_hop_ccy",
+        "ruleVersion": "3",
+        "params": {},
+        "output": {"kind": "bool"},
+        "slice": [{"name": "self", "objectType": "demo.Row", "key": "triggerObject"}],
+        "program": {
+            "params": [],
+            "body": {
+                "lets": [
+                    {"id": 0, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "self", "property": "currency"}}},
+                    {"id": 1, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "self", "hops": ["folder", "holder"], "property": "currency"}}},
+                    {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1}}
+                ],
+                "result": 2
+            }
+        }
+    }))
+    .unwrap();
+    let two_hop_path = ViewPath {
+        hops: vec![LinkId("folder".to_owned()), LinkId("holder".to_owned())],
+        property: PropertyId("currency".to_owned()),
+    };
+
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4], |case| {
         let mut view: ViewIrV2 = serde_json::from_value(json!({
             "viewId": "demo.totals",
             "from": "demo.Row",
-            "groupBy": if case == 2 { json!(["currency"]) } else { json!([]) },
+            "groupBy": if case >= 2 { json!(["currency"]) } else { json!([]) },
             "select": [
                 {"name": "currency", "ty": {"kind": "currency"}, "value": {"kind": "field", "path": {"hops": [], "property": "currency"}}},
                 {"name": "total", "ty": {"kind": "int", "lo": 0, "hi": 1000}, "value": {"kind": "aggregate", "fun": "sum", "path": {"hops": [], "property": "amount"}}}
@@ -630,15 +682,22 @@ fn linked_fixed_currency_and_path_equality_cover_currency_source() {
         if case == 1 {
             view.filter = Some(fixed_filter.clone());
         }
-        let laws: Vec<&RulePayloadV3> = if case == 2 { vec![&eq_law] } else { Vec::new() };
+        let laws: Vec<&RulePayloadV3> = match case {
+            2 => vec![&eq_law],
+            3 => vec![&approval_law],
+            4 => vec![&two_hop_law],
+            _ => Vec::new(),
+        };
         let labels = Labels::new(&view, &laws);
         match case {
             0 => assert!(!labels.covers_currency(Some("total"), &inv_path)),
             1 => assert!(labels.covers_currency(Some("total"), &inv_path)),
-            _ => {
+            2 => {
                 assert!(labels.covers_currency(Some("total"), &inv_path));
                 assert!(labels.covers_currency(Some("total"), &own_path));
             }
+            3 => assert!(!labels.covers_currency(Some("total"), &inv_path)),
+            _ => assert!(!labels.covers_currency(Some("total"), &two_hop_path)),
         }
     });
 }

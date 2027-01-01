@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::envelope::EXTENSION_KEY;
 use super::model::{
     InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl, OwnedRowsDecl,
-    PropertyContract, PropertyDecl,
+    PropertyContract, PropertyDecl, ThroughDecl,
 };
 
 #[cfg(test)]
@@ -34,10 +34,10 @@ pub struct BaseObjectSchema {
     pub implements: Vec<InterfaceName>,
     #[serde(default)]
     pub consumption: ConsumptionMode,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub immutable: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyDecl>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub through: BTreeMap<String, ThroughDecl>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, LinkDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -61,8 +61,8 @@ impl BaseObjectSchema {
             concept_id: self.concept_id.clone(),
             implements: self.implements.clone(),
             consumption: self.consumption,
-            immutable: self.immutable,
             properties: self.properties.clone(),
+            through: self.through.clone(),
             links: self.links.clone(),
             lifecycle: self.lifecycle.clone(),
             markings: self.markings.clone(),
@@ -167,9 +167,6 @@ fn parse_base_object(
         }
         let mut schema = parse_v2_extension_object(v2, invariants, catalog)?;
         schema.concept_id = concept_id;
-        if obj.get("immutable").and_then(Value::as_bool) == Some(true) {
-            schema.immutable = true;
-        }
         for property in obj
             .get("properties")
             .and_then(Value::as_array)
@@ -214,10 +211,6 @@ fn parse_base_object(
         .get("consumption")
         .and_then(|v| serde_json::from_value::<ConsumptionMode>(v.clone()).ok())
         .unwrap_or_default();
-    let immutable = obj
-        .get("immutable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let markings = string_list(obj.get("markings"))
         .into_iter()
         .map(MarkingId)
@@ -232,8 +225,8 @@ fn parse_base_object(
         extends,
         implements,
         consumption,
-        immutable,
         properties,
+        through: BTreeMap::new(),
         links,
         markings,
         lifecycle,
@@ -262,15 +255,15 @@ fn parse_v2_extension_object(
         .get("consumption")
         .and_then(|v| serde_json::from_value::<ConsumptionMode>(v.clone()).ok())
         .unwrap_or_default();
-    let immutable = v2
-        .get("immutable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let markings = string_list(v2.get("markings"))
         .into_iter()
         .map(MarkingId)
         .collect();
     let properties = parse_v2_properties(v2, catalog)?;
+    let through = match v2.get("through") {
+        Some(raw) => serde_json::from_value::<BTreeMap<String, ThroughDecl>>(raw.clone()).ok()?,
+        None => BTreeMap::new(),
+    };
     let mut links = BTreeMap::new();
     if let Some(map) = v2.get("links").and_then(Value::as_object) {
         for (id, link) in map {
@@ -303,18 +296,10 @@ fn parse_v2_extension_object(
             return None;
         }
         let endings = super::lifecycle::parse_json_endings(lc.get("endings"), Some(&allowed))?;
-        let immutable = string_list(lc.get("immutable"));
-        if immutable
-            .iter()
-            .any(|state| !BTreeSet::contains(&allowed, state.as_str()))
-        {
-            return None;
-        }
         Some(LifecycleDecl {
             states,
             initial,
             endings,
-            immutable,
         })
     });
     let unique = v2
@@ -339,8 +324,8 @@ fn parse_v2_extension_object(
         extends,
         implements,
         consumption,
-        immutable,
         properties,
+        through,
         links,
         markings,
         lifecycle,
@@ -381,6 +366,10 @@ fn parse_v2_properties(
         } else {
             PropertyContract::default()
         };
+        let snapshot = match prop.get("snapshot") {
+            Some(raw) => Some(serde_json::from_value(raw.clone()).ok()?),
+            None => None,
+        };
         properties.insert(
             id.clone(),
             PropertyDecl {
@@ -392,12 +381,7 @@ fn parse_v2_properties(
                     .get("createOnly")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                through: prop
-                    .get("through")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
-                snapshot: prop
-                    .get("snapshot")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                snapshot,
             },
         );
     }
@@ -437,7 +421,6 @@ fn parse_entity_properties(
                     .get("immutableAfterCreate")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                through: None,
                 snapshot: None,
             },
         );
@@ -712,15 +695,10 @@ fn parse_entity_lifecycle(raw: Option<&Value>) -> Option<LifecycleDecl> {
     for entry in &endings {
         states.insert(entry.state.clone());
     }
-    let immutable = string_list(lc.get("immutable"));
-    for state in &immutable {
-        states.insert(state.clone());
-    }
     Some(LifecycleDecl {
         states: states.into_iter().collect(),
         initial,
         endings,
-        immutable,
     })
 }
 
@@ -830,6 +808,9 @@ fn resolve_one(
             schema.properties.insert(id, prop);
         }
     }
+    for (id, through) in parent.through {
+        schema.through.entry(id).or_insert(through);
+    }
     for (id, link) in parent.links {
         schema.links.entry(id).or_insert(link);
     }
@@ -854,9 +835,6 @@ fn resolve_one(
     }
     if consumption_rank(parent.consumption) > consumption_rank(schema.consumption) {
         schema.consumption = parent.consumption;
-    }
-    if parent.immutable {
-        schema.immutable = true;
     }
     if !parent.unique.is_empty() {
         let mut seen_unique: BTreeSet<Vec<PropertyId>> = BTreeSet::new();

@@ -21,7 +21,7 @@ export const tagBranch = Norn.action(ops, {
   refusal: [BadCode],
   decide: (ctx) => ({
     refuse: [Norn.refuseIf(ctx.unit.unit_code === E.text(""), BadCode)],
-    write: { branch: { region: ctx.unit.parent.display_name } },
+    write: { branch: { region: E.orElse(ctx.unit.parent.display_name, ctx.unit.display_name) } },
   }),
 })
 
