@@ -657,10 +657,10 @@ fn with_items(owner: &str, hidden: bool) -> Vec<Value> {
 #[test]
 fn replaced_rows_do_not_tell_what_a_law_reaches_from_them_or_their_owner() -> TestResult {
     let limits = [(false, None), (true, None), (false, Some(SAFE))];
-    let domain = [CRATE, BIN]
+    let domain = [(CRATE, true), (BIN, true), (BIN, false)]
         .into_iter()
-        .flat_map(|owner| limits.map(|(hidden, unread)| (owner, hidden, unread)));
-    check_oracle(domain, |(owner, hidden, unread)| {
+        .flat_map(|case| limits.map(|(hidden, unread)| (case, hidden, unread)));
+    check_oracle(domain, |((owner, held), hidden, unread)| {
         let definitions = with_items(owner, hidden);
         let policy = policy_of(&definitions)?;
         let mut action = saving(1, true)?;
@@ -689,16 +689,16 @@ fn replaced_rows_do_not_tell_what_a_law_reaches_from_them_or_their_owner() -> Te
                 let holder = if owner == BIN { "bin" } else { "crate" };
                 more.1.push(add_link(owner, "item", holder, "item"));
             }
-            let mut cell = stocked_with(&definitions, true, more)?;
+            let mut cell = stocked_with(&definitions, held, more)?;
             answers.push(commit_as(&mut cell, &caller, &action, &given)?);
         }
-        let case = format!("{owner} {hidden} {unread:?} {answers:?}");
-        if owner == BIN {
-            assert!(answers.iter().all(Result::is_ok), "{case}");
-        } else if hidden || unread.is_some() {
+        let case = format!("{owner} {held} {hidden} {unread:?} {answers:?}");
+        if hidden || unread.is_some() {
             answers.dedup();
             assert_eq!(answers.len(), 1, "{case}");
             assert!(answers.iter().all(Result::is_err), "{case}");
+        } else if owner == BIN && held {
+            assert!(answers.iter().all(Result::is_ok), "{case}");
         } else {
             let told: Vec<_> = answers.iter().skip(1).map(Result::is_ok).collect();
             assert_eq!(told, [true, false, true, false], "{case}");
