@@ -400,9 +400,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
     }
 }
 
-fn name_of(world: &str, key: &str) -> Result<Vec<u8>, CellError> {
-    let digest = Sha256::digest(canonical_json(&(world, key))?);
-    Ok(digest.iter().copied().take(NAME_BYTES).collect())
+fn name_of(world: &str, key: &str) -> Vec<u8> {
+    let mut digest = Sha256::new();
+    digest.update(Sha256::digest(world));
+    digest.update(key);
+    let digest = digest.finalize();
+    digest.iter().copied().take(NAME_BYTES).collect()
 }
 
 pub(crate) fn no_name_is_lost(
@@ -414,7 +417,7 @@ pub(crate) fn no_name_is_lost(
         &format!(
             r#"SELECT COUNT(*) FROM "{NAME}" AS n LEFT JOIN "{VERSIONS}" AS v ON v."subject"=n."subject" WHERE n."name"=?1 AND (v."world" IS NOT ?2 OR v."id" IS NOT ?3 OR v."root_type" IS NOT (SELECT o."name" FROM "{TABLE}" AS r JOIN "{ROOT}" AS o ON o."id"=r."root" WHERE r."subject"=n."subject" AND r."version"=1))"#
         ),
-        params_ref![name_of(world, key)?, world, key],
+        params_ref![name_of(world, key), world, key],
         |row| row.get::<i64>(0),
     )?;
     if crate::history_selection::decode_high_water(lost, 0) == Some(0) {
@@ -437,7 +440,7 @@ pub(crate) fn keep_name(
         &format!(
             r#"INSERT INTO "{NAME}" ("name","subject") SELECT ?1,"subject" FROM "{VERSIONS}" WHERE "world"=?2 AND "root_type"=?3 AND "id"=?4"#
         ),
-        params_ref![name_of(world, key)?, world, root, key],
+        params_ref![name_of(world, key), world, root, key],
     )
 }
 

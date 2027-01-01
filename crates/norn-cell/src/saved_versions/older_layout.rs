@@ -4,6 +4,7 @@ use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use norn_ir::canonical::nfc;
 use serde::Deserialize;
 
 use rusqlite::{Connection, OpenFlags, Rows, Statement};
@@ -570,29 +571,27 @@ fn older(engine: &NativeEngine, place: i64) -> Result<Older, CellError> {
         r#"SELECT "world","root_type","object_type","id","version","commit_seq","snapshot","hash",octet_length("snapshot")+octet_length("hash") FROM "{OLD_HISTORY}" WHERE rowid=?1"#
     );
     let found = engine.query_optional_ref(&sql, params_ref![place], |row| {
-        let snapshot: FactSnapshot =
+        let mut snapshot: FactSnapshot =
             serde_json::from_str(&decode_payload(engine, row.get_ref(6)?)?)
                 .map_err(|_err| unproven_snapshot())?;
         let root = crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage);
         if root != Some(snapshot.root_type.as_str()) {
             return Err(unproven_snapshot());
         }
-        let named = [
-            &snapshot.world,
-            &snapshot.root_type,
-            &snapshot.object_type,
-            &snapshot.key,
-        ];
+        let named = [&snapshot.world, &snapshot.root_type, &snapshot.object_type];
         for (at, name) in named.into_iter().enumerate() {
             if row.get::<String>(at)? != *name {
                 return Err(unproven_snapshot());
             }
         }
-        let hash: String = row.get(7)?;
-        if to_u64(row.get(4)?, "fact version")? != snapshot.version || hash_json(&snapshot)? != hash
+        let (key, hash): (String, String) = (row.get(3)?, row.get(7)?);
+        if nfc(&key) != snapshot.key
+            || to_u64(row.get(4)?, "fact version")? != snapshot.version
+            || hash_json(&snapshot)? != hash
         {
             return Err(unproven_snapshot());
         }
+        snapshot.key = key;
         Ok(Older {
             world: snapshot.world.clone(),
             commit_seq: row.get(5)?,
@@ -732,6 +731,8 @@ fn older_commit(
 }
 
 fn as_listed(body: &ReceiptBody, versions: &[Older]) -> Result<(), CellError> {
+    let keys = versions.iter().map(|version| nfc(&version.snapshot.key));
+    let keys = keys.collect::<Vec<_>>();
     let mut listed: BTreeMap<_, _> = body
         .written
         .iter()
@@ -740,13 +741,9 @@ fn as_listed(body: &ReceiptBody, versions: &[Older]) -> Result<(), CellError> {
             Some((place, row.snapshot_sha256.as_deref()?))
         })
         .collect();
-    for version in versions {
+    for (version, key) in versions.iter().zip(&keys) {
         let saved = &version.snapshot;
-        let place = (
-            saved.object_type.as_str(),
-            saved.key.as_str(),
-            saved.version,
-        );
+        let place = (saved.object_type.as_str(), key.as_str(), saved.version);
         if saved.world != body.world || listed.remove(&place) != Some(version.hash.as_str()) {
             return Err(lost(
                 body.commit_seq,
@@ -794,12 +791,13 @@ fn move_commit(
 
 fn written_in(old: &Older, writes: &[FactWriteRow]) -> Option<(usize, Option<Rest>)> {
     let saved = old.snapshot.values.as_ref()?;
+    let key = nfc(&old.snapshot.key);
     let mut found = None;
     for (place, write) in writes.iter().enumerate() {
         let FactWriteRow::Put { values, .. } = write else {
             continue;
         };
-        if write.target() != (&old.snapshot.object_type, &old.snapshot.key) {
+        if write.target() != (&old.snapshot.object_type, &key) {
             continue;
         }
         let rest = Rest::between(values, saved);

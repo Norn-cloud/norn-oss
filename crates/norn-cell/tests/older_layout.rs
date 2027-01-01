@@ -543,6 +543,39 @@ fn a_store_with_a_damaged_older_history_is_not_converted() {
     });
 }
 
+fn an_older_id_is_kept_as_it_was_given(tc: &TestCase) -> Outcome<()> {
+    let folder = tempfile::tempdir()?;
+    let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), true)?;
+    desk.install()?;
+    let many = *[4, 65].get(draw(tc, 0..2_usize)).ok_or("a size")?;
+    for body in ["seed", "sent"] {
+        let rows = (0..many).map(|record| desk.record(record, body)).collect();
+        let batch = desk.batch(rows);
+        let _written = desk.store()?.commit(&batch)?;
+    }
+    let _charges = as_before(&mut desk, STORAGE_VERSION, draw(tc, 1..4_u64))?;
+    let ids = r#"SELECT "id", "version" FROM "_norn_version" ORDER BY rowid"#;
+    let engine = NativeEngine::configured(rusqlite::Connection::open(&desk.path)?)?;
+    for table in ["_norn_version", "_norn_fact_values"] {
+        let sql = format!(r#"UPDATE "{table}" SET "id" = replace("id", ?1, ?2)"#);
+        engine.execute(&sql, &["\u{e9}".into(), "e\u{301}".into()])?;
+    }
+    let given = engine.query(ids, &[])?;
+    drop(engine);
+    let converted = convert_store(&desk.path)?;
+    assert_eq!(converted.versions, u64::try_from(many)?.saturating_mul(2));
+    let engine = NativeEngine::open_read_only(&desk.path)?;
+    assert_eq!(engine.query(ids, &[])?, given);
+    Ok(())
+}
+
+#[test]
+fn a_converted_store_keeps_ids_in_either_text_form() {
+    assert_hegel(4, |tc| {
+        an_older_id_is_kept_as_it_was_given(&tc).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
 fn a_long_commit_keeps_its_versions_whole(tc: &TestCase) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), true)?;
