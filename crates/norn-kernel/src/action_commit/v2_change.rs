@@ -83,17 +83,11 @@ pub(super) fn read_by_changes<'n, X>(
 ) -> Result<Vec<ReadPath>, Refused<X>> {
     let rules = rules_of(catalog, &row.key.object_type)?;
     let written: BTreeSet<&str> = written.map(String::as_str).collect();
-    let plain = written
-        .iter()
-        .any(|property| rules.lifecycle(property).is_none());
-    let starts = written.iter().any(|property| {
-        rules.is_lifecycle(property)
-            && stored_state(catalog, row, (row.state.carried(), property)).is_none()
-    });
-    let read = rules.lifecycles().filter(|lifecycle| {
+    let decides = |lifecycle: &&Lifecycle| {
         written.contains(lifecycle.property.as_str())
-            || (plain || starts) && !lifecycle.immutable.is_empty()
-    });
+            || !written.is_empty() && !lifecycle.immutable.is_empty()
+    };
+    let read = rules.lifecycles().filter(decides);
     Ok(read
         .map(|lifecycle| ReadPath {
             alias: row.name.clone(),
