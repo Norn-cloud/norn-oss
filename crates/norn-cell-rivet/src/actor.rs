@@ -352,11 +352,7 @@ impl CellActor {
                 Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
             }
         };
-        let signed_in = actor.as_ref().filter(|actor| actor.verified);
-        let Some(place) = self
-            .cell
-            .enter(signed_in.map(|actor| actor.user_id.as_str()))
-        else {
+        let Some(place) = self.cell.enter(actor.as_ref()) else {
             return overloaded_response("too many requests are waiting").into();
         };
         let scope_for_alarm = scope.clone();

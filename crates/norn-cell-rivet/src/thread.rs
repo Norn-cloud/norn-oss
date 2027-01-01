@@ -1,11 +1,11 @@
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use norn_api::CellRuntime;
 use norn_api::http_server::PrincipalResolver;
 #[doc = "`pub use norn_api::store_share::CellGone`"]
 pub use norn_api::store_share::CellGone;
 use norn_api::store_share::{Announced, Gate, Kept, Line, News, Place, Turned, Workers};
+use norn_api::{CellRuntime, LocalActor};
 use norn_cell::engine::SqlEngine as _;
 use norn_cell::{CheckedHistories, CheckedHistory, ProofStep};
 use rivetkit::SqliteDb;
@@ -239,8 +239,10 @@ impl CellThread {
         self.line.call(f, then).await
     }
 
-    pub(crate) fn enter(&self, person: Option<&str>) -> Option<Place> {
-        self.gate.enter(person)
+    pub(crate) fn enter(&self, actor: Option<&LocalActor>) -> Option<Place> {
+        let signed_in = actor.filter(|actor| actor.verified);
+        self.gate
+            .enter(signed_in.map(|actor| actor.user_id.as_str()))
     }
 
     #[doc = "`pub async fn call_announced<T: Send + 'static>(&self, f: impl FnOnce(&mut Slot) -> T + Send + 'static) -> Result<T, CellGone>`\n\n# Errors\n\n`Result<T, CellGone>`"]
