@@ -305,7 +305,18 @@ fn lower_core_op_dag(
                     }
                     _ => Err("a number where a Boolean was expected".to_owned()),
                 },
-                BinOp::Mul | BinOp::Min | BinOp::Max | BinOp::TryMul | BinOp::NearestQuotients => {
+                BinOp::Mul | BinOp::TryMul => match (left, right) {
+                    (LinearVal::Num(l), LinearVal::Num(r)) if l.terms.is_empty() => {
+                        let factor = unscaled_const(l.constant, scope.factor)?;
+                        Ok(LinearVal::Num(r.scale(factor)?))
+                    }
+                    (LinearVal::Num(l), LinearVal::Num(r)) if r.terms.is_empty() => {
+                        let factor = unscaled_const(r.constant, scope.factor)?;
+                        Ok(LinearVal::Num(l.scale(factor)?))
+                    }
+                    _ => Err("nonlinear multiplication in linear CoreProgram fragment".to_owned()),
+                },
+                BinOp::Min | BinOp::Max | BinOp::NearestQuotients => {
                     Err("unsupported binary op in linear CoreProgram fragment".to_owned())
                 }
             }
@@ -340,6 +351,17 @@ fn lower_core_op_dag(
         | Op::List { .. }
         | Op::Field { .. }
         | Op::ReadSetting { .. } => Err("unsupported CoreProgram op in linear fragment".to_owned()),
+    }
+}
+
+fn unscaled_const(value: i128, factor: i128) -> Result<i128, String> {
+    if factor == 1 {
+        return Ok(value);
+    }
+    if value.checked_rem(factor) == Some(0) {
+        value.checked_div(factor).ok_or_else(overflow)
+    } else {
+        Err("fractional constant multiplication in linear CoreProgram fragment".to_owned())
     }
 }
 

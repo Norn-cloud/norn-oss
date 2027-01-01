@@ -813,3 +813,160 @@ fn a_rule_keeps_its_report_when_it_uses_a_time() {
         assert!(outcome.is_ok(), "{outcome:?}");
     });
 }
+
+#[test]
+fn safe_timer_transition_constant_mul_minmax_and_houdini_strengthening_prove_unbounded() -> Test {
+    let mut with_safe_timer = model(&[]);
+    with_safe_timer
+        .first_mut()
+        .and_then(|entry| entry.pointer_mut("/payload/objectType/lifecycles/0/transitions"))
+        .and_then(Value::as_array_mut)
+        .ok_or("missing transitions")?
+        .push(json!({
+            "id": "expire",
+            "from": ["draft"],
+            "to": "void",
+            "trigger": {"kind": "timer", "millis": "60000"}
+        }));
+    let timer_report = prove(&with_safe_timer, &[], None)?;
+    assert!(timer_report.certificate(ENTRY, LOCKED).is_some());
+    assert!(timer_report.certificate(ENTRY, BALANCED).is_some());
+
+    fn int_ty() -> Value {
+        json!({"kind":"int","lo":-1000000,"hi":1000000})
+    }
+    fn nonneg_int() -> Value {
+        json!({"kind":"int","lo":0,"hi":1000000})
+    }
+    let vault_rule = |id: &str, build: fn(&mut Code) -> usize| {
+        let mut code = Code::default();
+        let result = build(&mut code);
+        let named: serde_json::Map<String, Value> = code
+            .params
+            .iter()
+            .map(|(name, ty)| ((*name).to_owned(), ty.clone()))
+            .collect();
+        let listed: Vec<Value> = code
+            .params
+            .iter()
+            .map(|(name, ty)| json!({"name":name,"ty":ty}))
+            .collect();
+        json!({
+            "ruleId": id, "ruleVersion": "3", "params": named, "output": flag(),
+            "slice": [{"name":"entry","objectType":"books.Vault","key":"triggerObject"}],
+            "program": {"params": listed, "body": {"lets": code.lets, "result": result}}
+        })
+    };
+    let vault_write = |property: &str, ty: &Value, build: fn(&mut Code) -> usize| {
+        let mut code = Code::default();
+        let result = build(&mut code);
+        let named: serde_json::Map<String, Value> = code
+            .params
+            .iter()
+            .map(|(name, ty)| ((*name).to_owned(), ty.clone()))
+            .collect();
+        let listed: Vec<Value> = code
+            .params
+            .iter()
+            .map(|(name, ty)| json!({"name":name,"ty":ty}))
+            .collect();
+        json!({
+            "binding":"entry", "objectType":"books.Vault", "property":property,
+            "rule": {
+                "ruleId": format!("books.vault.write.{property}"), "ruleVersion": "3",
+                "params": named, "output": ty,
+                "slice": [{"name":"entry","objectType":"books.Vault","key":"triggerObject"}],
+                "program": {"params": listed, "body": {"lets": code.lets, "result": result}}
+            }
+        })
+    };
+    let vault_action = |name: &str, mode: &str, writes: &[Value]| {
+        envelope(
+            "action",
+            name,
+            &json!({"actionId": format!("books.{name}"), "extensions": {"norn.v2/1.0.0": {"action": {
+                "contract": {
+                    "actionId": format!("books.{name}"),
+                    "bindings": [{"name":"entry","objectType":"books.Vault","mode":mode}]
+                },
+                "preconditions": [],
+                "writes": writes
+            }}}}),
+        )
+    };
+    let vault_entity = envelope(
+        "entity",
+        "Vault",
+        &json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "books.Vault",
+                "properties": [
+                    {"name": "balance", "type": "int"},
+                    {"name": "escrow", "type": "int"}
+                ]
+            },
+            "extensions": {
+                "norn.v2/1.0.0": {
+                    "laws": [
+                        vault_rule("books.balance_nonneg", |code| {
+                            let bal = code.read("balance", &int_ty());
+                            let zero = code.push(&int_ty(), &json!({"kind":"const","value":{"kind":"int","value":0}}));
+                            code.bin("ge", bal, zero)
+                        }),
+                        vault_rule("books.escrow_nonneg", |code| {
+                            let esc = code.read("escrow", &int_ty());
+                            let zero = code.push(&int_ty(), &json!({"kind":"const","value":{"kind":"int","value":0}}));
+                            code.bin("ge", esc, zero)
+                        })
+                    ]
+                }
+            }
+        }),
+    );
+    let create_vault = vault_action(
+        "open_vault",
+        "produce",
+        &[
+            vault_write("balance", &nonneg_int(), |code| {
+                let init = code.input("init", &json!({"kind":"int","lo":0,"hi":500000}));
+                let two = code.push(&json!({"kind":"int","lo":2,"hi":2}), &json!({"kind":"const","value":{"kind":"int","value":2}}));
+                code.push(&nonneg_int(), &json!({"kind":"bin","fun":"mul","lhs":init,"rhs":two}))
+            }),
+            vault_write("escrow", &nonneg_int(), |code| {
+                let raw = code.input("escrow", &int_ty());
+                let zero = code.push(&int_ty(), &json!({"kind":"const","value":{"kind":"int","value":0}}));
+                code.push(&nonneg_int(), &json!({"kind":"bin","fun":"max","lhs":raw,"rhs":zero}))
+            }),
+        ],
+    );
+    let refund_vault = vault_action(
+        "refund_vault",
+        "pin",
+        &[
+            vault_write("balance", &int_ty(), |code| {
+                let bal = code.read("balance", &int_ty());
+                let esc = code.read("escrow", &int_ty());
+                code.push(&int_ty(), &json!({"kind":"bin","fun":"add","lhs":bal,"rhs":esc}))
+            }),
+            vault_write("escrow", &nonneg_int(), |code| {
+                code.push(&nonneg_int(), &json!({"kind":"const","value":{"kind":"int","value":0}}))
+            }),
+        ],
+    );
+    let vault_set = vec![vault_entity, create_vault, refund_vault];
+    let vault_report = prove(&vault_set, &[], None)?;
+    assert!(
+        vault_report
+            .certificate("books.Vault.entity", "books.balance_nonneg")
+            .is_some(),
+        "Houdini strengthening should prove balance >= 0 using sibling escrow >= 0"
+    );
+    assert!(
+        vault_report
+            .certificate("books.Vault.entity", "books.escrow_nonneg")
+            .is_some(),
+        "escrow >= 0 proves via max(raw, 0)"
+    );
+    Ok(())
+}

@@ -24,6 +24,8 @@ pub(super) use writers::Pool;
 
 const MAX_ALIASES: usize = 4;
 const MAX_STEPS: usize = 64;
+const MAX_HOUDINI_ROUNDS: usize = 8;
+const MAX_HOUDINI_CANDIDATES: usize = 8;
 const STEP_BUDGET: u64 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +43,41 @@ struct Law {
     rule: RulePayloadV3,
     site: LawSite,
     fields: BTreeMap<PropertyId, CoreType>,
+    siblings: Vec<RulePayloadV3>,
+}
+
+struct HoudiniRound<'a, 'b> {
+    steps: &'a [Step<'b>],
+    timers: &'a [TimerStep<'b>],
+    writers: &'a Writers,
+    context: &'a GoalContext,
+    budget: &'a CertBudget,
+    solver: &'a mut dyn Solver,
+    fuel: &'a mut TurnFuel,
+    all_certs: &'a mut Vec<crate::residual_slicer::VerifiedCertificate>,
+    all_expected: &'a mut BTreeSet<[u8; 32]>,
+    identity_pairs: &'a mut Vec<(String, [u8; 32])>,
+}
+
+struct TimerStep<'a> {
+    property: &'a PropertyId,
+    transition_id: &'a str,
+    from: &'a [String],
+    to: &'a str,
+}
+
+impl TimerStep<'_> {
+    fn name(&self) -> String {
+        format!("timer/{}/{}", self.property.0, self.transition_id)
+    }
+
+    fn after(&self, property: &PropertyId) -> Slot {
+        if property == self.property {
+            Slot::After(property.clone())
+        } else {
+            Slot::Before(property.clone())
+        }
+    }
 }
 
 struct Step<'a> {
@@ -87,7 +124,18 @@ pub(super) fn certify(
         .map(|(path, ty)| (path.property.clone(), ty.clone()))
         .collect();
     let writers = Writers::collect(pool, entry.object_type.as_str())?;
-    Law { rule, site, fields }.induct(&writers, solver)
+    let siblings = pool
+        .sibling_laws(artifact, entry.object_type.as_str(), id)
+        .into_iter()
+        .take(MAX_HOUDINI_CANDIDATES)
+        .collect();
+    Law {
+        rule,
+        site,
+        fields,
+        siblings,
+    }
+    .induct(&writers, solver)
 }
 
 fn subsets(names: &[String]) -> Option<Vec<BTreeSet<&str>>> {
@@ -184,22 +232,96 @@ impl<'a> Step<'a> {
 }
 
 impl Law {
+    fn timer_steps<'a>(
+        fields: &BTreeMap<PropertyId, CoreType>,
+        writers: &'a Writers,
+    ) -> Option<Vec<TimerStep<'a>>> {
+        let governed = |lifecycle: &&Lifecycle| fields.contains_key(&lifecycle.property);
+        let inherited_triggered = writers
+            .inherited
+            .iter()
+            .filter(governed)
+            .flat_map(|lifecycle| &lifecycle.transitions)
+            .any(|transition| transition.trigger.is_some());
+        if inherited_triggered {
+            return None;
+        }
+        let mut timers = Vec::new();
+        for lifecycle in writers.lifecycles.iter().filter(governed) {
+            for transition in &lifecycle.transitions {
+                if transition.trigger.is_some() {
+                    timers.push(TimerStep {
+                        property: &lifecycle.property,
+                        transition_id: transition.id.0.as_str(),
+                        from: &transition.from,
+                        to: transition.to.as_str(),
+                    });
+                }
+            }
+        }
+        Some(timers)
+    }
+
+    fn timer_obligation(
+        target: &RulePayloadV3,
+        assumptions: &[&RulePayloadV3],
+        fields: &BTreeMap<PropertyId, CoreType>,
+        timer: &TimerStep<'_>,
+    ) -> Option<AdmittedCore> {
+        let mut weave = Weave::default();
+        let mut result = weave.rule(
+            target,
+            Some(&|path: &ReadPath| Some(timer.after(&path.property))),
+        )?;
+        for rule in assumptions {
+            let before = weave.rule(
+                rule,
+                Some(&|path: &ReadPath| Some(Slot::Before(path.property.clone()))),
+            )?;
+            result = weave.implies(before, result)?;
+        }
+        let ty = fields.get(timer.property)?;
+        let before_state = weave.slot(&Slot::Before(timer.property.clone()), ty)?;
+        if let Some(in_from) = member(&mut weave, before_state, timer.from.iter().map(String::as_str))
+        {
+            result = weave.implies(in_from, result)?;
+        }
+        let after_state = weave.slot(&Slot::After(timer.property.clone()), ty)?;
+        let to_label = weave.label(timer.to)?;
+        let eq_to = weave.bin(BinOp::Eq, after_state, to_label)?;
+        result = weave.implies(eq_to, result)?;
+        let (core, _) = weave.admit(result, STEP_BUDGET)?;
+        Some(core)
+    }
+
     fn induct(mut self, writers: &Writers, solver: &mut dyn Solver) -> Option<Verdict> {
-        let steps = self.steps(writers)?;
+        let steps = Self::steps_for(&self.fields, writers)?;
+        let timers = Self::timer_steps(&self.fields, writers)?;
         let mut fuel = TurnFuel::new(LAW_FUEL);
         let obligations = steps
-            .into_iter()
-            .map(|step| self.obligation(step, writers, &mut fuel))
+            .iter()
+            .map(|step| {
+                Self::obligation_with_fields(
+                    &self.rule,
+                    &[&self.rule],
+                    &self.fields,
+                    step,
+                    writers,
+                    &mut fuel,
+                )
+            })
             .collect::<Option<Vec<_>>>()?;
-        let identity: Vec<(String, &[u8; 32])> = obligations
+        let timer_cores = timers
+            .iter()
+            .map(|timer| Self::timer_obligation(&self.rule, &[&self.rule], &self.fields, timer))
+            .collect::<Option<Vec<_>>>()?;
+        let mut identity: Vec<(String, &[u8; 32])> = obligations
             .iter()
             .map(|obligation| (obligation.step.name(), obligation.core.digest()))
             .collect();
-        self.site.writer_set_digest = norn_canonical::digest_of(
-            norn_canonical::HashProfile::Norn1,
-            &("per-action-writers", identity),
-        )
-        .ok()?;
+        for (timer, core) in timers.iter().zip(&timer_cores) {
+            identity.push((timer.name(), core.digest()));
+        }
         let context = GoalContext::for_site(
             &self.site,
             self.site.semantics_version,
@@ -232,15 +354,189 @@ impl Law {
                 CoreProofOutcome::Unknown(_) => complete = false,
             }
         }
-        if !complete {
-            return None;
+        for core in &timer_cores {
+            match prove_core_program_metered(
+                core,
+                (&context, &budget),
+                Some(&mut *solver),
+                &mut expected,
+                &mut fuel,
+            ) {
+                CoreProofOutcome::Proved {
+                    certificates: found,
+                } => certificates.extend(found),
+                CoreProofOutcome::Refuted { .. } | CoreProofOutcome::Unknown(_) => {
+                    complete = false;
+                }
+            }
         }
-        self.site.expected_goals = expected;
-        LawCertificate::seal(self.site, certificates)
-            .map(|bundle| Verdict::Preserved(Box::new(bundle)))
+        if complete {
+            self.site.writer_set_digest = norn_canonical::digest_of(
+                norn_canonical::HashProfile::Norn1,
+                &("per-action-writers", identity),
+            )
+            .ok()?;
+            self.site.expected_goals = expected;
+            return LawCertificate::seal(self.site, certificates)
+                .map(|bundle| Verdict::Preserved(Box::new(bundle)));
+        }
+        self.induct_houdini(writers, solver)
     }
 
-    fn steps<'a>(&self, writers: &'a Writers) -> Option<Vec<Step<'a>>> {
+    fn check_houdini_candidate(
+        cand_rule: &RulePayloadV3,
+        active_rules: &[&RulePayloadV3],
+        combined_fields: &BTreeMap<PropertyId, CoreType>,
+        round: &mut HoudiniRound<'_, '_>,
+    ) -> bool {
+        for step in round.steps {
+            let Some(ob) = Self::obligation_with_fields(
+                cand_rule,
+                active_rules,
+                combined_fields,
+                step,
+                round.writers,
+                round.fuel,
+            ) else {
+                return false;
+            };
+            round.identity_pairs.push((
+                format!("{}::{}", cand_rule.rule_id, ob.step.name()),
+                *ob.core.digest(),
+            ));
+            match prove_core_program_metered(
+                &ob.core,
+                (round.context, round.budget),
+                Some(&mut *round.solver),
+                round.all_expected,
+                round.fuel,
+            ) {
+                CoreProofOutcome::Proved { certificates } => round.all_certs.extend(certificates),
+                CoreProofOutcome::Refuted { .. } | CoreProofOutcome::Unknown(_) => return false,
+            }
+        }
+        for timer in round.timers {
+            let Some(core) =
+                Self::timer_obligation(cand_rule, active_rules, combined_fields, timer)
+            else {
+                return false;
+            };
+            round.identity_pairs.push((
+                format!("{}::{}", cand_rule.rule_id, timer.name()),
+                *core.digest(),
+            ));
+            match prove_core_program_metered(
+                &core,
+                (round.context, round.budget),
+                Some(&mut *round.solver),
+                round.all_expected,
+                round.fuel,
+            ) {
+                CoreProofOutcome::Proved { certificates } => round.all_certs.extend(certificates),
+                CoreProofOutcome::Refuted { .. } | CoreProofOutcome::Unknown(_) => return false,
+            }
+        }
+        true
+    }
+
+    fn induct_houdini(mut self, writers: &Writers, solver: &mut dyn Solver) -> Option<Verdict> {
+        if self.siblings.is_empty() {
+            return None;
+        }
+        let mut candidates: Vec<(RulePayloadV3, BTreeMap<PropertyId, CoreType>)> =
+            vec![(self.rule.clone(), self.fields.clone())];
+        for sibling in &self.siblings {
+            let Ok(facts) = ProgramFacts::admit_rule(sibling, &env(&sibling.slice)) else {
+                continue;
+            };
+            let sib_fields: BTreeMap<PropertyId, CoreType> = facts
+                .admitted()
+                .read_types()
+                .iter()
+                .map(|(path, ty)| (path.property.clone(), ty.clone()))
+                .collect();
+            candidates.push((sibling.clone(), sib_fields));
+        }
+        if candidates.len() <= 1 {
+            return None;
+        }
+        let mut active: Vec<usize> = (0..candidates.len()).collect();
+        let budget = CertBudget::default();
+        for _round in 0..MAX_HOUDINI_ROUNDS {
+            let mut combined_fields = BTreeMap::new();
+            for &idx in &active {
+                if let Some((_, fields)) = candidates.get(idx) {
+                    for (k, v) in fields {
+                        combined_fields.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+            let steps = Self::steps_for(&combined_fields, writers)?;
+            let timers = Self::timer_steps(&combined_fields, writers)?;
+            let active_rules: Vec<&RulePayloadV3> = active
+                .iter()
+                .filter_map(|&idx| candidates.get(idx).map(|(r, _)| r))
+                .collect();
+            let mut fuel = TurnFuel::new(LAW_FUEL);
+            let mut next_active = Vec::with_capacity(active.len());
+            let mut all_certs = Vec::new();
+            let mut all_expected = BTreeSet::new();
+            let mut identity_pairs: Vec<(String, [u8; 32])> = Vec::new();
+            let context = GoalContext::for_site(
+                &self.site,
+                self.site.semantics_version,
+                self.site.arithmetic_scale,
+            );
+            let mut round_state = HoudiniRound {
+                steps: &steps,
+                timers: &timers,
+                writers,
+                context: &context,
+                budget: &budget,
+                solver,
+                fuel: &mut fuel,
+                all_certs: &mut all_certs,
+                all_expected: &mut all_expected,
+                identity_pairs: &mut identity_pairs,
+            };
+            for &cand_idx in &active {
+                let Some((cand_rule, _)) = candidates.get(cand_idx) else {
+                    continue;
+                };
+                if Self::check_houdini_candidate(
+                    cand_rule,
+                    &active_rules,
+                    &combined_fields,
+                    &mut round_state,
+                ) {
+                    next_active.push(cand_idx);
+                } else if cand_idx == 0 {
+                    return None;
+                }
+            }
+            if next_active.len() == active.len() {
+                let id_refs: Vec<(String, &[u8; 32])> = identity_pairs
+                    .iter()
+                    .map(|(name, digest)| (name.clone(), digest))
+                    .collect();
+                self.site.writer_set_digest = norn_canonical::digest_of(
+                    norn_canonical::HashProfile::Norn1,
+                    &("per-action-writers-houdini", id_refs),
+                )
+                .ok()?;
+                self.site.expected_goals = all_expected;
+                return LawCertificate::seal(self.site, all_certs)
+                    .map(|bundle| Verdict::Preserved(Box::new(bundle)));
+            }
+            active = next_active;
+        }
+        None
+    }
+
+    fn steps_for<'a>(
+        fields: &BTreeMap<PropertyId, CoreType>,
+        writers: &'a Writers,
+    ) -> Option<Vec<Step<'a>>> {
         let mut steps = Vec::new();
         for action in &writers.actions {
             for (created, names) in [(true, &action.created), (false, &action.updated)] {
@@ -249,17 +545,9 @@ impl Law {
                 }
             }
         }
-        let governed = |lifecycle: &&Lifecycle| self.fields.contains_key(&lifecycle.property);
-        let triggered = writers
-            .lifecycles
-            .iter()
-            .chain(&writers.inherited)
-            .filter(governed)
-            .flat_map(|lifecycle| &lifecycle.transitions)
-            .any(|transition| transition.trigger.is_some());
         let undefined = |step: &Step<'_>| {
             step.created
-                && self.fields.iter().any(|(property, field)| {
+                && fields.iter().any(|(property, field)| {
                     !step.writes.contains_key(property)
                         && !writers.lifecycles.iter().any(|lifecycle| {
                             lifecycle.property == *property && starts(lifecycle, field)
@@ -268,41 +556,43 @@ impl Law {
         };
         let escapes = |step: &Step<'_>| {
             step.writes.iter().any(|(property, rule)| {
-                self.fields
+                fields
                     .get(*property)
                     .is_some_and(|field| !fits(&rule.output, field))
             })
         };
-        (!triggered
-            && steps.len() <= MAX_STEPS
+        (steps.len() <= MAX_STEPS
             && steps.iter().any(|step| step.created)
             && !steps.iter().any(undefined)
             && !steps.iter().any(escapes))
         .then_some(steps)
     }
 
-    fn obligation<'a>(
-        &self,
-        step: Step<'a>,
+    fn obligation_with_fields<'a>(
+        target: &RulePayloadV3,
+        assumptions: &[&RulePayloadV3],
+        fields: &BTreeMap<PropertyId, CoreType>,
+        step: &Step<'a>,
         writers: &Writers,
         fuel: &mut TurnFuel,
     ) -> Option<Obligation<'a>> {
         let mut weave = Weave::default();
         let mut result = weave.rule(
-            &self.rule,
+            target,
             Some(&|path: &ReadPath| Some(step.after(&path.property))),
         )?;
         if !step.created {
-            let before = weave.rule(
-                &self.rule,
-                Some(&|path: &ReadPath| Some(Slot::Before(path.property.clone()))),
-            )?;
-            result = weave.implies(before, result)?;
+            for rule in assumptions {
+                let before = weave.rule(
+                    rule,
+                    Some(&|path: &ReadPath| Some(Slot::Before(path.property.clone()))),
+                )?;
+                result = weave.implies(before, result)?;
+            }
         }
-        for premise in self.premises(&step, writers) {
+        for premise in Self::premises_for(fields, step, writers) {
             let mut trial = weave.clone();
-            let Some(next) = self
-                .assume(&premise, &step, &mut trial)
+            let Some(next) = Self::assume_with(fields, &premise, step, &mut trial)
                 .and_then(|assumed| trial.implies(assumed, result))
             else {
                 continue;
@@ -317,21 +607,34 @@ impl Law {
             }
         }
         let (core, slots) = weave.admit(result, STEP_BUDGET)?;
-        Some(Obligation { step, core, slots })
+        Some(Obligation {
+            step: Step {
+                action: step.action,
+                created: step.created,
+                group: step.group.clone(),
+                writes: step.writes.clone(),
+            },
+            core,
+            slots,
+        })
     }
 
-    fn premises<'s>(&'s self, step: &'s Step<'_>, writers: &'s Writers) -> Vec<Premise<'s>> {
+    fn premises_for<'s>(
+        fields: &BTreeMap<PropertyId, CoreType>,
+        step: &'s Step<'_>,
+        writers: &'s Writers,
+    ) -> Vec<Premise<'s>> {
         let mut premises: Vec<_> = step
             .writes
             .iter()
-            .filter(|(property, _)| self.fields.contains_key(**property))
+            .filter(|(property, _)| fields.contains_key(**property))
             .map(|(property, rule)| Premise::Written(property, rule))
             .collect();
         if !step.created && premises.is_empty() {
             return premises;
         }
         for lifecycle in &writers.lifecycles {
-            if !self.fields.contains_key(&lifecycle.property) {
+            if !fields.contains_key(&lifecycle.property) {
                 continue;
             }
             if step.created {
@@ -355,12 +658,17 @@ impl Law {
         premises
     }
 
-    fn assume(&self, premise: &Premise<'_>, step: &Step<'_>, weave: &mut Weave) -> Option<ValueId> {
+    fn assume_with(
+        fields: &BTreeMap<PropertyId, CoreType>,
+        premise: &Premise<'_>,
+        step: &Step<'_>,
+        weave: &mut Weave,
+    ) -> Option<ValueId> {
         let read = |path: &ReadPath| step.read(path);
         match premise {
             Premise::Written(property, rule) => {
                 let value = weave.rule(rule, Some(&read))?;
-                let after = weave.slot(&step.after(property), self.fields.get(*property)?)?;
+                let after = weave.slot(&step.after(property), fields.get(*property)?)?;
                 weave.bin(BinOp::Eq, after, value)
             }
             Premise::Passed(guard) => {
@@ -370,14 +678,14 @@ impl Law {
             Premise::Starts(lifecycle) => {
                 let after = weave.slot(
                     &step.after(&lifecycle.property),
-                    self.fields.get(&lifecycle.property)?,
+                    fields.get(&lifecycle.property)?,
                 )?;
                 member(weave, after, lifecycle.initial.iter().map(String::as_str))
             }
             Premise::Moves(lifecycle, target) => {
                 let before = weave.slot(
                     &Slot::Before(lifecycle.property.clone()),
-                    self.fields.get(&lifecycle.property)?,
+                    fields.get(&lifecycle.property)?,
                 )?;
                 let sources: BTreeSet<&str> = lifecycle
                     .transitions
