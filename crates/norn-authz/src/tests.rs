@@ -312,6 +312,90 @@ mod pdp {
         r
     }
 
+    #[test]
+    fn reusing_entities_still_checks_the_current_request_and_grant() {
+        let first = pdp();
+        let second = pdp();
+        let allow = approve(&["approver"], true);
+        let mut memo = crate::RequestEntities::default();
+        let decide = |p: &Pdp,
+                      req: &AccessRequest,
+                      caps: &[&str],
+                      memo: Option<&mut crate::RequestEntities>| {
+            p.decide_with_direct_grant_using(
+                req,
+                "alice",
+                crate::ActorKind::User,
+                &scope(),
+                caps,
+                memo,
+            )
+        };
+        let caps = &["order.approve"];
+        crate::check_property(
+            [
+                "intruder",
+                "no mfa",
+                "order.read",
+                "no total",
+                "mfa string",
+                "biscuit",
+                "no scope",
+                "forged scope",
+                "other tenant",
+                "*subject",
+                "*capability",
+                "*action",
+            ],
+            |key| {
+                assert_eq!(
+                    decide(&first, &allow, caps, Some(&mut memo)),
+                    PdpDecision::Allow
+                );
+                let held = memo.identity().expect("built");
+                let changed = mutated(key);
+                assert_eq!(
+                    decide(&first, &changed, caps, Some(&mut memo)),
+                    first.explain(&changed).decision,
+                    "{key}"
+                );
+                if key == "no mfa" {
+                    assert_eq!(memo.identity(), Some(held));
+                }
+                assert_eq!(
+                    decide(&first, &allow, &[], Some(&mut memo)),
+                    PdpDecision::Deny(DenyReason::Capability)
+                );
+            },
+        );
+        memo.replace_scope(super::scope_key("other", Some("t1"), Some("prod")));
+        let wrong_scope = memo.identity();
+        assert_eq!(
+            decide(&first, &allow, caps, Some(&mut memo)),
+            PdpDecision::Allow
+        );
+        assert_ne!(memo.identity(), wrong_scope, "reused scope");
+        memo.replace_kinds(std::collections::BTreeSet::from(["owner"]));
+        let wrong_kinds = memo.identity();
+        assert_eq!(
+            decide(&first, &allow, caps, Some(&mut memo)),
+            PdpDecision::Allow
+        );
+        assert_ne!(memo.identity(), wrong_kinds, "reused kinds");
+        let mut moved = allow;
+        for (p, changed_schema) in [(&first, false), (&second, true)] {
+            let previous = memo.identity();
+            assert_eq!(decide(p, &moved, caps, Some(&mut memo)), p.decide(&moved));
+            if changed_schema {
+                assert_ne!(memo.identity(), previous, "reused schema");
+            }
+            let original = memo.identity();
+            moved.resource.id.push('x');
+            assert_eq!(decide(p, &moved, caps, Some(&mut memo)), p.decide(&moved));
+            assert_ne!(memo.identity(), original);
+        }
+    }
+
     fn marking_pdp() -> Pdp {
         let rule = |id: &str, action: &str| {
             serde_json::json!({ "ruleId": id, "actions": [action], "resourceType": "norn.Marking",

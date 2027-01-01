@@ -783,22 +783,32 @@ fn build_key(
     })
 }
 
-struct DecodedEntityParts {
-    interfaces: Vec<InterfaceDef>,
-    object_types: Vec<ObjectTypeDef>,
-    extensions: Vec<ObjectTypeExtension>,
-    property_types: Vec<PropertyTypeDef>,
+#[derive(Default)]
+pub struct DecodedEntityParts {
+    pub interfaces: Vec<InterfaceDef>,
+    pub object_types: Vec<ObjectTypeDef>,
+    pub extensions: Vec<ObjectTypeExtension>,
+    pub property_types: Vec<PropertyTypeDef>,
+}
+
+impl DecodedEntityParts {
+    pub fn push(&mut self, root: EntityRoot) {
+        match root {
+            EntityRoot::V2(v2) => self.object_types.push(v2.object_type),
+            EntityRoot::V2Interface(iface) => self.interfaces.push(iface.interface),
+            EntityRoot::V2Extension(ext) => self.extensions.push(ext.object_type_extension),
+            EntityRoot::V2PropertyTypes(catalog) => {
+                self.property_types.extend(catalog.property_types);
+            }
+            EntityRoot::V2Markings(_) => {}
+        }
+    }
 }
 
 fn decode_entity_parts(
     all: &[&ArtifactEnvelope],
 ) -> Result<DecodedEntityParts, AdmittedWorldError> {
-    let mut parts = DecodedEntityParts {
-        interfaces: Vec::new(),
-        object_types: Vec::new(),
-        extensions: Vec::new(),
-        property_types: Vec::new(),
-    };
+    let mut parts = DecodedEntityParts::default();
     for artifact in all {
         if artifact.kind() != ArtifactKind::Entity {
             continue;
@@ -810,15 +820,7 @@ fn decode_entity_parts(
                     artifact.artifact_id
                 ))
             })?;
-        match root {
-            EntityRoot::V2(v2) => parts.object_types.push(v2.object_type),
-            EntityRoot::V2Interface(iface) => parts.interfaces.push(iface.interface),
-            EntityRoot::V2Extension(ext) => parts.extensions.push(ext.object_type_extension),
-            EntityRoot::V2PropertyTypes(catalog) => {
-                parts.property_types.extend(catalog.property_types);
-            }
-            EntityRoot::V2Markings(_) => {}
-        }
+        parts.push(root);
     }
     Ok(parts)
 }
