@@ -1487,7 +1487,6 @@ verus! {
     }
 
     #[verifier::verify]
-    #[verifier::spinoff_prover]
     proof fn tied_bound_witness()
         ensures
             distinct_places(tied()) && covers(tied(), seq![0, 1, 2]),
@@ -1511,65 +1510,130 @@ verus! {
             assert(i == j);
         }
 
-        let w = tied();
-        let c = everyone();
-        let q = asks(7);
-        let ks = seq![0nat, 1nat, 2nat];
-        let docs = w.docs;
-        assert forall |i: int| 0 <= i < docs.len() implies (#[trigger] docs[i]).key == i
-            && ks[i] == i && docs[i].at.doc_id == i by {
-            assert(i == 0 || i == 1 || i == 2);
+        spec fn rows() -> Seq<Row> {
+            seq![
+                Row { key: 0, version: 1, text: seq![7, 7] },
+                Row { key: 1, version: 1, text: seq![7, 7] },
+                Row { key: 2, version: 1, text: seq![7] },
+            ]
         }
-        assert forall |i: int| 0 <= i < ks.len() implies #[trigger] ks[i] == i by {
-            assert(i == 0 || i == 1 || i == 2);
+
+        proof fn placement()
+            ensures distinct_places(tied()), covers(tied(), seq![0, 1, 2]),
+        {
+            let docs = tied().docs;
+            let ks = seq![0nat, 1nat, 2nat];
+            assert forall |i: int| 0 <= i < ks.len() implies #[trigger] ks[i] == i by {
+                assert(i == 0 || i == 1 || i == 2);
+            }
+            assert forall |i: int| 0 <= i < docs.len() implies (#[trigger] docs[i]).key == i
+                && ks.contains(docs[i].key) by {
+                assert(i == 0 || i == 1 || i == 2);
+                assert(ks[i] == docs[i].key);
+            }
         }
-        assert(ks.no_duplicates() && distinct_places(w));
-        assert forall |i: int| 0 <= i < docs.len() implies ks.contains((#[trigger] docs[i]).key) by {
-            assert(ks[i] == docs[i].key);
-        }
-        assert forall |k: nat| k < 3 implies #[trigger] engine_row(w, c, q, k)
-            == Some(Row { key: k, version: 1, text: docs[k as int].fields[0].1 }) by {
-            let d = docs[k as int];
+
+        proof fn one_row(k: nat)
+            requires k < 3, distinct_places(tied()),
+            ensures engine_row(tied(), everyone(), asks(7), k) == Some(rows()[k as int]),
+        {
+            let w = tied();
+            let c = everyone();
+            let d = w.docs[k as int];
             assert(k == 0 || k == 1 || k == 2);
             identity(w, k as int);
-            reveal_with_fuel(Seq::<Doc>::filter, 4);
-            assert(history(w, k) =~= seq![d.at]);
-            reveal_with_fuel(winner, 2);
-            assert(winner(history(w, k), None) == Some(d.at));
-            reveal_with_fuel(Seq::<(nat, Seq<nat>)>::filter, 2);
-            assert(shown(c, k, d.fields) =~= d.fields);
-            reveal_with_fuel(words, 2);
-            assert(words(d.fields) =~= d.fields[0].1);
+            assert(history(w, k) =~= seq![d.at]) by {
+                reveal_with_fuel(Seq::<Doc>::filter, 4);
+            }
+            assert(winner(history(w, k), None) == Some(d.at)) by {
+                reveal_with_fuel(winner, 2);
+            }
+            assert(shown(c, k, d.fields) =~= d.fields) by {
+                reveal_with_fuel(Seq::<(nat, Seq<nat>)>::filter, 2);
+            }
+            assert(words(d.fields) =~= d.fields[0].1) by {
+                reveal_with_fuel(words, 2);
+            }
         }
-        let corpus = engine_corpus(w, c, q, ks);
-        reveal_with_fuel(collect, 4);
-        assert(corpus.len() == 3);
-        let a = corpus[0];
-        let b = corpus[1];
-        let d = corpus[2];
-        let s = scorer(q, corpus);
-        let bound = bounder(w);
-        reveal_with_fuel(Seq::<nat>::filter, 3);
-        assert(a.key == 0 && b.key == 1 && d.key == 2);
+
+        proof fn corpus()
+            requires distinct_places(tied()),
+            ensures engine_corpus(tied(), everyone(), asks(7), seq![0, 1, 2]) == rows(),
+        {
+            one_row(0);
+            one_row(1);
+            one_row(2);
+            reveal_with_fuel(collect, 4);
+            assert(engine_corpus(tied(), everyone(), asks(7), seq![0, 1, 2]) =~= rows());
+        }
+
+        proof fn weights()
+            ensures
+                forall |i: int| 0 <= i < 3 ==> scorer(asks(7), rows())(#[trigger] rows()[i]) == if i == 2 { 1int } else { 2int },
+                matching(asks(7), rows()) == rows(),
+        {
+            let q = asks(7);
+            assert forall |i: int| 0 <= i < 3 implies
+                scorer(q, rows())(#[trigger] rows()[i]) == if i == 2 { 1int } else { 2int } by {
+                assert(i == 0 || i == 1 || i == 2);
+                reveal_with_fuel(Seq::<nat>::filter, 3);
+            }
+            assert forall |i: int| 0 <= i < 3 implies matches(q, #[trigger] rows()[i]) by {
+                assert(i == 0 || i == 1 || i == 2);
+                assert(rows()[i].text[0] == q.terms[0]);
+            }
+            assert(matching(q, rows()) =~= rows()) by {
+                reveal_with_fuel(Seq::<Row>::filter, 4);
+            }
+        }
+
+        proof fn ranking(s: spec_fn(Row) -> int, bound: spec_fn(Row) -> int, a: Row, b: Row, d: Row)
+            requires
+                a.key == 0, b.key == 1, d.key == 2,
+                s(a) == 2, s(b) == 2, s(d) == 1,
+                bound(a) == 2, bound(b) == 3, bound(d) == 1,
+            ensures scan(s, bound, 1, arranged(bound, seq![a, b, d]), Seq::empty()) == seq![a],
+        {
+            let none = Seq::<Row>::empty();
+            assert(arranged(bound, seq![a, b, d]) =~= seq![b, a, d]) by {
+                assert(seq![a, b, d].drop_last() =~= seq![a, b]);
+                assert(seq![a, b].drop_last() =~= seq![a]);
+                assert(seq![a].drop_last() =~= none);
+                assert(arranged(bound, none) =~= none);
+                assert(place(bound, none, a) =~= seq![a]);
+                assert(arranged(bound, seq![a]) =~= seq![a]);
+                assert(place(bound, none, b) =~= seq![b]);
+                assert(place(bound, seq![a], b) =~= seq![b, a]);
+                assert(arranged(bound, seq![a, b]) =~= seq![b, a]);
+                assert(place(bound, seq![b, a], d) =~= seq![b, a, d]);
+            }
+            assert(seq![b, a, d].drop_first() =~= seq![a, d]);
+            assert(seq![a, d].drop_first() =~= seq![d]);
+            assert(clip(place(s, none, b), 1) =~= seq![b]);
+            assert(seq![b].drop_last() =~= none);
+            assert(place(s, none, a) =~= seq![a]);
+            assert(clip(place(s, seq![b], a), 1) =~= seq![a]);
+            assert(scan(s, bound, 1, seq![d], seq![a]) == seq![a]);
+            assert(scan(s, bound, 1, seq![a, d], seq![b]) == seq![a]);
+            assert(scan(s, bound, 1, seq![b, a, d], none) == seq![a]);
+        }
+
+        placement();
+        corpus();
+        weights();
+        let q = asks(7);
+        let s = scorer(q, rows());
+        let bound = bounder(tied());
+        let (a, b, d) = (rows()[0], rows()[1], rows()[2]);
         assert(s(a) == 2 && s(b) == 2 && s(d) == 1);
-        assert forall |i: int| 0 <= i < corpus.len() implies
-            (q.weigh)(corpus, #[trigger] corpus[i]) <= (w.bounds)(corpus[i].key) && matches(q, corpus[i]) by {
+        assert forall |i: int| 0 <= i < 3 implies
+            (q.weigh)(rows(), #[trigger] rows()[i]) <= (tied().bounds)(rows()[i].key) by {
             assert(i == 0 || i == 1 || i == 2);
-            assert(corpus[i].text[0] == q.terms[0] && corpus[i].text.contains(q.terms[0]));
+            assert(s(rows()[i]) == (q.weigh)(rows(), rows()[i]));
         }
-        reveal_with_fuel(Seq::<Row>::filter, 4);
-        assert(matching(q, corpus) =~= corpus);
-        reveal_with_fuel(arranged, 4);
-        reveal_with_fuel(place, 4);
-        let xs = arranged(bound, corpus);
-        assert(xs =~= seq![b, a, d]);
-        assert(clip(place(s, Seq::empty(), b), 1) =~= seq![b]);
-        assert(clip(place(s, seq![b], a), 1) =~= seq![a]);
-        assert(!scan_settled(1, 1, bound(a), lowest(s, seq![b])));
-        assert(scan_settled(1, 1, bound(d), lowest(s, seq![a])));
-        reveal_with_fuel(scan, 3);
-        assert(scan(s, bound, 1, xs, Seq::empty()) =~= seq![a]);
-        assert(hits(q, corpus, seq![a]) =~= seq![Hit { key: 0, score: 2, version: 1 }]);
+        ranking(s, bound, a, b, d);
+        assert(rows() =~= seq![a, b, d]);
+        assert(hits(q, rows(), seq![a]) =~= seq![Hit { key: 0, score: 2, version: 1 }]);
     }
 
     #[verifier::verify]
