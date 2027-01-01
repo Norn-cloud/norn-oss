@@ -12,7 +12,6 @@ mod taken;
 use crate::{
     authz::{Authorizer, DenyAll, ReadRequest, bind_result_authz, read_denied},
     kernel_set::Serving,
-    object_routes::StoreState,
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
