@@ -69,8 +69,10 @@ const MAX_LINE_BYTES: usize = 512 * 1_024;
 const MAX_HELD_BYTES: usize = 16 * 1_024 * 1_024;
 const HELD_STEP: usize = 2 * 1_024 * 1_024;
 const SHARED_OVERHEAD: usize = 2 * size_of::<usize>();
-const MAX_RECENT_COMMITS: usize = 64;
+const MAX_RECENT: usize = 512;
+const RECEIPTS_TOGETHER: u64 = 64;
 const MAX_WRITERS: usize = 4_096;
+const UNREAD: u64 = u64::MAX;
 const UNCONFIRMED_BYTES: usize = 16 * 1_024;
 const CONFIRM: &str = r#"{"type":"confirm"}"#;
 
@@ -128,7 +130,7 @@ pub trait LiveCell {
     fn now_ms(&self) -> u64;
     fn head(&self) -> u64;
     fn rules(&self) -> Rules;
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)>;
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>>;
     fn ask(&self, question: &Question) -> Reply;
 
     fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal>;
@@ -219,15 +221,15 @@ impl Answer {
         let readable = document.is_some() || serde_json::from_str::<&RawValue>(&body).is_ok();
         let records = question.pathname.starts_with("/v1/objects/");
         let restricted = document.is_none_or(|document| document.holds_restricted_values());
+        let marked = marked || restricted || status != 200;
         let keep = match status {
-            200 if records && !restricted => "device",
+            200 if records && !marked => "device",
             200 => "memory",
             _ => "none",
         };
         let scope = &question.scope;
         let digest = short_digest(&format!("{scope}\n{status}\n{body}"));
         let shown = if readable { body.as_str() } else { "null" };
-        let marked = marked || restricted || status != 200;
         let tail = memory.share(format!("{BODY_KEY}{shown}}}"), marked);
         Self {
             status,
@@ -434,11 +436,18 @@ impl LiveReads {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Glance {
+    gaps: u64,
+    seq: u64,
+}
+
 #[derive(Default)]
 struct Recent {
+    gaps: u64,
     from: u64,
     to: u64,
-    rows: VecDeque<(u64, Written)>,
+    rows: VecDeque<(u64, Arc<Written>)>,
 }
 
 #[derive(Default)]
@@ -484,7 +493,8 @@ impl LiveReads {
         cell: &dyn LiveCell,
         writer: Option<&str>,
     ) -> bool {
-        let moved = cell.position() != *before;
+        let now = cell.position();
+        let moved = now.head == 0 || now != *before;
         if moved {
             self.committed(cell, writer);
         }
@@ -496,21 +506,30 @@ impl LiveReads {
     }
 
     pub fn committed_together(&self, cell: &dyn LiveCell, writes: &[(Option<&str>, u64)]) {
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         let head = cell.head();
         let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
         for (writer, seq) in writes {
-            writers.wrote(*writer, *seq);
+            writers.wrote(*writer, if *seq == 0 { UNREAD } else { *seq });
         }
         drop(writers);
-        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         if recent.to == 0 {
             recent.from = head.saturating_sub(1);
             recent.to = recent.from;
         }
-        let written = cell.written_after(recent.to);
-        recent.rows.extend(written);
+        let written = (head > 0)
+            .then(|| cell.written_between(recent.to, head))
+            .flatten();
         recent.to = recent.to.max(head);
-        while recent.rows.len() > MAX_RECENT_COMMITS {
+        if let Some(written) = written {
+            let written = written.into_iter().map(|(at, row)| (at, Arc::new(row)));
+            recent.rows.extend(written);
+        } else {
+            recent.rows.clear();
+            recent.from = recent.to;
+            recent.gaps = recent.gaps.saturating_add(1);
+        }
+        while recent.rows.len() > MAX_RECENT {
             if let Some((seq, _)) = recent.rows.pop_front() {
                 recent.from = seq;
             }
@@ -523,25 +542,32 @@ impl LiveReads {
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }
 
-    fn written_after(&self, seq: u64) -> Option<(u64, Vec<Written>)> {
+    fn written_after(&self, last: Glance) -> (Glance, Option<Vec<Arc<Written>>>) {
         let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
-        (seq >= recent.from).then(|| {
-            let rows = recent.rows.iter().filter(|(at, _)| *at > seq);
-            (recent.to, rows.map(|(_, row)| row.clone()).collect())
-        })
+        let whole = last.gaps == recent.gaps && last.seq >= recent.from;
+        let written = whole.then(|| {
+            let rows = recent.rows.iter().filter(|(at, _)| *at > last.seq);
+            rows.map(|(_, row)| Arc::clone(row)).collect()
+        });
+        let glance = Glance {
+            gaps: recent.gaps,
+            seq: recent.to,
+        };
+        (glance, written)
     }
 
-    fn latest(&self) -> u64 {
-        self.recent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .to
-    }
-
-    fn last_write_of(&self, person: Option<&LocalActor>) -> u64 {
-        let writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+    fn last_write_of(&self, person: Option<&LocalActor>, cell: &dyn LiveCell) -> u64 {
         let person = person.map(|actor| actor.user_id.clone());
-        writers.last.get(&person).copied().unwrap_or(writers.others)
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let Writers { others, last } = &mut *writers;
+        let known = last.get_mut(&person).unwrap_or(others);
+        if *known == UNREAD {
+            let head = cell.head();
+            if head > 0 {
+                *known = head;
+            }
+        }
+        *known
     }
 
     #[must_use]
@@ -657,10 +683,12 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
         }
     }
 
-    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
-        let Ok(cell) = self.host().cell() else {
-            return Vec::new();
-        };
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+        let most = u64::try_from(MAX_RECENT).unwrap_or(u64::MAX);
+        if through.checked_sub(after)? > most {
+            return None;
+        }
+        let cell = self.host().cell().ok()?;
         let reader = cell.owner().read();
         let model = reader.model();
         let names = model
@@ -668,30 +696,33 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
             .map(|kind| kind.name.as_str())
             .chain(model.interfaces().map(|kind| kind.name.as_str()))
             .collect::<Vec<_>>();
-        let receipts = reader
-            .receipts_after(seq, MAX_RECENT_COMMITS)
-            .unwrap_or_default();
-        receipts
-            .into_iter()
-            .flat_map(|receipt| {
+        let mut written = Vec::new();
+        let mut last = after;
+        while last < through {
+            let next = last.saturating_add(RECEIPTS_TOGETHER).min(through);
+            for receipt in reader.receipts_between(last, next).ok()?? {
                 let at = receipt.body.commit_seq;
-                receipt.body.written.into_iter().map(move |row| (at, row))
-            })
-            .map(|(at, row)| {
-                let kinds = names
-                    .iter()
-                    .filter(|name| model.is_a(&row.object_type, name))
-                    .map(|name| (*name).to_owned())
-                    .collect();
-                (
-                    at,
-                    Written {
-                        kinds,
-                        key: row.key,
-                    },
-                )
-            })
-            .collect()
+                if written.len().saturating_add(receipt.body.written.len()) > MAX_RECENT {
+                    return None;
+                }
+                written.extend(receipt.body.written.into_iter().map(|row| {
+                    let kinds = names
+                        .iter()
+                        .filter(|name| model.is_a(&row.object_type, name))
+                        .map(|name| (*name).to_owned())
+                        .collect();
+                    (
+                        at,
+                        Written {
+                            kinds,
+                            key: row.key,
+                        },
+                    )
+                }));
+            }
+            last = next;
+        }
+        Some(written)
     }
 
     fn ask(&self, question: &Question) -> Reply {
@@ -732,7 +763,7 @@ pub struct LiveSession {
     actor: Option<LocalActor>,
     rules: Option<Rules>,
     scope: Arc<str>,
-    glanced: u64,
+    glanced: Glance,
     unconfirmed: usize,
     asked: bool,
     due: VecDeque<String>,
@@ -748,7 +779,7 @@ impl Question {
             .is_some_and(|route| route.split('/').count() <= 2)
     }
 
-    fn likely_changed_by(&self, written: &[Written]) -> bool {
+    fn likely_changed_by(&self, written: &[Arc<Written>]) -> bool {
         let Some(route) = self
             .pathname
             .strip_prefix("/v1/objects/")
@@ -821,7 +852,7 @@ impl LiveSession {
             actor,
             rules: None,
             scope: Arc::from(""),
-            glanced: 0,
+            glanced: Glance::default(),
             unconfirmed: 0,
             asked: false,
             due: VecDeque::new(),
@@ -991,7 +1022,7 @@ impl LiveSession {
     }
 
     fn catch_up(&mut self, reads: &LiveReads, cell: &dyn LiveCell, id: &str) -> Vec<Outgoing> {
-        let own = reads.last_write_of(self.actor.as_ref());
+        let own = reads.last_write_of(self.actor.as_ref(), cell);
         let unseen = |held: &Subscription| held.covers < Some(own) || held.sent.is_none();
         let mut out = self.refresh_where(reads, cell, unseen);
         if closes(&out) {
@@ -1103,7 +1134,7 @@ impl LiveSession {
         let sent = subscription.sent.replace(Arc::clone(&answer));
         let ops = match &sent {
             Some(held) if held.digest == answer.digest => {
-                if !told {
+                if !told && (!self.changes || held.keep == answer.keep) {
                     return Vec::new();
                 }
                 Some(answer.unchanged(id))
@@ -1119,10 +1150,8 @@ impl LiveSession {
     }
 
     pub fn begin_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
-        let recent = reads.written_after(self.glanced);
-        self.glanced = recent
-            .as_ref()
-            .map_or_else(|| cell.head(), |(head, _)| *head);
+        let (glance, recent) = reads.written_after(self.glanced);
+        self.glanced = glance;
         let rebound = self.follow_rules(reads, cell);
         let moved = rebound.is_some();
         let wanted = |held: &Subscription| {
@@ -1130,7 +1159,7 @@ impl LiveSession {
                 || held.behind.is_some()
                 || recent
                     .as_ref()
-                    .is_none_or(|(_, written)| held.line.question.likely_changed_by(written))
+                    .is_none_or(|written| held.line.question.likely_changed_by(written))
         };
         let (records, others): (Vec<_>, Vec<_>) = self
             .subscriptions
@@ -1150,7 +1179,7 @@ impl LiveSession {
 
     pub fn begin_pulse(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
         self.pulsing = Some(cell.now_ms());
-        self.glanced = self.glanced.max(reads.latest());
+        (self.glanced, _) = reads.written_after(self.glanced);
         let mut out = self.follow_rules(reads, cell).unwrap_or_default();
         let waiting = std::mem::take(&mut self.due);
         let held = |id: &String| self.subscriptions.contains_key(id);
