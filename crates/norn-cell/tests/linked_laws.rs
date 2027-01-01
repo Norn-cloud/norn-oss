@@ -693,7 +693,9 @@ fn replaced_rows_do_not_tell_what_a_law_reaches_from_them_or_their_owner() -> Te
             answers.push(commit_as(&mut cell, &caller, &action, &given)?);
         }
         let case = format!("{owner} {hidden} {unread:?} {answers:?}");
-        if hidden || unread.is_some() {
+        if owner == BIN {
+            assert!(answers.iter().all(Result::is_ok), "{case}");
+        } else if hidden || unread.is_some() {
             answers.dedup();
             assert_eq!(answers.len(), 1, "{case}");
             assert!(answers.iter().all(Result::is_err), "{case}");
