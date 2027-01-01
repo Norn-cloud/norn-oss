@@ -18,6 +18,7 @@ use crate::http_server::PrincipalResolver;
 
 const SETTLE_MS: u64 = 50;
 const BETWEEN_TURNS_MS: u64 = 1;
+const IN_A_ROW: usize = 8;
 const BROKEN: (u16, &str) = (1011, "internal error");
 const TOO_MANY_WAITING: (u16, &str) = (1008, "too many waiting messages");
 
@@ -459,9 +460,10 @@ impl<O: Outlet + 'static> LiveRoom<O> {
 
     pub fn turn(&self, cell: &dyn LiveCell, clock: &dyn Fn() -> Moment, slice: Slice) -> Pause {
         let begun = clock();
+        let until = begun.ms.saturating_add(slice.ms.max(1));
         self.table().come_due(begun.ms);
         for _ in 0..slice.seats {
-            if clock().ms.saturating_sub(begun.ms) >= slice.ms.max(1) {
+            if clock().ms >= until {
                 break;
             }
             let mut table = self.table();
@@ -476,7 +478,7 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             let pulses = table.pulses;
             drop(table);
             let served = catch_unwind(AssertUnwindSafe(|| {
-                self.serve((id, &seat), cell, (clock, pulses))
+                self.serve_in_a_row((id, &seat), cell, (clock, pulses), until)
             }));
             let Ok(step) = served else {
                 self.settle(id, &seat, Step::Ended(BROKEN.0, BROKEN.1));
@@ -509,6 +511,24 @@ impl<O: Outlet + 'static> LiveRoom<O> {
                 }
             }
         }
+    }
+
+    fn serve_in_a_row(
+        &self,
+        seat: (u64, &Seat<O>),
+        cell: &dyn LiveCell,
+        (clock, pulses): (&dyn Fn() -> Moment, u64),
+        until: u64,
+    ) -> Step {
+        let mut step = self.serve(seat, cell, (clock, pulses));
+        for _ in 1..IN_A_ROW {
+            if step != Step::Again || clock().ms >= until {
+                break;
+            }
+            step = self.serve(seat, cell, (clock, pulses));
+        }
+        seat.1.outlet.filled();
+        step
     }
 
     fn serve(
