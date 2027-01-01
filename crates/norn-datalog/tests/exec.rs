@@ -511,22 +511,22 @@ fn datalog_v2_smurfing_aggregate_lattice_shortest_path_and_fail_closed_overflow(
         "transfer".to_owned(),
         vec![
             vec![
-                TypedValue::Text("alice".to_owned()),
+                TypedValue::Text("account_a".to_owned()),
                 TypedValue::Text("t1".to_owned()),
                 TypedValue::Int(9_000),
             ],
             vec![
-                TypedValue::Text("alice".to_owned()),
+                TypedValue::Text("account_a".to_owned()),
                 TypedValue::Text("t2".to_owned()),
                 TypedValue::Int(9_000),
             ],
             vec![
-                TypedValue::Text("alice".to_owned()),
+                TypedValue::Text("account_a".to_owned()),
                 TypedValue::Text("t3".to_owned()),
                 TypedValue::Int(5_000),
             ],
             vec![
-                TypedValue::Text("bob".to_owned()),
+                TypedValue::Text("account_b".to_owned()),
                 TypedValue::Text("t4".to_owned()),
                 TypedValue::Int(50_000),
             ],
@@ -535,7 +535,7 @@ fn datalog_v2_smurfing_aggregate_lattice_shortest_path_and_fail_closed_overflow(
 
     let res = evaluate_v2(&smurf_prog, &facts, V2Budget::default(), true).unwrap();
     let expected = vec![
-        TypedValue::Text("alice".to_owned()),
+        TypedValue::Text("account_a".to_owned()),
         TypedValue::Int(23_000),
     ];
     assert_eq!(res.tuples("smurf_alert"), &[expected.clone()]);
@@ -670,5 +670,160 @@ fn datalog_v2_smurfing_aggregate_lattice_shortest_path_and_fail_closed_overflow(
     assert!(matches!(
         validate_v2(&bad_type_prog),
         Err(V2Error::TypeMismatch { .. })
+    ));
+
+    let dec_mul_prog = V2Program {
+        predicates: vec![
+            V2Predicate {
+                name: "pair".to_owned(),
+                columns: vec![
+                    ColumnType::Decimal { scale: 2 },
+                    ColumnType::Decimal { scale: 2 },
+                ],
+                kind: RelationKind::Input,
+                lattice: None,
+            },
+            V2Predicate {
+                name: "prod".to_owned(),
+                columns: vec![ColumnType::Decimal { scale: 4 }],
+                kind: RelationKind::Derived,
+                lattice: None,
+            },
+        ],
+        rules: vec![V2Rule {
+            id: "mul".to_owned(),
+            head: atom("prod", vec![var("p")]),
+            body: vec![V2Literal::Positive(atom("pair", vec![var("a"), var("b")]))],
+            guards: vec![Guard::Bind {
+                var: "p".to_owned(),
+                expr: Expr::Mul {
+                    lhs: Box::new(Expr::Var {
+                        name: "a".to_owned(),
+                    }),
+                    rhs: Box::new(Expr::Var {
+                        name: "b".to_owned(),
+                    }),
+                },
+            }],
+            aggregate: None,
+        }],
+    };
+    let dec_facts = std::collections::BTreeMap::from([(
+        "pair".to_owned(),
+        vec![vec![
+            TypedValue::Decimal {
+                unscaled: 120,
+                scale: 2,
+            },
+            TypedValue::Decimal {
+                unscaled: 200,
+                scale: 2,
+            },
+        ]],
+    )]);
+    let dec_res = evaluate_v2(&dec_mul_prog, &dec_facts, V2Budget::default(), false).unwrap();
+    assert_eq!(
+        dec_res.tuples("prod"),
+        &[vec![TypedValue::Decimal {
+            unscaled: 24_000,
+            scale: 4,
+        }]]
+    );
+
+    let bad_agg_head = V2Program {
+        predicates: vec![
+            V2Predicate {
+                name: "inp".to_owned(),
+                columns: vec![ColumnType::Int],
+                kind: RelationKind::Input,
+                lattice: None,
+            },
+            V2Predicate {
+                name: "out".to_owned(),
+                columns: vec![ColumnType::Int, ColumnType::Int],
+                kind: RelationKind::Derived,
+                lattice: None,
+            },
+        ],
+        rules: vec![V2Rule {
+            id: "bad_agg".to_owned(),
+            head: atom("out", vec![var("x"), var("n")]),
+            body: vec![V2Literal::Positive(atom("inp", vec![var("x")]))],
+            guards: Vec::new(),
+            aggregate: Some(AggregateSpec {
+                op: AggOp::Count,
+                group_by: Vec::new(),
+                target: None,
+                output: "n".to_owned(),
+            }),
+        }],
+    };
+    assert!(matches!(
+        validate_v2(&bad_agg_head),
+        Err(V2Error::UnboundVariable { .. })
+    ));
+
+    let neg_cycle_facts = std::collections::BTreeMap::from([(
+        "edge".to_owned(),
+        vec![
+            vec![
+                TypedValue::Text("a".to_owned()),
+                TypedValue::Text("b".to_owned()),
+                TypedValue::Int(-2),
+            ],
+            vec![
+                TypedValue::Text("b".to_owned()),
+                TypedValue::Text("a".to_owned()),
+                TypedValue::Int(-2),
+            ],
+        ],
+    )]);
+    assert_eq!(
+        evaluate_v2(&sp_prog, &neg_cycle_facts, V2Budget::default(), true),
+        Err(V2Error::NegativeCycle {
+            predicate: "dist".to_owned()
+        })
+    );
+
+    let non_monotone_lattice = V2Program {
+        predicates: sp_prog.predicates.clone(),
+        rules: vec![
+            sp_prog.rules[0].clone(),
+            V2Rule {
+                id: "bad_guard".to_owned(),
+                head: atom("dist", vec![var("x"), var("z"), var("nd")]),
+                body: vec![
+                    V2Literal::Positive(atom("dist", vec![var("x"), var("y"), var("d")])),
+                    V2Literal::Positive(atom("edge", vec![var("y"), var("z"), var("w")])),
+                ],
+                guards: vec![
+                    Guard::Compare {
+                        lhs: Expr::Var {
+                            name: "d".to_owned(),
+                        },
+                        op: CmpOp::Ge,
+                        rhs: Expr::Lit {
+                            value: TypedValue::Int(5),
+                        },
+                    },
+                    Guard::Bind {
+                        var: "nd".to_owned(),
+                        expr: Expr::Add {
+                            lhs: Box::new(Expr::Var {
+                                name: "d".to_owned(),
+                            }),
+                            rhs: Box::new(Expr::Var {
+                                name: "w".to_owned(),
+                            }),
+                        },
+                    },
+                ],
+                aggregate: None,
+            },
+        ],
+    };
+    assert!(matches!(
+        validate_v2(&non_monotone_lattice),
+        Err(V2Error::InvalidLattice { .. })
     ));
 }

@@ -245,6 +245,7 @@ pub enum V2Error {
     UnstratifiedNegation { predicate: String },
     UnstratifiedAggregate { predicate: String },
     InvalidLattice { predicate: String },
+    NegativeCycle { predicate: String },
     ArithmeticOverflow { rule: String },
     BudgetExceeded,
 }

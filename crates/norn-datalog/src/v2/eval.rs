@@ -57,6 +57,8 @@ fn check_lattice_schema(pred: &V2Predicate) -> Result<(), V2Error> {
     Ok(())
 }
 
+const MAX_DECIMAL_SCALE: u8 = 18;
+
 fn check_expr_type(
     expr: &Expr,
     var_types: &BTreeMap<String, ColumnType>,
@@ -73,7 +75,7 @@ fn check_expr_type(
                 })
         }
         Expr::Lit { value } => Ok(value.column_type()),
-        Expr::Add { lhs, rhs } | Expr::Sub { lhs, rhs } | Expr::Mul { lhs, rhs } => {
+        Expr::Add { lhs, rhs } | Expr::Sub { lhs, rhs } => {
             let lt = check_expr_type(lhs, var_types, rule_id)?;
             let rt = check_expr_type(rhs, var_types, rule_id)?;
             if lt != rt {
@@ -90,6 +92,25 @@ fn check_expr_type(
                 });
             }
             Ok(lt)
+        }
+        Expr::Mul { lhs, rhs } => {
+            let lt = check_expr_type(lhs, var_types, rule_id)?;
+            let rt = check_expr_type(rhs, var_types, rule_id)?;
+            match (lt, rt) {
+                (ColumnType::Int, ColumnType::Int) => Ok(ColumnType::Int),
+                (ColumnType::Decimal { scale: sa }, ColumnType::Decimal { scale: sb }) => {
+                    let scale = sa
+                        .checked_add(sb)
+                        .filter(|&s| s <= MAX_DECIMAL_SCALE)
+                        .ok_or_else(|| V2Error::ArithmeticOverflow {
+                            rule: rule_id.to_owned(),
+                        })?;
+                    Ok(ColumnType::Decimal { scale })
+                }
+                _ => Err(V2Error::TypeMismatch {
+                    detail: format!("{rule_id}: multiplication unsupported for {lt:?} and {rt:?}"),
+                }),
+            }
         }
     }
 }
@@ -190,26 +211,40 @@ fn validate_rule(rule: &V2Rule, preds: &BTreeMap<&str, &V2Predicate>) -> Result<
         }
     }
     if let Some(agg) = &rule.aggregate {
-        validate_aggregate(rule, agg, &mut var_types)?;
+        let mut post_agg_types = validate_aggregate(rule, agg, &var_types)?;
+        bind_atom_types(&rule.head, preds, &mut post_agg_types, true, &rule.id)
+    } else {
+        bind_atom_types(&rule.head, preds, &mut var_types, true, &rule.id)
     }
-    bind_atom_types(&rule.head, preds, &mut var_types, true, &rule.id)
 }
 
 fn validate_aggregate(
     rule: &V2Rule,
     agg: &AggregateSpec,
-    var_types: &mut BTreeMap<String, ColumnType>,
-) -> Result<(), V2Error> {
+    var_types: &BTreeMap<String, ColumnType>,
+) -> Result<BTreeMap<String, ColumnType>, V2Error> {
+    let mut post_types = BTreeMap::new();
     for gv in &agg.group_by {
-        if !var_types.contains_key(gv) {
+        let Some(&ty) = var_types.get(gv) else {
             return Err(V2Error::UnboundVariable {
                 rule: rule.id.clone(),
                 var: gv.clone(),
             });
-        }
+        };
+        post_types.insert(gv.clone(), ty);
     }
     let out_ty = match agg.op {
-        AggOp::Count => ColumnType::Int,
+        AggOp::Count => {
+            if let Some(target) = &agg.target
+                && !var_types.contains_key(target)
+            {
+                return Err(V2Error::UnboundVariable {
+                    rule: rule.id.clone(),
+                    var: target.clone(),
+                });
+            }
+            ColumnType::Int
+        }
         AggOp::Sum | AggOp::Min | AggOp::Max => {
             let target = agg.target.as_ref().ok_or_else(|| V2Error::TypeMismatch {
                 detail: format!("{}: aggregate requires target variable", rule.id),
@@ -228,8 +263,8 @@ fn validate_aggregate(
             ty
         }
     };
-    var_types.insert(agg.output.clone(), out_ty);
-    Ok(())
+    post_types.insert(agg.output.clone(), out_ty);
+    Ok(post_types)
 }
 
 type PremiseList = Vec<(String, Vec<TypedValue>)>;
@@ -322,6 +357,211 @@ fn tarjan_scc(n: usize, edges: &[Vec<(usize, bool, bool)>]) -> (Vec<usize>, usiz
     (comp, scc_count)
 }
 
+fn expr_mentions_any(expr: &Expr, vars: &BTreeSet<String>) -> bool {
+    match expr {
+        Expr::Var { name } => vars.contains(name),
+        Expr::Lit { .. } => false,
+        Expr::Add { lhs, rhs } | Expr::Sub { lhs, rhs } | Expr::Mul { lhs, rhs } => {
+            expr_mentions_any(lhs, vars) || expr_mentions_any(rhs, vars)
+        }
+    }
+}
+
+fn is_nonneg_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit {
+            value: TypedValue::Int(n) | TypedValue::TimestampMs(n),
+        } => *n >= 0,
+        Expr::Lit {
+            value: TypedValue::Decimal { unscaled, .. },
+        } => *unscaled >= 0,
+        Expr::Lit {
+            value: TypedValue::Text(_) | TypedValue::Bool(_) | TypedValue::Scope(_),
+        }
+        | Expr::Var { .. }
+        | Expr::Add { .. }
+        | Expr::Sub { .. }
+        | Expr::Mul { .. } => false,
+    }
+}
+
+fn is_monotone_in(expr: &Expr, lattice_vars: &BTreeSet<String>) -> bool {
+    match expr {
+        Expr::Var { .. } | Expr::Lit { .. } => true,
+        Expr::Add { lhs, rhs } => {
+            is_monotone_in(lhs, lattice_vars) && is_monotone_in(rhs, lattice_vars)
+        }
+        Expr::Sub { lhs, rhs } => {
+            is_monotone_in(lhs, lattice_vars) && !expr_mentions_any(rhs, lattice_vars)
+        }
+        Expr::Mul { lhs, rhs } => {
+            let l_has = expr_mentions_any(lhs, lattice_vars);
+            let r_has = expr_mentions_any(rhs, lattice_vars);
+            if !l_has && !r_has {
+                true
+            } else if l_has && !r_has {
+                is_monotone_in(lhs, lattice_vars) && is_nonneg_literal(rhs)
+            } else if !l_has && r_has {
+                is_nonneg_literal(lhs) && is_monotone_in(rhs, lattice_vars)
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn validate_lattice_rule(
+    rule: &V2Rule,
+    op: LatticeOp,
+    pred_ids: &BTreeMap<&str, usize>,
+    comp: &[usize],
+    scc_id: usize,
+) -> Result<(), V2Error> {
+    let mut lattice_vars = BTreeSet::new();
+    for lit in &rule.body {
+        let V2Literal::Positive(atom) = lit else {
+            continue;
+        };
+        let is_same_scc = pred_ids
+            .get(atom.predicate.as_str())
+            .and_then(|&pid| comp.get(pid).copied())
+            == Some(scc_id);
+        if is_same_scc && let Some(V2Term::Var(v)) = atom.terms.last() {
+            lattice_vars.insert(v.clone());
+        }
+    }
+    if lattice_vars.is_empty() {
+        return Ok(());
+    }
+    for lit in &rule.body {
+        let V2Literal::Positive(atom) = lit else {
+            continue;
+        };
+        let is_same_scc = pred_ids
+            .get(atom.predicate.as_str())
+            .and_then(|&pid| comp.get(pid).copied())
+            == Some(scc_id);
+        let checked_terms = if is_same_scc {
+            atom.terms
+                .split_last()
+                .map_or(atom.terms.as_slice(), |(_, keys)| keys)
+        } else {
+            atom.terms.as_slice()
+        };
+        for term in checked_terms {
+            if let V2Term::Var(v) = term
+                && lattice_vars.contains(v)
+            {
+                return Err(V2Error::InvalidLattice {
+                    predicate: rule.head.predicate.clone(),
+                });
+            }
+        }
+    }
+    for guard in &rule.guards {
+        match guard {
+            Guard::Bind { var, expr } => {
+                if expr_mentions_any(expr, &lattice_vars) {
+                    if !is_monotone_in(expr, &lattice_vars) {
+                        return Err(V2Error::InvalidLattice {
+                            predicate: rule.head.predicate.clone(),
+                        });
+                    }
+                    lattice_vars.insert(var.clone());
+                }
+            }
+            Guard::Compare {
+                lhs,
+                op: rel_op,
+                rhs,
+            } => {
+                let l_has = expr_mentions_any(lhs, &lattice_vars);
+                let r_has = expr_mentions_any(rhs, &lattice_vars);
+                if !l_has && !r_has {
+                    continue;
+                }
+                if l_has && r_has {
+                    return Err(V2Error::InvalidLattice {
+                        predicate: rule.head.predicate.clone(),
+                    });
+                }
+                let monotone_cmp = match (op, l_has, rel_op) {
+                    (LatticeOp::Min, true, CmpOp::Lt | CmpOp::Le)
+                    | (LatticeOp::Min, false, CmpOp::Gt | CmpOp::Ge)
+                    | (LatticeOp::Max, true, CmpOp::Gt | CmpOp::Ge)
+                    | (LatticeOp::Max, false, CmpOp::Lt | CmpOp::Le) => {
+                        let target = if l_has { lhs } else { rhs };
+                        is_monotone_in(target, &lattice_vars)
+                    }
+                    _ => false,
+                };
+                if !monotone_cmp {
+                    return Err(V2Error::InvalidLattice {
+                        predicate: rule.head.predicate.clone(),
+                    });
+                }
+            }
+        }
+    }
+    if let Some((_, key_terms)) = rule.head.terms.split_last() {
+        for term in key_terms {
+            if let V2Term::Var(v) = term
+                && lattice_vars.contains(v)
+            {
+                return Err(V2Error::InvalidLattice {
+                    predicate: rule.head.predicate.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_lattice_scc(
+    program: &V2Program,
+    pred_ids: &BTreeMap<&str, usize>,
+    comp: &[usize],
+    scc_id: usize,
+    rule_indices: &[usize],
+) -> Result<(), V2Error> {
+    let mut scc_preds = Vec::new();
+    let mut has_lattice = false;
+    let mut has_non_lattice = false;
+    for (pid, pred) in program.predicates.iter().enumerate() {
+        if comp.get(pid).copied() == Some(scc_id) {
+            scc_preds.push(pred);
+            if pred.lattice.is_some() {
+                has_lattice = true;
+            } else if pred.kind == RelationKind::Derived {
+                has_non_lattice = true;
+            }
+        }
+    }
+    if !has_lattice {
+        return Ok(());
+    }
+    if has_non_lattice {
+        let name = scc_preds
+            .first()
+            .map_or_else(String::new, |p| p.name.clone());
+        return Err(V2Error::InvalidLattice { predicate: name });
+    }
+    for &rule_idx in rule_indices {
+        let Some(rule) = program.rules.get(rule_idx) else {
+            continue;
+        };
+        let Some(op) = pred_ids
+            .get(rule.head.predicate.as_str())
+            .and_then(|&pid| program.predicates.get(pid))
+            .and_then(|p| p.lattice)
+        else {
+            continue;
+        };
+        validate_lattice_rule(rule, op, pred_ids, comp, scc_id)?;
+    }
+    Ok(())
+}
+
 fn compute_strata(program: &V2Program) -> Result<Vec<Vec<usize>>, V2Error> {
     let mut pred_ids = BTreeMap::new();
     for (idx, pred) in program.predicates.iter().enumerate() {
@@ -376,6 +616,11 @@ fn compute_strata(program: &V2Program) -> Result<Vec<Vec<usize>>, V2Error> {
             && let Some(bucket) = strata.get_mut(c)
         {
             bucket.push(rule_idx);
+        }
+    }
+    for (scc_id, bucket) in strata.iter().enumerate() {
+        if !bucket.is_empty() {
+            validate_lattice_scc(program, &pred_ids, &comp, scc_id, bucket)?;
         }
     }
     strata.retain(|bucket| !bucket.is_empty());
@@ -449,7 +694,11 @@ fn eval_arith(
             let v = match kind {
                 ArithKind::Add => a.checked_add(b),
                 ArithKind::Sub => a.checked_sub(b),
-                ArithKind::Mul => a.checked_mul(b),
+                ArithKind::Mul => {
+                    return Err(V2Error::TypeMismatch {
+                        detail: format!("{rule_id}: cannot multiply timestamps"),
+                    });
+                }
             }
             .ok_or_else(ovf)?;
             Ok(TypedValue::TimestampMs(v))
@@ -463,18 +712,29 @@ fn eval_arith(
                 unscaled: b,
                 scale: sb,
             },
-        ) if sa == sb => {
-            let v = match kind {
-                ArithKind::Add => a.checked_add(b),
-                ArithKind::Sub => a.checked_sub(b),
-                ArithKind::Mul => a.checked_mul(b),
-            }
-            .ok_or_else(ovf)?;
-            Ok(TypedValue::Decimal {
-                unscaled: v,
+        ) => match kind {
+            ArithKind::Add if sa == sb => Ok(TypedValue::Decimal {
+                unscaled: a.checked_add(b).ok_or_else(ovf)?,
                 scale: sa,
-            })
-        }
+            }),
+            ArithKind::Sub if sa == sb => Ok(TypedValue::Decimal {
+                unscaled: a.checked_sub(b).ok_or_else(ovf)?,
+                scale: sa,
+            }),
+            ArithKind::Mul => {
+                let scale = sa
+                    .checked_add(sb)
+                    .filter(|&s| s <= MAX_DECIMAL_SCALE)
+                    .ok_or_else(ovf)?;
+                Ok(TypedValue::Decimal {
+                    unscaled: a.checked_mul(b).ok_or_else(ovf)?,
+                    scale,
+                })
+            }
+            ArithKind::Add | ArithKind::Sub => Err(V2Error::TypeMismatch {
+                detail: format!("{rule_id}: mismatched decimal scales {sa} vs {sb}"),
+            }),
+        },
         _ => Err(V2Error::TypeMismatch {
             detail: format!("{rule_id}: invalid arithmetic types"),
         }),
@@ -550,22 +810,36 @@ impl RelationStore {
         }
     }
 
-    fn insert(&mut self, tuple: Vec<TypedValue>) -> bool {
+    fn insert(&mut self, tuple: Vec<TypedValue>) -> (bool, Option<Vec<TypedValue>>) {
         match self {
-            Self::Set(set) => set.insert(tuple),
+            Self::Set(set) => (set.insert(tuple), None),
             Self::Lattice { op, entries } => {
                 let Some((val, key)) = tuple.split_last() else {
-                    return false;
+                    return (false, None);
                 };
                 let key_vec = key.to_vec();
                 match entries.get(&key_vec) {
-                    Some(existing) if !improves(*op, val, existing) => false,
-                    _ => {
+                    Some(existing) if !improves(*op, val, existing) => (false, None),
+                    Some(existing) => {
+                        let mut old_row = Vec::with_capacity(key.len().saturating_add(1));
+                        old_row.extend(key.iter().cloned());
+                        old_row.push(existing.clone());
                         entries.insert(key_vec, val.clone());
-                        true
+                        (true, Some(old_row))
+                    }
+                    None => {
+                        entries.insert(key_vec, val.clone());
+                        (true, None)
                     }
                 }
             }
+        }
+    }
+
+    fn key_count(&self) -> usize {
+        match self {
+            Self::Set(set) => set.len(),
+            Self::Lattice { entries, .. } => entries.len(),
         }
     }
 }
@@ -619,6 +893,9 @@ fn match_body(rule: &V2Rule, ctx: &mut EvalContext) -> Result<Vec<EnvMatch>, V2E
 
     let mut envs: Vec<EnvMatch> = vec![(BTreeMap::new(), Vec::new())];
     for atom in positives {
+        if envs.is_empty() {
+            return Ok(Vec::new());
+        }
         let rows = ctx
             .stores
             .get(&atom.predicate)
@@ -893,10 +1170,106 @@ fn load_v2_stores(
                     });
                 }
             }
-            store.insert(row.clone());
+            let _ = store.insert(row.clone());
         }
     }
     Ok(stores)
+}
+
+fn eval_stratum(
+    program: &V2Program,
+    stratum: &[usize],
+    ctx: &mut EvalContext,
+    rounds: &mut usize,
+) -> Result<(), V2Error> {
+    let mut stratum_rounds = 0_usize;
+    let mut lattice_preds: BTreeSet<String> = BTreeSet::new();
+    for &rule_idx in stratum {
+        if let Some(rule) = program.rules.get(rule_idx)
+            && program
+                .predicates
+                .iter()
+                .any(|p| p.name == rule.head.predicate && p.lattice.is_some())
+        {
+            lattice_preds.insert(rule.head.predicate.clone());
+        }
+    }
+    loop {
+        *rounds = rounds.saturating_add(1);
+        stratum_rounds = stratum_rounds.saturating_add(1);
+        if *rounds > ctx.budget.max_rounds {
+            return Err(V2Error::BudgetExceeded);
+        }
+        let mut pending: Vec<(String, Vec<TypedValue>, DerivationWitness)> = Vec::new();
+        for &rule_idx in stratum {
+            let Some(rule) = program.rules.get(rule_idx) else {
+                continue;
+            };
+            let matches = match_body(rule, ctx)?;
+            if let Some(agg) = &rule.aggregate {
+                for (tuple, premises) in eval_aggregate_rule(rule, agg, matches)? {
+                    pending.push((
+                        rule.head.predicate.clone(),
+                        tuple,
+                        DerivationWitness {
+                            rule_id: rule.id.clone(),
+                            premises,
+                        },
+                    ));
+                }
+            } else {
+                for (env, premises) in matches {
+                    let tuple = ground_atom(&rule.head, &env, &rule.id)?;
+                    pending.push((
+                        rule.head.predicate.clone(),
+                        tuple,
+                        DerivationWitness {
+                            rule_id: rule.id.clone(),
+                            premises,
+                        },
+                    ));
+                }
+            }
+        }
+        let mut changed = false;
+        let mut improved_lattice: Option<String> = None;
+        for (pred_name, tuple, witness) in pending {
+            let Some(store) = ctx.stores.get_mut(&pred_name) else {
+                continue;
+            };
+            let (inserted, replaced) = store.insert(tuple.clone());
+            if inserted {
+                ctx.charge_derived()?;
+                if ctx.track_provenance {
+                    if let Some(old_row) = replaced {
+                        ctx.provenance.remove(&(pred_name.clone(), old_row));
+                        if improved_lattice.is_none() {
+                            improved_lattice = Some(pred_name.clone());
+                        }
+                    }
+                    ctx.provenance.insert((pred_name, tuple), witness);
+                } else if replaced.is_some() && improved_lattice.is_none() {
+                    improved_lattice = Some(pred_name);
+                }
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        if let Some(pred_name) = improved_lattice {
+            let total_keys: usize = lattice_preds
+                .iter()
+                .filter_map(|p| ctx.stores.get(p))
+                .map(RelationStore::key_count)
+                .sum();
+            if stratum_rounds > total_keys.saturating_add(1) {
+                return Err(V2Error::NegativeCycle {
+                    predicate: pred_name,
+                });
+            }
+        }
+    }
 }
 
 pub fn evaluate_v2(
@@ -918,60 +1291,8 @@ pub fn evaluate_v2(
     };
     let mut rounds = 0_usize;
 
-    for stratum in strata {
-        loop {
-            rounds = rounds.saturating_add(1);
-            if rounds > ctx.budget.max_rounds {
-                return Err(V2Error::BudgetExceeded);
-            }
-            let mut pending: Vec<(String, Vec<TypedValue>, DerivationWitness)> = Vec::new();
-            for &rule_idx in &stratum {
-                let Some(rule) = program.rules.get(rule_idx) else {
-                    continue;
-                };
-                let matches = match_body(rule, &mut ctx)?;
-                if let Some(agg) = &rule.aggregate {
-                    for (tuple, premises) in eval_aggregate_rule(rule, agg, matches)? {
-                        pending.push((
-                            rule.head.predicate.clone(),
-                            tuple,
-                            DerivationWitness {
-                                rule_id: rule.id.clone(),
-                                premises,
-                            },
-                        ));
-                    }
-                } else {
-                    for (env, premises) in matches {
-                        let tuple = ground_atom(&rule.head, &env, &rule.id)?;
-                        pending.push((
-                            rule.head.predicate.clone(),
-                            tuple,
-                            DerivationWitness {
-                                rule_id: rule.id.clone(),
-                                premises,
-                            },
-                        ));
-                    }
-                }
-            }
-            let mut changed = false;
-            for (pred_name, tuple, witness) in pending {
-                let Some(store) = ctx.stores.get_mut(&pred_name) else {
-                    continue;
-                };
-                if store.insert(tuple.clone()) {
-                    ctx.charge_derived()?;
-                    if ctx.track_provenance {
-                        ctx.provenance.insert((pred_name, tuple), witness);
-                    }
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+    for stratum in &strata {
+        eval_stratum(program, stratum, &mut ctx, &mut rounds)?;
     }
 
     let mut relations = BTreeMap::new();
