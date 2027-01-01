@@ -152,6 +152,25 @@ pub(crate) fn replay_compiled(
         }
         before.push(state.clone());
     }
+    let last_refused = trace.steps.last().is_some_and(|step| step.after.is_none());
+    if !last_refused && trace.kind == ViolationKind::Safety {
+        let confirmed = match &trace.violated_property {
+            Property::Law { .. } => {
+                crate::state::law_violation(&compiled.laws, &state).as_ref()
+                    == Some(&trace.violated_property)
+            }
+            Property::DeadlockFreedom => {
+                !(0..compiled.steps.len()).any(|id| compiled.enabled(&state, id).unwrap_or(true))
+            }
+            Property::Claim { .. } | Property::Discharge { .. } => true,
+            Property::Domain { .. } | Property::Eval { .. } => false,
+        };
+        if !confirmed {
+            return Err(McError::Invalid(
+                "replay did not reproduce the claimed safety violation".into(),
+            ));
+        }
+    }
     match trace.lasso_start {
         Some(start) if before.get(start) != Some(&state) => Err(diverged(start)),
         Some(_) | None => Ok(()),

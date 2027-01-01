@@ -828,6 +828,20 @@ fn check_one_law(law: &CompiledLaw<'_>, state: &McState) -> Option<Property> {
     }
 }
 
+pub(crate) fn eval_bool(
+    program: &crate::model::McProgram,
+    bindings: &BTreeMap<String, ClaimRef>,
+    state: &McState,
+) -> Result<bool, Property> {
+    let compiled = CompiledProgram::new(program, bindings);
+    match run_compiled(&compiled, state)? {
+        FieldValue::Bool(flag) => Ok(flag),
+        FieldValue::Int(_) | FieldValue::Enum(_) => Err(Property::Eval {
+            detail: "predicate did not evaluate to bool".to_owned(),
+        }),
+    }
+}
+
 pub(crate) fn law_violation(laws: &[CompiledLaw<'_>], state: &McState) -> Option<Property> {
     for law in laws {
         if let Some(violation) = check_one_law(law, state) {

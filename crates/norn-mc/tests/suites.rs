@@ -9,8 +9,9 @@ mod fixtures;
 use self::fixtures::{Escrow, Order, Payout, config, escrow, orders, payout, switch_job, verdict};
 use norn_ir::Lifecycle;
 use norn_mc::{
-    ClaimFault, FairnessMode, FieldDomain, FieldValue, LawSpec, LifecycleModel, McConfig, McError,
-    McModel, McOutcome, PreparedModel, Property, Update, ViolationKind, check, replay,
+    ClaimFault, ConformanceVerdict, FairnessMode, FieldDomain, FieldValue, LawSpec, LifecycleModel,
+    McConfig, McError, McModel, McOutcome, ObservedStep, PreparedModel, Property, Update,
+    ViolationKind, check, replay,
 };
 use serde_json::json;
 
@@ -269,7 +270,11 @@ fn packed_swap_reads_the_old_state() {
         }],
         lasso_start: None,
     };
-    replay(&model, &trace).unwrap();
+    let mut broken = model;
+    if let Some(LawSpec::Conservation { total, .. }) = broken.laws.first_mut() {
+        *total = 0;
+    }
+    replay(&broken, &trace).unwrap();
 }
 
 #[test]
@@ -383,6 +388,206 @@ fn lifecycle_timer_matches_integer_ceiling() {
             let expected =
                 (1..=128u32).find(|n| u64::from(*n).saturating_mul(tick) >= ms && tick > 0);
             assert_eq!(got.ok(), expected.map(Some));
+        }
+    });
+}
+
+#[test]
+fn live_trace_conformance_and_leads_to_three_way_verdicts() {
+    let model = orders(&[("o1", Order::Sound), ("o2", Order::Sound)]);
+    let prepared = PreparedModel::new(&model).unwrap();
+
+    let empty_check = prepared
+        .check_production_trace(&model.initial, &[])
+        .unwrap();
+    assert_eq!(empty_check.verdict, ConformanceVerdict::Conforming);
+
+    let bad_trace = prepared
+        .check_production_trace(
+            &model.initial,
+            &[ObservedStep {
+                label: norn_mc::StepLabel::Action {
+                    name: "nonexistent_action".to_owned(),
+                },
+                input: std::collections::BTreeMap::new(),
+                observed_after: None,
+            }],
+        )
+        .unwrap();
+    assert!(matches!(
+        bad_trace.verdict,
+        ConformanceVerdict::UnknownStep { step_index: 0, .. }
+    ));
+
+    let single = orders(&[("o1", Order::Sound)]);
+    let single_prep = PreparedModel::new(&single).unwrap();
+    let first_action = single.actions[0].name.clone();
+    let ok_trace = single_prep
+        .check_production_trace(
+            &single.initial,
+            &[ObservedStep {
+                label: norn_mc::StepLabel::Action {
+                    name: first_action.clone(),
+                },
+                input: std::collections::BTreeMap::new(),
+                observed_after: None,
+            }],
+        )
+        .unwrap();
+    assert_eq!(ok_trace.verdict, ConformanceVerdict::Conforming);
+    assert_eq!(ok_trace.steps_checked, 1);
+
+    let input_rejected = single_prep
+        .check_production_trace(
+            &single.initial,
+            &[ObservedStep {
+                label: norn_mc::StepLabel::Action {
+                    name: first_action.clone(),
+                },
+                input: std::collections::BTreeMap::from([(
+                    "amount".to_owned(),
+                    FieldValue::Int(5),
+                )]),
+                observed_after: None,
+            }],
+        )
+        .unwrap();
+    assert!(matches!(
+        input_rejected.verdict,
+        ConformanceVerdict::UnsupportedInput { step_index: 0, .. }
+    ));
+
+    let missing_obs = single_prep
+        .check_full_conformance(
+            &single.initial,
+            &[ObservedStep {
+                label: norn_mc::StepLabel::Action { name: first_action },
+                input: std::collections::BTreeMap::new(),
+                observed_after: None,
+            }],
+        )
+        .unwrap();
+    assert!(matches!(
+        missing_obs.verdict,
+        ConformanceVerdict::MissingObservedState { step_index: 0, .. }
+    ));
+
+    let sw = switch_job(true);
+    let sw_prep = PreparedModel::new(&sw).unwrap();
+    let job_ref = sw.initial.keys().next().cloned().unwrap();
+    let true_prog = fixtures::admit(
+        vec![(
+            norn_ir::v2::ty::CoreType::Bool,
+            norn_ir::v2::core::Op::Const {
+                value: norn_ir::v2::core::Literal::Bool(true),
+            },
+        )],
+        &["j"],
+    );
+    let false_prog = fixtures::admit(
+        vec![(
+            norn_ir::v2::ty::CoreType::Bool,
+            norn_ir::v2::core::Op::Const {
+                value: norn_ir::v2::core::Literal::Bool(false),
+            },
+        )],
+        &["j"],
+    );
+    let bindings = std::collections::BTreeMap::from([("j".to_owned(), job_ref)]);
+    norn_testkit::finite::check_property([0_usize, 16], |max_depth| {
+        let cfg = McConfig {
+            max_depth,
+            max_states: 64,
+            enable_por: false,
+            fairness: FairnessMode::None,
+        };
+        let violated = sw_prep
+            .check_leads_to(
+                "never_reaches_false",
+                &bindings,
+                &true_prog,
+                &false_prog,
+                &cfg,
+            )
+            .unwrap();
+        if max_depth == 0 {
+            assert!(matches!(
+                violated.outcome,
+                norn_mc::LeadsToOutcome::Unknown { .. }
+            ));
+        } else {
+            assert!(matches!(
+                violated.outcome,
+                norn_mc::LeadsToOutcome::Violated(_)
+            ));
+            let satisfied = sw_prep
+                .check_leads_to("trivially_holds", &bindings, &true_prog, &true_prog, &cfg)
+                .unwrap();
+            assert_eq!(satisfied.outcome, norn_mc::LeadsToOutcome::Satisfied);
+        }
+    });
+}
+
+#[test]
+fn near_miss_radar_deduplicates_live_rows_and_enforces_clearance_and_global_budget() {
+    let model = orders(&[("o1", Order::DoublePack)]);
+    let prepared = PreparedModel::new(&model).unwrap();
+    let order_ref = model
+        .initial
+        .keys()
+        .find(|claim| claim.object_id == "o1")
+        .cloned()
+        .unwrap();
+    let public = norn_ir::v2::label::LabelSet::default();
+    let secret = norn_ir::v2::label::LabelSet {
+        level: 3,
+        ..norn_ir::v2::label::LabelSet::default()
+    };
+
+    let mk = |id: &str, units: i64, label: norn_ir::v2::label::LabelSet| {
+        let mut state = model.initial.clone();
+        state.entry(order_ref.clone()).or_default().insert(
+            norn_ir::PropertyId("units".to_owned()),
+            FieldValue::Int(units),
+        );
+        norn_mc::OperationalSnapshot {
+            record_id: id.to_owned(),
+            label: Some(label),
+            state,
+        }
+    };
+
+    let snapshots = vec![
+        mk("ord-1", 0, public.clone()),
+        mk("ord-2", 0, public.clone()),
+        mk("ord-3", 0, public.clone()),
+        mk("ord-4", 1, public.clone()),
+        mk("ord-5", 1, secret),
+    ];
+    norn_testkit::finite::check_property([1_usize, 512], |max_total_states| {
+        let report = prepared
+            .scan_near_misses(
+                &snapshots,
+                norn_mc::RadarConfig {
+                    horizon: 6,
+                    max_states_per_class: 256,
+                    max_total_states,
+                },
+                Some(&public),
+            )
+            .unwrap();
+        assert_eq!(report.total_records, 5);
+        assert_eq!(report.unique_classes, 2);
+        if max_total_states == 1 {
+            assert!(report.incomplete);
+            assert!(report.budget_skipped_classes >= 1 || report.truncated_classes >= 1);
+        } else {
+            assert_eq!(report.truncated_classes, 0);
+            assert!(!report.alerts.is_empty());
+            for alert in &report.alerts {
+                assert!(!alert.record_ids.contains(&"ord-5".to_owned()));
+                prepared.replay_trace(&alert.trace).unwrap();
+            }
         }
     });
 }
