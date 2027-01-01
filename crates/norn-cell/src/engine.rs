@@ -673,6 +673,14 @@ mod native {
             reader::rows_changed(&self.conn, self.rebuilt.replace(false), before)
         }
 
+        fn held_number(&self) -> Result<Option<(u64, u64)>, CellError> {
+            let held = self.held.get();
+            if held.is_some() && self.conn.is_autocommit() {
+                return Err(super::state::snapshot_unavailable());
+            }
+            Ok(held)
+        }
+
         fn notice_outside_writes(&self) -> Result<(i64, u64), CellError> {
             let reading = self.reading.get();
             if let Some(ReadNumber {
@@ -1067,6 +1075,7 @@ mod native {
             &self,
             f: impl FnOnce() -> Result<T, CellError>,
         ) -> Result<T, CellError> {
+            let _still_open = self.held_number()?;
             if !self.conn.is_autocommit() {
                 return f();
             }
@@ -1107,7 +1116,7 @@ mod native {
             f()
         }
         fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-            if let Some(held) = self.held.get() {
+            if let Some(held) = self.held_number()? {
                 return Ok(Some(held));
             }
             if !self.conn.is_autocommit() && self.reading.get().is_none() {
@@ -1123,7 +1132,7 @@ mod native {
         }
         fn external_data_version(&self) -> Result<Option<u64>, CellError> {
             let _c = StatementCount::start(&self.conn, &[]);
-            if let Some((_, opened)) = self.held.get() {
+            if let Some((_, opened)) = self.held_number()? {
                 return Ok(Some(opened));
             }
             let (_, opened) = self.notice_outside_writes()?;
@@ -1134,7 +1143,7 @@ mod native {
         }
         fn outside_writes(&self) -> Result<Option<(u64, u64)>, CellError> {
             let _c = StatementCount::start(&self.conn, &[]);
-            if let Some((_, opened)) = self.held.get() {
+            if let Some((_, opened)) = self.held_number()? {
                 return Ok(Some((opened, opened)));
             }
             let (seen, opened) = self.notice_outside_writes()?;

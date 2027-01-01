@@ -1352,16 +1352,21 @@ fn reads_shared_between_connections_equal_reads_made_afresh_after_every_change(t
             }
             assert_eq!(seen(&fresh.read(), page), afresh);
             assert_eq!(seen(&store.read(), page), afresh);
-            let revision = |store: &HostStore| store.conn.read_cache_revision().expect("revision");
-            if revision(&fresh) == revision(&store) {
-                let _before = norn_ir::counters::take();
-                let (object_type, after, limit) = page;
-                let _rows = fresh
-                    .read()
-                    .governed_objects_after(MAIN_WORLD, object_type, after, limit)
-                    .expect("page");
-                assert_eq!(norn_ir::counters::take().sql_statements, 1);
-            }
+            let mut unused = connect();
+            let _definitions = source.begin(&mut unused, long).expect("unused");
+            let (object_type, after, limit) = page;
+            let _before = norn_ir::counters::take();
+            let rows = unused
+                .read()
+                .governed_objects_after(MAIN_WORLD, object_type, after, limit)
+                .expect("page");
+            assert_eq!(norn_ir::counters::take().sql_statements, 1);
+            let classes = unused
+                .read()
+                .classified_records(MAIN_WORLD, &rows.iter().collect::<Vec<_>>())
+                .expect("classes");
+            assert_eq!(classes.len(), rows.len());
+            assert!(norn_ir::counters::take().sql_statements <= 1);
         }
     }
 }
