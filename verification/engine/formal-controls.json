@@ -2479,7 +2479,7 @@
       "law": "fork-isolation",
       "module": "crates/norn-cell-rivet/src/fork_core.rs",
       "function": "may_rest",
-      "before": "now_ms - asked.at_ms < asked.every_ms",
+      "before": "age < asked.every",
       "after": "true"
     },
     {

@@ -406,8 +406,6 @@ pub struct HomeProbe {
     pub certified: bool,
     #[doc = "`pub adopted: bool`"]
     pub adopted: bool,
-    #[doc = "`pub quarantined: bool`"]
-    pub quarantined: bool,
     #[doc = "`pub enforced: bool`"]
     pub enforced: bool,
     #[doc = "`pub commits: Option<u64>`"]
@@ -444,8 +442,9 @@ impl Home {
             namespace: place.namespace.clone(),
             standing: self.now().await.name().to_owned(),
             certified: matches!(stored.paper(&place), Paper::Own(_)),
-            adopted: stored.source.is_some() && matches!(stored.pin(&place), Pin::Named),
-            quarantined: stored.quarantined,
+            adopted: !stored.quarantined
+                && stored.source.is_some()
+                && matches!(stored.pin(&place), Pin::Named),
             enforced: enforced(),
             commits: commits(ctx).await?,
         }))

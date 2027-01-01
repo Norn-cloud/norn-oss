@@ -68,9 +68,9 @@ pub(crate) enum Touch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Asked {
-    pub(crate) at_ms: u64,
-    pub(crate) every_ms: u64,
-    pub(crate) until_ms: Option<u64>,
+    pub(crate) at: u64,
+    pub(crate) every: u64,
+    pub(crate) until: Option<u64>,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -110,23 +110,23 @@ verus! {
 
     pub(crate) closed spec fn may_rest_spec(asked: Asked, same: bool, now_ms: u64) -> bool {
         &&& same
-        &&& asked.at_ms <= now_ms < asked.at_ms + asked.every_ms
-        &&& (asked.until_ms matches Some(until) ==> now_ms < until)
+        &&& asked.at <= now_ms < asked.at + asked.every
+        &&& (asked.until matches Some(until) ==> now_ms < until)
     }
 
     proof fn every_cell_is_asked_again(asked: Asked, same: bool, now_ms: u64)
-        requires now_ms >= asked.at_ms + asked.every_ms,
+        requires now_ms >= asked.at + asked.every,
         ensures !may_rest_spec(asked, same, now_ms),
     {}
 
     proof fn a_changed_or_expired_cell_is_asked_now(asked: Asked, same: bool, now_ms: u64)
-        requires !same || (asked.until_ms matches Some(until) && until <= now_ms),
+        requires !same || (asked.until matches Some(until) && until <= now_ms),
         ensures !may_rest_spec(asked, same, now_ms),
     {}
 
     proof fn a_cell_just_asked_may_rest(asked: Asked)
-        requires asked.every_ms > 0, asked.until_ms is None,
-        ensures may_rest_spec(asked, true, asked.at_ms),
+        requires asked.every > 0, asked.until is None,
+        ensures may_rest_spec(asked, true, asked.at),
     {}
 
     pub(crate) closed spec fn may_touch_spec(touch: Touch, copied: bool) -> bool {
@@ -268,11 +268,15 @@ pub(crate) const fn tidy(stage: Stage, present: bool, expired: bool) -> Tidy {
 #[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == may_rest_spec(asked, same, now_ms)))]
 pub(crate) const fn may_rest(asked: Asked, same: bool, now_ms: u64) -> bool {
-    let unexpired = match asked.until_ms {
+    let unexpired = match asked.until {
         Some(until) => now_ms < until,
         None => true,
     };
-    same && unexpired && now_ms >= asked.at_ms && now_ms - asked.at_ms < asked.every_ms
+    let recent = match now_ms.checked_sub(asked.at) {
+        Some(age) => age < asked.every,
+        None => false,
+    };
+    same && unexpired && recent
 }
 
 #[must_use]

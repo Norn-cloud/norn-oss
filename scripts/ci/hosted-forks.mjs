@@ -215,9 +215,9 @@ const scenario = async () => {
   const copied = await rivet("POST", `/actors/${source.actor_id}/fork`, { key: keyOf(wild) })
   const stray = await until("the stray copy", async () => {
     const seen = await probe(copied.body.actor.actor_id)
-    return seen.quarantined && seen
+    return seen.standing === "refused" && seen
   })
-  ok("a copy main never asked for is set aside", stray.standing === "refused" && !stray.certified, stray)
+  ok("a copy main never asked for is set aside", !stray.adopted && !stray.certified, stray)
   const twin = await rivet("POST", `/actors/${source.actor_id}/fork`, { key: "org_other\\/dev" })
   const other = await until("the twin", () => probe(twin.body.actor.actor_id))
   ok("a copy under another organisation's key is refused", other.standing === "refused", other)

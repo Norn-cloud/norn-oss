@@ -660,9 +660,9 @@ impl RivetForkHost {
         Ok(settled.then_some(Settled {
             present,
             asked: Asked {
-                at_ms,
-                every_ms,
-                until_ms,
+                at: at_ms,
+                every: every_ms,
+                until: until_ms,
             },
         }))
     }
@@ -686,7 +686,7 @@ impl ForkHost for RivetForkHost {
         let fork = self.copy(&main, &parts).await?;
         let probe = self.probe(CELL_ACTOR, &fork.actor_id).await?;
         let ours = fork.forked_from.as_deref() == Some(main.actor_id.as_str());
-        if !ours || probe.quarantined || !probe.adopted {
+        if !ours || !probe.adopted {
             self.discard(&request.scope, &request.world).await?;
             return Err(anyhow!(
                 "the copy could not become this fork and was removed"

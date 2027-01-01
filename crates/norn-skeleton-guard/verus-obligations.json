@@ -80,13 +80,13 @@
     "starts_with_bytes": "result => ensures\n    result == byte_prefix(bytes@, prefix@),"
   },
   "crates/norn-cell-rivet/src/fork_core.rs": {
-    "@specification": "410faef60f556e1c3612ca4faef95912e70ba90ae9411efe57d949b433984035",
+    "@specification": "ab3a2baf984ce2051915d8accf3acef2435f3ea6ad2341805ead60b2250c25d4",
     "advance": "r => ensures r == advance_spec(held, step)",
     "code": "r => ensures r == code_spec(stage)",
     "may_rest": "r => ensures r == may_rest_spec(asked, same, now_ms)",
     "may_touch": "r => ensures r == may_touch_spec(touch, copied)",
-    "proof:a_cell_just_asked_may_rest": "proof fn a_cell_just_asked_may_rest(asked: Asked)\n        requires asked.every_ms > 0, asked.until_ms is None,\n        ensures may_rest_spec(asked, true, asked.at_ms),",
-    "proof:a_changed_or_expired_cell_is_asked_now": "proof fn a_changed_or_expired_cell_is_asked_now(asked: Asked, same: bool, now_ms: u64)\n        requires !same || (asked.until_ms matches Some(until) && until <= now_ms),\n        ensures !may_rest_spec(asked, same, now_ms),",
+    "proof:a_cell_just_asked_may_rest": "proof fn a_cell_just_asked_may_rest(asked: Asked)\n        requires asked.every > 0, asked.until is None,\n        ensures may_rest_spec(asked, true, asked.at),",
+    "proof:a_changed_or_expired_cell_is_asked_now": "proof fn a_changed_or_expired_cell_is_asked_now(asked: Asked, same: bool, now_ms: u64)\n        requires !same || (asked.until matches Some(until) && until <= now_ms),\n        ensures !may_rest_spec(asked, same, now_ms),",
     "proof:a_copy_is_never_copied": "proof fn a_copy_is_never_copied()\n        ensures !may_touch_spec(Touch::Copy, true), may_touch_spec(Touch::Copy, false),",
     "proof:a_destroyed_fork_stays_destroyed": "proof fn a_destroyed_fork_stays_destroyed(steps: Seq<Step>)\n        ensures after(Some(Stage::Discarded), steps) == Some(Stage::Discarded),\n        decreases steps.len()",
     "proof:a_discard_is_final": "proof fn a_discard_is_final(held: Option<Stage>, steps: Seq<Step>)\n        requires gone(held),\n        ensures gone(after(held, steps)),\n        decreases steps.len()",
@@ -96,7 +96,7 @@
     "proof:a_kept_stage_reads_back": "proof fn a_kept_stage_reads_back(stage: Stage)\n        ensures stage_of_spec(code_spec(stage)) == Some(stage),",
     "proof:a_late_copy_is_removed": "proof fn a_late_copy_is_removed(expired: bool)\n        ensures tidy_spec(Stage::Discarded, true, expired) is Destroy,",
     "proof:a_repeat_changes_nothing": "proof fn a_repeat_changes_nothing(held: Option<Stage>, step: Step)\n        ensures match advance_spec(held, step) {\n            Some(next) => advance_spec(Some(next), step) == Some(next),\n            None => true,\n        },",
-    "proof:every_cell_is_asked_again": "proof fn every_cell_is_asked_again(asked: Asked, same: bool, now_ms: u64)\n        requires now_ms >= asked.at_ms + asked.every_ms,\n        ensures !may_rest_spec(asked, same, now_ms),",
+    "proof:every_cell_is_asked_again": "proof fn every_cell_is_asked_again(asked: Asked, same: bool, now_ms: u64)\n        requires now_ms >= asked.at + asked.every,\n        ensures !may_rest_spec(asked, same, now_ms),",
     "proof:nothing_is_known_before_a_request": "proof fn nothing_is_known_before_a_request(steps: Seq<Step>)\n        requires forall|i: int| 0 <= i < steps.len() ==> (#[trigger] steps[i]) != Step::Request,\n        ensures after(None, steps) is None,\n        decreases steps.len()",
     "stage_of": "r => ensures r == stage_of_spec(code)",
     "tidy": "r => ensures r == tidy_spec(stage, present, expired)"
