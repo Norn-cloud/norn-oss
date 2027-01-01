@@ -56,11 +56,13 @@ fn compile_and_check(
     Vec<ArtifactEnvelope>,
     Vec<norn_checker::Diagnostic>,
 )> {
-    let v2::Outcome::Ok(output) =
-        v2::compile_source("/fixture.ts", source, &v2::Options::default())
-            .map_err(|e| format!("{e:?}"))?
-    else {
-        return Err("fixture rejected".into());
+    let output = match v2::compile_source("/fixture.ts", source, &v2::Options::default())
+        .map_err(|e| format!("{e:?}"))?
+    {
+        v2::Outcome::Ok(output) => output,
+        v2::Outcome::Err { diagnostics } => {
+            return Err(format!("fixture rejected: {diagnostics:?}").into());
+        }
     };
     let docs = v2::envelopes(
         &output,
@@ -178,6 +180,12 @@ fn vault_source(marked: bool, confidential_outcome: bool) -> String {
     } else {
         ""
     };
+    let access_markings = if marked {
+        r#"  reveal: { clerk: ["vault.private"] },
+  declassify: { clerk: ["vault.private"] },"#
+    } else {
+        ""
+    };
     format!(
         r#"import {{ Norn, T }} from "@norn/authoring/v2"
 export const vault = Norn.domain({{ namespace: "vault", version: "1.0.0", scope: ["org", "environment"], access: "vault.ops" }})
@@ -190,7 +198,7 @@ export const Tank = Norn.object(vault, {{
 export const create = Norn.action(vault, {{
   id: "create",
   produces: {{ tank: Tank }},
-  decide: () => ({{ write: {{ tank: {{ level: 50 }} }} }}),
+  decide: (_ctx) => ({{ write: {{ tank: {{ level: 50 }} }} }}),
 }})
 export const drain = Norn.action(vault, {{
   id: "drain",
@@ -202,8 +210,7 @@ export const drain = Norn.action(vault, {{
 export const ops = Norn.access(vault, {{
   id: "ops",
   grants: {{ clerk: [create, drain] }},
-  reveal: {{ clerk: ["vault.private"] }},
-  declassify: {{ clerk: ["vault.private"] }},
+{access_markings}
 }})"#
     )
 }
@@ -265,7 +272,7 @@ fn verify_vault_mode(mode: u8) -> ResultOf<()> {
         let Ok(ActionOutcome::Committed { record, .. }) = bad_res else {
             return Err(format!("expected opaque confidential refusal, got {bad_res:?}").into());
         };
-        assert_eq!(record.effect_kind(), Some("confidential.refused"));
+        assert_eq!(record.effect_kind(), Some("v2_confidential_refused"));
         assert_eq!(record.transition, "refused:core.out_of_range");
     } else {
         assert_eq!(

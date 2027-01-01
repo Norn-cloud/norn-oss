@@ -1540,7 +1540,7 @@ export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
         2 => {
             let false_flag = r#"import { Norn, T } from "@norn/authoring/v2"
 export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
-export const Bad = Norn.object(app, { name: "Bad", properties: { code: T.text({ maxBytes: 16, nonBlank: false }) } })
+export const Bad = Norn.object(app, { name: "Bad", implements: ["core.Entity"], properties: { code: T.text({ maxBytes: 16, nonBlank: false }) } })
 export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             let Outcome::Err { diagnostics } =
                 compile_files(&[("/bad.ts", false_flag)], &Options::default())
@@ -1552,7 +1552,7 @@ export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
         3 => {
             let nested_list = r#"import { Norn, T } from "@norn/authoring/v2"
 export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
-export const Bad = Norn.object(app, { name: "Bad", properties: { tags: T.list(T.text({ maxBytes: 16, nonBlank: true }), { maxLen: 4 }) } })
+export const Bad = Norn.object(app, { name: "Bad", implements: ["core.Entity"], properties: { tags: T.list(T.text({ maxBytes: 16, nonBlank: true }), { maxLen: 4 }) } })
 export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             let Outcome::Err { diagnostics } =
                 compile_files(&[("/list.ts", nested_list)], &Options::default())
@@ -1568,7 +1568,7 @@ export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
         4 => {
             let action_input = r#"import { Norn, T } from "@norn/authoring/v2"
 export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
-export const Card = Norn.object(app, { name: "Card", properties: { code: T.text({ maxBytes: 16 }) } })
+export const Card = Norn.object(app, { name: "Card", implements: ["core.Entity"], properties: { code: T.text({ maxBytes: 16 }) } })
 export const make = Norn.action(app, {
   id: "make",
   produces: { card: Card },
@@ -1586,7 +1586,7 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [make] } })"#;
         _ => {
             let nested_rec = r#"import { Norn, T } from "@norn/authoring/v2"
 export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
-export const Bad = Norn.object(app, { name: "Bad", properties: { meta: T.record({ label: T.text({ maxBytes: 16, nonBlank: true }) }) } })
+export const Bad = Norn.object(app, { name: "Bad", implements: ["core.Entity"], properties: { meta: T.record({ label: T.text({ maxBytes: 16, nonBlank: true }) }) } })
 export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             let Outcome::Err { diagnostics } =
                 compile_files(&[("/rec.ts", nested_rec)], &Options::default())
@@ -1604,6 +1604,7 @@ fn non_blank_text_emits_pattern_composes_reloads_and_refuses_weakening_or_nestin
 export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
 export const BaseCard = Norn.object(app, {
   name: "BaseCard",
+  implements: ["core.Entity"],
   properties: {
     code: T.text({ maxBytes: 32, nonBlank: true }),
     plain: T.text({ maxBytes: 32 }),
@@ -1646,6 +1647,7 @@ fn intervals_overlap_lowers_four_instants_and_refuses_non_instants() {
 export const app = Norn.domain({ namespace: "sched", version: "1.0.0", scope: ["org", "environment"], access: "sched.ops" })
 export const Slot = Norn.object(app, {
   name: "Slot",
+  implements: ["core.Entity"],
   properties: { start_at: T.instant(), end_at: T.instant(), conflicted: T.bool() },
 })
 export const check = Norn.action(app, {
@@ -1673,6 +1675,7 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [check] } })"#
 export const app = Norn.domain({ namespace: "sched", version: "1.0.0", scope: ["org", "environment"], access: "sched.ops" })
 export const Slot = Norn.object(app, {
   name: "Slot",
+  implements: ["core.Entity"],
   properties: { start_at: T.option(T.instant()), end_at: T.instant(), conflicted: T.bool() },
 })
 export const check = Norn.action(app, {
@@ -1703,6 +1706,7 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [check] } })"#
 export const app = Norn.domain({ namespace: "sched", version: "1.0.0", scope: ["org", "environment"], access: "sched.ops" })
 export const Slot = Norn.object(app, {
   name: "Slot",
+  implements: ["core.Entity"],
   properties: { start_day: T.date(), end_day: T.date(), conflicted: T.bool() },
 })
 export const check = Norn.action(app, {
@@ -1760,8 +1764,10 @@ fn every_v2_type_and_expr_builder_has_compiler_support() {
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", builders_path.display()));
     let types_src = include_str!("types.rs");
     let dx_src = include_str!("dx.rs");
+    let syntax_src = include_str!("syntax.rs");
     let anf_src = include_str!("anf.rs");
     let expr_src = include_str!("expr.rs");
+    let core_ty_src = include_str!("core_ty.rs");
 
     let t_members = builder_members(&builders, "export const T = {\n");
     let e_members = builder_members(&builders, "export const E = {\n");
@@ -1779,13 +1785,17 @@ fn every_v2_type_and_expr_builder_has_compiler_support() {
         let needle = format!("\"{member}\"");
         if ns == "T" {
             assert!(
-                types_src.contains(&needle) || dx_src.contains(&needle),
-                "T.{member} has no compiler arm in types.rs or dx.rs"
+                types_src.contains(&needle)
+                    || dx_src.contains(&needle)
+                    || syntax_src.contains(&needle),
+                "T.{member} has no compiler arm in types.rs, dx.rs or syntax.rs"
             );
         } else {
             assert!(
-                anf_src.contains(&needle) || expr_src.contains(&needle),
-                "E.{member} has no compiler arm in anf.rs or expr.rs"
+                anf_src.contains(&needle)
+                    || expr_src.contains(&needle)
+                    || core_ty_src.contains(&needle),
+                "E.{member} has no compiler arm in anf.rs, expr.rs or core_ty.rs"
             );
         }
     });
