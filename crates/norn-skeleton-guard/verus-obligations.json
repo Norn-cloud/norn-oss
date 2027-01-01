@@ -119,7 +119,7 @@
     "within": "result => ensures\n    result == part_within(from, to, through),\n    result matches Some(end) ==> from <= end && end <= to && end <= through,"
   },
   "crates/norn-cell/src/count_groups.rs": {
-    "@specification": "8ffa9ce3b3fb4ee837cee1f67b05a08da2b06a2e035c54aa81d001841e368ccf",
+    "@specification": "4646272ed4adad3f909ed68d6a1475e266c76d1366198d2a3e0ce7c9756173b6",
     "count_after_write": "r => ensures\n    (r is Some) == (0 <= moved_count(count as int, was_here, is_here) <= u64::MAX && (!was_here || count > 0)),\n    r matches Some(next) ==> next as int == moved_count(count as int, was_here, is_here),",
     "counted_after_commit": "r => ensures\n    r matches Some(next) ==> next == (CountedAt { commit: next.commit, ..kept }) && next.commit == kept.commit + 1,\n    (r is None) == (kept.commit == u64::MAX),",
     "counted_now": "r => ensures\n    r == (kept == now),",

@@ -68,9 +68,10 @@ verus! {
     }
 
     pub(crate) closed spec fn labelled<R>(moments: Seq<Moment<R>>, look: Look, label: ShownAt) -> bool {
-        &&& 0 <= look.number <= look.state < moments.len()
+        &&& 0 <= look.number < moments.len() && 0 <= look.state < moments.len()
         &&& label == (ShownAt { counted: moments[look.state].at, opened: moments[look.number].opened })
         &&& moments[look.state].edits <= moments[look.number].announced
+        &&& look.number <= look.state || moments[look.number].announced <= moments[look.state].edits
     }
 
     #[verifier::verify]
@@ -120,8 +121,8 @@ verus! {
         ensures
             moments[kept.state].records == moments[read.state].records,
     {
-        time_only_adds(moments, kept.number, kept.state);
-        time_only_adds(moments, read.number, read.state);
+        if kept.number <= kept.state { time_only_adds(moments, kept.number, kept.state); }
+        if read.number <= read.state { time_only_adds(moments, read.number, read.state); }
         time_only_adds(moments, 0, kept.number);
         time_only_adds(moments, 0, read.number);
         if kept.number <= read.number {

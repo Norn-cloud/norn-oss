@@ -652,8 +652,11 @@ mod native {
         }
 
         fn notice_outside_writes(&self) -> Result<(i64, u64), CellError> {
-            let before = self.reading.get().unwrap_or_else(|| self.state.opened());
-            self.notice_since(before, 0)
+            let reading = self.reading.get();
+            let before = reading.unwrap_or_else(|| self.state.opened());
+            let noticed = self.notice_since(before, 0)?;
+            self.reading.set(reading.map(|_| noticed.1));
+            Ok(noticed)
         }
 
         fn notice_since(&self, before: u64, changes: u64) -> Result<(i64, u64), CellError> {

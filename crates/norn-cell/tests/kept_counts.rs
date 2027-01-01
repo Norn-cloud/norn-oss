@@ -746,7 +746,8 @@ impl Desk {
 
     fn edit_from_outside(&mut self, tc: &TestCase) -> Outcome<()> {
         self.finish_counting()?;
-        let while_the_writer_reads = draw(tc, 0..2_u8) == 0;
+        let (while_the_writer_reads, writer_first) = draw(tc, (0..2_u8, 0..2_u8));
+        let while_the_writer_reads = while_the_writer_reads == 0;
         let store = self.store.as_ref().ok_or("the store is closed")?;
         let (source, [reader, _]) = self.beside.as_mut().ok_or("no reads beside the saves")?;
         let _definitions = source.begin(reader, Duration::from_secs(600))?;
@@ -754,22 +755,27 @@ impl Desk {
         assert!(matches!(reader.kept_groups(PAPER)?, KeptGroups::Ready(_)));
         Self::tallied_as(reader, &before, true)?;
         assert!(reader.end_snapshot());
-        let mut edit = || -> Result<(), CellError> {
+        let edit = || {
             NativeEngine::open(&self.path, Self::options())?.execute_batch(
                 "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
                 DELETE FROM _norn_meta WHERE key = 'outside'",
-            )?;
-            source.begin(reader, Duration::from_secs(600)).map(drop)
+            )
         };
         if while_the_writer_reads {
             store.conn.read_snapshot(|| {
                 let _started = store.read().head_commit_seq()?;
                 edit()?;
+                let _definitions = source.begin(reader, Duration::from_secs(600))?;
                 let _wanted = store.wants_tally_plans()?;
                 store.kept_groups(PAPER).map(drop)
             })?;
         } else {
             edit()?;
+            if writer_first == 0 {
+                Self::tallied_as(store, &before, false)?;
+                assert!(matches!(store.kept_groups(PAPER)?, KeptGroups::Counting));
+            }
+            let _definitions = source.begin(reader, Duration::from_secs(600))?;
         }
         assert!(
             matches!(reader.kept_groups(PAPER)?, KeptGroups::Counting),
@@ -1147,11 +1153,8 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
     }
     let unreadable = draw(tc, 0..SEEDED);
     let key = desk.id(unreadable);
-    let mut before = Vec::new();
     for object_type in TYPES {
-        let total = desk.total(object_type)?;
-        assert!(matches!(total, TotalState::Counted(_)));
-        before.push(total);
+        assert!(matches!(desk.total(object_type)?, TotalState::Counted(_)));
     }
     let source = desk.total(SOURCE)?;
     let mut extra = Vec::new();
@@ -1166,10 +1169,8 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
     }
     NativeEngine::open(&desk.path, Desk::options())?
         .execute(UNREADABLE, &[SqlValue::from(key.clone())])?;
-    if saved.is_some() {
-        for (object_type, total) in TYPES.into_iter().zip(before) {
-            assert_eq!(desk.total(object_type)?, total);
-        }
+    for object_type in TYPES {
+        assert_eq!(desk.total(object_type)?, TotalState::Counting);
     }
     if draw(tc, 0..2_u8) == 0 {
         desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);
