@@ -127,9 +127,11 @@ impl OpenSegment {
         };
         segment.check_entry(entry)?;
         let segment = Arc::new(segment);
-        let weight = segment
-            .front
-            .size()
+        let weight = size_of::<Self>()
+            .saturating_add(segment.object_path.len())
+            .saturating_add(segment.digest.len())
+            .saturating_add(segment.header.size())
+            .saturating_add(segment.front.size())
             .saturating_add(segment.converted.as_ref().map_or(0, |bytes| bytes.len()));
         host.hold(
             &entry.object_path,

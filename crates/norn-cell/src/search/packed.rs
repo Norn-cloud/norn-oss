@@ -154,6 +154,15 @@ pub(super) fn encode_header(
 impl PackedHeader {
     pub(crate) const PREFIX_LEN: usize = 8;
 
+    pub(crate) fn size(&self) -> usize {
+        let model = self.embedding.as_ref().map_or(0, |pin| pin.model_id.len());
+        size_of_val(self.pages.as_slice())
+            .saturating_add(size_of_val(self.sections.as_slice()))
+            .saturating_add(self.segment_id.len())
+            .saturating_add(self.analyzer.name.len())
+            .saturating_add(model)
+    }
+
     pub(crate) fn open(bytes: &[u8]) -> Result<Self, SearchError> {
         let (prefix, header) = bytes
             .split_at_checked(Self::PREFIX_LEN)

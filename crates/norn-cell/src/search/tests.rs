@@ -1078,6 +1078,8 @@ fn disaggregated_store_wand_skips_remote_posting_blocks() {
             .await
             .expect("pruned ranking");
         assert!(store.stats().blocks_skipped_wand > 0);
+        let public = serde_json::to_value(&pruned).expect("search response");
+        assert!(public.get("blocks_skipped_wand").is_none());
         assert_responses_bit_identical(&pruned, &full, "pruned ranking");
     });
 }
@@ -1630,8 +1632,20 @@ fn corrupt_disk_cache_is_rejected_without_promoting_to_memory() {
         for file in &files {
             std::fs::write(file, b"cut").expect("cut short");
         }
-        assert_eq!(ask(&open()).await.expect("cut files are replaced"), wanted);
+        let repaired = open();
+        assert_eq!(
+            repaired.cache().disk_bytes_used(),
+            sizes(&files).iter().sum::<u64>()
+        );
+        assert_eq!(
+            ask(&repaired).await.expect("cut files are replaced"),
+            wanted
+        );
         assert_eq!(sizes(&files), whole);
+        assert_eq!(
+            repaired.cache().disk_bytes_used(),
+            whole.iter().sum::<u64>()
+        );
         let reopened = DisposableSearchCache::new(ONE_MIB, Some(temp.path().to_path_buf()));
         assert_eq!(reopened.disk_bytes_used(), whole.iter().sum::<u64>());
         let small = DisposableSearchCache::new(0, Some(temp.path().join("none")));

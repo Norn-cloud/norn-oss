@@ -185,7 +185,11 @@ impl DisposableSearchCache {
             return false;
         };
         let mut files = self.files();
-        if files.touch(name).is_none() {
+        let unchanged = files
+            .entries
+            .get(name)
+            .is_some_and(|kept| kept.bytes == len);
+        if !unchanged || files.touch(name).is_none() {
             for evicted in files.admit(name.to_owned(), len, Arc::new(()), self.max_bytes) {
                 drop(std::fs::remove_file(evicted));
             }
