@@ -573,14 +573,15 @@ fn a_search_reads_nothing_unfinished_and_the_manifest_names_no_record() -> Resul
 }
 
 #[test]
-fn a_search_catches_up_although_saves_go_on() -> Result<()> {
-    crate::check_oracle([0, 9], |held| {
+fn following_ends_although_saves_go_on_and_catches_up_with_slower_ones() -> Result<()> {
+    let cases = [0, 9].map(|held| [(held, PAGE + 1), (held, 2 * PAGE + 1)]);
+    crate::check_oracle(cases.into_iter().flatten(), |(held, together)| {
         now(async {
             let store = Arc::new(Dying::default());
             store.live(usize::MAX);
             let service = service(&store)?;
             let cell = std::cell::RefCell::new(ModelCell {
-                together: 2 * PAGE + 1,
+                together,
                 ..filled(10..10 + held)
             });
             let next = std::cell::Cell::new(50_u8);
@@ -593,8 +594,19 @@ fn a_search_catches_up_although_saves_go_on() -> Result<()> {
                 let endless = SearchError::Storage("the cell is asked for ever".to_owned());
                 std::future::ready((next.get() < 200).then_some(changes).ok_or(endless))
             };
-            service.follow(ask).await?;
-            follow(&store, &cell.take(), usize::MAX).await
+            let mut finished = false;
+            for _turn in 0..5 {
+                service.follow(ask).await?;
+                let stored = service.load_manifest().await?.context("no manifest")?;
+                finished = finished || whole(&stored.manifest).is_ok();
+            }
+            ensure!(
+                finished == (held == 0 || together > PAGE + 1),
+                "finished: {finished}"
+            );
+            let cell = cell.take();
+            follow(&store, &cell, usize::MAX).await?;
+            holds_exactly(&store, &cell).await
         })
     })
 }

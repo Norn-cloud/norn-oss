@@ -163,14 +163,19 @@ impl SearchActorService {
             }
             self.recovered.store(!start_over, Ordering::Release);
         }
+        let mut goal = None;
         loop {
             let current = self.load_manifest().await?;
             let followed = current
                 .as_ref()
                 .filter(|_| !start_over)
                 .and_then(|current| position(&current.manifest));
+            let listing = followed.as_ref().is_none_or(|it| it.listed_to.is_some());
             let changes = ask(followed.clone()).await?;
             let now = changes.now.clone();
+            let fixed = goal.filter(|_| !listing && !changes.from_start);
+            let reached = fixed.unwrap_or(now.head);
+            goal = Some(reached);
             let moved = followed.as_ref() != Some(&now);
             if moved {
                 self.apply(current, changes).await?;
@@ -180,7 +185,7 @@ impl SearchActorService {
                 start_over = false;
                 self.recovered.store(true, Ordering::Release);
             }
-            if now.is_finished() {
+            if now.listed_to.is_none() && now.through >= reached {
                 return Ok(());
             }
             if !moved {
