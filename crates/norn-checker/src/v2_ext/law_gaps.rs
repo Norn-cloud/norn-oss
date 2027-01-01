@@ -2619,7 +2619,7 @@ mod tests {
                 on_unknown: LawPolicy::default(),
             };
             obj["invariants"] = json!([{
-                "id": "meter_nonneg",
+                "id": "acme.watcher.meter_nonneg",
                 "message": "linked meter stays non-negative",
                 "classification": "integrity",
                 "rule": rule
@@ -2639,7 +2639,13 @@ mod tests {
                             "version": "1.0.0",
                             "scope": ["org", "environment"],
                             "timezone": "UTC",
-                            "properties": {"tag": {"type": {"kind": "int", "lo": 0, "hi": 10}}}
+                            "properties": {"tag": {"type": {"kind": "int", "lo": 0, "hi": 10}}},
+                            "links": {
+                                "meter": {
+                                    "target": "acme.Meter",
+                                    "cardinality": {"to": "one", "from": "many", "required": true}
+                                }
+                            }
                         }
                     }
                 }
@@ -2667,7 +2673,9 @@ mod tests {
                             "version": "1.0.0",
                             "scope": ["org", "environment"],
                             "timezone": "UTC",
-                            "properties": {}
+                            "properties": {
+                                "level": {"type": {"kind": "int", "lo": -100, "hi": 100}}
+                            }
                         }
                     }
                 }
@@ -2731,6 +2739,30 @@ mod tests {
                 subtype_linked_model()
             } else {
                 let mut artifacts = meter_model(false, true);
+                if let Some(policy) = artifacts
+                    .iter_mut()
+                    .find(|a| a.kind() == ArtifactKind::Policy)
+                {
+                    let mut pp = payload_json(policy);
+                    if let Some(rules) = pp["rules"].as_array_mut() {
+                        rules.push(json!({
+                            "ruleId": "read_Watcher",
+                            "resourceType": "acme.Watcher",
+                            "actions": ["norn.read"],
+                            "allOf": [{"role": {"anyOf": ["operator"]}}],
+                            "scope": {"dimensions": ["org", "environment"]}
+                        }));
+                    }
+                    let pjp: norn_ir::JsonValue =
+                        serde_json::from_value(pp).unwrap_or(norn_ir::JsonValue::Null);
+                    policy.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Policy, pjp)
+                        .unwrap_or_else(|_| {
+                            ArtifactPayload::from_kind_object(
+                                &ArtifactKind::Policy,
+                                BTreeMap::new(),
+                            )
+                        });
+                }
                 artifacts.push(watcher_entity(false));
                 artifacts.push(envelope(
                     &ArtifactKind::Law,
@@ -2751,8 +2783,20 @@ mod tests {
                 ));
                 artifacts
             };
+            let reg = BTreeSet::new();
+            let base_diags = crate::check_artifact_set(
+                &artifacts,
+                &EntityArtifactSetContext {
+                    registry: &reg,
+                    base: &[],
+                    tenant: None,
+                },
+            );
             let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
-            assert_eq!(report["status"], "complete", "{report}");
+            assert_eq!(
+                report["status"], "complete",
+                "subtype={test_subtype} report={report} diags={base_diags:?}"
+            );
             let drop_row = report["mutants"]
                 .as_array()
                 .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
