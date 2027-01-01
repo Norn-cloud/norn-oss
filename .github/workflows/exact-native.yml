@@ -85,7 +85,16 @@ jobs:
           app=$(find "$RUNNER_TEMP/product" -name '*.app' -type d -print -quit)
           test -d "$app"
           ditto -c -k --keepParent "$app" ../artifacts/simulator-app.zip
-          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,ds in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r and int(r.split(".iOS-")[1].split("-")[0])>=26 for d in ds if d["name"].startswith("iPhone")))')
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          phones = [
+              (tuple(map(int, runtime.split(".iOS-")[1].split("-"))), device["udid"])
+              for runtime, devices in json.load(sys.stdin)["devices"].items()
+              if ".iOS-" in runtime
+              for device in devices if re.fullmatch(r"iPhone [0-9]+", device["name"])
+          ]
+          print(max(phone for phone in phones if phone[0] >= (27,))[1])
+          ')
           time xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" "$app"
           time xcrun simctl launch "$device" org.example.materials
