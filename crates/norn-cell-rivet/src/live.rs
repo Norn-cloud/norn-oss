@@ -51,9 +51,9 @@ impl Live {
             all: MAX_SOCKETS,
             each: MAX_PERSON_CONNECTIONS,
         };
-        let ring = Box::new(move || bell.notify_one());
+        let wake = Box::new(move || bell.notify_one());
         Self {
-            room: Arc::new(LiveRoom::new(resolver, limits, ring)),
+            room: Arc::new(LiveRoom::new(resolver, limits, wake)),
             rung,
             doorway: Doorway::default(),
             began: Instant::now(),
