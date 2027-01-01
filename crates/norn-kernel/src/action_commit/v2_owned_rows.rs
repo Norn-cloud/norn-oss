@@ -29,7 +29,7 @@ use super::super::v2_commit::V2Admitted;
 use super::super::v2_labels::occurrences;
 use super::bind::{Clearance, Gate, link_cleared};
 use super::change;
-use super::rules::{Snapshot, V2Policy, View, footprint, liveness_path};
+use super::rules::{Snapshot, V2Policy, View, liveness_path};
 use super::values::{decode, runtime};
 use super::{Bound, Refused, authorized, invalid, transitions, typed, unwired};
 
@@ -181,7 +181,7 @@ impl Owned {
             };
             decoded.push(values);
         }
-        unguarded(view.policy, catalog, &decl.child_type)?;
+        protected(catalog, &decl.child_type)?;
         let live = self.linked(
             (decl, parent),
             (view, gate, clearance),
@@ -389,11 +389,11 @@ impl Owned {
             }));
         }
         for row in self.rows.iter().filter(|row| row.state.exists()) {
-            let compared = child.linked_fields(&row.key.object_type)?.0.into_keys();
+            let compared = view.policy.linked_fields(&row.key.object_type).into_iter();
             paths.extend(compared.map(|property| ReadPath {
                 alias: row.name.clone(),
                 hops: Vec::new(),
-                property: PropertyId(property),
+                property: PropertyId(property.to_owned()),
             }));
         }
         let deleted = self.removed.iter().filter(|(.., cascade)| *cascade);
@@ -627,36 +627,6 @@ fn declared<'c, X>(
             "owned row requires a unique cascading link to its parent",
         )),
     }
-}
-
-fn unguarded<X>(
-    policy: &V2Policy,
-    catalog: &TypeCatalog<'_>,
-    child: &ObjectTypeName,
-) -> Result<(), Refused<X>> {
-    protected(catalog, child)?;
-    let lineage = catalog.lineage(child);
-    let reads = |owner: &ObjectTypeName, path: &ReadPath| {
-        let stages = policy.stages(owner, &path.hops);
-        stages.is_none_or(|stages| stages.iter().flatten().any(|ty| lineage.contains(ty)))
-    };
-    for (owner, payloads) in &policy.laws {
-        for payload in payloads {
-            let program = &payload.program;
-            let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
-            footprint(&program.body, program, &mut paths, &mut ignored);
-            for path in paths.keys().filter(|path| !path.hops.is_empty()) {
-                if reads(owner, path) {
-                    return Err(unwired(&format!(
-                        "law {} reads a {} row through a link",
-                        payload.rule_id,
-                        child.as_str()
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn parent<'b, X>(bound: &'b [Bound], decl: &Decl) -> Result<&'b Bound, Refused<X>> {

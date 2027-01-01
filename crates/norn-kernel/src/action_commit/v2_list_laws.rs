@@ -9,7 +9,7 @@ use super::super::super::v2_commit::{LawObservation, WriteLaw};
 use super::{
     CellHost, CoreEnv, FUEL_BUDGET, FactKey, Idx, IfcSummary, JsonObject, LabelCatalog, LabelExpr,
     LinkKey, LinkReadTarget, ReadPath, ReadSource, Refused, Snapshot, TypeCatalog, Value, ValueId,
-    View, admit, core, occurrences, present, rule_refusal, unwired,
+    View, admit, core, far_laws, occurrences, present, rule_refusal, unwired,
 };
 use crate::cell_host::{FactVersion, LinkMutation, LinkReadExpectation};
 use crate::commit::{CanonicalKey, CommitModel};
@@ -20,10 +20,10 @@ type Held<'p> = (usize, &'p ObjectTypeName, &'p ListLaw);
 type Members = BTreeMap<CanonicalKey, FactKey>;
 pub(in crate::action_commit::v2_exec) type Judged = (Vec<WriteLaw>, Vec<LinkReadExpectation>);
 
-struct Changed {
-    key: FactKey,
-    before: Option<JsonObject>,
-    after: Option<JsonObject>,
+pub(super) struct Changed {
+    pub(super) key: FactKey,
+    pub(super) before: Option<JsonObject>,
+    pub(super) after: Option<JsonObject>,
 }
 
 struct Counted<'p, X> {
@@ -35,14 +35,22 @@ struct Counted<'p, X> {
 
 pub(in crate::action_commit::v2_exec) struct Lists<'p, X> {
     counted: Vec<Counted<'p, X>>,
-    edges: Vec<(FactKey, Relation, Vec<LinkReadTarget>)>,
+    far: Vec<far_laws::Judged<'p>>,
+    pub(super) edges: Vec<(FactKey, Relation, Vec<LinkReadTarget>)>,
     read: usize,
     refused: Option<Refused<X>>,
 }
 
 impl<X> Lists<'_, X> {
     pub(in crate::action_commit::v2_exec) const fn is_empty(&self) -> bool {
-        self.counted.is_empty() && self.edges.is_empty() && self.refused.is_none()
+        self.counted.is_empty()
+            && self.far.is_empty()
+            && self.edges.is_empty()
+            && self.refused.is_none()
+    }
+
+    pub(super) const fn is_refused(&self) -> bool {
+        self.refused.is_some()
     }
 
     fn refuse(&mut self, refused: Refused<X>) {
@@ -50,24 +58,24 @@ impl<X> Lists<'_, X> {
     }
 }
 
-struct Turn<'a> {
-    model: CommitModel<'a, 'a>,
+pub(super) struct Turn<'a> {
+    pub(super) model: CommitModel<'a, 'a>,
     pending: BTreeMap<CanonicalKey, &'a FactKey>,
     deleted: BTreeSet<CanonicalKey>,
 }
 
 impl Turn<'_> {
-    fn named(&self, key: &FactKey) -> FactKey {
+    pub(super) fn named(&self, key: &FactKey) -> FactKey {
         let held = self.pending.get(&self.model.canonical_key(key));
         held.map_or_else(|| key.clone(), |key| (*key).clone())
     }
 
-    fn deletes(&self, key: &FactKey) -> bool {
+    pub(super) fn deletes(&self, key: &FactKey) -> bool {
         self.deleted.contains(&self.model.canonical_key(key))
     }
 }
 
-fn differs(change: &Changed, fields: &BTreeSet<String>) -> bool {
+pub(super) fn differs(change: &Changed, fields: &BTreeSet<String>) -> bool {
     let (Some(before), Some(after)) = (&change.before, &change.after) else {
         return true;
     };
@@ -110,7 +118,10 @@ impl super::V2Policy {
             .map(|(at, (owner, law))| (at, owner, law))
     }
 
-    fn can_be<'t>(&'t self, named: &'t ObjectTypeName) -> impl Iterator<Item = &'t ObjectTypeName> {
+    pub(super) fn can_be<'t>(
+        &'t self,
+        named: &'t ObjectTypeName,
+    ) -> impl Iterator<Item = &'t ObjectTypeName> {
         let below = self.types.get(named).into_iter().flatten();
         below.chain([named])
     }
@@ -166,7 +177,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         Ok(known.unwrap_or_else(|| key.object_type.clone()))
     }
 
-    fn exact(&self, key: &FactKey) -> Result<FactKey, Refused<H::Error>> {
+    pub(super) fn exact(&self, key: &FactKey) -> Result<FactKey, Refused<H::Error>> {
         Ok(FactKey::new(self.concrete(key)?, key.key.clone()))
     }
 
@@ -177,7 +188,9 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
             .map(|(key, values)| (key, Some(values.clone())));
         let mut out = Vec::new();
         let changed = written.chain(deleted.iter().map(|key| (key, None)));
-        for (key, after) in changed.filter(|(key, _)| self.policy.lists_read(&key.object_type)) {
+        for (key, after) in changed.filter(|(key, _)| {
+            self.policy.lists_read(&key.object_type) || self.policy.read_from_afar(&key.object_type)
+        }) {
             let before = self
                 .host
                 .load(key)
@@ -191,7 +204,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         Ok(out)
     }
 
-    fn stored_edges(
+    pub(super) fn stored_edges(
         &self,
         (at, from_member): (&FactKey, bool),
         relation: &Relation,
@@ -372,11 +385,12 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
     ) -> Result<Lists<'p, H::Error>, Refused<H::Error>> {
         let mut lists = Lists {
             counted: Vec::new(),
+            far: Vec::new(),
             edges: Vec::new(),
             read: 0,
             refused: None,
         };
-        if self.policy.list_laws.is_empty() {
+        if self.policy.list_laws.is_empty() && self.policy.far_laws.is_empty() {
             return Ok(lists);
         }
         let model = CommitModel::new(catalog);
@@ -390,6 +404,9 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
             model,
         };
         let changes = self.changes(deleted)?;
+        let far = self.far_owners(&turn, &changes, &mut lists)?;
+        self.read_far(catalog, &far, (&mut *snapshot, &mut *summary))?;
+        lists.far = far;
         let owners = self.owners(&turn, &changes, &mut lists)?;
         for (at, (owner, law)) in owners.into_values().enumerate() {
             if lists.refused.is_some() {
@@ -507,7 +524,10 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         if let Some(refused) = lists.refused {
             return Err(refused);
         }
-        let mut laws = Vec::new();
+        let far = lists.far.iter();
+        let mut laws = far
+            .map(|held| self.judge_linked(held, now_ms))
+            .collect::<Result<Vec<_>, _>>()?;
         for counted in lists.counted {
             let law = counted.law;
             let members = law.relations.iter().flat_map(|held| &held.members);

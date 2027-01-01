@@ -46,6 +46,8 @@ use super::values::{decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
 use norn_core::persisted::core;
 
+#[path = "v2_far_laws.rs"]
+pub(super) mod far_laws;
 #[path = "v2_fits.rs"]
 mod fits;
 #[path = "v2_list_laws.rs"]
@@ -72,6 +74,7 @@ pub struct V2Policy {
     pub sources: Sources,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub(super) list_laws: norn_checker::v2_ext::list_laws::ListLaws,
+    far_laws: Vec<far_laws::FarLaw>,
     pub settings: BTreeMap<String, Vec<V2Setting>>,
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
     pub timezones: BTreeMap<ObjectTypeName, String>,
@@ -953,17 +956,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 .into_iter()
                 .flatten()
             {
-                let alias = trigger_alias(payload).ok_or_else(|| {
-                    unwired(&format!(
-                        "law {} declares no trigger object",
-                        payload.rule_id
-                    ))
-                })?;
-                let env = CoreEnv {
-                    aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
-                    budget: FUEL_BUDGET,
-                };
-                out.push((row, alias.to_owned(), admit(payload, &env)?));
+                let (alias, rule) = admitted_law(payload)?;
+                out.push((row, alias, rule));
             }
         }
         Ok(out)
@@ -1019,10 +1013,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 row,
                 changed.iter().copied(),
             )?);
-            let (linked, _) = self.linked_fields(&row.key.object_type)?;
+            let linked = self.policy.linked_fields(&row.key.object_type);
             for property in changed
                 .into_iter()
-                .filter(|property| linked.contains_key(*property))
+                .filter(|property| linked.contains(property.as_str()))
             {
                 compared.push(ReadPath {
                     alias: row.name.clone(),
@@ -1131,6 +1125,20 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             EvalExit::OutOfFuel => Err(rule_refusal(rule, "core.fuel")),
         }
     }
+}
+
+fn admitted_law<X>(payload: &RulePayloadV3) -> Result<(String, Rule), Refused<X>> {
+    let alias = trigger_alias(payload).ok_or_else(|| {
+        unwired(&format!(
+            "law {} declares no trigger object",
+            payload.rule_id
+        ))
+    })?;
+    let env = CoreEnv {
+        aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
+        budget: FUEL_BUDGET,
+    };
+    Ok((alias.to_owned(), admit(payload, &env)?))
 }
 
 fn trigger_alias(payload: &RulePayloadV3) -> Option<&str> {

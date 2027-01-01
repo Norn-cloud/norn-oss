@@ -483,6 +483,11 @@ impl Admitted<'_> {
             .collect()
     }
 
+    pub(super) fn linked(&self) -> impl Iterator<Item = (&str, &str)> {
+        let links = self.clauses.action.link_writes.iter();
+        links.map(|decl| (decl.from.as_str(), decl.link.as_str()))
+    }
+
     pub(super) fn receipt_binding(&self) -> Option<&str> {
         self.effects.receipt_binding()
     }

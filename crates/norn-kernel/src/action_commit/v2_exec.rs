@@ -862,10 +862,32 @@ where
         &constrained,
     )?;
     owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
-    let touched = governed.iter().copied().chain(owned.others());
-    let touched = touched.map(|row| &row.key.object_type);
-    let touched = touched.chain(owned.replaced());
-    if let Some(label) = policy.lists_touched(labels, touched)? {
+    let rows = owned.others().into_iter().map(|row| &row.key.object_type);
+    let whole: BTreeSet<_> = rows.chain(owned.replaced()).collect();
+    let touched = governed.iter().map(|row| &row.key.object_type);
+    let listed = policy.lists_touched(labels, touched.chain(whole.iter().copied()))?;
+    let stored = |name: &str| {
+        let mut rows = bound.iter().filter(|row| row.state.exists());
+        rows.find(|row| row.name == name)
+            .map(|row| &row.key.object_type)
+    };
+    let implied = link_writes
+        .iter()
+        .map(|link| (&link.key.source.object_type, link.key.link.as_str()));
+    let touched = rules::far_laws::Touched {
+        whole,
+        fields: action_writes
+            .keys()
+            .filter_map(|(binding, field)| Some((stored(binding)?, field.as_str())))
+            .collect(),
+        links: admitted_clauses
+            .linked()
+            .filter_map(|(binding, link)| Some((stored(binding)?, link)))
+            .chain(implied)
+            .collect(),
+    };
+    let far = policy.far_laws_touched(labels, &touched);
+    for label in listed.into_iter().chain(far) {
         if outcome_label.is_some() {
             return Err(unwired(
                 "a confidential outcome can't be decided by a law over linked records",
@@ -1141,6 +1163,11 @@ where
         let sink = (&mut snapshot, &mut summaries.main);
         let lists = after.read_lists(catalog, &deleted, sink)?;
         if !lists.is_empty() {
+            if outcome_label.is_some() {
+                return Err(unwired(
+                    "a confidential outcome can't be decided by a law over linked records",
+                ));
+            }
             plan(&[], &snapshot, &summaries.main)?;
         }
         let (listed, edges) = after.list_laws(lists, now_ms)?;

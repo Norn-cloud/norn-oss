@@ -42,6 +42,7 @@ pub(super) fn resolve(
         policy.laws.entry(name).or_default().extend(laws);
     }
     policy.list_laws = norn_checker::v2_ext::list_laws::list_laws(artifacts, &contracts);
+    policy.index_far_laws(&contracts);
     Ok(policy)
 }
 

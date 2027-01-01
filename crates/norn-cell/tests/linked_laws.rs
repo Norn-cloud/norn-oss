@@ -47,16 +47,20 @@ impl ActionAuthorizer for Allow<'_> {
 }
 
 fn same_note_as_its_bin() -> Value {
+    same_note(CRATE, &["bin"])
+}
+
+fn same_note(owner: &str, hops: &[&str]) -> Value {
     let digit = json!({"kind": "int", "lo": 0, "hi": 9});
     json!({
-        "ruleId": "stock.Crate.same_note", "ruleVersion": "3", "params": {},
+        "ruleId": format!("{owner}.same_note"), "ruleVersion": "3", "params": {},
         "output": {"kind": "bool"},
-        "slice": [{"name": "self", "objectType": CRATE, "key": "triggerObject"}],
+        "slice": [{"name": "self", "objectType": owner, "key": "triggerObject"}],
         "program": {"params": [], "body": {"result": 2, "lets": [
             {"id": 0, "ty": digit,
                 "op": {"kind": "read", "path": {"alias": "self", "property": "note"}}},
             {"id": 1, "ty": digit, "op": {"kind": "read",
-                "path": {"alias": "self", "hops": ["bin"], "property": "note"}}},
+                "path": {"alias": "self", "hops": hops, "property": "note"}}},
             {"id": 2, "ty": {"kind": "bool"},
                 "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1}}
         ]}}
@@ -137,6 +141,20 @@ fn commit(
     action: &Value,
     input: &Value,
 ) -> TestResult<Result<(), String>> {
+    commit_given(
+        cell,
+        policy,
+        action,
+        &json!({"ids": {"bin": "bin"}, "input": input}),
+    )
+}
+
+fn commit_given(
+    cell: &mut Cell,
+    policy: &V2Policy,
+    action: &Value,
+    given: &Value,
+) -> TestResult<Result<(), String>> {
     let action: ActionRoot = from_value(action.clone())?;
     let model = cell.owner().model().clone();
     let call = ActionCall {
@@ -149,7 +167,7 @@ fn commit(
         ]),
         actor: "user:picker".to_owned(),
         approved_intent: None,
-        input: from_value(json!({"ids": {"bin": "bin"}, "input": input}))?,
+        input: from_value(given.clone())?,
         idempotency_key: "pick".to_owned(),
         object_type: None,
         trace: None,
@@ -206,15 +224,170 @@ fn a_record_and_the_one_it_links_to_keep_the_law_between_them() -> TestResult {
         );
         let action = saving(written, line.is_some())?;
         let saved = commit(&mut cell, &policy, &action, &input)?;
-        let keeps = written == 1 && line.is_none_or(|note| note == 1);
+        let keeps = line.map_or(written == 1 || !held, |note| note == written);
         assert_eq!(saved.is_ok(), keeps, "{case} {saved:?}");
         let expected = if keeps && line.is_some() {
-            let one = || Some(RuntimeValue::from(1_i64));
-            (one(), vec![one()])
+            let both = || Some(RuntimeValue::from(written));
+            (both(), vec![both()])
+        } else if keeps {
+            (Some(RuntimeValue::from(written)), before.1)
         } else {
             before
         };
         assert_eq!(notes(&cell)?, expected, "{case}");
+        Ok(())
+    })
+}
+
+const TAG: &str = "stock.Tag";
+const RESTRICTED: &str = "stock.restricted";
+
+#[derive(Clone, Copy, Debug)]
+enum Move {
+    Write(i64),
+    Point,
+}
+
+fn tagged(hidden: bool) -> Vec<Value> {
+    let marks = if hidden {
+        json!([RESTRICTED])
+    } else {
+        json!([])
+    };
+    let note =
+        |marks: &Value| json!({"id": "note", "type": {"kind": "integer"}, "markings": marks});
+    let to = |id: &str, target: &str| {
+        json!([{"id": id, "target": target,
+            "cardinality": {"from": "many", "to": "one"}}])
+    };
+    let mut tag = object(&json!({"name": TAG, "properties": [note(&marks)],
+        "links": to("crate", CRATE)}));
+    let law = same_note(TAG, &["crate", "bin"]);
+    tag["extensions"] = json!({(V2_EXTENSION_SLOT): {"laws": [law]}});
+    documents(vec![
+        object(&json!({"name": PLACE, "properties": [note(&json!([]))]})),
+        object(&json!({"name": BIN, "extends": PLACE, "properties": []})),
+        object(&json!({"name": CRATE, "properties": [note(&json!([]))],
+            "links": to("bin", PLACE)})),
+        tag,
+        json!({"entityVersion": "2.0", "markings": [{"id": RESTRICTED, "label": "Restricted",
+            "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}}]}),
+    ])
+}
+
+fn moving(step: Move) -> TestResult<(Value, Value)> {
+    let mut ids = json!({"bin": "bin"});
+    let action = match step {
+        Move::Write(note) => saving(note, false)?,
+        Move::Point => {
+            let mut action = saving(1, false)?;
+            let stated = &mut action["extensions"][V2_EXTENSION_SLOT]["action"];
+            stated["writes"] = json!([]);
+            stated["contract"]["bindings"] = json!([
+                {"mode": "pin", "name": "bin", "objectType": CRATE},
+                {"mode": "pin", "name": "place", "objectType": BIN}
+            ]);
+            stated["linkWrites"] = json!([{"alias": "bin", "link": "bin", "objectType": CRATE,
+                "targetType": PLACE, "targetBinding": "place"}]);
+            action["inputSchema"]["properties"]["ids"] = json!({"type": "object",
+                "additionalProperties": false, "required": ["bin", "place"],
+                "properties": {"bin": {"type": "string"}, "place": {"type": "string"}}});
+            ids = json!({"bin": "crate", "place": "other"});
+            action
+        }
+    };
+    Ok((action, json!({"ids": ids, "input": {"qty": 1}})))
+}
+
+fn with_tags(definitions: &[Value], tags: &[i64], other: i64) -> TestResult<Cell> {
+    let (model, install) = installing(definitions, 1)?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    store.bind("scope", SCOPE)?;
+    store.install_definitions(model, install, Some(0), SCOPE)?;
+    let note = |note: i64| BTreeMap::from([("note".to_owned(), RuntimeValue::from(note))]);
+    let mut writes = vec![
+        put_row(BIN, "bin", note(1)),
+        put_row(BIN, "other", note(other)),
+        put_row(CRATE, "crate", note(1)),
+    ];
+    let mut links = vec![add_link(CRATE, "bin", "crate", "bin")];
+    for (at, held) in tags.iter().enumerate() {
+        let key = format!("tag-{at}");
+        writes.push(put_row(TAG, &key, note(*held)));
+        links.push(add_link(TAG, "crate", &key, "crate"));
+    }
+    store.commit(&writes_links_batch(SCOPE, 2, writes, links))?;
+    let mut cell = SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+    cell.advance_to(LogicalTime::from_millis(NOW_MS));
+    Ok(cell)
+}
+
+fn policy_of(definitions: &[Value]) -> TestResult<V2Policy> {
+    let mut artifacts = definitions.to_vec();
+    artifacts.push(stock_definition("stock.floor.policy")?);
+    let artifacts: Vec<ArtifactEnvelope> = from_value(json!(artifacts))?;
+    Ok(V2Policy::from_artifacts(&artifacts)?)
+}
+
+const TAGS: [&[i64]; 5] = [&[], &[1], &[2], &[1, 1], &[1, 2]];
+
+#[test]
+fn a_change_far_along_a_law_is_checked_for_every_record_it_reaches() -> TestResult {
+    let definitions = tagged(false);
+    let policy = policy_of(&definitions)?;
+    let moves = [Move::Write(1), Move::Write(2), Move::Point];
+    let domain = moves.into_iter().flat_map(|step| {
+        TAGS.into_iter()
+            .flat_map(move |tags| [1, 2].map(|other| (step, tags, other)))
+    });
+    check_oracle(domain, |(step, tags, other)| {
+        let case = format!("{step:?} {tags:?} {other}");
+        let mut cell = with_tags(&definitions, tags, other)?;
+        let (action, given) = moving(step)?;
+        let saved = commit_given(&mut cell, &policy, &action, &given)?;
+        let (reached, changes) = match step {
+            Move::Write(note) => (note, note != 1),
+            Move::Point => (other, true),
+        };
+        let holds = tags.iter().all(|note| *note == reached);
+        if changes || holds {
+            assert_eq!(saved.is_ok(), holds, "{case} {saved:?}");
+        }
+        let reader = cell.owner().read();
+        let bin = reader.object("main", BIN, "bin")?;
+        let bin = bin.and_then(|bin| note_of(&bin.values));
+        let written = match step {
+            Move::Write(note) if saved.is_ok() => note,
+            Move::Write(_) | Move::Point => 1,
+        };
+        assert_eq!(bin, Some(RuntimeValue::from(written)), "{case}");
+        let edges = reader.links_touching("main", CRATE, "crate")?;
+        let held = edges.into_iter().find(|edge| edge.link == "bin");
+        let moved = matches!(step, Move::Point) && saved.is_ok();
+        let expected = if moved { "other" } else { "bin" };
+        assert_eq!(
+            held.map(|edge| edge.target).as_deref(),
+            Some(expected),
+            "{case}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn a_hidden_record_that_a_change_reaches_does_not_decide_the_answer() -> TestResult {
+    let definitions = tagged(true);
+    let policy = policy_of(&definitions)?;
+    check_oracle([Move::Write(2), Move::Point], |step| {
+        let mut answers = Vec::new();
+        for tags in TAGS {
+            let mut cell = with_tags(&definitions, tags, 2)?;
+            let (action, given) = moving(step)?;
+            answers.push(commit_given(&mut cell, &policy, &action, &given)?);
+        }
+        answers.dedup();
+        assert_eq!(answers.len(), 1, "{step:?} {answers:?}");
+        assert!(answers.iter().all(Result::is_err), "{step:?} {answers:?}");
         Ok(())
     })
 }
