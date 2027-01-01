@@ -8,7 +8,7 @@ use norn_ir::v2::label::{
     DeclassifySite, EndorseSite, EndorsementBoundary, IfcSummary, ImplicitRead, LabelExpr,
     LabelSet, WriteSite,
 };
-use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
+use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport, MatchTable};
 use norn_ir::v2::proof::DiagnosticWitness;
 
 use super::lattice::LabelCatalog;
@@ -109,6 +109,151 @@ pub fn canonical_endorse_rule(rule: &str) -> Option<EndorsementBoundary> {
         "approval" => Some(EndorsementBoundary::Approval),
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreOpFlow<'a> {
+    Operands(Vec<ValueId>),
+    Read(&'a ReadPath),
+    AgreeBy {
+        list: ValueId,
+        elem: ValueId,
+        step: &'a Block,
+    },
+    Branch {
+        cond: ValueId,
+        then: &'a Block,
+        otherwise: &'a Block,
+    },
+    Match {
+        table: TableId,
+        scrutinees: &'a [ValueId],
+    },
+    Fold {
+        list: ValueId,
+        init: ValueId,
+        acc: ValueId,
+        elem: ValueId,
+        step: &'a Block,
+    },
+    Declassify {
+        value: ValueId,
+        rule: &'a str,
+    },
+    Endorse {
+        value: ValueId,
+        rule: &'a str,
+    },
+}
+
+#[must_use]
+pub fn core_op_flow(op: &Op) -> CoreOpFlow<'_> {
+    match op {
+        Op::Const { .. } | Op::Param { .. } | Op::ReadSetting { as_of: None, .. } => {
+            CoreOpFlow::Operands(Vec::new())
+        }
+        Op::Read { path } | Op::Exists { path } => CoreOpFlow::Read(path),
+        Op::ReadSetting {
+            as_of: Some(value), ..
+        }
+        | Op::Un { arg: value, .. }
+        | Op::Unwrap { value }
+        | Op::Field { record: value, .. }
+        | Op::Take { text: value, .. }
+        | Op::Tokens { text: value, .. } => CoreOpFlow::Operands(vec![*value]),
+        Op::Record { fields } => CoreOpFlow::Operands(fields.values().copied().collect()),
+        Op::List { items } => CoreOpFlow::Operands(items.clone()),
+        Op::Bin { lhs: a, rhs: b, .. }
+        | Op::Div { num: a, den: b, .. }
+        | Op::DateAddMonths {
+            date: a, months: b, ..
+        }
+        | Op::StartsWith { text: a, prefix: b }
+        | Op::DaysBetween { from: a, to: b }
+        | Op::SecondsBetween { from: a, to: b }
+        | Op::AddDays { date: a, days: b }
+        | Op::AddSeconds {
+            instant: a,
+            seconds: b,
+        }
+        | Op::ListConcat { lhs: a, rhs: b }
+        | Op::ScaledBinary { lhs: a, rhs: b, .. } => CoreOpFlow::Operands(vec![*a, *b]),
+        Op::ListQuery { list, query } => {
+            let mut ids = vec![*list];
+            ids.extend(query.operand());
+            CoreOpFlow::Operands(ids)
+        }
+        Op::AgreeBy {
+            list, elem, step, ..
+        } => CoreOpFlow::AgreeBy {
+            list: *list,
+            elem: *elem,
+            step,
+        },
+        Op::Tally {
+            list,
+            filter,
+            measure,
+        } => CoreOpFlow::Operands(crate::v2_ext::tally_operands(
+            *list,
+            filter.as_ref(),
+            measure,
+        )),
+        Op::ResolveLocalTimestamp {
+            local,
+            zone,
+            policy,
+        } => CoreOpFlow::Operands(vec![*local, *zone, *policy]),
+        Op::IntervalsOverlap {
+            a_start,
+            a_end,
+            b_start,
+            b_end,
+        } => CoreOpFlow::Operands(vec![*a_start, *a_end, *b_start, *b_end]),
+        Op::If {
+            cond,
+            then,
+            otherwise,
+        } => CoreOpFlow::Branch {
+            cond: *cond,
+            then,
+            otherwise,
+        },
+        Op::Match { table, scrutinees } => CoreOpFlow::Match {
+            table: *table,
+            scrutinees,
+        },
+        Op::Fold {
+            list,
+            init,
+            acc,
+            elem,
+            step,
+        } => CoreOpFlow::Fold {
+            list: *list,
+            init: *init,
+            acc: *acc,
+            elem: *elem,
+            step,
+        },
+        Op::Declassify { value, rule } => CoreOpFlow::Declassify {
+            value: *value,
+            rule,
+        },
+        Op::Endorse { value, rule } => CoreOpFlow::Endorse {
+            value: *value,
+            rule,
+        },
+    }
+}
+
+#[must_use]
+pub fn match_table_can_trap(spec: &MatchTable, report: Option<&MatchReport>) -> bool {
+    let may_miss = report.is_none_or(|report| {
+        !matches!(report.exhaustiveness, Exhaustiveness::Exhaustive)
+            || (spec.hit_policy == HitPolicyV3::Unique && !report.overlaps.is_empty())
+    });
+    may_miss && spec.hit_policy != HitPolicyV3::Collect
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,11 +673,9 @@ impl Walk<'_> {
     }
 
     fn bind(&mut self, id: ValueId, op: &Op, pc: &Sym) {
-        let (mut labels, deps) = match op {
-            Op::Const { .. } | Op::Param { .. } | Op::ReadSetting { as_of: None, .. } => {
-                (Labels::default(), Vec::new())
-            }
-            Op::Read { path } | Op::Exists { path } => {
+        let (mut labels, deps) = match core_op_flow(op) {
+            CoreOpFlow::Operands(ids) => self.operands(&ids),
+            CoreOpFlow::Read(path) => {
                 let read = Sym::read(path, &mut self.interner);
                 let labels = Labels {
                     explicit: read.clone(),
@@ -541,84 +684,32 @@ impl Walk<'_> {
                 };
                 (labels, Vec::new())
             }
-            Op::ReadSetting {
-                as_of: Some(value), ..
-            }
-            | Op::Un { arg: value, .. }
-            | Op::Unwrap { value }
-            | Op::Field { record: value, .. }
-            | Op::Take { text: value, .. }
-            | Op::Tokens { text: value, .. } => (self.labels(*value), vec![*value]),
-            Op::Record { fields } => self.operands(&fields.values().copied().collect::<Vec<_>>()),
-            Op::List { items } => self.operands(items),
-            Op::Bin { lhs: a, rhs: b, .. }
-            | Op::Div { num: a, den: b, .. }
-            | Op::DateAddMonths {
-                date: a, months: b, ..
-            }
-            | Op::StartsWith { text: a, prefix: b }
-            | Op::DaysBetween { from: a, to: b }
-            | Op::SecondsBetween { from: a, to: b }
-            | Op::AddDays { date: a, days: b }
-            | Op::AddSeconds {
-                instant: a,
-                seconds: b,
-            }
-            | Op::ListConcat { lhs: a, rhs: b }
-            | Op::ScaledBinary { lhs: a, rhs: b, .. } => self.operands(&[*a, *b]),
-            Op::ListQuery { list, query } => {
-                let mut ids = vec![*list];
-                ids.extend(query.operand());
-                self.operands(&ids)
-            }
-            Op::AgreeBy {
-                list, elem, step, ..
-            } => {
-                let mut labels = self.labels(*list);
+            CoreOpFlow::AgreeBy { list, elem, step } => {
+                let mut labels = self.labels(list);
                 let mut step_pc = pc.clone();
                 step_pc.join_in(&labels.raw, self.catalog);
                 labels.implicit.join_in(&step_pc, self.catalog);
                 labels.raw.join_in(&step_pc, self.catalog);
-                self.values.insert(*elem, labels);
-                self.deps.insert(*elem, vec![*list]);
+                self.values.insert(elem, labels);
+                self.deps.insert(elem, vec![list]);
                 let label = self.block(step, &step_pc);
-                (self.selected(&step_pc, &[label]), vec![*list, step.result])
+                (self.selected(&step_pc, &[label]), vec![list, step.result])
             }
-            Op::Tally {
-                list,
-                filter,
-                measure,
-            } => self.operands(&crate::v2_ext::tally_operands(
-                *list,
-                filter.as_ref(),
-                measure,
-            )),
-            Op::ResolveLocalTimestamp {
-                local,
-                zone,
-                policy,
-            } => self.operands(&[*local, *zone, *policy]),
-            Op::IntervalsOverlap {
-                a_start,
-                a_end,
-                b_start,
-                b_end,
-            } => self.operands(&[*a_start, *a_end, *b_start, *b_end]),
-            Op::If {
+            CoreOpFlow::Branch {
                 cond,
                 then,
                 otherwise,
-            } => self.branch(*cond, [then, otherwise], pc),
-            Op::Match { table, scrutinees } => self.matching(*table, scrutinees, pc),
-            Op::Fold {
+            } => self.branch(cond, [then, otherwise], pc),
+            CoreOpFlow::Match { table, scrutinees } => self.matching(table, scrutinees, pc),
+            CoreOpFlow::Fold {
                 list,
                 init,
                 acc,
                 elem,
                 step,
-            } => self.fold([*list, *init, *acc, *elem], step, pc),
-            Op::Declassify { value, rule } => self.declassify(id, *value, rule),
-            Op::Endorse { value, rule } => self.endorse(id, *value, rule),
+            } => self.fold([list, init, acc, elem], step, pc),
+            CoreOpFlow::Declassify { value, rule } => self.declassify(id, value, rule),
+            CoreOpFlow::Endorse { value, rule } => self.endorse(id, value, rule),
         };
         labels.implicit.join_in(pc, self.catalog);
         labels.raw.join_in(pc, self.catalog);
@@ -681,11 +772,7 @@ impl Walk<'_> {
             arms.push(self.block(&arm.body, &running));
             deps.push(arm.body.result);
         }
-        let may_miss = input.matches.get(&table).is_none_or(|report| {
-            !matches!(report.exhaustiveness, Exhaustiveness::Exhaustive)
-                || (spec.hit_policy == HitPolicyV3::Unique && !report.overlaps.is_empty())
-        });
-        if may_miss && spec.hit_policy != HitPolicyV3::Collect {
+        if match_table_can_trap(spec, input.matches.get(&table)) {
             self.commit.join_in(&running, self.catalog);
         }
         (self.selected(&running, &arms), deps)

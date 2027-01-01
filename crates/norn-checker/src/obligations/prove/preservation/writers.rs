@@ -76,10 +76,10 @@ struct Item<'a> {
     payload: Json,
 }
 
-pub(in super::super) struct Pool<'a>(Vec<Item<'a>>);
+pub(crate) struct Pool<'a>(Vec<Item<'a>>);
 
 impl<'a> Pool<'a> {
-    pub(in super::super) fn new(
+    pub(crate) fn new(
         artifacts: &'a [ArtifactEnvelope],
         base: &'a [ArtifactEnvelope],
     ) -> Option<Self> {

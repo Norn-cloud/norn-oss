@@ -333,6 +333,13 @@
     "normalize_bits": "result => ensures\n    minimal(mask, rows@, result, 64),",
     "proof:next_parent": "proof fn next_parent(mask: u64, rows: Seq<u64>, remaining: u64, index: u64, row: u64)\n        requires\n            index < 64,\n            minimal(mask, rows, remaining, index as int),\n            row == (if (index as int) < rows.len() && selected(mask, index) {\n                rows[index as int]\n            } else { 0u64 }),\n        ensures minimal(mask, rows, remaining & !(row & !(1u64 << index)), index as int + 1),"
   },
+  "crates/norn-checker/src/ifc/v2/row_projection_core.rs": {
+    "@specification": "4705973d9b7f9e4b00bd4349b574d377a00fdcbfd41472a727738eeedc43f7ec",
+    "is_shown": "result =>\n    requires\n        forall|marking: &M| #[trigger] (*permits).requires((marking,)),\n        forall|marking: &M| !(#[trigger] (*permits).ensures((marking,), true)\n            && (*permits).ensures((marking,), false)),\n    ensures\n        result == field_shown(*field, *permits),",
+    "permits_all": "result =>\n    requires\n        forall|marking: &M| #[trigger] (*permits).requires((marking,)),\n        forall|marking: &M| !(#[trigger] (*permits).ensures((marking,), true)\n            && (*permits).ensures((marking,), false)),\n    ensures\n        result == all_permitted(markings@, *permits),",
+    "project_row": "result =>\n    requires\n        forall|marking: &M| #[trigger] permits.requires((marking,)),\n        forall|marking: &M| !(#[trigger] permits.ensures((marking,), true)\n            && permits.ensures((marking,), false)),\n    ensures\n        result@ == shown_row(fields@, permits),",
+    "proof:withheld_field_leaves_no_trace": "proof fn withheld_field_leaves_no_trace<K, V, M, P: Fn(&M) -> bool>(\n        before: Seq<RowField<K, V, M>>,\n        withheld: RowField<K, V, M>,\n        after: Seq<RowField<K, V, M>>,\n        permits: P,\n    )\n        requires\n            !field_shown(withheld, permits),\n        ensures\n            shown_row(before.push(withheld) + after, permits)\n                == shown_row(before + after, permits),\n        decreases after.len(),"
+  },
   "crates/norn-checker/src/obligations/frame_core.rs": {
     "@specification": "e85280c371b15aae0bea8961a500ae18413147e627a2896d0e2fd7aeabfbebd5",
     "frame_preservation_holds": "r => ensures\n    #![verifier::proof_note(\"frame_preservation\")]\n    r == frame_preservation_spec(\n        law_reads_mask,\n        writer_writes_mask,\n        coverage_has_open(coverage),\n        coverage_has_matching(coverage),\n    ),",

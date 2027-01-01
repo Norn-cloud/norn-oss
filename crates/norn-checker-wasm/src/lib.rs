@@ -18,6 +18,8 @@ pub use norn_projections::mcp::{CHECK_ANSWERABLE_TOOL_NAME, check_answerable_too
 mod checker;
 #[cfg(feature = "checker")]
 mod grades;
+#[cfg(all(feature = "checker", not(target_arch = "wasm32")))]
+mod law_gaps;
 #[cfg(feature = "checker")]
 pub use checker::*;
 #[cfg(feature = "checker")]
@@ -25,6 +27,10 @@ pub use grades::{
     grades_sidecar_json, grades_sidecar_with_context_json, rule_grades_json,
     rule_grades_with_context_json,
 };
+#[cfg(all(feature = "checker", not(target_arch = "wasm32")))]
+pub use law_gaps::law_gaps_with_context_json;
+#[cfg(feature = "checker")]
+pub use norn_checker::v2_ext::{DEFAULT_LAW_GAPS_LIMIT, LAW_GAPS_FORMAT};
 #[cfg(feature = "checker")]
 pub use norn_checker::{FEATURE_REACHABILITY_FORMAT, grades::proof_policy};
 #[cfg(feature = "checker")]
