@@ -197,7 +197,7 @@ fn same_totals(tally: &PermittedTally, scanned: &Scanned) -> Outcome<()> {
 pub(super) fn same_as_full_scan<'a>(
     store: &HostStore,
     (authority, reveals): (&CallerAuthority, &[String]),
-    beside: &[(&HostStore, CallerAuthority)],
+    beside: &[(&HostStore, CallerAuthority, bool)],
     saved: &'a [(&'a str, Vec<ObjectRecord>)],
 ) -> Outcome<Classified<'a>> {
     let filled = is_filled(store)?;
@@ -217,9 +217,13 @@ pub(super) fn same_as_full_scan<'a>(
             let tally = store.permitted_tally(authority, reveals, &plan, reads)?;
             let kept = tally.is_some();
             let mut told = vec![tally];
-            for (reader, authority) in beside {
+            for (reader, authority, current) in beside {
                 let tally = reader.permitted_tally(authority, reveals, &plan, reads)?;
-                assert_eq!(tally.is_some(), kept, "{plan:?} beside the saves");
+                assert_eq!(
+                    tally.is_some(),
+                    kept && *current,
+                    "{plan:?} beside the saves"
+                );
                 told.push(tally);
             }
             for tally in &told {

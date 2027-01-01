@@ -807,9 +807,26 @@ impl Desk {
         let (source, readers) = self.beside.as_mut().ok_or("no reads beside the saves")?;
         let asked = if self.both { readers.len() } else { 1 };
         let beside = readers.get_mut(..asked).ok_or("reader")?;
-        for reader in &mut *beside {
-            let _definitions = source.begin(reader, Duration::from_secs(600))?;
+        let number = |store: &HostStore| -> Outcome<u64> {
+            let (_, opened) = store.conn.read_cache_revision()?.ok_or("no number")?;
+            Ok(opened)
+        };
+        let mut current = Vec::new();
+        for _ in 0..2 {
+            for reader in &mut *beside {
+                let _definitions = source.begin(reader, Duration::from_secs(600))?;
+            }
+            let now = number(store)?;
+            current = beside
+                .iter()
+                .map(|reader| Ok(number(reader)? == now))
+                .collect::<Outcome<Vec<_>>>()?;
+            if current.last() == Some(&true) {
+                break;
+            }
+            assert!(beside.iter().all(HostStore::end_snapshot));
         }
+        assert_eq!(current.last(), Some(&true), "no read has the newest number");
         let mut saved = Vec::new();
         for object_type in TYPES {
             let rows = store
@@ -848,7 +865,8 @@ impl Desk {
                 let authority = allowed(store);
                 let asking = beside
                     .iter()
-                    .map(|reader| (reader, allowed(reader)))
+                    .zip(&current)
+                    .map(|(reader, current)| (reader, allowed(reader), *current))
                     .collect::<Vec<_>>();
                 let mut read = if scope == SCOPE {
                     super::kept_tallies::same_as_full_scan(
@@ -867,24 +885,21 @@ impl Desk {
                         let reads = |name: &str, _: &str| (hidden != Some(name), true);
                         let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
                         let mut told = vec![kept];
-                        for (reader, authority) in &asking {
-                            told.push(reader.kept_total(
-                                authority,
-                                &reveals,
-                                object_type,
-                                reads,
-                            )?);
+                        for (reader, authority, current) in &asking {
+                            let total =
+                                reader.kept_total(authority, &reveals, object_type, reads)?;
+                            assert!(
+                                total != TotalState::Counting
+                                    || kept == TotalState::Counting
+                                    || !current,
+                                "beside the saves: {object_type} {scope}"
+                            );
+                            told.push(total);
                         }
                         if told.iter().all(|total| *total == TotalState::Counting) {
                             continue;
                         }
-                        if told.first() != Some(&TotalState::Counting) {
-                            counted = counted.saturating_add(1);
-                            assert!(
-                                !told.contains(&TotalState::Counting),
-                                "beside the saves: {object_type} {scope}"
-                            );
-                        }
+                        counted = counted.saturating_add(usize::from(kept != TotalState::Counting));
                         if classified.is_none() {
                             classified =
                                 Some(store.classified_for_read(&authority, &reveals, &rows)?);
