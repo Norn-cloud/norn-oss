@@ -7,7 +7,7 @@ mod door;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod members_law;
 use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
-pub(crate) use door::{Admission, Members, SavedCallers};
+pub(crate) use door::{Admission, Members, SavedCallers, Standing};
 mod install_backfill;
 mod pack_seal;
 mod reads;
@@ -371,6 +371,13 @@ impl<E: SqlEngine> DevHost<E> {
         let cell = self.locked_cell()?;
         self.door.admit(cell.owner())?;
         Ok(cell)
+    }
+    pub(crate) fn standing(
+        &self,
+        cell: &ActionCell<E>,
+        caller: &crate::LocalActor,
+    ) -> Result<Standing, Refusal> {
+        self.door.standing(cell.owner(), caller)
     }
     pub fn ingest(
         &self,

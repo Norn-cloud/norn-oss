@@ -1,9 +1,12 @@
+use super::search::{imports_only, owned_body, same_method};
 use super::{body, fail, parse};
 use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
 
 const RUNTIME: &str = "crates/norn-api/src/runtime.rs";
+const AUTHORITY: &str = "crates/norn-api/src/runtime/disclosure.rs";
+const CACHE: &str = "crates/norn-cell-rivet/src/disclosure_cache.rs";
 const ACCESS: &str = "crates/norn-cell-rivet/src/access.rs";
 const ACTOR: &str = "crates/norn-cell-rivet/src/search_actor.rs";
 const FIELDS: &str = "crates/norn-cell/src/search/types.rs";
@@ -52,7 +55,8 @@ fn binds_projection_batch(file: &syn::File) -> bool {
                 scope,
                 actor: Some(&actor.user_id),
                 operation: Operation::QueryStorage,
-            })
+            })?;
+            self.host.cell().map(drop)
         })?;
         let keys: Vec<(String, String)> = serde_json::from_str(&request.body)
             .map_err(|_err| Refusal::invalid("invalid projection keys"))?;
@@ -62,14 +66,18 @@ fn binds_projection_batch(file: &syn::File) -> bool {
         {
             return Err(Refusal::invalid("invalid projection batch size"));
         }
-        let revision = || -> Result<ProjectionRevision, Refusal> {
-            let rules = self.rules();
-            let unavailable = || Refusal::host("projection revision unavailable");
-            Ok((
-                self.head_commit_seq().ok_or_else(unavailable)?,
-                rules.model.ok_or_else(unavailable)?,
-                rules.policy.ok_or_else(unavailable)?,
-            ))
+        let revision = || -> Result<(ProjectionRevision, Option<String>), Refusal> {
+            with_actor(Some(actor), || {
+                let rules = self.rules();
+                let unavailable = || Refusal::host("projection revision unavailable");
+                let head = self.host.cell()?.owner().read().head_commit_seq();
+                let pin = (
+                    head.map_err(|_err| unavailable())?,
+                    rules.model.ok_or_else(unavailable)?,
+                    rules.policy.ok_or_else(unavailable)?,
+                );
+                Ok((pin, self.disclosure_authority(actor)))
+            })
         };
         let pin = revision()?;
         let query = ScopeQuery {
@@ -87,9 +95,396 @@ fn binds_projection_batch(file: &syn::File) -> bool {
         if pin != revision()? {
             return Err(crate::object_routes::snapshot_moved());
         }
-        Ok(encode_json_result(Ok((pin, rows))))
+        let (pin, authority) = pin;
+        Ok(disclosure::with_authority(
+            encode_json_result(Ok((pin, rows))),
+            authority,
+        ))
     }"#,
         )
+}
+
+fn binds_admission(file: &syn::File) -> bool {
+    exact(
+        file,
+        "admission",
+        r#"{
+        let actor = actor
+            .filter(|actor| actor.verified && actor.is_valid())
+            .ok_or_else(crate::authz::read_denied)?;
+        let authority = with_actor(Some(actor), || {
+            self.host.cell().map(drop)?;
+            Ok::<_, Refusal>(self.disclosure_authority(actor))
+        })?;
+        Ok(disclosure::with_authority(
+            HttpResponse::json(200, "{}".to_owned()),
+            authority,
+        ))
+    }"#,
+    )
+}
+
+fn binds_authority_digest(file: &syn::File) -> bool {
+    exact(
+        file,
+        "disclosure_authority",
+        "{
+        if !actor.verified {
+            return None;
+        }
+        let opening = self.opening.0.as_ref()?;
+        let _epoch = self.host.definition_read().ok()?;
+        let cell = self.host.cell().ok()?;
+        let day = match self.host.standing(&cell, actor).ok()? {
+            Standing::Emergency => return None,
+            Standing::Open => None,
+            Standing::Member(day) => Some(day),
+        };
+        let owner = cell.owner();
+        digest(&Inputs {
+            opening,
+            actor,
+            scope: self.scope(),
+            cell_id: owner.cell_id().ok()??.as_str(),
+            head: &owner.ledger_head().ok()??,
+            model: owner.read().active_definitions_version().ok()??,
+            policy: &self.host.authorizer.authority_identity()?,
+            day: day.as_deref(),
+        })
+    }",
+    ) && exact(
+        file,
+        "digest",
+        "{
+    let Inputs {
+        opening,
+        actor,
+        scope,
+        cell_id,
+        head,
+        model,
+        policy,
+        day,
+    } = inputs;
+    let LocalActor {
+        user_id,
+        actor_kind,
+        roles,
+        represents,
+        attributes,
+        auth_method,
+        responsible,
+        verified,
+    } = actor;
+    let CellScope {
+        org_id,
+        environment_id,
+    } = scope;
+    let mut out = Encoder(Sha256::new());
+    out.0.update(DOMAIN);
+    out.0.update(opening);
+    out.text(user_id)?;
+    out.text(actor_kind.as_str())?;
+    out.count(roles.len())?;
+    for role in roles {
+        out.text(role)?;
+    }
+    out.flag(represents.is_some());
+    if let Some(represented) = represents {
+        let norn_ir::entitlement::ObjectRef { object_type, key } = represented;
+        out.text(object_type.as_str())?;
+        out.text(key)?;
+    }
+    out.count(attributes.len())?;
+    for (name, value) in attributes {
+        out.text(name)?;
+        out.attribute(value)?;
+    }
+    out.optional(auth_method.as_deref())?;
+    out.optional(responsible.as_deref())?;
+    out.flag(*verified);
+    out.text(org_id)?;
+    out.text(environment_id)?;
+    out.text(cell_id)?;
+    out.number(head.0);
+    out.text(&head.1)?;
+    out.number(*model);
+    out.number(policy.0);
+    out.text(&policy.1)?;
+    out.optional(*day)?;
+    Some(hex(&out.0.finalize()))
+}",
+    ) && encodes_every_part(file)
+}
+
+fn encodes_every_part(file: &syn::File) -> bool {
+    exact(
+        file,
+        "attribute",
+        r#"{
+        match value {
+            AttrValue::Bool(value) => {
+                self.text("bool")?;
+                self.flag(*value);
+            }
+            AttrValue::Long(value) => {
+                self.text("long")?;
+                self.0.update(value.to_le_bytes());
+            }
+            AttrValue::String(value) => {
+                self.text("string")?;
+                self.text(value)?;
+            }
+            AttrValue::Set(values) => {
+                self.text("set")?;
+                self.count(values.len())?;
+                for value in values {
+                    self.attribute(value)?;
+                }
+            }
+            AttrValue::Entity(_) | AttrValue::Record(_) => return None,
+        }
+        Some(())
+    }"#,
+    ) && exact(
+        file,
+        "optional",
+        "{
+        self.flag(value.is_some());
+        value.map_or(Some(()), |value| self.text(value))
+    }",
+    ) && exact(
+        file,
+        "text",
+        "{
+        self.count(value.len())?;
+        self.0.update(value.as_bytes());
+        Some(())
+    }",
+    ) && exact(
+        file,
+        "with_authority",
+        "{
+    if let Some(authority) = authority {
+        response
+            .headers
+            .push((DISCLOSURE_AUTHORITY_HEADER.to_owned(), authority));
+    }
+    response
+}",
+    )
+}
+
+fn binds_kept_size(file: &syn::File) -> bool {
+    exact(
+        file,
+        "weight",
+        "{
+        const PER_DOCUMENT: usize = 320;
+        const PER_FIELD: usize = 128;
+        let keyed = |sum: usize, (ty, id): &(String, String)| {
+            sum.saturating_add(PER_DOCUMENT)
+                .saturating_add(ty.len().saturating_add(id.len()).saturating_mul(2))
+        };
+        let documents = self.all.allowed_docs.iter().fold(0_usize, keyed);
+        if self.restricted.is_empty() {
+            return documents;
+        }
+        let fields = self
+            .restricted
+            .values()
+            .chain(self.all.allowed_fields.values())
+            .flatten()
+            .fold(0_usize, |sum, field| {
+                sum.saturating_add(PER_FIELD).saturating_add(field.len())
+            });
+        self.restricted
+            .keys()
+            .fold(documents.saturating_mul(2).saturating_add(fields), keyed)
+    }",
+    )
+}
+
+fn binds_admission_answer(file: &syn::File) -> bool {
+    exact(
+        file,
+        "admission",
+        r#"{
+    if !scope_part(&scope.org_id, 128) || !scope_part(&scope.environment_id, 64) {
+        return Admission::Denied;
+    }
+    let Ok(handle) = cell_handle(scope) else {
+        return Admission::Unanswered;
+    };
+    let path = format!(
+        "{ADMISSION}?orgId={}&environmentId={}",
+        scope.org_id, scope.environment_id
+    );
+    let auth = build_governance_headers(headers, scope);
+    let Ok(response) = handle.fetch(&path, Method::GET, auth, None).await else {
+        return Admission::Unanswered;
+    };
+    let status = response.status();
+    let authority = authority_of(response.headers());
+    let Ok(bytes) = response.bytes().await else {
+        return Admission::Unanswered;
+    };
+    admission_of(status, &bytes, authority)
+}"#,
+    ) && exact(
+        file,
+        "admission_of",
+        r#"{
+    if status == StatusCode::OK {
+        return Admission::Open(SearchPass { authority });
+    }
+    if status != StatusCode::FORBIDDEN {
+        return Admission::Unanswered;
+    }
+    let told = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+    match (
+        told.get("code").and_then(serde_json::Value::as_str),
+        told.get("message").and_then(serde_json::Value::as_str),
+    ) {
+        (Some(NO_ACTIVE_ACCESS), Some(message)) => Admission::Ended(message.to_owned()),
+        _ => Admission::Denied,
+    }
+}"#,
+    )
+}
+
+fn binds_kept_disclosures(file: &syn::File) -> bool {
+    same_method(
+        file,
+        "impl Disclosures { pub(crate) fn whole(&self) -> Arc<VisibilitySet> { Arc::clone(&self.whole) } }",
+    ) && exact(
+        file,
+        "gather",
+        "{
+        let mut all = VisibilitySet::empty();
+        let mut restricted = BTreeMap::new();
+        for disclosure in readable.into_values() {
+            if !disclosure.restricted.is_empty() {
+                restricted.insert(
+                    (
+                        disclosure.row.object_type.clone(),
+                        disclosure.row.id.clone(),
+                    ),
+                    disclosure.restricted.clone(),
+                );
+            }
+            disclosure.bind(docs, &mut all);
+        }
+        let all = Arc::new(all);
+        let whole = if restricted.is_empty() {
+            Arc::clone(&all)
+        } else {
+            let mut whole = all.as_ref().clone();
+            for (ty, id) in restricted.keys() {
+                whole.revoke_doc(ty, id);
+            }
+            Arc::new(whole)
+        };
+        Self {
+            whole,
+            all,
+            restricted,
+        }
+    }",
+    ) && exact(
+        file,
+        "visible",
+        "{
+        if query.mode != SearchMode::Trigram {
+            return Arc::clone(&self.whole);
+        }
+        let mut narrowed = None;
+        for ((ty, id), hidden) in &self.restricted {
+            if query
+                .filters
+                .iter()
+                .any(|predicate| hidden.contains(predicate.field()))
+            {
+                narrowed
+                    .get_or_insert_with(|| self.all.as_ref().clone())
+                    .revoke_doc(ty, id);
+            }
+        }
+        narrowed.map_or_else(|| Arc::clone(&self.all), Arc::new)
+    }",
+    ) && exact(
+        file,
+        "stamp",
+        "{
+        Some(Stamp {
+            scope: digest_of(&sha256_hex(scope.key().as_bytes()))?,
+            manifest: digest_of(manifest_sha256)?,
+            authority: self.authority,
+        })
+    }",
+    ) && exact(
+        file,
+        "authority_of",
+        "{
+    let mut named = headers.get_all(DISCLOSURE_AUTHORITY_HEADER).iter();
+    let authority = digest_of(named.next()?.to_str().ok()?)?;
+    named.next().is_none().then_some(authority)
+}",
+    ) && exact(
+        file,
+        "digest_of",
+        "{
+    if text.len() != 64
+        || !text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let (high, low) = text.split_at_checked(32)?;
+    Some(Digest {
+        high: u128::from_str_radix(high, 16).ok()?,
+        low: u128::from_str_radix(low, 16).ok()?,
+    })
+}",
+    )
+}
+
+fn binds_reuse(file: &syn::File) -> bool {
+    exact(
+        file,
+        "get",
+        "{
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = held.iter().position(|entry| reusable(entry.stamp, now))?;
+        let entry = held.remove(found);
+        let value = Arc::clone(&entry.value);
+        held.push(entry);
+        Some(value)
+    }",
+    ) && exact(
+        file,
+        "insert",
+        "{
+        let bytes = bytes.saturating_add(ENTRY_BYTES);
+        if !reusable(stamp, stamp) || bytes > self.max_bytes {
+            return;
+        }
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|entry| entry.stamp.manifest == stamp.manifest && entry.stamp != stamp);
+        held.push(Held {
+            stamp,
+            bytes,
+            value: Arc::clone(value),
+        });
+        let mut total = held
+            .iter()
+            .fold(0_usize, |sum, entry| sum.saturating_add(entry.bytes));
+        while total > self.max_bytes && !held.is_empty() {
+            total = total.saturating_sub(held.remove(0).bytes);
+        }
+    }",
+    )
 }
 
 fn binds_projection_request(file: &syn::File) -> bool {
@@ -127,7 +522,10 @@ fn binds_projection_request(file: &syn::File) -> bool {
 }
 
 fn binds_disclosed_record(file: &syn::File) -> bool {
-    body(file, "read_projection").is_some_and(|block| ends_with(block, "{
+    body(file, "read_projection").is_some_and(|block| {
+        ends_with(
+            block,
+            "{
         match response.status() {
             StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => return Ok(None),
             StatusCode::OK => {}
@@ -136,92 +534,146 @@ fn binds_disclosed_record(file: &syn::File) -> bool {
         let bytes = response.bytes().await.map_err(|_err| ())?;
         let row: NornQueriedRecord = serde_json::from_slice(&bytes).map_err(|_err| ())?;
         Ok(matches_projection(&row, &scope.key(), ty, id).then_some(row))
-    }")) && exact(file, "matches_projection", "{
+    }",
+        )
+    }) && exact(
+        file,
+        "matches_projection",
+        "{
         row.object_type == ty && row.id == id && row.scope == scope
             && row.version.is_some() && !row.withheld
-    }") && exact(file, "read_object", "{
+    }",
+    ) && exact(
+        file,
+        "answers_key",
+        "{
+        row.object_type == ty && row.id == id && row.scope == scope
+            && (row.withheld || (row.version.is_some() && row.values.is_some()))
+    }",
+    ) && exact(
+        file,
+        "read_object",
+        "{
         Ok(read_projection(scope, headers, ty, id).await?
             .filter(|row| row.withheld_properties.is_empty() && row.masked.is_empty()))
-    }") && exact(file, "search_disclosure", "{
-        if row.version != Some(version) || row.values.is_none() { return None; }
-        let restricted: BTreeSet<_> = row.withheld_properties.iter().chain(row.masked.keys()).cloned().collect();
-        if !restricted.is_empty() && (query.mode != SearchMode::Trigram
-            || query.filters.iter().any(|predicate| restricted.contains(predicate.field())))
-        { return None; }
-        Some(SearchDisclosure { row, restricted, version, location, })
-    }") && binds_projection_request(file)
-    && exact(file, "search_disclosures", r#"{
-        let unavailable = || SearchError::Storage("cell disclosure unavailable".to_owned());
-        if latest.is_empty()
-            || !scope_part(&scope.org_id, 128)
-            || !scope_part(&scope.environment_id, 64)
-        {
-            return Ok(BTreeMap::new());
-        }
-        let (_, client, _) = ACCESS.get().ok_or_else(unavailable)?;
-        let handle = client
-            .get_or_create(
-                CELL_ACTOR,
-                vec![cell_key(scope)],
-                GetOrCreateOptions::default(),
-            )
-            .map_err(|_err| unavailable())?;
-        let path = format!(
-            "{PROJECTIONS}?orgId={}&environmentId={}",
-            scope.org_id, scope.environment_id
-        );
-        let auth = build_governance_headers(headers, scope);
-        let scope_key = scope.key();
-        let candidates: Vec<_> = latest
-            .into_iter()
-            .filter(|((ty, id), _)| valid_projection_key(ty, id))
-            .collect();
-        'attempt: for _ in 0..3 {
-            let mut readable = BTreeMap::new();
-            let mut pin = None;
-            let mut offset = 0;
-            while offset < candidates.len() {
-                let (range, body) =
-                    projection_request(&candidates, offset).map_err(|()| unavailable())?;
-                let response = handle
-                    .fetch(&path, Method::POST, auth.clone(), Some(body.into()))
-                    .await
-                    .map_err(|_err| unavailable())?;
-                if response.status() == StatusCode::FORBIDDEN {
-                    return Ok(BTreeMap::new());
+    }",
+    ) && exact(
+        file,
+        "search_disclosure",
+        "{
+    if row.version != Some(version) || row.values.is_none() {
+        return None;
+    }
+    let restricted: BTreeSet<_> = row
+        .withheld_properties
+        .iter()
+        .chain(row.masked.keys())
+        .cloned()
+        .collect();
+    Some(SearchDisclosure {
+        row,
+        restricted,
+        version,
+        location,
+    })
+}",
+    ) && binds_projection_request(file)
+        && binds_one_revision(file)
+        && binds_exact_document_location(file)
+}
+
+fn binds_one_revision(file: &syn::File) -> bool {
+    exact(
+        file,
+        "search_disclosures",
+        r#"{
+    let unavailable = || SearchError::Storage("cell disclosure unavailable".to_owned());
+    if latest.is_empty()
+        || !scope_part(&scope.org_id, 128)
+        || !scope_part(&scope.environment_id, 64)
+    {
+        return Ok(Disclosed::default());
+    }
+    let (_, client, _) = ACCESS.get().ok_or_else(unavailable)?;
+    let handle = client
+        .get_or_create(
+            CELL_ACTOR,
+            vec![cell_key(scope)],
+            GetOrCreateOptions::default(),
+        )
+        .map_err(|_err| unavailable())?;
+    let path = format!(
+        "{PROJECTIONS}?orgId={}&environmentId={}",
+        scope.org_id, scope.environment_id
+    );
+    let auth = build_governance_headers(headers, scope);
+    let scope_key = scope.key();
+    let candidates: Vec<_> = latest
+        .into_iter()
+        .filter(|((ty, id), _)| valid_projection_key(ty, id))
+        .collect();
+    'attempt: for _ in 0..3 {
+        let mut readable = BTreeMap::new();
+        let mut pin = None;
+        let mut agreed = None;
+        let mut known = true;
+        let mut offset = 0;
+        while offset < candidates.len() {
+            let (range, body) =
+                projection_request(&candidates, offset).map_err(|()| unavailable())?;
+            let response = handle
+                .fetch(&path, Method::POST, auth.clone(), Some(body.into()))
+                .await
+                .map_err(|_err| unavailable())?;
+            if response.status() == StatusCode::FORBIDDEN {
+                return Ok(Disclosed::default());
+            }
+            if response.status() == StatusCode::CONFLICT {
+                continue 'attempt;
+            }
+            if response.status() != StatusCode::OK {
+                return Err(unavailable());
+            }
+            let authority = authority_of(response.headers());
+            let bytes = response.bytes().await.map_err(|_err| unavailable())?;
+            let (revision, rows): Projections =
+                serde_json::from_slice(&bytes).map_err(|_err| unavailable())?;
+            offset = range.end;
+            let batch = candidates.get(range).ok_or_else(unavailable)?;
+            if rows.len() != batch.len() {
+                return Err(unavailable());
+            }
+            if pin.as_ref().is_some_and(|prior| prior != &revision) {
+                continue 'attempt;
+            }
+            pin = Some(revision);
+            match (authority, agreed) {
+                (Some(now), Some(before)) if now != before => continue 'attempt,
+                (Some(now), _) => agreed = Some(now),
+                (None, _) => known = false,
+            }
+            for (((ty, id), live), row) in batch.iter().zip(rows) {
+                let Some(row) = row else {
+                    continue;
+                };
+                known = known && answers_key(&row, &scope_key, ty, id);
+                if !matches_projection(&row, &scope_key, ty, id) {
+                    continue;
                 }
-                if response.status() == StatusCode::CONFLICT {
-                    continue 'attempt;
-                }
-                if response.status() != StatusCode::OK {
-                    return Err(unavailable());
-                }
-                let bytes = response.bytes().await.map_err(|_err| unavailable())?;
-                let (revision, rows): Projections =
-                    serde_json::from_slice(&bytes).map_err(|_err| unavailable())?;
-                offset = range.end;
-                let batch = candidates.get(range).ok_or_else(unavailable)?;
-                if rows.len() != batch.len() {
-                    return Err(unavailable());
-                }
-                if pin.as_ref().is_some_and(|prior| prior != &revision) {
-                    continue 'attempt;
-                }
-                pin = Some(revision);
-                for (((ty, id), live), row) in batch.iter().zip(rows) {
-                    let Some(row) = row.filter(|r| matches_projection(r, &scope_key, ty, id)) else {
-                        continue;
-                    };
-                    let location = (live.segment_idx, live.doc_id);
-                    if let Some(disclosure) = search_disclosure(row, live.version, location, query) {
-                        readable.insert(location, disclosure);
-                    }
+                let location = (live.segment_idx, live.doc_id);
+                if let Some(disclosure) = search_disclosure(row, live.version, location) {
+                    readable.insert(location, disclosure);
                 }
             }
-            return Ok(readable);
         }
-        Err(SearchError::SnapshotMoved)
-    }"#) && binds_exact_document_location(file)
+        return Ok(Disclosed {
+            readable,
+            authority: agreed.filter(|_| known),
+        });
+    }
+    Err(SearchError::SnapshotMoved)
+}"#,
+    )
 }
 
 fn binds_exact_document_location(file: &syn::File) -> bool {
@@ -408,20 +860,70 @@ fn query_vector_refusal_precedes_manifest(block: &syn::Block) -> bool {
 }
 
 fn binds_disclosed_locations(file: &syn::File) -> bool {
-    body(file, "governed_query").is_some_and(|block| {
-        query_vector_refusal_precedes_manifest(block) && ends_with(block, r"{
-            let segments = self.load_segment_headers(manifest).await?;
-            let latest = resolve_live_doc_refs(&segments, manifest);
-            let readable = crate::access::search_disclosures(&self.scope, headers, latest, query).await?;
-            let locations: Vec<_> = readable.keys().copied().collect();
-            let docs = self.load_doc_store_for_locations(&segments, &locations).await?;
-            let mut visibility = VisibilitySet::empty();
-            for disclosure in readable.into_values() {
-                disclosure.bind(&docs, &mut visibility);
-            }
-            self.query_against_manifest(manifest, &visibility, query).await
-        }")
-    })
+    imports_only(file, "SearchSnapshot", &[&["norn_cell", "search"]])
+        && owned_body(
+            file,
+            "impl SearchActorService {
+    pub async fn governed_query(
+        &self,
+        query: &SearchQuery,
+        headers: &http::HeaderMap,
+        pass: SearchPass,
+    ) -> Result<SearchResponse, SearchError> {}
+}",
+        )
+        .is_some_and(|block| {
+            query_vector_refusal_precedes_manifest(block)
+                && ends_with(
+                    block,
+                    r#"{
+        let stamp = pass
+            .stamp(&self.scope, &loaded.sha256)
+            .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
+        let snapshot = SearchSnapshot::open(self, manifest).await?;
+        let readership = match self.disclosures.get(stamp) {
+            Some(held) => held,
+            None => self.disclose(&snapshot, headers, stamp).await?,
+        };
+        let (response, skipped) = if query.mode == SearchMode::Trigram {
+            let visibility = readership.disclosures.visible(query);
+            snapshot.find_substring(self, &visibility, query).await?
+        } else {
+            snapshot.answer(self, &readership.records, query).await?
+        };
+        self.record_wand_skips(skipped);
+        Ok(response)
+    }"#,
+                )
+        })
+        && same_method(
+            file,
+            "impl SearchActorService {
+    async fn disclose(
+        &self,
+        snapshot: &SearchSnapshot<'_>,
+        headers: &http::HeaderMap,
+        asked: Stamp,
+    ) -> Result<Arc<Readership>, SearchError> {
+        let Disclosed {
+            readable,
+            authority,
+        } = crate::access::search_disclosures(&self.scope, headers, snapshot.live_records())
+            .await?;
+        let locations: Vec<_> = readable.keys().copied().collect();
+        let docs = snapshot.stored_fields(self, locations).await?;
+        let disclosures = Disclosures::gather(readable, &docs);
+        let records = snapshot.readable(disclosures.whole());
+        let weight = disclosures.weight().saturating_add(records.size());
+        let readership = Arc::new(Readership {
+            disclosures,
+            records,
+        });
+        self.disclosures
+            .insert(Stamp { authority, ..asked }, weight, &readership);
+        Ok(readership)
+    }}",
+        )
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
@@ -430,6 +932,25 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             findings,
             "cell search projections",
             "require an authorized bounded batch of disclosed objects at one cell revision",
+        );
+    }
+    if !binds_admission(&parse(root, RUNTIME)?) || !binds_authority_digest(&parse(root, AUTHORITY)?)
+    {
+        fail(
+            findings,
+            "cell disclosure authority",
+            "name every input of a disclosure under the caller's own admission, and name nothing when one is missing",
+        );
+    }
+    if !binds_kept_disclosures(&parse(root, ACCESS)?)
+        || !binds_kept_size(&parse(root, ACCESS)?)
+        || !binds_admission_answer(&parse(root, ACCESS)?)
+        || !binds_reuse(&parse(root, CACHE)?)
+    {
+        fail(
+            findings,
+            "actor kept disclosures",
+            "keep only facts that hold for every query, and read them only under the same known authority",
         );
     }
     if !binds_disclosed_record(&parse(root, ACCESS)?) {
@@ -460,8 +981,9 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 mod tests {
     use super::super::parsed;
     use super::{
-        binds_disclosed_locations, binds_disclosed_record, binds_fields, binds_projection_batch,
-        binds_projection_request,
+        binds_admission, binds_admission_answer, binds_authority_digest, binds_disclosed_locations,
+        binds_disclosed_record, binds_fields, binds_kept_disclosures, binds_kept_size,
+        binds_projection_batch, binds_projection_request, binds_reuse,
     };
 
     fn rejects(source: &str, check: fn(&syn::File) -> bool, changes: &[(&str, &str)]) {
@@ -493,7 +1015,7 @@ mod tests {
                 ("keys.is_empty()", "false"),
                 ("keys.len() > MAX_PROJECTION_KEYS", "false"),
                 ("!valid_projection_key(ty, id)", "false"),
-                ("self.head_commit_seq().ok_or_else(unavailable)?", "0"),
+                ("head.map_err(|_err| unavailable())?", "0"),
                 ("rules.model.ok_or_else(unavailable)?", "0"),
                 ("rules.policy.ok_or_else(unavailable)?", "other"),
                 (
@@ -503,6 +1025,149 @@ mod tests {
                 ("matches!(error.status, 403 | 404)", "true"),
                 ("pin != revision()?", "false"),
                 ("Ok((pin, rows))", "Ok((pin, raw))"),
+                (
+                    "Ok((pin, self.disclosure_authority(actor)))",
+                    "Ok((pin, None))",
+                ),
+                (
+                    "            })?;\n            self.host.cell().map(drop)",
+                    "            })",
+                ),
+            ],
+        );
+        rejects(
+            source,
+            binds_admission,
+            &[
+                (
+                    "            self.host.cell().map(drop)?;\n            Ok::<_, Refusal>",
+                    "            Ok::<_, Refusal>",
+                ),
+                (
+                    "Ok::<_, Refusal>(self.disclosure_authority(actor))",
+                    "Ok::<_, Refusal>(None)",
+                ),
+                ("actor.verified && actor.is_valid()", "actor.is_valid()"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_disclosure_digest_names_every_input_or_nothing() {
+        let source = include_str!("../../../../../../crates/norn-api/src/runtime/disclosure.rs");
+        rejects(
+            source,
+            binds_authority_digest,
+            &[
+                ("if !actor.verified", "if false"),
+                (
+                    "Standing::Emergency => return None",
+                    "Standing::Emergency => None",
+                ),
+                (
+                    "Standing::Member(day) => Some(day)",
+                    "Standing::Member(_) => None",
+                ),
+                ("owner.ledger_head()", "other.ledger_head()"),
+                ("owner.cell_id()", "other.cell_id()"),
+                ("self.host.definition_read().ok()?", "()"),
+                (
+                    "let cell = self.host.cell().ok()?",
+                    "let cell = self.host.locked_cell().ok()?",
+                ),
+                ("out.0.update(opening);", ""),
+                ("out.text(user_id)?;", ""),
+                ("out.text(actor_kind.as_str())?;", ""),
+                ("out.count(roles.len())?;", ""),
+                ("out.text(role)?;", ""),
+                ("out.flag(represents.is_some());", ""),
+                ("out.text(key)?;", ""),
+                ("out.attribute(value)?;", ""),
+                ("out.optional(auth_method.as_deref())?;", ""),
+                ("out.optional(responsible.as_deref())?;", ""),
+                ("out.flag(*verified);", ""),
+                ("out.text(org_id)?;", ""),
+                ("out.text(environment_id)?;", ""),
+                ("out.text(cell_id)?;", ""),
+                ("out.number(head.0);", ""),
+                ("out.text(&head.1)?;", ""),
+                ("out.number(*model);", ""),
+                ("out.number(policy.0);", ""),
+                ("out.text(&policy.1)?;", ""),
+                ("out.optional(*day)?;", ""),
+                ("self.count(value.len())?;", ""),
+                ("self.flag(value.is_some());", ""),
+                (
+                    "AttrValue::Entity(_) | AttrValue::Record(_) => return None",
+                    "AttrValue::Entity(_) | AttrValue::Record(_) => {}",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn kept_disclosures_hold_for_every_query_of_one_authority() {
+        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/access.rs");
+        rejects(
+            source,
+            binds_kept_disclosures,
+            &[
+                ("query.mode != SearchMode::Trigram", "false"),
+                ("hidden.contains(predicate.field())", "false"),
+                (
+                    "return Arc::clone(&self.whole)",
+                    "return Arc::clone(&self.all)",
+                ),
+                ("disclosure.bind(docs, &mut all);", ""),
+                (
+                    "        Arc::clone(&self.whole)\n    }\n\n    pub(crate) fn visible",
+                    "        Arc::clone(&self.all)\n    }\n\n    pub(crate) fn visible",
+                ),
+                ("whole.revoke_doc(ty, id);", ""),
+                ("!disclosure.restricted.is_empty()", "false"),
+                ("authority: self.authority,", "authority: None,"),
+                ("digest_of(manifest_sha256)?", "digest_of(other)?"),
+                ("named.next().is_none()", "true"),
+                ("text.len() != 64", "false"),
+            ],
+        );
+        rejects(
+            source,
+            binds_kept_size,
+            &[
+                ("sum.saturating_add(PER_DOCUMENT)", "sum"),
+                ("PER_DOCUMENT: usize = 320", "PER_DOCUMENT: usize = 0"),
+                ("PER_FIELD: usize = 128", "PER_FIELD: usize = 0"),
+                ("documents.saturating_mul(2)", "0_usize"),
+            ],
+        );
+        rejects(
+            source,
+            binds_admission_answer,
+            &[
+                (
+                    "let authority = authority_of(response.headers());\n    let Ok(bytes)",
+                    "let authority = authority_of(headers);\n    let Ok(bytes)",
+                ),
+                (
+                    "build_governance_headers(headers, scope);\n    let Ok(response)",
+                    "headers.clone();\n    let Ok(response)",
+                ),
+                ("status == StatusCode::OK", "true"),
+            ],
+        );
+        let source =
+            include_str!("../../../../../../crates/norn-cell-rivet/src/disclosure_cache.rs");
+        rejects(
+            source,
+            binds_reuse,
+            &[
+                ("reusable(entry.stamp, now)", "true"),
+                ("Arc::clone(&entry.value)", "Arc::clone(&other.value)"),
+                ("!reusable(stamp, stamp)", "false"),
+                ("bytes > self.max_bytes", "false"),
+                ("bytes.saturating_add(ENTRY_BYTES)", "bytes"),
+                ("total > self.max_bytes", "false"),
             ],
         );
     }
@@ -549,14 +1214,21 @@ mod tests {
                 ("rows.len() != batch.len()", "false"),
                 ("prior != &revision", "false"),
                 ("pin = Some(revision)", "pin = None"),
-                ("matches_projection(r, &scope_key, ty, id)", "true"),
+                ("matches_projection(&row, &scope_key, ty, id)", "true"),
+                ("known && answers_key(&row, &scope_key, ty, id)", "known"),
+                ("(row.withheld || (", "(true || ("),
+                (
+                    "&& row.scope == scope
+        && (row.withheld",
+                    "&& (row.withheld",
+                ),
                 ("for _ in 0..3", "for _ in 0..4"),
                 ("continue 'attempt;", "break 'attempt;"),
                 ("Err(SearchError::SnapshotMoved)", "Ok(BTreeMap::new())"),
                 ("(live.segment_idx, live.doc_id)", "(0, 0)"),
                 (
-                    "search_disclosure(row, live.version, location, query)",
-                    "search_disclosure(row, 1, other, query)",
+                    "search_disclosure(row, live.version, location)",
+                    "search_disclosure(row, 1, other)",
                 ),
                 ("row.version.is_some()", "row.version.is_none()"),
                 ("!row.withheld", "row.withheld"),
@@ -564,8 +1236,9 @@ mod tests {
                 ("row.masked.is_empty()", "true"),
                 ("row.version != Some(version)", "false"),
                 ("chain(row.masked.keys())", "chain(std::iter::empty())"),
-                ("query.mode != SearchMode::Trigram", "false"),
-                ("restricted.contains(predicate.field())", "false"),
+                ("now != before", "false"),
+                ("(None, _) => known = false", "(None, _) => {}"),
+                ("agreed.filter(|_| known)", "agreed"),
                 ("&self.restricted,", "&BTreeSet::new(),"),
             ],
         );
@@ -660,18 +1333,47 @@ mod tests {
                     "cache::search_disclosures(",
                 ),
                 (
-                    "&self.scope, headers, latest, query",
-                    "&other, headers, stale, query",
+                    "&self.scope, headers, snapshot.live_records()",
+                    "&other, headers, stale",
                 ),
                 ("readable.keys().copied()", "unfiltered.keys().copied()"),
                 (
-                    "disclosure.bind(&docs, &mut visibility);",
-                    "visibility.allow_doc(ty, id);",
+                    "Disclosures::gather(readable, &docs)",
+                    "Disclosures::gather(readable, &other)",
                 ),
                 (
-                    "self.query_against_manifest(manifest, &visibility, query)",
-                    "self.query_against_manifest(manifest, &all, query)",
+                    "snapshot.readable(disclosures.whole())",
+                    "snapshot.readable(&everyone)",
                 ),
+                (
+                    "readership.disclosures.visible(query)",
+                    "other.disclosures.visible(query)",
+                ),
+                (
+                    "self, &readership.records, query",
+                    "self, &everything, query",
+                ),
+                ("self, &visibility, query", "self, &everyone, query"),
+                (
+                    "if query.mode == SearchMode::Trigram {",
+                    "if query.mode != SearchMode::Trigram {",
+                ),
+                (
+                    "SearchSnapshot::open(self, manifest)",
+                    "SearchSnapshot::open(self, other)",
+                ),
+                (
+                    "pass: SearchPass,\n    ) -> Result<SearchResponse",
+                    "other: SearchPass,\n    ) -> Result<SearchResponse",
+                ),
+                ("impl SearchActorService {", "struct Other; impl Other {"),
+                (".saturating_add(records.size())", ""),
+                ("self.disclosures.get(stamp)", "self.disclosures.get(other)"),
+                (
+                    "SealedSegment, SearchSnapshot, SegmentHost};",
+                    "SealedSegment, Loose as SearchSnapshot, SegmentHost};",
+                ),
+                ("Stamp { authority, ..asked }", "asked"),
             ],
         );
     }

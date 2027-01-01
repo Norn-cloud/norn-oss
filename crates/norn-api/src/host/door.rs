@@ -32,6 +32,13 @@ pub(crate) struct Admission {
     day: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Open,
+    Member(String),
+    Emergency,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Losing {
     pub callers: Vec<String>,
@@ -172,6 +179,20 @@ impl Door {
         }
         policy::remember_admission(admission);
         Ok(())
+    }
+
+    pub(super) fn standing<E: SqlEngine>(
+        &self,
+        store: &HostStore<E>,
+        caller: &LocalActor,
+    ) -> Result<Standing, Refusal> {
+        let Some(root) = store.model().membership() else {
+            return Ok(Standing::Open);
+        };
+        if self.is_let_in(caller) {
+            return Ok(Standing::Emergency);
+        }
+        self.today(root).map(Standing::Member)
     }
 
     pub(super) fn admit_request<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
