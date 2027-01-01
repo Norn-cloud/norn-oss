@@ -1759,11 +1759,12 @@ mod tests {
                 .find(|r| r["target"] == "acme.Meter.level[hi=100]")
                 .cloned()
                 .unwrap_or(Value::Null);
+            let expected_law_id = norn_ir::Invariant::law_id("acme.Meter", "acme.meter.nonneg");
             if with_law {
-                assert_eq!(drop_row["outcome"], "caught_by_law");
-                assert_eq!(drop_row["lawId"], "acme.meter.nonneg");
+                assert_eq!(drop_row["outcome"], "caught_by_law", "{drop_row}");
+                assert_eq!(drop_row["lawId"], expected_law_id, "{drop_row}");
                 assert_eq!(lo_row["outcome"], "caught_by_law", "{lo_row}");
-                assert_eq!(lo_row["lawId"], "acme.meter.nonneg");
+                assert_eq!(lo_row["lawId"], expected_law_id, "{lo_row}");
                 assert_eq!(hi_row["outcome"], "survived", "{hi_row}");
                 assert_eq!(hi_row["reason"], "laws_still_preserved", "{hi_row}");
             } else {
@@ -2189,9 +2190,11 @@ mod tests {
                 .cloned()
                 .collect();
             assert_eq!(num_rows.len(), 2, "{num_rows:?}");
+            let expected_law_id =
+                norn_ir::Invariant::law_id("acme.Gauge", "acme.gauge.flag_active");
             if with_laws {
                 assert_eq!(bool_row["outcome"], "caught_by_law", "{bool_row}");
-                assert_eq!(bool_row["lawId"], "acme.gauge.flag_active");
+                assert_eq!(bool_row["lawId"], expected_law_id, "{bool_row}");
                 for num_row in &num_rows {
                     assert_eq!(num_row["outcome"], "survived", "{num_row}");
                     assert_eq!(num_row["reason"], "law_holds_for_every_value", "{num_row}");
@@ -2315,9 +2318,12 @@ mod tests {
                     "{report}"
                 );
             } else {
-                artifacts.retain(|a| a.artifact_id != "acme.create.action");
+                artifacts.retain(|a| {
+                    a.artifact_id != "acme.create.action" && a.artifact_id != "acme.read.policy"
+                });
+                artifacts.push(access_policy("acme.Meter", &["acme.set"], true));
                 let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
-                assert_eq!(report["status"], "complete");
+                assert_eq!(report["status"], "complete", "{report}");
                 let drop_row = report["mutants"]
                     .as_array()
                     .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
