@@ -1058,7 +1058,7 @@ fn a_page_counts_a_withheld_row_only_when_it_lists_it(tc: hegel::TestCase) {
     let page = |limit: usize, sort: Option<&str>, filter: Option<&str>| {
         let (page, counted) = noting_marked_records(|| {
             get_object_query(
-                &host,
+                &host.reads(),
                 &scope_query("example", "dev"),
                 Some("viewer"),
                 "review.Item",
