@@ -920,7 +920,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         path: &ReadPath,
         (rows, links, traced): &Snapshot,
     ) -> LabelExpr {
-        let every = || catalog.label(self.policy.markings.iter().map(|marking| &marking.id));
+        let every =
+            || catalog.reading_label(self.policy.markings.iter().map(|marking| &marking.id));
         let label = self.path_label(catalog, path);
         let parts = vec![LabelExpr::Static {
             label: label.unwrap_or_else(|| every().unwrap_or_default()),

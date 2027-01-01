@@ -71,6 +71,9 @@ type FormalControls = {
   local_compositions: Record<string, Bridge>
 }
 
+type RuntimeFault = { suite?: string; test?: string; failure: string; edits: { path: string; before: string; after: string }[] }
+type RuntimeFaults = { moves?: Record<string, { approval: string; reason: string; controls: string[] }>; groups: Record<string, { faults: Record<string, RuntimeFault>; suites?: Record<string, { tests: string; source: string }> }> }
+
 export function replayGateFailures(binary: string, replayRoot: string): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const cwd = currentProcess().cwd()
@@ -313,6 +316,7 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       "crates/norn-skeleton-guard/style-baseline.json",
       "crates/norn-checker/tests/non_code_literals.baseline.json",
       "verification/engine/formal-controls.json",
+      "verification/engine/runtime-faults.json",
     ]
     yield* Effect.sync(() => {
       for (const path of comparedFiles) cpSync(join(cwd, path), join(replayRoot, path))
@@ -426,17 +430,19 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       yield* ensureDir(join(replayRoot, path, ".."))
       yield* Effect.sync(() => cpSync(join(cwd, path), join(replayRoot, path)))
     }
-    const checkControls = (label: string, text: string, expected: readonly string[]) =>
+    const checkNames = (path: string, rule: string, label: string, text: string, expected: readonly string[]) =>
       Effect.gen(function* () {
-        yield* writeFileText(join(replayRoot, controlsPath), text)
+        yield* writeFileText(join(replayRoot, path), text)
         const res = yield* runCapture([binary, "check", "--root", replayRoot, "--base", "HEAD", "--no-cargo", "--json", "--only", "baseline-shrink-only"])
         const report = res.exitCode > 1 ? undefined : yield* parseReport(res.stdout)
         const violations = (report?.guards?.checks ?? report?.checks ?? []).flatMap(check => check.violations)
-        const found = violations.map(entry => (entry.rule === "proof-control-regression" ? entry.message.split(" ")[1] : entry.rule))
+        const found = violations.map(entry => (entry.rule === rule ? entry.message.split(" ")[1] : entry.rule))
         if (res.exitCode !== (expected.length > 0 ? 1 : 0) || JSON.stringify(found.toSorted()) !== JSON.stringify(expected.toSorted())) {
           return yield* Effect.fail(new ScriptError({ message: `${label}: ${res.stdout}${res.stderr}`, exitCode: 1 }))
         }
       })
+    const checkControls = (label: string, text: string, expected: readonly string[]) =>
+      checkNames(controlsPath, "proof-control-regression", label, text, expected)
     const changed = (edit: (manifest: FormalControls) => void) => {
       const manifest: FormalControls = JSON.parse(controlsText)
       edit(manifest)
@@ -491,6 +497,53 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       }
     }
     yield* writeFileText(join(replayRoot, controlsPath), controlsText)
+
+    const faultsPath = "verification/engine/runtime-faults.json"
+    const faultsText = yield* readFileText(join(cwd, faultsPath))
+    const planted = yield* Effect.try({
+      try: () => JSON.parse(faultsText) as RuntimeFaults,
+      catch: error => new ScriptError({ message: String(error), exitCode: 1 }),
+    })
+    const [name, planned] = Object.entries(planted.groups["runtime"]?.faults ?? {})[0] ?? []
+    const suiteName = planned?.suite
+    const suite = planted.groups["runtime"]?.suites?.[suiteName ?? ""]
+    const site = planned?.edits[0]
+    if (!name || !planned || !suiteName || !suite || !site) {
+      return yield* Effect.fail(new ScriptError({ message: `${faultsPath}: incomplete fixture`, exitCode: 1 }))
+    }
+    const sources = [...new Set([suite.source, site.path])]
+    for (const path of sources) {
+      yield* ensureDir(join(replayRoot, path, ".."))
+      yield* Effect.sync(() => cpSync(join(cwd, path), join(replayRoot, path)))
+    }
+    const checkFaults = (label: string, edit: (faults: Record<string, RuntimeFault>, manifest: RuntimeFaults) => void, expected: readonly string[]) => {
+      const manifest: RuntimeFaults = JSON.parse(faultsText)
+      edit(manifest.groups["runtime"]?.faults ?? {}, manifest)
+      return checkNames(faultsPath, "runtime-control-regression", label, JSON.stringify(manifest), expected)
+    }
+    const suiteText = yield* readFileText(join(cwd, suite.source))
+    const faultName = `runtime/${name}`
+    yield* checkFaults("unchanged faults", () => {}, [])
+    yield* checkFaults("added fault", faults => { faults["added-fault"] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] } }, [])
+    yield* checkFaults("removed fault", faults => { delete faults[name] }, [faultName])
+    yield* checkFaults("swapped fault", faults => { delete faults[name]; faults["added-fault"] = planned }, [faultName])
+    yield* checkFaults("changed test", faults => { faults[name] = { ...planned, test: "another" } }, [faultName])
+    yield* checkFaults("changed failure", faults => { faults[name] = { ...planned, failure: "another" } }, [faultName])
+    yield* checkFaults("weaker fault", faults => { faults[name] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] } }, [faultName])
+    yield* checkFaults("extra edit", faults => { faults[name] = { ...planned, edits: [...planned.edits, { path: suite.source, before: suiteText, after: `${suiteText} ` }] } }, [faultName])
+    yield* checkFaults("recorded move", (faults, manifest) => {
+      faults[name] = { ...planned, edits: [{ ...site, after: `${site.after} ` }] }
+      manifest.moves = { example: { approval: "#1", reason: "Moved", controls: [faultName] } }
+    }, [])
+    yield* checkFaults("unused move", (_, manifest) => { manifest.moves = { example: { approval: "#1", reason: "Moved", controls: [faultName] } } }, [faultName])
+    yield* checkFaults("removed group", (_, manifest) => { delete manifest.groups["match_runtime"] }, ["match_runtime"])
+    yield* checkFaults("changed suite", (_, manifest) => { Object.assign(manifest.groups["runtime"]?.suites?.[suiteName] ?? {}, { tests: "another::" }) }, [`runtime/${suiteName}`])
+    const original = yield* readFileText(join(cwd, site.path))
+    yield* writeFileText(join(replayRoot, site.path), original.replaceAll(site.before, "another_expression()"))
+    yield* checkFaults("fault for changed source", faults => { faults[name] = { ...planned, edits: [{ ...site, before: "another_expression()" }] } }, [])
+    yield* checkFaults("fault that does not apply", faults => { faults[name] = { ...planned, edits: [{ ...site, before: "absent_expression()" }] } }, [faultName])
+    yield* writeFileText(join(replayRoot, site.path), original)
+    yield* writeFileText(join(replayRoot, faultsPath), faultsText)
 
     for (const path of ["crates/norn-cli/cli.contract.json", ...comparedFiles]) {
       yield* commitBase("rm", "-q", "--cached", path)

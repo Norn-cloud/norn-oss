@@ -87,6 +87,28 @@ const READING_LABEL_BODY: &str = "{
     Ok(self.normalize(&label))
 }";
 
+const CLEARANCE_LABEL_BODY: &str = "{
+    Ok(LabelSet {
+        integrity: IntegrityLevel::Untrusted,
+        ..self.reading_label(ids)?
+    })
+}";
+
+const WRITING_LABEL_BODY: &str = "{
+    let mut written = label.clone();
+    written.overflow.retain(|id| !self.untrusted(id));
+    written
+}";
+
+const CLOSED_LABEL_BODY: &str = "{
+    let (known, unknown): (Vec<_>, Vec<_>) = ids
+        .into_iter()
+        .partition(|id| self.entries.contains_key(*id));
+    let mut label = self.reading_label(known).unwrap_or_default();
+    label.overflow.extend(unknown.into_iter().cloned());
+    label
+}";
+
 const UNTRUSTED_BODY: &str = "{
     self.entries
         .get(id)
@@ -98,11 +120,29 @@ const COVERS_BODY: &str = "{
         && (self.untrusted(child) || !self.untrusted(grant))
 }";
 
-const READERS: [(&str, Option<&'static str>); 4] = [
+const V2_LABELS: &str = "crates/norn-kernel/src/action_commit/v2_labels.rs";
+
+const READERS: &[(&str, Option<&'static str>)] = &[
     ("crates/norn-api/src/view_routes/pages.rs", None),
     ("crates/norn-cell-wasm/src/query.rs", None),
     ("crates/norn-cell-wasm/src/authz.rs", None),
-    ("crates/norn-cell-wasm/src/decide.rs", Some("masking")),
+    ("crates/norn-cell-wasm/src/decide.rs", None),
+    ("crates/norn-cell-wasm/src/defs.rs", None),
+    (V2_LABELS, Some("known")),
+    (V2_LABELS, Some("check_link_edge_visible")),
+    (V2_LABELS, Some("released")),
+    (
+        "crates/norn-kernel/src/action_commit/v2_bind.rs",
+        Some("resolve_clearance"),
+    ),
+    (
+        "crates/norn-kernel/src/action_commit/v2_confidential.rs",
+        Some("covers"),
+    ),
+    (
+        "crates/norn-kernel/src/action_commit/v2_rules.rs",
+        Some("stored_label"),
+    ),
 ];
 
 const IDS_BODY: &str = "{
@@ -354,6 +394,12 @@ fn valid_catalog(file: &syn::File) -> bool {
             .is_some_and(|block| same_block(block, LABEL_BODY))
         && catalog_method(file, "reading_label", true, &["ids"])
             .is_some_and(|block| same_block(block, READING_LABEL_BODY))
+        && catalog_method(file, "clearance_label", true, &["ids"])
+            .is_some_and(|block| same_block(block, CLEARANCE_LABEL_BODY))
+        && catalog_method(file, "writing_label", true, &["label"])
+            .is_some_and(|block| same_block(block, WRITING_LABEL_BODY))
+        && catalog_method(file, "closed_label", true, &["ids"])
+            .is_some_and(|block| same_block(block, CLOSED_LABEL_BODY))
         && catalog_method(file, "untrusted", true, &["id"])
             .is_some_and(|block| same_block(block, UNTRUSTED_BODY))
         && catalog_method(file, "covers", true, &["grant", "child"])
@@ -367,7 +413,10 @@ fn reads_by_marking(file: &syn::File, function: Option<&'static str>) -> bool {
         None => file_calls(file, name),
         Some(function) => body(file, function).map_or(0, |block| block_calls(block, name)),
     };
-    calls("reading_label") > 0 && calls("label") == 0 && calls("closed_label") == 0
+    (calls("reading_label") > 0 || calls("clearance_label") > 0)
+        && calls("label") == 0
+        && calls("closed_label") == 0
+        && calls("writing_label") == 0
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
@@ -387,13 +436,13 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "LabelCatalog must build sorted trusted bits and closure rows in lockstep and preserve bit, metadata, and overflow flow checks",
         );
     }
-    for (path, function) in READERS {
+    for &(path, function) in READERS {
         if !reads_by_marking(&parse(root, path)?, function) {
             fail(
                 findings,
                 "v2 reading label",
                 &format!(
-                    "{path} must compare what a caller may read with LabelCatalog::reading_label only"
+                    "{path} must compare what a caller may read with LabelCatalog::reading_label or LabelCatalog::clearance_label only"
                 ),
             );
         }
@@ -485,12 +534,18 @@ mod tests {
             (reader, Some("absent"), false),
             (reader, None, false),
             ("fn read() { catalog.reading_label(ids) }", None, true),
+            ("fn read() { catalog.clearance_label(ids) }", None, true),
             (
                 "fn read() { LabelCatalog::label(&catalog, catalog.reading_label(ids)) }",
                 None,
                 false,
             ),
             ("fn read() { catalog.closed_label(ids) }", None, false),
+            (
+                "fn read() { catalog.writing_label(&catalog.reading_label(ids)) }",
+                None,
+                false,
+            ),
             ("fn read() {}", None, false),
         ] {
             assert_eq!(
@@ -524,6 +579,21 @@ mod tests {
                     "covers_bits(to.bits, from.bits, &self.closure)",
                 ),
                 ("drop level check", "from.level <= to.level", "true"),
+                (
+                    "change a writing label",
+                    "written.overflow.retain(|id| !self.untrusted(id));",
+                    "",
+                ),
+                (
+                    "change a closed label",
+                    "self.reading_label(known)",
+                    "self.label(known)",
+                ),
+                (
+                    "change a clearance label",
+                    "..self.reading_label(ids)?",
+                    "..self.label(ids)?",
+                ),
                 (
                     "drop locality check",
                     "(!from.local_only || to.local_only)",
