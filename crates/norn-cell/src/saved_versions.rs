@@ -638,7 +638,7 @@ pub(crate) fn at_version_in_any_root() -> String {
 
 pub(crate) fn current_commit() -> String {
     format!(
-        r#"SELECT fv."commit_seq" FROM "{VERSIONS}" AS v JOIN "{TABLE}" AS fv ON fv."world"=v."world" AND fv."root_type"=v."root_type" AND fv."id"=v."id" AND fv."version"=v."version" WHERE v."world"=?1 AND v."root_type"=?2 AND v."id"=?3"#
+        r#"SELECT fv."commit_seq" FROM "{VERSIONS}" AS v JOIN "{TABLE}" AS fv ON fv."subject"=v."subject" AND fv."version"=v."version" WHERE v."world"=?1 AND v."root_type"=?2 AND v."id"=?3"#
     )
 }
 
