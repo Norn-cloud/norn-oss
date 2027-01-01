@@ -8,28 +8,49 @@ use crate::refusal::Refusal;
 
 use super::{ObjectAccess, snapshot_moved, snapshot_unavailable};
 
-type Version = (u64, Option<(u64, u64)>);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Version {
+    pub(crate) commit: u64,
+    pub(crate) revision: Option<(u64, u64)>,
+    writes: Option<u64>,
+}
+
+impl Version {
+    pub(crate) const fn told_by((commit, revision): (u64, Option<(u64, u64)>)) -> Self {
+        Self {
+            commit,
+            revision,
+            writes: None,
+        }
+    }
+
+    fn holds(self, now: Self) -> bool {
+        self.told() == now.told() && (self.writes.is_none() || self.writes == now.writes)
+    }
+
+    pub(crate) const fn told(self) -> (u64, Option<(u64, u64)>) {
+        (self.commit, self.revision)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoreState {
     Revision(u64, u64),
-    Commit(u64),
+    Commit(u64, Option<u64>),
 }
 
 impl StoreState {
     pub(crate) fn now<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<Self, Refusal> {
         match revision_of(reader)? {
             Some((own, others)) => Ok(Self::Revision(own, others)),
-            None => Ok(Self::Commit(
-                reader.head_commit_seq().map_err(Refusal::host)?,
-            )),
+            None => Ok(Self::of(version_of(reader)?)),
         }
     }
 
-    const fn of((commit, revision): Version) -> Self {
-        match revision {
+    const fn of(version: Version) -> Self {
+        match version.revision {
             Some((own, others)) => Self::Revision(own, others),
-            None => Self::Commit(commit),
+            None => Self::Commit(version.commit, version.writes),
         }
     }
 }
@@ -47,7 +68,17 @@ fn revision_of<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<Option<(u64, 
 
 pub(crate) fn version_of<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<Version, Refusal> {
     let revision = revision_of(reader)?;
-    Ok((reader.head_commit_seq().map_err(Refusal::host)?, revision))
+    let writes = if revision.is_some() {
+        None
+    } else {
+        let writes = reader.database_revision().map_err(Refusal::host)?;
+        Some(writes.ok_or_else(snapshot_unavailable)?.0)
+    };
+    Ok(Version {
+        commit: reader.head_commit_seq().map_err(Refusal::host)?,
+        revision,
+        writes,
+    })
 }
 
 pub(crate) fn locked<E: SqlEngine, T>(
@@ -88,11 +119,12 @@ fn pinned<E: SqlEngine, T>(
     admit(StoreState::of(version))?;
     if access
         .read_version()
-        .is_some_and(|expected| expected != version)
-        || *start.get_or_insert(version) != version
+        .is_some_and(|expected| expected != version.told())
+        || start.is_some_and(|start| !start.holds(version))
     {
         return Err(snapshot_moved());
     }
+    *start = Some(version);
     access.within_snapshot();
     let value = read()?;
     if version_of(reader)? != version {
@@ -100,3 +132,6 @@ fn pinned<E: SqlEngine, T>(
     }
     Ok(value)
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod laws;
