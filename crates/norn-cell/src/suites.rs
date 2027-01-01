@@ -25,6 +25,10 @@ mod ledger_export;
 #[cfg(feature = "native")]
 #[path = "../tests/link_fields.rs"]
 mod link_fields;
+#[cfg(feature = "native")]
+#[path = "../tests/linked_laws.rs"]
+mod linked_laws;
+#[cfg(feature = "native")]
 #[path = "../tests/marked_links.rs"]
 mod marked_links;
 #[path = "../tests/markings.rs"]
@@ -46,7 +50,6 @@ mod saved_input;
 #[cfg(feature = "native")]
 #[path = "../tests/saved_text_limit.rs"]
 mod saved_text_limit;
-#[cfg(feature = "native")]
 #[path = "../tests/saved_values.rs"]
 mod saved_values;
 #[cfg(feature = "native")]

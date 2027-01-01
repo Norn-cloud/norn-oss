@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 
 use norn_ir::v2::core::{CoreProgram, Op};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, Invariant};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, Invariant, LinkId, ObjectTypeName};
 use serde_json::Value;
 
+use super::law_flow::{TypesByKind, linked_reads};
 use super::{EXT, SLOT, Site, array, at, payload_json, trigger};
 use crate::Diagnostic;
 use crate::inherited_rules::RuleContracts;
@@ -13,6 +14,7 @@ const NOT_APPLIED: &str = "law.validation.invalid_document";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LawReach {
     EverySave,
+    EveryAction,
     OverLinks,
     Nowhere(String),
 }
@@ -33,28 +35,55 @@ fn stated(payload: &Value, name: &str) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Contracts<'a> {
+    rules: &'a RuleContracts,
+    types: &'a TypesByKind,
+}
+
 struct Reads {
     links: bool,
+    whole_link: bool,
+    collections: bool,
     settings: bool,
 }
 
 fn reads(program: &CoreProgram, owner: &str, rules: &RuleContracts) -> Reads {
-    let links = program
-        .read_paths()
-        .iter()
-        .any(|path| !path.hops.is_empty() || rules.names_link(owner, path.property.as_str()));
+    let paths = program.read_paths();
     let mut found = Reads {
-        links,
+        links: paths.iter().any(|path| !path.hops.is_empty()),
+        whole_link: paths
+            .iter()
+            .any(|path| path.hops.is_empty() && rules.names_link(owner, path.property.as_str())),
+        collections: false,
         settings: false,
     };
     program.each_op(&mut |op| {
-        found.links |= matches!(op, Op::Tally { .. } | Op::ListQuery { .. });
+        found.collections |= matches!(op, Op::Tally { .. } | Op::ListQuery { .. });
         found.settings |= matches!(op, Op::ReadSetting { .. });
     });
     found
 }
 
-fn named_rule(payload: &Value, rules: &RuleContracts) -> Result<(), String> {
+fn without_link(program: &CoreProgram, owner: &str, known: Contracts<'_>) -> Option<String> {
+    let owner = ObjectTypeName(owner.to_owned());
+    let target = |from: &ObjectTypeName, link: &LinkId| {
+        let target = known.rules.link_target(from, link.as_str())?;
+        Some(ObjectTypeName(target.to_owned()))
+    };
+    let types = known.types.get(&owner).into_iter().flatten();
+    types
+        .filter(|held| {
+            linked_reads(program, held, known.types, &target)
+                .iter()
+                .any(|(_, stages)| stages.is_none())
+        })
+        .map(|held| held.as_str().to_owned())
+        .next()
+}
+
+fn named_rule(payload: &Value, known: Contracts<'_>) -> Result<LawReach, String> {
+    let rules = known.rules;
     for part in ["condition", "timing", "exceptions"] {
         if stated(payload, part) {
             return Err(format!(
@@ -78,53 +107,66 @@ fn named_rule(payload: &Value, rules: &RuleContracts) -> Result<(), String> {
             "its subject isn't {owner}, whose rule it refers to"
         ));
     }
-    let held: Vec<&Invariant> = rules.rules_named(owner, id);
+    let held: Vec<(&str, &Invariant)> = rules.rules_named(owner, id);
     if held.is_empty() {
         return Err(format!("{owner} has no rule {id:?}"));
     }
-    for rule in held {
+    let mut reach = LawReach::EverySave;
+    for (holder, rule) in held {
         if !rule.classification.is_integrity() {
             return Err(format!("the rule {id:?} of {owner} doesn't refuse a save"));
         }
-        let reads = reads(&rule.rule.program, owner, rules);
-        if reads.links || reads.settings {
+        let program = &rule.rule.program;
+        let reads = reads(program, owner, rules);
+        if reads.collections || reads.whole_link {
             return Err(format!(
-                "the rule {id:?} of {owner} reads more than the record itself"
+                "the rule {id:?} of {owner} reads more than fields of single records"
             ));
         }
+        if !reads.links && !reads.settings {
+            continue;
+        }
+        if !rules.is_interface(holder) {
+            return Err(format!(
+                "the rule {id:?} reads more than the record itself, so it has to be stated on an interface and not on {holder}"
+            ));
+        }
+        if let Some(held) = without_link(program, owner, known) {
+            return Err(format!(
+                "the rule {id:?} of {owner} reads through a link that {held} doesn't lead on"
+            ));
+        }
+        reach = LawReach::EveryAction;
     }
-    Ok(())
+    Ok(reach)
 }
 
 fn own_program(payload: &Value, rules: &RuleContracts) -> LawReach {
     let owner = at(payload, "/subject").as_str().unwrap_or_default();
     let condition = payload.get("condition").filter(|held| !held.is_null());
     let programs = [Some(at(payload, "/response/expression")), condition];
-    let mut links = false;
+    let mut collections = false;
     for program in programs.into_iter().flatten() {
         match serde_json::from_value::<CoreProgram>(program.clone()) {
-            Ok(program) => links |= reads(&program, owner, rules).links,
+            Ok(program) => collections |= reads(&program, owner, rules).collections,
             Err(error) => {
                 return LawReach::Nowhere(format!("its expression can't be read: {error}"));
             }
         }
     }
-    if links {
+    if collections {
         LawReach::OverLinks
     } else {
         LawReach::Nowhere(format!(
-            "it reads one record only. Declare it in the invariants of {owner:?} and let the law refer to that rule"
+            "it reads single records only. Declare it in the invariants of {owner:?} and let the law refer to that rule"
         ))
     }
 }
 
-fn of_document(payload: &Value, rules: &RuleContracts) -> LawReach {
+fn of_document(payload: &Value, known: Contracts<'_>) -> LawReach {
     match at(payload, "/response/kind").as_str() {
-        Some("invariant") => match named_rule(payload, rules) {
-            Ok(()) => LawReach::EverySave,
-            Err(reason) => LawReach::Nowhere(reason),
-        },
-        Some("predicate") => own_program(payload, rules),
+        Some("invariant") => named_rule(payload, known).unwrap_or_else(LawReach::Nowhere),
+        Some("predicate") => own_program(payload, known.rules),
         Some(_) | None => LawReach::Nowhere("it states no expression and no rule".to_owned()),
     }
 }
@@ -168,6 +210,11 @@ pub(crate) fn of_artifacts<'a>(
     artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
     rules: &RuleContracts,
 ) -> Vec<StandingLaw> {
+    let types = rules.types_by_kind();
+    let known = Contracts {
+        rules,
+        types: &types,
+    };
     let mut found = Vec::new();
     for artifact in artifacts {
         let payload = payload_json(artifact);
@@ -177,7 +224,7 @@ pub(crate) fn of_artifacts<'a>(
                 artifact_id: artifact.artifact_id.clone(),
                 law_id: id.unwrap_or(&artifact.artifact_id).to_owned(),
                 pointer: "/payload/response".to_owned(),
-                reach: of_document(&payload, rules),
+                reach: of_document(&payload, known),
             });
         }
         found.extend(unattached(artifact, &payload));

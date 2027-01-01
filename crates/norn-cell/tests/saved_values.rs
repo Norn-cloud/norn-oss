@@ -114,11 +114,11 @@ const HELD: [Held; 5] = [
     Held::Text(OTHER),
 ];
 
-fn object(object: &Value) -> Value {
+pub(crate) fn object(object: &Value) -> Value {
     json!({"entityVersion": "2.0", "objectType": object})
 }
 
-fn documents(entities: Vec<Value>) -> Vec<Value> {
+pub(crate) fn documents(entities: Vec<Value>) -> Vec<Value> {
     let entities = entities.into_iter().enumerate();
     entities
         .map(|(at, payload)| {
@@ -132,7 +132,10 @@ fn documents(entities: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-fn installing(definitions: &[Value], at: u64) -> TestResult<(Model, InstalledDefinitionInput)> {
+pub(crate) fn installing(
+    definitions: &[Value],
+    at: u64,
+) -> TestResult<(Model, InstalledDefinitionInput)> {
     let members = |pointer: &'static str| {
         let documents = definitions.iter();
         documents.filter_map(move |document| document.pointer(pointer).cloned())
@@ -275,7 +278,7 @@ fn cell(store: HostStore) -> TestResult<Cell> {
     Ok(SqliteCell::new(store, SCOPE, |_| JsonObject::new())?)
 }
 
-fn stock_definition(id: &str) -> TestResult<Value> {
+pub(crate) fn stock_definition(id: &str) -> TestResult<Value> {
     let documents: Vec<Value> = serde_json::from_str(include_str!(
         "../../norn-checker/tests/fixtures/v2/stock.json"
     ))?;

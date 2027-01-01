@@ -1094,6 +1094,11 @@ where
             after.post_link_reads(catalog, read, &mut snapshot, &mut summaries.main)?;
             plan(&[], &snapshot, &summaries.main)?;
         }
+        if !owned.through.is_empty() {
+            let read = (owned.rows.as_slice(), owned.through.as_slice());
+            after.post_link_reads(catalog, read, &mut snapshot, &mut summaries.main)?;
+            plan(&[], &snapshot, &summaries.main)?;
+        }
         let mut laws = after.laws(&bound, &framed, now_ms)?;
         laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
         let admitted = plan(&laws, &snapshot, &summaries.main)?;

@@ -64,6 +64,7 @@ pub struct V2Policy {
     pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub declassifies: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
+    pub(super) types: law_flow::TypesByKind,
     pub optional_links: BTreeSet<(ObjectTypeName, String)>,
     pub restated_links: BTreeMap<(ObjectTypeName, String), BTreeSet<ObjectTypeName>>,
     pub sources: Sources,
@@ -485,15 +486,33 @@ impl V2Policy {
     ) -> Option<BTreeSet<&MarkingId>> {
         let whole =
             |object_type: &ObjectTypeName| self.objects.get(object_type).into_iter().flatten();
-        let mut at = start;
-        let mut found: BTreeSet<&MarkingId> = whole(at).collect();
-        for hop in hops {
-            at = self.links.get(&(at.clone(), hop.0.clone()))?;
-            found.extend(whole(at));
+        let stages = self.stages(start, hops)?;
+        let mut found: BTreeSet<&MarkingId> = whole(start).collect();
+        found.extend(stages.iter().flatten().flat_map(whole));
+        let alone = BTreeSet::from([start.clone()]);
+        for end in stages.last().unwrap_or(&alone) {
+            let field = (end.clone(), property.to_owned());
+            found.extend(self.properties.get(&field).into_iter().flatten());
         }
-        let field = (at.clone(), property.to_owned());
-        found.extend(self.properties.get(&field).into_iter().flatten());
         Some(found)
+    }
+
+    pub(super) fn link_target(
+        &self,
+        from: &ObjectTypeName,
+        link: &LinkId,
+    ) -> Option<ObjectTypeName> {
+        self.links.get(&(from.clone(), link.0.clone())).cloned()
+    }
+
+    pub(super) fn stages(
+        &self,
+        start: &ObjectTypeName,
+        hops: &[LinkId],
+    ) -> Option<law_flow::Stages> {
+        law_flow::stages(start, hops, &self.types, &|from, link| {
+            self.link_target(from, link)
+        })
     }
 
     fn every_marking(&self) -> BTreeSet<String> {
@@ -1020,7 +1039,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             if changed.peek().is_none() {
                 continue;
             }
-            let linked = self.linked_fields(&row.key.object_type)?;
+            let (linked, _) = self.linked_fields(&row.key.object_type)?;
             for property in changed.filter(|property| linked.contains_key(*property)) {
                 compared.push(ReadPath {
                     alias: row.name.clone(),

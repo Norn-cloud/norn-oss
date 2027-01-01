@@ -7,6 +7,7 @@ use norn_ir::{
 };
 
 use crate::v2_ext::EXTENSION_KEY;
+use crate::v2_ext::law_flow::TypesByKind;
 
 pub type Parents = BTreeMap<ObjectTypeName, ObjectTypeName>;
 type StatedLinks = Vec<(String, String)>;
@@ -404,11 +405,12 @@ impl RuleContracts {
     }
 
     #[must_use]
-    pub fn rules_named(&self, owner: &str, id: &str) -> Vec<&Invariant> {
+    pub fn rules_named(&self, owner: &str, id: &str) -> Vec<(&str, &Invariant)> {
         let name = ObjectTypeName(owner.to_owned());
         let lineage = [&name].into_iter().chain(self.ancestors(&name));
         let own = lineage
-            .filter_map(|held| Some((held.as_str(), self.invariants.get(held)?)))
+            .filter_map(|held| self.invariants.get_key_value(held))
+            .map(|(held, rules)| (held.as_str(), rules))
             .flat_map(|(held, rules)| rules.iter().map(move |rule| (held, rule)));
         let contracts = self.contracts_of(owner).into_iter();
         let inherited = contracts.flat_map(|interface| {
@@ -417,8 +419,13 @@ impl RuleContracts {
         });
         own.chain(inherited)
             .filter(|(held, rule)| rule.id.as_str() == id && rule.governs(held))
-            .map(|(_, rule)| rule)
             .collect()
+    }
+
+    #[must_use]
+    pub fn is_interface(&self, name: &str) -> bool {
+        self.interfaces
+            .contains_key(&InterfaceName(name.to_owned()))
     }
 
     #[must_use]
@@ -552,6 +559,21 @@ impl RuleContracts {
             added.repeated.extend(repeated.cloned());
         }
         added
+    }
+
+    #[must_use]
+    pub fn types_by_kind(&self) -> TypesByKind {
+        let interfaces = self.interfaces_of_each();
+        let mut found = TypesByKind::new();
+        for name in self.implements.keys() {
+            let stated = interfaces.get(name.as_str()).into_iter().flatten();
+            let stated = stated.map(|interface| ObjectTypeName(interface.as_str().to_owned()));
+            let above = self.ancestors(name).into_iter().chain([name]).cloned();
+            for kind in above.chain(stated) {
+                found.entry(kind).or_default().insert(name.clone());
+            }
+        }
+        found
     }
 
     #[must_use]

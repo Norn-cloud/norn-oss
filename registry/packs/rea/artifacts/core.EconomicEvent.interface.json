@@ -237,6 +237,415 @@
               }
             ]
           }
+        },
+        {
+          "id": "reversal_matches_original",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "reversal_matches_original",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "core.EconomicEvent",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "exists",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "reverses"
+                        ],
+                        "property": "action"
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 20,
+                    "op": {
+                      "kind": "if",
+                      "cond": 0,
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 1,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "quantity"
+                              }
+                            },
+                            "ty": {
+                              "hi": "79228162514264337593543.950335",
+                              "kind": "decimal",
+                              "lo": "-79228162514264337593543.950335",
+                              "scale": 6
+                            }
+                          },
+                          {
+                            "id": 21,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "hops": [
+                                  "reverses"
+                                ],
+                                "property": "quantity"
+                              }
+                            },
+                            "ty": {
+                              "kind": "option",
+                              "inner": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            }
+                          },
+                          {
+                            "id": 2,
+                            "op": {
+                              "kind": "unwrap",
+                              "value": 21
+                            },
+                            "ty": {
+                              "hi": "79228162514264337593543.950335",
+                              "kind": "decimal",
+                              "lo": "-79228162514264337593543.950335",
+                              "scale": 6
+                            }
+                          },
+                          {
+                            "id": 3,
+                            "op": {
+                              "fun": "eq",
+                              "kind": "bin",
+                              "lhs": 1,
+                              "rhs": 2
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 8,
+                            "op": {
+                              "cond": 3,
+                              "kind": "if",
+                              "otherwise": {
+                                "lets": [
+                                  {
+                                    "id": 7,
+                                    "op": {
+                                      "kind": "const",
+                                      "value": {
+                                        "kind": "bool",
+                                        "value": false
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 7
+                              },
+                              "then": {
+                                "lets": [
+                                  {
+                                    "id": 4,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "property": "unit"
+                                      }
+                                    },
+                                    "ty": {
+                                      "inner": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      },
+                                      "kind": "option"
+                                    }
+                                  },
+                                  {
+                                    "id": 5,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "hops": [
+                                          "reverses"
+                                        ],
+                                        "property": "unit"
+                                      }
+                                    },
+                                    "ty": {
+                                      "inner": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      },
+                                      "kind": "option"
+                                    }
+                                  },
+                                  {
+                                    "id": 6,
+                                    "op": {
+                                      "fun": "eq",
+                                      "kind": "bin",
+                                      "lhs": 4,
+                                      "rhs": 5
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 6
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 13,
+                            "op": {
+                              "cond": 8,
+                              "kind": "if",
+                              "otherwise": {
+                                "lets": [
+                                  {
+                                    "id": 12,
+                                    "op": {
+                                      "kind": "const",
+                                      "value": {
+                                        "kind": "bool",
+                                        "value": false
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 12
+                              },
+                              "then": {
+                                "lets": [
+                                  {
+                                    "id": 9,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "property": "currency"
+                                      }
+                                    },
+                                    "ty": {
+                                      "inner": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      },
+                                      "kind": "option"
+                                    }
+                                  },
+                                  {
+                                    "id": 10,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "hops": [
+                                          "reverses"
+                                        ],
+                                        "property": "currency"
+                                      }
+                                    },
+                                    "ty": {
+                                      "inner": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      },
+                                      "kind": "option"
+                                    }
+                                  },
+                                  {
+                                    "id": 11,
+                                    "op": {
+                                      "fun": "eq",
+                                      "kind": "bin",
+                                      "lhs": 9,
+                                      "rhs": 10
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 11
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          },
+                          {
+                            "id": 18,
+                            "op": {
+                              "cond": 13,
+                              "kind": "if",
+                              "otherwise": {
+                                "lets": [
+                                  {
+                                    "id": 17,
+                                    "op": {
+                                      "kind": "const",
+                                      "value": {
+                                        "kind": "bool",
+                                        "value": false
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 17
+                              },
+                              "then": {
+                                "lets": [
+                                  {
+                                    "id": 14,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "property": "action"
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "enum",
+                                      "values": [
+                                        "consume",
+                                        "produce",
+                                        "transfer_custody",
+                                        "transfer_ownership"
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "id": 22,
+                                    "op": {
+                                      "kind": "read",
+                                      "path": {
+                                        "alias": "self",
+                                        "hops": [
+                                          "reverses"
+                                        ],
+                                        "property": "action"
+                                      }
+                                    },
+                                    "ty": {
+                                      "kind": "option",
+                                      "inner": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "consume",
+                                          "produce",
+                                          "transfer_custody",
+                                          "transfer_ownership"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "id": 15,
+                                    "op": {
+                                      "kind": "unwrap",
+                                      "value": 22
+                                    },
+                                    "ty": {
+                                      "kind": "enum",
+                                      "values": [
+                                        "consume",
+                                        "produce",
+                                        "transfer_custody",
+                                        "transfer_ownership"
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "id": 16,
+                                    "op": {
+                                      "fun": "eq",
+                                      "kind": "bin",
+                                      "lhs": 14,
+                                      "rhs": 15
+                                    },
+                                    "ty": {
+                                      "kind": "bool"
+                                    }
+                                  }
+                                ],
+                                "result": 16
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 18
+                      },
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 19,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 19
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 20
+              }
+            }
+          },
+          "message": "1-hop LAW-LINK-1 reversal parity: a linked reversal matches the quantity, unit, currency, and action of the posted event it reverses (same-resource / per-account cancellation remains enforced by the kernel reversal primitive)."
         }
       ],
       "links": [

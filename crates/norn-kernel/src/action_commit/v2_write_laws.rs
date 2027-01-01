@@ -1,9 +1,11 @@
 use super::super::super::v2_commit::{LawObservation, WriteLaw};
 use super::super::super::v2_lcwa::{SliceClosure, evaluate_slice_closure};
 use super::{
-    BTreeMap, BTreeSet, Bound, CellHost, Framed, ObjectTypeName, ReadPath, Refused, Rule,
+    BTreeMap, BTreeSet, Bound, CellHost, Framed, LinkId, ObjectTypeName, ReadPath, Refused, Rule,
     SliceCoverage, TypeCatalog, Value, View, law_flow, rule_refusal, unwired,
 };
+
+type Places = BTreeMap<String, String>;
 
 fn is_framed(framed: &Framed, row: &Bound, rule: &Rule) -> bool {
     framed.contains(&(row.key.clone(), rule.id.clone()))
@@ -70,7 +72,8 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 continue;
             };
             let before = row.state.carried();
-            for (property, law) in self.linked_fields(&row.key.object_type)? {
+            let (fields, _) = self.linked_fields(&row.key.object_type)?;
+            for (property, law) in fields {
                 let before = before.and_then(|values| values.get(&property));
                 if after.get(&property) != before {
                     return Err(unwired(&format!(
@@ -78,6 +81,16 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                         row.key.object_type.as_str()
                     )));
                 }
+            }
+        }
+        for row in written.clone().filter(|row| row.state.exists()) {
+            let (_, hops) = self.linked_fields(&row.key.object_type)?;
+            let mut moved = self.links.iter().filter(|link| link.key.source == row.key);
+            if let Some(law) = moved.find_map(|link| hops.get(&link.key.link)) {
+                return Err(unwired(&format!(
+                    "law {law} reads on through a changed link of {}",
+                    row.key.object_type.as_str()
+                )));
             }
         }
         let mut laws = Vec::new();
@@ -115,16 +128,12 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     }
 
     fn law_coverage(&self, owner: &ObjectTypeName, rule: &Rule, now_ms: u64) -> SliceCoverage {
-        let mut types = BTreeSet::from([owner]);
+        let mut types = BTreeSet::from([owner.clone()]);
         for path in rule.reads.keys() {
-            let mut ty = owner;
-            for hop in &path.hops {
-                let Some(target) = self.policy.links.get(&(ty.clone(), hop.0.clone())) else {
-                    return SliceCoverage::Partial;
-                };
-                types.insert(target);
-                ty = target;
-            }
+            let Some(stages) = self.policy.stages(owner, &path.hops) else {
+                return SliceCoverage::Partial;
+            };
+            types.extend(stages.into_iter().flatten());
         }
         let mut coverage = SliceCoverage::Native;
         for ty in types {
@@ -148,27 +157,31 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     pub(in crate::action_commit::v2_exec) fn linked_fields(
         &self,
         reached: &ObjectTypeName,
-    ) -> Result<BTreeMap<String, String>, Refused<H::Error>> {
-        let target = |from: &str, link: &str| {
-            let named = (ObjectTypeName(from.to_owned()), link.to_owned());
-            let target = self.policy.links.get(&named)?;
-            Some(target.as_str().to_owned())
-        };
-        let mut found = BTreeMap::new();
-        for (owner, payloads) in &self.policy.laws {
+    ) -> Result<(Places, Places), Refused<H::Error>> {
+        let policy = self.policy;
+        let target = |from: &ObjectTypeName, link: &LinkId| policy.link_target(from, link);
+        let (mut fields, mut hops) = (Places::new(), Places::new());
+        for (owner, payloads) in &policy.laws {
             for law in payloads {
-                for (path, end) in law_flow::linked_reads(&law.program, owner.as_str(), &target) {
-                    let end = end.ok_or_else(|| {
+                let reads = law_flow::linked_reads(&law.program, owner, &policy.types, &target);
+                for (path, stages) in reads {
+                    let stages = stages.ok_or_else(|| {
                         unwired(&format!("law {} reads an undeclared link", law.rule_id))
                     })?;
-                    if end == reached.as_str() {
-                        found
+                    if stages.last().is_some_and(|ends| ends.contains(reached)) {
+                        fields
                             .entry(path.property.as_str().to_owned())
                             .or_insert_with(|| law.rule_id.clone());
+                    }
+                    for (stage, next) in stages.iter().zip(path.hops.iter().skip(1)) {
+                        if stage.contains(reached) {
+                            hops.entry(next.0.clone())
+                                .or_insert_with(|| law.rule_id.clone());
+                        }
                     }
                 }
             }
         }
-        Ok(found)
+        Ok((fields, hops))
     }
 }

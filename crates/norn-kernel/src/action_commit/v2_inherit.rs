@@ -22,6 +22,7 @@ pub(super) fn resolve(
 ) -> Result<V2Policy, String> {
     carry_markings(&mut policy, artifacts)?;
     let contracts = RuleContracts::of_artifacts(artifacts)?;
+    policy.types = contracts.types_by_kind();
     if !contracts.parents().is_empty() {
         let own = policy.clone();
         for child in contracts.parents().keys() {

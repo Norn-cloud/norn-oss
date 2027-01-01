@@ -51,7 +51,299 @@
           }
         }
       ],
-      "role": "happening"
+      "role": "happening",
+      "invariants": [
+        {
+          "id": "distinct_snapshots",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "distinct_snapshots",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "data.Derivation",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "input_snapshot"
+                        ],
+                        "property": "snapshot_id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "output_snapshot"
+                        ],
+                        "property": "snapshot_id"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "DATA-CAUSAL-1: a derivation must connect two distinct snapshots (non-reflexive lineage edge)."
+        },
+        {
+          "id": "input_known_before_activity_end",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "input_known_before_activity_end",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "data.Derivation",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "input_snapshot"
+                        ],
+                        "property": "known_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "activity"
+                        ],
+                        "property": "ends_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "le",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "DATA-CAUSAL-1: an input snapshot cannot be known after the deriving activity ended (forbids future-knowledge leakage / ML lookahead)."
+        },
+        {
+          "id": "monotonic_knowledge_time",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "monotonic_knowledge_time",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "data.Derivation",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "input_snapshot"
+                        ],
+                        "property": "known_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "output_snapshot"
+                        ],
+                        "property": "known_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "le",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "DATA-CAUSAL-1: knowledge time is monotonically non-decreasing across every derivation edge, preventing transitive future leakage."
+        },
+        {
+          "id": "output_known_after_activity_start",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "output_known_after_activity_start",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "data.Derivation",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "activity"
+                        ],
+                        "property": "starts_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "output_snapshot"
+                        ],
+                        "property": "known_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "le",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "DATA-CAUSAL-1: an output snapshot cannot be known before the deriving activity started."
+        }
+      ]
     }
   },
   "provenance": {

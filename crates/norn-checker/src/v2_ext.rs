@@ -44,7 +44,7 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet, grants_endorse};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId, SliceKey};
+use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, LinkId, MarkingId, SliceKey};
 use serde_json::Value;
 
 use crate::carried_markings::{CarriedMarkings, MarkingContracts};
@@ -402,6 +402,7 @@ struct World {
     governed: BTreeMap<String, Vec<GovernedLaw>>,
     added: BTreeMap<String, AddedRules>,
     rules: RuleContracts,
+    types: law_flow::TypesByKind,
     judged: JudgedFields,
     forms: BTreeMap<String, BTreeMap<String, CoreType>>,
     compared: BTreeSet<String>,
@@ -556,6 +557,7 @@ impl World {
             }
         }
         let rules = RuleContracts::readable(declared.iter().map(|(artifact, _)| *artifact));
+        let types = rules.types_by_kind();
         let judged = JudgedFields::of_artifacts(declared.iter().map(|(artifact, _)| *artifact));
         let added = add_inherited(&rules, objects.keys(), &mut governed);
         let catalog = LabelCatalog::new(markings.values());
@@ -602,6 +604,7 @@ impl World {
             governed,
             added,
             rules,
+            types,
             judged,
             forms,
             compared,
@@ -685,10 +688,7 @@ impl World {
                 Some((name, at(binding, "/objectType").as_str()?))
             })
             .collect();
-        let target = |from: &str, link: &str| {
-            let from = ObjectTypeName(from.to_owned());
-            self.rules.link_target(&from, link).map(str::to_owned)
-        };
+        let target = |from: &ObjectTypeName, link: &LinkId| self.link_target(from, link);
         let changed: Vec<(&str, &str)> = writes
             .keys()
             .filter_map(|(binding, property)| {
@@ -700,14 +700,18 @@ impl World {
             return found;
         }
         for (owner, laws) in &self.governed {
+            let owner = ObjectTypeName(owner.clone());
             for law in laws.iter().filter_map(|law| law.decoded.as_ref()) {
-                let reads = law_flow::linked_reads(&law.payload.program, owner, &target);
-                for (path, end) in reads {
+                let program = &law.payload.program;
+                let reads = law_flow::linked_reads(program, &owner, &self.types, &target);
+                for (path, reached) in reads {
                     let property = path.property.as_str();
+                    let ends = reached.as_ref().and_then(|stages| stages.last());
                     for (object_type, _) in changed.iter().filter(|(object_type, name)| {
-                        *name == property && end.as_ref().is_none_or(|end| end == object_type)
+                        let is_end = |end: &ObjectTypeName| end.as_str() == *object_type;
+                        *name == property && ends.is_none_or(|ends| ends.iter().any(is_end))
                     }) {
-                        let label = end
+                        let label = ends
                             .as_ref()
                             .and_then(|_| self.sink(object_type, property).ok())
                             .unwrap_or_else(|| self.every.clone());
@@ -1243,18 +1247,32 @@ impl World {
         })
     }
 
+    fn link_target(&self, from: &ObjectTypeName, link: &LinkId) -> Option<ObjectTypeName> {
+        let links = at(self.objects.get(from.as_str())?, "/links");
+        let stated = at(member(links, link.as_str()), "/target").as_str();
+        let target = stated.or_else(|| self.rules.link_target(from, link.as_str()))?;
+        Some(ObjectTypeName(target.to_owned()))
+    }
+
+    fn stages(&self, start: &ObjectTypeName, path: &ReadPath) -> Option<law_flow::Stages> {
+        law_flow::stages(start, &path.hops, &self.types, &|from, link| {
+            self.link_target(from, link)
+        })
+    }
+
     fn read(&self, aliases: &BTreeMap<String, String>, path: &ReadPath) -> Option<LabelSet> {
-        let mut object_type = aliases.get(&path.alias)?.clone();
-        let mut label = self.row(&object_type).ok()?;
-        for hop in &path.hops {
-            let links = at(self.objects.get(&object_type)?, "/links");
-            object_type = at(member(links, hop.as_str()), "/target")
-                .as_str()?
-                .to_owned();
-            label = self.catalog.join(&label, &self.row(&object_type).ok()?);
+        let start = ObjectTypeName(aliases.get(&path.alias)?.clone());
+        let stages = self.stages(&start, path)?;
+        let mut label = self.row(start.as_str()).ok()?;
+        for reached in stages.iter().flatten() {
+            label = self.catalog.join(&label, &self.row(reached.as_str()).ok()?);
         }
-        let own = self.sink(&object_type, path.property.as_str()).ok()?;
-        Some(self.catalog.join(&label, &own))
+        let alone = BTreeSet::from([start]);
+        for end in stages.last().unwrap_or(&alone) {
+            let own = self.sink(end.as_str(), path.property.as_str()).ok()?;
+            label = self.catalog.join(&label, &own);
+        }
+        Some(label)
     }
 
     fn schema(

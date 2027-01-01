@@ -6,9 +6,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use norn_checker::inherited_rules::RuleContracts;
 use norn_checker::v2_ext::EXTENSION_KEY;
+use norn_checker::v2_ext::law_flow::TypesByKind;
 use norn_checker::v2_ext::standing_laws::{LawReach, standing_laws};
-use norn_ir::ArtifactEnvelope;
+use norn_ir::{ArtifactEnvelope, ObjectTypeName};
 use serde_json::{Value, json};
 
 use crate::checker_fixture::{check_set, envelope};
@@ -129,12 +131,12 @@ fn refused(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSe
 }
 
 #[test]
-fn a_law_that_refers_to_a_rule_is_accepted_only_if_every_save_applies_that_rule() {
+fn a_law_that_refers_to_a_rule_is_accepted_only_if_saves_apply_that_rule() {
     norn_testkit::finite::check_property(0_usize..128, |at| {
         let shape = shape(at);
         let applied = shape.place != Place::Nowhere
             && shape.integrity
-            && !shape.over_link
+            && (!shape.over_link || shape.place == Place::Interface)
             && !shape.never
             && !shape.condition
             && !shape.other_subject;
@@ -145,10 +147,12 @@ fn a_law_that_refers_to_a_rule_is_accepted_only_if_every_save_applies_that_rule(
         let every: Vec<_> = types.iter().chain(&law).cloned().collect();
         assert_eq!(refused(&every, &[]).is_empty(), applied, "{shape:?}");
         let told = standing_laws(&[], &every);
-        let found: Vec<bool> = told
-            .iter()
-            .map(|law| law.reach == LawReach::EverySave)
-            .collect();
+        let reached = if shape.over_link {
+            LawReach::EveryAction
+        } else {
+            LawReach::EverySave
+        };
+        let found: Vec<bool> = told.iter().map(|law| law.reach == reached).collect();
         assert_eq!(found, [applied], "{shape:?}");
     });
 }
@@ -160,14 +164,10 @@ fn a_law_with_its_own_expression_is_never_reported_as_applied() {
         let response = json!({"kind": "predicate", "expression": program(shape.over_link)});
         let law = [document(shape, &response)];
         let types = types(shape);
-        assert_eq!(
-            refused(&law, &types).is_empty(),
-            shape.over_link,
-            "{shape:?}"
-        );
+        assert!(!refused(&law, &types).is_empty(), "{shape:?}");
         let told = standing_laws(&law, &types);
         assert!(
-            told.iter().all(|law| law.reach != LawReach::EverySave) && told.len() == 1,
+            matches!(told.as_slice(), [law] if matches!(law.reach, LawReach::Nowhere(_))),
             "{shape:?}"
         );
     });
@@ -208,6 +208,26 @@ fn a_law_no_saved_record_starts_is_refused() {
         let holder = [envelope("sample.holder", kind, &payload)];
         let applied = on_type && triggered && listed;
         assert_eq!(refused(&holder, &[]).is_empty(), applied, "{at}");
+    });
+}
+
+fn named(names: &[&str]) -> BTreeSet<ObjectTypeName> {
+    let names = names.iter();
+    names
+        .map(|name| ObjectTypeName((*name).to_owned()))
+        .collect()
+}
+
+#[test]
+fn every_kind_is_reached_by_the_types_that_are_of_that_kind() {
+    norn_testkit::finite::check_property(0_usize..128, |at| {
+        let found = RuleContracts::readable(&types(shape(at))).types_by_kind();
+        let expected = TypesByKind::from([
+            (ObjectTypeName(ITEM.to_owned()), named(&[ITEM, PART])),
+            (ObjectTypeName(PART.to_owned()), named(&[PART])),
+            (ObjectTypeName(NAMED.to_owned()), named(&[PART])),
+        ]);
+        assert_eq!(found, expected);
     });
 }
 

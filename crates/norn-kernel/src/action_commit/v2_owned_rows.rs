@@ -76,6 +76,7 @@ pub(super) struct Owned {
     removed: Vec<(Bound, LinkWrite, bool)>,
     ordered: Vec<(String, PropertyId)>,
     implicit: Vec<LabelExpr>,
+    pub(super) through: Vec<ReadPath>,
     staged: (Vec<FactWrite>, Vec<LinkWrite>),
 }
 
@@ -95,6 +96,7 @@ impl Owned {
             removed: Vec::new(),
             ordered: Vec::new(),
             implicit: Vec::new(),
+            through: Vec::new(),
             staged: (Vec::new(), Vec::new()),
         };
         let mut total_inputs = 0_usize;
@@ -359,6 +361,11 @@ impl Owned {
                 ..path
             }));
         }
+        self.through = paths
+            .iter()
+            .filter(|path: &&ReadPath| !path.hops.is_empty())
+            .cloned()
+            .collect();
         for row in every.iter().filter(|row| row.state.exists()) {
             let lifecycles = view.policy.lifecycles.get(&row.key.object_type);
             paths.extend(lifecycles.into_iter().flatten().map(|lifecycle| ReadPath {
@@ -368,7 +375,7 @@ impl Owned {
             }));
         }
         for row in self.rows.iter().filter(|row| row.state.exists()) {
-            let compared = child.linked_fields(&row.key.object_type)?.into_keys();
+            let compared = child.linked_fields(&row.key.object_type)?.0.into_keys();
             paths.extend(compared.map(|property| ReadPath {
                 alias: row.name.clone(),
                 hops: Vec::new(),
@@ -579,12 +586,8 @@ fn unguarded<X>(
     protected(catalog, child)?;
     let lineage = catalog.lineage(child);
     let reads = |owner: &ObjectTypeName, path: &ReadPath| {
-        let start = (Some(owner), lineage.contains(owner));
-        let (_, reached) = path.hops.iter().fold(start, |(at, reached), hop| {
-            let next = at.and_then(|from| policy.links.get(&(from.clone(), hop.0.clone())));
-            (next, reached || next.is_none_or(|ty| lineage.contains(ty)))
-        });
-        reached
+        let stages = policy.stages(owner, &path.hops);
+        stages.is_none_or(|stages| stages.iter().flatten().any(|ty| lineage.contains(ty)))
     };
     for (owner, payloads) in &policy.laws {
         for payload in payloads {
