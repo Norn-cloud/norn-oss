@@ -11,7 +11,8 @@ use crate::export::ExportRecord;
 use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
 use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
 use crate::record_proof::vouch;
-use crate::system::{FACT_VALUES, RECEIPT, RUN};
+use crate::saved_versions::{self, SavedVersion};
+use crate::system::{RECEIPT, RUN};
 use crate::{HostStore, Receipt};
 
 #[cfg(test)]
@@ -215,7 +216,7 @@ fn estimate_receipt_bytes(receipt: &Receipt) -> usize {
 fn unproven(msg: &str) -> CellError {
     CellError::HistoricalValueUnproven(msg.to_owned())
 }
-fn unproven_snapshot() -> CellError {
+pub(crate) fn unproven_snapshot() -> CellError {
     unproven("historical value commitment is missing or invalid")
 }
 fn unproven_event() -> CellError {
@@ -415,29 +416,25 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         query: &SnapshotQuery<'_>,
     ) -> Result<Option<(i64, FactSnapshot, String)>, CellError> {
-        let Some((commit_seq, encoded, hash)): Option<(i64, String, String)> = self
-            .conn
-            .query_optional(
-                &format!("SELECT \"commit_seq\",\"snapshot\",\"hash\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"version\"=?4"),
-                params![
-                    query.world,
-                    query.root,
-                    query.key,
-                    to_i64(query.version, "fact version")?
-                ],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        crate::compression::decode_payload(self.conn, r.get_ref(1)?)?,
-                        r.get(2)?,
-                    ))
-                },
-            )?
+        let Some(saved) = self.conn.query_optional(
+            &saved_versions::at_version(),
+            params![
+                query.world,
+                query.root,
+                query.key,
+                to_i64(query.version, "fact version")?
+            ],
+            |row| SavedVersion::from_row(self.conn, row),
+        )?
         else {
             return Ok(None);
         };
-        let snapshot: FactSnapshot =
-            serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
+        let SavedVersion {
+            commit_seq,
+            snapshot,
+            hash,
+            ..
+        } = saved;
         if crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
             != Some(query.root)
         {
@@ -487,20 +484,18 @@ impl<E: SqlEngine> HostReader<'_, E> {
             });
         }
         let rows = self.conn.query(
-            &format!("SELECT \"root_type\",\"commit_seq\",\"snapshot\",\"hash\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"id\"=?2 AND \"version\"=?3"),
+            &saved_versions::at_version_in_any_root(),
             params![world, key, to_i64(version, "fact version")?],
         )?;
         let mut found = None;
         for raw in rows {
-            let r = SqlRow(raw);
-            let (row_root, commit_seq, encoded, hash): (String, i64, String, String) = (
-                r.get(0)?,
-                r.get(1)?,
-                crate::compression::decode_payload(self.conn, r.get_ref(2)?)?,
-                r.get(3)?,
-            );
-            let snapshot: FactSnapshot =
-                serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
+            let SavedVersion {
+                root: row_root,
+                commit_seq,
+                snapshot,
+                hash,
+                ..
+            } = SavedVersion::from_row(self.conn, &SqlRow(raw))?;
             if crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
                 != Some(row_root.as_str())
             {
@@ -578,9 +573,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> (String, Vec<SqlValue>) {
         match known_root {
             Some(root) => (
-                format!(
-                    "SELECT \"root_type\",\"version\",\"commit_seq\",octet_length(\"snapshot\")+octet_length(\"hash\")+128 FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"commit_seq\"<=?4 ORDER BY \"commit_seq\" DESC,\"version\" DESC"
-                ),
+                saved_versions::charged_through(),
                 vec![
                     SqlValue::from(world),
                     SqlValue::from(root),
@@ -589,9 +582,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 ],
             ),
             None => (
-                format!(
-                    "SELECT \"root_type\",\"version\",\"commit_seq\",octet_length(\"snapshot\")+octet_length(\"hash\")+128 FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"id\"=?2 AND \"commit_seq\"<=?3 ORDER BY \"commit_seq\" DESC,\"version\" DESC,\"root_type\" ASC"
-                ),
+                saved_versions::charged_through_in_any_root(),
                 vec![
                     SqlValue::from(world),
                     SqlValue::from(key),
@@ -705,9 +696,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let commit_sql = to_i64(commit_seq, "commit seq")?;
         let (sql, args) = match known_root {
             Some(root) => (
-                format!(
-                    "SELECT \"root_type\",\"commit_seq\",\"snapshot\",\"hash\",\"version\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"commit_seq\"=?2 AND \"root_type\"=?3 AND \"id\"=?4 ORDER BY \"version\" LIMIT 4097"
-                ),
+                saved_versions::of_commit(),
                 vec![
                     SqlValue::from(world),
                     SqlValue::from(commit_sql),
@@ -716,9 +705,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 ],
             ),
             None => (
-                format!(
-                    "SELECT \"root_type\",\"commit_seq\",\"snapshot\",\"hash\",\"version\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"id\"=?2 AND \"commit_seq\"=?3 ORDER BY \"version\",\"root_type\" LIMIT 4097"
-                ),
+                saved_versions::of_commit_in_any_root(),
                 vec![
                     SqlValue::from(world),
                     SqlValue::from(key.key.as_str()),
@@ -732,16 +719,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
         let mut out = Vec::new();
         for raw in rows {
-            let r = SqlRow(raw);
-            let (row_root, row_commit, encoded, hash, version): (String, i64, String, String, u64) = (
-                r.get(0)?,
-                r.get(1)?,
-                crate::compression::decode_payload(self.conn, r.get_ref(2)?)?,
-                r.get(3)?,
-                to_u64(r.get(4)?, "fact version")?,
-            );
-            let snapshot: FactSnapshot =
-                serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
+            let SavedVersion {
+                root: row_root,
+                commit_seq: row_commit,
+                snapshot,
+                hash,
+                version,
+            } = SavedVersion::from_row(self.conn, &SqlRow(raw))?;
             if known_root.is_none()
                 && !snapshot
                     .lineage
