@@ -524,7 +524,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
         };
         let rule = admit(&law.rule, &env)?;
         let list = RuntimeValue::Array(records);
-        let mut reads = BTreeMap::new();
+        let mut reads = Vec::with_capacity(rule.reads.len());
         for (path, ty) in &rule.reads {
             let Some(ty) = ty else {
                 return Err(rule_refusal(&rule, "core.contract"));
@@ -540,7 +540,7 @@ impl<'p, H: CellHost + ?Sized> View<'p, H> {
                 }
             };
             let value = core(present(ty), &raw).ok_or_else(|| rule_refusal(&rule, "core.read"))?;
-            reads.insert(path.clone(), value);
+            reads.push((path, value));
         }
         let timezone = self.policy.timezones.get(&owner.object_type);
         let day = super::super::effects::today_in(now_ms, timezone.map(String::as_str))?;
