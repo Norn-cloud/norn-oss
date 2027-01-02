@@ -58,7 +58,7 @@ pub use disclosure::DISCLOSURE_AUTHORITY_HEADER;
 
 pub const DEFAULT_LOCAL_CLOCK_MS: u64 = 1_767_225_600_000;
 
-pub const MAX_PROJECTION_KEYS: usize = 8_192;
+pub const MAX_PROJECTION_KEYS: usize = 16_384;
 pub const MAX_PROJECTION_BODY_BYTES: usize = 1_048_576;
 const MAX_PROJECTION_ANSWER_BYTES: usize = 8_388_608;
 pub type ProjectionRevision = (u64, u64, (u64, String));

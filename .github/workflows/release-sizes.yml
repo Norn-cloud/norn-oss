@@ -69,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [3000, 9000]
+        trial: [9000, 15000]
     permissions:
       contents: read
     steps:
