@@ -48,8 +48,10 @@ cargo build --locked --release -p norn-cli
 export PATH="${CARGO_TARGET_DIR:-$PWD/target}/release:$PATH"
 ```
 
-The binary is at `target/release/norn` (or under `CARGO_TARGET_DIR`). To
-install a tagged CLI instead, check out the tag and install from inside the
+The binary is at `target/release/norn` (or under `CARGO_TARGET_DIR`). On x86-64
+Linux it needs glibc 2.36 or newer to start.
+
+To install a tagged CLI instead, check out the tag and install from inside the
 checkout, because the build reads its `.cargo/config.toml`:
 
 ```sh

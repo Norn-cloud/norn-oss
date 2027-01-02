@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::{FactChange, RuntimeValue as Value};
 use norn_kernel::world::outbox::Queue;
 use norn_kernel::{EffectiveValuesError, TypeCatalog};
@@ -813,7 +814,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 .effective_property_markings(object_type)?
                 .into_keys()
                 .map(|p| (p, labels.clone()))
-                .collect(),
+                .keyed(),
         ))
     }
 
@@ -1807,7 +1808,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                         .iter()
                         .any(|c| c.column.is_none() && c.property.as_str() == n)
                 })
-                .collect();
+                .keyed();
             overflow.insert(
                 col.column.property.as_str().to_owned(),
                 decode(&col.table.table, col.column, &encoded)?,

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::ObjectTypeName;
 use norn_kernel::{
     CellCommit, CommitError, FactExpectation, FactKey, FactVersion, LinkKey, LinkReadTarget,
@@ -46,7 +47,7 @@ pub(crate) fn link_state<S: SqlEngine>(
         Some(tgt_ty),
         &key.target.key,
     )?
-    .map(|r| r.values.into_iter().filter(|(_, v)| !v.is_null()).collect());
+    .map(|r| r.values.into_iter().filter(|(_, v)| !v.is_null()).keyed());
     Ok(LinkState {
         version: FactVersion(version),
         values,

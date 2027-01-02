@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use norn_checker::property_codec::{self, EncodedValue};
 use norn_checker::{EffectiveCatalog, EffectiveProperty};
+use norn_ir::Keyed as _;
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef, RuntimeValue};
 use norn_kernel::counter_identity::{ParentCompatibility, TypeParent};
 use norn_projections::sqlite_ddl::{
@@ -116,7 +117,7 @@ fn holds_link_fields<E: SqlEngine>(engine: &E, link: &LinkTable) -> Result<bool,
         .columns
         .iter()
         .filter_map(|column| Some((column.column.as_deref()?, column)))
-        .collect();
+        .keyed();
     let mut overflow = link.has_overflow;
     for row in engine.query(
         "SELECT t.name, c.name, c.type, c.\"notnull\" \
@@ -389,7 +390,7 @@ fn check_or_apply_columns(
 ) -> Result<(), CellError> {
     let table = &target.table;
     let prev_map: BTreeMap<&str, &PropertyColumn> =
-        prev_cols.iter().map(|c| (c.property.as_str(), c)).collect();
+        prev_cols.iter().map(|c| (c.property.as_str(), c)).keyed();
     let ty = target.object_type.as_str();
     let mut tightened = Vec::new();
     for next in &target.columns {

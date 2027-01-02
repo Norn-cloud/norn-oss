@@ -1,3 +1,4 @@
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeValue as Value;
 use norn_ir::canonical::CanonicalJsonError;
 use norn_ir::function::{
@@ -93,7 +94,7 @@ pub(crate) fn collect_dispatch_lineage(
         events.push(0);
     }
     let write_versions: std::collections::BTreeMap<&FactKey, FactVersion> =
-        writes.iter().map(|w| (&w.key, w.expected)).collect();
+        writes.iter().map(|w| (&w.key, w.expected)).keyed();
     reads.extend(pins.into_iter().map(|pin| {
         let key = FactKey::new(pin.object_type, pin.key);
         let expected = write_versions

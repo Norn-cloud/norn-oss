@@ -21,6 +21,7 @@ use crate::store::{CommitBatch, FactWriteRow};
 use crate::system::{MARKING_SNAPSHOT, META, VERSIONS};
 use crate::write::Writer;
 use crate::{HostStore, MAIN_WORLD, ProofStep};
+use norn_ir::Keyed as _;
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, SCOPE_COLUMN, TYPE_COLUMN, VERSION_COLUMN, WORLD_COLUMN, quote_identifier,
 };
@@ -563,7 +564,7 @@ impl<E: SqlEngine> HostStore<E> {
             .into_iter()
             .map(SqlRow)
             .map(|row| Some((row.get(0).ok()?, row.get(1).ok()?)))
-            .collect::<Option<BTreeMap<String, String>>>()?;
+            .all_keyed::<String, String>()?;
         let head = rows
             .remove(HEAD)
             .and_then(|text| unseal(key, &text))

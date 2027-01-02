@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::claims::{ActionContractV2, BindingMode};
+use crate::keyed::Keyed as _;
 use crate::{ObjectTypeName, PropertyId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +58,7 @@ impl ReviewMapping {
             .bindings
             .iter()
             .map(|b| (&b.name, &b.object_type))
-            .collect();
+            .keyed();
         if existing.is_empty() || existing.values().any(|ty| **ty == self.subject_type) {
             return Err(
                 "review requires an existing binding independent of the evidence type".into(),

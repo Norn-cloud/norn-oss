@@ -5,6 +5,7 @@ use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 use norn_core::CoreEnv;
+use norn_ir::Keyed as _;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::v2::core::{ReadPath, ReadSource, RulePayloadV3};
@@ -828,7 +829,7 @@ impl Definitions {
             .iter()
             .filter(|binding| binding.mode != BindingMode::Produce)
             .map(|binding| (binding.name.clone(), ReadSource::Snapshot))
-            .collect();
+            .keyed();
         let env = CoreEnv {
             aliases,
             budget: FUEL_BUDGET,
@@ -873,7 +874,7 @@ impl Definitions {
                     self.field_label(&write.object_type, write.property.as_str()),
                 )
             })
-            .collect();
+            .keyed();
         let mut action = Action {
             def,
             writes,
@@ -933,7 +934,7 @@ impl Definitions {
                     )
                 })
             })
-            .collect();
+            .keyed();
         let result = [rule.facts.admitted().program().body.result];
         let preconditions: &[ValueId] = if precondition { &result } else { &[] };
         let flows = ActionFlows {

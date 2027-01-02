@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use norn_ir::Keyed as _;
 use norn_ir::PropertyType;
 use serde::{Deserialize, Serialize};
 
@@ -121,7 +122,7 @@ impl<E: SqlEngine> Gathering<'_, E> {
                 Some(PropertyType::Enum { .. }) => Some((field, false)),
                 _ => None,
             })
-            .collect();
+            .keyed();
         self.kinds.insert(object_type.to_owned(), kinds.clone());
         Ok(kinds)
     }

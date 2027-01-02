@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
+use norn_ir::Keyed as _;
 use norn_ir::marking_wire::{EntityMarkings, Members, NamedWire, SharedWire};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, InterfaceDef, MarkingId, ObjectTypeDef, ObjectTypeExtension,
@@ -368,7 +369,7 @@ impl MarkingContracts {
             .keys()
             .chain(self.added.keys())
             .map(|name| (name.clone(), self.carried_by(name)))
-            .collect()
+            .keyed()
     }
 
     pub fn object_types(&self) -> impl Iterator<Item = &str> {

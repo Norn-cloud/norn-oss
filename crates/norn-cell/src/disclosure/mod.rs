@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use norn_checker::ifc::v2::row_projection::matches_filter;
 use norn_checker::ifc::v2::row_projection_core::{RowField, project_row};
+use norn_ir::Keyed as _;
 use norn_ir::{ArtifactEnvelope, MarkingId, MarkingIr, RuntimeValue};
 use serde::Serialize;
 
@@ -506,7 +507,7 @@ impl<E: SqlEngine> Projection<'_, E> {
             .identity_properties(&group.object_type)?
             .into_iter()
             .map(|property| (property, Vec::new()))
-            .collect();
+            .keyed();
         self.permits_identity(&ClassifiedRecord {
             record: &record,
             held: false,

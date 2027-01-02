@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
 };
+use norn_ir::Keyed as _;
 use norn_ir::access::{
     AccessCondition, AccessRule, ResourceCompareOp, ResourceOperand, SeparationOfDutiesDecl,
 };
@@ -795,7 +796,7 @@ pub(super) fn run_sod_reachability(
         .actions
         .iter()
         .map(|a| (a.action_id.as_str(), a))
-        .collect();
+        .keyed();
     let mut out = Vec::new();
     for row in eval.tuples("self_ratifiable") {
         let [r, a, t, tr, l, target] = row.as_slice() else {

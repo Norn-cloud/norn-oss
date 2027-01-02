@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::core::{CoreProgram, Literal, Op, ReadPath};
 use norn_ir::v2::idx::IdxVec;
@@ -340,7 +341,7 @@ pub(super) fn read_fields<'a>(
             .bindings
             .iter()
             .map(|binding| (binding.name.as_str(), &binding.object_type))
-            .collect();
+            .keyed();
         for path in programs.flat_map(|program| program.reads().iter()) {
             if let Some(object_type) = types.get(path.alias.as_str()) {
                 read.insert(((*object_type).clone(), path.property.clone()));

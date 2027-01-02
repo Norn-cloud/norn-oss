@@ -5,6 +5,7 @@ use super::{
     BTreeMap, BTreeSet, Bound, CellHost, FactKey, Framed, IfcSummary, ObjectTypeName, ReadPath,
     Refused, Rule, SliceCoverage, TypeCatalog, Value, View, rule_refusal,
 };
+use norn_ir::Keyed as _;
 
 fn is_framed(framed: &Framed, row: &Bound, rule: &Rule) -> bool {
     framed.contains(&(row.key.clone(), rule.id.clone()))
@@ -66,12 +67,12 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             aliases: aliases
                 .iter()
                 .map(|(alias, key)| (alias.as_str(), *key))
-                .collect(),
+                .keyed(),
             pending: BTreeMap::new(),
             types: aliases
                 .iter()
                 .map(|(alias, key)| (alias.as_str(), &key.object_type))
-                .collect(),
+                .keyed(),
             ..*self
         };
         post.snapshot(catalog, paths.iter(), snapshot)?;

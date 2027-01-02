@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::{MAIN_WORLD, Receipt, engine::SqlEngine};
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::{ActionCall, ActionCallRecord, action_commit::v2_exec::V2Policy};
@@ -41,7 +42,7 @@ fn ids(record: &ActionCallRecord, contract: &ActionContractV2) -> Option<BTreeMa
     let mut resolved = ids
         .iter()
         .map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
-        .collect::<Option<BTreeMap<_, _>>>()?;
+        .all_keyed()?;
     let primary = BindingMode::PRIMARY_ORDER.into_iter().find_map(|mode| {
         contract
             .bindings
@@ -185,7 +186,7 @@ pub(super) fn project<E: SqlEngine>(
                 .get(&property)
                 .map(|value| (property, value.clone()))
         });
-        let projected: RuntimeObject = visible.collect();
+        let projected: RuntimeObject = visible.keyed();
         if !projected.is_empty() {
             output.insert(binding.name.clone(), RuntimeValue::Object(projected));
         }

@@ -8,6 +8,7 @@ use norn_cell::{
     engine::SqlEngine,
 };
 use norn_ir::ActionRoot;
+use norn_ir::Keyed as _;
 use norn_ir::provenance::FactRef;
 use norn_kernel::action_commit::v2_exec::review::{
     Accepted as AcceptedContent, Finding, Proposal, Stopped, accept_stored, evidence_state,
@@ -118,12 +119,12 @@ fn sight<E: SqlEngine>(
         .facts
         .iter()
         .map(|(binding, fact)| (binding.clone(), fact.key.clone()))
-        .collect();
+        .keyed();
     let given = std::iter::once(EVIDENCE)
         .chain(proposal.facts.keys().map(String::as_str))
         .map(str::to_owned)
         .zip(versions.iter().copied())
-        .collect();
+        .keyed();
     let records = super::subjects(cell, action, &ids)
         .and_then(|mut subjects| {
             subjects.push(crate::seen::Subject {

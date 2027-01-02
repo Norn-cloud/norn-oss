@@ -16,6 +16,7 @@ use std::sync::Arc;
 use norn_cell::{
     CommitOutcome, HostReader, MAIN_WORLD, MarkingReveal, ObjectRecord, Receipt, engine::SqlEngine,
 };
+use norn_ir::Keyed as _;
 use norn_ir::{MarkingIr, MaskPolicy, RuntimeValue, provenance::FactRef};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -156,7 +157,7 @@ pub(crate) fn catalog_of<E: SqlEngine>(
         norn_checker::marking_catalog_from_artifacts(&artifacts)
             .into_iter()
             .map(|(id, marking)| (id.0, marking))
-            .collect();
+            .keyed();
     if !catalog.is_empty() {
         catalog.extend(built_in_markings());
     }

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use norn_checker::naming_series::{NamingPatternToken, parse_naming_series_pattern};
+use norn_ir::Keyed as _;
 pub use norn_ir::NamingCounterSeed;
 use norn_ir::{
     KeyName, KeySpec, NamingResetPolicy, NamingSeriesIR, ObjectTypeName, PropertyId, RuntimeValue,
@@ -537,7 +538,7 @@ fn scope_value(scope: &BTreeMap<PropertyId, String>) -> RuntimeValue {
                     RuntimeValue::String(value.clone()),
                 )
             })
-            .collect(),
+            .keyed(),
     )
 }
 

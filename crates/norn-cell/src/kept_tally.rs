@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use norn_ir::Keyed as _;
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use crate::bucket_sums::{BucketSum, Placed, Totals, joined_buckets, new_bucket, write_record};
@@ -159,18 +160,18 @@ impl TallyPlan {
             .map(|(name, scale)| {
                 amount(seen.record.values.get(name), *scale).map(|amount| (name.clone(), amount))
             })
-            .collect::<Result<BTreeMap<_, _>, ()>>();
+            .try_keyed();
         let bucket = Bucket {
             values: self
                 .keys
                 .iter()
                 .filter_map(|name| Some((name.clone(), seen.record.values.get(name)?.clone())))
-                .collect(),
+                .keyed(),
             markings: markings
                 .iter()
                 .filter(|(name, ids)| !ids.is_empty() && self.marked.contains(*name))
                 .map(|(name, ids)| (name.clone(), ids.clone()))
-                .collect(),
+                .keyed(),
             unreadable: read.is_err(),
         };
         Some(Place {
@@ -491,7 +492,7 @@ impl KeptTallies {
             .filter(|root| root.filled == Filled::All)
             .flat_map(|root| &root.tallies)
             .map(|(plan, kept)| (Arc::clone(plan), Arc::clone(kept)))
-            .collect::<BTreeMap<_, _>>();
+            .keyed();
         if tallies.is_empty() {
             return None;
         }
@@ -645,7 +646,7 @@ impl<E: SqlEngine> HostStore<E> {
                 let tallies = plans
                     .into_iter()
                     .map(|plan| (Arc::new(plan), Arc::clone(&kept)))
-                    .collect();
+                    .keyed();
                 let root = Root {
                     tallies,
                     filled: Filled::Until(None),
@@ -654,7 +655,7 @@ impl<E: SqlEngine> HostStore<E> {
                 };
                 (name, root)
             })
-            .collect();
+            .keyed();
         let mut kept = self.kept_tallies.borrow_mut();
         kept.planned = true;
         kept.follows = true;

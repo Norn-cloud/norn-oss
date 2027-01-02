@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::disclosure::ReadMarkings;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::Keyed as _;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::{label::LabelSet, ty::CoreType, view::ViewIrV2};
 use norn_olap_datafusion::snapshot_bus::{
@@ -140,7 +141,7 @@ impl Budget {
             let visible: BTreeMap<_, _> = readable
                 .iter()
                 .filter_map(|&name| row.get(name).map(|value| (name, value)))
-                .collect();
+                .keyed();
             let encoded = norn_ir::canonical::canonical_json_of(&visible)
                 .map_err(|_invalid| aggregate_bound_exceeded())?;
             let size =
@@ -432,7 +433,7 @@ impl Labels {
                         .filter_map(|(name, _, _)| {
                             values.get(name).map(|value| (name.clone(), value.clone()))
                         })
-                        .collect(),
+                        .keyed(),
                 );
             }
         }

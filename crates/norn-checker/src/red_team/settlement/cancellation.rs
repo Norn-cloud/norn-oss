@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::v2::core::{BinOp, Let, Literal, Op, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
@@ -189,7 +190,7 @@ fn guard_admitted_states(
         .lets
         .iter()
         .map(|entry| (entry.id, entry))
-        .collect();
+        .keyed();
     let mut admitted = BTreeSet::new();
     for state in all_states {
         let ctx = StatusEvalCtx {

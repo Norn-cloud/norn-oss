@@ -52,7 +52,9 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           test -x /usr/bin/time || sudo apt-get install -y time
           cargo build --locked --release -p norn-cli --bin norn
-          (($(stat -c %s target/release/norn) <= 50000000)) || { echo "::error::norn is larger than 50000000 bytes"; exit 1; }
+          size=$(stat -c %s target/release/norn)
+          echo "norn is $size bytes"
+          ((size <= 50000000)) || { echo "::error::norn is $size bytes, over its budget of 50000000"; exit 1; }
           cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime \
             --example core_measure --example checker_measure --example cell_measure \
             --example totals_measure

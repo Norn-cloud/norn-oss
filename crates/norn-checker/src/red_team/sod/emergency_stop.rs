@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::access::{AccessCondition, SeparationOfDutiesDecl};
 use norn_ir::{
     ActionEffectProgram, ActionRoot, Lifecycle, LifecycleOutcome, PropertyType, WriteChange,
@@ -215,7 +216,7 @@ fn index_unique_actions<'a>(
         .iter()
         .filter(|a| !BTreeSet::contains(ambiguous, a.action_id.as_str()))
         .map(|a| (a.action_id.as_str(), a))
-        .collect()
+        .keyed()
 }
 
 fn verify_candidate(

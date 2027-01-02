@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::canonical::HashProfile;
 use norn_ir::provenance::FactRef;
 use norn_ir::v2::claims::BindingMode;
@@ -804,10 +805,10 @@ fn written(
                         })
                 })
                 .map(|(property, value)| (property.clone(), value.clone()))
-                .collect();
+                .keyed();
             (binding.clone(), after)
         })
-        .collect()
+        .keyed()
 }
 
 fn withhold_released(

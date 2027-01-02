@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use norn_core::{CoreEnv, admit_core};
+use norn_ir::Keyed as _;
 use norn_ir::access::{AccessCondition, AccessIr, PolicyRoot, PrincipalAttributeSource};
 use norn_ir::entity_v2::link::LinkId;
 use norn_ir::entity_v2::object::{ObjectTypeName, OwnedChildCollection, PropertyId};
@@ -557,7 +558,7 @@ fn admit_view_rule_paths(rule: &RulePayloadV3) -> Result<Vec<ReadPath>, ViewPlan
             .slice
             .iter()
             .map(|entry| (entry.name.clone(), ReadSource::Snapshot))
-            .collect(),
+            .keyed(),
         budget: norn_core::fuel::V2_VIEW_FUEL,
     };
     let core = admit_core(rule.program.clone(), &env)

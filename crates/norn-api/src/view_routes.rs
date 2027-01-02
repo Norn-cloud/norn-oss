@@ -22,6 +22,7 @@ use norn_cell::engine::SqlEngine;
 use norn_checker::carried_markings::CarriedMarkings;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_checker::carried_markings::MarkingContracts;
+use norn_ir::Keyed as _;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use norn_ir::marking_wire::EntityMarkings;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -72,7 +73,7 @@ fn text_key<'de, D: serde::Deserializer<'de>>(
             };
             Ok((name, value))
         })
-        .collect()
+        .try_keyed()
 }
 
 #[derive(Clone, Copy)]

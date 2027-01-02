@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use norn_ir::Keyed as _;
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::ActionCallRecord;
 use norn_kernel::action_commit::v2_exec::{
@@ -288,7 +289,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(ReportedMarkings {
                 listed: fields
                     .map(|field| (field.to_owned(), Labels::new()))
-                    .collect(),
+                    .keyed(),
                 filled: Labels::new(),
             });
         }
@@ -322,7 +323,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 }
                 (field.to_owned(), labels)
             })
-            .collect();
+            .keyed();
         let filled = self.filled_labels(&mut saved, call, &receipt)?;
         Ok(ReportedMarkings { listed, filled })
     }

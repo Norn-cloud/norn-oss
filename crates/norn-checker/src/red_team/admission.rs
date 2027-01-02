@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue};
 
 use crate::entity_scopes::{ScopedViews, scope_key};
@@ -434,7 +435,7 @@ pub(crate) fn check_admission(
     let representatives: BTreeMap<_, _> = artifacts
         .iter()
         .map(|artifact| (scope_key(&artifact.scope), artifact))
-        .collect();
+        .keyed();
     let mut diagnostics = Vec::new();
     for artifact in representatives.into_values() {
         let view = views.known(artifact);

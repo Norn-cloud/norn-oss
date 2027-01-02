@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_core::{
     Abs, AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval,
 };
+use norn_ir::Keyed as _;
 use norn_ir::PropertyId;
 use norn_ir::v2::core::{
     BinOp, Block, CoreProgram, Let, Literal, Op, Param, ReadPath, RulePayloadV3, UnOp,
@@ -257,7 +258,7 @@ fn any_member(domain: &Abs) -> Option<Value> {
             members
                 .iter()
                 .map(|(name, member)| Some((name.clone(), any_member(member)?)))
-                .collect::<Option<_>>()?,
+                .all_keyed()?,
         ),
         Abs::Json => Value::Json("null".to_owned()),
     })

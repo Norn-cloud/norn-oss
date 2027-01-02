@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use norn_cell::{InstalledDefinitionInput, InstalledDefinitionSet, Model};
 use norn_ir::ArtifactEnvelope;
+use norn_ir::Keyed as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -377,7 +378,7 @@ fn build_marking_catalog(artifacts: &[ArtifactEnvelope]) -> MarkingCatalog {
         norn_checker::marking_catalog_from_artifacts(artifacts)
             .into_iter()
             .map(|(id, marking)| (id.0, marking))
-            .collect();
+            .keyed();
     if !catalog.is_empty() {
         catalog.extend(
             crate::privacy::built_in_catalog()

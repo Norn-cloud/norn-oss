@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv};
+use norn_ir::Keyed as _;
 use norn_ir::v2::core::{BinOp, CoreProgram, Let, Op, ReadSource, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
@@ -366,7 +367,7 @@ fn collect_precondition_guarded_bindings(
                 .lets
                 .iter()
                 .map(|entry| (entry.id, entry))
-                .collect(),
+                .keyed(),
             sys_ty,
         };
         for (name, binding) in &parsed.by_name {
