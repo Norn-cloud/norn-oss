@@ -337,7 +337,7 @@ pub(crate) fn add_installers<E: SqlEngine>(
     add_to_set(engine, INSTALLED, people)
 }
 
-fn holders<E: SqlEngine>(engine: &E) -> Result<u64, CellError> {
+pub(crate) fn holders<E: SqlEngine>(engine: &E) -> Result<u64, CellError> {
     u64::try_from(people(engine, false)?.len()).map_err(|_error| CellError::OutOfRange("holders"))
 }
 

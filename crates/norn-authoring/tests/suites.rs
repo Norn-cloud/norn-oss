@@ -297,3 +297,35 @@ fn lexicon_refusal_target_compiles_envelopes_and_rejects_missing_or_invalid_code
     }
     Ok(())
 }
+
+#[test]
+fn personal_text_is_declared_once_and_never_as_an_input() {
+    let compiled = |source: &str| {
+        let out = v2::compile_source("/app/personal.ts", source, &v2::Options::default());
+        match out {
+            Ok(v2::Outcome::Ok(compiled)) => {
+                v2::envelopes(&compiled, &EnvelopeOptions::default()).is_ok()
+            }
+            Ok(_) | Err(_) => false,
+        }
+    };
+    let source = include_str!("../../norn-cell-rivet/tests/fixtures/hosted_person.ts");
+    let told = |limit: &str| source.replace("maxBytes: 2_000", &format!("maxBytes: {limit}"));
+    let input = source.replacen(
+        "input: { note: T.text({ maxBytes: 64 }) }",
+        "input: { note: T.text({ maxBytes: 64 }), story: T.personal({ maxBytes: 64 }) }",
+        1,
+    );
+    let cases = [
+        (source.to_owned(), true),
+        (told("1"), true),
+        (told("16_382"), true),
+        (told("0"), false),
+        (told("16_383"), false),
+        (input, false),
+    ];
+    let reached = norn_testkit::finite::check_oracle(cases, |(source, admitted)| {
+        (compiled(&source) == admitted).then_some(()).ok_or(source)
+    });
+    assert_eq!(reached, Ok(()));
+}

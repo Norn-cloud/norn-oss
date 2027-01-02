@@ -36,6 +36,8 @@ pub mod labels;
 mod live;
 mod live_delivery;
 mod live_route;
+#[doc = "`pub mod personal_text`"]
+pub mod personal_text;
 #[doc = "`pub mod readiness`"]
 pub mod readiness;
 #[doc = "`pub mod router`"]
