@@ -511,6 +511,15 @@ impl Authorizer for InFork {
         .ok_or(ActionDenial::Invisible)
     }
 
+    fn has_connector_duty(
+        &self,
+        _actor: &str,
+        _duty: norn_ir::access::ConnectorDuty,
+        _connector: &str,
+    ) -> bool {
+        false
+    }
+
     fn model_changed(&self, object_types: &[norn_ir::ObjectTypeDef]) {
         self.0.model_changed(object_types);
     }
