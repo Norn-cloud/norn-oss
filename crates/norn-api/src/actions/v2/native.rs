@@ -213,10 +213,16 @@ pub(crate) fn binding_types<E: SqlEngine>(
         .collect())
 }
 
-pub(crate) fn primary_binding<E: SqlEngine>(
+pub(crate) struct Called {
+    pub(crate) binding: String,
+    pub(crate) object_type: String,
+    pub(crate) posts_quantity: bool,
+}
+
+pub(crate) fn called<E: SqlEngine>(
     host: &DevHost<E>,
     action_id: &str,
-) -> Result<Option<(String, String)>, Refusal> {
+) -> Result<Option<Called>, Refusal> {
     let _epoch = host.definition_read()?;
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let cell = host.cell()?;
@@ -226,8 +232,14 @@ pub(crate) fn primary_binding<E: SqlEngine>(
         .get(action_id)
         .map(RetainedAction::root)
         .transpose()?
-        .and_then(crate::actions::timers::primary_binding)
-        .map(|binding| (binding.name, binding.object_type.0)))
+        .and_then(|action| {
+            let binding = crate::actions::timers::primary_binding(action)?;
+            Some(Called {
+                binding: binding.name,
+                object_type: binding.object_type.0,
+                posts_quantity: crate::actions::timers::posts_quantity(action),
+            })
+        }))
 }
 
 fn verified_subject<E: SqlEngine>(

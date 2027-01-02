@@ -197,6 +197,73 @@ fn a_person_works_in_a_fork_as_in_main_and_main_keeps_its_own() -> Result<(), Fa
     Ok(())
 }
 
+fn named(order: &Value, name: &str) -> Result<Value, Failure> {
+    let entity = order
+        .to_string()
+        .replace("bench.Order", &format!("bench.{name}"));
+    Ok(serde_json::from_str(&entity.replace(
+        r#""name":"Order""#,
+        &format!(r#""name":"{name}""#),
+    ))?)
+}
+
+fn with_hidden(installed: &mut Vec<Value>) -> Result<(), Failure> {
+    let hidden = named(&installed[0], "Hidden")?;
+    installed.push(hidden);
+    let desk = installed
+        .iter_mut()
+        .find(|document| document["artifactId"] == "bench.desk.policy")
+        .ok_or("no desk policy")?;
+    desk["payload"]["extensions"][EXTENSION]["access"]["roles"] = json!(["clerk", "auditor"]);
+    let mut closed = desk["payload"]["rules"][2].clone();
+    closed["resourceType"] = json!("bench.Hidden");
+    closed["ruleId"] = json!("read_Hidden");
+    closed["allOf"][0]["role"]["anyOf"] = json!(["auditor"]);
+    desk["payload"]["rules"]
+        .as_array_mut()
+        .ok_or("no rules")?
+        .push(closed);
+    Ok(())
+}
+
+#[test]
+fn a_ledger_posting_in_a_fork_needs_every_record_main_has() -> Result<(), Failure> {
+    let posting = json!([{"ledger": "stock", "template": "receive", "parameters": {}}]);
+    norn_testkit::finite::check_oracle(0..4_u8, |case| -> Result<(), Failure> {
+        let (posts, hides) = (case & 1 != 0, case & 2 != 0);
+        let directory = tempfile::tempdir()?;
+        let stored = directory.path().join("main.sqlite");
+        let copied = directory.path().join("fork.sqlite");
+        let mut documents: Vec<Value> = serde_json::from_str(include_str!(
+            "../../norn-cell-rivet/tests/fixtures/hosted_fork.json"
+        ))?;
+        with_hidden(&mut documents)?;
+        if posts {
+            documents[2]["payload"]["extensions"][EXTENSION]["quantityEffects"] = posting.clone();
+        }
+        let mut rows = vec![put_row(
+            "bench.Order",
+            "o2",
+            [("note", "o2".into()), ("status", "open".into())],
+        )];
+        if hides {
+            let held = [("note", "s1".into()), ("status", "open".into())];
+            rows.push(put_row("bench.Hidden", "s1", held));
+        }
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+        filled(&stored, &documents, &writes(demo_scope().key(), time, rows))?;
+        forked(&stored, &copied)?;
+        let (main, fork) = (opened(&stored, &[])?, opened(&copied, &[])?);
+        let save = json!({"ids": {"order": "f1"}, "input": {"note": "n"}, "idempotencyKey": "k"});
+        let request = asked("POST", "/v2/actions/bench.open", "", &save);
+        let (status, told) = through(&main, &fork, "member+clerk", &request);
+        let refused = told.to_string().contains("fork.not_permitted");
+        assert_eq!(refused, posts && hides, "{posts} {hides}: {status} {told}");
+        assert_eq!(status == 200, !posts, "{posts} {hides}: {status} {told}");
+        Ok(())
+    })
+}
+
 #[test]
 fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
@@ -279,15 +346,8 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     );
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     let mut installed: Vec<Value> = serde_json::from_str(FIXTURE)?;
-    let named = |name: &str| -> Result<Value, Failure> {
-        let entity = installed[0].to_string();
-        let entity = entity.replace("bench.Order", &format!("bench.{name}"));
-        Ok(serde_json::from_str(&entity.replace(
-            r#""name":"Order""#,
-            &format!(r#""name":"{name}""#),
-        ))?)
-    };
-    let (hidden, draft, mut sample) = (named("Hidden")?, named("Draft")?, named("Sample")?);
+    let order = installed[0].clone();
+    let (draft, mut sample) = (named(&order, "Draft")?, named(&order, "Sample")?);
     let under = json!("bench.Hidden");
     sample["payload"]["objectType"] =
         json!({"extends": under, "name": "bench.Sample", "properties": []});
@@ -295,20 +355,7 @@ fn promoted(lands: bool) -> Result<(), Failure> {
         "extends": under, "name": "bench.Sample", "properties": {},
         "scope": ["org", "environment"], "version": "1.0.0",
     });
-    installed.push(hidden);
-    let desk = installed
-        .iter_mut()
-        .find(|document| document["artifactId"] == "bench.desk.policy")
-        .ok_or("no desk policy")?;
-    desk["payload"]["extensions"][EXTENSION]["access"]["roles"] = json!(["clerk", "auditor"]);
-    let mut closed = desk["payload"]["rules"][2].clone();
-    closed["resourceType"] = json!("bench.Hidden");
-    closed["ruleId"] = json!("read_Hidden");
-    closed["allOf"][0]["role"]["anyOf"] = json!(["auditor"]);
-    desk["payload"]["rules"]
-        .as_array_mut()
-        .ok_or("no rules")?
-        .push(closed);
+    with_hidden(&mut installed)?;
     filled(
         &stored,
         &installed,

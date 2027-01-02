@@ -38,6 +38,7 @@ pub(crate) struct Reading {
     pub(crate) asked: BTreeSet<String>,
     pub(crate) one_by_one: bool,
     pub(crate) needs_all: bool,
+    pub(crate) needs_every: bool,
     pub(crate) tested: Option<BTreeSet<String>>,
 }
 
@@ -224,7 +225,7 @@ pub(crate) fn judge(
         return Err(not_permitted());
     }
     let defines = plan.question.operation == ForkOperation::Define;
-    if defines && !answer.every_type {
+    if plan.reading.needs_every && !answer.every_type {
         return Err(not_permitted());
     }
     let unused = |name: &str| {

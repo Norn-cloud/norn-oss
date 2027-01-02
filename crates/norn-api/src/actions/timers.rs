@@ -194,6 +194,19 @@ pub(crate) fn primary_binding(action: &ActionRoot) -> Option<ResourceBinding> {
         .cloned()
 }
 
+pub(crate) fn posts_quantity(action: &ActionRoot) -> bool {
+    action
+        .extensions
+        .as_ref()
+        .and_then(|held| serde_json::to_value(held.get(V2_EXTENSION)?).ok())
+        .and_then(|held| held.get("quantityEffects")?.as_array().cloned())
+        .is_some_and(|effects| {
+            effects
+                .iter()
+                .any(|effect| effect.get("template").is_some_and(|name| !name.is_null()))
+        })
+}
+
 pub(super) struct Existing {
     pub(super) binding: String,
     pub(super) object_type: String,

@@ -94,20 +94,22 @@ pub fn watching<T>(
 
 impl Watch {
     fn saw(&mut self, name: &str) {
-        let Some(roots) = self.names.0.get(name) else {
-            return;
-        };
-        for root in roots {
-            if self
-                .planned
-                .as_ref()
-                .is_some_and(|planned| !planned.contains(root))
-            {
-                self.uncovered = true;
-            }
-            if !self.read.contains(root) {
-                self.read.insert(root.clone());
-            }
+        let names = Arc::clone(&self.names);
+        for root in names.0.get(name).into_iter().flatten() {
+            self.saw_root(root);
+        }
+    }
+
+    fn saw_root(&mut self, root: &str) {
+        if self
+            .planned
+            .as_ref()
+            .is_some_and(|planned| !planned.contains(root))
+        {
+            self.uncovered = true;
+        }
+        if !self.read.contains(root) {
+            self.read.insert(root.to_owned());
         }
     }
 
@@ -175,12 +177,19 @@ fn covered(watch: &Watch) -> Result<(), CellError> {
     }
 }
 
-pub(crate) fn keep_edges<E: SqlEngine>(engine: &E, moved: &[String]) -> Result<(), CellError> {
-    let sources = WATCH.with_borrow(|watch| {
-        watch.as_ref().map_or_else(
-            || Ok(BTreeSet::from([EVERY_SOURCE.to_owned()])),
-            |watch| covered(watch).map(|()| watch.read.clone()),
-        )
+pub(crate) fn keep_edges<E: SqlEngine>(
+    engine: &E,
+    moved: &[String],
+    counts: bool,
+) -> Result<(), CellError> {
+    let sources = WATCH.with_borrow_mut(|watch| {
+        let Some(watch) = watch.as_mut() else {
+            return Ok(BTreeSet::from([EVERY_SOURCE.to_owned()]));
+        };
+        if counts {
+            watch.saw_root(EVERY_SOURCE);
+        }
+        covered(watch).map(|()| watch.read.clone())
     })?;
     let edges = moved.iter().flat_map(|target| {
         sources

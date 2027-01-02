@@ -279,6 +279,9 @@ full read access to every record type main has saved records of. A refusal can
 therefore show that a type you cannot read has had records. A type that
 exists only in the fork can be read by people with that same full access.
 
+An action that posts to a quantity ledger needs the same full read access in a
+fork, and so does reading what it writes.
+
 ### Promote a fork's definitions
 
 Promotion copies definitions to main. Records stay in the fork.

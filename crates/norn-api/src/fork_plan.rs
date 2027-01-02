@@ -376,6 +376,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             self.host().cell()?.owner(),
             operation != ForkOperation::Read,
         )?;
+        let mut needs_every = operation == ForkOperation::Define;
         if let ForkOperation::Act {
             action_id,
             target,
@@ -383,10 +384,11 @@ impl<E: SqlEngine> CellRuntime<E> {
             ..
         } = &mut operation
         {
-            let (binding, object_type) =
-                crate::actions::v2::native::primary_binding(self.host(), action_id)?
-                    .ok_or_else(not_permitted)?;
-            *target = (object_type, ids.get(&binding).cloned().unwrap_or_default());
+            let called = crate::actions::v2::native::called(self.host(), action_id)?
+                .ok_or_else(not_permitted)?;
+            let id = ids.get(&called.binding).cloned().unwrap_or_default();
+            *target = (called.object_type, id);
+            needs_every = called.posts_quantity;
         }
         let (plan_lineage, types, world, horizon, asked, named) = {
             let cell = self.host().cell()?;
@@ -465,13 +467,14 @@ impl<E: SqlEngine> CellRuntime<E> {
                 horizon,
                 operation,
                 sources,
-                every_type: reached.contains(EVERY_SOURCE),
+                every_type: needs_every || reached.contains(EVERY_SOURCE),
                 one_by_one,
             },
             reading: Reading {
                 asked,
                 one_by_one,
                 needs_all,
+                needs_every,
                 tested,
             },
             lineage: plan_lineage,
@@ -537,8 +540,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         let (names, planned) = {
             let cell = self.host().cell()?;
             let reader = cell.owner().read();
-            let planned =
-                (question.operation != ForkOperation::Define).then(|| roots(&reader, usable));
+            let every = plan.reading.needs_every.then(|| EVERY_SOURCE.to_owned());
+            let planned = (question.operation != ForkOperation::Define)
+                .then(|| roots(&reader, usable.into_iter().chain(every)));
             let names = reader.type_names().map_err(Refusal::host)?;
             (Arc::new(names.without(&own_records(&plan))), planned)
         };
