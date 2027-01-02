@@ -1,0 +1,154 @@
+name: Fork entry
+run-name: fork entry ${{ github.sha }}
+on:
+  push:
+    branches: [ci/fork-entry]
+permissions: {}
+concurrency:
+  group: fork-entry-${{ github.sha }}
+jobs:
+  api:
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - cargo test --locked -p norn-cell --features native --lib --no-fail-fast -- fork personal subject_key migration restore
+          - cargo test --locked -p norn-checker personal
+          - cargo test --locked -p norn-authoring personal
+          - cargo test --locked -p norn-api --features native,datafusion,scenario-harness --test suites -- fork_time fork_access personal
+          - cargo test --locked -p norn-api --features native,datafusion,scenario-harness --lib -- privacy personal key_service
+          - cargo test --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+          ${{ matrix.run }}
+  clippy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+          (cd crates/norn-cell-rivet && cargo clippy --locked --all-targets --no-deps -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm)
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+          (cd crates/norn-cell-rivet && cargo build --locked --bins)
+          mkdir -p "$RUNNER_TEMP/engine"
+          curl -fsSL --retry 3 https://registry.npmjs.org/@rivetkit/engine-cli-linux-x64-musl/-/engine-cli-linux-x64-musl-3.1.6.tgz | tar -xz -C "$RUNNER_TEMP/engine"
+          (cd tools/norn-ts && bun install --frozen-lockfile)
+          curl -fsSL --retry 3 https://github.com/openbao/openbao/releases/download/v2.7.4/openbao_2.7.4_linux_amd64.tar.gz | tar -xz -C "$RUNNER_TEMP" bao
+          sudo apt-get install -y -q faketime >/dev/null
+          bun scripts/ci/hosted-personal.ts "$RUNNER_TEMP/engine/package/rivet-engine" crates/norn-cell-rivet/target/debug "$RUNNER_TEMP/bao"
+          bun scripts/ci/hosted-forks.ts "$RUNNER_TEMP/engine/package/rivet-engine" crates/norn-cell-rivet/target/debug
+  sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+          cargo run --locked -q -p norn-cli --bin norn -- openapi > "$RUNNER_TEMP/norn-api.openapi.json"
+          cargo run --locked -q -p norn-cli --bin norn -- compile crates/norn-cell-rivet/tests/fixtures/hosted_person.ts --org org_demo --env dev --out "$RUNNER_TEMP/hosted_person.json" --client-out "$RUNNER_TEMP/hosted_person.client.ts" || true
+          NORN_IR_UPDATE_PAYLOAD_SCHEMAS=1 cargo test --locked -p norn-ir --test suites || true
+          git diff > "$RUNNER_TEMP/regenerated.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk
+          path: |
+            ${{ runner.temp }}/norn-api.openapi.json
+            ${{ runner.temp }}/regenerated.patch
+            ${{ runner.temp }}/hosted_person.json
+            ${{ runner.temp }}/hosted_person.client.ts
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+          cargo build --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate
+          cp $(find . -path "*/debug/norn-gate" -type f | head -1) "$RUNNER_TEMP/norn-gate"
+          git fetch -q --unshallow origin; git fetch -q origin main; "$RUNNER_TEMP/norn-gate" assurance --base "$(git merge-base HEAD~1 origin/main || git merge-base HEAD origin/main)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate
+          path: ${{ runner.temp }}/norn-gate
+  studio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read # Check out the commit.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - run: |
+          set -euo pipefail
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts)
+          cd apps/studio && bun install --frozen-lockfile --ignore-scripts && bun test test/studio-executor.test.ts
