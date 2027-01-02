@@ -51,6 +51,8 @@ fn model() -> Outcome<Model> {
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
         membership: Some(serde_json::from_value(membership)?),
+        derived_aggregates: Vec::new(),
+        reversals: Vec::new(),
     };
     Ok(Model::from_snapshot(
         &snapshot,

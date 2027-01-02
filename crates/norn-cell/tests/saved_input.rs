@@ -289,14 +289,12 @@ fn marks_of(store: &HostStore, call: &str) -> Marks {
 }
 
 fn shown(cell: &Cell, principal: &str, granted: bool) -> Option<BTreeMap<String, RuntimeValue>> {
-    let clearance = if granted {
-        ClassificationLabel::new(
-            ClassificationLevel::Critical,
-            [SECRET.to_owned(), LATER.to_owned()],
-            true,
-        )
+    let (clearance, reveals) = if granted {
+        let markings = [SECRET.to_owned(), LATER.to_owned()];
+        let label = ClassificationLabel::new(ClassificationLevel::Critical, markings.clone(), true);
+        (label, markings.to_vec())
     } else {
-        ClassificationLabel::default()
+        (ClassificationLabel::default(), Vec::new())
     };
     let authority = cell.owner().issue_caller_authority(AuthorityGrants {
         principal: principal.to_owned(),
@@ -305,7 +303,7 @@ fn shown(cell: &Cell, principal: &str, granted: bool) -> Option<BTreeMap<String,
         declassifications: BTreeSet::new(),
     });
     cell.store()
-        .read(&authority)
+        .read(&authority, &reveals)
         .object(ACTION_CALL_TYPE, CALL)
         .expect("read")
         .map(|found| {

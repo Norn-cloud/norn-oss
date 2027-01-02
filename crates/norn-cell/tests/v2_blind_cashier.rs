@@ -72,8 +72,11 @@ fn a_filtered_query_gives_the_listed_rows_that_match() -> Result<(), Box<dyn std
     let cell = cell()?;
     let treasury: norn_ir::MarkingIr = from_value(marking())?;
     let clearances = [
-        ClassificationLabel::default(),
-        ClassificationLabel::from_marking(&treasury),
+        (ClassificationLabel::default(), Vec::new()),
+        (
+            ClassificationLabel::from_marking(&treasury),
+            vec![treasury.id.as_str().to_owned()],
+        ),
     ];
     let values = [
         RuntimeValue::Null,
@@ -81,14 +84,14 @@ fn a_filtered_query_gives_the_listed_rows_that_match() -> Result<(), Box<dyn std
         RuntimeValue::from("closed"),
         RuntimeValue::from(1_000_i64),
     ];
-    check_oracle(clearances, |clearance| {
+    check_oracle(clearances, |(clearance, reveals)| {
         let reader = cell.owner().issue_caller_authority(AuthorityGrants {
             principal: "reader".to_owned(),
             clearance,
             roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
             declassifications: BTreeSet::new(),
         });
-        let view = cell.store().read(&reader);
+        let view = cell.store().read(&reader, &reveals);
         let listed = view.list(SHIFT, None, 10)?;
         assert_eq!(listed.len(), 1);
         for name in [
@@ -236,7 +239,7 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     let grants = AuthorityGrants { principal: "cashier".into(), clearance: ClassificationLabel::default(), roles, declassifications: BTreeSet::new() };
     let cashier = cell.owner().issue_caller_authority(grants);
     let seen = |cell: &Cell| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let shown = cell.store().read(&cashier).object(SHIFT, "s1")?.ok_or("shift")?;
+        let shown = cell.store().read(&cashier, &[]).object(SHIFT, "s1")?.ok_or("shift")?;
         Ok(shown.row().fields().keys().cloned().collect())
     };
     let before = seen(&cell)?;

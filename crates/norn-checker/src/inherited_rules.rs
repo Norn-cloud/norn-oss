@@ -66,6 +66,7 @@ pub struct RuleContracts {
     implements: BTreeMap<ObjectTypeName, Vec<InterfaceName>>,
     interfaces: BTreeMap<InterfaceName, InterfaceDef>,
     links: BTreeMap<ObjectTypeName, Option<StatedLinks>>,
+    sealed_links: BTreeSet<(ObjectTypeName, String)>,
     repeated: BTreeMap<String, Vec<UnreadRule>>,
     unread: BTreeMap<String, Vec<UnreadRule>>,
 }
@@ -285,6 +286,7 @@ impl RuleContracts {
                 let interfaces = member(declared, "implements").cloned();
                 stated.extend(interfaces.map(|value| (name.clone(), value)));
             }
+            self.record_reversal_sealed_links(form);
         }
         let links = member(object, "links").map_or_else(|| Some(Vec::new()), stated_links);
         let held = self
@@ -311,6 +313,21 @@ impl RuleContracts {
         }
         if let Some(parent) = extends {
             self.parents.insert(name, parent);
+        }
+    }
+
+    fn record_reversal_sealed_links(&mut self, form: &JsonValue) {
+        if let Some(rev) = member(form, "reversal")
+            && let Ok(spec) = rev.decode::<norn_ir::v2::ReversalSpec>()
+        {
+            self.sealed_links
+                .insert((spec.event.clone(), spec.link.as_str().to_owned()));
+            if let Some(chain) = spec.chain {
+                self.sealed_links
+                    .insert((spec.event, chain.previous_link.as_str().to_owned()));
+                self.sealed_links
+                    .insert((chain.parent, chain.latest_link.as_str().to_owned()));
+            }
         }
     }
 
@@ -373,6 +390,14 @@ impl RuleContracts {
     }
 
     #[must_use]
+    pub fn is_sealed_link(&self, name: &ObjectTypeName, link: &str) -> bool {
+        self.ancestors(name).into_iter().chain([name]).any(|owner| {
+            self.sealed_links
+                .contains(&(owner.clone(), link.to_owned()))
+        })
+    }
+
+    #[must_use]
     pub fn links_in_lineage(&self, name: &ObjectTypeName) -> Option<Vec<(&str, &str)>> {
         let mut found = Vec::new();
         for owner in self.ancestors(name).into_iter().chain([name]) {
@@ -380,6 +405,7 @@ impl RuleContracts {
             found.extend(
                 links
                     .iter()
+                    .filter(|(link, _)| !self.is_sealed_link(owner, link))
                     .map(|(link, target)| (link.as_str(), target.as_str())),
             );
         }

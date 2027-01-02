@@ -289,10 +289,12 @@ sources = [
     "crates/norn-kernel/src/action_commit/v2_witness.rs",
     "crates/norn-kernel/src/cell_host.rs",
     "crates/norn-kernel/src/commit/acyclic.rs",
+    "crates/norn-kernel/src/commit/aggregate_guard.rs",
     "crates/norn-kernel/src/commit/canonical_key.rs",
     "crates/norn-kernel/src/commit/immutable.rs",
     "crates/norn-kernel/src/commit/mod.rs",
     "crates/norn-kernel/src/commit/ownership_guard.rs",
+    "crates/norn-kernel/src/commit/reversal_guard.rs",
     "crates/norn-kernel/src/decision_commit.rs",
     "crates/norn-kernel/src/decision_commit/object_index.rs",
     "crates/norn-kernel/src/quantity.rs",
@@ -304,9 +306,11 @@ units = [
     "crates/norn-kernel/src/action_commit/v2_claims_core.rs",
     "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs",
     "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+    "crates/norn-kernel/src/commit/aggregate_core.rs",
     "crates/norn-kernel/src/commit/change_core.rs",
     "crates/norn-kernel/src/commit/overlay_core.rs",
     "crates/norn-kernel/src/commit/ownership_core.rs",
+    "crates/norn-kernel/src/commit/reversal_core.rs",
     "crates/norn-kernel/src/commit_versions.rs",
     "crates/norn-kernel/src/counter_identity.rs",
     "crates/norn-kernel/src/quantity/resolution_core.rs",
@@ -314,8 +318,10 @@ units = [
     "crates/norn-kernel/src/version_check.rs",
     "spock:admission",
     "spock:prove:commitment",
+    "spock:prove:derived-aggregate",
     "spock:prove:overlay",
     "spock:prove:quantity-ledger",
+    "spock:prove:reversal-chain",
     "spock:quantity",
 ]
 gap = "Atomic publication and ownership across facts, links, classifications, reservations, receipts and pending effects"
@@ -329,12 +335,14 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#decide_v2_replay" = ["crates/norn-kernel/src/action_commit/resolve.rs::decide", "crates/norn-kernel/src/action_commit/v2_commit.rs::Checks::replay"]
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#reusable_source_version" = ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"]
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#same_authorized_call" = ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::matches_slot"]
+"crates/norn-kernel/src/commit/aggregate_core.rs#check_aggregate_deltas" = ["crates/norn-kernel/src/commit/aggregate_guard.rs::check"]
 "crates/norn-kernel/src/commit/change_core.rs#decide_change" = ["crates/norn-kernel/src/commit/immutable.rs::RecordChange::decide"]
 "crates/norn-kernel/src/commit/overlay_core.rs#edge_delta" = ["crates/norn-kernel/src/commit/acyclic.rs::AcyclicRoles::check", "crates/norn-kernel/src/commit/mod.rs::check_link_cardinality"]
 "crates/norn-kernel/src/commit/overlay_core.rs#resolve" = ["crates/norn-kernel/src/commit/mod.rs::check_link_cardinality"]
 "crates/norn-kernel/src/commit/ownership_core.rs#check_all_staged_present" = ["crates/norn-kernel/src/commit/ownership_guard.rs::check"]
 "crates/norn-kernel/src/commit/ownership_core.rs#check_fact_writes_ownership" = ["crates/norn-kernel/src/commit/ownership_guard.rs::check"]
 "crates/norn-kernel/src/commit/ownership_core.rs#check_link_writes_ownership" = ["crates/norn-kernel/src/commit/ownership_guard.rs::check"]
+"crates/norn-kernel/src/commit/reversal_core.rs#check_reversal_transitions" = ["crates/norn-kernel/src/commit/reversal_guard.rs::check"]
 "crates/norn-kernel/src/commit_versions.rs#compare_version" = ["crates/norn-kernel/src/commit/mod.rs::check_commit", "crates/norn-kernel/src/commit/mod.rs::check_fact_version"]
 "crates/norn-kernel/src/counter_identity.rs#canonical_fact" = ["crates/norn-kernel/src/commit/canonical_key.rs::CanonicalKey::try_from_parts_with_parents", "crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical", "crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical_claim", "crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical_key", "crates/norn-kernel/src/commit/mod.rs::CommitModel::try_canonical_claim", "crates/norn-kernel/src/commit/mod.rs::CommitModel::try_canonical_key"]
 "crates/norn-kernel/src/counter_identity.rs#check_parent_compatibility" = ["crates/norn-cell/src/migration.rs::check_surviving_lineage"]
@@ -395,6 +403,7 @@ sources = [
     "crates/norn-cell/src/store/held_texts.rs",
     "crates/norn-cell/src/store/marking_changes.rs",
     "crates/norn-cell/src/system.rs",
+    "crates/norn-cell/src/transparency.rs",
     "crates/norn-cell/src/type_heads.rs",
     "crates/norn-cell/src/write.rs",
 ]
@@ -415,7 +424,7 @@ units = [
     "spock:prove:tallies",
     "spock:traces",
 ]
-gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, and recovery correspondence"
+gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, the content of the kept receipt peaks, and recovery correspondence"
 
 [layers.durable.callers]
 "crates/norn-cell/src/promotion_core.rs#approved" = ["crates/norn-cell/src/promotion.rs::HostStore::approve_change", "crates/norn-cell/src/promotion.rs::admit_install", "crates/norn-cell/src/promotion.rs::judged"]
@@ -1391,6 +1400,12 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::slot_count_after"
+
+[mediation."crates/norn-cell/src/transparency.rs::kept -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::decode_high_water"
 
 [mediation."crates/norn-cell-rivet/src/actor.rs::dispatch_on_slot -> tracing::warn!"]
 layer = "delivery"

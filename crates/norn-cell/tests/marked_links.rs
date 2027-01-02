@@ -183,6 +183,8 @@ impl Edition {
             law_artifacts: Vec::new(),
             setting_artifacts: Vec::new(),
             membership: None,
+            derived_aggregates: Vec::new(),
+            reversals: Vec::new(),
         })
     }
 

@@ -148,7 +148,7 @@ fn classified_projection(file: &syn::File) -> bool {
             let reader = self.read();
             let catalog = catalog(self, &reader)?;
             let projection = Projection {
-                reader, catalog, authority, reveals: Some(reveals), role: DisclosureRole::Read,
+                reader, catalog, authority, reveals, role: DisclosureRole::Read,
             };
             let checks = projection.reader.classified_records(MAIN_WORLD, records)?;
             checks.into_iter().map(|check| {
@@ -207,7 +207,7 @@ fn classified_projection(file: &syn::File) -> bool {
             if row.version != version { return Ok(false); }
             let cat = catalog(self.store, &reader)?;
             let projection = Projection {
-                reader, catalog: cat, authority: self.authority, role: DisclosureRole::Read, reveals: None,
+                reader, catalog: cat, authority: self.authority, role: DisclosureRole::Read, reveals: self.reveals,
             };
             let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
             let [check] = checks.as_slice() else { return Ok(false); };
@@ -651,7 +651,12 @@ mod tests {
                 "check(self, DisclosureRole::Read)",
                 "check(self, DisclosureRole::Declassify)",
             ),
-            ("reveals: Some(reveals)", "reveals: None"),
+            (
+                "authority,
+                reveals,",
+                "authority,
+                reveals: &[],",
+            ),
             (
                 "classified_records(MAIN_WORLD, records)",
                 "classified_records(MAIN_WORLD, old)",

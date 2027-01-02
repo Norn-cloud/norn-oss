@@ -99,17 +99,23 @@ pub(super) fn transfers(
             &["ledger", "from", "to", "amount"],
         )?;
         let ledger = ledger(scope, registry, record.require("ledger")?)?;
-        let ty = registry
+        let prop = registry
             .local_object(&ledger.object_type.0)
             .and_then(|decl| decl.properties.get(&ledger.property.0))
-            .filter(|prop| prop.snapshot.is_none() && !prop.create_only)
-            .map(|prop| prop.ty.clone())
-            .ok_or_else(|| {
-                transfer_error(
-                    item,
-                    "the ledger's balance property is not a mutable property",
-                )
-            })?;
+            .ok_or_else(|| transfer_error(item, "the ledger's balance property is not declared"))?;
+        if prop.sealed_kernel {
+            return Err(transfer_error(
+                item,
+                "a transfer cannot write a kernel-maintained derived or reversal property",
+            ));
+        }
+        if prop.snapshot.is_some() || prop.create_only {
+            return Err(transfer_error(
+                item,
+                "the ledger's balance property is not a mutable property",
+            ));
+        }
+        let ty = prop.ty.clone();
         let mut side = |key: &str| -> Result<String, CompileError> {
             let side_node = record.require(key)?;
             let name = scope.string(side_node)?;
@@ -535,6 +541,15 @@ pub(super) fn receipt(
             && let Some(prop) = declared
             && (!text || matches!(prop.ty, CoreType::Text { .. }))
         {
+            if prop.sealed_kernel {
+                return Err(effect_error(
+                    node,
+                    format!(
+                        "{name:?} on {} is maintained by the kernel and cannot be written by acceptReceipt",
+                        binding.object_type.0
+                    ),
+                ));
+            }
             if prop.snapshot.is_some() || (prop.create_only && binding.mode != BindingMode::Produce)
             {
                 return Err(effect_error(
