@@ -108,6 +108,7 @@ pub mod codes {
         MARKING_UNKNOWN,
     ];
     pub const LINK_NOT_SET: &str = "v2.action.link_not_set";
+    pub const REVERSAL_REFUSED: &str = "v2.reversal.refused";
     pub const LAW_NOT_APPLIED: &str = "law.validation.not_applied";
     pub const INTERFACE_NOT_MET: [&str; 4] = [
         crate::interfaces::codes::DISJOINT_VIOLATION,

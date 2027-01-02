@@ -333,9 +333,9 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
         view: &V,
     ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
         ownership_guard::check(self.commit, *model, view, self.owned_rows.as_deref())?;
-        let versions = check_commit(self.commit, *model, view)?;
+        let (versions, row_owners) = check_commit(self.commit, *model, view)?;
         let agg = aggregate_guard::check(self.commit, *model, view)?;
-        let rev = reversal_guard::check(self.commit, *model, view)?;
+        let rev = reversal_guard::check(self.commit, *model, view, &row_owners)?;
         Ok(Checked {
             commit: self.commit,
             versions,
@@ -405,7 +405,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     commit: &CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
     view: &V,
-) -> Result<CommitVersions, CommitError<V::Error>> {
+) -> Result<(CommitVersions, row_owners::RowOwners), CommitError<V::Error>> {
     check_commit_identifiers(commit)?;
     if let Some(consumed) = &commit.consumes
         && !view.pending(consumed).map_err(CommitError::Host)?
@@ -584,13 +584,13 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             });
         }
     }
-    immutable::check_changes(commit, model, view)?;
+    let row_owners = immutable::check_changes(commit, model, view)?;
     if !commit.links.is_empty() || has_deletes {
         check_link_cardinality(commit, model, view, &post_puts, &post_rows)?;
     }
     required_links::check(commit, model, view)?;
     check_object_invariants(commit, model, view)?;
-    Ok(CommitVersions { written, linked })
+    Ok((CommitVersions { written, linked }, row_owners))
 }
 
 #[expect(

@@ -2312,6 +2312,9 @@
     "v2.prose.no_editor": {
       "message": "{$field}: a role that should edit this T.prose field has no grant for it, or lacks a right that the edit needs"
     },
+    "v2.reversal.refused": {
+      "message": "the reversal contract does not hold: {$detail}"
+    },
     "verification.analysis.advisory": {
       "message": "Static verification finding: {$detail}"
     },

@@ -7,7 +7,7 @@ use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
 use crate::cell_host::{
     CellCommit, CommitError, FactKey, FactMutation, FactVersion, FactWrite, LinkMutation,
 };
-use crate::commit::row_owners::owners_of_changed_rows;
+use crate::commit::row_owners::RowOwners;
 use crate::commit::{CanonicalKey, CommitModel, CommitView, reversal_core};
 
 #[derive(Debug)]
@@ -150,10 +150,33 @@ fn read_pre_single_link<V: CommitView + ?Sized>(
         .map(|target| model.canonical_key(&target.key.target)))
 }
 
+fn stored_row<V: CommitView + ?Sized>(
+    (model, view): (CommitModel<'_, '_>, &V),
+    (stored_as, named): (&CanonicalKey, &FactKey),
+    held: &ObjectTypeName,
+    what: &str,
+) -> Result<RuntimeObject, CommitError<V::Error>> {
+    let stored = view
+        .object_values(stored_as.as_fact_key())
+        .map_err(CommitError::Host)?
+        .ok_or_else(|| CommitError::ReversalViolation {
+            key: named.clone(),
+            reason: format!("cannot read {what}"),
+        })?;
+    let normal = model.catalog.normalized_object_values(held, &stored);
+    normal
+        .map(|(values, _)| values)
+        .map_err(|error| CommitError::EffectiveValues {
+            key: named.clone(),
+            reason: error.to_string(),
+        })
+}
+
 pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
     commit: &'tx CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
     view: &V,
+    changed_owners: &RowOwners,
 ) -> Result<ReversalClosed<'tx>, CommitError<V::Error>> {
     let all_specs = model.catalog.reversals();
     if all_specs.is_empty() {
@@ -269,8 +292,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
         }
     }
 
-    let changed_owners = owners_of_changed_rows(commit, model, view)?;
-    for (owner, key) in &changed_owners {
+    for (owner, key) in changed_owners {
         let held = view
             .concrete(owner.as_fact_key())
             .map_err(CommitError::Host)?
@@ -305,23 +327,13 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
             None => (existed_before, pre_type.clone()),
         };
 
-        let pre_row = if let Some(held) = &pre_type {
-            let stored = view
-                .object_values(event_fk)
-                .map_err(CommitError::Host)?
-                .ok_or_else(|| CommitError::ReversalViolation {
-                    key: event_key.clone(),
-                    reason: "cannot read pre-state event values".to_owned(),
-                })?;
-            let normal = model.catalog.normalized_object_values(held, &stored);
-            let (normal, _) = normal.map_err(|error| CommitError::EffectiveValues {
-                key: event_key.clone(),
-                reason: error.to_string(),
-            })?;
-            Some(normal)
-        } else {
-            None
-        };
+        let pre_row = pre_type
+            .as_ref()
+            .map(|held| {
+                let what = "pre-state event values";
+                stored_row((model, view), (&event_canon, &event_key), held, what)
+            })
+            .transpose()?;
         let post_row = match write {
             Some(w) => match &w.mutation {
                 FactMutation::Put { values } => {
@@ -458,13 +470,13 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                         reason: "reversal target does not exist before commit".to_owned(),
                     });
                 }
-                let target_row = view
-                    .object_values(target_fk)
-                    .map_err(CommitError::Host)?
-                    .ok_or_else(|| CommitError::ReversalViolation {
-                        key: target_fk.clone(),
-                        reason: "cannot read pre-state values of reversal target".to_owned(),
-                    })?;
+                let target_type = view.concrete(target_fk).map_err(CommitError::Host)?;
+                let target_row = stored_row(
+                    (model, view),
+                    (target_canon, target_fk),
+                    target_type.as_ref().unwrap_or(&target_fk.object_type),
+                    "pre-state values of reversal target",
+                )?;
                 let tr =
                     read_bool(&target_row, spec.reversed_property.as_str()).map_err(|reason| {
                         CommitError::ReversalViolation {
@@ -588,18 +600,13 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
             None => (existed_before, pre_type.clone()),
         };
 
-        let pre_row = if existed_before {
-            Some(
-                view.object_values(parent_fk)
-                    .map_err(CommitError::Host)?
-                    .ok_or_else(|| CommitError::ReversalViolation {
-                        key: parent_key.clone(),
-                        reason: "cannot read pre-state parent values".to_owned(),
-                    })?,
-            )
-        } else {
-            None
-        };
+        let pre_row = pre_type
+            .as_ref()
+            .map(|held| {
+                let what = "pre-state parent values";
+                stored_row((model, view), (&parent_canon, &parent_key), held, what)
+            })
+            .transpose()?;
         let post_row = match write {
             Some(w) => match &w.mutation {
                 FactMutation::Put { values } => {

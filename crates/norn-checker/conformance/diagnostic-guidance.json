@@ -3080,6 +3080,10 @@
     "fix": "Grant Norn.edits(Object, \"field\") to a role in the domain's Norn.access policy, state roles that may use every action, or declare the field T.text. For a protected field, also give each role that edits it the marking in declassify and reveal."
   },
   {
+    "code": "v2.reversal.refused",
+    "fix": "Make the type immutable, or freeze every starting state of its lifecycle and every state it can reach from there; keep drafts in a type of their own, keep the record that holds the latest entry changeable, and state one reversal per type line."
+  },
+  {
     "code": "verification.analysis.advisory",
     "fix": "Inspect the named artifact and the evidence for the finding."
   },

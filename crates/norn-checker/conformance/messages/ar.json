@@ -3081,6 +3081,10 @@
       "message": "{$field}: دور ينبغي أن يحرر حقل T.prose هذا ليس لديه إذن بذلك، أو ينقصه حق يحتاج إليه التحرير",
       "review": "needs_review"
     },
+    "v2.reversal.refused": {
+      "message": "عقد العكس غير مستوفى: {$detail}",
+      "review": "needs_review"
+    },
     "verification.analysis.advisory": {
       "message": "نتيجة التحقق الساكن: {$detail}",
       "review": "needs_review"

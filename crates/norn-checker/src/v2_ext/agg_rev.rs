@@ -1247,11 +1247,12 @@ impl<'a> CheckIndex<'a> {
                 let mut stated = self.all_revs.iter();
                 stated.any(|(_, other)| other.event == above.name)
             });
-            if let Some(above) = above {
+            let changed = self.changed_in(&spec.event);
+            if let (Some(above), Some(at)) = (above, changed) {
                 out.push(diag(
-                    artifact,
+                    at,
                     format!("{SLOT}/reversal"),
-                    codes::CORE_ADMIT,
+                    codes::REVERSAL_REFUSED,
                     format!(
                         "{} already has the reversal of {} and cannot state another",
                         spec.event.as_str(),
@@ -1261,6 +1262,13 @@ impl<'a> CheckIndex<'a> {
             }
             self.check_one_reversal(artifact, spec, out);
         }
+    }
+
+    fn changed_in(&self, name: &ObjectTypeName) -> Option<&'a ArtifactEnvelope> {
+        let lineage = ancestry(name, &self.objects).into_iter();
+        let mut changed = lineage.filter(|held| self.candidate_objects.contains(&held.name));
+        let changed = changed.next()?;
+        self.object_artifacts.get(&changed.name).copied()
     }
 
     fn check_reversal_states(
@@ -1274,23 +1282,21 @@ impl<'a> CheckIndex<'a> {
         }
         let states = States::of(declared);
         let changes_shared = |(_, payload): &&(&'a ArtifactEnvelope, Value)| {
-            ["/interface", "/objectTypeExtension"]
+            ["/interface", "/objectTypeExtension", "/propertyTypes"]
                 .iter()
                 .any(|part| payload.pointer(part).is_some())
         };
         let shared = declared.get(candidate_start..).unwrap_or_default().iter();
         let shared = shared.filter(changes_shared).map(|(held, _)| *held).next();
-        for (artifact, spec) in &self.all_revs {
-            let is_new = self.candidate_objects.contains(&spec.event);
+        for (_, spec) in &self.all_revs {
+            let contract = self.changed_in(&spec.event);
             let chain = spec.chain.iter().map(|chain| &chain.parent);
             let tops = [&spec.event].into_iter().chain(chain);
             let types: BTreeSet<ObjectTypeName> = tops
                 .flat_map(|top| descendants(top, &self.objects))
                 .collect();
             for name in &types {
-                let own = self.object_artifacts.get(name).copied();
-                let own = own.filter(|_| self.candidate_objects.contains(name));
-                let Some(at) = own.or_else(|| is_new.then_some(*artifact)).or(shared) else {
+                let Some(at) = self.changed_in(name).or(contract).or(shared) else {
                     continue;
                 };
                 let lineage = ancestry(name, &self.objects);

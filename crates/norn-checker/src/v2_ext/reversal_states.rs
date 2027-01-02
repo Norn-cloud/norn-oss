@@ -82,27 +82,28 @@ impl States {
     ) -> Option<Diagnostic> {
         let never_changes = lineage.iter().any(|object| object.immutable);
         let (held, any) = self.lifecycles(name, objects);
-        let closed = never_changes || held.iter().any(stays_closed);
+        let never_opens = !held.is_empty() && held.iter().all(stays_closed);
+        let closes = never_changes || held.iter().any(stays_closed);
         let is_chain_parent = spec.chain.as_ref().is_some_and(|chain| {
             let mut above = lineage.iter();
             above.any(|object| object.name == chain.parent)
         });
-        let message = if is_chain_parent && closed {
+        let message = if is_chain_parent && closes {
             format!(
                 "{} can never change, so it cannot keep the latest {}",
                 name.as_str(),
                 spec.event.as_str()
             )
-        } else if !is_chain_parent && any && !closed {
+        } else if !is_chain_parent && any && !never_changes && !never_opens {
             format!(
-                "{} can be reversed, so a saved one must not change: make it immutable, or make every starting state of its lifecycle immutable with no way out to a state that isn't. Keep drafts in a type of their own",
+                "{} can be reversed, so a saved one must not change: make it immutable, or make every starting state of every lifecycle it has immutable with no way out to a state that isn't. Keep drafts in a type of their own",
                 name.as_str()
             )
         } else {
             return None;
         };
         Some(Diagnostic::artifact_error(
-            codes::CORE_ADMIT,
+            codes::REVERSAL_REFUSED,
             message,
             artifact,
             format!("{SLOT}/reversal"),

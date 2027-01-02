@@ -699,7 +699,9 @@ fn an_entry_is_undone_exactly(
         )
     };
     let corrected = correct(&mut h, "e1", "correct-before")?;
-    assert_eq!(corrected.is_ok(), !never_changes, "{case} {corrected:?}");
+    let why = corrected.err();
+    let expected = never_changes.then(|| "commit.immutable_object".to_owned());
+    assert_eq!(why, expected, "{case}");
     let input = json!({ "amount": amount, "currency": currency, "lines": [{ "amount": amount }] });
     let is_exact = amount == -10 && currency == "USD";
     for (reversal, fits) in [("r1", is_exact), ("r2", false)] {
@@ -717,7 +719,12 @@ fn an_entry_is_undone_exactly(
     if is_exact {
         for entry in ["e1", "r1"] {
             let corrected = correct(&mut h, entry, entry)?;
-            assert!(corrected.is_err(), "{case} {entry} {corrected:?}");
+            let expected = if never_changes {
+                "commit.immutable_object"
+            } else {
+                "commit.reversal_violation"
+            };
+            assert_eq!(corrected.err().as_deref(), Some(expected), "{case} {entry}");
         }
     }
     Ok(())

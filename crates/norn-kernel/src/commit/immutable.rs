@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use norn_ir::{Lifecycle, RuntimeObject, RuntimeValue};
 
 use super::change_core::{ChangeVerdict, Edge, FieldChange, Machine, decide_change};
-use super::row_owners::owners_of_changed_rows;
+use super::row_owners::{RowOwners, owners_of_changed_rows};
 use super::{CanonicalKey, ChangeRules, CommitModel, CommitView};
 use crate::cell_host::{CellCommit, CommitError, FactKey, FactMutation, FactVersion};
 use crate::decision_commit::TypeCatalog;
@@ -165,8 +165,9 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
     commit: &CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
     view: &V,
-) -> Result<(), CommitError<V::Error>> {
-    let mut relinked = owners_of_changed_rows(commit, model, view)?;
+) -> Result<RowOwners, CommitError<V::Error>> {
+    let owners = owners_of_changed_rows(commit, model, view)?;
+    let mut relinked = owners.clone();
     relinked.extend(commit.links.iter().map(|link| {
         let source = &link.key.source;
         (model.canonical_key(source), source.clone())
@@ -193,7 +194,7 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
     for (stored_as, key) in relinked {
         check_record((model, view), (&stored_as, &key), After::Same, true)?;
     }
-    Ok(())
+    Ok(owners)
 }
 
 #[derive(Clone, Copy)]
