@@ -2025,7 +2025,11 @@ impl AgentActor {
 
     async fn serve_home(&self, ctx: &Ctx<Self>, req: &mut Request) -> Result<Response> {
         let answer = match crate::actor::home_certificate(req).await {
-            Ok(certificate) => self.home.answer(ctx, certificate).await?,
+            Ok(certificate) => {
+                self.home
+                    .answer(ctx, certificate, |_from| std::future::ready(Ok(())))
+                    .await?
+            }
             Err(refused) => return Ok(*refused),
         };
         if let Standing::Main(main) = self.home.now().await.as_ref() {

@@ -19,6 +19,9 @@ mod companion;
 mod declared_members;
 #[path = "../tests/exact_values.rs"]
 mod exact_values;
+#[cfg(feature = "native")]
+#[path = "../tests/external_work.rs"]
+mod external_work;
 #[path = "../tests/fork_reopen.rs"]
 mod fork_reopen;
 #[path = "../tests/held_texts.rs"]

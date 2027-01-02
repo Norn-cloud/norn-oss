@@ -8,10 +8,11 @@ use serde::Serialize;
 
 use super::outbox::{OperationKey, OutboxState, Queue};
 pub use types::{
-    ApplyStatus, CompensationStatus, DispatchProof, GenerationFenceState, GenerationKey,
-    GenerationLifecycle, GenerationRecord, HeadProjection, OutboxDigest, OutboxLedgerRefusal,
-    OutboxRecord, OutboxRecordKind, OutcomeEvidence, OutcomeSource, ProviderDedupContract,
-    ReconciliationDecision, ReconciliationEntry, RecordedOutcome, ReissueAuthorization,
+    ApplyStatus, ClaimClosure, CompensationStatus, DispatchProof, GenerationFenceState,
+    GenerationKey, GenerationLifecycle, GenerationRecord, HeadProjection, OutboxDigest,
+    OutboxLedgerRefusal, OutboxRecord, OutboxRecordKind, OutcomeEvidence, OutcomeSource,
+    ProviderDedupContract, ReconciliationDecision, ReconciliationEntry, RecordedOutcome,
+    ReissueAuthorization,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -131,7 +132,10 @@ impl OperationLedger {
         matches!(
             self.compensation,
             Some(CompensationStatus::Compensated { .. })
-        ) || self.active.consumed_commit_seq().is_some()
+        ) || matches!(
+            self.active.lifecycle,
+            GenerationLifecycle::Consumed { .. } | GenerationLifecycle::Withdrawn { .. }
+        )
     }
 
     #[must_use]
@@ -152,6 +156,9 @@ impl OperationLedger {
                 } => OutboxState::Consumed {
                     commit_seq: consumed_commit_seq,
                 },
+                GenerationLifecycle::Withdrawn { commit_seq } => {
+                    OutboxState::Withdrawn { commit_seq }
+                }
                 GenerationLifecycle::Requested
                 | GenerationLifecycle::Dispatched { .. }
                 | GenerationLifecycle::OutcomeUnknown { .. }
@@ -182,6 +189,9 @@ impl OperationLedger {
                             } => OutboxState::Consumed {
                                 commit_seq: consumed_commit_seq,
                             },
+                            GenerationLifecycle::Withdrawn { commit_seq } => {
+                                OutboxState::Withdrawn { commit_seq }
+                            }
                         }
                     }
                 }
@@ -263,6 +273,7 @@ impl OperationLedger {
                 commit_seq,
             ),
             OutboxRecordKind::CrashObserved => self.apply_active_crash(record.generation),
+            OutboxRecordKind::ClaimClosed { .. } => self.apply_claim_closed(record.generation),
             OutboxRecordKind::RestoreFenced { commit_seq } => {
                 self.apply_restore_fenced(record.generation, commit_seq)
             }
@@ -281,6 +292,10 @@ impl OperationLedger {
 
     fn apply_prior(&mut self, record: &OutboxRecord) -> Result<ApplyStatus, OutboxLedgerRefusal> {
         match record.kind {
+            OutboxRecordKind::Outcome {
+                evidence: OutcomeEvidence::DispatchProof { .. },
+                ..
+            } if self.queue == Queue::External => Err(OutboxLedgerRefusal::ClaimClosed),
             OutboxRecordKind::Outcome {
                 evidence: OutcomeEvidence::DispatchProof { proof },
                 ok,
@@ -314,6 +329,7 @@ impl OperationLedger {
             }
             OutboxRecordKind::Requested { .. }
             | OutboxRecordKind::Dispatched { .. }
+            | OutboxRecordKind::ClaimClosed { .. }
             | OutboxRecordKind::Outcome {
                 evidence: OutcomeEvidence::Resolved,
                 ..
@@ -322,7 +338,8 @@ impl OperationLedger {
             | OutboxRecordKind::Reconciliation {
                 decision:
                     ReconciliationDecision::AuthorizeReissue { .. }
-                    | ReconciliationDecision::RequireCompensation,
+                    | ReconciliationDecision::RequireCompensation
+                    | ReconciliationDecision::NotDispatched,
                 ..
             }
             | OutboxRecordKind::Consumed { .. } => {
@@ -368,6 +385,23 @@ impl OperationLedger {
                 from_generation: self.active.generation,
                 next_generation: generation,
             });
+        if self.queue == Queue::External {
+            if !authorized {
+                return Err(
+                    OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation {
+                        generation: self.active.generation,
+                    },
+                );
+            }
+            if payload_digest != self.active.payload_digest
+                || dedup_contract != self.active.dedup_contract
+            {
+                return Err(OutboxLedgerRefusal::PayloadDiverged);
+            }
+            if self.active.outcome().is_some() {
+                return Err(OutboxLedgerRefusal::NotPending);
+            }
+        }
         if let Some(fenced_at) = self.active_fence() {
             if !authorized || generation <= fenced_at {
                 return Err(OutboxLedgerRefusal::Fenced { fenced_at });
@@ -421,6 +455,14 @@ impl OperationLedger {
         if let Some(fenced_at) = self.active_fence() {
             return Err(OutboxLedgerRefusal::Fenced { fenced_at });
         }
+        if self.queue == Queue::External
+            && self
+                .prior_generations
+                .values()
+                .any(|prior| prior.outcome().is_some_and(|outcome| outcome.ok))
+        {
+            return Err(OutboxLedgerRefusal::NotPending);
+        }
         match self.active.lifecycle {
             GenerationLifecycle::Requested => {
                 self.active.lifecycle = GenerationLifecycle::Dispatched {
@@ -441,9 +483,8 @@ impl OperationLedger {
                 dispatch: Some(_), ..
             } => Err(OutboxLedgerRefusal::AlreadyClaimed),
             GenerationLifecycle::Resolved { dispatch: None, .. }
-            | GenerationLifecycle::Consumed { dispatch: None, .. } => {
-                Err(OutboxLedgerRefusal::NotPending)
-            }
+            | GenerationLifecycle::Consumed { dispatch: None, .. }
+            | GenerationLifecycle::Withdrawn { .. } => Err(OutboxLedgerRefusal::NotPending),
         }
     }
 
@@ -463,6 +504,14 @@ impl OperationLedger {
         }
         if let Some(fenced_at) = self.active_fence() {
             return Err(OutboxLedgerRefusal::Fenced { fenced_at });
+        }
+        if self.queue == Queue::External {
+            if evidence == OutcomeEvidence::Resolved {
+                return Err(OutboxLedgerRefusal::NotPending);
+            }
+            if self.active.is_outcome_unknown() {
+                return Err(OutboxLedgerRefusal::ClaimClosed);
+            }
         }
         match evidence {
             OutcomeEvidence::DispatchProof { proof } => {
@@ -548,9 +597,11 @@ impl OperationLedger {
         let Some(gen_rec) = self.prior_generations.get_mut(&generation) else {
             return Err(OutboxLedgerRefusal::UnknownGeneration);
         };
-        let Some(dispatch) = gen_rec.dispatch() else {
+        let dispatch = gen_rec.dispatch();
+        let maybe_sent = self.queue == Queue::External && gen_rec.fenced_commit_seq().is_some();
+        if dispatch.is_none() && !maybe_sent {
             return Err(OutboxLedgerRefusal::NotPending);
-        };
+        }
         if let Some(existing) = gen_rec.outcome() {
             if existing.ok != ok || existing.outcome_digest != outcome_digest {
                 return Err(OutboxLedgerRefusal::OutcomeDiverged);
@@ -560,7 +611,7 @@ impl OperationLedger {
             }
         } else {
             gen_rec.lifecycle = GenerationLifecycle::Resolved {
-                dispatch: Some(dispatch),
+                dispatch,
                 outcome: RecordedOutcome {
                     source: OutcomeSource::Reconciliation,
                     ok,
@@ -578,6 +629,9 @@ impl OperationLedger {
     }
 
     fn apply_prior_crash(&mut self, generation: u64) -> Result<ApplyStatus, OutboxLedgerRefusal> {
+        if self.queue == Queue::External {
+            return Err(OutboxLedgerRefusal::NotPending);
+        }
         let Some(gen_rec) = self.prior_generations.get_mut(&generation) else {
             return Err(OutboxLedgerRefusal::UnknownGeneration);
         };
@@ -589,14 +643,15 @@ impl OperationLedger {
             GenerationLifecycle::OutcomeUnknown { .. } => Ok(ApplyStatus::IdempotentDuplicate),
             GenerationLifecycle::Requested
             | GenerationLifecycle::Resolved { .. }
-            | GenerationLifecycle::Consumed { .. } => Err(OutboxLedgerRefusal::StaleGeneration),
+            | GenerationLifecycle::Consumed { .. }
+            | GenerationLifecycle::Withdrawn { .. } => Err(OutboxLedgerRefusal::StaleGeneration),
         }
     }
 
-    const fn apply_active_crash(
-        &mut self,
-        generation: u64,
-    ) -> Result<ApplyStatus, OutboxLedgerRefusal> {
+    fn apply_active_crash(&mut self, generation: u64) -> Result<ApplyStatus, OutboxLedgerRefusal> {
+        if self.queue == Queue::External {
+            return Err(OutboxLedgerRefusal::NotPending);
+        }
         if generation != self.active.generation {
             return Err(OutboxLedgerRefusal::UnknownGeneration);
         }
@@ -608,8 +663,60 @@ impl OperationLedger {
             GenerationLifecycle::Requested
             | GenerationLifecycle::OutcomeUnknown { .. }
             | GenerationLifecycle::Resolved { .. }
-            | GenerationLifecycle::Consumed { .. } => Ok(ApplyStatus::IdempotentDuplicate),
+            | GenerationLifecycle::Consumed { .. }
+            | GenerationLifecycle::Withdrawn { .. } => Ok(ApplyStatus::IdempotentDuplicate),
         }
+    }
+
+    fn apply_claim_closed(&mut self, generation: u64) -> Result<ApplyStatus, OutboxLedgerRefusal> {
+        if generation != self.active.generation {
+            return Err(OutboxLedgerRefusal::UnknownGeneration);
+        }
+        if self.queue != Queue::External || self.compensation.is_some() {
+            return Err(OutboxLedgerRefusal::NotPending);
+        }
+        if let Some(fenced_at) = self.active_fence() {
+            return Err(OutboxLedgerRefusal::Fenced { fenced_at });
+        }
+        match self.active.lifecycle {
+            GenerationLifecycle::Dispatched { proof } => {
+                self.active.lifecycle = GenerationLifecycle::OutcomeUnknown { proof };
+                Ok(ApplyStatus::Applied)
+            }
+            GenerationLifecycle::OutcomeUnknown { .. } => Ok(ApplyStatus::IdempotentDuplicate),
+            GenerationLifecycle::Requested
+            | GenerationLifecycle::Resolved { .. }
+            | GenerationLifecycle::Consumed { .. }
+            | GenerationLifecycle::Withdrawn { .. } => Err(OutboxLedgerRefusal::NotPending),
+        }
+    }
+
+    fn apply_not_dispatched(
+        &mut self,
+        commit_seq: u64,
+    ) -> Result<ApplyStatus, OutboxLedgerRefusal> {
+        if let Some(fenced_at) = self.active_fence() {
+            return Err(OutboxLedgerRefusal::Fenced { fenced_at });
+        }
+        if self.queue == Queue::Parked || self.active.lifecycle != GenerationLifecycle::Requested {
+            return Err(OutboxLedgerRefusal::NotPending);
+        }
+        if let Some(unsettled) = self.prior_generations.values().find(|prior| {
+            prior.outcome().is_none()
+                && (prior.dispatch().is_some() || prior.fenced_commit_seq().is_some())
+        }) {
+            return Err(
+                OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation {
+                    generation: unsettled.generation,
+                },
+            );
+        }
+        self.active.lifecycle = GenerationLifecycle::Withdrawn { commit_seq };
+        self.active.reconciliations.push(ReconciliationEntry {
+            decision: ReconciliationDecision::NotDispatched,
+            commit_seq,
+        });
+        Ok(ApplyStatus::Applied)
     }
 
     fn apply_restore_fenced(
@@ -645,16 +752,8 @@ impl OperationLedger {
             return Err(OutboxLedgerRefusal::NotPending);
         }
         let active_fence = self.active_fence();
-        if active_fence.is_none() && !self.active.is_ambiguous_dispatch() {
-            return Err(OutboxLedgerRefusal::NotPending);
-        }
-        if let Some(fenced_at) = active_fence
-            && self
-                .active
-                .fenced_commit_seq()
-                .is_some_and(|fence_seq| commit_seq <= fence_seq)
-        {
-            return Err(OutboxLedgerRefusal::Fenced { fenced_at });
+        if decision != ReconciliationDecision::NotDispatched {
+            self.may_decide(active_fence, commit_seq)?;
         }
 
         match decision {
@@ -688,6 +787,11 @@ impl OperationLedger {
                 if next_generation <= self.active.generation {
                     return Err(OutboxLedgerRefusal::StaleGeneration);
                 }
+                if self.queue == Queue::External
+                    && generation.checked_add(1) != Some(next_generation)
+                {
+                    return Err(OutboxLedgerRefusal::UnknownGeneration);
+                }
                 if let Some(fenced_at) = active_fence
                     && next_generation <= fenced_at
                 {
@@ -714,7 +818,33 @@ impl OperationLedger {
                 });
                 Ok(ApplyStatus::Applied)
             }
+            ReconciliationDecision::NotDispatched => self.apply_not_dispatched(commit_seq),
         }
+    }
+
+    fn may_decide(
+        &self,
+        active_fence: Option<u64>,
+        commit_seq: u64,
+    ) -> Result<(), OutboxLedgerRefusal> {
+        if active_fence.is_none() && !self.active.is_ambiguous_dispatch() {
+            return Err(OutboxLedgerRefusal::NotPending);
+        }
+        if self.queue == Queue::External
+            && active_fence.is_none()
+            && !self.active.is_outcome_unknown()
+        {
+            return Err(OutboxLedgerRefusal::ClaimOpen);
+        }
+        if let Some(fenced_at) = active_fence
+            && self
+                .active
+                .fenced_commit_seq()
+                .is_some_and(|fence_seq| commit_seq <= fence_seq)
+        {
+            return Err(OutboxLedgerRefusal::Fenced { fenced_at });
+        }
+        Ok(())
     }
 
     fn apply_compensation(

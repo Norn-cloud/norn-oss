@@ -79,6 +79,7 @@ thread_local! {
     static EARLIER_LINK_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLIER_LINK_MARKINGS: Cell<bool> = const { Cell::new(false) };
     static EARLIER_GUEST_RECORDS: Cell<bool> = const { Cell::new(false) };
+    static EARLIER_QUEUES: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Switched {
@@ -107,6 +108,15 @@ pub(crate) fn earlier_guest_records() -> bool {
 
 pub(crate) fn with_earlier_guest_records<T>(write: impl FnOnce() -> T) -> T {
     let _switched = Switched::to(&EARLIER_GUEST_RECORDS, true);
+    write()
+}
+
+pub(crate) fn earlier_queues() -> bool {
+    EARLIER_QUEUES.with(Cell::get)
+}
+
+pub(crate) fn with_earlier_queues<T>(write: impl FnOnce() -> T) -> T {
+    let _switched = Switched::to(&EARLIER_QUEUES, true);
     write()
 }
 

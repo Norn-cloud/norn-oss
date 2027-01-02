@@ -10,6 +10,7 @@ pub use super::outbox_ledger as ledger;
 pub enum Queue {
     Fifo,
     Parked,
+    External,
 }
 
 impl Queue {
@@ -18,6 +19,7 @@ impl Queue {
         match self {
             Self::Fifo => "fifo",
             Self::Parked => "parked",
+            Self::External => "external",
         }
     }
 
@@ -26,6 +28,7 @@ impl Queue {
         match text {
             "fifo" => Some(Self::Fifo),
             "parked" => Some(Self::Parked),
+            "external" => Some(Self::External),
             _other => None,
         }
     }
@@ -42,6 +45,7 @@ pub enum OutboxState {
     ReconciliationRequired { fenced_at: u64 },
     CompensationPending { attempts: u32 },
     Compensated,
+    Withdrawn { commit_seq: u64 },
     Consumed { commit_seq: u64 },
 }
 
@@ -49,7 +53,7 @@ impl OutboxState {
     #[must_use]
     pub const fn is_terminal(self) -> bool {
         match self {
-            Self::Compensated | Self::Consumed { .. } => true,
+            Self::Compensated | Self::Withdrawn { .. } | Self::Consumed { .. } => true,
             Self::Requested
             | Self::Dispatched { .. }
             | Self::Succeeded
@@ -70,6 +74,7 @@ impl OutboxState {
             | Self::ReconciliationRequired { .. }
             | Self::CompensationPending { .. }
             | Self::Compensated
+            | Self::Withdrawn { .. }
             | Self::Consumed { .. } => false,
         }
     }
@@ -165,6 +170,7 @@ const fn reissue(
         }
         OutboxState::CompensationPending { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
     }
 }
@@ -196,6 +202,7 @@ const fn claim(
         | OutboxState::OutcomeUnknown { .. }
         | OutboxState::CompensationPending { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
     }
 }
@@ -235,6 +242,7 @@ const fn record(
         | OutboxState::Failed
         | OutboxState::CompensationPending { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
     }
 }
@@ -262,6 +270,7 @@ const fn resolve(
         | OutboxState::OutcomeUnknown { .. }
         | OutboxState::CompensationPending { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
     }
 }
@@ -276,6 +285,7 @@ const fn crash_seen(state: OutboxState) -> OutboxState {
         | OutboxState::ReconciliationRequired { .. }
         | OutboxState::CompensationPending { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => state,
     }
 }
@@ -302,6 +312,7 @@ const fn restored(
         )),
         OutboxState::CompensationPending { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => Ok((state, generation)),
     }
 }
@@ -328,6 +339,7 @@ const fn reconciled(
         | OutboxState::OutcomeUnknown { .. }
         | OutboxState::CompensationPending { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
     }
 }
@@ -346,6 +358,7 @@ const fn compensation(
         | OutboxState::Failed
         | OutboxState::OutcomeUnknown { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => return Err(OutboxRefusal::NotPending),
     };
     if ok {
@@ -377,6 +390,7 @@ const fn consume(
         | OutboxState::OutcomeUnknown { .. }
         | OutboxState::CompensationPending { .. }
         | OutboxState::Compensated
+        | OutboxState::Withdrawn { .. }
         | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
     }
 }
@@ -448,6 +462,7 @@ mod tests {
                 S::OutcomeUnknown { generation: g },
                 S::ReconciliationRequired { fenced_at: g },
                 S::Consumed { commit_seq: g },
+                S::Withdrawn { commit_seq: g },
             ]);
         }
         states
@@ -523,6 +538,7 @@ mod tests {
             | OutboxState::Failed
             | OutboxState::CompensationPending { .. }
             | OutboxState::Compensated
+            | OutboxState::Withdrawn { .. }
             | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
         }
     }
@@ -554,6 +570,7 @@ mod tests {
             | OutboxState::OutcomeUnknown { .. }
             | OutboxState::CompensationPending { .. }
             | OutboxState::Compensated
+            | OutboxState::Withdrawn { .. }
             | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
         }
     }
@@ -579,6 +596,7 @@ mod tests {
             | OutboxState::OutcomeUnknown { .. }
             | OutboxState::CompensationPending { .. }
             | OutboxState::Compensated
+            | OutboxState::Withdrawn { .. }
             | OutboxState::Consumed { .. } => Err(OutboxRefusal::NotPending),
         }
     }
@@ -598,7 +616,9 @@ mod tests {
                         checked = checked.saturating_add(1);
                         let terminal = matches!(
                             state,
-                            OutboxState::Compensated | OutboxState::Consumed { .. }
+                            OutboxState::Compensated
+                                | OutboxState::Withdrawn { .. }
+                                | OutboxState::Consumed { .. }
                         );
                         assert_eq!(state.is_terminal(), terminal, "{state:?}");
                         assert_eq!(

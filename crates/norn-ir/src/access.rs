@@ -12,7 +12,25 @@ pub const REVEAL_ACTION: &str = "norn.reveal";
 pub const AUDIT_ACTION: &str = "norn.audit";
 pub const AUDIT_RESOURCE: &str = "norn.Activity";
 pub const DECLASSIFY_ACTION: &str = "norn.declassify";
+pub const CONNECTOR_RESOURCE: &str = "norn.Connector";
 pub const MARKING_RESOURCE_TYPE: &str = "norn.Marking";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectorDuty {
+    Serve,
+    Settle,
+}
+
+#[must_use]
+pub fn connector_duty(action: &str) -> Option<(ConnectorDuty, &str)> {
+    [
+        ("norn.serve:", ConnectorDuty::Serve),
+        ("norn.settle:", ConnectorDuty::Settle),
+    ]
+    .into_iter()
+    .find_map(|(prefix, duty)| Some((duty, action.strip_prefix(prefix)?)))
+    .filter(|(_, connector)| !connector.is_empty())
+}
 
 fn decode_policy_marking_rules(
     artifact: &crate::ArtifactEnvelope,

@@ -71,8 +71,8 @@ use crate::codec::{canonical_json, hash_json};
 use crate::engine::NativeEngine;
 use crate::engine::{DefaultEngine, SqlEngine, SqlValue, params};
 use crate::engine_release::{
-    JOINED_MARKINGS_VERSION, KEPT_VALUES_VERSION, LINK_ORDER_VERSION, MEMBERSHIP_VERSION,
-    OPENED_REPORTS_VERSION, RESULT_SOURCES_VERSION,
+    EXTERNAL_WORK_VERSION, JOINED_MARKINGS_VERSION, KEPT_VALUES_VERSION, LINK_ORDER_VERSION,
+    MEMBERSHIP_VERSION, OPENED_REPORTS_VERSION, RESULT_SOURCES_VERSION,
 };
 use crate::error::CellError;
 use crate::export_journal;
@@ -86,7 +86,7 @@ use crate::system::{
     INBOX, LEGACY_STORE_FORMAT, MARKING_ADOPTION_META, MARKING_CURRENT, MARKING_VERSION, META,
     STORE_FORMAT,
 };
-use crate::write::Writer;
+use crate::write::{OutsideWork, Writer};
 
 pub const MAIN_WORLD: &str = "main";
 pub const DEFAULT_CACHE_KIB: u32 = 2_000;
@@ -327,6 +327,7 @@ store_enum! {
         RecordLateOutcome { command_id: String, proof: norn_kernel::world::outbox_ledger::DispatchProof, ok: bool, outcome: Value },
         Schedule { timer: TimerEntry },
         CancelTimer { timer_id: String },
+        External { change: crate::external_work::ExternalChange },
     }
 }
 
@@ -2118,6 +2119,7 @@ impl<E: SqlEngine> HostStore<E> {
                     | EffectRow::ReconcileOutbox { .. }
                     | EffectRow::RecordCompensation { .. }
                     | EffectRow::RecordLateOutcome { .. }
+                    | EffectRow::External { .. }
             )
         }) {
             self.refuse_perform_in_fork()?;
@@ -2387,9 +2389,16 @@ impl<E: SqlEngine> HostStore<E> {
                 let mut writer = Writer::new(&self.conn, saving_model, permit)
                     .with_verified_receipts(&tx_verified_receipts)
                     .with_joined_markings(&joined_markings);
+                #[cfg(test)]
+                if crate::test_door::earlier_queues() {
+                    writer.outside = OutsideWork::NotServed;
+                }
                 let effective_batch = writer.batch();
                 if let CommitOrigin::Retained(record) = origin {
                     writer.recorded = Some(&record.receipt.body.written);
+                    if record.storage_version.effective() < EXTERNAL_WORK_VERSION {
+                        writer.outside = OutsideWork::NotServed;
+                    }
                 }
                 let install_record = if let (Some(install), Some(mut record)) = (installation.as_ref(), install_record) {
                     record.installed.commit_seq = commit_seq;
@@ -2497,6 +2506,9 @@ impl<E: SqlEngine> HostStore<E> {
                 if writer.keeps_values {
                     crate::engine_release::raise_stamp(&self.conn, KEPT_VALUES_VERSION)?;
                 }
+                if writer.outside == OutsideWork::Used {
+                    crate::engine_release::raise_stamp(&self.conn, EXTERNAL_WORK_VERSION)?;
+                }
                 let record_storage_version = match origin {
                     CommitOrigin::Retained(r) => r.storage_version.as_option(),
                     CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => {
@@ -2507,6 +2519,7 @@ impl<E: SqlEngine> HostStore<E> {
                             (names_sources, RESULT_SOURCES_VERSION),
                             (installs_membership, MEMBERSHIP_VERSION),
                             (writer.keeps_values, KEPT_VALUES_VERSION),
+                            (writer.outside == OutsideWork::Used, EXTERNAL_WORK_VERSION),
                         ]))
                     }
                 };

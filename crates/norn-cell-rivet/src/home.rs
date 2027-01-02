@@ -338,7 +338,7 @@ pub fn written(value: &impl Serialize) -> Result<String> {
     Ok(text)
 }
 
-async fn has_table<A: Actor>(ctx: &Ctx<A>, name: &str) -> Result<bool> {
+pub(crate) async fn has_table<A: Actor>(ctx: &Ctx<A>, name: &str) -> Result<bool> {
     let found = rows(
         ctx,
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -529,10 +529,11 @@ impl Home {
         Ok(found)
     }
 
-    pub(crate) async fn answer<A: Actor>(
+    pub(crate) async fn answer<A: Actor, F: Future<Output = Result<()>> + Send>(
         &self,
         ctx: &Ctx<A>,
         offered: Option<&[u8]>,
+        restored: impl FnOnce(String) -> F + Send,
     ) -> Result<Option<HomeProbe>> {
         let mut held = self.0.write().await;
         let (place, mut stored) = (place(ctx), stored(ctx).await?);
@@ -541,6 +542,9 @@ impl Home {
             let Some(taken) = accepted(trust(), &place, &stored, chain, enforced(), raw) else {
                 return Ok(None);
             };
+            if let Some(from) = restored_from(raw) {
+                restored(from).await?;
+            }
             keep(ctx, "certificate", &taken).await?;
             stored.certificate = Some(taken);
         }
@@ -595,6 +599,12 @@ fn standing(facts: Facts) -> Standing {
         Seat::Preview => Standing::Preview,
         Seat::Refused => Standing::Refused,
     }
+}
+
+fn restored_from(raw: &[u8]) -> Option<String> {
+    let order = serde_json::from_slice::<HomeMove>(raw).ok()?;
+    let moved = order.replaces.deployment != order.certificate.deployment;
+    (moved && order.certificate.world.is_none()).then_some(order.replaces.deployment)
 }
 
 fn offer(

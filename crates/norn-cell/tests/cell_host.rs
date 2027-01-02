@@ -494,6 +494,7 @@ impl<const R: bool, S: LawEngine, const N: bool, const M: u8> SimulatedCell
             }
             state @ (OutboxState::CompensationPending { .. }
             | OutboxState::Compensated
+            | OutboxState::Withdrawn { .. }
             | OutboxState::Consumed { .. }
             | OutboxState::ReconciliationRequired { .. }) => Err(format!(
                 "unexpected pending command {id} in state {state:?}"
