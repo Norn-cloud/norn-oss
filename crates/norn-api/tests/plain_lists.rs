@@ -286,8 +286,10 @@ fn without_cursor((page, noted): Answer) -> Answer {
 }
 
 fn sizes(asked: &[Statement]) -> Vec<(&str, usize)> {
-    let size = |(sql, _, rows): &Statement| (sql.as_str(), *rows);
-    asked.iter().map(size).collect()
+    asked
+        .iter()
+        .map(|(sql, _, rows)| (sql.as_str(), *rows))
+        .collect()
 }
 
 fn no_marked_value_is_read(
