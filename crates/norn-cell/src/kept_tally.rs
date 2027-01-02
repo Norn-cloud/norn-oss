@@ -53,7 +53,6 @@ pub(crate) struct Buckets {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Kept {
-    pub(crate) examined: u64,
     groups: BTreeMap<Arc<RecordGroup>, Option<Arc<Buckets>>>,
     size: usize,
     room: usize,
@@ -308,7 +307,6 @@ impl Buckets {
 impl Kept {
     const fn within(room: usize) -> Self {
         Self {
-            examined: 0,
             groups: BTreeMap::new(),
             size: 0,
             room,
@@ -443,12 +441,9 @@ impl Root {
             }
             let kept = Arc::make_mut(kept);
             let place = |seen: Option<&Seen>| seen.and_then(|seen| plan.place(seen));
-            kept.examined = kept
-                .examined
-                .checked_sub(u64::from(before.is_some()))
-                .and_then(|others| others.checked_add(u64::from(after.is_some())))
-                .filter(|_| kept.write(plan, place(before).as_ref(), place(after).as_ref()))
-                .ok_or(CellError::OutOfRange("kept total"))?;
+            if !kept.write(plan, place(before).as_ref(), place(after).as_ref()) {
+                return Err(CellError::OutOfRange("kept total"));
+            }
         }
         Ok(())
     }

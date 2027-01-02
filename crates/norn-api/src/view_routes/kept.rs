@@ -177,15 +177,15 @@ pub(super) fn read_kept<E: SqlEngine>(
     if tally.rows().is_empty() {
         return Ok(None);
     }
-    let examined =
-        usize::try_from(tally.examined()).map_err(|_error| pages::aggregate_bound_exceeded())?;
     let mut budget = pages::Budget::within(reading.host.scanned_records);
-    budget.charge_records(examined)?;
     for (row, (values, _)) in tally.rows().iter().enumerate() {
         let records = tally
             .total(None, &BTreeSet::from([row]))
             .ok_or_else(|| Refusal::host("a missing kept total"))?
             .records;
+        budget.charge_records(
+            usize::try_from(records).map_err(|_error| pages::aggregate_bound_exceeded())?,
+        )?;
         budget.charge_kept(values, plan.sums.keys(), records)?;
     }
     let rows = tally

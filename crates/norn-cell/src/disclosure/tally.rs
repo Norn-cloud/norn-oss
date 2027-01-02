@@ -11,18 +11,12 @@ use crate::{CellError, HostStore};
 pub struct PermittedTally {
     rows: Vec<(RuntimeObject, ReadMarkings)>,
     lists: Lists,
-    examined: u64,
 }
 
 impl PermittedTally {
     #[must_use]
     pub fn rows(&self) -> &[(RuntimeObject, ReadMarkings)] {
         &self.rows
-    }
-
-    #[must_use]
-    pub const fn examined(&self) -> u64 {
-        self.examined
     }
 
     #[must_use]
@@ -81,11 +75,7 @@ impl<E: SqlEngine> HostStore<E> {
                     (bucket.values.clone(), markings)
                 }));
             }
-            Ok(Some(PermittedTally {
-                rows,
-                lists,
-                examined: kept.examined,
-            }))
+            Ok(Some(PermittedTally { rows, lists }))
         })
     }
 }

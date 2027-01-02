@@ -60,10 +60,68 @@ impl<'a> PageScan<'a> {
     }
 }
 
+const HELD_ROWS: usize = (MAX_QUERY_SCAN / SCAN_BATCH - 1) * SCAN_BATCH;
+
+pub(super) struct Parts<T> {
+    held: usize,
+    started: bool,
+    rest: Vec<T>,
+}
+
+impl<T: Clone> Parts<T> {
+    pub(super) const fn new(grouped: bool) -> Self {
+        Self {
+            held: if grouped { SCAN_BATCH } else { HELD_ROWS },
+            started: false,
+            rest: Vec::new(),
+        }
+    }
+
+    pub(super) const fn started(&self) -> bool {
+        self.started
+    }
+
+    pub(super) fn add<E>(
+        &mut self,
+        rows: &[T],
+        last: bool,
+        mut take: impl FnMut(&[T]) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let mut left = rows;
+        if !self.started {
+            let Some((first, others)) = rows.split_at_checked(self.held) else {
+                return Ok(false);
+            };
+            self.started = true;
+            take(first)?;
+            left = others;
+        }
+        let joined;
+        if !self.rest.is_empty() {
+            self.rest.extend_from_slice(left);
+            if !last && self.rest.len() < SCAN_BATCH {
+                return Ok(true);
+            }
+            joined = std::mem::take(&mut self.rest);
+            left = &joined;
+        }
+        while let Some((part, others)) = left.split_at_checked(SCAN_BATCH) {
+            take(part)?;
+            left = others;
+        }
+        if last && !left.is_empty() {
+            take(left)?;
+        } else {
+            self.rest = left.to_vec();
+        }
+        Ok(true)
+    }
+}
+
 const WIDEST_SUM: usize = norn_cell::AMOUNT_BYTES + 8;
 
 pub(super) struct Budget {
-    examined: usize,
+    records: usize,
     record_limit: u32,
     bytes: u64,
 }
@@ -72,7 +130,7 @@ impl Budget {
     pub(super) fn new() -> Self {
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().question_limits();
         Self {
-            examined: 0,
+            records: 0,
             record_limit: limits.max_scanned_records,
             bytes: limits.max_scanned_bytes,
         }
@@ -86,20 +144,15 @@ impl Budget {
     }
 
     pub(super) fn charge_records(&mut self, count: usize) -> Result<(), Refusal> {
-        self.examined = self
-            .examined
+        self.records = self
+            .records
             .checked_add(count)
             .ok_or_else(aggregate_bound_exceeded)?;
-        if u32::try_from(self.examined).is_ok_and(|total| total <= self.record_limit) {
+        if u32::try_from(self.records).is_ok_and(|total| total <= self.record_limit) {
             Ok(())
         } else {
             Err(aggregate_bound_exceeded())
         }
-    }
-
-    pub(super) fn cacheable_scan(&self, grouped: bool, batch: usize) -> bool {
-        batch < SCAN_BATCH
-            || (!grouped && self.examined.saturating_add(SCAN_BATCH) <= MAX_QUERY_SCAN)
     }
 
     pub(super) fn charge_kept<'b>(
@@ -455,7 +508,7 @@ impl Labels {
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, CoreType, LabelSet};
+    use super::{Budget, CoreType, HELD_ROWS, LabelSet, MAX_QUERY_SCAN, Parts, SCAN_BATCH};
     use hegel::generators as gs;
     use norn_ir::{RuntimeObject, RuntimeValue};
     use serde_json::json;
@@ -496,20 +549,49 @@ mod tests {
         assert!(refused.is_err_and(|refusal| refusal.status == 413));
     }
 
-    #[test]
-    fn cache_window_and_scan_limit_count_examined_records_even_without_disclosed_rows()
-    -> Result<(), String> {
-        use super::SCAN_BATCH;
-        let mut budget = Budget::new();
-        for page in 1..=390 {
-            budget.charge_records(SCAN_BATCH).map_err(|e| e.code)?;
-            assert_eq!(budget.cacheable_scan(false, SCAN_BATCH), page < 39);
-            assert!(!budget.cacheable_scan(true, SCAN_BATCH));
+    fn parts(grouped: bool, pages: &[usize]) -> (Vec<Vec<usize>>, Vec<usize>) {
+        let (mut parts, mut taken) = (Parts::new(grouped), Vec::new());
+        let (mut rows, mut next) = (Vec::new(), 0_usize);
+        for (page, shown) in pages.iter().enumerate() {
+            let end = next.saturating_add(*shown);
+            rows.extend(next..end);
+            next = end;
+            assert!(rows.len() <= MAX_QUERY_SCAN);
+            let last = page.saturating_add(1) == pages.len();
+            let added = parts.add(&rows, last, |part| {
+                taken.push(part.to_vec());
+                Ok::<_, std::convert::Infallible>(())
+            });
+            assert_eq!(added, Ok(parts.started()));
+            if parts.started() {
+                rows.clear();
+            }
         }
-        budget.charge_records(160).map_err(|e| e.code)?;
-        assert_eq!(budget.examined, 100_000);
-        assert!(budget.charge_records(1).is_err_and(|e| e.status == 413));
-        Ok(())
+        (taken, rows)
+    }
+
+    #[hegel::test(crate::hegel_cases(128))]
+    fn rows_are_divided_by_their_number_alone(tc: hegel::TestCase) {
+        let grouped = tc.draw(gs::booleans());
+        let pages = if tc.draw(gs::booleans()) { 4 } else { 60 };
+        let fewest = tc.draw(crate::ints(0_usize, SCAN_BATCH));
+        let pages: Vec<usize> = (0..tc.draw(crate::ints(1_usize, pages)))
+            .map(|_| tc.draw(crate::ints(fewest, SCAN_BATCH)))
+            .collect();
+        let rows = pages.iter().sum::<usize>();
+        let (full, rest) = (rows / SCAN_BATCH, rows % SCAN_BATCH);
+        let even: Vec<usize> = std::iter::repeat_n(SCAN_BATCH, full)
+            .chain([rest])
+            .collect();
+        let divided = parts(grouped, &pages);
+        assert_eq!(divided, parts(grouped, &even), "{pages:?}");
+        let (taken, held) = divided;
+        assert!(taken.iter().flatten().chain(&held).copied().eq(0..rows));
+        assert!(taken.is_empty() || held.is_empty());
+        assert_eq!(
+            taken.is_empty(),
+            rows < if grouped { SCAN_BATCH } else { HELD_ROWS }
+        );
     }
 
     #[test]

@@ -192,6 +192,8 @@ pub struct Reads<'a, E: SqlEngine> {
     pool: Option<&'a Arc<ReadPool<E>>>,
     rules: DefinitionsIdentity,
     lease: RefCell<Option<Lease<E>>>,
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    began: std::cell::OnceCell<Instant>,
     epoch: RefCell<Option<RwLockReadGuard<'a, ()>>>,
 }
 
@@ -210,6 +212,8 @@ impl<E: SqlEngine> DevHost<E> {
             pool: self.readers.as_ref(),
             rules: self.authorizer.authority_identity(),
             lease: RefCell::new(None),
+            #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+            began: std::cell::OnceCell::new(),
             epoch: RefCell::new(None),
         }
     }
@@ -221,6 +225,8 @@ impl<E: SqlEngine> DevHost<E> {
             pool: None,
             rules: None,
             lease: RefCell::new(None),
+            #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+            began: std::cell::OnceCell::new(),
             epoch: RefCell::new(None),
         }
     }
@@ -241,6 +247,15 @@ impl<E: SqlEngine> DevHost<E> {
 }
 
 impl<E: SqlEngine> Reads<'_, E> {
+    #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+    pub(crate) fn within_longest_read(&self) -> Result<(), Refusal> {
+        if self.began.get_or_init(Instant::now).elapsed() < LONGEST_READ {
+            Ok(())
+        } else {
+            Err(expired())
+        }
+    }
+
     pub(crate) fn definition_read(&self) -> Result<(), Refusal> {
         let mut epoch = self.epoch.borrow_mut();
         if epoch.is_none() {

@@ -853,20 +853,16 @@ fn run_datafusion_view<E: SqlEngine>(
     }
     let open = open_columns(view, &closed);
     let grouped = norn_olap_datafusion::v2_view::grouped(view);
-    let (mut paged, mut budget, mut kept) =
-        (None, pages::Budget::within(host.scanned_records), 0_usize);
-    let mut reduce = |rows: &[pages::SourceRow], examined, version| {
-        budget.charge_records(examined)?;
-        let fresh = rows.get(std::mem::take(&mut kept)..).unwrap_or_default();
-        if labels.absorb(fresh) && !only_labels {
+    let mut budget = pages::Budget::within(host.scanned_records);
+    let mut paged = None;
+    let mut parts = pages::Parts::new(grouped);
+    let mut take = |rows: &[pages::SourceRow], version| {
+        budget.charge_records(rows.len())?;
+        if labels.absorb(rows) && !only_labels {
             only_labels = labels.closed(view)? != closed;
         }
         if only_labels {
-            return Ok(true);
-        }
-        if paged.is_none() && budget.cacheable_scan(grouped, examined) {
-            kept = rows.len();
-            return Ok(false);
+            return Ok(());
         }
         let state = match paged.take() {
             Some(state) => state,
@@ -874,7 +870,10 @@ fn run_datafusion_view<E: SqlEngine>(
         };
         let table = labels.table(&open, rows, &mut budget)?;
         paged = Some(state.consume(&snapshot(&open, version, table)?)?);
-        Ok(true)
+        Ok(())
+    };
+    let mut reduce = |rows: &[pages::SourceRow], examined, version| {
+        parts.add(rows, examined < SCAN_BATCH, |part| take(part, version))
     };
     let scan = scan_view_rows(host, access, actor, ceiling, source, lookup, &mut reduce)?;
     if !scan.exhausted {
@@ -882,6 +881,10 @@ fn run_datafusion_view<E: SqlEngine>(
     }
     if lookup.is_some() {
         return reading.find(&scan, labels, closed, snapshot).map(Some);
+    }
+    if !parts.started() {
+        budget.charge_records(scan.rows.len())?;
+        labels.absorb(&scan.rows);
     }
     let now = labels.closed(view)?;
     if reading.refuses(&now) {
@@ -1093,6 +1096,7 @@ fn scan_view_rows<E: SqlEngine>(
     let max = if lookup.is_some() { 1 } else { MAX_QUERY_SCAN };
     let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     loop {
+        host.within_longest_read()?;
         let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
             if !reader.model().has_type(object_type) {
                 return Err(object_not_found());
