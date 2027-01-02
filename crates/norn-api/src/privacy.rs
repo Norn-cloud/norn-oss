@@ -494,8 +494,8 @@ pub fn reveal<E: SqlEngine>(
             "purpose must be at most {MAX_PURPOSE_CHARS} characters without control characters"
         )));
     }
-    let (_epoch, actor) =
-        crate::object_routes::collection(host, scope, actor, object_type, access)?;
+    let reads = host.reads_with_writes();
+    let actor = crate::object_routes::collection(&reads, scope, actor, object_type, access)?;
     let wanted = WantedReveal {
         actor: &actor,
         object_type,
@@ -513,7 +513,7 @@ pub fn reveal<E: SqlEngine>(
         return Err(reveal_conflict());
     }
     let (observed, catalog) = crate::object_routes::observed_object(
-        host,
+        &reads,
         access,
         wanted.actor,
         wanted.object_type,

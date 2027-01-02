@@ -191,7 +191,7 @@ fn position_key(query: &ObjectQuery, row: &DisclosedListed) -> Option<GridKey> {
 }
 
 fn disclose<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     actor: &str,
     (candidates, query, plan): (Vec<super::RowWithSources>, &ObjectQuery, &Plan),
@@ -217,7 +217,7 @@ fn disclose<E: SqlEngine>(
 }
 
 fn resume<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
     (query, plan, id): (&ObjectQuery, &Plan, Option<&str>),
@@ -260,7 +260,7 @@ fn resume<E: SqlEngine>(
 }
 
 pub(super) fn page<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     context @ (_, object_type): (&str, &str),
     (query, bound, cursor): (&ObjectQuery, Bound, Option<&Cursor>),
@@ -329,7 +329,7 @@ pub(super) fn page<E: SqlEngine>(
 }
 
 fn fill_page<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
     (query, plan, position): (&ObjectQuery, &Plan, &mut Position),
@@ -400,8 +400,7 @@ fn finish_page(
     let next = page.last().filter(|_| more).map(|row| {
         Cursor {
             bound,
-            commit: version.commit,
-            revision: version.revision,
+            version: Cursor::sealed(version),
             position: format!("{POSITION_PREFIX}{}", row.id()),
         }
         .encode()

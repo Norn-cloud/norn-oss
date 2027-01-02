@@ -14,7 +14,7 @@ use crate::seen::marks;
 
 #[cfg(target_arch = "wasm32")]
 fn marks<E: SqlEngine>(
-    _host: &crate::host::DevHost<E>,
+    _host: &crate::host::Reads<'_, E>,
     _reader: &str,
     _records: &[&crate::objects::NornQueriedRecord],
 ) -> Result<Vec<Option<String>>, Refusal> {
@@ -39,20 +39,17 @@ impl<E: SqlEngine> CellRuntime<E> {
     ) -> Result<DisclosedShownRecord, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
+        let reads = self.host.reads();
         with_actor(actor, || {
             let record = get_queried_object(
-                &self.host,
+                &reads,
                 scope,
                 actor_id,
                 object_type,
                 id,
                 &PolicyObjectAccess,
             )?;
-            let seen = marks(
-                &self.host,
-                actor_id.unwrap_or_default(),
-                &[record.as_inner()],
-            )?;
+            let seen = marks(&reads, actor_id.unwrap_or_default(), &[record.as_inner()])?;
             Ok(record.shown(seen.into_iter().next().flatten()))
         })
     }
@@ -66,9 +63,10 @@ impl<E: SqlEngine> CellRuntime<E> {
     ) -> Result<DisclosedObjectQueryPage, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
+        let reads = self.host.reads();
         with_actor(actor, || {
             let page = get_object_query(
-                &self.host,
+                &reads,
                 scope,
                 actor_id,
                 object_type,
@@ -76,7 +74,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                 &PolicyObjectAccess,
             )?;
             let records = page.records.iter().collect::<Vec<_>>();
-            let seen = marks(&self.host, actor_id.unwrap_or_default(), &records)?;
+            let seen = marks(&reads, actor_id.unwrap_or_default(), &records)?;
             Ok(page.shown(seen))
         })
     }

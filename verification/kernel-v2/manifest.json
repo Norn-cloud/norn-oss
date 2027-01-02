@@ -110,7 +110,7 @@
       "verification/kernel-v2/models/projection-trust.spock": "1e034881b41f2eb1bb5c2d630a96b5e8c84d554b60760b7df3c028e537bb0c9b",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
       "formal/spock/handoff.spock": "21f3473e2371ecdd49a5db6b10e7aa38acbaf525e4d170db778fba4b2418a28c",
-      "formal/spock/reconciliation.mjs": "b5e85beb6ad82946a40d4912726bc1f4ceb587f6c47ae7152a91e870a68df4f8",
+      "formal/spock/reconciliation.mjs": "af0d3652c7574ea48b19936203e510e1fbabd50b16753f1c991ef34366d92d8d",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "23ad8ca026a34c8595dd82d9d30ccb080c2c6dcceda17e0b6770850930c2e9ad",
       "crates/norn-checker/tests/fixtures/composition-bindings.json": "0439af864753d6be7a50ae897547dd8fe8c0a9241da00d2d30ba9628bc98ddd3",
       "formal/spock/reconciliation.spock": "9ef8447752e35c034e81d87eb82c4375893ce0dc99ae54b71acf3147e49a8165",
@@ -172,7 +172,7 @@
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
       "crates/norn-kernel/src/action_commit/review.rs": "ffade3a4e03febbbf28c229e036cb46792793895cbf73f9da101ae64d46001d1",
       "crates/norn-kernel/src/action_commit/v2_exec.rs": "014bb0bba04b0a5da00f4cb3c8d4e10dee392f49fed5bea95067e2e1a28d59ea",
-      "crates/norn-api/src/actions/v2/native/review.rs": "313c1945d766167fe522c221572e472b07ef0a7de870bb850faed7d8d7af9575",
+      "crates/norn-api/src/actions/v2/native/review.rs": "5a7dea4db5f371f77f4df8eb2e8180dab51e9428613ef733db4ffe7b894baaf3",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "formal/spock/hosted_approval.spock": "c7d78bff0fb7ec802f5a8c760537f013da810f50bb91f3be6331bb5fe30621ab"
     }
@@ -210,7 +210,7 @@
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "7a88e1c672bdb016cfdbb650209285ceac8d3fb90c4de082edd8c8377edd423c",
       "crates/norn-cell-rivet/src/alarm.rs": "56503ab24137e9cab92e4eda4943fce5695b5a9f2a2fd32b6699bf1d62857b94",
-      "crates/norn-api/src/actions/timers.rs": "e0965b2dba7b74bfd9ca340358762bfcf38f677fb724967429e33332a8d185a7",
+      "crates/norn-api/src/actions/timers.rs": "b1d089344eaa15ff70667f3f8e85172a1eb120ad2afca5f87162c126f4e9e75d",
       "crates/norn-cell/src/host/helpers.rs": "c3b05d16b3e61ced273292b546aa7ff0c2e8bf7b67256eb54bc71b6a2b803e49",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0",
       "formal/spock/timer_guard.spock": "4311ca7e06e16cebfe06d0aad6106aef0b0396816f85ccd6fca1a979178cb75f"

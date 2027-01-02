@@ -40,6 +40,19 @@ function check(set) {
   assert.equal(result.receipt.admitted, result.admitted);
   return result;
 }
+function listed({ diagnostics }) {
+  const key = finding => JSON.stringify([finding.pointer, finding.artifactId, finding.code]);
+  return diagnostics.map(({ artifactId, code, severity, span }) => ({ artifactId, code, severity, pointer: span.pointer }))
+    .sort((a, b) => key(a).localeCompare(key(b)));
+}
+function added(findings, own) {
+  const left = own.map(finding => JSON.stringify(finding));
+  return findings.filter(finding => {
+    const at = left.indexOf(JSON.stringify(finding));
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
+  });
+}
 function releases({ release, provider, compatible }) {
   function pack(id, variant, requires, offers) {
     const p = structuredClone(root);
@@ -80,10 +93,7 @@ function attempt(candidate, pins, local) {
     for (const release of [candidate.buyer, candidate.stock]) {
       assert.deepEqual(artifacts.find(a => a.artifactId === release.artifactId), release);
     }
-    const findings = diagnostics.diagnostics.map(({ artifactId, code, severity, span }) =>
-      ({ artifactId, code, severity, pointer: span.pointer }));
-    findings.sort((a, b) => a.pointer.localeCompare(b.pointer));
-    return { admitted, findings, bindingObligations, setSha256, receiptSha256 };
+    return { admitted, findings: listed(diagnostics), bindingObligations, setSha256, receiptSha256 };
   };
   const result = verdict(set);
   assert.deepEqual(verdict([...set].reverse()), result);
@@ -112,12 +122,17 @@ function trace(steps) {
   return steps.map(row => JSON.stringify(row) + "\n").join("");
 }
 function reconcile() {
+  begin("members");
+  const alone = check(members);
+  const own = listed(alone.diagnostics);
+  assert.equal(alone.admitted, true);
+  assert.deepEqual(own.filter(({ severity }) => severity !== "warning"), []);
   begin("original.release");
   const held = releases(original);
   begin("original", start);
   const accepted = attempt(held, held, true);
   assert.equal(accepted.admitted, true);
-  assert.deepEqual(accepted.findings, []);
+  assert.deepEqual(accepted.findings, own);
   assert.deepEqual(accepted.bindingObligations, []);
   compare("original", start, accepted);
   for (const [name, change] of Object.entries({
@@ -142,7 +157,7 @@ function reconcile() {
     const result = attempt(next, drift ? held : next, b.local);
     const code = name === "effect" ? "incompatible_binding" : "unresolved_pin";
     assert.equal(result.admitted, false, name + " admitted an invalid binding");
-    assert.deepEqual(result.findings, [{
+    assert.deepEqual(added(result.findings, own), [{
       artifactId: root.artifactId, code: "core.composition." + code,
       severity: "error", pointer: "/payload/instances/" + (name === "provider" ? 1 : 0),
     }], name);
@@ -161,7 +176,7 @@ function reconcile() {
         { action: "publish", args: [], state: { ...fresh, active: b } }]);
       const retry = attempt(next, next, true);
       assert.equal(retry.admitted, true);
-      assert.deepEqual(retry.findings, []);
+      assert.deepEqual(retry.findings, own);
       assert.deepEqual(retry.bindingObligations, []);
       compare(current.name, current.steps, retry);
     }
@@ -185,7 +200,7 @@ function reconcile() {
       { action: "publish", args: [], state: { ...proposal, active: both } }]);
     const outdated = attempt(joint, partial.pins, true);
     assert.equal(outdated.admitted, false);
-    assert.deepEqual(outdated.findings, [{
+    assert.deepEqual(added(outdated.findings, own), [{
       artifactId: root.artifactId, code: "core.composition.unresolved_pin",
       severity: "error", pointer: "/payload/instances/" + stale,
     }]);
@@ -196,7 +211,7 @@ function reconcile() {
       { action: "publish", args: [], state: { ...updated, active: both } }]);
     const refreshed = attempt(joint, joint, true);
     assert.equal(refreshed.admitted, true);
-    assert.deepEqual(refreshed.findings, []);
+    assert.deepEqual(refreshed.findings, own);
     assert.deepEqual(refreshed.bindingObligations, []);
     compare(current.name, current.steps, refreshed);
   }

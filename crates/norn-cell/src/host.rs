@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 #[cfg(feature = "native")]
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::cell_host::{JsonObject, LinkMarkingsLookup, ObjectTypeName};
@@ -189,6 +191,7 @@ pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
     pub(crate) store: HostStore<S>,
     pub(crate) scope: String,
     now: LogicalTime,
+    reached: Arc<AtomicU64>,
     responder: Responder<C, I>,
     published: Vec<CommitReceipt>,
     attached: Vec<Value>,
@@ -220,6 +223,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             store,
             scope,
             now,
+            reached: Arc::new(AtomicU64::new(now.as_millis())),
             responder: Box::new(responder),
             published: Vec::new(),
             attached: Vec::new(),
@@ -254,6 +258,11 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             now.as_millis(),
             self.now.as_millis(),
         ));
+        self.reached.store(self.now.as_millis(), Ordering::SeqCst);
+    }
+    #[must_use]
+    pub fn reached(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.reached)
     }
     #[must_use]
     pub fn published(&self) -> &[CommitReceipt] {
@@ -265,6 +274,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             store: self.store,
             scope: self.scope,
             now: self.now,
+            reached: self.reached,
             responder: self.responder,
             published: self.published,
             attached: self.attached,

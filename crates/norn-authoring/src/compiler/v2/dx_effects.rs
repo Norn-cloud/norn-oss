@@ -102,8 +102,14 @@ pub(super) fn transfers(
         let ty = registry
             .local_object(&ledger.object_type.0)
             .and_then(|decl| decl.properties.get(&ledger.property.0))
+            .filter(|prop| prop.snapshot.is_none() && !prop.create_only)
             .map(|prop| prop.ty.clone())
-            .ok_or_else(|| transfer_error(item, "the ledger's balance property is not declared"))?;
+            .ok_or_else(|| {
+                transfer_error(
+                    item,
+                    "the ledger's balance property is not a mutable property",
+                )
+            })?;
         let mut side = |key: &str| -> Result<String, CompileError> {
             let side_node = record.require(key)?;
             let name = scope.string(side_node)?;
@@ -523,11 +529,22 @@ pub(super) fn receipt(
     }
     let decl = registry.local_object(&binding.object_type.0);
     let property = |name: &str, node: P<Node>, text: bool| -> Result<String, CompileError> {
-        let ty = decl
-            .and_then(|decl| decl.properties.get(name))
-            .map(|prop| &prop.ty);
+        let declared = decl.and_then(|decl| decl.properties.get(name));
         let plain = is_member_id(name) && !name.starts_with(RESERVED);
-        if plain && ty.is_some_and(|ty| !text || matches!(ty, CoreType::Text { .. })) {
+        if plain
+            && let Some(prop) = declared
+            && (!text || matches!(prop.ty, CoreType::Text { .. }))
+        {
+            if prop.snapshot.is_some() || (prop.create_only && binding.mode != BindingMode::Produce)
+            {
+                return Err(effect_error(
+                    node,
+                    format!(
+                        "{name:?} is not writable after create on {}",
+                        binding.object_type.0
+                    ),
+                ));
+            }
             Ok(name.to_owned())
         } else {
             Err(effect_error(

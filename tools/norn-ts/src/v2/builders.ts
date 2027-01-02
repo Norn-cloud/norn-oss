@@ -98,6 +98,10 @@ export const T = {
     type("record", members),
   link,
   protected: marking,
+  through: <V = unknown>(hops: string | readonly [string, ...string[]], property: string): TypeSpec<V> =>
+    type("through", [hops, property]),
+  snapshot: <V = unknown>(hops: string | readonly [string, ...string[]], property: string): TypeSpec<V> =>
+    type("snapshot", [hops, property]),
 } as const
 
 export const E = {
