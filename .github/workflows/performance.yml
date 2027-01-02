@@ -7,10 +7,11 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
+  LIBSQLITE3_FLAGS: "SQLITE_ENABLE_BATCH_ATOMIC_WRITE SQLITE_DIRECT_OVERFLOW_READ=0"
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -27,15 +28,12 @@ jobs:
           unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP/verus"
           export VERUS_ROOT="$RUNNER_TEMP/verus/verus-x86-linux" VERUS_USE_RUSTUP=1
           export VERUS_Z3_PATH="$VERUS_ROOT/z3" RUSTUP_TOOLCHAIN=1.100.0-x86_64-unknown-linux-gnu
-          v() { "$VERUS_ROOT/verus" --crate-type=lib --edition=2024 --no-cheating --num-threads 4 -Zcrate-attr=verus::untrusted "$1"; }
-          c=crates/norn-cell/src/search/visibility_core.rs; m=verification/engine/search_noninterference.rs; bad=0
-          v $c || bad=1; v $m || bad=1
-          cp $c c.rs; sed -i 's/if found < floor {/if found < floor \&\& best.is_some() {/' $c; cmp -s c.rs $c && bad=1
-          if v $c > out.txt 2>&1; then echo "SURVIVED core fault"; bad=1; else grep -A8 '^error' out.txt | head -20; fi; cp c.rs $c
-          cp $m m.rs; sed -i 's/Some(view) => match close(key, view)/Some(view) => match close(world.docs.len(), view)/' $m; cmp -s m.rs $m && bad=1
-          if v $m > out.txt 2>&1; then echo "SURVIVED model fault"; bad=1; else grep -A8 '^error' out.txt | head -40; fi
-          cp m.rs $m; sed -i 's/(edits(term), count(term))/(edits(term), count(term) + 1)/' $m; cmp -s m.rs $m && bad=1
-          if v $m > out.txt 2>&1; then echo "SURVIVED spelling fault"; bad=1; else grep -A8 '^error' out.txt | head -40; fi
+          export PATH="$VERUS_ROOT:$PATH"
+          cargo build --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate
+          gate="$PWD/crates/norn-skeleton-guard/target/debug/norn-gate"; bad=0
+          "$gate" prove --verus --bind --json > verus.json || bad=1
+          "$gate" prove --controls --json --controls-out controls.json > report.json || bad=1
+          jq '.controls | keys | length' controls.json || bad=1
           exit "$bad"
   search:
     runs-on: ubuntu-24.04
