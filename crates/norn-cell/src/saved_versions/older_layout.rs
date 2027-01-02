@@ -435,9 +435,10 @@ impl Moving {
                 self.run(&to.conn, &rebuilt.refill())?;
             }
             let receipts = crate::transparency::load(&to)?;
-            to.execute_ref(
-                &format!(r#"UPDATE "{CLOCK}" SET "peaks"=?1"#),
-                params_ref![receipts.kept()],
+            let peaks = hex::encode(receipts.kept());
+            self.run(
+                &to.conn,
+                &format!(r#"UPDATE "{CLOCK}" SET "peaks"=x'{peaks}'"#),
             )?;
             self.forget_meta(&to, CHECKPOINT_META_KEY)?;
             self.forget_meta(&to, CONVERTING)?;
