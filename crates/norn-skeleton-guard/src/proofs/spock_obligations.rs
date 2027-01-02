@@ -834,11 +834,13 @@ mod tests {
             &[
                 "spock:prove:approval",
                 "spock:prove:commitment",
+                "spock:prove:derived-aggregate",
                 "spock:prove:handoff",
                 "spock:prove:outbox",
                 "spock:prove:overlay",
                 "spock:prove:quantity-ledger",
                 "spock:prove:reconciliation",
+                "spock:prove:reversal-chain",
                 "spock:prove:search-deletions",
                 "spock:prove:timers",
                 "spock:prove:visibility",
@@ -903,6 +905,16 @@ mod tests {
                 "spock:prove:search-deletions",
                 "verification/kernel-v2/models/search-deletions.spock",
                 "search_deletions",
+            ),
+            (
+                "spock:prove:derived-aggregate",
+                "verification/kernel-v2/models/derived-aggregate.spock",
+                "derived_aggregate",
+            ),
+            (
+                "spock:prove:reversal-chain",
+                "verification/kernel-v2/models/reversal-chain.spock",
+                "reversal_chain",
             ),
         ] {
             let text = std::fs::read_to_string(root.join(rel)).map_err(|e| e.to_string())?;
