@@ -282,6 +282,12 @@ fn each_receipt<E: SqlEngine>(conn: &E, mut read: impl FnMut(&str)) -> Result<()
             return Ok(());
         }
         for (commit_seq, head) in rows {
+            if after.checked_add(1) != Some(commit_seq) {
+                return Err(CellError::LedgerCorrupt {
+                    seq: commit_seq,
+                    reason: "the commit before this one is missing".to_owned(),
+                });
+            }
             after = commit_seq;
             read(&head.receipt);
         }
@@ -319,7 +325,7 @@ impl<E: SqlEngine> HostStore<E> {
         each_receipt(&self.conn, |receipt| leaves.push(leaf_hash(receipt)))?;
         let known = self.transparency.borrow();
         if known.len() != size || known.root_digest() != range_hash(&leaves) {
-            return Err(CellError::OutOfRange("receipt count"));
+            return Err(CellError::OutOfRange("receipt tree"));
         }
         let at = usize::try_from(at).map_err(|_err| CellError::OutOfRange("receipt number"))?;
         Ok((at, leaves))

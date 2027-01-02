@@ -594,11 +594,19 @@ fn saves_of_another_writer_are_not_remembered_as_checked(tc: TestCase) {
         assert_eq!(raw.execute(edit, []).expect("edit"), 1);
     }
     for round in 200..200 + own {
-        drop(store.commit(&batch(round, 1)));
-        drop(store.transparency_checkpoint());
+        store.commit(&batch(round, 1)).expect("own save");
+        let size = store.transparency_checkpoint().expect("root").num_leaves();
+        assert_eq!(size, first + others + round - 199);
     }
     assert_eq!(store.checked_history().expect("history"), None);
-    drop(store);
+    let key = "open:checkpoint";
+    let signed_before = crate::store::meta_get(&store.conn, key).expect("signed");
+    let head = store.verified_head().expect("head");
+    let mut fork = store.fork("trial", &head).expect("fork");
+    fork.commit(&batch(300, 1)).expect("a save in the fork");
+    let signed_after = crate::store::meta_get(&fork.conn, key).expect("signed");
+    assert_eq!(signed_after, signed_before);
+    drop((fork, store));
     let raw = rusqlite::Connection::open(&path).expect("raw");
     let sql = "SELECT json_extract(value, '$.payload.headCommitSeq') FROM _norn_meta WHERE key = 'open:checkpoint'";
     let covered: i64 = raw.query_row(sql, [], |row| row.get(0)).expect("signed");
@@ -612,6 +620,31 @@ fn saves_of_another_writer_are_not_remembered_as_checked(tc: TestCase) {
     let told = store.transparency_checkpoint().expect("root");
     let proven = crate::transparency::from_receipts(&store.conn).expect("receipts");
     assert_eq!(told.as_bytes(), proven.root_digest());
+}
+
+#[hegel::test(cases(12))]
+fn a_missing_commit_is_not_closed_up(tc: TestCase) {
+    let (first, others) = draw(&tc, (1u64..4, 1u64..4));
+    let gone = draw(&tc, 1..first + others);
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
+    for round in 1..=first {
+        store.commit(&batch(round, 1)).expect("save");
+    }
+    let _others = saved(&path, 100..100 + others, 1);
+    let raw = rusqlite::Connection::open(&path).expect("raw");
+    let edit = format!("DELETE FROM _norn_commit_log WHERE commit_seq = {gone}");
+    assert_eq!(raw.execute(&edit, []).expect("edit"), 1);
+    let refused = |told: Option<CellError>| {
+        assert!(
+            matches!(told, Some(CellError::LedgerCorrupt { seq, .. }) if seq == gone + 1),
+            "{told:?}"
+        );
+    };
+    refused(store.transparency_checkpoint().err());
+    refused(store.transparency_inclusion(0).err());
+    refused(store.commit(&batch(200, 1)).err());
 }
 
 fn copied(from: &rusqlite::Connection, to: &mut rusqlite::Connection) {
@@ -654,7 +687,12 @@ fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
         store.commit(&batch(round, 1)).expect("save");
     }
     assert_eq!(store.checked_history().expect("history"), None);
-    if let Ok(Some(proof)) = store.transparency_inclusion(0) {
+    let proof = store.transparency_inclusion(0);
+    if looked == 1 || own > 0 {
+        let saves = first + others + own;
+        assert!(matches!(proof, Ok(Some(_))) || (saves == 0 && matches!(proof, Ok(None))));
+    }
+    if let Ok(Some(proof)) = proof {
         let root = store.transparency_checkpoint().expect("root");
         let heads = crate::commit_log::heads_after(&store.conn, 0, 1).expect("heads");
         let (_, head) = heads.first().expect("a save");

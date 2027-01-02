@@ -1168,9 +1168,6 @@ impl<E: SqlEngine> HostStore<E> {
                 .ok_or_else(|| CellError::Engine("missing active definition model".to_owned()))?;
             let stated = crate::model::StatedMarkings::of_installed(&install.installed)?;
             store.model = Model::from_snapshot(&install.model, &stated)?;
-            store
-                .transparency
-                .replace(crate::transparency::from_receipts(&store.conn)?);
         }
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -1445,6 +1442,7 @@ impl<E: SqlEngine> HostStore<E> {
         store
             .transparency
             .replace(self.transparency.borrow().clone());
+        store.tail.replace(self.tail.borrow().clone());
         store.fork = Some(pin);
         store.fork_state.set(Some(crate::fork::ForkState::Open));
         store
@@ -2459,7 +2457,7 @@ impl<E: SqlEngine> HostStore<E> {
                 }));
                 if let Some(key) = self.conn.checkpoint_key()
                     && follows
-                    && self.tail.borrow().is_some()
+                    && self.tail.borrow().as_ref().and_then(|tail| tail.commits.checked_add(1)) == Some(receipt.body.commit_seq)
                 {
                     let next_head = LedgerHead {
                         seq: next_ledger_seq,
