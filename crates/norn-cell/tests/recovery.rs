@@ -200,6 +200,7 @@ fn check_history_edits(first: u64, second: u64, forged: u32, event: u64, saved: 
         format!("UPDATE _norn_commit_log SET commit_seq = {forged} WHERE commit_seq = 2"),
         "INSERT INTO _norn_ledger (seq,commit_seq,world) VALUES (0,1,'main')".to_owned(),
         "UPDATE _norn_saved_row SET hash = x'ff' WHERE row = 1".to_owned(),
+        "UPDATE _norn_saved_row SET hash = 'ff' WHERE row = 1".to_owned(),
     ] {
         let _told = tamper(&sql);
     }
