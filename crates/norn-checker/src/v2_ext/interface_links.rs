@@ -31,6 +31,7 @@ struct Link<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ends {
     to_one: bool,
+    from_one: bool,
     required: bool,
 }
 
@@ -58,6 +59,7 @@ impl<'a> Link<'a> {
             target: at(link, "/target").as_str()?,
             ends: Ends {
                 to_one: at(link, "/cardinality/to").as_str() == Some("one"),
+                from_one: at(link, "/cardinality/from").as_str() == Some("one"),
                 required: at(link, "/cardinality/required") == &Value::Bool(true),
             },
         })
@@ -69,10 +71,17 @@ impl<'a> Link<'a> {
             target: link.target.as_str(),
             ends: Ends {
                 to_one: link.cardinality.to == Multiplicity::One,
+                from_one: link.cardinality.from == Multiplicity::One,
                 required: link.cardinality.required,
             },
         }
     }
+}
+
+struct Role<'a> {
+    scope: &'a ScopeRef,
+    source: &'a str,
+    link: Link<'a>,
 }
 
 struct Holder<'a> {
@@ -85,6 +94,7 @@ struct Holder<'a> {
 struct Declared<'a> {
     holders: Vec<Holder<'a>>,
     links: BTreeMap<&'a str, Vec<(&'a ScopeRef, Link<'a>)>>,
+    roles: BTreeMap<&'a str, Vec<Role<'a>>>,
 }
 
 impl<'a> Declared<'a> {
@@ -104,6 +114,19 @@ impl<'a> Declared<'a> {
                     });
                 }
                 let links = array(at(stated, "/links"));
+                if form != "interface" {
+                    for link in links {
+                        let Some(role) = at(link, "/inverse").as_str() else {
+                            continue;
+                        };
+                        let every = found.roles.entry(role).or_default();
+                        every.extend(Link::stated(link).map(|link| Role {
+                            scope: &artifact.scope,
+                            source: name,
+                            link,
+                        }));
+                    }
+                }
                 let links = links.iter().filter_map(Link::stated);
                 let links = links.map(|link| (&artifact.scope, link));
                 let held = found.links.entry(name).or_default();
@@ -128,6 +151,22 @@ impl<'a> Declared<'a> {
                 .map(|(_, link)| *link)
                 .find(|link| link.id == id)
         })
+    }
+
+    fn role_misfits(&self, rules: &RuleContracts, holder: &Holder<'_>, asked: &Link<'_>) -> bool {
+        let roles = self.roles.get(asked.id).into_iter().flatten();
+        let mut roles = roles
+            .filter(|role| {
+                scope_visible(&holder.artifact.scope, role.scope)
+                    && leads_to(rules, holder.name, role.link.target)
+            })
+            .peekable();
+        roles.peek().is_some()
+            && !roles.any(|role| {
+                leads_to(rules, role.source, asked.target)
+                    && (!asked.ends.to_one || role.link.ends.from_one)
+                    && (!asked.ends.from_one || role.link.ends.to_one)
+            })
     }
 }
 
@@ -161,6 +200,14 @@ fn broken_links(
                     &place,
                     format!(
                         "interface {asks} requires link {id}, which {name} neither declares nor inherits"
+                    ),
+                );
+            } else if holder.form == "objectType" && declared.role_misfits(rules, holder, &asked) {
+                site.push(
+                    MISSING_INTERFACE_LINK,
+                    &place,
+                    format!(
+                        "interface {asks} requires link {id}. On {name} that name is the inverse of a link that does not fit it"
                     ),
                 );
             }

@@ -226,6 +226,49 @@ fn a_link_stays_within_the_link_its_interface_asks_for() {
 }
 
 #[test]
+fn a_role_named_from_the_other_side_fits_the_link_it_stands_for() {
+    let targets_of = [HOLDER, ABOVE, "sample.Other"];
+    let domain = (0_usize..64).flat_map(|ends| {
+        targets_of.into_iter().flat_map(move |target| {
+            [
+                (None, false),
+                (None, true),
+                (Some("held"), false),
+                (Some("held"), true),
+            ]
+            .map(|(role, tagged)| (ends & 7, ends >> 3, target, role, tagged))
+        })
+    });
+    norn_testkit::finite::check_property(domain, |(asks, has, target, role, tagged)| {
+        let mut back = json!({"id": "doc", "target": target, "cardinality": cardinality(has)});
+        if let (Some(stated), Some(role)) = (back.as_object_mut(), role) {
+            stated.insert("inverse".to_owned(), json!(role));
+        }
+        let kinds: &[&str] = if tagged { &["sample.Tag"] } else { &[] };
+        let mut every = targets();
+        every.push(interface(
+            ASKED,
+            &json!({"links": [link("sample.Tag", asks)]}),
+        ));
+        every.extend(holder(&[(ASKED, Route::Direct)], None));
+        every.push(object(
+            "sample.Row",
+            &json!({"implements": kinds, "links": [back]}),
+        ));
+        let stands = role.is_some() && target != "sample.Other";
+        let turned = (has & 1) << 1 | (has & 2) >> 1;
+        let fits = tagged && asks & 3 & !turned == 0;
+        let lacks = asks & 4 != 0 || stands && !fits;
+        let expected = about("sample.holder", if lacks { &[MISSING] } else { &[] });
+        assert_eq!(
+            told(&every, &[]),
+            expected,
+            "{asks} {has} {target} {role:?} {tagged}"
+        );
+    });
+}
+
+#[test]
 fn nothing_has_two_disjoint_interfaces() {
     let routes = || [None].into_iter().chain(ROUTES.map(Some));
     let domain = (0_usize..4).flat_map(|stated| {

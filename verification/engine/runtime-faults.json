@@ -2047,6 +2047,18 @@
             }
           ]
         },
+        "interface-role-of-another-kind-is-accepted": {
+          "suite": "interface_links",
+          "test": "a_role_named_from_the_other_side_fits_the_link_it_stands_for",
+          "failure": "0 0 sample.Holder Some(\"held\") false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "leads_to(rules, role.source, asked.target)",
+              "after": "!role.source.is_empty()"
+            }
+          ]
+        },
         "missing-interface-link-is-accepted": {
           "suite": "interface_links",
           "test": "a_link_stays_within_the_link_its_interface_asks_for",

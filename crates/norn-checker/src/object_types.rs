@@ -52,7 +52,6 @@ pub mod codes {
     pub const OVERRIDE_COMPUTED: &str = "object_type.validation.override_computed";
     pub const UNKNOWN_INTERFACE: &str = "object_type.validation.unknown_interface";
     pub const DUPLICATE_INTERFACE: &str = "object_type.validation.duplicate_interface";
-    pub const MISSING_INTERFACE_LINK: &str = "object_type.validation.missing_interface_link";
     pub const MISSING_INTERFACE_PROPERTY: &str =
         "object_type.validation.missing_interface_property";
     pub const INTERFACE_PROPERTY_TYPE_MISMATCH: &str =
