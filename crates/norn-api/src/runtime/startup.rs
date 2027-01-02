@@ -365,13 +365,12 @@ mod tests {
         Ok(CellRuntime::open_file(path, scope, 1_000, &packs))
     }
 
-    fn check_other_store(stored: u32, code: &str, advice: &str) -> Test {
+    fn check_other_store(stored: u32, engine: u32, code: &str, advice: &str) -> Test {
         use norn_cell::engine::{SqlEngine as _, SqlValue};
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("cell.db");
         let pack = pack("1.0.0", &[rule("item", "demo.Item")]);
         drop(open_at(&path, &pack)?.map_err(|refusal| refusal.explanation)?);
-        let engine = norn_cell::engine_release::THIS_ENGINE.reads_through;
         let stamp = serde_json::to_string(&norn_cell::engine_release::EngineStamp::of(stored))?;
         let store =
             norn_cell::engine::NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
@@ -401,19 +400,28 @@ mod tests {
 
     #[hegel::test(crate::hegel_cases(8))]
     fn a_store_from_another_engine_is_left_unchanged_and_names_both_versions(tc: hegel::TestCase) {
-        use norn_cell::engine_release::{EXPORTS, THIS_ENGINE};
+        use norn_cell::engine_release::{STORAGE_VERSION, THIS_ENGINE};
         let above = tc.draw(crate::ints(1_u32, 1_000));
         let newer = THIS_ENGINE.reads_through.saturating_add(above);
-        let older = tc.draw(crate::ints(EXPORTS.upgrades_from, EXPORTS.reads_through));
-        for (stored, code, advice) in [
-            (newer, norn_checker::ENGINE_DOWNGRADE, "open it with"),
+        let older = tc.draw(crate::ints(
+            STORAGE_VERSION,
+            THIS_ENGINE.upgrades_from.saturating_sub(1),
+        ));
+        for (stored, engine, code, advice) in [
+            (
+                newer,
+                THIS_ENGINE.reads_through,
+                norn_checker::ENGINE_DOWNGRADE,
+                "open it with",
+            ),
             (
                 older,
+                THIS_ENGINE.storage,
                 norn_checker::ENGINE_UPGRADE_UNSUPPORTED,
                 "norn cell convert",
             ),
         ] {
-            if let Err(error) = check_other_store(stored, code, advice) {
+            if let Err(error) = check_other_store(stored, engine, code, advice) {
                 panic!("{error}");
             }
         }

@@ -117,9 +117,12 @@ pub(super) fn action_refs(
     let name = object_ref(scope, registry, object)?;
     let ids: Vec<String> = registry
         .local_object(&name.0)
+        .filter(|decl| !decl.immutable)
         .into_iter()
         .flat_map(|decl| &decl.properties)
-        .filter(|(id, property)| property.prose && field.is_none_or(|only| only == id.as_str()))
+        .filter(|(id, property)| {
+            property.prose && !property.create_only && field.is_none_or(|only| only == id.as_str())
+        })
         .map(|(id, _)| edit_id(&name, id))
         .collect();
     if ids.is_empty() {
@@ -154,8 +157,15 @@ pub(super) fn edits(
     else {
         return Ok(Vec::new());
     };
+    if object.immutable {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
-    for (field, property) in object.properties.iter().filter(|(_, own)| own.prose) {
+    for (field, property) in object
+        .properties
+        .iter()
+        .filter(|(_, own)| own.prose && !own.create_only)
+    {
         if let Some(max_bytes) = text_bytes(&property.ty) {
             let marking = labels(object, property).into_iter().next();
             let stored = (field.as_str(), &property.ty, max_bytes);
@@ -261,6 +271,7 @@ fn edit(
         decision_basis: None,
         count_binding: None,
         authority: None,
+        reverses: None,
         prose: Some(PropertyId(field.to_owned())),
         input_schema: inputs,
         slice,

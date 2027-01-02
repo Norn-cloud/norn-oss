@@ -1,4 +1,5 @@
 pub const DEFAULT_MAX_BODY_BYTES: usize = 65_536;
+pub const WORK_REPORT_MAX_BODY_BYTES: usize = 4 * DEFAULT_MAX_BODY_BYTES;
 
 pub const PROVISION_MAX_BODY_BYTES: usize = 1_048_576;
 
@@ -132,6 +133,34 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
         method: "POST",
         template: "/v1/cell/sign-ins:end",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/connectors/{connector}/work",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/connectors/{connector}/work:claim",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/connectors/{connector}/work:report",
+        max_body_bytes: WORK_REPORT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/connectors/{connector}/work:settle",
+        max_body_bytes: WORK_REPORT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Commits,
     },

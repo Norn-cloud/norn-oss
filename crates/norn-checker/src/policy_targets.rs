@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 
 use norn_ir::access::{
-    AUDIT_ACTION, AUDIT_RESOURCE, AccessIr, AccessRule, DECLASSIFY_ACTION,
+    AUDIT_ACTION, AUDIT_RESOURCE, AccessIr, AccessRule, CONNECTOR_RESOURCE, DECLASSIFY_ACTION,
     DISCLOSE_REFUSAL_DETAIL_ACTION, MARKING_RESOURCE_TYPE, PolicyRoot, READ_ACTION,
     REFUSAL_DETAIL_RESOURCE, REVEAL_ACTION, SLICE_READ_ACTION, SeparationOfDutiesDecl,
+    connector_duty,
 };
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, JsonValue, OpaquePayload};
 
@@ -53,6 +54,30 @@ struct Declared<'a> {
     objects: BTreeSet<&'a str>,
     interfaces: BTreeSet<&'a str>,
     markings: BTreeSet<String>,
+    connectors: BTreeSet<&'a str>,
+}
+
+fn member<'a>(value: &'a JsonValue, name: &str) -> Option<&'a JsonValue> {
+    value.as_object()?.get(name)
+}
+
+fn called_connectors(action: &OpaquePayload) -> impl Iterator<Item = &str> {
+    action
+        .0
+        .get("extensions")
+        .and_then(|extensions| member(extensions, "norn.v2/1.0.0"))
+        .and_then(|extension| member(extension, "action"))
+        .and_then(|action| member(action, "commands"))
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|command| {
+            matches!(
+                member(command, "functionBinding"),
+                None | Some(JsonValue::Null)
+            )
+        })
+        .filter_map(|command| member(command, "connector")?.as_str())
 }
 
 impl<'a> Declared<'a> {
@@ -61,6 +86,7 @@ impl<'a> Declared<'a> {
         for artifact in artifacts {
             if let ArtifactPayload::Action(payload) = &artifact.payload {
                 declared.actions.extend(text(payload, &["actionId"]));
+                declared.connectors.extend(called_connectors(payload));
             } else if let ArtifactPayload::Entity(payload) = &artifact.payload {
                 declared
                     .objects
@@ -94,6 +120,11 @@ impl<'a> Declared<'a> {
                 .actions
                 .iter()
                 .all(|action| action == REVEAL_ACTION || action == DECLASSIFY_ACTION)
+    }
+
+    fn connector_grant(&self, rule: &AccessRule, action: &str) -> bool {
+        rule.resource_type.as_str() == CONNECTOR_RESOURCE
+            && connector_duty(action).is_some_and(|(_, name)| self.connectors.contains(name))
     }
 
     fn built_in_read(&self, rule: &AccessRule) -> bool {
@@ -204,6 +235,17 @@ pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) 
         for (index, rule) in access.rules.iter().enumerate() {
             let mut named = rule_names(index, rule);
             if declared.reveals(rule) {
+                named.resources.clear();
+            }
+            named
+                .actions
+                .retain(|(action, _)| !declared.connector_grant(rule, action));
+            if rule.resource_type.as_str() == CONNECTOR_RESOURCE
+                && rule
+                    .actions
+                    .iter()
+                    .all(|action| connector_duty(action).is_some())
+            {
                 named.resources.clear();
             }
             if declared.built_in_read(rule) {
@@ -327,6 +369,43 @@ mod tests {
         }
         let undeclared = check(&[policy("norn.SourceDocument", "norn.read")], &[]);
         assert_eq!(undeclared.len(), 1);
+    }
+
+    #[test]
+    fn a_connector_grant_names_a_connector_that_an_action_calls() {
+        let calls = json!({"actionId": "store.send", "extensions": {"norn.v2/1.0.0": {"action": {
+            "commands": [
+                {"connector": "desk.mail", "operation": "create"},
+                {"connector": "desk.pay", "operation": "create", "functionBinding": {}},
+            ],
+        }}}});
+        let item =
+            json!({"entityVersion": "2.0", "objectType": {"name": "store.Item", "properties": []}});
+        let base = [
+            envelope("store.send.action", "action", &calls),
+            envelope("store.Item.entity", "entity", &item),
+        ];
+        let mut cases = Vec::new();
+        for resource in ["norn.Connector", "store.Item"] {
+            for duty in ["norn.serve:", "norn.settle:", "norn.watch:"] {
+                for connector in ["desk.mail", "desk.pay", "desk.other", ""] {
+                    cases.push((resource, duty, connector));
+                }
+            }
+        }
+        norn_testkit::finite::check_property(cases, |(resource, duty, connector)| {
+            let found = check(&[policy(resource, &format!("{duty}{connector}"))], &base);
+            let codes: Vec<&str> = found.iter().map(|found| found.code.as_str()).collect();
+            let grant = duty != "norn.watch:" && !connector.is_empty();
+            let mut wanted = Vec::new();
+            if !(grant && connector == "desk.mail" && resource == "norn.Connector") {
+                wanted.push(codes::UNKNOWN_ACTION);
+            }
+            if resource == "norn.Connector" && !grant {
+                wanted.push(codes::UNKNOWN_RESOURCE_TYPE);
+            }
+            assert_eq!(codes, wanted, "{resource} {duty}{connector}");
+        });
     }
 
     #[test]

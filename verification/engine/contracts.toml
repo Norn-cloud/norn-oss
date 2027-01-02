@@ -279,10 +279,12 @@ sources = [
     "crates/norn-kernel/src/action_commit/v2_witness.rs",
     "crates/norn-kernel/src/cell_host.rs",
     "crates/norn-kernel/src/commit/acyclic.rs",
+    "crates/norn-kernel/src/commit/aggregate_guard.rs",
     "crates/norn-kernel/src/commit/canonical_key.rs",
     "crates/norn-kernel/src/commit/immutable.rs",
     "crates/norn-kernel/src/commit/mod.rs",
     "crates/norn-kernel/src/commit/ownership_guard.rs",
+    "crates/norn-kernel/src/commit/reversal_guard.rs",
     "crates/norn-kernel/src/decision_commit.rs",
     "crates/norn-kernel/src/decision_commit/object_index.rs",
     "crates/norn-kernel/src/quantity.rs",
@@ -294,9 +296,11 @@ units = [
     "crates/norn-kernel/src/action_commit/v2_claims_core.rs",
     "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs",
     "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+    "crates/norn-kernel/src/commit/aggregate_core.rs",
     "crates/norn-kernel/src/commit/change_core.rs",
     "crates/norn-kernel/src/commit/overlay_core.rs",
     "crates/norn-kernel/src/commit/ownership_core.rs",
+    "crates/norn-kernel/src/commit/reversal_core.rs",
     "crates/norn-kernel/src/commit_versions.rs",
     "crates/norn-kernel/src/counter_identity.rs",
     "crates/norn-kernel/src/quantity/resolution_core.rs",
@@ -304,8 +308,10 @@ units = [
     "crates/norn-kernel/src/version_check.rs",
     "spock:admission",
     "spock:prove:commitment",
+    "spock:prove:derived-aggregate",
     "spock:prove:overlay",
     "spock:prove:quantity-ledger",
+    "spock:prove:reversal-chain",
     "spock:quantity",
 ]
 gap = "Atomic publication and ownership across facts, links, classifications, reservations, receipts and pending effects"
@@ -319,12 +325,14 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#decide_v2_replay" = ["crates/norn-kernel/src/action_commit/resolve.rs::decide", "crates/norn-kernel/src/action_commit/v2_commit.rs::Checks::replay"]
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#reusable_source_version" = ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"]
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#same_authorized_call" = ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::matches_slot"]
+"crates/norn-kernel/src/commit/aggregate_core.rs#check_aggregate_deltas" = ["crates/norn-kernel/src/commit/aggregate_guard.rs::check"]
 "crates/norn-kernel/src/commit/change_core.rs#decide_change" = ["crates/norn-kernel/src/commit/immutable.rs::RecordChange::decide"]
 "crates/norn-kernel/src/commit/overlay_core.rs#edge_delta" = ["crates/norn-kernel/src/commit/acyclic.rs::AcyclicRoles::check", "crates/norn-kernel/src/commit/mod.rs::check_link_cardinality"]
 "crates/norn-kernel/src/commit/overlay_core.rs#resolve" = ["crates/norn-kernel/src/commit/mod.rs::check_link_cardinality"]
 "crates/norn-kernel/src/commit/ownership_core.rs#check_all_staged_present" = ["crates/norn-kernel/src/commit/ownership_guard.rs::check"]
 "crates/norn-kernel/src/commit/ownership_core.rs#check_fact_writes_ownership" = ["crates/norn-kernel/src/commit/ownership_guard.rs::check"]
 "crates/norn-kernel/src/commit/ownership_core.rs#check_link_writes_ownership" = ["crates/norn-kernel/src/commit/ownership_guard.rs::check"]
+"crates/norn-kernel/src/commit/reversal_core.rs#check_reversal_transitions" = ["crates/norn-kernel/src/commit/reversal_guard.rs::check"]
 "crates/norn-kernel/src/commit_versions.rs#compare_version" = ["crates/norn-kernel/src/commit/mod.rs::check_commit", "crates/norn-kernel/src/commit/mod.rs::check_fact_version"]
 "crates/norn-kernel/src/counter_identity.rs#canonical_fact" = ["crates/norn-kernel/src/commit/canonical_key.rs::CanonicalKey::try_from_parts_with_parents", "crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical", "crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical_claim", "crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical_key", "crates/norn-kernel/src/commit/mod.rs::CommitModel::try_canonical_claim", "crates/norn-kernel/src/commit/mod.rs::CommitModel::try_canonical_key"]
 "crates/norn-kernel/src/counter_identity.rs#check_parent_compatibility" = ["crates/norn-cell/src/migration.rs::check_surviving_lineage"]
@@ -457,6 +465,8 @@ sources = [
     "crates/norn-cell-rivet/src/alarm/known.rs",
     "crates/norn-cell-rivet/src/blob_store.rs",
     "crates/norn-cell/src/due_retry.rs",
+    "crates/norn-cell/src/external_work.rs",
+    "crates/norn-cell/src/external_work/record.rs",
     "crates/norn-cell/src/host.rs",
     "crates/norn-cell/src/host/helpers.rs",
     "crates/norn-cell/src/outbox_ledger.rs",
@@ -467,8 +477,10 @@ sources = [
 ]
 units = [
     "crates/norn-cell-rivet/src/blob_upload_core.rs",
+    "crates/norn-cell/src/external_work_core.rs",
     "crates/norn-cell/src/timer_hold_core.rs",
     "crates/norn-kernel/src/timer_schedule.rs",
+    "spock:prove:external-work",
     "spock:prove:handoff",
     "spock:prove:outbox",
     "spock:prove:reconciliation",
@@ -483,6 +495,12 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 "crates/norn-cell-rivet/src/blob_upload_core.rs#may_rollback_created" = ["crates/norn-cell-rivet/src/blob_store.rs::rollback_created_blob"]
 "crates/norn-cell-rivet/src/blob_upload_core.rs#may_sync_upload" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload::finish"]
 "crates/norn-cell-rivet/src/blob_upload_core.rs#may_write_chunk" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload::write_chunk"]
+"crates/norn-cell/src/external_work_core.rs#allowed" = ["crates/norn-cell/src/external_work.rs::WorkRow::learns_from", "crates/norn-cell/src/external_work/record.rs::Writer::set_work", "crates/norn-cell/src/external_work/record.rs::Writer::withdraw"]
+"crates/norn-cell/src/external_work_core.rs#follows" = ["crates/norn-cell/src/external_work/record.rs::Writer::track_external"]
+"crates/norn-cell/src/external_work_core.rs#lease_fits" = ["crates/norn-cell/src/external_work/record.rs::Writer::claim_external"]
+"crates/norn-cell/src/external_work_core.rs#next" = ["crates/norn-cell/src/external_work/record.rs::Writer::set_work"]
+"crates/norn-cell/src/external_work_core.rs#running" = ["crates/norn-cell/src/external_work.rs::WorkRow::running_at"]
+"crates/norn-cell/src/external_work_core.rs#whole" = ["crates/norn-cell/src/external_work.rs::HostReader::external_rows"]
 "crates/norn-cell/src/timer_hold_core.rs#may_track" = ["crates/norn-cell/src/timer_hold.rs::change_tracked"]
 "crates/norn-cell/src/timer_hold_core.rs#must_match" = ["crates/norn-cell/src/timer_hold.rs::match_tracked_timers"]
 "crates/norn-cell/src/timer_hold_core.rs#same_firing" = ["crates/norn-cell/src/timer_hold.rs::HostReader::known_wait"]
@@ -930,6 +948,30 @@ layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/external_work.rs::HostReader::external_rows -> query"]
+layer = "external"
+unit = "crates/norn-cell/src/external_work_core.rs"
+law = "lost-ack-reconciliation"
+guard = "crate::external_work_core::whole"
+
+[mediation."crates/norn-cell/src/external_work/record.rs::Writer::set_work -> execute"]
+layer = "external"
+unit = "crates/norn-cell/src/external_work_core.rs"
+law = "fencing"
+guard = "crate::external_work_core::allowed"
+
+[mediation."crates/norn-cell/src/external_work/record.rs::Writer::track_external -> execute"]
+layer = "external"
+unit = "crates/norn-cell/src/external_work_core.rs"
+law = "outbox-order"
+guard = "crate::external_work_core::follows"
+
+[mediation."crates/norn-cell/src/external_work/record.rs::Writer::withdraw -> execute"]
+layer = "external"
+unit = "crates/norn-cell/src/external_work_core.rs"
+law = "cancellation"
+guard = "crate::external_work_core::allowed"
 
 [mediation."crates/norn-cell/src/history.rs::HostReader::listed_commit -> query_optional"]
 layer = "durable"
@@ -1539,6 +1581,24 @@ forbid = "Ending the sign-ins of someone who was neither named nor acts for the 
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable"]
 entries = ["POST /v1/cell/sign-ins:end CellAuthz Commits"]
+
+[features.connector-work]
+role = "Service with the serve permission for one connector"
+when = "The connector has an open command without a function binding, no claim on it is running, and nothing before it waits for a decision"
+success = "Claim the oldest open command for at most 15 minutes and report succeeded, failed, timed out or unknown once, with each claim and report recorded before it is answered"
+forbid = "Handing one command to two running claims, reaching another connector's work, telling the service anything but the operation, document type, record name, declared fields, operation key, expiry and token, taking a report after the claim ended as the outcome, or trying an unknown outcome again by itself"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable", "external"]
+entries = ["POST /v1/connectors/{connector}/work:claim CellAuthz Commits", "POST /v1/connectors/{connector}/work:report CellAuthz Commits"]
+
+[features.connector-settlement]
+role = "Person with the settle permission for one connector"
+when = "A command's claim ended without an outcome, a restore fenced it, or it was never claimed"
+success = "List the connector's open commands with their claims and reports, and record one decision with its reason: confirm the outcome, issue it again, require or record compensation, or mark it not dispatched"
+forbid = "A decision by the service that claimed the command, by a service at all, on a running claim, or that replaces a recorded outcome"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable", "external"]
+entries = ["GET /v1/connectors/{connector}/work CellAuthz Reads", "POST /v1/connectors/{connector}/work:settle CellAuthz Commits"]
 
 [features.definition-catalog]
 role = "Authorized tenant administrator or definition consumer"

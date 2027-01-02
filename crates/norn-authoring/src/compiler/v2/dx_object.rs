@@ -38,6 +38,7 @@ pub(super) fn inherit(
     decl: &mut ObjectDecl,
     parent: Option<ObjectDecl>,
     consumption: Option<P<Node>>,
+    immutable: Option<(bool, P<Node>)>,
     at: P<Node>,
 ) -> Result<(), CompileError> {
     let Some(parent) = parent else {
@@ -47,6 +48,15 @@ pub(super) fn inherit(
         || decl.links.contains_key(super::lifecycle::STATUS);
     for (id, inherited) in parent.properties {
         match decl.properties.get_mut(&id) {
+            Some(_) if inherited.sealed_kernel => {
+                return Err(extends_error(
+                    at,
+                    format!(
+                        "{id:?} is a kernel-managed property of {} and cannot be redeclared",
+                        parent.name.0
+                    ),
+                ));
+            }
             Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {
                 if inherited.create_only {
                     own.create_only = true;
@@ -130,6 +140,15 @@ pub(super) fn inherit(
                 .insert(InheritedSingleton::Lifecycle);
         }
         (None | Some(_), None) => {}
+    }
+    if parent.immutable {
+        if let Some((false, imm_node)) = immutable {
+            return Err(extends_error(
+                imm_node,
+                "a subtype of an immutable object cannot set immutable to false",
+            ));
+        }
+        decl.immutable = true;
     }
     if consumption.is_none() {
         decl.consumption = parent.consumption;

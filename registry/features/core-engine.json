@@ -34,6 +34,7 @@
         "model:verification/kernel-v2/models/approval.spock",
         "model:verification/kernel-v2/models/timers.spock",
         "model:verification/kernel-v2/models/outbox.spock",
+        "model:verification/kernel-v2/models/external-work.spock",
         "theorem:crates/norn-kernel/src/timer_schedule.rs#deadline_never_wraps_or_precedes_floor",
         "theorem:crates/norn-kernel/src/version_check.rs#successor_strict"
       ],

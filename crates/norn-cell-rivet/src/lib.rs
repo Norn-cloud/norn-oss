@@ -46,6 +46,8 @@ mod seat_core;
 pub mod services;
 #[doc = "`pub mod thread`"]
 pub mod thread;
+#[doc = "`pub mod work_fence`"]
+pub mod work_fence;
 
 use services::{ActorKind, StorageServices};
 

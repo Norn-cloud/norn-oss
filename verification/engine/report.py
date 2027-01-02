@@ -2108,7 +2108,10 @@ class TestSpockPins(unittest.TestCase):
             "spock:prove:timers": ("verification/kernel-v2/models/timers.spock", "timers"),
             "spock:prove:overlay": ("verification/kernel-v2/models/overlay.spock", "overlay"),
             "spock:prove:outbox": ("verification/kernel-v2/models/outbox.spock", "outbox"),
+            "spock:prove:external-work": ("verification/kernel-v2/models/external-work.spock", "external_work"),
             "spock:prove:search-deletions": ("verification/kernel-v2/models/search-deletions.spock", "search_deletions"),
+            "spock:prove:derived-aggregate": ("verification/kernel-v2/models/derived-aggregate.spock", "derived_aggregate"),
+            "spock:prove:reversal-chain": ("verification/kernel-v2/models/reversal-chain.spock", "reversal_chain"),
             "spock:prove:tallies": ("verification/kernel-v2/models/tallies.spock", "tallies"),
         }
         self.assertEqual(set(pins), set(specs))

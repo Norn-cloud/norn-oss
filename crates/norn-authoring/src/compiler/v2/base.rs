@@ -34,6 +34,8 @@ pub struct BaseObjectSchema {
     pub implements: Vec<InterfaceName>,
     #[serde(default)]
     pub consumption: ConsumptionMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub immutable: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyDecl>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -52,6 +54,10 @@ pub struct BaseObjectSchema {
     pub owned_rows: BTreeMap<String, OwnedRowsDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invariants: Vec<RulePayloadV3>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversal: Option<norn_ir::v2::ReversalSpec>,
 }
 
 impl BaseObjectSchema {
@@ -61,6 +67,7 @@ impl BaseObjectSchema {
             concept_id: self.concept_id.clone(),
             implements: self.implements.clone(),
             consumption: self.consumption,
+            immutable: self.immutable,
             properties: self.properties.clone(),
             through: self.through.clone(),
             links: self.links.clone(),
@@ -76,6 +83,8 @@ impl BaseObjectSchema {
             naming_series: self.naming_series.clone(),
             owned_rows: self.owned_rows.clone(),
             distinct_from: Vec::new(),
+            derived_aggregates: self.derived_aggregates.clone(),
+            reversal: self.reversal.clone(),
             inherited: InheritedMembers::default(),
         }
     }
@@ -96,6 +105,27 @@ pub fn base_objects_from_envelopes(
         };
         if let Some(schema) = parse_base_object(payload, &catalog) {
             raw.insert(schema.name.clone(), schema);
+        }
+    }
+    let parent_chains: Vec<(ObjectTypeName, String, String)> = raw
+        .values()
+        .filter_map(|s| s.reversal.as_ref().and_then(|r| r.chain.as_ref()))
+        .map(|c| {
+            (
+                c.parent.clone(),
+                c.latest_link.as_str().to_owned(),
+                c.revision_property.as_str().to_owned(),
+            )
+        })
+        .collect();
+    for (parent, latest_link, rev_prop) in parent_chains {
+        if let Some(schema) = raw.get_mut(&parent) {
+            if let Some(link) = schema.links.get_mut(&latest_link) {
+                link.sealed_kernel = true;
+            }
+            if let Some(prop) = schema.properties.get_mut(&rev_prop) {
+                prop.sealed_kernel = true;
+            }
         }
     }
     resolve_inheritance(&raw)
@@ -157,16 +187,28 @@ fn parse_base_object(
         .into_iter()
         .map(|invariant| invariant.rule)
         .collect();
-    let v2_obj = payload
+    let ext = payload
         .get("extensions")
-        .and_then(|ext| ext.get(EXTENSION_KEY))
-        .and_then(|ext| ext.get("object"));
+        .and_then(|ext| ext.get(EXTENSION_KEY));
+    let derived_aggregates: Vec<norn_ir::v2::DerivedAggregate> =
+        match ext.and_then(|e| e.get("derivedAggregates")) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => serde_json::from_value(v.clone()).ok()?,
+        };
+    let reversal: Option<norn_ir::v2::ReversalSpec> = match ext.and_then(|e| e.get("reversal")) {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).ok()?),
+    };
+    let v2_obj = ext.and_then(|ext| ext.get("object"));
     if let Some(v2) = v2_obj {
         if v2.get("invariants").is_some() {
             return None;
         }
         let mut schema = parse_v2_extension_object(v2, invariants, catalog)?;
         schema.concept_id = concept_id;
+        if obj.get("immutable").and_then(Value::as_bool) == Some(true) {
+            schema.immutable = true;
+        }
         for property in obj
             .get("properties")
             .and_then(Value::as_array)
@@ -202,6 +244,9 @@ fn parse_base_object(
                 }
             }
         }
+        mark_sealed_members(&mut schema, &derived_aggregates, reversal.as_ref());
+        schema.derived_aggregates = derived_aggregates;
+        schema.reversal = reversal;
         return Some(schema);
     }
     let name = ObjectTypeName(obj.get("name")?.as_str()?.to_owned());
@@ -217,6 +262,10 @@ fn parse_base_object(
         .get("consumption")
         .and_then(|v| serde_json::from_value::<ConsumptionMode>(v.clone()).ok())
         .unwrap_or_default();
+    let immutable = obj
+        .get("immutable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let markings = string_list(obj.get("markings"))
         .into_iter()
         .map(MarkingId)
@@ -225,12 +274,13 @@ fn parse_base_object(
     let links = parse_entity_links(obj.get("links"));
     let lifecycle = parse_entity_lifecycle(obj.get("lifecycles"));
     let unique = parse_entity_unique(obj.get("identity"));
-    Some(BaseObjectSchema {
+    let mut schema = BaseObjectSchema {
         concept_id,
         name,
         extends,
         implements,
         consumption,
+        immutable,
         properties,
         through: BTreeMap::new(),
         links,
@@ -240,7 +290,43 @@ fn parse_base_object(
         naming_series: None,
         owned_rows: BTreeMap::new(),
         invariants,
-    })
+        derived_aggregates: Vec::new(),
+        reversal: None,
+    };
+    mark_sealed_members(&mut schema, &derived_aggregates, reversal.as_ref());
+    schema.derived_aggregates = derived_aggregates;
+    schema.reversal = reversal;
+    Some(schema)
+}
+
+fn mark_sealed_members(
+    schema: &mut BaseObjectSchema,
+    derived_aggregates: &[norn_ir::v2::DerivedAggregate],
+    reversal: Option<&norn_ir::v2::ReversalSpec>,
+) {
+    for agg in derived_aggregates {
+        if let Some(prop) = schema.properties.get_mut(agg.property.as_str()) {
+            prop.sealed_kernel = true;
+        }
+    }
+    if let Some(spec) = reversal {
+        for prop_id in [
+            spec.reversed_property.as_str(),
+            spec.is_reversal_property.as_str(),
+        ] {
+            if let Some(prop) = schema.properties.get_mut(prop_id) {
+                prop.sealed_kernel = true;
+            }
+        }
+        if let Some(link) = schema.links.get_mut(spec.link.as_str()) {
+            link.sealed_kernel = true;
+        }
+        if let Some(chain) = &spec.chain
+            && let Some(link) = schema.links.get_mut(chain.previous_link.as_str())
+        {
+            link.sealed_kernel = true;
+        }
+    }
 }
 
 fn parse_v2_extension_object(
@@ -261,6 +347,10 @@ fn parse_v2_extension_object(
         .get("consumption")
         .and_then(|v| serde_json::from_value::<ConsumptionMode>(v.clone()).ok())
         .unwrap_or_default();
+    let immutable = v2
+        .get("immutable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let markings = string_list(v2.get("markings"))
         .into_iter()
         .map(MarkingId)
@@ -287,6 +377,7 @@ fn parse_v2_extension_object(
                 LinkDecl {
                     target: ObjectTypeName(target.to_owned()),
                     cardinality,
+                    sealed_kernel: false,
                 },
             );
         }
@@ -301,10 +392,18 @@ fn parse_v2_extension_object(
         if !BTreeSet::contains(&allowed, initial.as_str()) {
             return None;
         }
+        let immutable = string_list(lc.get("immutable"));
+        if immutable
+            .iter()
+            .any(|state| !BTreeSet::contains(&allowed, state.as_str()))
+        {
+            return None;
+        }
         let endings = super::lifecycle::parse_json_endings(lc.get("endings"), Some(&allowed))?;
         Some(LifecycleDecl {
             states,
             initial,
+            immutable,
             endings,
         })
     });
@@ -330,6 +429,7 @@ fn parse_v2_extension_object(
         extends,
         implements,
         consumption,
+        immutable,
         properties,
         through,
         links,
@@ -339,6 +439,8 @@ fn parse_v2_extension_object(
         naming_series,
         owned_rows,
         invariants,
+        derived_aggregates: Vec::new(),
+        reversal: None,
     })
 }
 
@@ -386,6 +488,7 @@ fn parse_v2_properties(
                 ty,
                 markings,
                 prose: prop.get("prose").and_then(Value::as_bool).unwrap_or(false),
+                sealed_kernel: false,
                 create_only: prop
                     .get("createOnly")
                     .and_then(Value::as_bool)
@@ -426,6 +529,7 @@ fn parse_entity_properties(
                 ty,
                 markings,
                 prose: false,
+                sealed_kernel: false,
                 create_only: prop
                     .get("immutableAfterCreate")
                     .and_then(Value::as_bool)
@@ -683,6 +787,7 @@ fn parse_entity_links(raw: Option<&Value>) -> BTreeMap<String, LinkDecl> {
             LinkDecl {
                 target: ObjectTypeName(target.to_owned()),
                 cardinality,
+                sealed_kernel: false,
             },
         );
     }
@@ -714,6 +819,10 @@ fn parse_entity_lifecycle(raw: Option<&Value>) -> Option<LifecycleDecl> {
             }
         }
     }
+    let immutable = string_list(lc.get("immutable"));
+    for state in &immutable {
+        states.insert(state.clone());
+    }
     let endings = super::lifecycle::parse_json_endings(lc.get("endings"), None)?;
     for entry in &endings {
         states.insert(entry.state.clone());
@@ -721,6 +830,7 @@ fn parse_entity_lifecycle(raw: Option<&Value>) -> Option<LifecycleDecl> {
     Some(LifecycleDecl {
         states: states.into_iter().collect(),
         initial,
+        immutable,
         endings,
     })
 }
@@ -859,6 +969,7 @@ fn resolve_one(
                 contract.non_blank = true;
             }
             extend_markings(&mut inherited.markings, prop.markings);
+            inherited.sealed_kernel |= prop.sealed_kernel;
             if prop.create_only {
                 inherited.create_only = true;
             }
@@ -870,7 +981,11 @@ fn resolve_one(
         schema.through.entry(id).or_insert(through);
     }
     for (id, link) in parent.links {
-        schema.links.entry(id).or_insert(link);
+        if let Some(existing) = schema.links.get_mut(&id) {
+            existing.sealed_kernel |= link.sealed_kernel;
+        } else {
+            schema.links.insert(id, link);
+        }
     }
     let mut seen_impl: BTreeSet<_> = schema.implements.iter().cloned().collect();
     for iface in parent.implements {
@@ -887,9 +1002,13 @@ fn resolve_one(
     match (&mut schema.lifecycle, parent.lifecycle) {
         (None, Some(parent_lc)) => schema.lifecycle = Some(parent_lc),
         (Some(child_lc), Some(parent_lc)) => {
+            super::lifecycle::merge_inherited_immutable(child_lc, &parent_lc);
             super::lifecycle::merge_inherited_endings(child_lc, &parent_lc);
         }
         (_, None) => {}
+    }
+    if parent.immutable {
+        schema.immutable = true;
     }
     if consumption_rank(parent.consumption) > consumption_rank(schema.consumption) {
         schema.consumption = parent.consumption;
