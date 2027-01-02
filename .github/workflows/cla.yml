@@ -34,25 +34,28 @@ jobs:
             echo "Each queued pull request passed this check on its own head."
             exit 0
           fi
-          # GitHub is the authority for repository collaborator permissions.
-          # If the lookup fails, require the same signatures as for an outside contributor.
-          if permission=$(gh api "repos/$REPOSITORY/collaborators/$OPENER/permission" --jq .permission); then
-            case "$permission" in
-              admin|maintain|write)
-                echo "A collaborator with write access opened this pull request."
-                exit 0
-                ;;
-            esac
-          fi
           signatures=$(gh api "repos/$REPOSITORY/contents/signatures/cla-v1.json?ref=cla-signatures" --jq .content | base64 -d)
           authors=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/commits" --jq '.[] | .author.login // "?"')
-          printf '%s\n%s\n' "$OPENER" "$authors" | SIGNATURES="$signatures" node -e '
+          people=$(printf '%s\n%s\n' "$OPENER" "$authors" | sort -u)
+          collaborators=""
+          # GitHub is the authority for repository collaborator permissions.
+          # If the lookup fails, require the same signatures as for an outside contributor.
+          while IFS= read -r login; do
+            [ "$login" != "?" ] || continue
+            if permission=$(gh api "repos/$REPOSITORY/collaborators/$login/permission" --jq .permission); then
+              case "$permission" in
+                admin|maintain|write) collaborators+="$login"$'\n' ;;
+              esac
+            fi
+          done <<< "$people"
+          printf '%s\n' "$people" | COLLABORATORS="$collaborators" SIGNATURES="$signatures" node -e '
           const { env } = process
           const input = require("node:fs").readFileSync(0, "utf8")
           const accepts = body => body.split(/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u).some(line =>
             line.trim().replace(/^[> ]+/, "").trim() === "I have read the Norn CLA v1 and agree to its applicable individual and corporate terms.")
           const signed = new Set(JSON.parse(env.SIGNATURES).signedContributors.map(entry => entry.name))
           for (const login of JSON.parse(env.ALLOWLIST)) signed.add(login)
+          for (const login of env.COLLABORATORS.split("\n").filter(Boolean)) signed.add(login)
           if (accepts(env.BODY)) signed.add(env.OPENER)
           for (const login of new Set(input.split("\n").map(line => line.trim()).filter(Boolean).sort())) {
             if (login === "?") {
