@@ -105,7 +105,7 @@ impl<'p> Analyzer<'p> {
                 0,
             ));
         }
-        if !self.stable_lists.contains(&list) {
+        if !self.stable_lists.contains(list) {
             return Err(invalid(
                 id,
                 "index requires an immutable list parameter or read",
@@ -154,27 +154,29 @@ impl<'p> Analyzer<'p> {
         fields: &[String],
         elem: ValueId,
         step: &'p Block,
-        env: &Env,
+        env: &mut Env,
     ) -> Result<Inferred, CheckError> {
         let Abs::List {
             max_len,
             elem: item,
-        } = lookup(env, Some(id), list)?
+        } = lookup(env, Some(id), list)?.clone()
         else {
             return Err(invalid(id, "agreement requires a bounded record list"));
         };
-        if !self.stable_lists.contains(&list) {
+        if !self.stable_lists.contains(list) {
             return Err(invalid(
                 id,
                 "agreement requires an immutable list parameter or read",
             ));
         }
-        let keys = projection(id, item, fields)?;
+        let keys = projection(id, &item, fields)?;
         self.define(elem)?;
-        let mut scoped = env.clone();
-        scoped.repeated = true;
-        scoped.values.insert(elem, (**item).clone());
-        let (result, cost) = self.block(step, &scoped)?;
+        let mark = env.mark();
+        env.repeated = true;
+        env.set_value(elem, *item);
+        let analyzed = self.block(step, env, true);
+        env.rewind(mark);
+        let (result, cost) = analyzed?;
         let Abs::Opt { inner, .. } = result else {
             return Err(invalid(id, "group agreement needs an optional label"));
         };
@@ -186,11 +188,11 @@ impl<'p> Analyzer<'p> {
                 "agreement labels must be scalars or flat records",
             ));
         }
-        let per_item = compare_cost(*max_len)
+        let per_item = compare_cost(max_len)
             .saturating_add(keys.weight())
             .saturating_add(inner.weight());
         self.list_costs.insert(id, per_item);
-        let bound = u64::from(*max_len).saturating_mul(per_item.saturating_add(cost));
+        let bound = u64::from(max_len).saturating_mul(per_item.saturating_add(cost));
         Ok((Abs::Bool, 0, bound))
     }
 }

@@ -63,16 +63,28 @@ impl EvalScratch {
     }
 }
 
+static EMPTY_FOOTPRINT: Footprint = Footprint {
+    reads: BTreeSet::new(),
+    exists: BTreeSet::new(),
+};
+
 #[derive(Debug, Clone)]
 pub struct ExecutedReads(ReadStorage);
 
 #[derive(Debug, Clone)]
 enum ReadStorage {
+    Empty,
     Shared(Arc<Footprint>),
-    Owned(Footprint),
+    Owned(Box<Footprint>),
 }
 
 impl ExecutedReads {
+    #[inline]
+    pub(crate) const fn empty() -> Self {
+        Self(ReadStorage::Empty)
+    }
+
+    #[inline]
     pub(crate) fn shared(paths: &Arc<Footprint>) -> Self {
         Self(ReadStorage::Shared(Arc::clone(paths)))
     }
@@ -80,14 +92,19 @@ impl ExecutedReads {
 
 impl From<Footprint> for ExecutedReads {
     fn from(paths: Footprint) -> Self {
-        Self(ReadStorage::Owned(paths))
+        if paths.reads.is_empty() && paths.exists.is_empty() {
+            Self(ReadStorage::Empty)
+        } else {
+            Self(ReadStorage::Owned(Box::new(paths)))
+        }
     }
 }
 
 impl From<ExecutedReads> for Footprint {
     fn from(paths: ExecutedReads) -> Self {
         match paths.0 {
-            ReadStorage::Owned(value) => value,
+            ReadStorage::Empty => Self::default(),
+            ReadStorage::Owned(value) => *value,
             ReadStorage::Shared(value) => Arc::unwrap_or_clone(value),
         }
     }
@@ -108,8 +125,10 @@ impl PartialEq<ExecutedReads> for Footprint {
 impl std::ops::Deref for ExecutedReads {
     type Target = Footprint;
 
+    #[inline]
     fn deref(&self) -> &Footprint {
         match &self.0 {
+            ReadStorage::Empty => &EMPTY_FOOTPRINT,
             ReadStorage::Shared(paths) => paths,
             ReadStorage::Owned(paths) => paths,
         }
@@ -118,7 +137,11 @@ impl std::ops::Deref for ExecutedReads {
 
 impl PartialEq for ExecutedReads {
     fn eq(&self, other: &Self) -> bool {
-        **self == **other
+        match (&self.0, &other.0) {
+            (ReadStorage::Empty, ReadStorage::Empty) => true,
+            (ReadStorage::Shared(a), ReadStorage::Shared(b)) if Arc::ptr_eq(a, b) => true,
+            _ => **self == **other,
+        }
     }
 }
 
@@ -220,7 +243,7 @@ impl ExecutedMask {
             && self.reads_hi.is_empty()
             && self.exists_hi.is_empty()
         {
-            return Footprint::default().into();
+            return ExecutedReads::empty();
         }
         let mut out = Footprint::default();
         collect_mask_paths(self.reads_lo, &self.reads_hi, read_paths, &mut out.reads);
@@ -262,6 +285,7 @@ fn collect_mask_paths(lo: u64, hi: &[u64], read_paths: &[ReadPath], dest: &mut B
     }
 }
 
+#[inline]
 pub fn eval(core: &AdmittedCore, inputs: &ValidatedInputs) -> Result<EvalReport, ContractError> {
     run(
         core,
@@ -431,6 +455,7 @@ pub(crate) enum FrameSlot {
     },
 }
 
+#[inline]
 pub(crate) fn run(
     core: &AdmittedCore,
     inputs: &ValidatedInputs,
@@ -448,6 +473,28 @@ pub(crate) fn run(
     {
         return Ok(report);
     }
+    if let Some(plan) = &compiled.fast_scalar
+        && core.report().cost_bound < u64::MAX
+        && budget >= core.report().cost_bound
+        && let Some(report) =
+            crate::fast_scalar::run_fast_scalar(compiled, plan, inputs, elide_mode)
+    {
+        return report;
+    }
+    run_checked(core, compiled, inputs, elide_mode, budget, tzdb, scratch)
+}
+
+#[cold]
+#[inline(never)]
+fn run_checked(
+    core: &AdmittedCore,
+    compiled: &CompiledProgram,
+    inputs: &ValidatedInputs,
+    elide_mode: ElideMode<'_>,
+    budget: u64,
+    tzdb: &dyn TimeZoneResolver,
+    scratch: Option<&mut EvalScratch>,
+) -> Result<EvalReport, ContractError> {
     if let Some(flat) = &compiled.flat_vm {
         return crate::vm::run_flat(core, compiled, flat, inputs, elide_mode, budget, scratch);
     }

@@ -4,7 +4,9 @@ mod abs;
 mod batch;
 mod check;
 mod compiled;
+mod digest;
 mod eval;
+mod fast_scalar;
 mod footprint;
 pub mod fuel;
 pub mod fuel_core;
@@ -25,6 +27,7 @@ pub mod temporal;
 mod tokens;
 mod tzdb;
 mod value;
+mod value_map;
 mod vm;
 
 pub use abs::Abs;

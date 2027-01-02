@@ -222,6 +222,37 @@ fn corners(op: Arith, (alo, ahi): (Num, Num), (blo, bhi): (Num, Num)) -> Option<
 }
 
 fn arith(op: Arith, a: &Abs, b: &Abs, traps: &mut Traps) -> Result<Abs, String> {
+    if let (Abs::Int { lo: alo, hi: ahi }, Abs::Int { lo: blo, hi: bhi }) = (a, b) {
+        match op {
+            Arith::Add => {
+                return Ok(clamp_int(
+                    i128::from(*alo).saturating_add(i128::from(*blo)),
+                    i128::from(*ahi).saturating_add(i128::from(*bhi)),
+                    traps,
+                ));
+            }
+            Arith::Sub => {
+                return Ok(clamp_int(
+                    i128::from(*alo).saturating_sub(i128::from(*bhi)),
+                    i128::from(*ahi).saturating_sub(i128::from(*blo)),
+                    traps,
+                ));
+            }
+            Arith::Min => {
+                return Ok(Abs::Int {
+                    lo: (*alo).min(*blo),
+                    hi: (*ahi).min(*bhi),
+                });
+            }
+            Arith::Max => {
+                return Ok(Abs::Int {
+                    lo: (*alo).max(*blo),
+                    hi: (*ahi).max(*bhi),
+                });
+            }
+            Arith::Mul => {}
+        }
+    }
     let bad = || format!("{op:?} does not apply to {a:?} and {b:?}");
     let ordering = matches!(op, Arith::Min | Arith::Max);
     match (a, b) {

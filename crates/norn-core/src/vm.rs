@@ -225,11 +225,123 @@ pub(crate) struct FlatProgram {
     pub(crate) columnar_eligible: bool,
 }
 
+const NONE_DEATH: u32 = u32::MAX;
+
+#[derive(Clone)]
+struct RegState {
+    next_bool: usize,
+    next_i64: usize,
+    next_dec: usize,
+    next_val: usize,
+    free_bool: Vec<u16>,
+    free_i64: Vec<u16>,
+    free_dec: Vec<u16>,
+    free_val: Vec<u16>,
+}
+
+fn record_flat_op_uses(
+    op: &CompiledOp,
+    tables: &[crate::compiled::CompiledTable],
+    epoch: u32,
+    idx: usize,
+    last_use: &mut [(u32, usize)],
+) {
+    let mut mark = |slot: usize| {
+        if let Some(entry) = last_use.get_mut(slot)
+            && entry.0 == epoch
+            && entry.1 < idx
+        {
+            entry.1 = idx;
+        }
+    };
+    match op {
+        CompiledOp::Un { arg, .. }
+        | CompiledOp::Take { text: arg, .. }
+        | CompiledOp::Field { record: arg, .. }
+        | CompiledOp::Unwrap { value: arg }
+        | CompiledOp::CopySlot { value: arg } => mark(*arg),
+        CompiledOp::Bin { lhs, rhs, .. }
+        | CompiledOp::Div {
+            num: lhs, den: rhs, ..
+        }
+        | CompiledOp::ScaledBinary { lhs, rhs, .. }
+        | CompiledOp::StartsWith {
+            text: lhs,
+            prefix: rhs,
+        } => {
+            mark(*lhs);
+            mark(*rhs);
+        }
+        CompiledOp::Record { field_slots, .. } => {
+            for &slot in field_slots {
+                mark(slot);
+            }
+        }
+        CompiledOp::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            mark(*cond);
+            record_flat_block_uses(then, tables, epoch, idx, last_use);
+            record_flat_block_uses(otherwise, tables, epoch, idx, last_use);
+        }
+        CompiledOp::Match { table, scrutinees } => {
+            for &slot in scrutinees {
+                mark(slot);
+            }
+            if let Some(compiled_table) = tables.get(*table) {
+                for arm in &compiled_table.arms {
+                    record_flat_block_uses(&arm.body, tables, epoch, idx, last_use);
+                }
+            }
+        }
+        CompiledOp::Const(_)
+        | CompiledOp::Param(_)
+        | CompiledOp::Read { .. }
+        | CompiledOp::Exists { .. }
+        | CompiledOp::DateAddMonths { .. }
+        | CompiledOp::IntervalsOverlap { .. }
+        | CompiledOp::DaysBetween { .. }
+        | CompiledOp::SecondsBetween { .. }
+        | CompiledOp::AddDays { .. }
+        | CompiledOp::AddSeconds { .. }
+        | CompiledOp::ResolveLocalTimestamp { .. }
+        | CompiledOp::List { .. }
+        | CompiledOp::ListConcat { .. }
+        | CompiledOp::Tokens { .. }
+        | CompiledOp::ListQuery { .. }
+        | CompiledOp::AgreeBy { .. }
+        | CompiledOp::Tally { .. }
+        | CompiledOp::Fold { .. }
+        | CompiledOp::ReadSetting { .. } => {}
+    }
+}
+
+fn record_flat_block_uses(
+    block: &CompiledBlock,
+    tables: &[crate::compiled::CompiledTable],
+    epoch: u32,
+    idx: usize,
+    last_use: &mut [(u32, usize)],
+) {
+    for binding in &block.lets {
+        record_flat_op_uses(&binding.op, tables, epoch, idx, last_use);
+    }
+    if let Some(entry) = last_use.get_mut(block.result)
+        && entry.0 == epoch
+        && entry.1 < idx
+    {
+        entry.1 = idx;
+    }
+}
+
 pub(crate) fn compile_flat(compiled: &CompiledProgram) -> Option<FlatProgram> {
+    let est = compiled.body.lets.len().saturating_add(4);
     let mut lower = Lowerer {
         compiled,
-        instrs: Vec::new(),
-        meta: Vec::new(),
+        instrs: Vec::with_capacity(est),
+        meta: Vec::with_capacity(est),
         block_fuels: Vec::new(),
         consts_i64: Vec::new(),
         consts_dec: Vec::new(),
@@ -244,10 +356,16 @@ pub(crate) fn compile_flat(compiled: &CompiledProgram) -> Option<FlatProgram> {
         field_plans: Vec::new(),
         match_plans: Vec::new(),
         slot_regs: vec![None; compiled.num_slots],
+        last_use: vec![(0, 0); compiled.num_slots],
+        use_gen: 0,
         next_bool: 0,
         next_i64: 0,
         next_dec: 0,
         next_val: 0,
+        free_bool: Vec::new(),
+        free_i64: Vec::new(),
+        free_dec: Vec::new(),
+        free_val: Vec::new(),
         max_bool: 0,
         max_i64: 0,
         max_dec: 0,
@@ -324,10 +442,16 @@ struct Lowerer<'a> {
     field_plans: Vec<FieldPlan>,
     match_plans: Vec<MatchPlan>,
     slot_regs: Vec<Option<(RegBank, u16)>>,
+    last_use: Vec<(u32, usize)>,
+    use_gen: u32,
     next_bool: usize,
     next_i64: usize,
     next_dec: usize,
     next_val: usize,
+    free_bool: Vec<u16>,
+    free_i64: Vec<u16>,
+    free_dec: Vec<u16>,
+    free_val: Vec<u16>,
     max_bool: usize,
     max_i64: usize,
     max_dec: usize,
@@ -339,12 +463,15 @@ struct Lowerer<'a> {
 
 impl Lowerer<'_> {
     fn alloc_reg(&mut self, bank: RegBank) -> Option<u16> {
-        let (next, max) = match bank {
-            RegBank::Bool => (&mut self.next_bool, &mut self.max_bool),
-            RegBank::Int => (&mut self.next_i64, &mut self.max_i64),
-            RegBank::Dec => (&mut self.next_dec, &mut self.max_dec),
-            RegBank::Val => (&mut self.next_val, &mut self.max_val),
+        let (free, next, max) = match bank {
+            RegBank::Bool => (&mut self.free_bool, &mut self.next_bool, &mut self.max_bool),
+            RegBank::Int => (&mut self.free_i64, &mut self.next_i64, &mut self.max_i64),
+            RegBank::Dec => (&mut self.free_dec, &mut self.next_dec, &mut self.max_dec),
+            RegBank::Val => (&mut self.free_val, &mut self.next_val, &mut self.max_val),
         };
+        if let Some(reg) = free.pop() {
+            return Some(reg);
+        }
         let reg = u16::try_from(*next).ok()?;
         *next = next.checked_add(1)?;
         if *next > *max {
@@ -353,12 +480,39 @@ impl Lowerer<'_> {
         Some(reg)
     }
 
-    fn save_regs(&self) -> (usize, usize, usize, usize) {
-        (self.next_bool, self.next_i64, self.next_dec, self.next_val)
+    fn free_slot(&mut self, slot: usize) {
+        if let Some((bank, reg)) = self.slot_regs.get(slot).copied().flatten() {
+            match bank {
+                RegBank::Bool => self.free_bool.push(reg),
+                RegBank::Int => self.free_i64.push(reg),
+                RegBank::Dec => self.free_dec.push(reg),
+                RegBank::Val => self.free_val.push(reg),
+            }
+        }
     }
 
-    fn restore_regs(&mut self, saved: (usize, usize, usize, usize)) {
-        (self.next_bool, self.next_i64, self.next_dec, self.next_val) = saved;
+    fn save_regs(&self) -> RegState {
+        RegState {
+            next_bool: self.next_bool,
+            next_i64: self.next_i64,
+            next_dec: self.next_dec,
+            next_val: self.next_val,
+            free_bool: self.free_bool.clone(),
+            free_i64: self.free_i64.clone(),
+            free_dec: self.free_dec.clone(),
+            free_val: self.free_val.clone(),
+        }
+    }
+
+    fn restore_regs(&mut self, saved: &RegState) {
+        self.next_bool = saved.next_bool;
+        self.next_i64 = saved.next_i64;
+        self.next_dec = saved.next_dec;
+        self.next_val = saved.next_val;
+        self.free_bool.clone_from(&saved.free_bool);
+        self.free_i64.clone_from(&saved.free_i64);
+        self.free_dec.clone_from(&saved.free_dec);
+        self.free_val.clone_from(&saved.free_val);
     }
 
     fn pc(&self) -> Option<u16> {
@@ -413,24 +567,44 @@ impl Lowerer<'_> {
     }
 
     fn intern_i64(&mut self, val: i64) -> Option<u16> {
+        if self.consts_i64.len() <= 32
+            && let Some(pos) = self.consts_i64.iter().position(|&v| v == val)
+        {
+            return u16::try_from(pos).ok();
+        }
         let idx = u16::try_from(self.consts_i64.len()).ok()?;
         self.consts_i64.push(val);
         Some(idx)
     }
 
     fn intern_dec(&mut self, val: Dec) -> Option<u16> {
+        if self.consts_dec.len() <= 32
+            && let Some(pos) = self.consts_dec.iter().position(|&v| v == val)
+        {
+            return u16::try_from(pos).ok();
+        }
         let idx = u16::try_from(self.consts_dec.len()).ok()?;
         self.consts_dec.push(val);
         Some(idx)
     }
 
     fn intern_range_i64(&mut self, lo: i64, hi: i64) -> Option<u16> {
+        if self.ranges_i64.len() <= 32
+            && let Some(pos) = self.ranges_i64.iter().position(|&r| r == (lo, hi))
+        {
+            return u16::try_from(pos).ok();
+        }
         let idx = u16::try_from(self.ranges_i64.len()).ok()?;
         self.ranges_i64.push((lo, hi));
         Some(idx)
     }
 
     fn intern_dec_spec(&mut self, spec: DecSpec) -> Option<u16> {
+        if self.dec_specs.len() <= 32
+            && let Some(pos) = self.dec_specs.iter().position(|&s| s == spec)
+        {
+            return u16::try_from(pos).ok();
+        }
         let idx = u16::try_from(self.dec_specs.len()).ok()?;
         self.dec_specs.push(spec);
         Some(idx)
@@ -451,9 +625,61 @@ impl Lowerer<'_> {
         Some(())
     }
 
+    fn build_death_lists(&mut self, block: &CompiledBlock) -> (Vec<u32>, Vec<u32>) {
+        self.use_gen = self.use_gen.wrapping_add(1);
+        if self.use_gen == 0 {
+            self.last_use.fill((0, 0));
+            self.use_gen = 1;
+        }
+        let epoch = self.use_gen;
+        for (idx, binding) in block.lets.iter().enumerate() {
+            if let Some(entry) = self.last_use.get_mut(binding.slot) {
+                *entry = (epoch, idx);
+            }
+        }
+        if let Some(entry) = self.last_use.get_mut(block.result)
+            && entry.0 == epoch
+        {
+            entry.1 = usize::MAX;
+        }
+        for (idx, binding) in block.lets.iter().enumerate() {
+            record_flat_op_uses(
+                &binding.op,
+                &self.compiled.tables,
+                epoch,
+                idx,
+                &mut self.last_use,
+            );
+        }
+        let len = block.lets.len();
+        let mut head = vec![NONE_DEATH; len];
+        let mut next = vec![NONE_DEATH; len];
+        for (def_idx, binding) in block.lets.iter().enumerate() {
+            if let Some(&(g, death)) = self.last_use.get(binding.slot)
+                && g == epoch
+                && death < len
+                && let Ok(def_u32) = u32::try_from(def_idx)
+                && let (Some(h), Some(n)) = (head.get_mut(death), next.get_mut(def_idx))
+            {
+                *n = *h;
+                *h = def_u32;
+            }
+        }
+        (head, next)
+    }
+
     fn lower_block(&mut self, block: &CompiledBlock) -> Option<(RegBank, u16)> {
-        for binding in &block.lets {
+        let (head, next) = self.build_death_lists(block);
+        for (idx, binding) in block.lets.iter().enumerate() {
             self.lower_let(binding)?;
+            let mut cursor = head.get(idx).copied().unwrap_or(NONE_DEATH);
+            while cursor != NONE_DEATH {
+                let def_idx = usize::try_from(cursor).ok()?;
+                if let Some(dead_binding) = block.lets.get(def_idx) {
+                    self.free_slot(dead_binding.slot);
+                }
+                cursor = next.get(def_idx).copied().unwrap_or(NONE_DEATH);
+            }
         }
         self.slot_reg(block.result)
     }
@@ -1232,7 +1458,7 @@ impl Lowerer<'_> {
                 if let Some(instr) = self.instrs.get_mut(jif_idx) {
                     instr.b = else_pc;
                 }
-                self.restore_regs(saved);
+                self.restore_regs(&saved);
                 self.begin_basic_block()?;
                 let else_res = self.lower_block(otherwise)?;
                 self.emit_conform_into(
@@ -1249,7 +1475,7 @@ impl Lowerer<'_> {
                 if let Some(instr) = self.instrs.get_mut(jmp_idx) {
                     instr.b = merge_pc;
                 }
-                self.restore_regs(saved);
+                self.restore_regs(&saved);
                 self.begin_basic_block()?;
                 self.set_slot_reg(binding.slot, (dst_bank, dst))?;
             }
@@ -1297,7 +1523,7 @@ impl Lowerer<'_> {
                 let mut arm_pcs = Vec::with_capacity(compiled_table.arms.len());
                 let mut end_jumps = Vec::with_capacity(compiled_table.arms.len());
                 for arm in &compiled_table.arms {
-                    self.restore_regs(saved);
+                    self.restore_regs(&saved);
                     arm_pcs.push(self.pc()?);
                     self.begin_basic_block()?;
                     let arm_res = self.lower_block(&arm.body)?;
@@ -1333,7 +1559,7 @@ impl Lowerer<'_> {
                         instr.b = merge_pc;
                     }
                 }
-                self.restore_regs(saved);
+                self.restore_regs(&saved);
                 self.begin_basic_block()?;
                 self.set_slot_reg(binding.slot, (dst_bank, dst))?;
             }

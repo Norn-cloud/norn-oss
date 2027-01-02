@@ -17,6 +17,7 @@ use crate::check::{CheckError, ErrorCode};
 use crate::ops;
 use crate::pat::CompiledPat;
 use crate::value::Value;
+use crate::value_map::{ValueMap, ValueSet};
 
 pub(crate) use dispatch::{CompiledArm, CompiledTable, ScalarDispatch};
 use dispatch::{block_uses_slot, build_match_dag, build_scalar_dispatch, op_uses_slot};
@@ -291,40 +292,48 @@ pub(crate) struct CompiledBlock {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledProgram {
-    pub(crate) body: CompiledBlock,
-    pub(crate) tables: Vec<CompiledTable>,
-    pub(crate) num_slots: usize,
     pub(crate) predicate: Option<crate::predicate::Predicate>,
+    pub(crate) fast_scalar: Option<crate::fast_scalar::FastScalarPlan>,
+    pub(crate) flat_vm: Option<crate::vm::FlatProgram>,
     pub(crate) complete: Option<crate::eval::CompleteReads>,
     pub(crate) read_paths: Vec<ReadPath>,
     pub(crate) consts: Vec<Value>,
     pub(crate) record_schemas: Vec<Vec<String>>,
-    pub(crate) flat_vm: Option<crate::vm::FlatProgram>,
+    pub(crate) num_slots: usize,
+    pub(crate) tables: Vec<CompiledTable>,
+    pub(crate) body: CompiledBlock,
 }
 
 pub(crate) fn compile_program(
     program: &CoreProgram,
     all: norn_ir::v2::core::Footprint,
-    costs: &BTreeMap<ValueId, u64>,
+    costs: &ValueMap<u64>,
     list_costs: &BTreeMap<ValueId, u64>,
-    elidable: &BTreeSet<ValueId>,
+    elidable: &ValueSet,
+    track_value_types: bool,
 ) -> Result<CompiledProgram, CheckError> {
     let read_paths: Vec<_> = all.reads.union(&all.exists).cloned().collect();
     let complete = crate::eval::CompleteReads::new(&read_paths, all);
     let predicate = crate::predicate::Predicate::lower(program, &read_paths, complete.as_ref());
+    let hint = program.body.lets.len();
 
     let mut compiler = Compiler {
         program,
         costs,
         list_costs,
         elidable,
-        slots: BTreeMap::new(),
-        value_types: BTreeMap::new(),
+        track_value_types,
+        slots: ValueMap::with_hint(hint),
+        value_types: if track_value_types {
+            ValueMap::with_hint(hint)
+        } else {
+            ValueMap::empty()
+        },
         next_slot: 0,
         max_slots: 0,
         tables: vec![None; program.tables.len()],
         read_paths,
-        consts: Vec::new(),
+        consts: Vec::with_capacity(hint.checked_div(2).unwrap_or(0)),
         record_schemas: Vec::new(),
         record_schema_map: BTreeMap::new(),
     };
@@ -344,17 +353,23 @@ pub(crate) fn compile_program(
         })
         .collect();
     let mut out = CompiledProgram {
-        body,
-        tables,
-        num_slots: compiler.max_slots,
-        complete,
         predicate,
+        fast_scalar: None,
+        flat_vm: None,
+        complete,
         read_paths: compiler.read_paths,
         consts: compiler.consts,
         record_schemas: compiler.record_schemas,
-        flat_vm: None,
+        num_slots: compiler.max_slots,
+        tables,
+        body,
     };
-    out.flat_vm = crate::vm::compile_flat(&out);
+    if out.predicate.is_none() {
+        out.fast_scalar = crate::fast_scalar::compile_fast_scalar(&out);
+        if out.fast_scalar.is_none() {
+            out.flat_vm = crate::vm::compile_flat(&out);
+        }
+    }
     Ok(out)
 }
 
@@ -368,11 +383,12 @@ fn schema_err(at: Option<ValueId>, detail: impl Into<String>) -> CheckError {
 
 struct Compiler<'a> {
     program: &'a CoreProgram,
-    costs: &'a BTreeMap<ValueId, u64>,
+    costs: &'a ValueMap<u64>,
     list_costs: &'a BTreeMap<ValueId, u64>,
-    elidable: &'a BTreeSet<ValueId>,
-    slots: BTreeMap<ValueId, usize>,
-    value_types: BTreeMap<ValueId, CompiledType>,
+    elidable: &'a ValueSet,
+    track_value_types: bool,
+    slots: ValueMap<usize>,
+    value_types: ValueMap<CompiledType>,
     next_slot: usize,
     max_slots: usize,
     tables: Vec<Option<CompiledTable>>,
@@ -394,7 +410,7 @@ impl Compiler<'_> {
     }
 
     fn slot_of(&self, at: Option<ValueId>, id: ValueId) -> Result<usize, CheckError> {
-        self.slots.get(&id).copied().ok_or_else(|| CheckError {
+        self.slots.get(id).copied().ok_or_else(|| CheckError {
             at,
             code: ErrorCode::Unbound,
             detail: format!("{id:?} is not in scope"),
@@ -432,29 +448,34 @@ impl Compiler<'_> {
     ) -> Result<CompiledBlock, CheckError> {
         let first_local = self.next_slot;
         let mut lets = Vec::with_capacity(block.lets.len());
+        let mut has_list_concat = false;
         for binding in &block.lets {
-            lets.push(self.binding(binding)?);
+            let compiled = self.binding(binding)?;
+            has_list_concat |= matches!(compiled.op, CompiledOp::ListConcat { .. });
+            lets.push(compiled);
         }
         let result = self.slot_of(None, block.result)?;
         let result_is_local = result >= first_local;
 
-        for idx in 0..lets.len() {
-            let candidate = match lets.get(idx).map(|b| &b.op) {
-                Some(CompiledOp::ListConcat { lhs, rhs, .. }) if *lhs != *rhs => Some(*lhs),
-                _ => None,
-            };
-            if let Some(lhs) = candidate {
-                let movable_scope = lhs >= first_local || Some(lhs) == movable_extra;
-                if movable_scope && lhs != result {
-                    let tail = lets.get(idx.saturating_add(1)..).unwrap_or(&[]);
-                    let used_later = tail
-                        .iter()
-                        .any(|later| op_uses_slot(&later.op, lhs, &self.tables));
-                    if !used_later
-                        && let Some(CompiledOp::ListConcat { lhs_last_use, .. }) =
-                            lets.get_mut(idx).map(|b| &mut b.op)
-                    {
-                        *lhs_last_use = true;
+        if has_list_concat {
+            for idx in 0..lets.len() {
+                let candidate = match lets.get(idx).map(|b| &b.op) {
+                    Some(CompiledOp::ListConcat { lhs, rhs, .. }) if *lhs != *rhs => Some(*lhs),
+                    _ => None,
+                };
+                if let Some(lhs) = candidate {
+                    let movable_scope = lhs >= first_local || Some(lhs) == movable_extra;
+                    if movable_scope && lhs != result {
+                        let tail = lets.get(idx.saturating_add(1)..).unwrap_or(&[]);
+                        let used_later = tail
+                            .iter()
+                            .any(|later| op_uses_slot(&later.op, lhs, &self.tables));
+                        if !used_later
+                            && let Some(CompiledOp::ListConcat { lhs_last_use, .. }) =
+                                lets.get_mut(idx).map(|b| &mut b.op)
+                        {
+                            *lhs_last_use = true;
+                        }
                     }
                 }
             }
@@ -472,9 +493,11 @@ impl Compiler<'_> {
         let ty = CompiledType::of(&binding.ty).map_err(|detail| schema_err(at, detail))?;
         let (op, skip_conform) = self.compile_op(binding, &ty)?;
         let slot = self.alloc_slot(binding.id);
-        self.value_types.insert(binding.id, ty.clone());
-        let fuel_cost = self.costs.get(&binding.id).copied().unwrap_or(u64::MAX);
-        let proven_elidable = self.elidable.contains(&binding.id);
+        if self.track_value_types {
+            self.value_types.insert(binding.id, ty.clone());
+        }
+        let fuel_cost = self.costs.get(binding.id).copied().unwrap_or(u64::MAX);
+        let proven_elidable = self.elidable.contains(binding.id);
         let conform = if skip_conform {
             ConformCheck::Skip
         } else {
@@ -815,7 +838,7 @@ impl Compiler<'_> {
                 Ok((CompiledOp::List { items: compiled }, true))
             }
             Op::ListConcat { lhs, rhs } => {
-                let lhs_same_elem = match (self.value_types.get(lhs), ty) {
+                let lhs_same_elem = match (self.value_types.get(*lhs), ty) {
                     (
                         Some(CompiledType::List {
                             elem: left_elem, ..
@@ -845,7 +868,7 @@ impl Compiler<'_> {
                 measure,
             } => self.compile_tally(at, *list, filter.as_ref(), measure),
             Op::Field { record, field } => {
-                let field_idx = match self.value_types.get(record) {
+                let field_idx = match self.value_types.get(*record) {
                     Some(CompiledType::Record(members)) => {
                         members.keys().position(|name| name == field)
                     }
@@ -1048,7 +1071,7 @@ impl Compiler<'_> {
     ) -> Result<(CompiledOp, bool), CheckError> {
         let saved_slot = self.next_slot;
         let elem_slot = self.alloc_slot(elem);
-        let Some(CompiledType::List { elem: item, .. }) = self.value_types.get(&list) else {
+        let Some(CompiledType::List { elem: item, .. }) = self.value_types.get(list) else {
             return Err(schema_err(Some(id), "agreement input is not a list"));
         };
         self.value_types.insert(elem, (**item).clone());
@@ -1077,7 +1100,7 @@ impl Compiler<'_> {
         let list_slot = self.slot_of(at, list)?;
         let init_slot = self.slot_of(at, init)?;
         let fold_ty = CompiledType::of(&binding.ty).map_err(|detail| schema_err(at, detail))?;
-        let elem_ty = match self.value_types.get(&list) {
+        let elem_ty = match self.value_types.get(list) {
             Some(CompiledType::List { elem, .. }) => Some((**elem).clone()),
             _ => None,
         };
@@ -1091,7 +1114,7 @@ impl Compiler<'_> {
         let compiled_step = self.block(step, Some(acc_slot))?;
         let step_result_same_ty = self
             .value_types
-            .get(&step.result)
+            .get(step.result)
             .is_some_and(|ty| *ty == fold_ty);
         self.next_slot = saved_slot;
         let step_reads_list = block_uses_slot(&compiled_step, list_slot, &self.tables);

@@ -11,8 +11,10 @@ use norn_ir::v2::ty::CoreType;
 
 use crate::abs::{Abs, abs_list_item_worst_canonical_bytes, fit};
 use crate::compiled::{self, CompiledProgram};
+use crate::digest;
 use crate::footprint::{self, Footprints};
 use crate::ops::{self, Traps};
+use crate::value_map::{ValueMap, ValueSet};
 use crate::{pat, tally, tokens};
 
 mod lists;
@@ -105,21 +107,21 @@ impl BoundElision {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedCore {
-    program: CoreProgram,
     digest: [u8; 32],
     budget: u64,
+    compiled: CompiledProgram,
     report: TotalityReport,
+    has_required_reads: bool,
+    program: CoreProgram,
     range: Abs,
     footprints: Footprints,
     params: Vec<Abs>,
     reads: BTreeMap<ReadPath, CoreType>,
     read_abs: compiled::CompiledReadAbs,
-    has_required_reads: bool,
     settings: BTreeMap<String, CoreType>,
     setting_abs: BTreeMap<String, Abs>,
     matches: BTreeMap<TableId, MatchReport>,
     elidable: BTreeSet<ValueId>,
-    compiled: CompiledProgram,
 }
 
 impl AdmittedCore {
@@ -264,10 +266,80 @@ impl AdmittedCore {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ProgramFlags {
+    has_if: bool,
+    needs_defs: bool,
+    needs_value_types: bool,
+}
+
+fn scan_block_flags(block: &Block, flags: &mut ProgramFlags) {
+    for binding in &block.lets {
+        match &binding.op {
+            Op::If {
+                then, otherwise, ..
+            } => {
+                flags.has_if = true;
+                flags.needs_defs = true;
+                scan_block_flags(then, flags);
+                scan_block_flags(otherwise, flags);
+            }
+            Op::Read { .. } | Op::ResolveLocalTimestamp { .. } => {
+                flags.needs_defs = true;
+            }
+            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => {
+                flags.needs_value_types = true;
+                scan_block_flags(step, flags);
+            }
+            Op::ListConcat { .. } | Op::Field { .. } => {
+                flags.needs_value_types = true;
+            }
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ScaledBinary { .. }
+            | Op::ListQuery { .. }
+            | Op::Tally { .. }
+            | Op::Match { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => {}
+        }
+    }
+}
+
+fn scan_program_flags(program: &CoreProgram) -> ProgramFlags {
+    let mut flags = ProgramFlags::default();
+    scan_block_flags(&program.body, &mut flags);
+    for table in program.tables.iter() {
+        for arm in table.arms.iter() {
+            if let Some(guard) = &arm.guard {
+                scan_block_flags(guard, &mut flags);
+            }
+            scan_block_flags(&arm.body, &mut flags);
+        }
+    }
+    flags
+}
+
 pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, CheckError> {
     let schema = |detail: String| err(None, ErrorCode::Schema, detail);
-    let digest = norn_canonical::digest_of(norn_canonical::HashProfile::Norn1, &program)
-        .map_err(|error| schema(error.to_string()))?;
+    let digest = digest::program_digest(&program).map_err(schema)?;
     let params = program
         .params
         .iter()
@@ -279,24 +351,39 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
             Abs::of(column).map_err(schema)?;
         }
     }
+    let hint = program.body.lets.len();
+    let flags = scan_program_flags(&program);
     let mut analyzer = Analyzer {
         program: &program,
-        defs: BTreeMap::new(),
-        abs: BTreeMap::new(),
-        seen: BTreeSet::new(),
+        track_abs: flags.has_if,
+        track_defs: flags.needs_defs,
+        defs: if flags.needs_defs {
+            ValueMap::with_hint(hint)
+        } else {
+            ValueMap::empty()
+        },
+        abs: if flags.has_if {
+            ValueMap::with_hint(hint)
+        } else {
+            ValueMap::empty()
+        },
+        seen: ValueSet::with_hint(hint),
+        read_bindings: Vec::new(),
         tables: BTreeSet::new(),
         traps: BTreeSet::new(),
         dead: 0,
-        costs: BTreeMap::new(),
-        stable_lists: BTreeSet::new(),
+        costs: ValueMap::with_hint(hint),
+        stable_lists: ValueSet::with_hint(0),
         list_costs: BTreeMap::new(),
         index_bound: 0,
         reads: BTreeMap::new(),
         settings: BTreeMap::new(),
         matches: BTreeMap::new(),
         elidable: BTreeSet::new(),
+        elidable_set: ValueSet::with_hint(hint),
     };
-    let (range, cost_bound) = analyzer.block(&program.body, &Env::default())?;
+    let mut scope_env = Env::with_hint(hint);
+    let (range, cost_bound) = analyzer.block(&program.body, &mut scope_env, false)?;
     let Analyzer {
         traps,
         costs,
@@ -306,6 +393,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         settings,
         matches,
         elidable,
+        elidable_set,
         ..
     } = analyzer;
     let report = TotalityReport {
@@ -317,58 +405,128 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
     };
     let trapping: BTreeSet<ValueId> = report.traps.iter().map(|site| site.at).collect();
     let (footprints, all) = footprint::infer(&program, &env.aliases, &trapping);
-    let compiled = compiled::compile_program(&program, all, &costs, &list_costs, &elidable)?;
+    let compiled = compiled::compile_program(
+        &program,
+        all,
+        &costs,
+        &list_costs,
+        &elidable_set,
+        flags.needs_value_types,
+    )?;
     let (read_abs, has_required_reads) = compiled::compile_read_abs(&compiled.read_paths, &reads)?;
     let setting_abs = compiled::compile_setting_abs(&settings)?;
     Ok(AdmittedCore {
-        program,
         digest,
         budget: env.budget,
+        compiled,
         report,
+        has_required_reads,
+        program,
         range,
         footprints,
         params,
         reads,
         read_abs,
-        has_required_reads,
         settings,
         setting_abs,
         matches,
         elidable,
-        compiled,
     })
 }
 
-#[derive(Clone, Default)]
 struct Env {
     repeated: bool,
-    values: BTreeMap<ValueId, Abs>,
+    values: ValueMap<Abs>,
     reads: BTreeMap<ReadPath, Abs>,
+    val_trail: Vec<(ValueId, Option<Abs>)>,
+    read_trail: Vec<(ReadPath, Option<Abs>)>,
+}
+
+impl Env {
+    fn with_hint(hint: usize) -> Self {
+        Self {
+            repeated: false,
+            values: ValueMap::with_hint(hint),
+            reads: BTreeMap::new(),
+            val_trail: Vec::new(),
+            read_trail: Vec::new(),
+        }
+    }
+
+    const fn mark(&self) -> (usize, usize, bool) {
+        (self.val_trail.len(), self.read_trail.len(), self.repeated)
+    }
+
+    fn set_value(&mut self, id: ValueId, abs: Abs) {
+        let prev = self.values.insert(id, abs);
+        self.val_trail.push((id, prev));
+    }
+
+    fn set_root_value(&mut self, id: ValueId, abs: Abs) {
+        self.values.insert(id, abs);
+    }
+
+    fn set_read(&mut self, path: ReadPath, abs: Abs) {
+        let prev = self.reads.insert(path.clone(), abs);
+        self.read_trail.push((path, prev));
+    }
+
+    fn rewind(&mut self, (val_mark, read_mark, repeated): (usize, usize, bool)) {
+        while self.val_trail.len() > val_mark {
+            if let Some((id, prev)) = self.val_trail.pop() {
+                match prev {
+                    Some(old) => {
+                        self.values.insert(id, old);
+                    }
+                    None => {
+                        self.values.remove(id);
+                    }
+                }
+            }
+        }
+        while self.read_trail.len() > read_mark {
+            if let Some((path, prev)) = self.read_trail.pop() {
+                match prev {
+                    Some(old) => {
+                        self.reads.insert(path, old);
+                    }
+                    None => {
+                        self.reads.remove(&path);
+                    }
+                }
+            }
+        }
+        self.repeated = repeated;
+    }
 }
 
 struct Analyzer<'p> {
     program: &'p CoreProgram,
-    defs: BTreeMap<ValueId, &'p Op>,
-    abs: BTreeMap<ValueId, Abs>,
-    seen: BTreeSet<ValueId>,
+    track_abs: bool,
+    track_defs: bool,
+    defs: ValueMap<&'p Op>,
+    abs: ValueMap<Abs>,
+    seen: ValueSet,
+    read_bindings: Vec<(ValueId, &'p ReadPath)>,
     tables: BTreeSet<TableId>,
     traps: BTreeSet<(ValueId, TrapKind)>,
     dead: u32,
-    costs: BTreeMap<ValueId, u64>,
-    stable_lists: BTreeSet<ValueId>,
+    costs: ValueMap<u64>,
+    stable_lists: ValueSet,
     list_costs: BTreeMap<ValueId, u64>,
     index_bound: u64,
     reads: BTreeMap<ReadPath, CoreType>,
     settings: BTreeMap<String, CoreType>,
     matches: BTreeMap<TableId, MatchReport>,
     elidable: BTreeSet<ValueId>,
+    elidable_set: ValueSet,
 }
 
 type Inferred = (Abs, u64, u64);
 
 fn lookup(env: &Env, at: Option<ValueId>, id: ValueId) -> Result<&Abs, CheckError> {
     env.values
-        .get(&id)
+        .get(id)
         .ok_or_else(|| err(at, ErrorCode::Unbound, format!("{id:?} is not in scope")))
 }
 
@@ -401,21 +559,55 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    fn block(&mut self, block: &'p Block, outer: &Env) -> Result<(Abs, u64), CheckError> {
-        let mut env = outer.clone();
+    fn block(
+        &mut self,
+        block: &'p Block,
+        env: &mut Env,
+        scoped: bool,
+    ) -> Result<(Abs, u64), CheckError> {
+        let mark = env.mark();
         let mut cost = 0_u64;
         for binding in &block.lets {
-            let (abs, spent) = self.binding(binding, &env)?;
-            self.define(binding.id)?;
-            env.values.insert(binding.id, abs.clone());
-            self.abs.insert(binding.id, abs);
-            self.defs.insert(binding.id, &binding.op);
+            let result = self.binding(binding, env);
+            let (abs, spent) = match result {
+                Ok(pair) => pair,
+                Err(error) => {
+                    if scoped {
+                        env.rewind(mark);
+                    }
+                    return Err(error);
+                }
+            };
+            if let Err(error) = self.define(binding.id) {
+                if scoped {
+                    env.rewind(mark);
+                }
+                return Err(error);
+            }
+            if self.track_abs {
+                self.abs.insert(binding.id, abs.clone());
+            }
+            if scoped {
+                env.set_value(binding.id, abs);
+            } else {
+                env.set_root_value(binding.id, abs);
+            }
+            if self.track_defs {
+                self.defs.insert(binding.id, &binding.op);
+                if let Op::Read { path } = &binding.op {
+                    self.read_bindings.push((binding.id, path));
+                }
+            }
             cost = cost.saturating_add(spent);
         }
-        Ok((lookup(&env, None, block.result)?.clone(), cost))
+        let output = lookup(env, None, block.result).cloned();
+        if scoped {
+            env.rewind(mark);
+        }
+        Ok((output?, cost))
     }
 
-    fn binding(&mut self, binding: &'p Let, env: &Env) -> Result<(Abs, u64), CheckError> {
+    fn binding(&mut self, binding: &'p Let, env: &mut Env) -> Result<(Abs, u64), CheckError> {
         let at = Some(binding.id);
         let declared = Abs::of(&binding.ty).map_err(|detail| err(at, ErrorCode::Schema, detail))?;
         let mut kinds = Traps::new();
@@ -437,6 +629,7 @@ impl<'p> Analyzer<'p> {
         };
         if kinds.is_empty() && matches!(binding.ty, CoreType::Int(_)) {
             self.elidable.insert(binding.id);
+            self.elidable_set.insert(binding.id);
         }
         if self.dead == 0 {
             self.traps
@@ -528,12 +721,11 @@ impl<'p> Analyzer<'p> {
     fn op(
         &mut self,
         binding: &'p Let,
-        env: &Env,
+        env: &mut Env,
         kinds: &mut Traps,
     ) -> Result<Inferred, CheckError> {
         let at = Some(binding.id);
         let typed = |detail: String| err(at, ErrorCode::Type, detail);
-        let get = |id: ValueId| lookup(env, at, id);
         let plain = |abs: Abs| Ok((abs, 0, 0));
         match &binding.op {
             Op::Const { value } => plain(ops::literal(value, &binding.ty).map_err(typed)?),
@@ -602,7 +794,7 @@ impl<'p> Analyzer<'p> {
                 step,
             } => self.fold(binding, (*list, *init), (*acc, *elem), step, env, kinds),
             Op::Unwrap { value } => {
-                let Abs::Opt { may_none, inner } = get(*value)? else {
+                let Abs::Opt { may_none, inner } = lookup(env, at, *value)? else {
                     return Err(typed(format!("cannot unwrap {value:?}")));
                 };
                 if *may_none {
@@ -610,9 +802,11 @@ impl<'p> Analyzer<'p> {
                 }
                 plain((**inner).clone())
             }
-            Op::Declassify { value, .. } | Op::Endorse { value, .. } => plain(get(*value)?.clone()),
+            Op::Declassify { value, .. } | Op::Endorse { value, .. } => {
+                plain(lookup(env, at, *value)?.clone())
+            }
             Op::ReadSetting { key, as_of } => {
-                let date = (*as_of).map(get).transpose()?;
+                let date = (*as_of).map(|id| lookup(env, at, id)).transpose()?;
                 plain(self.setting(binding, key, date, kinds)?)
             }
         }
@@ -755,7 +949,7 @@ impl<'p> Analyzer<'p> {
                 policy,
             } => {
                 let const_of = |id: &ValueId| {
-                    self.defs.get(id).copied().and_then(|op| {
+                    self.defs.get(*id).copied().and_then(|op| {
                         if let Op::Const { value } = op {
                             Some(value)
                         } else {
@@ -919,7 +1113,7 @@ impl<'p> Analyzer<'p> {
         binding: &'p Let,
         cond: ValueId,
         arms: [&'p Block; 2],
-        env: &Env,
+        env: &mut Env,
         kinds: &mut Traps,
     ) -> Result<Inferred, CheckError> {
         let at = Some(binding.id);
@@ -929,16 +1123,17 @@ impl<'p> Analyzer<'p> {
         let mut joined: Option<Abs> = None;
         let mut nested = 0_u64;
         for (block, truth) in arms.into_iter().zip([true, false]) {
-            let mut scoped = env.clone();
-            let live = self.narrow(cond, truth, &mut scoped, 0);
+            let mark = env.mark();
+            let live = self.narrow(cond, truth, env, 0);
             let mut local = Traps::new();
             if !live {
                 self.dead = self.dead.saturating_add(1);
             }
-            let analyzed = self.block(block, &scoped);
+            let analyzed = self.block(block, env, true);
             if !live {
                 self.dead = self.dead.saturating_sub(1);
             }
+            env.rewind(mark);
             let (abs, cost) = analyzed?;
             nested = nested.max(cost);
             let fitted = fit(&abs, &binding.ty, &mut local)
@@ -957,7 +1152,7 @@ impl<'p> Analyzer<'p> {
         binding: &'p Let,
         table_id: TableId,
         scrutinees: &[ValueId],
-        env: &Env,
+        env: &mut Env,
         kinds: &mut Traps,
     ) -> Result<Inferred, CheckError> {
         let at = Some(binding.id);
@@ -1001,13 +1196,13 @@ impl<'p> Analyzer<'p> {
         for (index, arm) in table.arms.iter().enumerate() {
             tests = tests.saturating_add(width);
             if let Some(guard) = &arm.guard {
-                let (abs, cost) = self.block(guard, env)?;
+                let (abs, cost) = self.block(guard, env, true)?;
                 if abs != Abs::Bool {
                     return Err(typed("guard is not bool".into()));
                 }
                 tests = tests.saturating_add(cost);
             }
-            let (body, cost) = self.block(&arm.body, env)?;
+            let (body, cost) = self.block(&arm.body, env, true)?;
             most = most.max(cost);
             all = all.saturating_add(cost);
             let fitted = fit(&body, target, kinds).map_err(typed)?;
@@ -1049,7 +1244,7 @@ impl<'p> Analyzer<'p> {
         (list, init): (ValueId, ValueId),
         (acc, elem): (ValueId, ValueId),
         step: &'p Block,
-        env: &Env,
+        env: &mut Env,
         kinds: &mut Traps,
     ) -> Result<Inferred, CheckError> {
         let at = Some(binding.id);
@@ -1065,11 +1260,13 @@ impl<'p> Analyzer<'p> {
         self.define(acc)?;
         self.define(elem)?;
         let declared = Abs::of(&binding.ty).map_err(typed)?;
-        let mut scoped = env.clone();
-        scoped.repeated = true;
-        scoped.values.insert(acc, declared.clone());
-        scoped.values.insert(elem, *item);
-        let (result, cost) = self.block(step, &scoped)?;
+        let mark = env.mark();
+        env.repeated = true;
+        env.set_value(acc, declared.clone());
+        env.set_value(elem, *item);
+        let analyzed = self.block(step, env, true);
+        env.rewind(mark);
+        let (result, cost) = analyzed?;
         let stepped = fit(&result, &binding.ty, kinds).map_err(typed)?;
         let per_item = declared.weight().saturating_add(1).saturating_add(cost);
         let nested = u64::from(max_len).saturating_mul(per_item);
@@ -1153,6 +1350,60 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn assert_unsupported_predicates(lets: &[Let], path: &impl Fn(&str) -> ReadPath) {
+        use norn_ir::v2::core::BinOp;
+        use norn_ir::v2::ty::IntRange;
+        for variant in 0..5 {
+            let mut candidate = program(lets.to_vec(), 18);
+            let Some(unused) = candidate.body.lets.get_mut(1) else {
+                unreachable!("unused binding")
+            };
+            match variant {
+                0 => {
+                    unused.ty = CoreType::Option {
+                        inner: Box::new(unused.ty.clone()),
+                    }
+                }
+                1 => {
+                    unused.op = Op::Bin {
+                        fun: BinOp::Add,
+                        lhs: vid(12),
+                        rhs: vid(12),
+                    }
+                }
+                2 => {
+                    let Ok(param) = candidate.params.push(norn_ir::v2::core::Param {
+                        name: "value".into(),
+                        ty: unused.ty.clone(),
+                    }) else {
+                        unreachable!("first parameter")
+                    };
+                    unused.op = Op::Param { param };
+                    unused.ty = CoreType::Int(IntRange { lo: 0, hi: 1 });
+                }
+                3 => {
+                    unused.ty = CoreType::Bool;
+                    unused.op = Op::Exists {
+                        path: path("ignored"),
+                    };
+                }
+                _ => {
+                    unused.op = Op::Const {
+                        value: Literal::Int(2),
+                    };
+                    unused.ty = CoreType::Int(IntRange { lo: 0, hi: 1 });
+                }
+            }
+            let fallback = admit_core(candidate, &core_env())
+                .unwrap_or_else(|_| unreachable!("typed fallback"));
+            assert!(
+                fallback.compiled().predicate.is_none(),
+                "unsupported direct predicate"
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn direct_predicates_keep_unused_input_observations() {
         use crate::{EvalExit, ValidatedInputs, Value};
@@ -1228,54 +1479,7 @@ mod tests {
                 ),
                 "direct observation missing"
             );
-            for variant in 0..5 {
-                let mut candidate = program(lets.clone(), 18);
-                let Some(unused) = candidate.body.lets.get_mut(1) else {
-                    unreachable!("unused binding")
-                };
-                match variant {
-                    0 => {
-                        unused.ty = CoreType::Option {
-                            inner: Box::new(unused.ty.clone()),
-                        }
-                    }
-                    1 => {
-                        unused.op = Op::Bin {
-                            fun: BinOp::Add,
-                            lhs: vid(12),
-                            rhs: vid(12),
-                        }
-                    }
-                    2 => {
-                        let Ok(param) = candidate.params.push(norn_ir::v2::core::Param {
-                            name: "value".into(),
-                            ty: unused.ty.clone(),
-                        }) else {
-                            unreachable!("first parameter")
-                        };
-                        unused.op = Op::Param { param };
-                        unused.ty = CoreType::Int(IntRange { lo: 0, hi: 1 });
-                    }
-                    3 => {
-                        unused.ty = CoreType::Bool;
-                        unused.op = Op::Exists {
-                            path: path("ignored"),
-                        };
-                    }
-                    _ => {
-                        unused.op = Op::Const {
-                            value: Literal::Int(2),
-                        };
-                        unused.ty = CoreType::Int(IntRange { lo: 0, hi: 1 });
-                    }
-                }
-                let fallback = admit_core(candidate, &core_env())
-                    .unwrap_or_else(|_| unreachable!("typed fallback"));
-                assert!(
-                    fallback.compiled().predicate.is_none(),
-                    "unsupported direct predicate"
-                );
-            }
+            assert_unsupported_predicates(&lets, &path);
             let other = admit_core(program(lets, 4), &core_env())
                 .unwrap_or_else(|_| unreachable!("read result"));
             assert!(other.compiled().predicate.is_none());

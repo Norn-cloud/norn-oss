@@ -10,7 +10,7 @@ impl<'p> Analyzer<'p> {
     fn block_const_bool(&self, block: &Block, expected: bool) -> bool {
         block.lets.iter().all(|binding| binding.id == block.result)
             && matches!(
-                self.defs.get(&block.result).copied(),
+                self.defs.get(block.result).copied(),
                 Some(Op::Const {
                     value: Literal::Bool(flag),
                 }) if *flag == expected
@@ -18,14 +18,14 @@ impl<'p> Analyzer<'p> {
     }
 
     pub(super) fn read_path_of(&self, id: ValueId) -> Option<&'p ReadPath> {
-        let Some(Op::Read { path }) = self.defs.get(&id).copied() else {
+        let Some(Op::Read { path }) = self.defs.get(id).copied() else {
             return None;
         };
         Some(path)
     }
 
     fn resolved_abs<'a>(&'a self, id: ValueId, env: &'a Env) -> Option<&'a Abs> {
-        if let Some(abs) = env.values.get(&id) {
+        if let Some(abs) = env.values.get(id) {
             return Some(abs);
         }
         if let Some(path) = self.read_path_of(id)
@@ -33,7 +33,7 @@ impl<'p> Analyzer<'p> {
         {
             return Some(narrowed);
         }
-        self.abs.get(&id)
+        self.abs.get(id)
     }
 
     fn narrow_side(&self, fun: BinOp, x: ValueId, c: ValueId, env: &mut Env) -> bool {
@@ -50,48 +50,52 @@ impl<'p> Analyzer<'p> {
     fn apply_narrow(&self, x: ValueId, abs: Abs, env: &mut Env) -> bool {
         if let Abs::Date { lo, hi } = &abs {
             let (lo, hi) = (*lo, *hi);
-            if let Some(slot) = env.values.get_mut(&x)
-                && !narrow_date_slot(slot, lo, hi)
-            {
-                return false;
+            if let Some(current) = env.values.get(x) {
+                match merge_date(current, lo, hi) {
+                    DateMerge::Dead => return false,
+                    DateMerge::Narrowed(next) => env.set_value(x, next),
+                    DateMerge::Unchanged => {}
+                }
             }
             if let Some(path) = self.read_path_of(x) {
-                match env.reads.get_mut(path) {
-                    Some(slot) => {
-                        if !narrow_date_slot(slot, lo, hi) {
-                            return false;
-                        }
-                    }
-                    None => {
-                        env.reads.insert(path.clone(), Abs::Date { lo, hi });
-                    }
+                match env.reads.get(path) {
+                    Some(current) => match merge_date(current, lo, hi) {
+                        DateMerge::Dead => return false,
+                        DateMerge::Narrowed(next) => env.set_read(path.clone(), next),
+                        DateMerge::Unchanged => {}
+                    },
+                    None => env.set_read(path.clone(), Abs::Date { lo, hi }),
                 }
-                for (id, slot) in &mut env.values {
-                    if *id != x
-                        && self.read_path_of(*id) == Some(path)
-                        && !narrow_date_slot(slot, lo, hi)
+                for &(id, read_path) in &self.read_bindings {
+                    if id != x
+                        && read_path == path
+                        && let Some(current) = env.values.get(id)
                     {
-                        return false;
+                        match merge_date(current, lo, hi) {
+                            DateMerge::Dead => return false,
+                            DateMerge::Narrowed(next) => env.set_value(id, next),
+                            DateMerge::Unchanged => {}
+                        }
                     }
                 }
             }
             return true;
         }
         if let Some(path) = self.read_path_of(x) {
-            env.reads.insert(path.clone(), abs.clone());
-            for (id, slot) in &mut env.values {
-                if self.read_path_of(*id) == Some(path) {
-                    slot.clone_from(&abs);
+            env.set_read(path.clone(), abs.clone());
+            for &(id, read_path) in &self.read_bindings {
+                if read_path == path && env.values.get(id).is_some() {
+                    env.set_value(id, abs.clone());
                 }
             }
-        } else if let Some(slot) = env.values.get_mut(&x) {
-            *slot = abs;
+        } else if env.values.get(x).is_some() {
+            env.set_value(x, abs);
         }
         true
     }
 
     pub(super) fn narrow(&self, cond: ValueId, truth: bool, env: &mut Env, depth: u8) -> bool {
-        let Some(op) = self.defs.get(&cond).copied() else {
+        let Some(op) = self.defs.get(cond).copied() else {
             return true;
         };
         if depth > 8 {
@@ -186,16 +190,23 @@ impl<'p> Analyzer<'p> {
     }
 }
 
-fn narrow_date_slot(slot: &mut Abs, next_lo: Date, next_hi: Date) -> bool {
-    let Abs::Date { lo, hi } = slot else {
-        return true;
+enum DateMerge {
+    Dead,
+    Unchanged,
+    Narrowed(Abs),
+}
+
+fn merge_date(current: &Abs, next_lo: Date, next_hi: Date) -> DateMerge {
+    let Abs::Date { lo, hi } = current else {
+        return DateMerge::Unchanged;
     };
     let merged_lo = (*lo).max(next_lo);
     let merged_hi = (*hi).min(next_hi);
     if merged_lo > merged_hi {
-        return false;
+        return DateMerge::Dead;
     }
-    *lo = merged_lo;
-    *hi = merged_hi;
-    true
+    DateMerge::Narrowed(Abs::Date {
+        lo: merged_lo,
+        hi: merged_hi,
+    })
 }
