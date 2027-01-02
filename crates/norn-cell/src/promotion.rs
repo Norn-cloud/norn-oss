@@ -51,6 +51,8 @@ pub struct Installer {
     pub operation: Option<String>,
     #[doc = "`pub approver_has_access: bool`"]
     pub approver_has_access: bool,
+    #[doc = "`pub impact: String`"]
+    pub impact: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +79,8 @@ pub struct Review {
     pub evaluated_at: u64,
     #[doc = "`pub installers: BTreeSet<String>`"]
     pub installers: BTreeSet<String>,
+    #[doc = "`pub impact: String`"]
+    pub impact: String,
     #[doc = "`pub rule: Rule`"]
     pub rule: Rule,
     #[doc = "`pub plan: Value`"]
@@ -101,6 +105,8 @@ pub struct Findings {
     pub evaluated_at: u64,
     #[doc = "`pub installers: BTreeSet<String>`"]
     pub installers: BTreeSet<String>,
+    #[doc = "`pub impact: String`"]
+    pub impact: String,
     #[doc = "`pub plan: Value`"]
     pub plan: Value,
 }
@@ -374,22 +380,21 @@ fn judged<E: SqlEngine>(
     engine: &E,
     reader: &HostReader<'_, E>,
     (change, candidate): (&Change, &str),
-    has_access: bool,
+    by: &Installer,
     dates: impl FnOnce() -> Result<Vec<String>, CellError>,
 ) -> Result<Outcome, CellError> {
     let Some(review) = &change.review else {
         return Ok(Outcome::Refused);
     };
-    let approver = change
-        .approval
-        .as_ref()
-        .and_then(|approval| change.approver(&approval.person, has_access, &approval.terms));
+    let approver = change.approval.as_ref().and_then(|approval| {
+        change.approver(&approval.person, by.approver_has_access, &approval.terms)
+    });
     Ok(outcome(
         change.decision,
         Evidence {
             same_change: review.candidate == candidate,
             descends: reader.holds_receipt(&review.main_head)?,
-            inputs_hold: inputs_hold(engine, reader, review, dates)?,
+            inputs_hold: review.impact == by.impact && inputs_hold(engine, reader, review, dates)?,
             approved: approved(
                 change.proposed_under,
                 rule(engine)?,
@@ -427,17 +432,11 @@ pub(crate) fn admit_install<'a, E: SqlEngine>(
             let change =
                 load(engine, operation)?.ok_or(CellError::ComputeRefused(UNKNOWN_CHANGE))?;
             let candidate = install.input.receipt_sha256.as_str();
-            may_install(judged(
-                engine,
-                reader,
-                (&change, candidate),
-                by.approver_has_access,
-                || {
-                    let set: Vec<norn_ir::ArtifactEnvelope> =
-                        serde_json::from_str(&install.input.canonical_set)?;
-                    DefinitionSnapshot::law_dates(&set, install.input.installed_at)
-                },
-            )?)?;
+            may_install(judged(engine, reader, (&change, candidate), by, || {
+                let set: Vec<norn_ir::ArtifactEnvelope> =
+                    serde_json::from_str(&install.input.canonical_set)?;
+                DefinitionSnapshot::law_dates(&set, install.input.installed_at)
+            })?)?;
             json!({
                 "operation": change.operation,
                 "proposedBy": change.proposer,
@@ -530,13 +529,23 @@ impl<E: SqlEngine> HostStore<E> {
                     Err(CellError::IdempotencyConflict(operation.to_owned()))
                 };
             }
+            let waives = matches!(
+                subject,
+                Subject::Approvals {
+                    one_person_is_enough: true
+                }
+            );
             let change = Change {
                 operation: operation.to_owned(),
                 subject,
                 decision: Decision::Pending,
                 proposer: proposer.to_owned(),
                 proposed_at_ms: now_ms,
-                proposed_under: rule(&self.conn)?,
+                proposed_under: if waives {
+                    Rule::Second
+                } else {
+                    rule(&self.conn)?
+                },
                 holders: people(&self.conn, false)?,
                 submission: None,
                 review: None,
@@ -558,8 +567,9 @@ impl<E: SqlEngine> HostStore<E> {
         &self,
         operation: &str,
         submission: Option<String>,
-        found: Findings,
+        mut found: Findings,
     ) -> Result<Change, CellError> {
+        let impact = std::mem::take(&mut found.impact);
         self.write_tx(|| {
             let mut change =
                 load(&self.conn, operation)?.ok_or(CellError::ComputeRefused(UNKNOWN_CHANGE))?;
@@ -570,6 +580,7 @@ impl<E: SqlEngine> HostStore<E> {
                 && held.diff_digest == found.diff_digest
                 && held.fork_head == found.fork_head
                 && held.installers == found.installers
+                && held.impact == impact
                 && held.dates == found.dates
                 && held.reads == found.reads
                 && inputs_hold(&self.conn, &reader, held, || Ok(found.dates.clone()))?
@@ -597,6 +608,7 @@ impl<E: SqlEngine> HostStore<E> {
                 dates: found.dates,
                 evaluated_at: found.evaluated_at,
                 installers: found.installers,
+                impact,
                 rule,
                 plan: found.plan,
             });
@@ -677,7 +689,7 @@ impl<E: SqlEngine> HostStore<E> {
                 &self.conn,
                 &reader,
                 (&change, &candidate),
-                by.approver_has_access,
+                by,
                 || Ok(Vec::new()),
             )?)?;
             let held = Some(change.decision);

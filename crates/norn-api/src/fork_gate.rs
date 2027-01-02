@@ -145,6 +145,7 @@ fn told(answer: &ForkAnswer, name: &str) -> MainSight {
                 removed: BTreeSet::new(),
                 behind: false,
                 marked: BTreeSet::new(),
+                sourced: answer.every_source,
             }
         }
         None => MainSight::Nothing,
@@ -209,6 +210,9 @@ pub(crate) fn judge(
         return Err(not_permitted());
     }
     let defines = plan.question.operation == ForkOperation::Define;
+    if defines && !answer.every_type {
+        return Err(not_permitted());
+    }
     let unused = |name: &str| {
         defines
             && answer.sources.get(name) == Some(&MainSight::Empty)
@@ -324,6 +328,22 @@ impl MainView {
         )
     }
 
+    fn sees_sources(&self, object_type: &str) -> bool {
+        self.sees_all(object_type)
+            && matches!(
+                self.sights.get(object_type),
+                Some(MainSight::Whole { sourced: true, .. })
+            )
+    }
+
+    fn sees_every(&self, capability: ReadCapability, object_type: &str) -> bool {
+        if capability == ReadCapability::Sources {
+            self.sees_sources(object_type)
+        } else {
+            self.sees_all(object_type)
+        }
+    }
+
     fn sees_some(&self, object_type: &str) -> bool {
         matches!(
             self.sights.get(object_type),
@@ -336,7 +356,7 @@ impl MainView {
         if request.capability == ReadCapability::Sources
             || resource.id == norn_cell::compute::ALL_MEMBERS
         {
-            return self.sees_all(&resource.object_type);
+            return self.sees_every(request.capability, &resource.object_type);
         }
         if resource.id == resource.object_type && !resource.attributes.contains_key(ROW_MARKER) {
             return self.sees_some(&resource.object_type);
@@ -405,7 +425,7 @@ impl Authorizer for InFork {
 
     fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
         both(
-            |view| view.sees_all(&request.access.resource().object_type),
+            |view| view.sees_every(request.capability, &request.access.resource().object_type),
             || self.0.read_unconditional(request),
         )
     }

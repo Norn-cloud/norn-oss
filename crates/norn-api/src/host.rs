@@ -5,7 +5,7 @@ mod door;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod members_law;
 use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
-pub(crate) use door::{Admission, Members, SavedCallers, Standing};
+pub(crate) use door::{Admission, Losing, Members, SavedCallers, Standing};
 mod install_backfill;
 mod pack_seal;
 mod sign_ins;
@@ -875,9 +875,10 @@ impl<E: SqlEngine> DevHost<E> {
             self.let_waiting_requests_in();
             cell = self.cell()?;
         }
-        let named =
-            candidate.map(|candidate| door::names_callers(self, &cell, candidate, &saved.members));
-        if !matches!(named, Some(Ok(Some(_)))) {
+        if candidate
+            .and_then(|candidate| door::new_membership(&cell, candidate))
+            .is_none()
+        {
             return Ok((cell, saved));
         }
         let (mut turns, mut failures) = (None, 0_u8);

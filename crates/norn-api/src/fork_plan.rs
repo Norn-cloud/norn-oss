@@ -292,6 +292,15 @@ fn still_open<E: SqlEngine>(store: &HostStore<E>, writes: bool) -> Result<(), Re
     Ok(())
 }
 
+fn after_admission(refusal: Refusal, digest: &str, answer: &ForkAnswer) -> Refusal {
+    let admitted = answer.question == digest && answer.permitted;
+    if admitted && (answer.reads_definitions || refusal.code.starts_with("fork.")) {
+        refusal
+    } else {
+        not_permitted()
+    }
+}
+
 fn roots<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     names: impl IntoIterator<Item = String>,
@@ -303,11 +312,23 @@ fn roots<E: SqlEngine>(
 }
 
 fn own_records(plan: &Plan) -> BTreeSet<&'static str> {
-    let writes = plan.question.operation != ForkOperation::Read;
+    let beside_a_read_record = |kind: &KernelRecordKind| match plan.question.operation {
+        ForkOperation::Read => false,
+        ForkOperation::Define => true,
+        ForkOperation::Act { .. } => match kind {
+            KernelRecordKind::ActionCall
+            | KernelRecordKind::OwnedRows
+            | KernelRecordKind::FunctionCommand
+            | KernelRecordKind::ObservedTombstone
+            | KernelRecordKind::NamingSeriesCounter => true,
+            KernelRecordKind::ObservedSource | KernelRecordKind::PendingLinks => false,
+        },
+    };
     KernelRecordKind::ALL
         .iter()
+        .filter(|kind| beside_a_read_record(kind))
         .map(|kind| kind.as_str())
-        .filter(|kind| writes && !plan.reading.asked.contains(*kind))
+        .filter(|kind| !plan.reading.asked.contains(*kind))
         .collect()
 }
 
@@ -462,7 +483,24 @@ impl<E: SqlEngine> CellRuntime<E> {
         request: &HttpRequest,
         nonce: &str,
     ) -> Result<ForkQuestion, Refusal> {
-        Ok(self.fork_plan(request, nonce)?.question)
+        match self.fork_plan(request, nonce) {
+            Ok(plan) => Ok(plan.question),
+            Err(_kept_until_main_answers) => self.ask_to_enter(nonce),
+        }
+    }
+
+    fn ask_to_enter(&self, nonce: &str) -> Result<ForkQuestion, Refusal> {
+        let cell = self.host().cell()?;
+        let pin = cell.owner().fork_pin().ok_or_else(not_permitted)?;
+        Ok(ForkQuestion {
+            nonce: nonce.to_owned(),
+            world: pin.world.clone(),
+            horizon: pin.base.clone(),
+            operation: ForkOperation::Read,
+            sources: BTreeMap::new(),
+            every_type: false,
+            one_by_one: false,
+        })
     }
 
     #[doc = "`pub fn dispatch_in_fork(&self, request: &HttpRequest, actor: Option<&LocalActor>, question: &ForkQuestion, answer: ForkAnswer) -> HttpResponse`"]
@@ -487,11 +525,13 @@ impl<E: SqlEngine> CellRuntime<E> {
         let person = actor
             .filter(|actor| actor.is_valid())
             .ok_or_else(not_permitted)?;
-        let plan = self.fork_plan(request, &question.nonce)?;
+        let digest = question.digest(self.scope(), &person.user_id)?;
+        let plan = self
+            .fork_plan(request, &question.nonce)
+            .map_err(|refusal| after_admission(refusal, &digest, &answer))?;
         if plan.question != *question {
             return Err(crate::object_routes::snapshot_moved());
         }
-        let digest = question.digest(self.scope(), &person.user_id)?;
         let (view, usable) = judge(&plan, &digest, answer)?;
         let (names, planned) = {
             let cell = self.host().cell()?;

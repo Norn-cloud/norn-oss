@@ -31,6 +31,7 @@ pub const PLAN_PATH: &str = "/v1/cell/definitions:plan";
 pub const APPLY_PATH: &str = "/v1/cell/definitions:apply";
 
 pub const MAX_CHECKED_OBJECTS: usize = 50_000;
+const IMPACT: &[u8] = b"norn.definitions.impact-found/1";
 
 pub mod codes {
     pub const REFUSED: &str = "defs.refused";
@@ -255,6 +256,7 @@ struct Candidate {
     active: Arc<InstalledDefinitionSet>,
     plan: DefinitionsPlan,
     members: Members,
+    impact: String,
 }
 
 fn canonical(artifact: &ArtifactEnvelope) -> Result<Vec<u8>, Refusal> {
@@ -460,13 +462,23 @@ fn warning(code: &str, message: String) -> RefusalDiagnostic {
     }
 }
 
+fn told_of(advice: &[RefusalDiagnostic]) -> Vec<&str> {
+    advice.iter().map(|told| told.message.as_str()).collect()
+}
+
+type AccessAdvice = (Vec<RefusalDiagnostic>, (BTreeSet<String>, bool, bool));
+
 fn access_advice<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &ActionCell<E>,
     (candidate, saved): (&Model, &SavedCallers),
-) -> Result<Vec<RefusalDiagnostic>, Refusal> {
+) -> Result<AccessAdvice, Refusal> {
     const NAMED: usize = 50;
-    let losing = host.admit_declaration(cell, candidate, saved)?;
+    let mut losing = host.admit_declaration(cell, candidate, saved)?;
+    let bound = (losing.every.clone(), losing.owners_stay, losing.cut_short);
+    if !losing.named {
+        losing = crate::host::Losing::default();
+    }
     let mut found = Vec::new();
     if candidate.membership() != cell.owner().model().membership() {
         let rest = if losing.cut_short {
@@ -479,13 +491,13 @@ fn access_advice<E: SqlEngine>(
             format!("this changes the declaration of who may use this workspace. A plan names the callers it knows who would lose access, if you may audit this workspace and read every record the installed declaration uses{rest}"),
         ));
     }
-    let named: Vec<&str> = losing
-        .callers
+    let callers: Vec<&String> = losing
+        .every
         .iter()
-        .take(NAMED)
-        .map(String::as_str)
+        .filter(|id| Some(*id) != losing.caller.as_ref())
         .collect();
-    let more = match losing.callers.len().saturating_sub(named.len()) {
+    let named: Vec<&str> = callers.iter().take(NAMED).map(|id| id.as_str()).collect();
+    let more = match callers.len().saturating_sub(named.len()) {
         0 => String::new(),
         more => format!(" and {more} more"),
     };
@@ -503,7 +515,7 @@ fn access_advice<E: SqlEngine>(
             ),
         ));
     }
-    Ok(found)
+    Ok((found, bound))
 }
 
 type Reasons<'a, T> = BTreeMap<&'a str, BTreeSet<T>>;
@@ -848,6 +860,7 @@ fn prepare_change<E: SqlEngine>(
     if let Some(at) = as_of {
         input.installed_at = at;
     }
+    let mut impact = String::new();
     let served = served_ahead(host, accepted)?;
     let walked = read_earlier_definitions(host, served.as_ref(), active.version)?;
     let (
@@ -883,8 +896,12 @@ fn prepare_change<E: SqlEngine>(
             None
         } else {
             let changes = store.marking_changes(&model).map_err(preflight_refusal)?;
-            diagnostics.extend(marking_advice(&changes));
-            diagnostics.extend(access_advice(host, &cell, (&model, &saved))?);
+            let marking = marking_advice(&changes);
+            let (access, losing) = access_advice(host, &cell, (&model, &saved))?;
+            impact = norn_ir::canonical::domain_hash_hex(IMPACT, &(losing, told_of(&marking)))
+                .map_err(Refusal::host)?;
+            diagnostics.extend(marking);
+            diagnostics.extend(access);
             store
                 .newly_marked(&model, &changes.marked_after_saving)
                 .map_err(preflight_refusal)?
@@ -904,7 +921,10 @@ fn prepare_change<E: SqlEngine>(
     check_upgrade(accepted, approval)?;
     if let Some(marked) = &marked {
         let copied = copied_values(host, &active, walked, (&model, marked))?;
-        diagnostics.extend(copy_advice(&copied));
+        let copies = copy_advice(&copied);
+        impact = norn_ir::canonical::domain_hash_hex(IMPACT, &(impact, told_of(&copies)))
+            .map_err(Refusal::host)?;
+        diagnostics.extend(copies);
     }
     if let Some(approval) = approval {
         input.diff = serde_json::json!({
@@ -932,6 +952,7 @@ fn prepare_change<E: SqlEngine>(
         model,
         active,
         members,
+        impact,
     })
 }
 
@@ -1068,10 +1089,14 @@ pub(crate) fn review_definitions<E: SqlEngine>(
     body: &str,
     now_ms: u64,
     turn: &Turn<'_>,
-) -> Result<(DefinitionsPlan, String), Refusal> {
+) -> Result<(DefinitionsPlan, String, String), Refusal> {
     authorize_write(host, scope, actor)?;
     let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan, now_ms, turn)?;
-    Ok((candidate.plan, candidate.input.canonical_set))
+    Ok((
+        candidate.plan,
+        candidate.input.canonical_set,
+        candidate.impact,
+    ))
 }
 
 pub(crate) fn check_change<E: SqlEngine>(
@@ -1132,6 +1157,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
         model,
         disclosure_catalog,
         members,
+        impact,
     } = candidate;
     input.installed_at = now_ms.max(active.installed_at.saturating_add(1));
     guard.check_dates(&input.canonical_set, input.installed_at)?;
@@ -1148,6 +1174,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
             ),
             operation: operation.map(str::to_owned),
             approver_has_access: false,
+            impact,
         }),
     };
     let installed = change

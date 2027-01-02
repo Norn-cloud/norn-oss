@@ -42,7 +42,9 @@ pub(crate) enum Standing {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Losing {
-    pub callers: Vec<String>,
+    pub every: BTreeSet<String>,
+    pub caller: Option<String>,
+    pub named: bool,
     pub owners_stay: bool,
     pub cut_short: bool,
 }
@@ -344,9 +346,10 @@ impl Door {
         candidate: &Model,
         saved: &SavedCallers,
     ) -> Result<Losing, Refusal> {
-        let Some((next, caller)) = names_callers(host, cell, candidate, &saved.members)? else {
+        let Some(next) = new_membership(cell, candidate) else {
             return Ok(Losing::default());
         };
+        let caller = may_name_callers(host, cell, &saved.members)?;
         let (reader, installed) = (cell.owner().read(), cell.owner().model().membership());
         let let_in = |root: &MembershipRoot| {
             admitted(&reader, &saved.members, root, &self.today(cell, root)?)
@@ -356,12 +359,13 @@ impl Door {
         let owners_stay = !has_records(&reader, next.object_type.as_str())?;
         let ends = |id: &&String| {
             !is_reserved_principal(id)
-                && **id != caller.user_id
                 && before.as_ref().is_none_or(|held| held.contains(*id))
                 && !after.contains(*id)
         };
         Ok(Losing {
-            callers: saved.held.texts().iter().filter(ends).cloned().collect(),
+            every: saved.held.texts().iter().filter(ends).cloned().collect(),
+            named: caller.is_some(),
+            caller: caller.map(|caller| caller.user_id),
             owners_stay,
             cut_short: !saved.all,
         })
@@ -492,29 +496,31 @@ fn keeper_stays<E: SqlEngine>(
     Ok(())
 }
 
-pub(super) fn names_callers<'c, E: SqlEngine>(
-    host: &DevHost<E>,
+pub(super) fn new_membership<'c, E: SqlEngine>(
     cell: &ActionCell<E>,
     candidate: &'c Model,
-    members: &Members,
-) -> Result<Option<(&'c MembershipRoot, LocalActor)>, Refusal> {
-    let (reader, installed) = (cell.owner().read(), cell.owner().model().membership());
-    let changed = candidate
+) -> Option<&'c MembershipRoot> {
+    let held = cell.owner().model();
+    candidate
         .membership()
-        .filter(|next| installed != Some(*next));
-    let auditor = || policy::person_to_admit(None).filter(|c| host.audits(&c.user_id));
-    let Some((next, caller)) = changed.and_then(|next| Some((next, auditor()?))) else {
+        .filter(|next| held.membership() != Some(*next))
+        .filter(|_next| held.has_type(norn_kernel::ACTION_CALL_TYPE))
+}
+
+fn may_name_callers<E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &ActionCell<E>,
+    members: &Members,
+) -> Result<Option<LocalActor>, Refusal> {
+    let Some(caller) = policy::person_to_admit(None).filter(|who| host.audits(&who.user_id)) else {
         return Ok(None);
     };
-    if !reader.model().has_type(norn_kernel::ACTION_CALL_TYPE) {
-        return Ok(None);
-    }
-    if let Some(held) = installed
-        && reads_withheld(host, &reader, members, (held, &caller.user_id))?
-    {
-        return Ok(None);
-    }
-    Ok(Some((next, caller)))
+    let (reader, installed) = (cell.owner().read(), cell.owner().model().membership());
+    let withheld = match installed {
+        Some(held) => reads_withheld(host, &reader, members, (held, &caller.user_id))?,
+        None => false,
+    };
+    Ok((!withheld).then_some(caller))
 }
 
 fn reads_withheld<E: SqlEngine>(

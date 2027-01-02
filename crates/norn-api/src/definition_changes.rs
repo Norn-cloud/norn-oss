@@ -201,7 +201,10 @@ fn state_of(change: &Change, plan: Option<Value>) -> DefinitionsChangeState {
             .approval
             .as_ref()
             .map(|approval| approval.person.clone()),
-        rule: review.map_or(change.proposed_under, |review| review.rule),
+        rule: review
+            .map(|review| review.rule)
+            .filter(|_now| change.proposed_under != Rule::Second)
+            .unwrap_or(change.proposed_under),
         terms: review.map(|review| review.terms().into()),
         changed_by: review.map_or_else(BTreeSet::new, |review| review.installers.clone()),
         plan,
@@ -385,6 +388,7 @@ fn promoted(
 
 struct Found {
     submission: Option<String>,
+    plan: Value,
     findings: Findings,
 }
 
@@ -534,8 +538,10 @@ impl<E: SqlEngine> CellRuntime<E> {
     ) -> Result<Found, Refusal> {
         let now = self.clock_ms();
         let Some(body) = &submission else {
+            let plan = serde_json::to_value(&change.subject).map_err(Refusal::host)?;
             return Ok(Found {
                 submission,
+                plan: plan.clone(),
                 findings: Findings {
                     fork_head: None,
                     candidate: change.operation.clone(),
@@ -544,7 +550,8 @@ impl<E: SqlEngine> CellRuntime<E> {
                     dates: Vec::new(),
                     evaluated_at: now,
                     installers: BTreeSet::new(),
-                    plan: serde_json::to_value(&change.subject).map_err(Refusal::host)?,
+                    impact: String::new(),
+                    plan,
                 },
             });
         };
@@ -553,7 +560,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             .within(crate::runtime::PLAN_WAIT)
             .ok_or_else(busy)?;
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        let (plan, set) = with_actor(Some(actor), || {
+        let (plan, set, impact) = with_actor(Some(actor), || {
             review_definitions(self.host(), scope, Some(&actor.user_id), body, now, &turn)
         })?;
         if plan.unchanged {
@@ -584,6 +591,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let dates =
             DefinitionSnapshot::law_dates(&artifacts, now).map_err(Refusal::from_compute)?;
         Ok(Found {
+            plan: serde_json::to_value(&plan).map_err(Refusal::host)?,
             findings: Findings {
                 fork_head: frozen.map(|frozen| frozen.head.clone()),
                 candidate: plan.receipt_sha256.clone(),
@@ -592,7 +600,8 @@ impl<E: SqlEngine> CellRuntime<E> {
                 dates,
                 evaluated_at: now,
                 installers: frozen.map_or_else(BTreeSet::new, |frozen| frozen.installers.clone()),
-                plan: serde_json::to_value(&plan).map_err(Refusal::host)?,
+                impact,
+                plan: Value::Null,
             },
             submission,
         })
@@ -627,7 +636,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             .owner()
             .review_change(operation, found.submission, found.findings)
             .map_err(|error| told(&error))?;
-        self.shown(scope, actor, &change)
+        Ok(state_of(&change, Some(found.plan)))
     }
 
     #[doc = "`pub fn show_change(&self, scope: &ScopeQuery, actor: Option<&LocalActor>, body: &str) -> Result<DefinitionsChangeState, Refusal>`\n\n# Errors\n\n`Result<DefinitionsChangeState, Refusal>`"]
@@ -648,17 +657,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: &LocalActor,
         change: &Change,
     ) -> Result<DefinitionsChangeState, Refusal> {
-        let own = person(actor) == change.proposer;
         let plan = match (&change.review, &change.submission) {
             (Some(review), None) => Some(review.plan.clone()),
-            (Some(review), Some(_)) if own => Some(review.plan.clone()),
             (Some(_), Some(body)) if change.decision == Decision::Pending => {
                 let turn = self
                     .changes
                     .within(crate::runtime::PLAN_WAIT)
                     .ok_or_else(busy)?;
                 let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-                let (plan, _set) = with_actor(Some(actor), || {
+                let (plan, _set, _impact) = with_actor(Some(actor), || {
                     review_definitions(
                         self.host(),
                         scope,
@@ -754,6 +761,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                     person: person(actor),
                     operation: Some(operation.to_owned()),
                     approver_has_access: self.host().approver_has_access(&cell, operation)?,
+                    impact: String::new(),
                 };
                 let _decided = cell
                     .owner()

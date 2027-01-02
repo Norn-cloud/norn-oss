@@ -23,6 +23,7 @@ pub(crate) const FORK_ACCESS: &str = "/v2/cell/fork-access";
 pub(crate) const WORLD_HEADER: &str = "x-norn-world";
 const FORK_HEADER: &str = "x-norn-fork";
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+const UNCONFIRMED: &str = "main cannot confirm access to this fork right now";
 const SIGNED_IN_BY: [&str; 6] = [
     "authorization",
     "x-norn-dev-token",
@@ -182,23 +183,25 @@ impl CellActor {
         let _alone = self.entry.alone().await;
         let asked = self.entry.asked.fetch_add(1, Ordering::Relaxed);
         let nonce = format!("{}/{now}/{asked}", ctx.actor_id());
-        let (home, sent) = (scope.clone(), request.clone());
-        let (held, question) = self
+        let home = scope.clone();
+        let held = self
             .cell
-            .call(move |slot| {
-                let runtime = runtime_on_slot(slot, home, now)?;
-                Ok((runtime.frozen_for()?, runtime.ask_for_fork(&sent, &nonce)?))
-            })
+            .call(move |slot| runtime_on_slot(slot, home, now)?.frozen_for())
             .await
             .map_err(gone)?
             .map_err(refused)?;
         if held.is_some() {
-            self.settle_alone(ctx, held).await.map_err(|_error| {
-                Box::new(unavailable_response(
-                    "this fork waits for main to decide its promotion",
-                ))
-            })?;
+            self.settle_alone(ctx, held)
+                .await
+                .map_err(|_error| Box::new(unavailable_response(UNCONFIRMED)))?;
         }
+        let (home, sent) = (scope.clone(), request.clone());
+        let question = self
+            .cell
+            .call(move |slot| runtime_on_slot(slot, home, now)?.ask_for_fork(&sent, &nonce))
+            .await
+            .map_err(gone)?
+            .map_err(refused)?;
         let answer = ask_main(ctx, &scope, &request, &question).await?;
         let announced = norn_api::route_table::installing(&request.method, &request.path)
             .map(|_installs| self.cell.announce());
@@ -225,11 +228,7 @@ async fn ask_main(
     request: &HttpRequest,
     question: &ForkQuestion,
 ) -> Result<ForkAnswer, Box<HttpResponse>> {
-    let unanswered = || {
-        Box::new(unavailable_response(
-            "main cannot confirm access to this fork right now",
-        ))
-    };
+    let unanswered = || Box::new(unavailable_response(UNCONFIRMED));
     let client = ctx.client().map_err(|_error| unanswered())?;
     let main = client
         .get(CELL_ACTOR, vec![cell_key(scope)], GetOptions::default())

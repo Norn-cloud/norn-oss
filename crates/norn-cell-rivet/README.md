@@ -297,10 +297,14 @@ the approval of a second one. The approver cannot be the person who proposed it
 or anyone who changed the definitions in the fork, and must have been known to
 the cell before the proposal. This also applies to a direct `definitions:apply`.
 To let one person work alone, propose `{"operation", "onePersonIsEnough": true}`.
-That change needs the second person's approval too.
+That change always needs a second person's approval, so propose it once the cell
+has seen that person.
 
-If main's definitions, the records the change depends on or the approval rule
-have changed since the review, `apply` writes nothing and answers
+If one of only two such people leaves, let another person who may change
+definitions sign in once, then propose the change again. That person can approve it.
+
+If main's definitions, the records the change depends on, the people it would
+shut out or the approval rule have changed since the review, `apply` writes nothing and answers
 `defs.needs_fresh_review`.
 
 ## RivetKit upgrades

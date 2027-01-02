@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     authz::{
         AccessRequest, Operation,
-        ReadCapability::{Population, Values},
+        ReadCapability::{self, Population, Sources, Values},
         ReadRequest, RefusalDetailRequest, read_denied,
     },
     host::DevHost,
@@ -91,6 +91,8 @@ pub enum MainSight {
         behind: bool,
         #[doc = "`marked: BTreeSet<String>`"]
         marked: BTreeSet<String>,
+        #[doc = "`sourced: bool`"]
+        sourced: bool,
     },
 }
 
@@ -112,6 +114,8 @@ pub struct ForkAnswer {
     pub reads_definitions: bool,
     #[doc = "`pub every_type: bool`"]
     pub every_type: bool,
+    #[doc = "`pub every_source: bool`"]
+    pub every_source: bool,
     #[doc = "`pub audits: bool`"]
     pub audits: bool,
     #[doc = "`pub explains: bool`"]
@@ -187,7 +191,7 @@ impl<E: SqlEngine> Main<'_, E> {
         })
     }
 
-    fn reads_all(&self, kinds: &BTreeSet<String>) -> bool {
+    fn reads_all(&self, kinds: &BTreeSet<String>, capabilities: &[ReadCapability]) -> bool {
         let sources: Vec<_> = kinds
             .iter()
             .map(|kind| norn_cell::flow_run::RunQuestionSource {
@@ -195,7 +199,7 @@ impl<E: SqlEngine> Main<'_, E> {
                 requires_sources: false,
             })
             .collect();
-        [Population, Values].into_iter().all(|capability| {
+        capabilities.iter().all(|&capability| {
             question_sources_permitted(self.host, self.access, self.actor, &sources, capability)
         })
     }
@@ -221,8 +225,8 @@ impl<E: SqlEngine> Main<'_, E> {
         for kind in &kinds {
             saved |= reader.ever_saved(kind)?;
         }
-        let mut clear =
-            self.reads_all(&kinds) && reader.quarantined_object_types(object_type)?.is_empty();
+        let mut clear = self.reads_all(&kinds, &[Population, Values])
+            && reader.quarantined_object_types(object_type)?.is_empty();
         for kind in &kinds {
             let Some(head) = reader.type_head(kind, self.horizon)? else {
                 return Ok(Standing::Redefined);
@@ -246,6 +250,7 @@ impl<E: SqlEngine> Main<'_, E> {
                 removed,
                 behind,
                 marked,
+                sourced: self.reads_all(&kinds, &[Sources]),
             }));
         }
         Ok(if !saved {
@@ -267,7 +272,7 @@ impl<E: SqlEngine> Main<'_, E> {
         })
     }
 
-    fn every_type(&self, start: &mut Option<Version>) -> Result<bool, Refusal> {
+    fn every_type(&self, start: &mut Option<Version>) -> Result<(bool, bool), Refusal> {
         let kinds: Vec<String> = locked(self.host, self.access, start, |reader| {
             Ok(reader
                 .model()
@@ -277,15 +282,18 @@ impl<E: SqlEngine> Main<'_, E> {
                 .map(str::to_owned)
                 .collect())
         })?;
+        let mut every_source = true;
         for kind in kinds {
-            if !matches!(
-                self.standing_now(&kind, start)?,
-                Standing::Whole(_) | Standing::Empty
-            ) {
-                return Ok(false);
+            match self.standing_now(&kind, start)? {
+                Standing::Whole(MainSight::Whole { sourced, .. }) => every_source &= sourced,
+                Standing::Empty => {}
+                Standing::Whole(_)
+                | Standing::Unknown
+                | Standing::Redefined
+                | Standing::RowByRow => return Ok((false, false)),
             }
         }
-        Ok(true)
+        Ok((true, every_source))
     }
 
     fn listed(
@@ -493,12 +501,18 @@ pub fn answer<E: SqlEngine>(
                     })
             }
         };
+        let (every_type, every_source) = if asks_every_type {
+            main.every_type(&mut start)?
+        } else {
+            (false, false)
+        };
         let answer = ForkAnswer {
             question: question.digest(host.scope(), person)?,
             definitions,
             permitted: allowed(host, person, &question.operation)?,
             reads_definitions: holds(host, person, Operation::ReadDefinitions),
-            every_type: asks_every_type && main.every_type(&mut start)?,
+            every_type,
+            every_source,
             audits: host.audits(person),
             explains,
             reveals,

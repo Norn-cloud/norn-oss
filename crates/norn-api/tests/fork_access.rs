@@ -401,6 +401,14 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     };
     let frozen = settle(None)?.ok_or("the fork was not held still")?;
     assert_eq!(in_fork("admin+clerk", &save).0, 409);
+    let probe = asked(
+        "GET",
+        "/v1/objects/bench.Order",
+        "&filter=nope",
+        &Value::Null,
+    );
+    let (status, told) = in_fork("visitor", &probe);
+    assert_eq!((status, &told["code"]), (403, &json!("fork.not_permitted")));
     let reviewed = main.review_fork(&proposal, Some(&owner), "p1", &frozen);
     assert_eq!(reviewed.status, 200, "{}", reviewed.body);
     let path = if lands {
@@ -412,6 +420,15 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     let (status, decided) = at_home(&owner, &decide)?;
     assert_eq!(status, 200, "{decided}");
     let head = main.head_commit_seq();
+    let waive = json!({"operation": "alone", "onePersonIsEnough": true});
+    let (status, told) = at_home(&owner, &asked("POST", propose, "", &waive))?;
+    assert_eq!((status, &told["rule"]), (200, &json!("second")), "{told}");
+    let waived = asked("POST", apply, "", &json!({"operation": "alone"}));
+    let (status, told) = at_home(&owner, &waived)?;
+    assert_eq!(
+        (status, &told["code"]),
+        (409, &json!("defs.needs_approval"))
+    );
     if lands {
         assert_eq!(at_home(&owner, &decide)?, (200, decided));
         assert_eq!(main.head_commit_seq(), head);
