@@ -69,17 +69,18 @@ async function ask(path, body, org = "org_a") {
   return { ms, value: JSON.parse(text) }
 }
 const check = (fine, what, value) => { if (!fine) throw Error(`${what}: ${JSON.stringify(value).slice(0, 600)}`) }
+let reasons = {}
 const find = async (mode, words, more = {}) => {
   const query = { mode, text: null, vector: null, substring: null, filters: [], top_k: 50, include_snippets: true, ...more }
   query[mode === "trigram" ? "substring" : "text"] = words
-  const told = await ask("/v2/search/query", { query }).catch(error => /search\.(catching_up|snapshot_moved)/.test(String(error)) ? null : Promise.reject(error))
+  const told = await ask("/v2/search/query", { query }).catch(error => { const why = /search\.(catching_up|snapshot_moved)/.exec(String(error))?.[1]; if (!why) throw error; reasons[why] = (reasons[why] ?? 0) + 1; return null })
   return told && { ...told, ids: told.value.hits.map(hit => hit.object_id).sort() }
 }
 const caughtUp = async (...query) => {
   const began = performance.now()
   for (let n = 1; performance.now() - began < 240_000; n++) {
     const told = await find(...query)
-    if (!told && n % 20 === 0) step(`still catching up after ${n} queries`)
+    if (!told && n % 20 === 0) step(`still waiting after ${n} queries ${JSON.stringify(reasons)}`)
     if (told) return { ...told, queries: n, ms: performance.now() - began }
   }
   throw Error("the index never caught up")
