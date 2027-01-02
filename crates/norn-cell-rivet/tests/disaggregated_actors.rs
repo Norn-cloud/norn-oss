@@ -289,7 +289,7 @@ const AUTHORITY: &str = norn_api::runtime::DISCLOSURE_AUTHORITY_HEADER;
 async fn admitted(headers: &HeaderMap) -> SearchPass {
     match norn_cell_rivet::access::admission(&demo_scope(), headers).await {
         Admission::Open(pass) => pass,
-        Admission::Ended(_) | Admission::Denied | Admission::Unanswered => {
+        Admission::Ended(_) | Admission::Denied | Admission::SignedOut | Admission::Unanswered => {
             panic!("the caller was not admitted")
         }
     }
