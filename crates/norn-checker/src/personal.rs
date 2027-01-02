@@ -315,3 +315,90 @@ fn named_in(text: &str, property: &str) -> bool {
     text.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
         .any(|word| word == property)
 }
+
+#[cfg(test)]
+mod tests {
+    use norn_ir::{ArtifactEnvelope, ArtifactKind};
+    use serde_json::{Value, json};
+
+    use super::{WRITTEN_FOR_PEOPLE, check, whole};
+
+    fn places(value: &Value, at: &str, out: &mut Vec<String>) {
+        out.push(at.to_owned());
+        match value {
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    places(item, &format!("{at}/{index}"), out);
+                }
+            }
+            Value::Object(members) => {
+                for (key, held) in members {
+                    let key = key.replace('~', "~0").replace('/', "~1");
+                    places(held, &format!("{at}/{key}"), out);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+
+    fn with(artifacts: &[Value], index: usize, payload: Value) -> Option<Vec<ArtifactEnvelope>> {
+        let mut all = artifacts.to_vec();
+        *all.get_mut(index)?.get_mut("payload")? = payload;
+        serde_json::from_value(Value::Array(all)).ok()
+    }
+
+    #[test]
+    fn a_personal_property_named_anywhere_else_is_refused() {
+        let text = include_str!("../../norn-cell-rivet/tests/fixtures/hosted_person.json");
+        let artifacts: Vec<Value> = serde_json::from_str(text).unwrap();
+        let read: Vec<ArtifactEnvelope> = serde_json::from_str(text).unwrap();
+        assert_eq!(check(&read, &[]), Vec::new());
+        let mut cases = Vec::new();
+        for (index, artifact) in read.iter().enumerate() {
+            if artifact.kind() == ArtifactKind::Labels {
+                continue;
+            }
+            let payload = whole(artifact);
+            let mut found = Vec::new();
+            places(&payload, "", &mut found);
+            for at in found {
+                cases.push((index, payload.clone(), at));
+            }
+        }
+        assert!(cases.len() > 500, "{}", cases.len());
+        let reached = norn_testkit::finite::check_property(cases, |(index, payload, at)| {
+            let for_people = at
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| WRITTEN_FOR_PEOPLE.contains(&name));
+            let mut changed = Vec::new();
+            let mut renamed = payload.clone();
+            if let Some(held) = renamed.pointer_mut(&at) {
+                match held {
+                    Value::String(text) if text != "story" && !for_people => {
+                        *held = json!("story");
+                        changed.push(renamed);
+                    }
+                    Value::Object(members) => {
+                        let _free = members.insert("used".to_owned(), json!("story"));
+                        changed.push(renamed);
+                    }
+                    Value::Array(items) => {
+                        items.push(json!("story"));
+                        changed.push(renamed);
+                    }
+                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+                }
+            }
+            for payload in changed {
+                let refused = with(&artifacts, index, payload)
+                    .is_none_or(|artifacts| !check(&artifacts, &[]).is_empty());
+                if !refused {
+                    return Err(format!("artifact {index} at {at}"));
+                }
+            }
+            Ok(())
+        });
+        assert_eq!(reached, Ok(()));
+    }
+}

@@ -142,10 +142,11 @@ pub(crate) const fn moved(state: KeyState, by: KeyMove) -> Option<KeyState> {
             recoverable_until: 0,
         }),
         (KeyState::Active, KeyMove::Suspend { now, until }) => {
-            if until >= now && until - now >= 604_800_000 && until - now <= 1_209_600_000 {
-                Some(KeyState::Suspended { until })
-            } else {
-                None
+            match until.checked_sub(now) {
+                Some(wait) if wait >= 604_800_000 && wait <= 1_209_600_000 => {
+                    Some(KeyState::Suspended { until })
+                }
+                _ => None,
             }
         }
         (KeyState::Suspended { until }, KeyMove::Cancel { now }) => {
@@ -186,6 +187,9 @@ pub(crate) const fn moved(state: KeyState, by: KeyMove) -> Option<KeyState> {
 pub(crate) const fn erased(state: KeyState, checked: bool, now: u64) -> bool {
     match state {
         KeyState::Destroyed { recoverable_until } => checked && recoverable_until <= now,
-        _ => false,
+        KeyState::Absent
+        | KeyState::Active
+        | KeyState::Suspended { .. }
+        | KeyState::Destroying { .. } => false,
     }
 }

@@ -8,20 +8,11 @@ use norn_ir::RuntimeValue;
 use zeroize::Zeroizing;
 
 use crate::host::{ActionCell, DevHost};
-use crate::personal::{Ask, Fetched, KEY_NEEDED, Turn, is_direct, turn};
+use crate::personal::{Ask, Fetched, Turn, is_direct, key_needed, not_here, setup_needed, turn};
 use crate::refusal::Refusal;
 use crate::scope::CellScope;
 
 const PENDING: &str = "norn-sealed-1:pending";
-
-fn not_here() -> Refusal {
-    Refusal::new(
-        StatusCode::FORBIDDEN,
-        "personal.not_here",
-        "personal text cannot be saved here",
-        "a signed-in person saves it in the live cell by calling the action directly",
-    )
-}
 
 pub(super) enum Inputs {
     Plain,
@@ -59,8 +50,7 @@ fn given<E: SqlEngine>(
         };
         if u32::try_from(text.len()).map_or(true, |size| size > limit) {
             return Err(Refusal::invalid(format!(
-                "{property} is longer than {} bytes",
-                limit
+                "{property} is longer than {limit} bytes"
             )));
         }
         let record = ids
@@ -106,6 +96,10 @@ pub(super) fn inputs<E: SqlEngine>(
         return Ok(Inputs::Plain);
     }
     let reader = cell.owner().read();
+    let Some(service) = reader.personal_service().map_err(Refusal::host)? else {
+        hide(input);
+        return Ok(Inputs::Checked(Vec::new()));
+    };
     turn(|turn| {
         let turn = turn.ok_or_else(not_here)?;
         let CellScope {
@@ -118,7 +112,7 @@ pub(super) fn inputs<E: SqlEngine>(
             let name = KeyName::of(&KeyOwner {
                 organization: org_id,
                 environment: environment_id,
-                home: &turn.home,
+                home: &service.origin,
                 object_type: &one.object_type,
                 record: &one.record,
             })
@@ -217,6 +211,9 @@ pub(super) fn needed<E: SqlEngine>(
     {
         return refused;
     }
+    if inputs.is_empty() {
+        return setup_needed();
+    }
     let mut asks = Vec::with_capacity(inputs.len());
     for Input { name, row } in inputs {
         let state = row.as_ref().map(|row| row.state);
@@ -255,17 +252,10 @@ pub(super) fn needed<E: SqlEngine>(
     }
     turn(|turn| {
         if let Some(turn) = turn {
-            turn.asks = asks;
+            turn.asks.keys = asks;
         }
     });
-    let mut refusal = Refusal::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        KEY_NEEDED,
-        "the key for this person's text was not ready",
-        "send the same call again",
-    );
-    refusal.retryable = true;
-    refusal
+    key_needed()
 }
 
 fn gone(code: &str, message: &str) -> Refusal {

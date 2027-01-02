@@ -120,6 +120,8 @@ mod outcome_choice;
 ))]
 #[cfg(test)]
 mod parallel_reads;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod personal_text;
 mod read_authority;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod retired_drive_store;

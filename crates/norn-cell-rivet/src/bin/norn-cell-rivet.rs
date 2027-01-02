@@ -100,6 +100,16 @@ async fn main() -> Result<()> {
     if let Some(trust) = HomeTrust::from_lookup(|key| std::env::var(key).ok())? {
         install_home_trust(trust);
     }
+    let personal_text =
+        match norn_api::key_service::KeyService::from_lookup(|key| std::env::var(key).ok())
+            .map_err(anyhow::Error::msg)?
+        {
+            Some(service) => {
+                norn_cell_rivet::personal_text::install_key_service(service);
+                true
+            }
+            None => false,
+        };
     let unused_key = std::env::var_os("NORN_CHECKPOINT_KEY")
         .map(|_set| "NORN_CHECKPOINT_KEY has no effect on hosted cells");
     let unused_git = std::env::var_os("NORN_GIT_HOSTING_ENABLED").map(
@@ -136,7 +146,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, live_updates, live_cache_bytes, pseudonym_masks, warning, unused_key, unused_git, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, live_updates, live_cache_bytes, pseudonym_masks, personal_text, warning, unused_key, unused_git, "norn-cell-rivet serving");
     let routing = axum::serve(listener.tap_io(send_at_once), app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }

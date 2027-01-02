@@ -227,7 +227,7 @@ mod tests {
                 .open(&name(owner), property, sealed)
                 .map(|text| text.to_string())
         };
-        assert_eq!(open(byte, &made, &property, &sealed), Some(text.clone()));
+        assert_eq!(open(byte, &made, &property, &sealed), Some(text));
         assert_eq!(open(!byte, &made, &property, &sealed), None);
         assert_eq!(
             open(byte, &asked, &property, &sealed).is_some(),
