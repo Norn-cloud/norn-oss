@@ -688,7 +688,7 @@ fn a_store_put_back_while_open_is_not_remembered_as_checked(tc: TestCase) {
     }
     assert_eq!(store.checked_history().expect("history"), None);
     let proof = store.transparency_inclusion(0);
-    if looked == 1 || own > 0 {
+    if own > 0 || others != more {
         let saves = first + others + own;
         assert!(matches!(proof, Ok(Some(_))) || (saves == 0 && matches!(proof, Ok(None))));
     }
