@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, params};
 use crate::error::CellError;
-use crate::fork_clock_core::{Aim, aim, reached, tries_again};
+use crate::fork_clock_core::{Aim, aim, reached};
 use crate::promotion::{keep, read_kept};
 use crate::promotion_core::Decision;
 use crate::read::{HostReader, PendingTimer, to_i64};
@@ -44,7 +44,7 @@ fn write<E: SqlEngine>(engine: &E, kept: Kept) -> Result<(), CellError> {
 }
 
 fn forget_tried<E: SqlEngine>(engine: &E, last: Option<u64>, to: u64) -> Result<(), CellError> {
-    if !tries_again(last, to) {
+    if !crate::fork_clock_core::tries_again(last, to) {
         return Ok(());
     }
     engine.execute(
@@ -74,7 +74,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 crate::due_retry::pending_timer,
             )?;
         Ok(next.map(|next| {
-            let at = reached(now, next.timer.due);
+            let at = crate::fork_clock_core::reached(now, next.timer.due);
             (next, at)
         }))
     }

@@ -1,4 +1,16 @@
 {
+  "crates/norn-api/src/auth_lease_core.rs": {
+    "@specification": "6acbdd0c104e38b048d6b873fbf24a31244a459429cfb46f5dbf510028bebf9b",
+    "ended_by": "r => ensures\n    forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|\n        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> ended(iat, r),\n    forall|issued: u64| #[trigger] ended(issued, previous) ==> ended(issued, r),\n    forall|issued: u64| #[trigger] ended(issued, r)\n        ==> ended(issued, previous) || issued <= at + 30,",
+    "ends_at": "r => ensures\n    forall|now: u64, later: u64|\n        #[trigger] signed.window_spec().admits(now) && now <= later\n            ==> (#[trigger] signed.window_spec().admits(later) <==> later < r),",
+    "holds": "r => ensures r == window.admits(now),",
+    "issued_at": "r => ensures r == signed.window_spec().issued_spec(),",
+    "outlives": "r => ensures r == !ended(issued, epoch),",
+    "proof:an_ended_sign_in_never_returns": "proof fn an_ended_sign_in_never_returns(exp: u64, iat: u64, nbf: Option<u64>, end: End, earlier: u64, later: u64)\n        requires\n            usable(exp, iat, nbf, end, earlier),\n            earlier <= later,\n            !usable(exp, iat, nbf, end, later),\n        ensures\n            forall|after: u64| later <= after ==> !usable(exp, iat, nbf, end, after),",
+    "sign": "r => ensures\n    !window.admits(now) ==> r is None,\n    window.admits(now) ==> r is Some,\n    r matches Some(signed) ==> signed.window_spec() == window && signed.pinned() == pin,",
+    "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
+    "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),\n    r matches Some(window) ==> window.issued_spec() == iat,"
+  },
   "crates/norn-api/src/fork_access_core.rs": {
     "@specification": "4bf3fd02c6579ef8bb48e4b14bcb0d114b728ffbbc762a7edce715b3ce604b45",
     "marks_node": "r => ensures r == marked_at(marks@, node)",
@@ -12,18 +24,6 @@
     "releases": "r => ensures r == releases_spec(sides)",
     "sources_are_whole": "r => ensures\n    r == closes(asked@, edges@, marked@, whole@),\n    r ==> forall|node: usize| #[trigger] feeds(asked@, edges@, node) ==> marked_at(whole@, node),",
     "usable": "r => ensures r == usable_spec(source)"
-  },
-  "crates/norn-api/src/auth_lease_core.rs": {
-    "@specification": "6acbdd0c104e38b048d6b873fbf24a31244a459429cfb46f5dbf510028bebf9b",
-    "ended_by": "r => ensures\n    forall|exp: u64, iat: u64, nbf: Option<u64>, end: End, used: u64|\n        #[trigger] usable(exp, iat, nbf, end, used) && used <= at ==> ended(iat, r),\n    forall|issued: u64| #[trigger] ended(issued, previous) ==> ended(issued, r),\n    forall|issued: u64| #[trigger] ended(issued, r)\n        ==> ended(issued, previous) || issued <= at + 30,",
-    "ends_at": "r => ensures\n    forall|now: u64, later: u64|\n        #[trigger] signed.window_spec().admits(now) && now <= later\n            ==> (#[trigger] signed.window_spec().admits(later) <==> later < r),",
-    "holds": "r => ensures r == window.admits(now),",
-    "issued_at": "r => ensures r == signed.window_spec().issued_spec(),",
-    "outlives": "r => ensures r == !ended(issued, epoch),",
-    "proof:an_ended_sign_in_never_returns": "proof fn an_ended_sign_in_never_returns(exp: u64, iat: u64, nbf: Option<u64>, end: End, earlier: u64, later: u64)\n        requires\n            usable(exp, iat, nbf, end, earlier),\n            earlier <= later,\n            !usable(exp, iat, nbf, end, later),\n        ensures\n            forall|after: u64| later <= after ==> !usable(exp, iat, nbf, end, after),",
-    "sign": "r => ensures\n    !window.admits(now) ==> r is None,\n    window.admits(now) ==> r is Some,\n    r matches Some(signed) ==> signed.window_spec() == window && signed.pinned() == pin,",
-    "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
-    "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),\n    r matches Some(window) ==> window.issued_spec() == iat,"
   },
   "crates/norn-api/src/live/budget_core.rs": {
     "@specification": "15cf9bd5821b49866b30314271cbadd8cdd553c40dfc67ac46df6995b8aea570",
@@ -260,6 +260,21 @@
     "proof:a_change_without_an_own_save_is_noticed": "proof fn a_change_without_an_own_save_is_noticed(version: i64, now: i64, changes: u64)\n        requires version != now,\n        ensures outside(Some((version, changes)), now, changes),",
     "proof:an_unchanged_file_keeps_its_opening": "proof fn an_unchanged_file_keeps_its_opening(seen: Option<(i64, u64)>, now: i64, changes: u64)\n        requires seen matches Some((version, _)) ==> version == now,\n        ensures !outside(seen, now, changes),",
     "settled_changes": "r => ensures\n    (r is Some) == (before == after),\n    r matches Some(changes) ==> changes == before && changes == after,"
+  },
+  "crates/norn-cell/src/fork_clock_core.rs": {
+    "@specification": "4d7bcb437a14b730cd37c83f9c37ee95d0fcaeb8c266323058ec1ab49e3013cf",
+    "aim": "r => ensures r == aim_spec(now, open, limit, to)",
+    "proof:a_timer_runs_at_its_own_time": "proof fn a_timer_runs_at_its_own_time(from: u64, dues: Seq<u64>, next: u64)\n        requires\n            from <= next,\n            forall|i: int| 0 <= i < dues.len() ==> #[trigger] dues[i] <= next,\n        ensures time_after(from, dues.push(next)) == next,",
+    "proof:asking_again_never_forgets_a_tried_timer": "proof fn asking_again_never_forgets_a_tried_timer(asked: Seq<(u64, Set<int>)>, again: Set<int>)\n        requires asked.len() > 0,\n        ensures tried_after(asked).1.subset_of(tried_after(asked.push((asked.last().0, again))).1),",
+    "proof:only_a_target_within_the_limit_is_taken": "proof fn only_a_target_within_the_limit_is_taken(now: u64, open: Option<u64>, limit: u64, to: u64)\n        ensures\n            aim_spec(now, open, limit, to) is Toward ==> to == now || now < to <= limit,\n            aim_spec(now, open, limit, to) is Toward && open is Some ==> to == now || open->0 <= to,\n            aim_spec(now, open, limit, now) is Toward,",
+    "proof:time_moves_forward_and_stops_at_the_target": "proof fn time_moves_forward_and_stops_at_the_target(from: u64, dues: Seq<u64>, target: u64)\n        requires\n            from <= target,\n            forall|i: int| 0 <= i < dues.len() ==> #[trigger] dues[i] <= target,\n        ensures\n            from <= time_after(from, dues) <= target,\n            forall|i: int| 0 <= i < dues.len() ==> #[trigger] dues[i] <= time_after(from, dues),\n        decreases dues.len(),",
+    "reached": "r => ensures\n    r == reached_spec(now, due),\n    r >= now,\n    r >= due,\n    r == now || r == due,",
+    "tries_again": "r => ensures\n    r == (last != Some(to)),"
+  },
+  "crates/norn-cell/src/fork_rebase_core.rs": {
+    "@specification": "b7d75066e19072ae9a126ffedf20012a2631408fcc9ee461b6fec5cc979f6de7",
+    "proof:one_fork_is_moved_once": "proof fn one_fork_is_moved_once(asked: Seq<(u64, Option<Moving>)>, next: (u64, Option<Moving>))\n        requires kept_after(asked) is Some,\n        ensures kept_after(asked.push(next)) == kept_after(asked),",
+    "step": "r => ensures\n    r == step_spec(same_source, seen),\n    r is Install ==> same_source is None && seen is Some && moves(seen->0),"
   },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
