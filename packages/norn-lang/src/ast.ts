@@ -79,15 +79,36 @@ export type TypeNode =
       readonly additivity?: AdditivityKind
       readonly span: Span
     }
-  | { readonly kind: "text"; readonly maxBytes: number; readonly span: Span }
+  | { readonly kind: "text"; readonly maxBytes: number; readonly nonBlank?: boolean; readonly span: Span }
   | { readonly kind: "enum"; readonly values: readonly string[]; readonly span: Span }
   | { readonly kind: "option"; readonly inner: TypeNode; readonly span: Span }
   | { readonly kind: "link"; readonly target: string; readonly cardinality: LinkCardinality; readonly span: Span }
   | { readonly kind: "propRef"; readonly object: string; readonly property: string; readonly span: Span }
+  | { readonly kind: "through"; readonly hops: readonly string[]; readonly property: string; readonly span: Span }
+  | { readonly kind: "snapshot"; readonly hops: readonly string[]; readonly property: string; readonly span: Span }
+  | {
+      readonly kind: "derivedCount"
+      readonly from: string
+      readonly via: string
+      readonly hi?: number
+      readonly where?: ExprNode
+      readonly span: Span
+    }
+  | {
+      readonly kind: "derivedSum"
+      readonly from: string
+      readonly field: string
+      readonly via: string
+      readonly sumType: TypeNode
+      readonly where?: ExprNode
+      readonly negateWhen?: ExprNode
+      readonly span: Span
+    }
 
 export interface PropertyNode {
   readonly name: string
   readonly ty: TypeNode
+  readonly createOnly?: boolean
   readonly markings: readonly string[]
   readonly protectedBy?: string
   readonly span: Span
@@ -132,10 +153,15 @@ export interface StateEndingNode {
 export interface LifecycleNode {
   readonly initial: string
   readonly states: readonly string[]
+  readonly immutable?: readonly string[]
   readonly transitions: readonly TransitionNode[]
   readonly endings: readonly StateEndingNode[]
   readonly span: Span
 }
+
+export type ReversibleNode =
+  | { readonly order: "any"; readonly span: Span }
+  | { readonly order: "latest_first"; readonly parent: string; readonly span: Span }
 
 export interface LedgerClauseNode {
   readonly id: string
@@ -159,6 +185,8 @@ export interface ObjectNode {
   readonly implements: readonly string[]
   readonly extends?: string
   readonly consumption: ConsumptionKind
+  readonly immutable?: boolean
+  readonly reversible?: ReversibleNode
   readonly markings: readonly string[]
   readonly properties: readonly PropertyNode[]
   readonly links: readonly LinkNode[]
@@ -237,12 +265,19 @@ export interface ReceiptNode {
   readonly span: Span
 }
 
+export interface ActionReversesNode {
+  readonly target: string
+  readonly produced: string
+  readonly span: Span
+}
+
 export interface ActionNode {
   readonly kind: "action"
   readonly name: string
   readonly access?: string
   readonly confidentialOutcome: readonly string[]
   readonly bindings: readonly ActionBindingNode[]
+  readonly reverses?: ActionReversesNode
   readonly ownedRows: readonly ActionOwnedRowNode[]
   readonly inputs: readonly ActionInputNode[]
   readonly requires: readonly GuardNode[]
@@ -342,6 +377,7 @@ export type BinaryOp = "and" | "or" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+
 
 export type ExprNode =
   | { readonly kind: "bool"; readonly value: boolean; readonly span: Span }
+  | { readonly kind: "none"; readonly span: Span }
   | { readonly kind: "int"; readonly value: string; readonly span: Span }
   | { readonly kind: "decimal"; readonly value: string; readonly span: Span }
   | { readonly kind: "string"; readonly value: string; readonly span: Span }

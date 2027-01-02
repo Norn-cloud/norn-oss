@@ -44,7 +44,87 @@ function decimalBoundsForNamed(sign: "any" | "non_negative" | "positive", scale:
   return { lo: `-${hi}`, hi }
 }
 
-function emitType(ty: TypeNode, scope: TsNameScope): string {
+interface EmitTypeOptions {
+  readonly allowPropertyOnly: boolean
+  readonly allowNonBlank: boolean
+}
+
+function emitCurrencySource(currencySource: string, span: Span): string {
+  const segs = currencySource.split(".")
+  for (const seg of segs) {
+    assertSafeIdent(seg, "currencySource", span)
+  }
+  if (segs.length === 1) {
+    return `currencySource: { property: ${JSON.stringify(segs[0]!)} }`
+  }
+  const links = segs.slice(0, -1).map((s) => JSON.stringify(s)).join(", ")
+  const prop = segs[segs.length - 1]!
+  return `currencySource: { links: [${links}], property: ${JSON.stringify(prop)} }`
+}
+
+function collectAggregateFieldRoots(expr: ExprNode, out: Set<string>): void {
+  switch (expr.kind) {
+    case "bool":
+    case "none":
+    case "int":
+    case "decimal":
+    case "string":
+    case "ident":
+      return
+    case "field": {
+      let cur: ExprNode = expr
+      while (cur.kind === "field") cur = cur.object
+      if (cur.kind === "ident") {
+        out.add(cur.name)
+      } else {
+        collectAggregateFieldRoots(cur, out)
+      }
+      return
+    }
+    case "unary":
+      collectAggregateFieldRoots(expr.arg, out)
+      return
+    case "binary":
+      collectAggregateFieldRoots(expr.left, out)
+      collectAggregateFieldRoots(expr.right, out)
+      return
+    case "isVariant":
+    case "isPresent":
+      collectAggregateFieldRoots(expr.target, out)
+      return
+    case "declassify":
+      collectAggregateFieldRoots(expr.value, out)
+      return
+    case "call":
+      for (const a of expr.args) collectAggregateFieldRoots(a, out)
+      return
+  }
+}
+
+function emitAggregatePredicate(expr: ExprNode, diagnostics: Diagnostic[]): string {
+  const roots = new Set<string>()
+  collectAggregateFieldRoots(expr, roots)
+  const alias = roots.size === 1 ? [...roots][0]! : "row"
+  const param = safeParamIdent(alias, "aggregate predicate alias", expr.span)
+  const ctx: ExprContext = {
+    mode: "law",
+    lawAlias: alias,
+    lawParam: param,
+    bindings: new Set(),
+    inputs: new Set(),
+    enumsByBindingProp: new Map(),
+    diagnostics,
+  }
+  return `(${param}) => ${emitActionExpr(expr, ctx)}`
+}
+
+function emitType(
+  ty: TypeNode,
+  scope: TsNameScope,
+  ns: string,
+  diagnostics: Diagnostic[],
+  opts: EmitTypeOptions = { allowPropertyOnly: false, allowNonBlank: false },
+): string {
   switch (ty.kind) {
     case "bool":
       return "T.bool()"
@@ -78,7 +158,7 @@ function emitType(ty: TypeNode, scope: TsNameScope): string {
         }
       }
       if (ty.currencySource !== undefined) {
-        parts.push(`currencySource: { property: ${JSON.stringify(ty.currencySource)} }`)
+        parts.push(emitCurrencySource(ty.currencySource, ty.span))
       }
       if (ty.additivity !== undefined) {
         parts.push(`additivity: { kind: ${JSON.stringify(ty.additivity)} }`)
@@ -89,7 +169,7 @@ function emitType(ty: TypeNode, scope: TsNameScope): string {
       const bounds = decimalBoundsForNamed(ty.sign, ty.scale)
       const parts = [`scale: ${ty.scale}`, `lo: ${JSON.stringify(bounds.lo)}`, `hi: ${JSON.stringify(bounds.hi)}`]
       if (ty.currencySource !== undefined) {
-        parts.push(`currencySource: { property: ${JSON.stringify(ty.currencySource)} }`)
+        parts.push(emitCurrencySource(ty.currencySource, ty.span))
       }
       const additivity = ty.additivity ?? (ty.isMoney ? "additive" : undefined)
       if (additivity !== undefined) {
@@ -97,18 +177,105 @@ function emitType(ty: TypeNode, scope: TsNameScope): string {
       }
       return `T.decimal({ ${parts.join(", ")} })`
     }
-    case "text":
-      return `T.text({ maxBytes: ${assertSafeFiniteNumber(ty.maxBytes, "text.maxBytes", ty.span)} })`
+    case "text": {
+      const maxBytes = assertSafeFiniteNumber(ty.maxBytes, "text.maxBytes", ty.span)
+      if (ty.nonBlank === true) {
+        if (!opts.allowNonBlank) {
+          diagnostics.push({
+            code: "NORN-LANG-INPUT-NONBLANK",
+            severity: "error",
+            message: "'non_blank' is only valid on object properties",
+            span: ty.span,
+          })
+        }
+        return `T.text({ maxBytes: ${maxBytes}, nonBlank: true })`
+      }
+      return `T.text({ maxBytes: ${maxBytes} })`
+    }
     case "enum":
       return `T.enum([${ty.values.map((v) => JSON.stringify(v)).join(", ")}])`
     case "option":
-      return `T.option(${emitType(ty.inner, scope)})`
+      return `T.option(${emitType(ty.inner, scope, ns, diagnostics, { allowPropertyOnly: false, allowNonBlank: opts.allowNonBlank })})`
     case "link": {
       const targetExpr = ty.target.includes(".") ? JSON.stringify(ty.target) : scope.ref("object", ty.target, ty.span)
       return `T.link(${targetExpr}, ${JSON.stringify(ty.cardinality)})`
     }
     case "propRef":
       return `${scope.ref("object", ty.object, ty.span)}.properties.${assertSafeIdent(ty.property, "propRef property", ty.span)}`
+    case "through": {
+      if (!opts.allowPropertyOnly) {
+        diagnostics.push({
+          code: "NORN-LANG-PROP-ONLY-TYPE",
+          severity: "error",
+          message: "'through' is only valid as a top-level object property type",
+          span: ty.span,
+        })
+      }
+      const hops = ty.hops.map((h) => assertSafeIdent(h, "through hop", ty.span))
+      const prop = assertSafeIdent(ty.property, "through property", ty.span)
+      const hopArg = hops.length === 1 ? JSON.stringify(hops[0]!) : `[${hops.map((h) => JSON.stringify(h)).join(", ")}]`
+      return `T.through(${hopArg}, ${JSON.stringify(prop)})`
+    }
+    case "snapshot": {
+      if (!opts.allowPropertyOnly) {
+        diagnostics.push({
+          code: "NORN-LANG-PROP-ONLY-TYPE",
+          severity: "error",
+          message: "'snapshot' is only valid as a top-level object property type",
+          span: ty.span,
+        })
+      }
+      const hops = ty.hops.map((h) => assertSafeIdent(h, "snapshot hop", ty.span))
+      const prop = assertSafeIdent(ty.property, "snapshot property", ty.span)
+      const hopArg = hops.length === 1 ? JSON.stringify(hops[0]!) : `[${hops.map((h) => JSON.stringify(h)).join(", ")}]`
+      return `T.snapshot(${hopArg}, ${JSON.stringify(prop)})`
+    }
+    case "derivedCount": {
+      if (!opts.allowPropertyOnly) {
+        diagnostics.push({
+          code: "NORN-LANG-PROP-ONLY-TYPE",
+          severity: "error",
+          message: "'derived_count' is only valid as a top-level object property type",
+          span: ty.span,
+        })
+      }
+      const qualifiedFrom = ty.from.includes(".") ? ty.from : `${ns}.${ty.from}`
+      const via = assertSafeIdent(ty.via, "derivedCount via", ty.span)
+      const parts = [`from: ${JSON.stringify(qualifiedFrom)}`, `via: ${JSON.stringify(via)}`]
+      if (ty.hi !== undefined) {
+        parts.push(`hi: ${assertSafeFiniteNumber(ty.hi, "derivedCount.hi", ty.span)}`)
+      }
+      if (ty.where !== undefined) {
+        parts.push(`where: ${emitAggregatePredicate(ty.where, diagnostics)}`)
+      }
+      return `T.derivedCount({ ${parts.join(", ")} })`
+    }
+    case "derivedSum": {
+      if (!opts.allowPropertyOnly) {
+        diagnostics.push({
+          code: "NORN-LANG-PROP-ONLY-TYPE",
+          severity: "error",
+          message: "'derived_sum' is only valid as a top-level object property type",
+          span: ty.span,
+        })
+      }
+      const qualifiedFrom = ty.from.includes(".") ? ty.from : `${ns}.${ty.from}`
+      const via = assertSafeIdent(ty.via, "derivedSum via", ty.span)
+      const field = assertSafeIdent(ty.field, "derivedSum field", ty.span)
+      const parts = [
+        `from: ${JSON.stringify(qualifiedFrom)}`,
+        `via: ${JSON.stringify(via)}`,
+        `field: ${JSON.stringify(field)}`,
+        `type: ${emitType(ty.sumType, scope, ns, diagnostics, { allowPropertyOnly: false, allowNonBlank: false })}`,
+      ]
+      if (ty.where !== undefined) {
+        parts.push(`where: ${emitAggregatePredicate(ty.where, diagnostics)}`)
+      }
+      if (ty.negateWhen !== undefined) {
+        parts.push(`negateWhen: ${emitAggregatePredicate(ty.negateWhen, diagnostics)}`)
+      }
+      return `T.derivedSum({ ${parts.join(", ")} })`
+    }
   }
 }
 
@@ -129,12 +296,27 @@ const CALL_REWRITES: ReadonlyMap<string, string> = new Map([
   ["min", "E.min"],
   ["max", "E.max"],
   ["round", "E.round"],
+  ["intervals_overlap", "E.intervalsOverlap"],
 ])
+
+function extractFieldChain(expr: ExprNode): { readonly root: string; readonly path: readonly string[] } | null {
+  const segments: string[] = []
+  let cur: ExprNode = expr
+  while (cur.kind === "field") {
+    segments.push(cur.property)
+    cur = cur.object
+  }
+  if (cur.kind !== "ident" || segments.length === 0) return null
+  segments.reverse()
+  return { root: cur.name, path: segments }
+}
 
 function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: ReadonlySet<string>): string {
   switch (expr.kind) {
     case "bool":
       return expr.value ? "true" : "false"
+    case "none":
+      return "null"
     case "int":
       return `E.int(${assertSafeIntegerLiteral(expr.value, "int expression", expr.span)})`
     case "decimal":
@@ -273,9 +455,19 @@ function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
         const target = emitActionExpr(expr.target, ctx)
         return expr.present ? `E.isSome(${target})` : `E.not(E.isSome(${target}))`
       }
-      if (expr.target.kind === "field" && expr.target.object.kind === "ident" && ctx.bindings.has(expr.target.object.name)) {
-        const ex = `E.exists(${JSON.stringify(expr.target.object.name)}, ${JSON.stringify(expr.target.property)})`
+      const chain = extractFieldChain(expr.target)
+      if (ctx.mode === "action" && chain !== null && ctx.bindings.has(chain.root)) {
+        const args = [chain.root, ...chain.path].map((s) => JSON.stringify(s)).join(", ")
+        const ex = `E.exists(${args})`
         return expr.present ? ex : `E.not(${ex})`
+      }
+      if (ctx.mode === "law" && chain !== null) {
+        const alias = ctx.lawAlias ?? "self"
+        if ((chain.root === alias || chain.root === "self") && chain.path.length >= 2) {
+          const args = [alias, ...chain.path].map((s) => JSON.stringify(s)).join(", ")
+          const ex = `E.exists(${args})`
+          return expr.present ? ex : `E.not(${ex})`
+        }
       }
       const target = emitActionExpr(expr.target, ctx)
       return expr.present ? `E.isSome(${target})` : `E.not(E.isSome(${target}))`
@@ -335,7 +527,8 @@ const VALID_VIEW_AGG_FNS: ReadonlySet<string> = new Set(["count", "sum", "min", 
 
 function emitViewSelectExpr(expr: ViewSelectExpr): string {
   if (expr.kind === "field") {
-    return `(r) => r.${assertSafeIdent(expr.name, "view select field", expr.span)}`
+    const segs = expr.name.split(".").map((s) => assertSafeIdent(s, "view select field", expr.span))
+    return `(r) => r.${segs.join(".")}`
   }
   if (!VALID_VIEW_AGG_FNS.has(expr.fn)) {
     throw new NornLangError([
@@ -747,23 +940,70 @@ function emitObject(
   if (decl.consumption !== "unrestricted") {
     push(`  consumption: ${JSON.stringify(decl.consumption)},`, decl.span)
   }
+  if (decl.immutable === true) {
+    push("  immutable: true,", decl.span)
+  }
+  if (decl.reversible !== undefined) {
+    if (decl.reversible.order === "any") {
+      push(`  reversible: { order: "any" },`, decl.reversible.span)
+    } else {
+      const parentLink = assertSafeIdent(decl.reversible.parent, "reversible parent", decl.reversible.span)
+      push(`  reversible: { order: "latest_first", parent: ${JSON.stringify(parentLink)} },`, decl.reversible.span)
+    }
+  }
   if (decl.markings.length > 0) {
     push(`  markings: [${decl.markings.map((m) => JSON.stringify(m)).join(", ")}],`, decl.span)
   }
+  const createOnlyProps: string[] = []
   push("  properties: {", decl.span)
   for (const prop of decl.properties) {
     const safeProp = assertSafeIdent(prop.name, "object property", prop.span)
-    pointerSpans.set(`${artifactId}#/payload/objectType/properties/${safeProp}`, prop.span)
-    let tyExpr = emitType(prop.ty, nameScope)
-    for (const m of prop.markings) {
-      tyExpr = `marking(${JSON.stringify(m)}, ${tyExpr})`
+    if (prop.ty.kind === "through" && (prop.markings.length > 0 || prop.protectedBy !== undefined)) {
+      diagnostics.push({
+        code: "NORN-LANG-PROP-MOD",
+        severity: "error",
+        message: "'through' properties inherit markings from the target property; do not specify markings or protectedBy",
+        span: prop.span,
+      })
     }
+    if (prop.createOnly === true) {
+      if (
+        prop.ty.kind === "through" ||
+        prop.ty.kind === "snapshot" ||
+        prop.ty.kind === "derivedCount" ||
+        prop.ty.kind === "derivedSum"
+      ) {
+        diagnostics.push({
+          code: "NORN-LANG-PROP-MOD",
+          severity: "error",
+          message: `'create_only' is not valid on '${prop.ty.kind}' property '${safeProp}'`,
+          span: prop.span,
+        })
+      } else if (decl.lifecycle !== undefined && safeProp === "status") {
+        diagnostics.push({
+          code: "NORN-LANG-PROP-MOD",
+          severity: "error",
+          message: "'create_only' cannot be declared on the lifecycle 'status' property",
+          span: prop.span,
+        })
+      } else {
+        createOnlyProps.push(safeProp)
+      }
+    }
+    pointerSpans.set(`${artifactId}#/payload/objectType/properties/${safeProp}`, prop.span)
+    let tyExpr = emitType(prop.ty, nameScope, ns, diagnostics, { allowPropertyOnly: true, allowNonBlank: true })
     if (prop.protectedBy !== undefined) {
       tyExpr = `T.protected(${JSON.stringify(prop.protectedBy)}, ${tyExpr})`
+    }
+    for (let i = prop.markings.length - 1; i >= 0; i--) {
+      tyExpr = `marking(${JSON.stringify(prop.markings[i]!)}, ${tyExpr})`
     }
     push(`    ${safeProp}: ${tyExpr},`, prop.span)
   }
   push("  },", decl.span)
+  if (createOnlyProps.length > 0) {
+    push(`  createOnly: [${createOnlyProps.map((p) => JSON.stringify(p)).join(", ")}],`, decl.span)
+  }
   if (decl.links.length > 0) {
     push("  links: {", decl.span)
     for (const link of decl.links) {
@@ -794,7 +1034,11 @@ function emitObject(
   if (decl.lifecycle !== undefined) {
     const lc = decl.lifecycle
     const states = lc.states.map((s) => JSON.stringify(s)).join(", ")
-    push(`  lifecycle: { states: [${states}], initial: ${JSON.stringify(lc.initial)} },`, lc.span)
+    const immPart =
+      lc.immutable !== undefined && lc.immutable.length > 0
+        ? `, immutable: [${lc.immutable.map((s) => JSON.stringify(s)).join(", ")}]`
+        : ""
+    push(`  lifecycle: { states: [${states}], initial: ${JSON.stringify(lc.initial)}${immPart} },`, lc.span)
   }
   push("})", decl.span)
 
@@ -821,7 +1065,7 @@ function emitObject(
       `end: ${JSON.stringify(no.end)}`,
     ]
     if (no.groupBy.length > 0) {
-      fields.push(`groupBy: [${no.groupBy.map((g) => JSON.stringify(g)).join(", ")}]`)
+      fields.push(`partitionBy: [${no.groupBy.map((g) => JSON.stringify(g)).join(", ")}]`)
     }
     push(`export const ${nameScope.ref("noOverlap", no.id, no.span)} = Norn.noOverlap(${domVar}, { ${fields.join(", ")} })`, no.span)
   }
@@ -919,6 +1163,11 @@ function emitAction(
       creates[0]!.span,
     )
   }
+  if (decl.reverses !== undefined) {
+    const target = assertSafeIdent(decl.reverses.target, "reverses target", decl.reverses.span)
+    const produced = assertSafeIdent(decl.reverses.produced, "reverses produced", decl.reverses.span)
+    push(`  reverses: { target: ${JSON.stringify(target)}, produced: ${JSON.stringify(produced)} },`, decl.reverses.span)
+  }
   if (decl.ownedRows.length > 0) {
     const grouped = new Map<string, string[]>()
     for (const o of decl.ownedRows) {
@@ -934,7 +1183,10 @@ function emitAction(
   if (decl.inputs.length > 0) {
     push("  input: {", decl.inputs[0]!.span)
     for (const inp of decl.inputs) {
-      push(`    ${assertSafeIdent(inp.name, "action input", inp.span)}: ${emitType(inp.ty, nameScope)},`, inp.span)
+      push(
+        `    ${assertSafeIdent(inp.name, "action input", inp.span)}: ${emitType(inp.ty, nameScope, ns, diagnostics, { allowPropertyOnly: false, allowNonBlank: false })},`,
+        inp.span,
+      )
     }
     push("  },", decl.inputs[0]!.span)
   }

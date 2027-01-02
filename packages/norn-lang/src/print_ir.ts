@@ -4,6 +4,7 @@ import type {
   ActionInputNode,
   ActionNode,
   ActionOwnedRowNode,
+  ActionReversesNode,
   CommandNode,
   ConsumptionKind,
   DomainNode,
@@ -23,6 +24,7 @@ import type {
   ReceiptNode,
   RefusalCategory,
   RefusalEntry,
+  ReversibleNode,
   RoleGrantNode,
   TimerNode,
   TopLevelDecl,
@@ -43,6 +45,9 @@ const ZERO_SPAN: Span = { file: "<ir>", start: 0, end: 0, line: 1, col: 1, endLi
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 const DOTTED_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/
 const MAX_DECIMAL_SCALE = 18
+const DEFAULT_COUNT_HI = 1_000_000
+const MAX_SAFE_REV = 9_007_199_254_740_991
+const NON_BLANK_TEXT_PATTERN = "[^\\s\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]"
 
 const SUPPORTED_ENTITY_EXT_KEYS: ReadonlySet<string> = new Set([
   "object",
@@ -50,6 +55,8 @@ const SUPPORTED_ENTITY_EXT_KEYS: ReadonlySet<string> = new Set([
   "noOverlap",
   "laws",
   "views",
+  "derivedAggregates",
+  "reversal",
   "synthesizedStub",
 ])
 
@@ -79,11 +86,13 @@ const SUPPORTED_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "name",
   "implements",
   "properties",
+  "through",
   "links",
   "ownedRows",
   "unique",
   "lifecycle",
   "consumption",
+  "immutable",
   "markings",
   "scope",
   "timezone",
@@ -93,6 +102,53 @@ const SUPPORTED_OBJECT_KEYS: ReadonlySet<string> = new Set([
 const SUPPORTED_PROP_KEYS: ReadonlySet<string> = new Set([
   "type",
   "markings",
+  "nonBlank",
+  "createOnly",
+  "snapshot",
+])
+
+const SUPPORTED_LINK_FIELD_PATH_KEYS: ReadonlySet<string> = new Set([
+  "hops",
+  "property",
+])
+
+const SUPPORTED_THROUGH_KEYS: ReadonlySet<string> = new Set([
+  "path",
+  "type",
+])
+
+const SUPPORTED_DERIVED_AGG_KEYS: ReadonlySet<string> = new Set([
+  "parent",
+  "property",
+  "from",
+  "via",
+  "op",
+  "filter",
+])
+
+const SUPPORTED_DERIVED_COUNT_OP_KEYS: ReadonlySet<string> = new Set(["kind"])
+const SUPPORTED_DERIVED_SUM_OP_KEYS: ReadonlySet<string> = new Set(["kind", "field", "negateWhen"])
+
+const SUPPORTED_REVERSAL_KEYS: ReadonlySet<string> = new Set([
+  "event",
+  "link",
+  "reversedProperty",
+  "isReversalProperty",
+  "order",
+  "chain",
+])
+
+const SUPPORTED_REVERSAL_CHAIN_KEYS: ReadonlySet<string> = new Set([
+  "parent",
+  "parentLink",
+  "previousLink",
+  "latestLink",
+  "revisionProperty",
+])
+
+const SUPPORTED_ACTION_REVERSES_KEYS: ReadonlySet<string> = new Set([
+  "target",
+  "produced",
 ])
 
 const SUPPORTED_LINK_KEYS: ReadonlySet<string> = new Set([
@@ -117,6 +173,7 @@ const SUPPORTED_ACTION_KEYS: ReadonlySet<string> = new Set([
   "confidentialOutcome",
   "inputSchema",
   "timezone",
+  "reverses",
 ])
 
 const SUPPORTED_CONTRACT_KEYS: ReadonlySet<string> = new Set([
@@ -128,6 +185,7 @@ const SUPPORTED_CONTRACT_KEYS: ReadonlySet<string> = new Set([
 const SUPPORTED_VIEW_KEYS: ReadonlySet<string> = new Set([
   "viewId",
   "from",
+  "joins",
   "access",
   "filter",
   "groupBy",
@@ -137,12 +195,19 @@ const SUPPORTED_VIEW_KEYS: ReadonlySet<string> = new Set([
   "maxLimit",
 ])
 
+const SUPPORTED_VIEW_JOIN_KEYS: ReadonlySet<string> = new Set([
+  "hops",
+  "target",
+])
+
 const SUPPORTED_READ_PATH_KEYS: ReadonlySet<string> = new Set([
   "alias",
+  "hops",
   "property",
 ])
 
 const SUPPORTED_VIEW_PATH_KEYS: ReadonlySet<string> = new Set([
+  "hops",
   "property",
 ])
 
@@ -177,6 +242,7 @@ const SUPPORTED_LINK_WRITE_KEYS: ReadonlySet<string> = new Set([
   "objectType",
   "targetBinding",
   "targetType",
+  "rule",
 ])
 
 const SUPPORTED_TRANSFER_KEYS: ReadonlySet<string> = new Set([
@@ -208,6 +274,7 @@ const SUPPORTED_NO_OVERLAP_KEYS: ReadonlySet<string> = new Set([
   "start",
   "end",
   "groupBy",
+  "partitionBy",
   "type",
   "version",
 ])
@@ -267,6 +334,7 @@ const SUPPORTED_DOMAIN_KEYS: ReadonlySet<string> = new Set([
 const SUPPORTED_LIFECYCLE_KEYS: ReadonlySet<string> = new Set([
   "states",
   "initial",
+  "immutable",
 ])
 
 const SUPPORTED_TYPE_UNIT_KEYS: ReadonlySet<string> = new Set(["system", "code"])
@@ -349,6 +417,26 @@ function padDecimalBound(raw: string, scale: number): string {
 interface PropTypeContractMeta {
   readonly objectTypePropType?: JsonObj
   readonly isLedgered?: boolean
+  readonly nonBlank?: boolean
+}
+
+function toSnakeCase(name: string): string {
+  let out = ""
+  for (let i = 0; i < name.length; i++) {
+    const ch = name[i]!
+    if (ch >= "A" && ch <= "Z") {
+      if (i > 0) out += "_"
+      out += ch.toLowerCase()
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+function localNameOf(fqn: string): string {
+  const idx = fqn.lastIndexOf(".")
+  return idx >= 0 ? fqn.slice(idx + 1) : fqn
 }
 
 function irTypeToNode(raw: unknown, meta?: PropTypeContractMeta): TypeNode {
@@ -360,6 +448,9 @@ function irTypeToNode(raw: unknown, meta?: PropTypeContractMeta): TypeNode {
   const allowedTypeKeys = kind !== undefined ? SUPPORTED_TYPE_KIND_KEYS.get(kind) : undefined
   if (allowedTypeKeys !== undefined) {
     assertSupportedKeys(obj, allowedTypeKeys, `type ${kind}`)
+  }
+  if (meta?.nonBlank === true && kind !== "text" && kind !== "option") {
+    throw new Error(`cannot print IR nonBlank constraint on non-text type '${String(kind)}'`)
   }
   const otType = meta?.objectTypePropType
   if (otType !== undefined) {
@@ -411,13 +502,15 @@ function irTypeToNode(raw: unknown, meta?: PropTypeContractMeta): TypeNode {
       }
     }
     const currSrc = asObj(obj["currencySource"] ?? otType?.["currencySource"])
+    let currPath: string | undefined
     if (currSrc !== undefined) {
       assertSupportedKeys(currSrc, SUPPORTED_TYPE_CURRENCY_KEYS, "decimal currencySource")
-      if (asArr(currSrc["links"]).length > 0) {
-        throw new Error("cannot print IR decimal currencySource with non-empty links")
+      const currLinks = asArr(currSrc["links"]).map((l) => validateIdent(String(l), "currencySource link"))
+      const currProp = asStr(currSrc["property"])
+      if (currProp !== undefined) {
+        currPath = [...currLinks, validateIdent(currProp, "currencySource property")].join(".")
       }
     }
-    const currProp = asStr(currSrc?.["property"])
     const addObj = asObj(obj["additivity"] ?? otType?.["additivity"])
     let addKind: "additive" | "semi_additive" | "non_additive" | undefined
     if (addObj !== undefined) {
@@ -430,7 +523,7 @@ function irTypeToNode(raw: unknown, meta?: PropTypeContractMeta): TypeNode {
         addKind = rawAdd as "additive" | "semi_additive" | "non_additive"
       }
     }
-    if (scale === 0 && unit === undefined && currProp === undefined && addKind === undefined) {
+    if (scale === 0 && unit === undefined && currPath === undefined && addKind === undefined) {
       throw new Error("cannot print IR scale-0 decimal without unit, currencySource, or additivity without reparsing as int")
     }
     return {
@@ -439,18 +532,16 @@ function irTypeToNode(raw: unknown, meta?: PropTypeContractMeta): TypeNode {
       lo,
       hi,
       ...(unit !== undefined ? { unit } : {}),
-      ...(currProp !== undefined ? { currencySource: validateIdent(currProp, "currencySource property") } : {}),
+      ...(currPath !== undefined ? { currencySource: currPath } : {}),
       ...(addKind !== undefined ? { additivity: addKind } : {}),
       span: ZERO_SPAN,
     }
   }
   if (kind === "text") {
-    if (obj["nonBlank"] === true) {
-      throw new Error("cannot print IR nonBlank text constraint until v1.0 compiler supports nonBlank")
-    }
     return {
       kind: "text",
       maxBytes: asNum(obj["maxBytes"]) ?? 256,
+      ...(meta?.nonBlank === true ? { nonBlank: true } : {}),
       span: ZERO_SPAN,
     }
   }
@@ -474,9 +565,9 @@ function irTypeToNode(raw: unknown, meta?: PropTypeContractMeta): TypeNode {
 function cardinalityFromIr(raw: unknown): LinkCardinality {
   const c = asObj(raw)
   const to = asStr(c?.["to"])
-  const req = asBool(c?.["required"])
-  if (to === "many") return req === true ? "oneOrMore" : "many"
-  return req === false ? "optional" : "one"
+  const req = asBool(c?.["required"]) === true
+  if (to === "many") return req ? "oneOrMore" : "many"
+  return req ? "one" : "optional"
 }
 
 function binOpFromIr(fun: string): "and" | "or" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" {
@@ -517,6 +608,7 @@ function decodeConst(val: unknown): DecodedSlot {
   const obj = asObj(val)
   const kind = asStr(obj?.["kind"])
   if (kind === "bool") return { expr: { kind: "bool", value: Boolean(obj?.["value"]), span: ZERO_SPAN }, isEnumConst: false }
+  if (kind === "none") return { expr: { kind: "none", span: ZERO_SPAN }, isEnumConst: false }
   if (kind === "int") return { expr: { kind: "int", value: String(obj?.["value"] ?? 0), span: ZERO_SPAN }, isEnumConst: false }
   if (kind === "decimal") return { expr: { kind: "decimal", value: String(obj?.["value"] ?? "0"), span: ZERO_SPAN }, isEnumConst: false }
   if (kind === "text") return { expr: { kind: "string", value: String(obj?.["value"] ?? ""), span: ZERO_SPAN }, isEnumConst: false }
@@ -527,13 +619,62 @@ function decodeConst(val: unknown): DecodedSlot {
   throw new Error(`unsupported IR const kind '${String(kind)}'`)
 }
 
-function decodeRuleExpr(rule: JsonObj, mode: "action" | "view" | "law"): ExprNode {
-  const program = asObj(rule["program"])
-  const programParams = asArr(program?.["params"]).map((p) => asStr(asObj(p)?.["name"]) ?? "")
-  const body = asObj(program?.["body"])
+function buildReadExpr(
+  alias: string,
+  hops: readonly string[],
+  prop: string,
+  mode: "action" | "view" | "law" | "aggregate",
+): ExprNode {
+  if (mode === "view") {
+    if (alias !== "r") {
+      throw new Error(`cannot print IR view filter with non-canonical alias '${alias}'`)
+    }
+    const segs = [...hops, prop]
+    let expr: ExprNode = { kind: "ident", name: segs[0]!, span: ZERO_SPAN }
+    for (let i = 1; i < segs.length; i++) {
+      expr = { kind: "field", object: expr, property: segs[i]!, span: ZERO_SPAN }
+    }
+    return expr
+  }
+  if (mode === "aggregate") {
+    if (hops.length > 0) {
+      throw new Error("cannot print IR derived aggregate predicate with link hops")
+    }
+    if (alias === "row") {
+      return { kind: "ident", name: prop, span: ZERO_SPAN }
+    }
+    return {
+      kind: "field",
+      object: { kind: "ident", name: alias, span: ZERO_SPAN },
+      property: prop,
+      span: ZERO_SPAN,
+    }
+  }
+  let expr: ExprNode = { kind: "ident", name: alias, span: ZERO_SPAN }
+  for (const h of hops) {
+    expr = { kind: "field", object: expr, property: h, span: ZERO_SPAN }
+  }
+  return { kind: "field", object: expr, property: prop, span: ZERO_SPAN }
+}
+
+function decodeCoreProgram(
+  program: JsonObj | undefined,
+  mode: "action" | "view" | "law" | "aggregate",
+  referencedViewHops?: Set<string>,
+): ExprNode {
+  if (program === undefined) {
+    throw new Error("missing IR core program")
+  }
+  const programParams = asArr(program["params"]).map((p) => asStr(asObj(p)?.["name"]) ?? "")
+  const tables = asArr(program["tables"])
+  if (tables.length > 0) {
+    throw new Error("cannot print IR core program with match tables")
+  }
+  const body = asObj(program["body"])
   const lets = asArr(body?.["lets"])
   const resultId = asNum(body?.["result"])
   const values = new Map<number, DecodedSlot>()
+  let aggAlias: string | undefined
 
   for (const item of lets) {
     const entry = asObj(item)
@@ -549,23 +690,19 @@ function decodeRuleExpr(rule: JsonObj, mode: "action" | "view" | "law"): ExprNod
       if (path === undefined) throw new Error("missing IR read path")
       assertSupportedKeys(path, SUPPORTED_READ_PATH_KEYS, "rule read path")
       const alias = validateIdent(asStr(path["alias"]) ?? "self", "read alias")
+      const hops = asArr(path["hops"]).map((h) => validateIdent(String(h), "read hop"))
       const prop = validateIdent(asStr(path["property"]) ?? "", "read property")
-      if (mode === "view") {
-        if (alias !== "r") {
-          throw new Error(`cannot print IR view filter with non-canonical alias '${alias}'`)
+      if (mode === "aggregate") {
+        if (aggAlias === undefined) {
+          aggAlias = alias
+        } else if (aggAlias !== alias) {
+          throw new Error(`cannot print IR derived aggregate predicate with mixed aliases '${aggAlias}' and '${alias}'`)
         }
-        values.set(id, { expr: { kind: "ident", name: prop, span: ZERO_SPAN }, isEnumConst: false })
-      } else {
-        values.set(id, {
-          expr: {
-            kind: "field",
-            object: { kind: "ident", name: alias, span: ZERO_SPAN },
-            property: prop,
-            span: ZERO_SPAN,
-          },
-          isEnumConst: false,
-        })
       }
+      if (mode === "view" && referencedViewHops !== undefined && hops.length > 0) {
+        referencedViewHops.add(hops.join("."))
+      }
+      values.set(id, { expr: buildReadExpr(alias, hops, prop, mode), isEnumConst: false })
     } else if (kind === "param") {
       const idx = asNum(op["param"])
       const rawName = asStr(op["name"]) ?? (idx !== undefined ? programParams[idx] : undefined) ?? ""
@@ -587,17 +724,39 @@ function decodeRuleExpr(rule: JsonObj, mode: "action" | "view" | "law"): ExprNod
       if (path === undefined) throw new Error("missing IR exists path")
       assertSupportedKeys(path, SUPPORTED_READ_PATH_KEYS, "rule exists path")
       const alias = validateIdent(asStr(path["alias"]) ?? "self", "exists alias")
+      const hops = asArr(path["hops"]).map((h) => validateIdent(String(h), "exists hop"))
       const prop = validateIdent(asStr(path["property"]) ?? "", "exists property")
+      if (mode === "aggregate") {
+        throw new Error("cannot print IR exists op inside derived aggregate predicate without hash drift")
+      }
+      if (mode === "law" && hops.length === 0) {
+        throw new Error("cannot print IR single-hop exists op inside object law without hash drift")
+      }
+      if (mode === "view") {
+        throw new Error("cannot print IR exists op inside view filter without hash drift")
+      }
       values.set(id, {
         expr: {
           kind: "isPresent",
-          target: {
-            kind: "field",
-            object: { kind: "ident", name: alias, span: ZERO_SPAN },
-            property: prop,
-            span: ZERO_SPAN,
-          },
+          target: buildReadExpr(alias, hops, prop, mode),
           present: true,
+          span: ZERO_SPAN,
+        },
+        isEnumConst: false,
+      })
+    } else if (kind === "intervals-overlap") {
+      const aStart = values.get(asNum(op["aStart"]) ?? -1)
+      const aEnd = values.get(asNum(op["aEnd"]) ?? -1)
+      const bStart = values.get(asNum(op["bStart"]) ?? -1)
+      const bEnd = values.get(asNum(op["bEnd"]) ?? -1)
+      if (aStart === undefined || aEnd === undefined || bStart === undefined || bEnd === undefined) {
+        throw new Error("missing IR intervals-overlap operands")
+      }
+      values.set(id, {
+        expr: {
+          kind: "call",
+          name: "intervals_overlap",
+          args: [aStart.expr, aEnd.expr, bStart.expr, bEnd.expr],
           span: ZERO_SPAN,
         },
         isEnumConst: false,
@@ -682,6 +841,14 @@ function decodeRuleExpr(rule: JsonObj, mode: "action" | "view" | "law"): ExprNod
   return res.expr
 }
 
+function decodeRuleExpr(
+  rule: JsonObj,
+  mode: "action" | "view" | "law",
+  referencedViewHops?: Set<string>,
+): ExprNode {
+  return decodeCoreProgram(asObj(rule["program"]), mode, referencedViewHops)
+}
+
 function negateRefuseCondition(expr: ExprNode): ExprNode {
   if (expr.kind === "isPresent") return { ...expr, present: !expr.present }
   if (expr.kind === "isVariant") return { ...expr, negated: !expr.negated }
@@ -718,6 +885,331 @@ function assertSupportedKeys(obj: JsonObj, supported: ReadonlySet<string>, label
   for (const key of Object.keys(obj)) {
     if (!supported.has(key)) {
       throw new Error(`cannot print IR ${label}: unsupported field '${key}' would be silently dropped`)
+    }
+  }
+}
+
+interface IndexedObjectInfo {
+  readonly fqn: string
+  readonly markings: readonly string[]
+  readonly properties: Readonly<Record<string, JsonObj>>
+  readonly links: Readonly<Record<string, JsonObj>>
+  readonly through: Readonly<Record<string, JsonObj>>
+}
+
+interface ExpectedParentChain {
+  readonly eventFqn: string
+  readonly latestLink: string
+  readonly revisionProperty: string
+  readonly eventMarkings: readonly string[]
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function parseLinkFieldPath(raw: unknown, label: string): { readonly hops: readonly string[]; readonly property: string } {
+  const obj = asObj(raw)
+  if (obj === undefined) {
+    throw new Error(`cannot print IR ${label}: expected link field path object`)
+  }
+  assertSupportedKeys(obj, SUPPORTED_LINK_FIELD_PATH_KEYS, label)
+  const hops = asArr(obj["hops"]).map((h) => validateIdent(String(h), `${label} hop`))
+  if (hops.length < 1 || hops.length > 8) {
+    throw new Error(`cannot print IR ${label}: link path must contain 1 to 8 hops`)
+  }
+  const property = validateIdent(asStr(obj["property"]) ?? "", `${label} property`)
+  return { hops, property }
+}
+
+function assertExactSynthesizedBoolProp(
+  propsObj: Readonly<Record<string, unknown>>,
+  propName: string,
+  label: string,
+): void {
+  const pObj = asObj(propsObj[propName])
+  if (pObj === undefined) {
+    throw new Error(`cannot print IR ${label}: missing synthesized reversible property '${propName}'`)
+  }
+  assertSupportedKeys(pObj, SUPPORTED_PROP_KEYS, `${label}.${propName}`)
+  const pTy = asObj(pObj["type"])
+  if (
+    pTy === undefined ||
+    asStr(pTy["kind"]) !== "bool" ||
+    Object.keys(pTy).length !== 1 ||
+    asArr(pObj["markings"]).length !== 0 ||
+    asBool(pObj["createOnly"]) === true ||
+    asBool(pObj["nonBlank"]) === true ||
+    pObj["snapshot"] !== undefined
+  ) {
+    throw new Error(`cannot print IR ${label}: synthesized reversible property '${propName}' does not match compiler shape`)
+  }
+}
+
+function assertExactSynthesizedLink(
+  linksObj: Readonly<Record<string, unknown>>,
+  linkName: string,
+  expectedTarget: string,
+  expectedFrom: "one" | "many",
+  expectedTo: "one" | "many",
+  expectedRequired: boolean,
+  label: string,
+): void {
+  const lObj = asObj(linksObj[linkName])
+  if (lObj === undefined) {
+    throw new Error(`cannot print IR ${label}: missing synthesized reversible link '${linkName}'`)
+  }
+  assertSupportedKeys(lObj, SUPPORTED_LINK_KEYS, `${label}.${linkName}`)
+  const card = asObj(lObj["cardinality"])
+  const actualRequired = asBool(card?.["required"]) === true
+  if (
+    asStr(lObj["target"]) !== expectedTarget ||
+    card === undefined ||
+    asStr(card["from"]) !== expectedFrom ||
+    asStr(card["to"]) !== expectedTo ||
+    actualRequired !== expectedRequired
+  ) {
+    throw new Error(`cannot print IR ${label}: synthesized reversible link '${linkName}' does not match compiler shape`)
+  }
+}
+
+function assertExactSynthesizedRevisionProp(
+  propsObj: Readonly<Record<string, unknown>>,
+  propName: string,
+  expectedMarkings: readonly string[],
+  label: string,
+): void {
+  const pObj = asObj(propsObj[propName])
+  if (pObj === undefined) {
+    throw new Error(`cannot print IR ${label}: missing synthesized revision property '${propName}'`)
+  }
+  assertSupportedKeys(pObj, SUPPORTED_PROP_KEYS, `${label}.${propName}`)
+  const pTy = asObj(pObj["type"])
+  const actualMarkings = asArr(pObj["markings"]).map((m) => String(m))
+  if (
+    pTy === undefined ||
+    asStr(pTy["kind"]) !== "int" ||
+    String(pTy["lo"] ?? "") !== "0" ||
+    String(pTy["hi"] ?? "") !== String(MAX_SAFE_REV) ||
+    Object.keys(pTy).length !== 3 ||
+    !sameStringArray(actualMarkings, expectedMarkings) ||
+    asBool(pObj["createOnly"]) === true ||
+    asBool(pObj["nonBlank"]) === true ||
+    pObj["snapshot"] !== undefined
+  ) {
+    throw new Error(`cannot print IR ${label}: synthesized revision property '${propName}' does not match compiler shape`)
+  }
+}
+
+function resolveSnapshotInheritedMarkings(
+  objectByFqn: ReadonlyMap<string, IndexedObjectInfo>,
+  startFqn: string,
+  hops: readonly string[],
+  property: string,
+): readonly string[] | null {
+  const hopMarkings: string[] = []
+  let cur = objectByFqn.get(startFqn)
+  if (cur === undefined) return null
+  for (const hop of hops) {
+    const link = cur.links[hop]
+    const targetFqn = asStr(link?.["target"])
+    if (targetFqn === undefined) return null
+    cur = objectByFqn.get(targetFqn)
+    if (cur === undefined) return null
+    for (const m of cur.markings) {
+      if (!hopMarkings.includes(m)) hopMarkings.push(m)
+    }
+  }
+  const leafProp = cur.properties[property]
+  if (leafProp === undefined) return null
+  for (const m of asArr(leafProp["markings"]).map((x) => String(x))) {
+    if (!hopMarkings.includes(m)) hopMarkings.push(m)
+  }
+  return hopMarkings
+}
+
+function isExactSynthesizedSnapshotWrite(
+  rule: JsonObj,
+  binding: string,
+  snap: { readonly hops: readonly string[]; readonly property: string },
+  propType: JsonObj | undefined,
+  linkWriteTargetByAliasLink: ReadonlyMap<string, string>,
+): boolean {
+  const program = asObj(rule["program"])
+  if (program === undefined) return false
+  if (asArr(program["params"]).length !== 0 || asArr(program["tables"]).length !== 0) return false
+  const body = asObj(program["body"])
+  const lets = asArr(body?.["lets"])
+  if (lets.length !== 1 || asNum(body?.["result"]) !== 0) return false
+  const only = asObj(lets[0])
+  if (asNum(only?.["id"]) !== 0) return false
+  const op = asObj(only?.["op"])
+  if (op === undefined) return false
+
+  const firstHop = snap.hops[0]!
+  const restHops = snap.hops.slice(1)
+  const targetAlias = linkWriteTargetByAliasLink.get(`${binding}.${firstHop}`)
+  if (targetAlias !== undefined) {
+    if (asStr(op["kind"]) !== "read") return false
+    const path = asObj(op["path"])
+    if (path === undefined) return false
+    if (asStr(path["alias"]) !== targetAlias) return false
+    if (asStr(path["property"]) !== snap.property) return false
+    const actualHops = asArr(path["hops"]).map((h) => String(h))
+    return sameStringArray(actualHops, restHops)
+  }
+  if (asStr(propType?.["kind"]) !== "option") return false
+  if (asStr(op["kind"]) !== "const") return false
+  const val = asObj(op["value"])
+  return asStr(val?.["kind"]) === "none"
+}
+
+function verifyPolicyPayloadRules(
+  artifactId: string,
+  policyId: string,
+  payload: JsonObj | undefined,
+  acc: JsonObj | undefined,
+  declared: boolean,
+  objectByFqn: ReadonlyMap<string, IndexedObjectInfo>,
+  actionAccessById: ReadonlyMap<string, string>,
+  timerTargets: ReadonlySet<string>,
+): void {
+  const rules = asArr(payload?.["rules"])
+  if (!declared || acc === undefined) {
+    if (rules.length > 0) {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': undeclared policy contains ${rules.length} payload rules that would be silently dropped`,
+      )
+    }
+    return
+  }
+
+  const wildcardRoles = new Set<string>(asArr(acc["roles"]).map((r) => String(r)))
+  const grantsObj = asObj(acc["grants"]) ?? {}
+  const revealObj = asObj(acc["reveal"]) ?? {}
+  const declassifyObj = asObj(acc["declassify"]) ?? {}
+
+  const grantedRolesByAction = new Map<string, Set<string>>()
+  for (const [role, acts] of Object.entries(grantsObj)) {
+    for (const a of asArr(acts).map((x) => String(x))) {
+      let set = grantedRolesByAction.get(a)
+      if (set === undefined) {
+        set = new Set<string>()
+        grantedRolesByAction.set(a, set)
+      }
+      set.add(role)
+    }
+  }
+
+  const readSingleRoleCondition = (allOfRaw: unknown): readonly string[] | null => {
+    const allOf = asArr(allOfRaw)
+    if (allOf.length !== 1) return null
+    const cond = asObj(allOf[0])
+    if (cond === undefined) return null
+    const keys = Object.keys(cond)
+    if (keys.length !== 1 || keys[0] !== "role") return null
+    const roleCond = asObj(cond["role"])
+    if (roleCond === undefined) return null
+    const rKeys = Object.keys(roleCond)
+    if (rKeys.length !== 1 || rKeys[0] !== "anyOf") return null
+    return asArr(roleCond["anyOf"]).map((x) => String(x))
+  }
+
+  for (const ruleRaw of rules) {
+    const rule = asObj(ruleRaw)
+    if (rule === undefined) {
+      throw new Error(`cannot print IR policy '${artifactId}': invalid rule entry in payload.rules`)
+    }
+    const resourceType = asStr(rule["resourceType"]) ?? ""
+    if (resourceType === "norn.Connector") {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': connector-duty rule targeting 'norn.Connector' is unsupported without semantic loss`,
+      )
+    }
+    const ruleActions = asArr(rule["actions"]).map((x) => String(x))
+    for (const a of ruleActions) {
+      if (a.startsWith("norn.serve:") || a.startsWith("norn.settle:")) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': connector-duty action '${a}' is unsupported without semantic loss`,
+        )
+      }
+    }
+    if (ruleActions.length !== 1) {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': rule '${String(rule["ruleId"] ?? "")}' has unsupported multi-action list`,
+      )
+    }
+    const actName = ruleActions[0]!
+    if (actName === "norn.read") {
+      const roles = readSingleRoleCondition(rule["allOf"])
+      if (roles === null || !objectByFqn.has(resourceType)) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': read rule '${String(rule["ruleId"] ?? "")}' would not be reproduced from X.access`,
+        )
+      }
+      continue
+    }
+    if (actName === "norn.reveal" || actName === "norn.declassify") {
+      const allOf = asArr(rule["allOf"])
+      if (resourceType !== "norn.Marking" || allOf.length !== 2) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': marking rule '${String(rule["ruleId"] ?? "")}' has unsupported shape`,
+        )
+      }
+      const roleCond = asObj(asObj(allOf[0])?.["role"])
+      const markCond = asObj(asObj(allOf[1])?.["marking"])
+      const roles = asArr(roleCond?.["anyOf"]).map((x) => String(x))
+      const markings = asArr(markCond?.["anyOf"]).map((x) => String(x))
+      if (roles.length !== 1) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': marking rule '${String(rule["ruleId"] ?? "")}' must target a single role`,
+        )
+      }
+      const role = roles[0]!
+      const mapObj = actName === "norn.reveal" ? revealObj : declassifyObj
+      const expectedMarkings = asArr(mapObj[role]).map((x) => String(x))
+      if (!sameStringArray(markings, expectedMarkings)) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': marking rule '${String(rule["ruleId"] ?? "")}' does not match X.access`,
+        )
+      }
+      continue
+    }
+    if (actName.startsWith("norn.")) {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': unsupported system policy action '${actName}' would be silently dropped`,
+      )
+    }
+    const roles = readSingleRoleCondition(rule["allOf"])
+    if (roles === null) {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': rule '${String(rule["ruleId"] ?? "")}' contains extra conditions that X.access cannot reproduce`,
+      )
+    }
+    const actionAccess = actionAccessById.get(actName)
+    if (actionAccess === undefined) {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': payload rule references undeclared action '${actName}' that would be silently dropped`,
+      )
+    }
+    const allowedRoles = new Set<string>()
+    if (actionAccess === policyId) {
+      for (const r of wildcardRoles) allowedRoles.add(r)
+      if (timerTargets.has(actName)) allowedRoles.add("norn.timer")
+    }
+    for (const r of grantedRolesByAction.get(actName) ?? []) {
+      allowedRoles.add(r)
+    }
+    for (const r of roles) {
+      if (!allowedRoles.has(r)) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': payload rule grants role '${r}' on '${actName}' not present in X.access`,
+        )
+      }
     }
   }
 }
@@ -781,42 +1273,148 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
   }
 
   const transitionsByObject = new Map<string, TransitionNode[]>()
+  const otLifecycleImmByObject = new Map<string, readonly string[]>()
   const linksByObjectFqn = new Map<string, ReadonlyMap<string, string>>()
+  const objectByFqn = new Map<string, IndexedObjectInfo>()
+  const expectedParentChainsByFqn = new Map<string, ExpectedParentChain[]>()
+  const actionAccessById = new Map<string, string>()
+  const timerTargets = new Set<string>()
+
   for (const env of envelopes) {
+    const kind = asStr(env["kind"])
     const payload = asObj(env["payload"])
+    const ext = v2Ext(env)
+    if (kind === "action" && ext !== undefined) {
+      const act = asObj(ext["action"])
+      const actId = asStr(asObj(act?.["contract"])?.["actionId"])
+      const actAcc = asStr(act?.["access"])
+      if (actId !== undefined && actAcc !== undefined) {
+        actionAccessById.set(actId, actAcc)
+      }
+      for (const tmRaw of asArr(act?.["timers"])) {
+        const tAct = asStr(asObj(tmRaw)?.["action"])
+        if (tAct !== undefined) timerTargets.add(tAct)
+      }
+    }
+
     const objType = asObj(payload?.["objectType"])
-    if (objType === undefined) continue
-    const objName = asStr(objType["name"]) ?? asStr(asObj(v2Ext(env)?.["object"])?.["name"])
-    if (objName === undefined) continue
-    if (asArr(objType?.["invariants"]).length > 0) {
-      throw new Error(`cannot print IR object '${objName}': inline objectType.invariants is unsupported without semantic loss`)
-    }
-    const linkMap = new Map<string, string>()
-    for (const lRaw of asArr(objType?.["links"])) {
-      const l = asObj(lRaw)
-      const lId = asStr(l?.["id"])
-      const lTarget = asStr(l?.["target"])
-      if (lId !== undefined && lTarget !== undefined) {
-        linkMap.set(lId, lTarget)
+    const objExt = asObj(ext?.["object"])
+    const objName = asStr(objType?.["name"]) ?? asStr(objExt?.["name"])
+    if (objName !== undefined && objType !== undefined) {
+      if (asArr(objType["invariants"]).length > 0) {
+        throw new Error(`cannot print IR object '${objName}': inline objectType.invariants is unsupported without semantic loss`)
+      }
+      const linkMap = new Map<string, string>()
+      for (const lRaw of asArr(objType["links"])) {
+        const l = asObj(lRaw)
+        const lId = asStr(l?.["id"])
+        const lTarget = asStr(l?.["target"])
+        if (lId !== undefined && lTarget !== undefined) {
+          linkMap.set(lId, lTarget)
+        }
+      }
+      linksByObjectFqn.set(objName, linkMap)
+      const lcs = asArr(objType["lifecycles"])
+      if (lcs.length > 1) {
+        throw new Error(`cannot print IR object '${objName}': multiple lifecycles (${lcs.length}) are not supported`)
+      }
+      if (lcs.length === 1) {
+        const lc = asObj(lcs[0])
+        const trs: TransitionNode[] = []
+        for (const tr of asArr(lc?.["transitions"])) {
+          const t = asObj(tr)
+          const by = validateIdent(asStr(t?.["id"]) ?? "", "transition action")
+          const to = validateIdent(asStr(t?.["to"]) ?? "", "transition target", true)
+          for (const from of asArr(t?.["from"])) {
+            trs.push({ from: validateIdent(String(from), "transition source", true), to, by, span: ZERO_SPAN })
+          }
+        }
+        transitionsByObject.set(objName, trs)
+        otLifecycleImmByObject.set(
+          objName,
+          asArr(lc?.["immutable"]).map((s) => String(s)),
+        )
       }
     }
-    linksByObjectFqn.set(objName, linkMap)
-    const lcs = asArr(objType?.["lifecycles"])
-    if (lcs.length === 0) continue
-    if (lcs.length > 1) {
-      throw new Error(`cannot print IR object '${objName}': multiple lifecycles (${lcs.length}) are not supported`)
-    }
-    const lc = asObj(lcs[0])
-    const trs: TransitionNode[] = []
-    for (const tr of asArr(lc?.["transitions"])) {
-      const t = asObj(tr)
-      const by = validateIdent(asStr(t?.["id"]) ?? "", "transition action")
-      const to = validateIdent(asStr(t?.["to"]) ?? "", "transition target", true)
-      for (const from of asArr(t?.["from"])) {
-        trs.push({ from: validateIdent(String(from), "transition source", true), to, by, span: ZERO_SPAN })
+
+    if (objExt !== undefined && objName !== undefined) {
+      const propsRaw = asObj(objExt["properties"]) ?? {}
+      const props: Record<string, JsonObj> = {}
+      for (const [k, v] of Object.entries(propsRaw)) {
+        const o = asObj(v)
+        if (o !== undefined) props[k] = o
+      }
+      const linksRaw = asObj(objExt["links"]) ?? {}
+      const linksMap: Record<string, JsonObj> = {}
+      for (const [k, v] of Object.entries(linksRaw)) {
+        const o = asObj(v)
+        if (o !== undefined) linksMap[k] = o
+      }
+      const throughRaw = asObj(objExt["through"]) ?? {}
+      const throughMap: Record<string, JsonObj> = {}
+      for (const [k, v] of Object.entries(throughRaw)) {
+        const o = asObj(v)
+        if (o !== undefined) throughMap[k] = o
+      }
+      const objMarkings = asArr(objExt["markings"]).map((m) => String(m))
+      objectByFqn.set(objName, {
+        fqn: objName,
+        markings: objMarkings,
+        properties: props,
+        links: linksMap,
+        through: throughMap,
+      })
+
+      const rev = asObj(ext?.["reversal"])
+      if (rev !== undefined) {
+        assertSupportedKeys(rev, SUPPORTED_REVERSAL_KEYS, `reversal ${objName}`)
+        const revEvent = asStr(rev["event"])
+        const revLink = asStr(rev["link"])
+        const revProp = asStr(rev["reversedProperty"])
+        const isRevProp = asStr(rev["isReversalProperty"])
+        const revOrder = asStr(rev["order"]) ?? "any"
+        if (
+          revEvent !== objName ||
+          revLink !== "reverses" ||
+          revProp !== "reversed" ||
+          isRevProp !== "is_reversal"
+        ) {
+          throw new Error(`cannot print IR object '${objName}': reversal metadata deviates from compiler contract`)
+        }
+        if (revOrder === "latest_first") {
+          const chain = asObj(rev["chain"])
+          if (chain === undefined) {
+            throw new Error(`cannot print IR object '${objName}': latest_first reversal missing chain spec`)
+          }
+          assertSupportedKeys(chain, SUPPORTED_REVERSAL_CHAIN_KEYS, `reversal chain ${objName}`)
+          const parentFqn = asStr(chain["parent"]) ?? ""
+          const expectedSnake = toSnakeCase(localNameOf(objName))
+          const latestLink = asStr(chain["latestLink"]) ?? ""
+          const revisionProperty = asStr(chain["revisionProperty"]) ?? ""
+          if (
+            asStr(chain["previousLink"]) !== "previous" ||
+            latestLink !== `latest_${expectedSnake}` ||
+            revisionProperty !== `${expectedSnake}_revision`
+          ) {
+            throw new Error(`cannot print IR object '${objName}': latest_first reversal chain names deviate from compiler contract`)
+          }
+          const list = expectedParentChainsByFqn.get(parentFqn) ?? []
+          list.push({
+            eventFqn: objName,
+            latestLink,
+            revisionProperty,
+            eventMarkings: objMarkings,
+          })
+          expectedParentChainsByFqn.set(parentFqn, list)
+        } else if (revOrder === "any") {
+          if (rev["chain"] !== undefined) {
+            throw new Error(`cannot print IR object '${objName}': 'any' reversal cannot carry a chain spec`)
+          }
+        } else {
+          throw new Error(`cannot print IR object '${objName}': unsupported reversal order '${revOrder}'`)
+        }
       }
     }
-    transitionsByObject.set(objName, trs)
   }
 
   for (const env of envelopes) {
@@ -840,6 +1438,19 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
       if (asArr(payload?.["separationOfDuties"]).length > 0 || asArr(payload?.["genericRules"]).length > 0) {
         throw new Error(`cannot print IR policy '${String(env["artifactId"] ?? "")}': separationOfDuties/genericRules would be silently dropped`)
       }
+      const accObj = asObj(ext["access"])
+      const declaredFlag = asBool(ext["declared"]) === true
+      const policyId = asStr(accObj?.["policyId"]) ?? asStr(payload?.["policyId"]) ?? ""
+      verifyPolicyPayloadRules(
+        String(env["artifactId"] ?? ""),
+        policyId,
+        payload,
+        accObj,
+        declaredFlag,
+        objectByFqn,
+        actionAccessById,
+        timerTargets,
+      )
     } else if (kind === "action") {
       assertSupportedKeys(ext, SUPPORTED_ACTION_EXT_KEYS, `action ${String(env["artifactId"] ?? "")}`)
       if (ext["quantityEffects"] !== undefined && asArr(asObj(ext["action"])?.["transfers"]).length === 0) {
@@ -855,11 +1466,23 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
       }
       const fqn = asStr(obj["name"]) ?? ""
       const name = validateIdent(stripNamespace(fqn, namespace), "object name")
+      const otObj = asObj(payload?.["objectType"])
+      const objImmutable = asBool(obj["immutable"]) === true
+      const otImmutable = asBool(otObj?.["immutable"]) === true
+      if (objImmutable !== otImmutable) {
+        throw new Error(`cannot print IR object '${fqn}': object.immutable disagrees with objectType.immutable`)
+      }
+
       const lcObj = asObj(obj["lifecycle"])
       let lifecycle: LifecycleNode | undefined
       if (lcObj !== undefined) {
         assertSupportedKeys(lcObj, SUPPORTED_LIFECYCLE_KEYS, `object lifecycle ${fqn}`)
         const states = asArr(lcObj["states"]).map((s) => validateIdent(String(s), "lifecycle state", true))
+        const lcImmutable = asArr(lcObj["immutable"]).map((s) => validateIdent(String(s), "lifecycle immutable state", true))
+        const otLcImm = otLifecycleImmByObject.get(fqn) ?? []
+        if (!sameStringArray(lcImmutable, otLcImm)) {
+          throw new Error(`cannot print IR object '${fqn}': lifecycle.immutable disagrees with objectType.lifecycles[0].immutable`)
+        }
         const stateRank = new Map(states.map((s, idx) => [s, idx]))
         const trs = [...(transitionsByObject.get(fqn) ?? [])].sort((a, b) => {
           const ra = stateRank.get(a.to) ?? 999
@@ -870,10 +1493,85 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         lifecycle = {
           initial: validateIdent(asStr(lcObj["initial"]) ?? "", "lifecycle initial", true),
           states,
+          ...(lcImmutable.length > 0 ? { immutable: lcImmutable } : {}),
           transitions: trs,
           endings: [],
           span: ZERO_SPAN,
         }
+      }
+
+      const propsObj = asObj(obj["properties"]) ?? {}
+      const linksObj = asObj(obj["links"]) ?? {}
+      const suppressedRevProps = new Set<string>()
+      const suppressedRevLinks = new Set<string>()
+      let reversible: ReversibleNode | undefined
+
+      const rev = asObj(ext["reversal"])
+      if (rev !== undefined) {
+        const revOrder = asStr(rev["order"]) ?? "any"
+        assertExactSynthesizedBoolProp(propsObj, "reversed", `reversible ${fqn}`)
+        assertExactSynthesizedBoolProp(propsObj, "is_reversal", `reversible ${fqn}`)
+        assertExactSynthesizedLink(linksObj, "reverses", fqn, "one", "one", false, `reversible ${fqn}`)
+        suppressedRevProps.add("reversed")
+        suppressedRevProps.add("is_reversal")
+        suppressedRevLinks.add("reverses")
+        if (revOrder === "latest_first") {
+          const chain = asObj(rev["chain"])!
+          const parentLink = validateIdent(asStr(chain["parentLink"]) ?? "", "reversible parent link")
+          const pLinkObj = asObj(linksObj[parentLink])
+          if (
+            pLinkObj === undefined ||
+            asStr(pLinkObj["target"]) !== asStr(chain["parent"]) ||
+            asStr(asObj(pLinkObj["cardinality"])?.["to"]) !== "one"
+          ) {
+            throw new Error(`cannot print IR object '${fqn}': reversible parentLink '${parentLink}' does not match chain parent`)
+          }
+          assertExactSynthesizedLink(linksObj, "previous", fqn, "many", "one", false, `reversible ${fqn}`)
+          suppressedRevLinks.add("previous")
+          reversible = { order: "latest_first", parent: parentLink, span: ZERO_SPAN }
+        } else {
+          reversible = { order: "any", span: ZERO_SPAN }
+        }
+      }
+
+      for (const expectedChain of expectedParentChainsByFqn.get(fqn) ?? []) {
+        assertExactSynthesizedLink(
+          linksObj,
+          expectedChain.latestLink,
+          expectedChain.eventFqn,
+          "many",
+          "one",
+          false,
+          `reversal parent ${fqn}`,
+        )
+        assertExactSynthesizedRevisionProp(
+          propsObj,
+          expectedChain.revisionProperty,
+          expectedChain.eventMarkings,
+          `reversal parent ${fqn}`,
+        )
+        suppressedRevLinks.add(expectedChain.latestLink)
+        suppressedRevProps.add(expectedChain.revisionProperty)
+      }
+
+      const derivedByProp = new Map<string, JsonObj>()
+      const derivedOrder: string[] = []
+      for (const aggRaw of asArr(ext["derivedAggregates"])) {
+        const agg = asObj(aggRaw)
+        if (agg === undefined) continue
+        assertSupportedKeys(agg, SUPPORTED_DERIVED_AGG_KEYS, `derivedAggregate ${fqn}`)
+        if (asStr(agg["parent"]) !== fqn) {
+          throw new Error(`cannot print IR derivedAggregate on '${fqn}': parent '${String(agg["parent"])}' does not match object`)
+        }
+        const aggProp = validateIdent(asStr(agg["property"]) ?? "", "derivedAggregate property")
+        if (asObj(propsObj[aggProp]) === undefined) {
+          throw new Error(`cannot print IR derivedAggregate '${fqn}.${aggProp}': missing backing property`)
+        }
+        if (derivedByProp.has(aggProp)) {
+          throw new Error(`cannot print IR derivedAggregate '${fqn}.${aggProp}': duplicate aggregate declaration`)
+        }
+        derivedByProp.set(aggProp, agg)
+        derivedOrder.push(aggProp)
       }
 
       const ledgeredProps = new Set<string>(
@@ -881,40 +1579,205 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           .map((l) => asStr(asObj(l)?.["property"]))
           .filter((p): p is string => p !== undefined),
       )
+      const objTypeProps = new Map<string, JsonObj>()
       const objTypePropTypes = new Map<string, JsonObj>()
-      const otObj = asObj(payload?.["objectType"])
       for (const otPropRaw of asArr(otObj?.["properties"])) {
         const otProp = asObj(otPropRaw)
         const pid = asStr(otProp?.["id"])
         const pty = asObj(otProp?.["type"])
-        if (pid !== undefined && pty !== undefined) {
-          objTypePropTypes.set(pid, pty)
+        if (pid !== undefined) {
+          objTypeProps.set(pid, otProp!)
+          if (pty !== undefined) {
+            objTypePropTypes.set(pid, pty)
+          }
         }
       }
 
-      const propsObj = asObj(obj["properties"]) ?? {}
       const properties: PropertyNode[] = []
       for (const [pName, pRaw] of Object.entries(propsObj)) {
-        if (lifecycle !== undefined && pName === "status") continue
         const pObj = asObj(pRaw)
         if (pObj === undefined) continue
+        if (lifecycle !== undefined && pName === "status") {
+          if (asBool(pObj["createOnly"]) === true) {
+            throw new Error(`cannot print IR object '${fqn}': lifecycle status property cannot be createOnly`)
+          }
+          continue
+        }
+        if (suppressedRevProps.has(pName)) continue
+        if (derivedByProp.has(pName)) continue
         assertSupportedKeys(pObj, SUPPORTED_PROP_KEYS, `property ${fqn}.${pName}`)
         const markings = asArr(pObj["markings"]).map((m) => validateDotted(String(m), "property marking"))
+        const otProp = objTypeProps.get(pName)
         const otType = objTypePropTypes.get(pName)
+        const otImm = asBool(otProp?.["immutableAfterCreate"]) === true
+        const pCreateOnly = asBool(pObj["createOnly"]) === true
+        const pNonBlank = asBool(pObj["nonBlank"]) === true
+
+        if (pObj["snapshot"] !== undefined) {
+          if (!pCreateOnly || (otProp !== undefined && !otImm)) {
+            throw new Error(`cannot print IR snapshot property '${fqn}.${pName}': snapshot must have createOnly and immutableAfterCreate`)
+          }
+          const snapPath = parseLinkFieldPath(pObj["snapshot"], `snapshot ${fqn}.${pName}`)
+          const inheritedMarkings = resolveSnapshotInheritedMarkings(objectByFqn, fqn, snapPath.hops, snapPath.property)
+          let authorMarkings = markings
+          if (inheritedMarkings !== null) {
+            if (
+              markings.length < inheritedMarkings.length ||
+              !sameStringArray(markings.slice(0, inheritedMarkings.length), inheritedMarkings)
+            ) {
+              throw new Error(
+                `cannot print IR snapshot property '${fqn}.${pName}': markings do not start with inherited target markings`,
+              )
+            }
+            authorMarkings = markings.slice(inheritedMarkings.length)
+          }
+          properties.push({
+            name: validateIdent(pName, "property name"),
+            ty: {
+              kind: "snapshot",
+              hops: snapPath.hops,
+              property: snapPath.property,
+              span: ZERO_SPAN,
+            },
+            markings: authorMarkings,
+            span: ZERO_SPAN,
+          })
+          continue
+        }
+
+        if (otProp !== undefined && pCreateOnly !== otImm) {
+          throw new Error(
+            `cannot print IR property '${fqn}.${pName}': createOnly disagrees with objectType.properties.immutableAfterCreate`,
+          )
+        }
+        const otConstraints = asObj(otProp?.["constraints"])
+        const otPattern = asStr(otConstraints?.["pattern"])
+        if (pNonBlank) {
+          if (otProp !== undefined && otPattern !== NON_BLANK_TEXT_PATTERN) {
+            throw new Error(
+              `cannot print IR property '${fqn}.${pName}': nonBlank property missing canonical non-blank pattern constraint`,
+            )
+          }
+        } else if (otPattern !== undefined) {
+          throw new Error(
+            `cannot print IR property '${fqn}.${pName}': custom regex pattern constraint without nonBlank would be silently dropped`,
+          )
+        }
+
         properties.push({
           name: validateIdent(pName, "property name"),
           ty: irTypeToNode(pObj["type"], {
             ...(otType !== undefined ? { objectTypePropType: otType } : {}),
             isLedgered: ledgeredProps.has(pName),
+            nonBlank: pNonBlank,
           }),
+          ...(pCreateOnly ? { createOnly: true } : {}),
           markings,
           span: ZERO_SPAN,
         })
       }
 
-      const linksObj = asObj(obj["links"]) ?? {}
+      for (const pName of derivedOrder) {
+        const pObj = asObj(propsObj[pName])!
+        const agg = derivedByProp.get(pName)!
+        assertSupportedKeys(pObj, SUPPORTED_PROP_KEYS, `property ${fqn}.${pName}`)
+        const markings = asArr(pObj["markings"]).map((m) => validateDotted(String(m), "property marking"))
+        const otType = objTypePropTypes.get(pName)
+        const pCreateOnly = asBool(pObj["createOnly"]) === true
+        const pNonBlank = asBool(pObj["nonBlank"]) === true
+        if (pCreateOnly || pNonBlank || pObj["snapshot"] !== undefined) {
+          throw new Error(`cannot print IR derivedAggregate '${fqn}.${pName}': unexpected property modifiers on derived aggregate`)
+        }
+        const fromFqn = validateDotted(asStr(agg["from"]) ?? "", "derivedAggregate from")
+        const from = validateDotted(stripNamespace(fromFqn, namespace), "derivedAggregate from")
+        const via = validateIdent(asStr(agg["via"]) ?? "", "derivedAggregate via")
+        const filterProg = asObj(agg["filter"])
+        const whereExpr = filterProg !== undefined ? decodeCoreProgram(filterProg, "aggregate") : undefined
+        const opObj = asObj(agg["op"])
+        const opKind = asStr(opObj?.["kind"])
+        if (opKind === "count") {
+          assertSupportedKeys(opObj!, SUPPORTED_DERIVED_COUNT_OP_KEYS, `derivedCount op ${fqn}.${pName}`)
+          const pTy = asObj(pObj["type"])
+          const hiNum = asNum(pTy?.["hi"])
+          if (
+            pTy === undefined ||
+            asStr(pTy["kind"]) !== "int" ||
+            String(pTy["lo"] ?? "") !== "0" ||
+            hiNum === undefined ||
+            !Number.isSafeInteger(hiNum) ||
+            hiNum < 1
+          ) {
+            throw new Error(`cannot print IR derivedCount '${fqn}.${pName}': backing property must be int 0..hi`)
+          }
+          properties.push({
+            name: validateIdent(pName, "property name"),
+            ty: {
+              kind: "derivedCount",
+              from,
+              via,
+              ...(hiNum !== DEFAULT_COUNT_HI ? { hi: hiNum } : {}),
+              ...(whereExpr !== undefined ? { where: whereExpr } : {}),
+              span: ZERO_SPAN,
+            },
+            markings,
+            span: ZERO_SPAN,
+          })
+          continue
+        }
+        if (opKind === "sum") {
+          assertSupportedKeys(opObj!, SUPPORTED_DERIVED_SUM_OP_KEYS, `derivedSum op ${fqn}.${pName}`)
+          const field = validateIdent(asStr(opObj!["field"]) ?? "", "derivedSum field")
+          const negProg = asObj(opObj!["negateWhen"])
+          const negateWhenExpr = negProg !== undefined ? decodeCoreProgram(negProg, "aggregate") : undefined
+          const sumType = irTypeToNode(pObj["type"], {
+            ...(otType !== undefined ? { objectTypePropType: otType } : {}),
+            isLedgered: false,
+          })
+          if (sumType.kind !== "int" && sumType.kind !== "decimal") {
+            throw new Error(`cannot print IR derivedSum '${fqn}.${pName}': backing type must be integer or decimal`)
+          }
+          properties.push({
+            name: validateIdent(pName, "property name"),
+            ty: {
+              kind: "derivedSum",
+              from,
+              field,
+              via,
+              sumType,
+              ...(whereExpr !== undefined ? { where: whereExpr } : {}),
+              ...(negateWhenExpr !== undefined ? { negateWhen: negateWhenExpr } : {}),
+              span: ZERO_SPAN,
+            },
+            markings,
+            span: ZERO_SPAN,
+          })
+          continue
+        }
+        throw new Error(`cannot print IR derivedAggregate '${fqn}.${pName}': unsupported op kind '${String(opKind)}'`)
+      }
+
+      const throughObj = asObj(obj["through"]) ?? {}
+      for (const [tName, tRaw] of Object.entries(throughObj)) {
+        const tObj = asObj(tRaw)
+        if (tObj === undefined) continue
+        assertSupportedKeys(tObj, SUPPORTED_THROUGH_KEYS, `through ${fqn}.${tName}`)
+        const tPath = parseLinkFieldPath(tObj["path"], `through ${fqn}.${tName}`)
+        properties.push({
+          name: validateIdent(tName, "through property name"),
+          ty: {
+            kind: "through",
+            hops: tPath.hops,
+            property: tPath.property,
+            span: ZERO_SPAN,
+          },
+          markings: [],
+          span: ZERO_SPAN,
+        })
+      }
+
       const links: LinkNode[] = []
       for (const [lName, lRaw] of Object.entries(linksObj)) {
+        if (suppressedRevLinks.has(lName)) continue
         const lObj = asObj(lRaw)
         if (lObj !== undefined) {
           assertSupportedKeys(lObj, SUPPORTED_LINK_KEYS, `link ${fqn}.${lName}`)
@@ -986,11 +1849,18 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         const no = asObj(noRaw)
         if (no === undefined) continue
         assertSupportedKeys(no, SUPPORTED_NO_OVERLAP_KEYS, `noOverlap ${String(no["id"] ?? "")}`)
+        const partByRaw = no["partitionBy"]
+        const grpByRaw = no["groupBy"]
+        const partBy = asArr(partByRaw).map((g) => validateIdent(String(g), "noOverlap partitionBy"))
+        const grpBy = asArr(grpByRaw).map((g) => validateIdent(String(g), "noOverlap groupBy"))
+        if (partByRaw !== undefined && grpByRaw !== undefined && !sameStringArray(partBy, grpBy)) {
+          throw new Error(`cannot print IR noOverlap '${String(no["id"] ?? "")}': conflicting partitionBy and groupBy`)
+        }
         noOverlaps.push({
           id: validateIdent(stripNamespace(asStr(no["id"]) ?? "", namespace), "noOverlap id"),
           start: validateIdent(asStr(no["start"]) ?? "", "noOverlap start"),
           end: validateIdent(asStr(no["end"]) ?? "", "noOverlap end"),
-          groupBy: asArr(no["groupBy"]).map((g) => validateIdent(String(g), "noOverlap groupBy")),
+          groupBy: partByRaw !== undefined ? partBy : grpBy,
           span: ZERO_SPAN,
         })
       }
@@ -1025,6 +1895,8 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         name,
         implements: asArr(obj["implements"]).map((i) => validateDotted(String(i), "implements")),
         consumption,
+        ...(objImmutable ? { immutable: true } : {}),
+        ...(reversible !== undefined ? { reversible } : {}),
         markings: asArr(obj["markings"]).map((m) => validateDotted(String(m), "object marking")),
         properties,
         links,
@@ -1043,6 +1915,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         assertSupportedKeys(v, SUPPORTED_VIEW_KEYS, `view ${String(v["viewId"] ?? "")}`)
         const vAccess = asStr(v["access"])
         const filterObj = asObj(v["filter"])
+        const referencedViewHops = new Set<string>()
         const show: ViewSelectItem[] = []
         for (const sRaw of asArr(v["select"])) {
           const s = asObj(sRaw)
@@ -1057,6 +1930,9 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
             const pathObj = asObj(val?.["path"])
             if (pathObj !== undefined) {
               assertSupportedKeys(pathObj, SUPPORTED_VIEW_PATH_KEYS, `view aggregate path ${String(v["viewId"] ?? "")}.${alias}`)
+              if (asArr(pathObj["hops"]).length > 0) {
+                throw new Error(`cannot print IR view '${String(v["viewId"] ?? "")}': aggregate with link hops is unsupported`)
+              }
             }
             const field = asStr(pathObj?.["property"])
             expr =
@@ -1069,12 +1945,28 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
               throw new Error(`cannot print IR view '${String(v["viewId"] ?? "")}': missing select field path`)
             }
             assertSupportedKeys(pathObj, SUPPORTED_VIEW_PATH_KEYS, `view select path ${String(v["viewId"] ?? "")}.${alias}`)
+            const pathHops = asArr(pathObj["hops"]).map((h) => validateIdent(String(h), "view select hop"))
             const field = validateIdent(asStr(pathObj["property"]) ?? alias, "view select field")
-            expr = { kind: "field", name: field, span: ZERO_SPAN }
+            if (pathHops.length > 0) {
+              referencedViewHops.add(pathHops.join("."))
+            }
+            expr = { kind: "field", name: [...pathHops, field].join("."), span: ZERO_SPAN }
           } else {
             throw new Error(`cannot print IR view '${String(v["viewId"] ?? "")}': unsupported select kind '${String(vKind)}'`)
           }
           show.push({ alias, expr, span: ZERO_SPAN })
+        }
+        const onlyExpr = filterObj !== undefined ? decodeRuleExpr(filterObj, "view", referencedViewHops) : undefined
+        for (const jRaw of asArr(v["joins"])) {
+          const j = asObj(jRaw)
+          if (j === undefined) {
+            throw new Error(`cannot print IR view '${String(v["viewId"] ?? "")}': invalid join entry`)
+          }
+          assertSupportedKeys(j, SUPPORTED_VIEW_JOIN_KEYS, `view join ${String(v["viewId"] ?? "")}`)
+          const jHops = asArr(j["hops"]).map((h) => validateIdent(String(h), "view join hop"))
+          if (jHops.length === 0 || !referencedViewHops.has(jHops.join("."))) {
+            throw new Error(`cannot print IR view '${String(v["viewId"] ?? "")}': join '${jHops.join(".")}' is not derived from filter/select`)
+          }
         }
         const sortBy: ViewOrderItem[] = asArr(v["orderBy"]).map((oRaw) => {
           const o = asObj(oRaw)
@@ -1104,7 +1996,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           name: validateIdent(stripNamespace(asStr(v["viewId"]) ?? "", namespace), "view name"),
           from: validateDotted(stripNamespace(asStr(v["from"]) ?? "", namespace), "view from"),
           ...(vAccess !== undefined && vAccess !== domain.access ? { access: validateDotted(vAccess, "view access") } : {}),
-          ...(filterObj !== undefined ? { only: decodeRuleExpr(filterObj, "view") } : {}),
+          ...(onlyExpr !== undefined ? { only: onlyExpr } : {}),
           groupBy: asArr(v["groupBy"]).map((g) => validateIdent(String(g), "view groupBy")),
           show,
           sortBy,
@@ -1137,18 +2029,35 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
       }
 
       const bindings: ActionBindingNode[] = []
+      const bindingRawMode = new Map<string, string>()
+      const bindingFqn = new Map<string, string>()
       for (const bRaw of asArr(contract?.["bindings"])) {
         const b = asObj(bRaw)
         if (b === undefined) continue
         assertSupportedKeys(b, SUPPORTED_BINDING_KEYS, `action binding ${actionId}`)
-        const rawMode = asStr(b["mode"])
+        const rawMode = asStr(b["mode"]) ?? "pin"
         const mode = rawMode === "consume" ? "consumes" : rawMode === "produce" ? "creates" : "pins"
+        const bName = validateIdent(asStr(b["name"]) ?? "", "binding name")
+        const rawObjType = asStr(b["objectType"]) ?? ""
+        bindingRawMode.set(bName, rawMode)
+        bindingFqn.set(bName, rawObjType)
         bindings.push({
           mode,
-          name: validateIdent(asStr(b["name"]) ?? "", "binding name"),
-          objectType: validateDotted(stripNamespace(asStr(b["objectType"]) ?? "", namespace), "binding type"),
+          name: bName,
+          objectType: validateDotted(stripNamespace(rawObjType, namespace), "binding type"),
           span: ZERO_SPAN,
         })
+      }
+
+      let reverses: ActionReversesNode | undefined
+      const revRaw = asObj(act["reverses"])
+      if (revRaw !== undefined) {
+        assertSupportedKeys(revRaw, SUPPORTED_ACTION_REVERSES_KEYS, `action reverses ${actionId}`)
+        reverses = {
+          target: validateIdent(asStr(revRaw["target"]) ?? "", "reverses target"),
+          produced: validateIdent(asStr(revRaw["produced"]) ?? "", "reverses produced"),
+          span: ZERO_SPAN,
+        }
       }
 
       const ar = asObj(act["acceptReceipt"])
@@ -1174,15 +2083,6 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
       const ownedRowInputKeys = new Set<string>()
       const actOwnedRaw = act["ownedRows"]
       if (Array.isArray(actOwnedRaw)) {
-        const bindingTypeFqn = new Map<string, string>()
-        for (const bRaw of asArr(contract?.["bindings"])) {
-          const b = asObj(bRaw)
-          const bn = asStr(b?.["name"])
-          const bt = asStr(b?.["objectType"])
-          if (bn !== undefined && bt !== undefined) {
-            bindingTypeFqn.set(bn, bt)
-          }
-        }
         for (const item of actOwnedRaw) {
           const o = asObj(item)
           if (o === undefined) continue
@@ -1190,7 +2090,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           const binding = validateIdent(asStr(o["binding"]) ?? "", "ownedRows binding")
           const parentLink = asStr(o["parentLink"])
           if (parentLink !== undefined) {
-            const parentFqn = bindingTypeFqn.get(binding) ?? ""
+            const parentFqn = bindingFqn.get(binding) ?? ""
             const childFqn = asStr(o["childType"]) ?? ""
             const childLinks = linksByObjectFqn.get(childFqn)
             const matchingToParent = [...(childLinks?.entries() ?? [])]
@@ -1312,6 +2212,18 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         })
       }
 
+      const linkWriteTargetByAliasLink = new Map<string, string>()
+      for (const lwRaw of asArr(act["linkWrites"])) {
+        const lw = asObj(lwRaw)
+        if (lw === undefined) continue
+        const lwAlias = asStr(lw["alias"]) ?? asStr(lw["binding"])
+        const lwLink = asStr(lw["link"])
+        const lwTarget = asStr(lw["targetBinding"])
+        if (lwAlias !== undefined && lwLink !== undefined && lwTarget !== undefined) {
+          linkWriteTargetByAliasLink.set(`${lwAlias}.${lwLink}`, lwTarget)
+        }
+      }
+
       const sets: WriteNode[] = []
       for (const wRaw of asArr(act["writes"])) {
         const w = asObj(wRaw)
@@ -1321,6 +2233,30 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         const binding = validateIdent(asStr(w["binding"]) ?? "", "write binding")
         const property = validateIdent(asStr(w["property"]) ?? "", "write property")
         if (syntheticTransferWrites.has(`${binding}.${property}`)) continue
+        const targetObjFqn = asStr(w["objectType"]) ?? bindingFqn.get(binding) ?? ""
+        const propInfo = objectByFqn.get(targetObjFqn)?.properties[property]
+        if (propInfo?.["snapshot"] !== undefined) {
+          if (bindingRawMode.get(binding) !== "produce") {
+            throw new Error(
+              `cannot print IR action '${actionId}': write to snapshot property '${binding}.${property}' is only valid on produced bindings`,
+            )
+          }
+          const snapPath = parseLinkFieldPath(propInfo["snapshot"], `snapshot ${targetObjFqn}.${property}`)
+          if (
+            !isExactSynthesizedSnapshotWrite(
+              rule,
+              binding,
+              snapPath,
+              asObj(propInfo["type"]),
+              linkWriteTargetByAliasLink,
+            )
+          ) {
+            throw new Error(
+              `cannot print IR action '${actionId}': write to snapshot property '${binding}.${property}' does not match synthesized snapshot capture`,
+            )
+          }
+          continue
+        }
         sets.push({
           binding,
           property,
@@ -1335,13 +2271,29 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         assertSupportedKeys(lw, SUPPORTED_LINK_WRITE_KEYS, `action linkWrite ${actionId}`)
         const binding = validateIdent(asStr(lw["alias"]) ?? asStr(lw["binding"]) ?? "", "link write binding")
         const link = validateIdent(asStr(lw["link"]) ?? "", "link write name")
-        const target = validateIdent(asStr(lw["targetBinding"]) ?? "", "link write target")
-        sets.push({
-          binding,
-          property: link,
-          value: { kind: "ident", name: target, span: ZERO_SPAN },
-          span: ZERO_SPAN,
-        })
+        const targetStr = asStr(lw["targetBinding"])
+        const lwRule = asObj(lw["rule"])
+        if (targetStr !== undefined && lwRule !== undefined) {
+          throw new Error(`cannot print IR action '${actionId}': linkWrite '${binding}.${link}' specifies both targetBinding and rule`)
+        }
+        if (targetStr !== undefined) {
+          const target = validateIdent(targetStr, "link write target")
+          sets.push({
+            binding,
+            property: link,
+            value: { kind: "ident", name: target, span: ZERO_SPAN },
+            span: ZERO_SPAN,
+          })
+        } else if (lwRule !== undefined) {
+          sets.push({
+            binding,
+            property: link,
+            value: decodeRuleExpr(lwRule, "action"),
+            span: ZERO_SPAN,
+          })
+        } else {
+          throw new Error(`cannot print IR action '${actionId}': linkWrite '${binding}.${link}' missing targetBinding or rule`)
+        }
       }
 
       const timers: TimerNode[] = asArr(act["timers"]).map((tmRaw) => {
@@ -1384,6 +2336,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           : {}),
         confidentialOutcome,
         bindings,
+        ...(reverses !== undefined ? { reverses } : {}),
         ownedRows,
         inputs,
         requires,

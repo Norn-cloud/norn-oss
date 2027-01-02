@@ -4,6 +4,7 @@ import type {
   ActionInputNode,
   ActionNode,
   ActionOwnedRowNode,
+  ActionReversesNode,
   AdditivityKind,
   BindingMode,
   CommandNode,
@@ -31,6 +32,7 @@ import type {
   RefusalCategory,
   RefusalEntry,
   RefusalsNode,
+  ReversibleNode,
   RoleGrantNode,
   StateEndingNode,
   TimerNode,
@@ -439,6 +441,8 @@ class Parser {
 
     this.expectNewlineOrEof()
 
+    let immutable = false
+    let reversible: ReversibleNode | undefined
     const properties: PropertyNode[] = []
     const links: LinkNode[] = []
     const ownedRows: OwnedRowsNode[] = []
@@ -453,7 +457,24 @@ class Parser {
         this.skipNewlines()
         if (this.at("DEDENT") || this.at("EOF")) break
 
-        if (this.at("IDENT", "states")) {
+        if (
+          this.at("IDENT", "immutable") &&
+          (this.peek(1).kind === "NEWLINE" || this.peek(1).kind === "DEDENT" || this.peek(1).kind === "EOF")
+        ) {
+          if (immutable) {
+            this.fail("NORN-LANG-DUP-IMMUTABLE", "an object may declare 'immutable' at most once", this.peek().span)
+          }
+          const immTok = this.advance()
+          immutable = true
+          endSpan = immTok.span
+          this.expectNewlineOrEof()
+        } else if (this.at("IDENT", "reversible") && this.peek(1).text !== "as") {
+          if (reversible !== undefined) {
+            this.fail("NORN-LANG-DUP-REVERSIBLE", "an object may declare at most one 'reversible' clause", this.peek().span)
+          }
+          reversible = this.parseReversibleClause()
+          endSpan = reversible.span
+        } else if (this.at("IDENT", "states")) {
           if (lifecycle !== undefined) {
             this.fail("NORN-LANG-DUP-STATES", "an object may declare at most one 'states' block", this.peek().span)
           }
@@ -497,12 +518,25 @@ class Parser {
       this.expect("DEDENT")
     }
 
+    if (lifecycle !== undefined) {
+      const statusProp = properties.find((p) => p.name === "status" && p.createOnly === true)
+      if (statusProp !== undefined) {
+        this.fail(
+          "NORN-LANG-PROP-MOD",
+          "'create_only' cannot be declared on the lifecycle 'status' property",
+          statusProp.span,
+        )
+      }
+    }
+
     return {
       kind: "object",
       name: name.text,
       implements: implementsList,
       ...(extendsName !== undefined ? { extends: extendsName } : {}),
       consumption,
+      ...(immutable ? { immutable: true } : {}),
+      ...(reversible !== undefined ? { reversible } : {}),
       markings,
       properties,
       links,
@@ -514,6 +548,26 @@ class Parser {
       laws,
       span: mergeSpans(start.span, endSpan),
     }
+  }
+
+  private parseReversibleClause(): ReversibleNode {
+    const start = this.expect("IDENT", "reversible")
+    const orderTok = this.expect("IDENT")
+    if (orderTok.text === "any") {
+      this.expectNewlineOrEof()
+      return { order: "any", span: mergeSpans(start.span, orderTok.span) }
+    }
+    if (orderTok.text === "latest_first") {
+      this.expect("IDENT", "by")
+      const parent = this.parseName()
+      this.expectNewlineOrEof()
+      return { order: "latest_first", parent: parent.text, span: mergeSpans(start.span, parent.span) }
+    }
+    this.fail(
+      "NORN-LANG-REVERSIBLE",
+      `reversible order '${orderTok.text}' must be 'any' or 'latest_first by <parentLink>'`,
+      orderTok.span,
+    )
   }
 
   private parseOwnedRowsClause(): OwnedRowsNode {
@@ -660,23 +714,32 @@ class Parser {
   private parsePropertyLine(): { readonly node: PropertyNode; readonly unique: boolean } {
     const name = this.parseName()
     this.expect("IDENT", "as")
-    let ty = this.parseType()
+    let ty = this.parseType(true)
     const markings: string[] = []
     let protectedBy: string | undefined
+    let createOnly = false
+    let createOnlySpan: Span | undefined
     let unique = false
+    let uniqueSpan: Span | undefined
     let endSpan = ty.span
 
     while (this.match("COMMA")) {
       if (this.match("IDENT", "unique")) {
         unique = true
-        endSpan = this.tokens[this.pos - 1]!.span
+        uniqueSpan = this.tokens[this.pos - 1]!.span
+        endSpan = uniqueSpan
+      } else if (this.match("IDENT", "create_only")) {
+        const modTok = this.tokens[this.pos - 1]!
+        if (createOnly) {
+          this.fail("NORN-LANG-PROP-MOD", "duplicate 'create_only' modifier on property", modTok.span)
+        }
+        createOnly = true
+        createOnlySpan = modTok.span
+        endSpan = modTok.span
       } else if (this.match("IDENT", "non_blank")) {
         const modTok = this.tokens[this.pos - 1]!
-        this.fail(
-          "NORN-LANG-TIER2-NONBLANK",
-          "'non_blank' requires engine nonBlank text support not yet enabled on this compiler branch",
-          modTok.span,
-        )
+        ty = this.attachNonBlank(ty, modTok.span)
+        endSpan = modTok.span
       } else if (this.at("IDENT") && ADDITIVITY_KINDS.has(this.peek().text)) {
         const addTok = this.advance()
         ty = this.attachAdditivity(ty, addTok.text as AdditivityKind, addTok.span)
@@ -697,12 +760,105 @@ class Parser {
       }
     }
 
+    if (ty.kind === "through") {
+      if (createOnly) {
+        this.fail("NORN-LANG-PROP-MOD", "'create_only' is not valid on 'through' properties", createOnlySpan ?? ty.span)
+      }
+      if (markings.length > 0 || protectedBy !== undefined) {
+        this.fail(
+          "NORN-LANG-PROP-MOD",
+          "'through' properties inherit markings from the target property; do not specify 'restricted to' or 'protected by'",
+          ty.span,
+        )
+      }
+      if (unique) {
+        this.fail("NORN-LANG-PROP-MOD", "'unique' is not valid on virtual 'through' properties", uniqueSpan ?? ty.span)
+      }
+    } else if (ty.kind === "snapshot") {
+      if (createOnly) {
+        this.fail(
+          "NORN-LANG-PROP-MOD",
+          "'create_only' is redundant on 'snapshot' properties; snapshots are implicitly create-only",
+          createOnlySpan ?? ty.span,
+        )
+      }
+    } else if (ty.kind === "derivedCount" || ty.kind === "derivedSum") {
+      if (createOnly) {
+        this.fail(
+          "NORN-LANG-PROP-MOD",
+          "'create_only' is not valid on kernel-maintained derived aggregate properties",
+          createOnlySpan ?? ty.span,
+        )
+      }
+    }
+
     this.expectNewlineOrEof()
+
+    if ((ty.kind === "derivedCount" || ty.kind === "derivedSum") && this.match("INDENT")) {
+      let hi: number | undefined
+      let where: ExprNode | undefined
+      let negateWhen: ExprNode | undefined
+      while (!this.at("DEDENT") && !this.at("EOF")) {
+        this.skipNewlines()
+        if (this.at("DEDENT") || this.at("EOF")) break
+        this.expect("PIPE")
+        const kw = this.expect("IDENT")
+        if (kw.text === "hi") {
+          if (ty.kind !== "derivedCount") {
+            this.fail("NORN-LANG-DERIVED-RAIL", "'hi' rail is only valid on 'derived_count' properties", kw.span)
+          }
+          if (hi !== undefined) {
+            this.fail("NORN-LANG-DERIVED-RAIL", "duplicate 'hi' rail on 'derived_count' property", kw.span)
+          }
+          const n = this.expect("INT")
+          hi = this.parseSafeInt(n.text, n.span, "derived_count hi", { min: 1 })
+          endSpan = n.span
+          this.expectNewlineOrEof()
+        } else if (kw.text === "where") {
+          if (where !== undefined) {
+            this.fail("NORN-LANG-DERIVED-RAIL", "duplicate 'where' rail on derived property", kw.span)
+          }
+          where = this.parseExpr(0)
+          endSpan = where.span
+          this.expectNewlineOrEof()
+        } else if (kw.text === "negate_when") {
+          if (ty.kind !== "derivedSum") {
+            this.fail("NORN-LANG-DERIVED-RAIL", "'negate_when' rail is only valid on 'derived_sum' properties", kw.span)
+          }
+          if (negateWhen !== undefined) {
+            this.fail("NORN-LANG-DERIVED-RAIL", "duplicate 'negate_when' rail on 'derived_sum' property", kw.span)
+          }
+          negateWhen = this.parseExpr(0)
+          endSpan = negateWhen.span
+          this.expectNewlineOrEof()
+        } else {
+          this.fail("NORN-LANG-DERIVED-RAIL", `unknown derived aggregate rail '${kw.text}'`, kw.span)
+        }
+      }
+      this.expect("DEDENT")
+      if (ty.kind === "derivedCount") {
+        ty = {
+          ...ty,
+          ...(hi !== undefined ? { hi } : {}),
+          ...(where !== undefined ? { where } : {}),
+          span: mergeSpans(ty.span, endSpan),
+        }
+      } else {
+        ty = {
+          ...ty,
+          ...(where !== undefined ? { where } : {}),
+          ...(negateWhen !== undefined ? { negateWhen } : {}),
+          span: mergeSpans(ty.span, endSpan),
+        }
+      }
+    }
+
     return {
       unique,
       node: {
         name: name.text,
         ty,
+        ...(createOnly ? { createOnly: true } : {}),
         markings,
         ...(protectedBy !== undefined ? { protectedBy } : {}),
         span: mergeSpans(name.span, endSpan),
@@ -710,7 +866,28 @@ class Parser {
     }
   }
 
+  private attachNonBlank(ty: TypeNode, span: Span): TypeNode {
+    if (ty.kind === "option") {
+      return {
+        ...ty,
+        inner: this.attachNonBlank(ty.inner, span),
+        span: mergeSpans(ty.span, span),
+      }
+    }
+    if (ty.kind === "text") {
+      return { ...ty, nonBlank: true, span: mergeSpans(ty.span, span) }
+    }
+    this.fail("NORN-LANG-PROP-MOD", "'non_blank' is only valid on Text types", span)
+  }
+
   private attachAdditivity(ty: TypeNode, additivity: AdditivityKind, span: Span): TypeNode {
+    if (ty.kind === "derivedSum") {
+      return {
+        ...ty,
+        sumType: this.attachAdditivity(ty.sumType, additivity, span),
+        span: mergeSpans(ty.span, span),
+      }
+    }
     if (ty.kind === "option") {
       return {
         ...ty,
@@ -737,9 +914,111 @@ class Parser {
     this.fail("NORN-LANG-PROP-MOD", `'${additivity}' is only valid on numeric/decimal types`, span)
   }
 
-  private parseType(): TypeNode {
+  private parseType(allowPropertyOnly = false): TypeNode {
     const tok = this.peek()
     let base: TypeNode
+
+    if (
+      tok.kind === "IDENT" &&
+      (tok.text === "through" || tok.text === "snapshot" || tok.text === "derived_count" || tok.text === "derived_sum") &&
+      this.peek(1).kind === "IDENT"
+    ) {
+      if (!allowPropertyOnly) {
+        this.fail(
+          "NORN-LANG-PROP-ONLY-TYPE",
+          `'${tok.text}' is only valid as a top-level object property type`,
+          tok.span,
+        )
+      }
+      if (tok.text === "through" || tok.text === "snapshot") {
+        const kw = this.advance()
+        const path = this.parseDottedName()
+        const segments = path.text.split(".")
+        if (segments.length < 2) {
+          this.fail(
+            "NORN-LANG-LINK-PATH",
+            `'${kw.text}' requires at least one link hop and a property (for example '${kw.text} order.name')`,
+            path.span,
+          )
+        }
+        const hops = segments.slice(0, -1)
+        const property = segments[segments.length - 1]!
+        if (hops.length > 8) {
+          this.fail("NORN-LANG-LINK-PATH", `'${kw.text}' link path must contain at most 8 hops`, path.span)
+        }
+        for (const seg of segments) {
+          if (RESERVED_EXPR_WORDS.has(seg)) {
+            this.fail("NORN-LANG-RESERVED", `'${seg}' is a reserved expression keyword and cannot be used in a '${kw.text}' path`, path.span)
+          }
+        }
+        if (this.at("QUESTION")) {
+          this.fail("NORN-LANG-PROP-ONLY-TYPE", `cannot wrap '${kw.text}' in '?'`, this.peek().span)
+        }
+        return {
+          kind: kw.text === "through" ? "through" : "snapshot",
+          hops,
+          property,
+          span: mergeSpans(kw.span, path.span),
+        }
+      }
+      if (tok.text === "derived_count") {
+        const kw = this.advance()
+        const from = this.parseDottedName()
+        this.expect("IDENT", "via")
+        const via = this.parseName()
+        if (this.at("QUESTION")) {
+          this.fail("NORN-LANG-PROP-ONLY-TYPE", "cannot wrap 'derived_count' in '?'", this.peek().span)
+        }
+        return {
+          kind: "derivedCount",
+          from: from.text,
+          via: via.text,
+          span: mergeSpans(kw.span, via.span),
+        }
+      }
+      const kw = this.advance()
+      const target = this.parseDottedName()
+      const lastDot = target.text.lastIndexOf(".")
+      if (lastDot <= 0 || lastDot === target.text.length - 1) {
+        this.fail(
+          "NORN-LANG-DERIVED",
+          "'derived_sum' requires '<Object>.<field>' (for example 'derived_sum Entry.amount via account as 0.00 to 1000.00')",
+          target.span,
+        )
+      }
+      const from = target.text.slice(0, lastDot)
+      const field = target.text.slice(lastDot + 1)
+      if (RESERVED_EXPR_WORDS.has(field)) {
+        this.fail("NORN-LANG-RESERVED", `'${field}' is a reserved expression keyword`, target.span)
+      }
+      this.expect("IDENT", "via")
+      const via = this.parseName()
+      this.expect("IDENT", "as")
+      const sumType = this.parseType(false)
+      if (
+        sumType.kind !== "int" &&
+        sumType.kind !== "namedInt" &&
+        sumType.kind !== "decimal" &&
+        sumType.kind !== "namedDecimal"
+      ) {
+        this.fail(
+          "NORN-LANG-DERIVED",
+          "'derived_sum' target type must be a non-optional integer or decimal type",
+          sumType.span,
+        )
+      }
+      if (this.at("QUESTION")) {
+        this.fail("NORN-LANG-PROP-ONLY-TYPE", "cannot wrap 'derived_sum' in '?'", this.peek().span)
+      }
+      return {
+        kind: "derivedSum",
+        from,
+        field,
+        via: via.text,
+        sumType,
+        span: mergeSpans(kw.span, sumType.span),
+      }
+    }
 
     if (tok.kind === "IDENT" && tok.text === "Bool") {
       this.advance()
@@ -786,7 +1065,12 @@ class Parser {
         isDec = true
         endSpan = u.span
       } else if (this.match("IDENT", "in")) {
-        const prop = this.parseName()
+        const prop = this.parseDottedName()
+        for (const seg of prop.text.split(".")) {
+          if (RESERVED_EXPR_WORDS.has(seg)) {
+            this.fail("NORN-LANG-RESERVED", `'${seg}' is a reserved expression keyword`, prop.span)
+          }
+        }
         currencySource = prop.text
         isDec = true
         endSpan = prop.span
@@ -902,7 +1186,12 @@ class Parser {
       let currencySource: string | undefined
       let endSpan = rp.span
       if (this.match("IDENT", "in")) {
-        const prop = this.parseName()
+        const prop = this.parseDottedName()
+        for (const seg of prop.text.split(".")) {
+          if (RESERVED_EXPR_WORDS.has(seg)) {
+            this.fail("NORN-LANG-RESERVED", `'${seg}' is a reserved expression keyword`, prop.span)
+          }
+        }
         currencySource = prop.text
         endSpan = prop.span
       }
@@ -919,7 +1208,12 @@ class Parser {
       let currencySource: string | undefined
       let endSpan = kindTok.span
       if (this.match("IDENT", "in")) {
-        const prop = this.parseName()
+        const prop = this.parseDottedName()
+        for (const seg of prop.text.split(".")) {
+          if (RESERVED_EXPR_WORDS.has(seg)) {
+            this.fail("NORN-LANG-RESERVED", `'${seg}' is a reserved expression keyword`, prop.span)
+          }
+        }
         currencySource = prop.text
         endSpan = prop.span
       }
@@ -967,6 +1261,7 @@ class Parser {
     }
     const transitions: TransitionNode[] = []
     const endings: StateEndingNode[] = []
+    const immutableStates: { readonly name: string; readonly span: Span }[] = []
     let endSpan = initial.span
 
     if (this.match("INDENT")) {
@@ -974,6 +1269,33 @@ class Parser {
         this.skipNewlines()
         if (this.at("DEDENT") || this.at("EOF")) break
         const pipe = this.expect("PIPE")
+
+        if (this.at("IDENT", "immutable") && this.peek(1).kind === "IDENT") {
+          this.advance()
+          const first = this.parseName()
+          if (RESERVED_VARIANTS.has(first.text)) {
+            this.fail("NORN-LANG-VARIANT", `'${first.text}' is reserved and cannot be a lifecycle state`, first.span)
+          }
+          if (immutableStates.some((s) => s.name === first.text)) {
+            this.fail("NORN-LANG-LIFECYCLE-IMMUTABLE", `duplicate immutable lifecycle state '${first.text}'`, first.span)
+          }
+          immutableStates.push({ name: first.text, span: first.span })
+          endSpan = first.span
+          while (this.match("COMMA")) {
+            const next = this.parseName()
+            if (RESERVED_VARIANTS.has(next.text)) {
+              this.fail("NORN-LANG-VARIANT", `'${next.text}' is reserved and cannot be a lifecycle state`, next.span)
+            }
+            if (immutableStates.some((s) => s.name === next.text)) {
+              this.fail("NORN-LANG-LIFECYCLE-IMMUTABLE", `duplicate immutable lifecycle state '${next.text}'`, next.span)
+            }
+            immutableStates.push({ name: next.text, span: next.span })
+            endSpan = next.span
+          }
+          this.expectNewlineOrEof()
+          continue
+        }
+
         const from = this.parseName()
         addState(from.text, from.span)
 
@@ -1004,9 +1326,20 @@ class Parser {
       this.expect("DEDENT")
     }
 
+    for (const imm of immutableStates) {
+      if (!stateOrder.includes(imm.name)) {
+        this.fail(
+          "NORN-LANG-LIFECYCLE-IMMUTABLE",
+          `immutable state '${imm.name}' is not declared in this lifecycle`,
+          imm.span,
+        )
+      }
+    }
+
     return {
       initial: initial.text,
       states: stateOrder,
+      ...(immutableStates.length > 0 ? { immutable: immutableStates.map((s) => s.name) } : {}),
       transitions,
       endings,
       span: mergeSpans(start.span, endSpan),
@@ -1070,6 +1403,7 @@ class Parser {
 
     let access: string | undefined
     const bindings: ActionBindingNode[] = []
+    let reverses: ActionReversesNode | undefined
     const ownedRows: ActionOwnedRowNode[] = []
     const inputs: ActionInputNode[] = []
     const requires: GuardNode[] = []
@@ -1107,6 +1441,17 @@ class Parser {
           endSpan = next.span
         }
         this.expectNewlineOrEof()
+      } else if (kw.kind === "IDENT" && kw.text === "reverses") {
+        if (reverses !== undefined) {
+          this.fail("NORN-LANG-DUPLICATE-CLAUSE", "action declaration cannot contain more than one 'reverses' clause", kw.span)
+        }
+        const rStart = this.advance()
+        const target = this.parseName()
+        this.expect("IDENT", "as")
+        const produced = this.parseName()
+        this.expectNewlineOrEof()
+        reverses = { target: target.text, produced: produced.text, span: mergeSpans(rStart.span, produced.span) }
+        endSpan = produced.span
       } else if (kw.kind === "IDENT" && kw.text === "owns") {
         const oStart = this.advance()
         const binding = this.parseName()
@@ -1240,6 +1585,7 @@ class Parser {
       ...(access !== undefined ? { access } : {}),
       confidentialOutcome,
       bindings,
+      ...(reverses !== undefined ? { reverses } : {}),
       ownedRows,
       inputs,
       requires,
@@ -1536,7 +1882,14 @@ class Parser {
       }
       this.fail("NORN-LANG-VIEW-AGG", `unknown view aggregate '${fn.text}'`, fn.span)
     }
-    return { kind: "field", name: fn.text, span: fn.span }
+    let pathText = fn.text
+    let endSpan = fn.span
+    while (this.match("DOT")) {
+      const seg = this.parseName()
+      pathText = `${pathText}.${seg.text}`
+      endSpan = seg.span
+    }
+    return { kind: "field", name: pathText, span: mergeSpans(fn.span, endSpan) }
   }
 
   private parseGoal(): GoalNode {
@@ -1955,6 +2308,10 @@ class Parser {
         this.advance()
         return { kind: "bool", value: tok.text === "true", span: tok.span }
       }
+      if (tok.text === "none") {
+        this.advance()
+        return { kind: "none", span: tok.span }
+      }
       if (tok.text === "declassify") {
         this.advance()
         this.expect("LPAREN")
@@ -1974,13 +2331,6 @@ class Parser {
       }
       const id = this.parseName()
       if (this.match("LPAREN")) {
-        if (id.text === "intervals_overlap") {
-          this.fail(
-            "NORN-LANG-TIER2-INTERVALS-OVERLAP",
-            "'intervals_overlap' requires engine E.intervalsOverlap support not yet enabled on this compiler branch",
-            id.span,
-          )
-        }
         const args: ExprNode[] = []
         if (!this.at("RPAREN")) {
           args.push(this.parseExpr(depth + 1))

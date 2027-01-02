@@ -68,7 +68,7 @@ function formatType(ty: TypeNode): string {
       return out
     }
     case "text":
-      return `Text up to ${ty.maxBytes} bytes`
+      return ty.nonBlank === true ? `Text up to ${ty.maxBytes} bytes, non_blank` : `Text up to ${ty.maxBytes} bytes`
     case "enum":
       return ty.values.join(" | ")
     case "option": {
@@ -82,12 +82,23 @@ function formatType(ty: TypeNode): string {
         delete (withoutAdd as { additivity?: unknown }).additivity
         return `${formatType(withoutAdd)}?, ${ty.inner.additivity}`
       }
+      if (ty.inner.kind === "text" && ty.inner.nonBlank === true) {
+        return `Text up to ${ty.inner.maxBytes} bytes?, non_blank`
+      }
       return `${formatType(ty.inner)}?`
     }
     case "link":
       return ty.cardinality === "one" ? ty.target : `${ty.target} (${ty.cardinality})`
     case "propRef":
       return `${ty.object}.${ty.property}`
+    case "through":
+      return `through ${[...ty.hops, ty.property].join(".")}`
+    case "snapshot":
+      return `snapshot ${[...ty.hops, ty.property].join(".")}`
+    case "derivedCount":
+      return `derived_count ${ty.from} via ${ty.via}`
+    case "derivedSum":
+      return `derived_sum ${ty.from}.${ty.field} via ${ty.via} as ${formatType(ty.sumType)}`
   }
 }
 
@@ -113,6 +124,8 @@ function formatExpr(expr: ExprNode): string {
   switch (expr.kind) {
     case "bool":
       return expr.value ? "true" : "false"
+    case "none":
+      return "none"
     case "int":
     case "decimal":
       return expr.value
@@ -173,8 +186,22 @@ function formatObject(node: ObjectNode): string {
   if (node.markings.length > 0) header += ` restricted to ${node.markings.join(", ")}`
   const lines = [header]
 
+  if (node.immutable === true) {
+    lines.push("  immutable")
+  }
+  if (node.reversible !== undefined) {
+    lines.push(
+      node.reversible.order === "any"
+        ? "  reversible any"
+        : `  reversible latest_first by ${node.reversible.parent}`,
+    )
+  }
+
   for (const prop of node.properties) {
     let line = `  ${prop.name} as ${formatType(prop.ty)}`
+    if (prop.createOnly === true) {
+      line += ", create_only"
+    }
     for (const m of prop.markings) {
       line += `, restricted to ${m}`
     }
@@ -182,6 +209,21 @@ function formatObject(node: ObjectNode): string {
       line += `, protected by ${prop.protectedBy}`
     }
     lines.push(line)
+    if (prop.ty.kind === "derivedCount") {
+      if (prop.ty.hi !== undefined) {
+        lines.push(`    | hi ${prop.ty.hi}`)
+      }
+      if (prop.ty.where !== undefined) {
+        lines.push(`    | where ${formatExpr(prop.ty.where)}`)
+      }
+    } else if (prop.ty.kind === "derivedSum") {
+      if (prop.ty.where !== undefined) {
+        lines.push(`    | where ${formatExpr(prop.ty.where)}`)
+      }
+      if (prop.ty.negateWhen !== undefined) {
+        lines.push(`    | negate_when ${formatExpr(prop.ty.negateWhen)}`)
+      }
+    }
   }
   for (const link of node.links) {
     lines.push(`  link ${link.name} to ${link.target} (${link.cardinality})`)
@@ -209,6 +251,9 @@ function formatObject(node: ObjectNode): string {
       if (!mentioned.has(s)) {
         lines.push(`    | ${s}`)
       }
+    }
+    if (node.lifecycle.immutable !== undefined && node.lifecycle.immutable.length > 0) {
+      lines.push(`    | immutable ${node.lifecycle.immutable.join(", ")}`)
     }
   }
   for (const ledger of node.ledgers) {
@@ -240,6 +285,9 @@ function formatAction(node: ActionNode): string {
   }
   for (const b of node.bindings) {
     lines.push(`  ${b.mode} ${b.name} as ${b.objectType}`)
+  }
+  if (node.reverses !== undefined) {
+    lines.push(`  reverses ${node.reverses.target} as ${node.reverses.produced}`)
   }
   for (const o of node.ownedRows) {
     lines.push(`  owns ${o.binding}.${o.collection} from ${o.inputKey}`)

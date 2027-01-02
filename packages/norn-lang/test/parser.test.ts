@@ -187,7 +187,7 @@ action bump
       ),
     ))
 
-  test("fails closed on every Tier-2 construct including non_blank, intervals_overlap, and state endings", () =>
+  test("fails closed on every remaining Tier-2 construct including workflows, multi-instance laws, and state endings", () =>
     Effect.runPromise(
       checkProperty(
         "Tier-2 constructs are rejected at parse time with explicit Tier-2 error codes",
@@ -247,34 +247,6 @@ object Order formerly OldOrder
   x as 0 to 10
 `,
             code: "NORN-LANG-TIER2-RENAME",
-          },
-          {
-            source: `domain a version 1.0.0
-  access desk
-object O
-  name as Text up to 32 bytes, non_blank
-`,
-            code: "NORN-LANG-TIER2-NONBLANK",
-          },
-          {
-            source: `domain a version 1.0.0
-  access desk
-refusals
-  | overlap as conflict
-object Slot
-  s as Instant
-  e as Instant
-action book
-  pins existing as Slot
-  takes
-    | s as Instant
-    | e as Instant
-  requires
-    | not intervals_overlap(existing.s, existing.e, input.s, input.e) else overlap
-  set
-    | existing.s = existing.s
-`,
-            code: "NORN-LANG-TIER2-INTERVALS-OVERLAP",
           },
           {
             source: `domain a version 1.0.0
@@ -667,64 +639,6 @@ object Measure
           },
         ],
         pattern: /unsupported extension namespace/,
-      },
-      {
-        envelopes: [
-          basePolicy,
-          {
-            artifactId: "d.Item.entity",
-            kind: "entity",
-            payload: {
-              extensions: {
-                "norn.v2/1.0.0": {
-                  object: { name: "d.Item", properties: { a: { type: { kind: "bool" } } } },
-                  views: [
-                    {
-                      viewId: "d.joined",
-                      from: "d.Item",
-                      select: [{ name: "price", value: { kind: "field", path: { hops: ["item"], property: "price" } } }],
-                    },
-                  ],
-                },
-              },
-            },
-          },
-        ],
-        pattern: /hops/,
-      },
-      {
-        envelopes: [
-          basePolicy,
-          {
-            artifactId: "d.hop.action",
-            kind: "action",
-            payload: {
-              extensions: {
-                "norn.v2/1.0.0": {
-                  action: {
-                    contract: { actionId: "d.hop", bindings: [{ mode: "pin", name: "t", objectType: "d.Item" }] },
-                    writes: [
-                      {
-                        binding: "t",
-                        property: "flag",
-                        rule: {
-                          program: {
-                            params: [],
-                            body: {
-                              lets: [{ id: 0, op: { kind: "read", path: { alias: "t", hops: ["item"], property: "flag" } } }],
-                              result: 0,
-                            },
-                          },
-                        },
-                      },
-                    ],
-                  },
-                },
-              },
-            },
-          },
-        ],
-        pattern: /hops/,
       },
       {
         envelopes: [
@@ -1195,6 +1109,65 @@ object Measure
             const printedUnusedInput = printIrToNorn([basePolicy, unusedInputAction])
             expect(printedUnusedInput).toContain("| x as 0 to 5")
           },
+          () => {
+            const printedHopView = printIrToNorn([
+              basePolicy,
+              {
+                artifactId: "d.Item.entity",
+                kind: "entity",
+                payload: {
+                  extensions: {
+                    "norn.v2/1.0.0": {
+                      object: { name: "d.Item", properties: { a: { type: { kind: "bool" } } } },
+                      views: [
+                        {
+                          viewId: "d.joined",
+                          from: "d.Item",
+                          joins: [{ hops: ["item"], target: "d.Other" }],
+                          select: [{ name: "price", value: { kind: "field", path: { hops: ["item"], property: "price" } } }],
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ])
+            expect(printedHopView).toContain("|> show price = item.price")
+          },
+          () => {
+            const printedHopAction = printIrToNorn([
+              basePolicy,
+              {
+                artifactId: "d.hop.action",
+                kind: "action",
+                payload: {
+                  extensions: {
+                    "norn.v2/1.0.0": {
+                      action: {
+                        contract: { actionId: "d.hop", bindings: [{ mode: "pin", name: "t", objectType: "d.Item" }] },
+                        writes: [
+                          {
+                            binding: "t",
+                            property: "flag",
+                            rule: {
+                              program: {
+                                params: [],
+                                body: {
+                                  lets: [{ id: 0, op: { kind: "read", path: { alias: "t", hops: ["item"], property: "flag" } } }],
+                                  result: 0,
+                                },
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            ])
+            expect(printedHopAction).toContain("| t.flag = t.item.flag")
+          },
           ...rejectionCases.map((rc) => () => {
             expect(() => printIrToNorn(rc.envelopes)).toThrow(rc.pattern)
           }),
@@ -1624,4 +1597,345 @@ view ok_lim
           }),
       ),
     ))
+
+  test("v1.1 negative guards refuse invalid non_blank, create_only, property-only types, connector-duty policies, and malformed synthesized IR", () => {
+    const basePolicy = {
+      artifactId: "d.desk.policy",
+      kind: "policy",
+      payload: {
+        extensions: {
+          "norn.v2/1.0.0": {
+            declared: true,
+            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+            access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+          },
+        },
+      },
+    }
+
+    const parseRejections = [
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject O\n  x as Text up to 16 bytes\naction a\n  pins o as O\n  takes\n    | s as Text up to 16 bytes, non_blank\n  set\n    | o.x = input.s\n`,
+        code: "NORN-LANG-INPUT-NONBLANK",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject O\n  n as 0 to 10, non_blank\n`,
+        code: "NORN-LANG-PROP-MOD",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject P\n  name as Text up to 16 bytes\nobject O\n  link p to P (one)\n  pn as through p.name, create_only\n`,
+        code: "NORN-LANG-PROP-MOD",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject P\n  name as Text up to 16 bytes\nobject O\n  link p to P (one)\n  pn as through p.name, restricted to d.secret\n`,
+        code: "NORN-LANG-PROP-MOD",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject P\n  name as Text up to 16 bytes\nobject O\n  link p to P (one)\n  pn as snapshot p.name, create_only\n`,
+        code: "NORN-LANG-PROP-MOD",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject C\n  link p to P (one)\nobject P\n  n as derived_count C via p, create_only\n`,
+        code: "NORN-LANG-PROP-MOD",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject C\n  amt as 0 to 10\n  link p to P (one)\nobject P\n  total as derived_sum C.amt via p as 0 to 100, create_only\n`,
+        code: "NORN-LANG-PROP-MOD",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject O\n  status as open | closed, create_only\n  states starts at open\n    | open -> closed by close\n`,
+        code: "NORN-LANG-PROP-MOD",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject P\n  name as Text up to 16 bytes\nobject O\n  link p to P (one)\n  pn as through p.name?\n`,
+        code: "NORN-LANG-PROP-ONLY-TYPE",
+      },
+      {
+        source: `domain d version 1.0.0\n  access d.desk\nobject P\n  name as Text up to 16 bytes\naction a\n  takes\n    | pn as snapshot p.name\n`,
+        code: "NORN-LANG-PROP-ONLY-TYPE",
+      },
+    ] as const
+
+    const irRejections: readonly { readonly envelopes: readonly Record<string, unknown>[]; readonly pattern: RegExp }[] = [
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              policyId: "d.desk",
+              rules: [
+                {
+                  ruleId: "serve_mail",
+                  actions: ["norn.serve:d.mail"],
+                  resourceType: "norn.Connector",
+                  allOf: [{ role: { anyOf: ["worker"] } }],
+                },
+              ],
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /connector-duty/,
+      },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              policyId: "d.desk",
+              rules: [
+                {
+                  ruleId: "settle_mail",
+                  actions: ["norn.settle:d.mail"],
+                  resourceType: "d.Order",
+                  allOf: [{ role: { anyOf: ["keeper"] } }],
+                },
+              ],
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /connector-duty/,
+      },
+      {
+        envelopes: [
+          {
+            artifactId: "d.desk.policy",
+            kind: "policy",
+            payload: {
+              policyId: "d.desk",
+              rules: [
+                {
+                  ruleId: "extra_rule",
+                  actions: ["d.secret_op"],
+                  resourceType: "d.Order",
+                  allOf: [{ role: { anyOf: ["ghost"] } }],
+                },
+              ],
+              extensions: {
+                "norn.v2/1.0.0": {
+                  declared: true,
+                  domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+                  access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /undeclared action/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Ev.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Ev",
+                    properties: {
+                      reversed: { type: { kind: "int", lo: 0, hi: 1 } },
+                      is_reversal: { type: { kind: "bool" } },
+                    },
+                    links: {
+                      reverses: { target: "d.Ev", cardinality: { from: "one", to: "one", required: false } },
+                    },
+                  },
+                  reversal: {
+                    event: "d.Ev",
+                    link: "reverses",
+                    reversedProperty: "reversed",
+                    isReversalProperty: "is_reversal",
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /synthesized reversible property 'reversed'/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Parent.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Parent",
+                    properties: {
+                      ev_revision: { type: { kind: "int", lo: 0, hi: 99 } },
+                    },
+                    links: {
+                      latest_ev: { target: "d.Ev", cardinality: { from: "many", to: "one", required: false } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          {
+            artifactId: "d.Ev.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Ev",
+                    properties: {
+                      reversed: { type: { kind: "bool" } },
+                      is_reversal: { type: { kind: "bool" } },
+                    },
+                    links: {
+                      parent: { target: "d.Parent", cardinality: { from: "many", to: "one", required: true } },
+                      reverses: { target: "d.Ev", cardinality: { from: "one", to: "one", required: false } },
+                      previous: { target: "d.Ev", cardinality: { from: "many", to: "one", required: false } },
+                    },
+                  },
+                  reversal: {
+                    event: "d.Ev",
+                    link: "reverses",
+                    reversedProperty: "reversed",
+                    isReversalProperty: "is_reversal",
+                    order: "latest_first",
+                    chain: {
+                      parent: "d.Parent",
+                      parentLink: "parent",
+                      previousLink: "previous",
+                      latestLink: "latest_ev",
+                      revisionProperty: "ev_revision",
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /synthesized revision property 'ev_revision'/,
+      },
+      {
+        envelopes: [
+          basePolicy,
+          {
+            artifactId: "d.Product.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Product",
+                    properties: { price: { type: { kind: "int", lo: 0, hi: 100 } } },
+                  },
+                },
+              },
+            },
+          },
+          {
+            artifactId: "d.Line.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Line",
+                    properties: {
+                      unit_price: {
+                        type: { kind: "int", lo: 0, hi: 100 },
+                        createOnly: true,
+                        snapshot: { hops: ["product"], property: "price" },
+                      },
+                    },
+                    links: {
+                      product: { target: "d.Product", cardinality: { from: "many", to: "one", required: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          {
+            artifactId: "d.make.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    contract: {
+                      actionId: "d.make",
+                      bindings: [
+                        { mode: "pin", name: "product", objectType: "d.Product" },
+                        { mode: "produce", name: "line", objectType: "d.Line" },
+                      ],
+                    },
+                    linkWrites: [
+                      { alias: "line", objectType: "d.Line", link: "product", targetType: "d.Product", targetBinding: "product" },
+                    ],
+                    writes: [
+                      {
+                        binding: "line",
+                        objectType: "d.Line",
+                        property: "unit_price",
+                        rule: {
+                          program: {
+                            params: [],
+                            body: {
+                              lets: [{ id: 0, op: { kind: "const", value: { kind: "int", value: 42 } } }],
+                              result: 0,
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        pattern: /synthesized snapshot capture/,
+      },
+    ]
+
+    return Effect.runPromise(
+      checkProperty(
+        "v1.1 parse and IR print negative guards fail closed",
+        [
+          ...parseRejections.map((c) => () => expectParseErrorCode(c.source, c.code)),
+          ...irRejections.map((c) => () => expect(() => printIrToNorn(c.envelopes)).toThrow(c.pattern)),
+          () => {
+            const propNames = parseNorn(
+              `domain d version 1.0.0\n  access d.desk\nobject O\n  immutable as Bool\n  reversible as Bool\n  mode as through | snapshot\n`,
+              "contextual.norn",
+            )
+            const obj = propNames.declarations[0]
+            expect(obj?.kind).toBe("object")
+            if (obj?.kind === "object") {
+              expect(obj.immutable).toBeUndefined()
+              expect(obj.reversible).toBeUndefined()
+              expect(obj.properties.map((p) => p.name)).toEqual(["immutable", "reversible", "mode"])
+            }
+          },
+        ] as const,
+        (run) => Effect.sync(() => run()),
+      ),
+    )
+  })
 })

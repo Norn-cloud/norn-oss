@@ -397,4 +397,507 @@ permissions desk
           }),
       ),
     ))
+
+  test("v1.1 parity: non_blank, intervals_overlap, through, snapshot, optional-link exists, derived aggregates, reversals, immutable/create_only/lifecycle.immutable, partitionBy, and multi-marking order match TS and round-trip bit-for-bit", () => {
+    const cases: readonly { readonly name: string; readonly norn: string; readonly ts: string; readonly checkFoundation?: boolean }[] = [
+      {
+        name: "non_blank_and_intervals_overlap",
+        checkFoundation: true,
+        norn: `domain booking version 1.0.0
+  scoped_by org, environment
+  access booking.desk
+
+refusals
+  | overlaps as conflict
+
+object Reservation [core.Process]
+  code as Text up to 32 bytes, non_blank
+  note as Text up to 64 bytes?, non_blank
+  secret_ref as Text up to 32 bytes, non_blank, protected by booking.pii
+  room as Text up to 32 bytes
+  starts_at as Instant
+  ends_at as Instant
+  no overlap room_window on starts_at to ends_at per room
+
+action check_slot
+  pins existing as Reservation
+  takes
+    | s as Instant
+    | e as Instant
+  requires
+    | not intervals_overlap(existing.starts_at, existing.ends_at, input.s, input.e) else overlaps
+  set
+    | existing.room = existing.room
+
+permissions desk
+  role clerk
+`,
+        ts: `import { E, Norn, T } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace: "booking", version: "1.0.0", scope: ["org", "environment"], access: "booking.desk" })
+export const overlaps = Norn.refusal(d, { code: "overlaps", status: "conflict" })
+export const Reservation = Norn.object(d, {
+  name: "Reservation",
+  implements: ["core.Process"],
+  properties: {
+    code: T.text({ maxBytes: 32, nonBlank: true }),
+    note: T.option(T.text({ maxBytes: 64, nonBlank: true })),
+    secret_ref: T.protected("booking.pii", T.text({ maxBytes: 32, nonBlank: true })),
+    room: T.text({ maxBytes: 32 }),
+    starts_at: T.instant(),
+    ends_at: T.instant(),
+  },
+})
+export const room_window = Norn.noOverlap(d, { id: "room_window", on: Reservation, start: "starts_at", end: "ends_at", partitionBy: ["room"] })
+export const check_slot = Norn.action(d, {
+  id: "check_slot",
+  pins: { existing: Reservation },
+  input: { s: T.instant(), e: T.instant() },
+  refusal: [overlaps],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(E.intervalsOverlap(ctx.existing.starts_at, ctx.existing.ends_at, ctx.input.s, ctx.input.e), overlaps)],
+    write: { existing: { room: ctx.existing.room } },
+  }),
+})
+export const desk = Norn.access(d, { id: "desk", roles: ["clerk"] })
+`,
+      },
+      {
+        name: "through_snapshot_marked_currency_and_optional_exists",
+        checkFoundation: true,
+        norn: `domain sales version 1.0.0
+  scoped_by org, environment
+  access sales.desk
+
+refusals
+  | missing_reviewer as precondition
+
+object Customer [core.Process]
+  name as Text up to 64 bytes, non_blank
+  currency as EGP | USD
+  unit_price as 0.01 to 10000.00 in currency, restricted to sales.pricing
+
+object Reviewer [core.Process]
+  name as Text up to 64 bytes, non_blank
+
+object Order [core.Process]
+  link customer to Customer (one)
+  link reviewer to Reviewer (optional)
+  customer_name as through customer.name
+  snap_currency as snapshot customer.currency
+  snap_price as snapshot customer.unit_price, restricted to sales.audit
+  reviewer_name as snapshot reviewer.name
+  multi_marked as Text up to 32 bytes, restricted to sales.m1, restricted to sales.m2
+
+object OrderLine [core.Process]
+  link order to Order (one)
+  cust_name_via_order as through order.customer.name
+  snap_cust_name as snapshot order.customer.name
+
+action create_order
+  pins cust as Customer
+  creates order as Order
+  set
+    | order.customer = cust
+    | order.multi_marked = "ok"
+
+action create_line
+  pins order as Order
+  creates line as OrderLine
+  set
+    | line.order = order
+
+action check_reviewer
+  pins order as Order
+  requires
+    | order.reviewer.name is present else missing_reviewer
+  set
+    | order.multi_marked = "checked"
+
+permissions desk
+  role clerk
+    | can run all
+    | can reveal sales.pricing, sales.audit, sales.m1, sales.m2
+`,
+        ts: `import { E, Norn, T, marking } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace: "sales", version: "1.0.0", scope: ["org", "environment"], access: "sales.desk" })
+export const missing_reviewer = Norn.refusal(d, { code: "missing_reviewer", status: "precondition" })
+export const Customer = Norn.object(d, {
+  name: "Customer",
+  implements: ["core.Process"],
+  properties: {
+    name: T.text({ maxBytes: 64, nonBlank: true }),
+    currency: T.enum(["EGP", "USD"]),
+    unit_price: marking("sales.pricing", T.decimal({ scale: 2, lo: "0.01", hi: "10000.00", currencySource: { property: "currency" } })),
+  },
+})
+export const Reviewer = Norn.object(d, {
+  name: "Reviewer",
+  implements: ["core.Process"],
+  properties: {
+    name: T.text({ maxBytes: 64, nonBlank: true }),
+  },
+})
+export const Order = Norn.object(d, {
+  name: "Order",
+  implements: ["core.Process"],
+  properties: {
+    customer_name: T.through("customer", "name"),
+    snap_currency: T.snapshot("customer", "currency"),
+    snap_price: marking("sales.audit", T.snapshot("customer", "unit_price")),
+    reviewer_name: T.snapshot("reviewer", "name"),
+    multi_marked: marking("sales.m1", marking("sales.m2", T.text({ maxBytes: 32 }))),
+  },
+  links: {
+    customer: T.link(Customer, "one"),
+    reviewer: T.link(Reviewer, "optional"),
+  },
+})
+export const OrderLine = Norn.object(d, {
+  name: "OrderLine",
+  implements: ["core.Process"],
+  properties: {
+    cust_name_via_order: T.through(["order", "customer"], "name"),
+    snap_cust_name: T.snapshot(["order", "customer"], "name"),
+  },
+  links: {
+    order: T.link(Order, "one"),
+  },
+})
+export const create_order = Norn.action(d, {
+  id: "create_order",
+  pins: { cust: Customer },
+  produces: { order: Order },
+  decide: (ctx) => ({
+    refuse: [],
+    write: { order: { customer: ctx.cust, multi_marked: "ok" } },
+  }),
+})
+export const create_line = Norn.action(d, {
+  id: "create_line",
+  pins: { order: Order },
+  produces: { line: OrderLine },
+  decide: (ctx) => ({
+    refuse: [],
+    write: { line: { order: ctx.order } },
+  }),
+})
+export const check_reviewer = Norn.action(d, {
+  id: "check_reviewer",
+  pins: { order: Order },
+  refusal: [missing_reviewer],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(E.not(E.exists("order", "reviewer", "name")), missing_reviewer)],
+    write: { order: { multi_marked: "checked" } },
+  }),
+})
+export const desk = Norn.access(d, {
+  id: "desk",
+  roles: ["clerk"],
+  reveal: { clerk: ["sales.pricing", "sales.audit", "sales.m1", "sales.m2"] },
+})
+`,
+      },
+      {
+        name: "derived_aggregates_and_latest_first_reversal",
+        checkFoundation: true,
+        norn: `domain ledger_agg version 1.0.0
+  scoped_by org, environment
+  access ledger_agg.ops
+
+object Bucket [core.Process]
+  currency as USD | EUR
+  entry_count as derived_count Posting via bucket
+    | hi 100000
+    | where not reversed
+  balance as derived_sum Posting.amount via bucket as -1000000.00 to 1000000.00 in currency, additive, restricted to ledger_agg.audit
+    | where active
+    | negate_when is_reversal
+
+object Posting [core.Process]
+  reversible latest_first by bucket
+  active as Bool
+  amount as 0.01 to 100000.00 in bucket.currency, additive, restricted to ledger_agg.audit
+  link bucket to Bucket (one)
+
+object Note [core.Process]
+  reversible any
+  body as Text up to 64 bytes
+
+action post
+  pins bucket as Bucket
+  creates posting as Posting
+  takes
+    | amount as 0.01 to 100000.00
+  set
+    | posting.active = true
+    | posting.amount = input.amount
+    | posting.bucket = bucket
+
+action undo
+  pins bucket as Bucket, orig as Posting
+  creates rev as Posting
+  reverses orig as rev
+  set
+    | rev.active = orig.active
+    | rev.amount = orig.amount
+    | rev.bucket = bucket
+
+permissions ops
+  role clerk
+    | can run post, undo
+    | can reveal ledger_agg.audit
+`,
+        ts: `import { E, Norn, T, marking } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace: "ledger_agg", version: "1.0.0", scope: ["org", "environment"], access: "ledger_agg.ops" })
+export const Bucket = Norn.object(d, {
+  name: "Bucket",
+  implements: ["core.Process"],
+  properties: {
+    currency: T.enum(["USD", "EUR"]),
+    entry_count: T.derivedCount({
+      from: "ledger_agg.Posting",
+      via: "bucket",
+      hi: 100000,
+      where: (row) => E.not(row.reversed),
+    }),
+    balance: marking("ledger_agg.audit", T.derivedSum({
+      from: "ledger_agg.Posting",
+      via: "bucket",
+      field: "amount",
+      type: T.decimal({ scale: 2, lo: "-1000000.00", hi: "1000000.00", currencySource: { property: "currency" }, additivity: { kind: "additive" } }),
+      where: (row) => row.active,
+      negateWhen: (row) => row.is_reversal,
+    })),
+  },
+})
+export const Posting = Norn.object(d, {
+  name: "Posting",
+  implements: ["core.Process"],
+  reversible: { order: "latest_first", parent: "bucket" },
+  properties: {
+    active: T.bool(),
+    amount: marking("ledger_agg.audit", T.decimal({ scale: 2, lo: "0.01", hi: "100000.00", currencySource: { links: ["bucket"], property: "currency" }, additivity: { kind: "additive" } })),
+  },
+  links: {
+    bucket: T.link(Bucket, "one"),
+  },
+})
+export const Note = Norn.object(d, {
+  name: "Note",
+  implements: ["core.Process"],
+  reversible: { order: "any" },
+  properties: {
+    body: T.text({ maxBytes: 64 }),
+  },
+})
+export const post = Norn.action(d, {
+  id: "post",
+  pins: { bucket: Bucket },
+  produces: { posting: Posting },
+  input: { amount: T.decimal({ scale: 2, lo: "0.01", hi: "100000.00" }) },
+  decide: (ctx) => ({
+    refuse: [],
+    write: { posting: { active: true, amount: ctx.input.amount, bucket: ctx.bucket } },
+  }),
+})
+export const undo = Norn.action(d, {
+  id: "undo",
+  pins: { bucket: Bucket, orig: Posting },
+  produces: { rev: Posting },
+  reverses: { target: "orig", produced: "rev" },
+  decide: (ctx) => ({
+    refuse: [],
+    write: { rev: { active: ctx.orig.active, amount: ctx.orig.amount, bucket: ctx.bucket } },
+  }),
+})
+export const ops = Norn.access(d, {
+  id: "ops",
+  grants: { clerk: [post, undo] },
+  reveal: { clerk: ["ledger_agg.audit"] },
+})
+`,
+      },
+      {
+        name: "marked_reversible_parent_revision_inheritance",
+        norn: `domain rev_mark version 1.0.0
+  scoped_by org, environment
+  access rev_mark.ops
+
+object Account [core.Process]
+  name as Text up to 32 bytes
+
+object Entry [core.Process] restricted to rev_mark.secret
+  reversible latest_first by account
+  amount as 1 to 1000
+  link account to Account (one)
+
+permissions ops
+  role clerk
+    | can run all
+    | can reveal rev_mark.secret
+`,
+        ts: `import { Norn, T } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace: "rev_mark", version: "1.0.0", scope: ["org", "environment"], access: "rev_mark.ops" })
+export const Account = Norn.object(d, {
+  name: "Account",
+  implements: ["core.Process"],
+  properties: { name: T.text({ maxBytes: 32 }) },
+})
+export const Entry = Norn.object(d, {
+  name: "Entry",
+  implements: ["core.Process"],
+  markings: ["rev_mark.secret"],
+  reversible: { order: "latest_first", parent: "account" },
+  properties: { amount: T.int({ lo: 1, hi: 1000 }) },
+  links: { account: T.link(Account, "one") },
+})
+export const ops = Norn.access(d, { id: "ops", roles: ["clerk"], reveal: { clerk: ["rev_mark.secret"] } })
+`,
+      },
+      {
+        name: "immutable_create_only_and_lifecycle_immutable",
+        checkFoundation: true,
+        norn: `domain change_rules version 1.0.0
+  scoped_by org, environment
+  access change_rules.desk
+
+refusals
+  | not_draft as precondition
+
+object AuditEntry [core.Process]
+  immutable
+  entry_id as Text up to 32 bytes, non_blank
+
+object Invoice [core.Process]
+  number as Text up to 32 bytes, non_blank, create_only
+  memo as Text up to 128 bytes
+  states starts at draft
+    | draft -> posted by post_invoice
+    | draft -> voided by void_invoice
+    | immutable voided, posted
+
+action create_invoice
+  creates inv as Invoice
+  takes
+    | number as Text up to 32 bytes
+    | memo as Text up to 128 bytes
+  set
+    | inv.number = input.number
+    | inv.memo = input.memo
+    | inv.status = draft
+
+action post_invoice
+  pins inv as Invoice
+  requires
+    | inv.status is draft else not_draft
+  set
+    | inv.status = posted
+
+action void_invoice
+  pins inv as Invoice
+  requires
+    | inv.status is draft else not_draft
+  set
+    | inv.status = voided
+
+permissions desk
+  role clerk
+`,
+        ts: `import { Norn, T } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace: "change_rules", version: "1.0.0", scope: ["org", "environment"], access: "change_rules.desk" })
+export const not_draft = Norn.refusal(d, { code: "not_draft", status: "precondition" })
+export const AuditEntry = Norn.object(d, {
+  name: "AuditEntry",
+  implements: ["core.Process"],
+  immutable: true,
+  properties: {
+    entry_id: T.text({ maxBytes: 32, nonBlank: true }),
+  },
+})
+export const Invoice = Norn.object(d, {
+  name: "Invoice",
+  implements: ["core.Process"],
+  properties: {
+    number: T.text({ maxBytes: 32, nonBlank: true }),
+    memo: T.text({ maxBytes: 128 }),
+  },
+  createOnly: ["number"],
+  lifecycle: { states: ["draft", "posted", "voided"], initial: "draft", immutable: ["voided", "posted"] },
+})
+export const create_invoice = Norn.action(d, {
+  id: "create_invoice",
+  produces: { inv: Invoice },
+  input: { number: T.text({ maxBytes: 32 }), memo: T.text({ maxBytes: 128 }) },
+  decide: (ctx) => ({
+    refuse: [],
+    write: { inv: { number: ctx.input.number, memo: ctx.input.memo, status: "draft" } },
+  }),
+})
+export const post_invoice = Norn.action(d, {
+  id: "post_invoice",
+  pins: { inv: Invoice },
+  refusal: [not_draft],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(ctx.inv.status !== "draft", not_draft)],
+    write: { inv: { status: "posted" } },
+  }),
+})
+export const void_invoice = Norn.action(d, {
+  id: "void_invoice",
+  pins: { inv: Invoice },
+  refusal: [not_draft],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(ctx.inv.status !== "draft", not_draft)],
+    write: { inv: { status: "voided" } },
+  }),
+})
+export const desk = Norn.access(d, { id: "desk", roles: ["clerk"] })
+`,
+      },
+    ]
+
+    return Effect.runPromise(
+      checkOracle(
+        "every v1.1 construct matches TS semantic and per-definition hashes and survives IR -> .norn -> IR round-trip",
+        cases,
+        {
+          oracle: (c) =>
+            Effect.tryPromise(async () => {
+              const dir = mkdtempSync(join(tmpdir(), `norn-v11-${c.name}-`))
+              try {
+                const tsPath = join(dir, `${c.name}.ts`)
+                writeFileSync(tsPath, c.ts, "utf8")
+                const fromTs = await compileTsFile(tsPath)
+                return {
+                  definitionHashes: Object.fromEntries(fromTs.definitionHashes),
+                  semanticHash: fromTs.semanticHash,
+                }
+              } finally {
+                rmSync(dir, { recursive: true, force: true })
+              }
+            }),
+          subject: (c) =>
+            Effect.tryPromise(async () => {
+              const formatted = formatNorn(c.norn, `${c.name}.norn`)
+              expect(formatNorn(formatted, `${c.name}.norn`)).toBe(formatted)
+              const fromNorn = await compileNorn(formatted, { file: `${c.name}.norn` })
+              const printed = printIrToNorn(fromNorn.artifacts)
+              expect(formatNorn(printed, `${c.name}.ir.norn`)).toBe(printed)
+              const recompiled = await compileNorn(printed, { file: `${c.name}.ir.norn` })
+              expect(recompiled.definitionHashes).toEqual(fromNorn.definitionHashes)
+              expect(recompiled.semanticHash).toBe(fromNorn.semanticHash)
+              if (c.checkFoundation === true) {
+                const checked = await checkNorn(formatted, { file: `${c.name}.norn` })
+                expect(checked.admitted).toBe(true)
+                expect(checked.diagnostics.filter((d) => d.severity === "error")).toEqual([])
+              }
+              return {
+                definitionHashes: Object.fromEntries(fromNorn.definitionHashes),
+                semanticHash: fromNorn.semanticHash,
+              }
+            }),
+        },
+      ),
+    )
+  })
 })

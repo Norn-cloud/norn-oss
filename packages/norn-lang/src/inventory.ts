@@ -40,8 +40,8 @@ export interface InventoryItem {
 export const CONSTRUCT_INVENTORY: readonly InventoryItem[] = [
   { id: "decl.domain", category: "top_level", label: "Domain header", fields: ["namespace", "version", "scope", "access", "timezone"], exampleFixture: "full_coverage" },
   { id: "decl.refusals", category: "top_level", label: "Refusal catalog", fields: ["entries"], exampleFixture: "full_coverage" },
-  { id: "decl.object", category: "top_level", label: "Object type", fields: ["name", "implements", "extends", "consumption", "markings", "properties", "links", "ownedRows", "unique", "lifecycle", "ledgers", "noOverlaps", "laws"], exampleFixture: "full_coverage" },
-  { id: "decl.action", category: "top_level", label: "Action", fields: ["name", "access", "confidentialOutcome", "bindings", "ownedRows", "inputs", "requires", "sets", "transfers", "timers", "commands", "acceptReceipt"], exampleFixture: "full_coverage" },
+  { id: "decl.object", category: "top_level", label: "Object type", fields: ["name", "implements", "extends", "consumption", "immutable", "reversible", "markings", "properties", "links", "ownedRows", "unique", "lifecycle", "ledgers", "noOverlaps", "laws"], exampleFixture: "full_coverage" },
+  { id: "decl.action", category: "top_level", label: "Action", fields: ["name", "access", "confidentialOutcome", "bindings", "reverses", "ownedRows", "inputs", "requires", "sets", "transfers", "timers", "commands", "acceptReceipt"], exampleFixture: "full_coverage" },
   { id: "decl.view", category: "top_level", label: "View", fields: ["name", "from", "access", "only", "groupBy", "show", "sortBy", "limitDefault", "limitMax"], exampleFixture: "full_coverage" },
   { id: "decl.goal", category: "top_level", label: "Goal", fields: ["id", "constraints", "objectives"], exampleFixture: "full_coverage" },
   { id: "decl.permissions", category: "top_level", label: "Permissions policy", fields: ["id", "roles"], exampleFixture: "full_coverage" },
@@ -57,12 +57,16 @@ export const CONSTRUCT_INVENTORY: readonly InventoryItem[] = [
   { id: "object.consumption.affine", category: "consumption", label: "Affine object", parentKind: "object", fields: ["consumption"], exampleFixture: "full_coverage" },
   { id: "object.consumption.linear", category: "consumption", label: "Linear object", parentKind: "object", fields: ["consumption"], exampleFixture: "full_coverage" },
 
-  { id: "object.member.property", category: "object_member", label: "Property", parentKind: "object", fields: ["name", "ty", "markings", "protectedBy"], exampleFixture: "full_coverage" },
+  { id: "object.member.property", category: "object_member", label: "Property", parentKind: "object", fields: ["name", "ty", "createOnly", "markings", "protectedBy"], exampleFixture: "full_coverage" },
+  { id: "object.member.immutable", category: "object_member", label: "Immutable object flag", parentKind: "object", fields: ["immutable"], exampleFixture: "full_coverage" },
+  { id: "object.member.reversible.any", category: "object_member", label: "Reversible object (any order)", parentKind: "object", fields: ["order"], exampleFixture: "full_coverage" },
+  { id: "object.member.reversible.latest_first", category: "object_member", label: "Reversible object (latest_first)", parentKind: "object", fields: ["order", "parent"], exampleFixture: "full_coverage" },
   { id: "object.member.link", category: "object_member", label: "Link", parentKind: "object", fields: ["name", "target", "cardinality"], exampleFixture: "full_coverage" },
   { id: "object.member.ownedRows.cascade", category: "object_member", label: "Owned rows (cascade)", parentKind: "object", fields: ["name", "of", "max", "cascade"], exampleFixture: "full_coverage" },
   { id: "object.member.ownedRows.no_cascade", category: "object_member", label: "Owned rows (no cascade)", parentKind: "object", fields: ["name", "of", "max", "cascade"], exampleFixture: "full_coverage" },
   { id: "object.member.unique", category: "object_member", label: "Unique key", parentKind: "object", fields: ["fields"], exampleFixture: "full_coverage" },
-  { id: "object.member.lifecycle", category: "object_member", label: "Lifecycle states", parentKind: "object", fields: ["initial", "states", "transitions"], exampleFixture: "full_coverage" },
+  { id: "object.member.lifecycle", category: "object_member", label: "Lifecycle states", parentKind: "object", fields: ["initial", "states", "immutable", "transitions"], exampleFixture: "full_coverage" },
+  { id: "object.member.lifecycle.immutable", category: "object_member", label: "Lifecycle immutable states", parentKind: "lifecycle", fields: ["immutable"], exampleFixture: "full_coverage" },
   { id: "object.member.ledger.non_negative", category: "object_member", label: "Non-negative ledger", parentKind: "object", fields: ["id", "property", "unit", "negative"], exampleFixture: "full_coverage" },
   { id: "object.member.ledger.negative_allowed", category: "object_member", label: "Negative-allowed ledger", parentKind: "object", fields: ["id", "property", "unit", "negative"], exampleFixture: "full_coverage" },
   { id: "object.member.noOverlap.ungrouped", category: "object_member", label: "No-overlap constraint", parentKind: "object", fields: ["id", "start", "end"], exampleFixture: "full_coverage" },
@@ -70,13 +74,15 @@ export const CONSTRUCT_INVENTORY: readonly InventoryItem[] = [
   { id: "object.member.law.unconditional", category: "object_member", label: "Object law", parentKind: "object", fields: ["name", "alias", "body"], exampleFixture: "full_coverage" },
   { id: "object.member.law.conditional", category: "object_member", label: "Conditional object law", parentKind: "object", fields: ["name", "alias", "condition", "body"], exampleFixture: "full_coverage" },
 
+  { id: "property.modifier.nonBlank", category: "property_modifier", label: "Non-blank text constraint", parentKind: "property", fields: ["nonBlank"], exampleFixture: "full_coverage" },
+  { id: "property.modifier.createOnly", category: "property_modifier", label: "Create-only property", parentKind: "property", fields: ["createOnly"], exampleFixture: "full_coverage" },
   { id: "property.modifier.restricted", category: "property_modifier", label: "Restricted markings", parentKind: "property", fields: ["markings"], exampleFixture: "full_coverage" },
   { id: "property.modifier.protectedBy", category: "property_modifier", label: "Protected by marking", parentKind: "property", fields: ["protectedBy"], exampleFixture: "full_coverage" },
 
   { id: "type.bool", category: "type_variant", label: "Bool", fields: [], exampleFixture: "full_coverage" },
   { id: "type.date", category: "type_variant", label: "Date", fields: [], exampleFixture: "full_coverage" },
   { id: "type.instant", category: "type_variant", label: "Instant", fields: [], exampleFixture: "full_coverage" },
-  { id: "type.text", category: "type_variant", label: "Bounded Text", fields: ["maxBytes"], exampleFixture: "full_coverage" },
+  { id: "type.text", category: "type_variant", label: "Bounded Text", fields: ["maxBytes", "nonBlank"], exampleFixture: "full_coverage" },
   { id: "type.int", category: "type_variant", label: "Bounded Integer", fields: ["lo", "hi"], exampleFixture: "full_coverage" },
   { id: "type.namedInt", category: "type_variant", label: "Named Integer", fields: ["sign"], exampleFixture: "full_coverage" },
   { id: "type.decimal", category: "type_variant", label: "Bounded Decimal", fields: ["scale", "lo", "hi", "unit", "currencySource", "additivity"], exampleFixture: "full_coverage" },
@@ -85,6 +91,10 @@ export const CONSTRUCT_INVENTORY: readonly InventoryItem[] = [
   { id: "type.enum", category: "type_variant", label: "Enum", fields: ["values"], exampleFixture: "full_coverage" },
   { id: "type.option", category: "type_variant", label: "Optional (?)", fields: ["inner"], exampleFixture: "full_coverage" },
   { id: "type.propRef", category: "type_variant", label: "Property Type Reference", fields: ["object", "property"], exampleFixture: "full_coverage" },
+  { id: "type.through", category: "type_variant", label: "Virtual read-through property", fields: ["hops", "property"], exampleFixture: "full_coverage" },
+  { id: "type.snapshot", category: "type_variant", label: "Create-time snapshot property", fields: ["hops", "property"], exampleFixture: "full_coverage" },
+  { id: "type.derivedCount", category: "type_variant", label: "Derived count aggregate", fields: ["from", "via", "hi", "where"], exampleFixture: "full_coverage" },
+  { id: "type.derivedSum", category: "type_variant", label: "Derived sum aggregate", fields: ["from", "field", "via", "sumType", "where", "negateWhen"], exampleFixture: "full_coverage" },
 
   { id: "numeric.sign.any", category: "numeric_sign", label: "Signed numeric", fields: ["sign"], exampleFixture: "full_coverage" },
   { id: "numeric.sign.non_negative", category: "numeric_sign", label: "NonNegative numeric", fields: ["sign"], exampleFixture: "full_coverage" },
@@ -107,6 +117,7 @@ export const CONSTRUCT_INVENTORY: readonly InventoryItem[] = [
   { id: "action.binding.consumes", category: "binding_mode", label: "Consume affine/linear object", parentKind: "action", fields: ["name", "objectType"], exampleFixture: "full_coverage" },
   { id: "action.clause.access", category: "action_clause", label: "Action access override", parentKind: "action", fields: ["access"], exampleFixture: "full_coverage" },
   { id: "action.clause.confidential", category: "action_clause", label: "Confidential outcome markings", parentKind: "action", fields: ["confidentialOutcome"], exampleFixture: "full_coverage" },
+  { id: "action.clause.reverses", category: "action_clause", label: "Algebraic reversal clause", parentKind: "action", fields: ["target", "produced"], exampleFixture: "full_coverage" },
   { id: "action.clause.ownedRows", category: "action_clause", label: "Owned rows input binding", parentKind: "action", fields: ["binding", "collection", "inputKey"], exampleFixture: "full_coverage" },
   { id: "action.clause.input", category: "action_clause", label: "Typed action input", parentKind: "action", fields: ["name", "ty"], exampleFixture: "full_coverage" },
   { id: "action.clause.guard", category: "action_clause", label: "Require guard -> refusal", parentKind: "action", fields: ["condition", "refusal"], exampleFixture: "full_coverage" },
@@ -151,6 +162,7 @@ export const CONSTRUCT_INVENTORY: readonly InventoryItem[] = [
   { id: "labels.target.refusal", category: "label_target", label: "Refusal label", parentKind: "labels", fields: ["target", "translations"], exampleFixture: "full_coverage" },
 
   { id: "expr.bool", category: "expr_variant", label: "Boolean literal", fields: ["value"], exampleFixture: "full_coverage" },
+  { id: "expr.none", category: "expr_variant", label: "None literal", fields: [], exampleFixture: "full_coverage" },
   { id: "expr.int", category: "expr_variant", label: "Integer literal", fields: ["value"], exampleFixture: "full_coverage" },
   { id: "expr.decimal", category: "expr_variant", label: "Decimal literal", fields: ["value"], exampleFixture: "full_coverage" },
   { id: "expr.string", category: "expr_variant", label: "String literal", fields: ["value"], exampleFixture: "full_coverage" },
@@ -180,6 +192,7 @@ export const CONSTRUCT_INVENTORY: readonly InventoryItem[] = [
   { id: "expr.call.min", category: "builtin_call", label: "min(a, b)", fields: ["args"], exampleFixture: "full_coverage" },
   { id: "expr.call.max", category: "builtin_call", label: "max(a, b)", fields: ["args"], exampleFixture: "full_coverage" },
   { id: "expr.call.round", category: "builtin_call", label: "round(x)", fields: ["args"], exampleFixture: "full_coverage" },
+  { id: "expr.call.intervals_overlap", category: "builtin_call", label: "intervals_overlap(aStart, aEnd, bStart, bEnd)", fields: ["args"], exampleFixture: "full_coverage" },
 ]
 
 function walkType(ty: TypeNode, hit: Set<string>): void {
@@ -187,11 +200,28 @@ function walkType(ty: TypeNode, hit: Set<string>): void {
     case "bool":
     case "date":
     case "instant":
-    case "text":
     case "int":
     case "enum":
     case "propRef":
+    case "through":
+    case "snapshot":
       hit.add(`type.${ty.kind}`)
+      return
+    case "text":
+      hit.add("type.text")
+      if (ty.nonBlank === true) {
+        hit.add("property.modifier.nonBlank")
+      }
+      return
+    case "derivedCount":
+      hit.add("type.derivedCount")
+      if (ty.where !== undefined) walkExpr(ty.where, hit)
+      return
+    case "derivedSum":
+      hit.add("type.derivedSum")
+      walkType(ty.sumType, hit)
+      if (ty.where !== undefined) walkExpr(ty.where, hit)
+      if (ty.negateWhen !== undefined) walkExpr(ty.negateWhen, hit)
       return
     case "namedInt":
       hit.add("type.namedInt")
@@ -232,6 +262,7 @@ function walkType(ty: TypeNode, hit: Set<string>): void {
 function walkExpr(expr: ExprNode, hit: Set<string>): void {
   switch (expr.kind) {
     case "bool":
+    case "none":
     case "int":
     case "decimal":
     case "string":
@@ -285,9 +316,12 @@ export function collectInventoryCoverage(file: NornFile): ReadonlySet<string> {
         break
       case "object":
         hit.add(`object.consumption.${decl.consumption}`)
+        if (decl.immutable === true) hit.add("object.member.immutable")
+        if (decl.reversible !== undefined) hit.add(`object.member.reversible.${decl.reversible.order}`)
         for (const p of decl.properties) {
           hit.add("object.member.property")
           walkType(p.ty, hit)
+          if (p.createOnly === true) hit.add("property.modifier.createOnly")
           if (p.markings.length > 0) hit.add("property.modifier.restricted")
           if (p.protectedBy !== undefined) hit.add("property.modifier.protectedBy")
         }
@@ -299,7 +333,12 @@ export function collectInventoryCoverage(file: NornFile): ReadonlySet<string> {
           hit.add(o.cascade ? "object.member.ownedRows.cascade" : "object.member.ownedRows.no_cascade")
         }
         if (decl.unique.length > 0) hit.add("object.member.unique")
-        if (decl.lifecycle !== undefined) hit.add("object.member.lifecycle")
+        if (decl.lifecycle !== undefined) {
+          hit.add("object.member.lifecycle")
+          if (decl.lifecycle.immutable !== undefined && decl.lifecycle.immutable.length > 0) {
+            hit.add("object.member.lifecycle.immutable")
+          }
+        }
         for (const led of decl.ledgers) {
           hit.add(led.negative ? "object.member.ledger.negative_allowed" : "object.member.ledger.non_negative")
         }
@@ -315,6 +354,7 @@ export function collectInventoryCoverage(file: NornFile): ReadonlySet<string> {
       case "action":
         if (decl.access !== undefined) hit.add("action.clause.access")
         if (decl.confidentialOutcome.length > 0) hit.add("action.clause.confidential")
+        if (decl.reverses !== undefined) hit.add("action.clause.reverses")
         for (const b of decl.bindings) hit.add(`action.binding.${b.mode}`)
         if (decl.ownedRows.length > 0) hit.add("action.clause.ownedRows")
         for (const inp of decl.inputs) {

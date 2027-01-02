@@ -39,7 +39,7 @@ import type {
 } from "./ast.ts"
 import { emitTs, type EmittedTs } from "./emit_ts.ts"
 import { formatAst } from "./fmt.ts"
-import { canonicalJson, sha256Hex } from "./hash.ts"
+import { canonicalJson, hasLossyJsonNumber, sha256Hex } from "./hash.ts"
 import { lexWithMeta, RESERVED_EXPR_WORDS } from "./lexer.ts"
 import { parseNorn } from "./parser.ts"
 import { printIrToNorn } from "./print_ir.ts"
@@ -424,17 +424,17 @@ interface CompactCommandRecord {
 const ALLOWED_FIELDS_BY_NODE_KIND: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["domain", new Set(["namespace", "version", "scope", "access", "timezone"])],
   ["refusalEntry", new Set(["code", "category"])],
-  ["object", new Set(["name", "implements", "extends", "consumption", "markings"])],
-  ["property", new Set(["name", "ty", "markings", "protectedBy"])],
+  ["object", new Set(["name", "implements", "extends", "consumption", "immutable", "reversible", "markings"])],
+  ["property", new Set(["name", "ty", "createOnly", "markings", "protectedBy"])],
   ["link", new Set(["name", "target", "cardinality"])],
   ["ownedRow", new Set(["name", "of", "max", "cascade"])],
   ["uniqueKey", new Set(["fields"])],
-  ["lifecycle", new Set(["initial", "states"])],
+  ["lifecycle", new Set(["initial", "states", "immutable"])],
   ["transition", new Set(["from", "to", "by"])],
   ["ledger", new Set(["id", "property", "unit", "negative"])],
   ["noOverlap", new Set(["id", "start", "end", "groupBy"])],
   ["objectLaw", new Set(["name", "alias", "condition", "body"])],
-  ["action", new Set(["name", "access", "confidentialOutcome"])],
+  ["action", new Set(["name", "access", "confidentialOutcome", "reverses"])],
   ["actionBinding", new Set(["mode", "name", "objectType"])],
   ["actionOwnedRow", new Set(["binding", "collection", "inputKey"])],
   ["actionInput", new Set(["name", "ty"])],
@@ -1086,6 +1086,9 @@ function astToVisualDocument(ast: NornFile, gen: OpaqueIdGenerator, previous?: V
                 lifecycle: {
                   ...lifecycle,
                   states: canonicalizeLifecycleStates(lifecycle),
+                  ...(lifecycle.immutable !== undefined && lifecycle.immutable.length > 0
+                    ? { immutable: [...lifecycle.immutable] }
+                    : {}),
                   endings: [...lifecycle.endings],
                   nodeId: reconcileId(reuse, `${dk}:lifecycle`, gen),
                   transitions: lifecycle.transitions.map((t) => ({
@@ -1180,6 +1183,8 @@ export function visualDocumentToAst(doc: VisualDocument): NornFile {
           implements: [...decl.implements],
           ...(decl.extends !== undefined ? { extends: decl.extends } : {}),
           consumption: decl.consumption,
+          ...(decl.immutable === true ? { immutable: true } : {}),
+          ...(decl.reversible !== undefined ? { reversible: decl.reversible } : {}),
           markings: [...decl.markings],
           properties: decl.properties.map(({ nodeId: _id, ...rest }) => rest),
           links: decl.links.map(({ nodeId: _id, ...rest }) => rest),
@@ -1190,6 +1195,9 @@ export function visualDocumentToAst(doc: VisualDocument): NornFile {
                 lifecycle: {
                   initial: decl.lifecycle.initial,
                   states: [...canonicalizeLifecycleStates(decl.lifecycle)],
+                  ...(decl.lifecycle.immutable !== undefined && decl.lifecycle.immutable.length > 0
+                    ? { immutable: [...decl.lifecycle.immutable] }
+                    : {}),
                   transitions: decl.lifecycle.transitions.map(({ nodeId: _id, ...rest }) => rest),
                   endings: Array.isArray(decl.lifecycle.endings) ? [...decl.lifecycle.endings] : [],
                   span: decl.lifecycle.span,
@@ -1208,6 +1216,7 @@ export function visualDocumentToAst(doc: VisualDocument): NornFile {
           ...(decl.access !== undefined ? { access: decl.access } : {}),
           confidentialOutcome: [...decl.confidentialOutcome],
           bindings: decl.bindings.map(({ nodeId: _id, ...rest }) => rest),
+          ...(decl.reverses !== undefined ? { reverses: decl.reverses } : {}),
           ownedRows: decl.ownedRows.map(({ nodeId: _id, ...rest }) => rest),
           inputs: decl.inputs.map(({ nodeId: _id, ...rest }) => rest),
           requires: decl.requires.map(({ nodeId: _id, ...rest }) => rest),
@@ -1652,7 +1661,38 @@ function validateUnitSpec(raw: unknown): string | null {
   return `unsupported unit kind '${String(raw["kind"])}'`
 }
 
-function validateTypeNode(raw: unknown, depth = 0): string | null {
+interface TypeValidationOptions {
+  readonly allowPropertyOnly: boolean
+  readonly allowNonBlank: boolean
+}
+
+function validateReversibleNode(raw: unknown): string | null {
+  if (!isPlainRecord(raw)) return "reversible must be an object"
+  if (raw["order"] === "any") {
+    return assertAllowedKeys(raw, new Set(["order", "span"]), "reversible(any)")
+  }
+  if (raw["order"] === "latest_first") {
+    const keyErr = assertAllowedKeys(raw, new Set(["order", "parent", "span"]), "reversible(latest_first)")
+    if (keyErr !== null) return keyErr
+    return isNonEmptyString(raw["parent"]) ? null : "reversible latest_first requires non-empty string parent"
+  }
+  return `unsupported reversible order '${String(raw["order"])}'`
+}
+
+function validateActionReversesNode(raw: unknown): string | null {
+  if (!isPlainRecord(raw)) return "reverses must be an object"
+  const keyErr = assertAllowedKeys(raw, new Set(["target", "produced", "span"]), "action reverses")
+  if (keyErr !== null) return keyErr
+  return isNonEmptyString(raw["target"]) && isNonEmptyString(raw["produced"])
+    ? null
+    : "action reverses requires non-empty target and produced"
+}
+
+function validateTypeNode(
+  raw: unknown,
+  depth = 0,
+  opts: TypeValidationOptions = { allowPropertyOnly: true, allowNonBlank: true },
+): string | null {
   if (depth > 24) return "TypeNode exceeds maximum nesting depth"
   if (!isPlainRecord(raw) || typeof raw["kind"] !== "string") return "TypeNode must be an object with string kind"
   const kind = raw["kind"]
@@ -1721,8 +1761,14 @@ function validateTypeNode(raw: unknown, depth = 0): string | null {
       return null
     }
     case "text": {
-      const keyErr = assertAllowedKeys(raw, new Set(["kind", "maxBytes", "span"]), "text type")
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "maxBytes", "nonBlank", "span"]), "text type")
       if (keyErr !== null) return keyErr
+      if (raw["nonBlank"] !== undefined && typeof raw["nonBlank"] !== "boolean") {
+        return "text nonBlank must be a boolean"
+      }
+      if (raw["nonBlank"] === true && !opts.allowNonBlank) {
+        return "text nonBlank is only allowed on object properties"
+      }
       return isFiniteNumber(raw["maxBytes"]) && Number.isInteger(raw["maxBytes"]) && raw["maxBytes"] >= 1
         ? null
         : "text type requires positive integer maxBytes"
@@ -1737,7 +1783,7 @@ function validateTypeNode(raw: unknown, depth = 0): string | null {
     case "option": {
       const keyErr = assertAllowedKeys(raw, new Set(["kind", "inner", "span"]), "option type")
       if (keyErr !== null) return keyErr
-      return validateTypeNode(raw["inner"], depth + 1)
+      return validateTypeNode(raw["inner"], depth + 1, { allowPropertyOnly: false, allowNonBlank: opts.allowNonBlank })
     }
     case "link": {
       const keyErr = assertAllowedKeys(raw, new Set(["kind", "target", "cardinality", "span"]), "link type")
@@ -1755,6 +1801,58 @@ function validateTypeNode(raw: unknown, depth = 0): string | null {
         ? null
         : "propRef type requires non-empty object and property"
     }
+    case "through":
+    case "snapshot": {
+      if (!opts.allowPropertyOnly) return `${kind} type is only valid on top-level object properties`
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "hops", "property", "span"]), `${kind} type`)
+      if (keyErr !== null) return keyErr
+      if (!isNonEmptyStringArray(raw["hops"]) || raw["hops"].length < 1 || raw["hops"].length > 8) {
+        return `${kind} type requires 1 to 8 non-empty hop names`
+      }
+      return isNonEmptyString(raw["property"]) ? null : `${kind} type requires non-empty property`
+    }
+    case "derivedCount": {
+      if (!opts.allowPropertyOnly) return "derivedCount type is only valid on top-level object properties"
+      const keyErr = assertAllowedKeys(raw, new Set(["kind", "from", "via", "hi", "where", "span"]), "derivedCount type")
+      if (keyErr !== null) return keyErr
+      if (!isNonEmptyString(raw["from"]) || !isNonEmptyString(raw["via"])) {
+        return "derivedCount requires non-empty from and via"
+      }
+      if (
+        raw["hi"] !== undefined &&
+        (!isFiniteNumber(raw["hi"]) || !Number.isInteger(raw["hi"]) || raw["hi"] < 1)
+      ) {
+        return "derivedCount hi must be a positive integer"
+      }
+      if (raw["where"] !== undefined) {
+        const whereErr = validateExprNode(raw["where"], depth + 1)
+        if (whereErr !== null) return whereErr
+      }
+      return null
+    }
+    case "derivedSum": {
+      if (!opts.allowPropertyOnly) return "derivedSum type is only valid on top-level object properties"
+      const keyErr = assertAllowedKeys(
+        raw,
+        new Set(["kind", "from", "field", "via", "sumType", "where", "negateWhen", "span"]),
+        "derivedSum type",
+      )
+      if (keyErr !== null) return keyErr
+      if (!isNonEmptyString(raw["from"]) || !isNonEmptyString(raw["field"]) || !isNonEmptyString(raw["via"])) {
+        return "derivedSum requires non-empty from, field, and via"
+      }
+      const sumErr = validateTypeNode(raw["sumType"], depth + 1, { allowPropertyOnly: false, allowNonBlank: false })
+      if (sumErr !== null) return sumErr
+      if (raw["where"] !== undefined) {
+        const whereErr = validateExprNode(raw["where"], depth + 1)
+        if (whereErr !== null) return whereErr
+      }
+      if (raw["negateWhen"] !== undefined) {
+        const negErr = validateExprNode(raw["negateWhen"], depth + 1)
+        if (negErr !== null) return negErr
+      }
+      return null
+    }
     default:
       return `unsupported TypeNode kind '${kind}'`
   }
@@ -1770,6 +1868,8 @@ function validateExprNode(raw: unknown, depth = 0): string | null {
       if (keyErr !== null) return keyErr
       return typeof raw["value"] === "boolean" ? null : "bool expr requires boolean value"
     }
+    case "none":
+      return assertAllowedKeys(raw, new Set(["kind", "span"]), "none expr")
     case "int":
     case "decimal": {
       const keyErr = assertAllowedKeys(raw, new Set(["kind", "value", "span"]), `${kind} expr`)
@@ -1893,6 +1993,8 @@ const INSERT_DECL_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
       "implements",
       "extends",
       "consumption",
+      "immutable",
+      "reversible",
       "markings",
       "properties",
       "links",
@@ -1914,6 +2016,7 @@ const INSERT_DECL_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
       "access",
       "confidentialOutcome",
       "bindings",
+      "reverses",
       "ownedRows",
       "inputs",
       "requires",
@@ -1937,12 +2040,12 @@ const INSERT_DECL_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 
 const INSERT_CHILD_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["refusalEntry", new Set(["code", "category", "nodeId", "span"])],
-  ["property", new Set(["name", "ty", "markings", "protectedBy", "nodeId", "span"])],
+  ["property", new Set(["name", "ty", "createOnly", "markings", "protectedBy", "nodeId", "span"])],
   ["link", new Set(["name", "target", "cardinality", "nodeId", "span"])],
   ["ownedRow", new Set(["name", "of", "max", "cascade", "nodeId", "span"])],
   ["actionOwnedRow", new Set(["binding", "collection", "inputKey", "nodeId", "span"])],
   ["uniqueKey", new Set(["fields", "nodeId", "span"])],
-  ["lifecycle", new Set(["initial", "states", "transitions", "endings", "nodeId", "span"])],
+  ["lifecycle", new Set(["initial", "states", "immutable", "transitions", "endings", "nodeId", "span"])],
   ["transition", new Set(["from", "to", "by", "nodeId", "span"])],
   ["ledger", new Set(["id", "property", "unit", "negative", "nodeId", "span"])],
   ["noOverlap", new Set(["id", "start", "end", "groupBy", "nodeId", "span"])],
@@ -2001,6 +2104,13 @@ function validateInsertNode(
       if (raw["extends"] !== undefined && !isNonEmptyString(raw["extends"])) {
         return { ok: false, error: "object.extends must be a non-empty string when present" }
       }
+      if (raw["immutable"] !== undefined && typeof raw["immutable"] !== "boolean") {
+        return { ok: false, error: "object.immutable must be a boolean when present" }
+      }
+      if (raw["reversible"] !== undefined) {
+        const revErr = validateReversibleNode(raw["reversible"])
+        if (revErr !== null) return { ok: false, error: revErr }
+      }
       if (!isNonEmptyStringArray(raw["implements"]) || !isNonEmptyStringArray(raw["markings"])) {
         return { ok: false, error: "object declaration requires non-empty string arrays 'implements' and 'markings'" }
       }
@@ -2027,6 +2137,9 @@ function validateInsertNode(
         ) {
           return { ok: false, error: "object lifecycle requires states, initial, and transitions" }
         }
+        if (lc["immutable"] !== undefined && !isNonEmptyStringArray(lc["immutable"])) {
+          return { ok: false, error: "object lifecycle immutable must be an array of non-empty strings" }
+        }
         if (lc["endings"] !== undefined && (!Array.isArray(lc["endings"]) || lc["endings"].length > 0)) {
           return { ok: false, error: "object lifecycle endings must be omitted or an empty array" }
         }
@@ -2047,6 +2160,10 @@ function validateInsertNode(
       }
       if (raw["access"] !== undefined && !isNonEmptyString(raw["access"])) {
         return { ok: false, error: "action.access must be a non-empty string when present" }
+      }
+      if (raw["reverses"] !== undefined) {
+        const revErr = validateActionReversesNode(raw["reverses"])
+        if (revErr !== null) return { ok: false, error: revErr }
       }
       if (!isNonEmptyStringArray(raw["confidentialOutcome"])) {
         return { ok: false, error: "action declaration requires non-empty string array 'confidentialOutcome'" }
@@ -2182,11 +2299,28 @@ function validateInsertNode(
     if (!isNonEmptyString(raw["name"]) || !isNonEmptyStringArray(raw["markings"])) {
       return { ok: false, error: "property requires non-empty string name and markings array" }
     }
+    if (raw["createOnly"] !== undefined && typeof raw["createOnly"] !== "boolean") {
+      return { ok: false, error: "property.createOnly must be a boolean when present" }
+    }
     if (raw["protectedBy"] !== undefined && !isNonEmptyString(raw["protectedBy"])) {
       return { ok: false, error: "property.protectedBy must be a non-empty string when present" }
     }
-    const tyErr = validateTypeNode(raw["ty"])
+    const tyErr = validateTypeNode(raw["ty"], 0, { allowPropertyOnly: true, allowNonBlank: true })
     if (tyErr !== null) return { ok: false, error: tyErr }
+    const tyKind = isPlainRecord(raw["ty"]) ? raw["ty"]["kind"] : undefined
+    if (tyKind === "through") {
+      if (raw["createOnly"] === true) {
+        return { ok: false, error: "'createOnly' is not valid on 'through' properties" }
+      }
+      if (raw["markings"].length > 0 || raw["protectedBy"] !== undefined) {
+        return { ok: false, error: "'through' properties cannot declare markings or protectedBy" }
+      }
+    } else if (
+      (tyKind === "snapshot" || tyKind === "derivedCount" || tyKind === "derivedSum") &&
+      raw["createOnly"] === true
+    ) {
+      return { ok: false, error: `'createOnly' is not valid on '${tyKind}' properties` }
+    }
     return { ok: true }
   }
   if (collection === "links") {
@@ -2288,7 +2422,7 @@ function validateInsertNode(
     if (!isNonEmptyString(raw["name"])) {
       return { ok: false, error: "action input requires non-empty name" }
     }
-    const tyErr = validateTypeNode(raw["ty"])
+    const tyErr = validateTypeNode(raw["ty"], 0, { allowPropertyOnly: false, allowNonBlank: false })
     if (tyErr !== null) return { ok: false, error: tyErr }
     return { ok: true }
   }
@@ -2470,6 +2604,12 @@ function withFreshIds<T extends Record<string, unknown>>(raw: T, gen: OpaqueIdGe
       isPlainRecord(t) ? { ...t, span: t["span"] ?? ZERO_SPAN } : t,
     )
   }
+  if (isPlainRecord(base["reversible"])) {
+    base["reversible"] = { ...base["reversible"], span: base["reversible"]["span"] ?? ZERO_SPAN }
+  }
+  if (isPlainRecord(base["reverses"])) {
+    base["reverses"] = { ...base["reverses"], span: base["reverses"]["span"] ?? ZERO_SPAN }
+  }
   for (const astKey of ["ty", "condition", "body", "value", "amount", "only", "expr"] as const) {
     if (isPlainRecord(base[astKey])) {
       base[astKey] = attachAstSpansDeep(base[astKey])
@@ -2520,7 +2660,7 @@ function parseSnippetExpr(exprSource: string): ExprNode {
   return act.sets[0]!.value
 }
 
-function parseSnippetType(typeSource: string): TypeNode {
+function parseSnippetType(typeSource: string, allowPropertyOnly = true): TypeNode {
   if (/[\r\n]/.test(typeSource)) {
     throw new Error("type snippet must be single-line")
   }
@@ -2548,8 +2688,14 @@ function parseSnippetType(typeSource: string): TypeNode {
     throw new Error(`invalid type '${typeSource}'`)
   }
   const prop = obj.properties[0]!
-  if (prop.markings.length !== 0 || prop.protectedBy !== undefined) {
-    throw new Error("type snippet must not include property modifiers; edit markings or protectedBy fields directly")
+  if (prop.markings.length !== 0 || prop.protectedBy !== undefined || prop.createOnly === true) {
+    throw new Error("type snippet must not include property modifiers; edit createOnly, markings, or protectedBy fields directly")
+  }
+  if (!allowPropertyOnly) {
+    const tyErr = validateTypeNode(prop.ty, 0, { allowPropertyOnly: false, allowNonBlank: false })
+    if (tyErr !== null) {
+      throw new Error(tyErr)
+    }
   }
   return prop.ty
 }
@@ -2713,6 +2859,23 @@ function validateEditableFieldValue(nodeKind: string, fieldPath: string, value: 
     case "roleGrant.runAll":
       return typeof value === "boolean" ? null : `${nodeKind}.${fieldPath} must be a boolean`
 
+    case "object.immutable":
+    case "property.createOnly":
+      return value === undefined || value === null || typeof value === "boolean"
+        ? null
+        : `${nodeKind}.${fieldPath} must be a boolean or null`
+
+    case "object.reversible":
+      return value === undefined || value === null ? null : validateReversibleNode(value)
+
+    case "action.reverses":
+      return value === undefined || value === null ? null : validateActionReversesNode(value)
+
+    case "lifecycle.immutable":
+      return value === undefined || value === null || isNonEmptyStringArray(value)
+        ? null
+        : "lifecycle.immutable must be an array of non-empty strings or null"
+
     case "ownedRow.max":
       return isFiniteNumber(value) && Number.isInteger(value) && value >= 1 ? null : "ownedRow.max must be a positive integer"
 
@@ -2757,8 +2920,10 @@ function validateEditableFieldValue(nodeKind: string, fieldPath: string, value: 
       return isTranslationsArray(value) ? null : "labelEntry.translations must be an array of { locale, text } entries"
 
     case "property.ty":
+      return typeof value === "string" ? null : validateTypeNode(value, 0, { allowPropertyOnly: true, allowNonBlank: true })
+
     case "actionInput.ty":
-      return typeof value === "string" ? null : validateTypeNode(value)
+      return typeof value === "string" ? null : validateTypeNode(value, 0, { allowPropertyOnly: false, allowNonBlank: false })
 
     case "guard.condition":
     case "write.value":
@@ -2802,7 +2967,9 @@ function updateRecordField<T extends Record<string, unknown>>(
   if (value === undefined || value === null) {
     delete next[fieldPath]
   } else if (fieldPath === "ty" && typeof value === "string") {
-    next[fieldPath] = parseSnippetType(value)
+    next[fieldPath] = parseSnippetType(value, nodeKind === "property")
+  } else if (fieldPath === "reversible" || fieldPath === "reverses") {
+    next[fieldPath] = { ...(cloneSafe(value) as Record<string, unknown>), span: ZERO_SPAN }
   } else if (
     (fieldPath === "value" || fieldPath === "condition" || fieldPath === "body" || fieldPath === "amount" || fieldPath === "only") &&
     typeof value === "string"
@@ -2826,6 +2993,24 @@ function updateRecordField<T extends Record<string, unknown>>(
     next[fieldPath] = attachAstSpansDeep(cloneSafe(value))
   } else {
     next[fieldPath] = cloneSafe(value)
+  }
+  if (nodeKind === "property") {
+    const nextTy = isPlainRecord(next["ty"]) ? next["ty"] : undefined
+    const nextTyKind = nextTy !== undefined && typeof nextTy["kind"] === "string" ? nextTy["kind"] : undefined
+    const nextMarkings = Array.isArray(next["markings"]) ? next["markings"] : []
+    if (nextTyKind === "through") {
+      if (next["createOnly"] === true) {
+        return { ok: false, error: "'createOnly' is not valid on 'through' properties" }
+      }
+      if (nextMarkings.length > 0 || next["protectedBy"] !== undefined) {
+        return { ok: false, error: "'through' properties cannot declare markings or protectedBy" }
+      }
+    } else if (
+      (nextTyKind === "snapshot" || nextTyKind === "derivedCount" || nextTyKind === "derivedSum") &&
+      next["createOnly"] === true
+    ) {
+      return { ok: false, error: `'createOnly' is not valid on '${nextTyKind}' properties` }
+    }
   }
   if (nodeKind === "roleGrant") {
     if (fieldPath === "runAll") {
@@ -3691,6 +3876,11 @@ export class VisualBuilderSession {
         }
 
         try {
+          if (hasLossyJsonNumber(compiled.rawArtifactsJson)) {
+            throw new Error(
+              "compiled IR contains numeric values outside exact IEEE-754 precision and cannot be safely reverse-imported via JSON.parse",
+            )
+          }
           const printed = printIrToNorn(compiled.artifacts)
           const ast = parseNorn(printed, this.draft.file)
           const nextDraft = normalizeDocument(astToVisualDocument(ast, this.idGen, this.draft))
