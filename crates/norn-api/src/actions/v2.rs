@@ -26,7 +26,6 @@ use norn_kernel::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::MAX_ACTION_BODY_BYTES;
 use crate::host::DevHost;
@@ -100,7 +99,6 @@ pub struct Mount {
     scenario: Option<Arc<native::ScenarioActions>>,
     derived: Option<DerivedMount>,
     key: Option<SigningKey>,
-    receipt_key: Option<zeroize::Zeroizing<[u8; 32]>>,
 }
 
 pub(crate) fn entropy(bytes: &mut [u8]) -> Result<(), norn_cell::CellError> {
@@ -108,14 +106,28 @@ pub(crate) fn entropy(bytes: &mut [u8]) -> Result<(), norn_cell::CellError> {
 }
 
 pub(crate) fn bind_receipt_key<E: SqlEngine>(host: &DevHost<E>) -> Result<(), Refusal> {
-    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let key = host
         .cell()?
         .owner()
         .receipt_handle_key(|bytes| entropy(bytes))
         .map_err(Refusal::host)?;
-    mount.receipt_key = Some(key);
+    let _first = host.receipt_key.set(key);
     Ok(())
+}
+
+pub(crate) fn receipt_key<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<&[u8; 32], crate::refusal::Refusal> {
+    use crate::refusal::Refusal;
+    if host.receipt_key.get().is_none() {
+        let mut key = zeroize::Zeroizing::new([0_u8; 32]);
+        entropy(&mut *key).map_err(Refusal::host)?;
+        let _first = host.receipt_key.set(key);
+    }
+    host.receipt_key
+        .get()
+        .map(|key| &**key)
+        .ok_or_else(|| Refusal::host("the receipt key is missing"))
 }
 
 impl Mount {
@@ -133,13 +145,6 @@ impl Mount {
         {
             self.scenario = None;
         }
-    }
-
-    pub(crate) fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
-        if let Some(key) = &self.receipt_key {
-            return Ok(key.clone());
-        }
-        Ok(zeroize::Zeroizing::new(handle_key(&self.key()?)))
     }
 
     fn key(&mut self) -> Result<SigningKey, String> {
@@ -733,14 +738,6 @@ struct Body {
     seen: Option<BTreeMap<String, String>>,
     #[serde(default)]
     outcome: Option<crate::actions::confidential::OutcomeChoice>,
-}
-
-fn handle_key(key: &SigningKey) -> [u8; 32] {
-    Sha256::new()
-        .chain_update(b"norn.v2.receipt-handle/1\0")
-        .chain_update(key.as_bytes())
-        .finalize()
-        .into()
 }
 
 fn scope_wire_from_cell(scope: &CellScope) -> BTreeMap<String, String> {

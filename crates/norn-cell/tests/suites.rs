@@ -41,6 +41,9 @@ mod read_envelope;
 #[path = "required_links.rs"]
 mod required_links;
 #[cfg(feature = "native")]
+#[cfg(test)]
+mod snapshots;
+#[cfg(feature = "native")]
 #[path = "sod_typed_paths.rs"]
 mod sod_typed_paths;
 #[cfg(not(target_arch = "wasm32"))]

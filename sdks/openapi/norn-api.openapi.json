@@ -175,6 +175,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -482,6 +492,16 @@
           },
           "403": {
             "description": "Scope or authority denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.",
             "content": {
               "application/json": {
                 "schema": {
@@ -865,6 +885,16 @@
           },
           "501": {
             "description": "Views are unavailable on this host.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1264,7 +1294,7 @@
             }
           },
           "503": {
-            "description": "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.",
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and a page is never returned in part. `object.snapshot_unavailable`: the engine cannot pin one snapshot for the read; the shipped engines do not return it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1399,7 +1429,7 @@
             }
           },
           "503": {
-            "description": "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.",
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and a page is never returned in part. `object.snapshot_unavailable`: the engine cannot pin one snapshot for the read; the shipped engines do not return it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1502,6 +1532,16 @@
           },
           "409": {
             "description": "Snapshot moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1795,6 +1835,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the views took too long to read together, and none is opened in part.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1945,6 +1995,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2022,6 +2082,16 @@
           },
           "403": {
             "description": "Read denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2156,6 +2226,16 @@
           },
           "501": {
             "description": "Views are unavailable on this host.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.",
             "content": {
               "application/json": {
                 "schema": {

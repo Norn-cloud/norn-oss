@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use http::StatusCode;
-use norn_cell::SignInsEnded;
 use norn_cell::engine::SqlEngine;
+use norn_cell::{HostReader, HostStore, SignInsEnded};
 
 use super::ActionCell;
 use super::door::stated;
@@ -24,6 +24,25 @@ pub(super) struct SignIns(Mutex<Option<Known>>);
 impl Known {
     fn epoch_of(&self, person: &str) -> u64 {
         self.epochs.get(person).copied().unwrap_or_default()
+    }
+
+    fn follow<E: SqlEngine>(mut self, reader: &HostReader<'_, E>) -> Result<Self, Refusal> {
+        let head = reader.ledger_head().map_err(Refusal::host)?;
+        if head < self.through {
+            self = Self::default();
+        }
+        if head > self.through {
+            let ended = reader
+                .sign_ins_ended_after(self.through)
+                .map_err(Refusal::host)?;
+            for (seq, ended) in ended {
+                let epoch = self.epochs.entry(ended.person).or_default();
+                *epoch = (*epoch).max(ended.revocation_epoch);
+                self.newest = self.newest.max(seq);
+            }
+            self.through = head;
+        }
+        Ok(self)
     }
 }
 
@@ -51,23 +70,10 @@ impl SignIns {
         read: impl FnOnce(&Known) -> T,
     ) -> Result<T, Refusal> {
         let mut kept = self.kept();
-        let mut known = kept.take().unwrap_or_default();
-        let reader = cell.owner().read();
-        let head = reader.ledger_head().map_err(Refusal::host)?;
-        if head < known.through {
-            known = Known::default();
-        }
-        if head > known.through {
-            let ended = reader
-                .sign_ins_ended_after(known.through)
-                .map_err(Refusal::host)?;
-            for (seq, ended) in ended {
-                let epoch = known.epochs.entry(ended.person).or_default();
-                *epoch = (*epoch).max(ended.revocation_epoch);
-                known.newest = known.newest.max(seq);
-            }
-            known.through = head;
-        }
+        let known = kept
+            .take()
+            .unwrap_or_default()
+            .follow(&cell.owner().read())?;
         Ok(read(kept.insert(known)))
     }
 
@@ -79,12 +85,22 @@ impl SignIns {
         self.known(cell, |known| known.epoch_of(person))
     }
 
-    pub(super) fn admit<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
+    pub(super) fn ready<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
+        asking(|_who| {
+            if self.kept().is_some() {
+                return Ok(());
+            }
+            self.known(cell, |_known| ())
+        })
+        .unwrap_or(Ok(()))
+    }
+
+    pub(super) fn admit<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
         asking(|who| {
             for person in who.answers_for() {
                 let epoch = match self.kept_epoch(person) {
                     Some(epoch) => epoch,
-                    None => self.revocation_epoch(cell, person)?,
+                    None => Known::default().follow(&store.read())?.epoch_of(person),
                 };
                 if !who.outlives(epoch) {
                     return Err(sign_in_ended());

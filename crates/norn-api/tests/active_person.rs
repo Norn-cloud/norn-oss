@@ -868,10 +868,11 @@ fn access_that_ends_during_a_read_never_shows_what_was_saved_with_its_end() -> R
     let batch = writes(demo_scope().key(), time, rows);
     filled(&full, &documents()?, &batch)?;
     let reader = person("reader");
-    for listed in [false, true] {
+    for (listed, beside) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut told = BTreeSet::new();
         for step in 0..64 {
-            let stored = directory.path().join(format!("{listed}-{step}.sqlite"));
+            let name = format!("{listed}-{beside}-{step}.sqlite");
+            let stored = directory.path().join(name);
             CellRuntime::backup_file(&full, &stored).map_err(|refusal| refusal.message)?;
             let runtime = opened(&stored, &[])?;
             let access = EndedDuring {
@@ -882,12 +883,17 @@ fn access_that_ends_during_a_read_never_shows_what_was_saved_with_its_end() -> R
             };
             let (host, scope, who) = (runtime.host(), demo_query(), Some(reader.user_id.as_str()));
             let answer = with_actor(Some(&reader), || {
+                let reads = if beside {
+                    host.reads()
+                } else {
+                    host.reads_with_writes()
+                };
                 if listed {
                     let query = ObjectQueryParams::default();
-                    get_object_query(host, &scope, who, "sample.Card", &query, &access)
+                    get_object_query(&reads, &scope, who, "sample.Card", &query, &access)
                         .map(|page| json!(page.records))
                 } else {
-                    get_queried_object(host, &scope, who, "sample.Card", "c1", &access)
+                    get_queried_object(&reads, &scope, who, "sample.Card", "c1", &access)
                         .map(|record| json!([record.as_inner()]))
                 }
             });
@@ -915,6 +921,10 @@ fn access_that_ends_during_a_read_never_shows_what_was_saved_with_its_end() -> R
                 .map(|(ended, answer)| (*ended, (*answer).to_owned()))
                 .collect()
         };
+        if beside {
+            assert_eq!(told, answers(&[(false, "before"), (true, "before")]));
+            continue;
+        }
         let met = answers(&[(false, "before"), (true, "authz.no_active_access")]);
         assert!(met.is_subset(&told), "{told:?}");
         let mut allowed = met;

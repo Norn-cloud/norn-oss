@@ -129,7 +129,15 @@ fn answer(
     let actor = LocalActor::new(READER, roles);
     let page = with_actor(Some(&actor), || {
         let (host, reader, access) = (&runtime.host, Some(READER), &PolicyObjectAccess);
-        activity_within(host, &scope, reader, params, access, versions, answers)
+        activity_within(
+            &host.reads(),
+            &scope,
+            reader,
+            params,
+            access,
+            versions,
+            answers,
+        )
     });
     Ok(match page {
         Ok(page) => Ok(serde_json::to_value(&page)?),
