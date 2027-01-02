@@ -706,6 +706,7 @@ where
             });
     }
     admitted_clauses.register_receipt_writes(&mut action_writes);
+    let link_sources = admitted_clauses.link_sources();
     agg_rev::check_catalog_consistency(catalog, policy)?;
     let kernel_effects = agg_rev::register_kernel_writes(
         catalog,
@@ -713,11 +714,11 @@ where
         labels,
         decl.reverses.as_ref(),
         &bound,
+        &link_sources,
         &mut action_writes,
     );
     let links = shape(raw, &bound, catalog, policy)?;
     let flow = (&action_writes, &links);
-    let link_sources = admitted_clauses.link_sources();
     let row_owners = owned::parents(raw);
     let governed: Vec<_> = bound
         .iter()
@@ -1190,7 +1191,7 @@ where
         }
         for row_key in &touched_rows {
             if let Some(after_vals) = pending.get(row_key) {
-                for row in bound.iter().filter(|b| b.key == *row_key) {
+                for row in bound.iter().filter(|b| policy.may_be_one(&b.key, row_key)) {
                     gate.judged(row);
                     gate.check(
                         &row.name,
@@ -1201,7 +1202,10 @@ where
             }
         }
         let mut framed = framed;
-        framed.retain(|(key, _)| !touched_rows.contains(key));
+        framed.retain(|(key, _)| {
+            let mut touched = touched_rows.iter();
+            !touched.any(|row| policy.may_be_one(row, key))
+        });
         policy.check_fields(catalog, &pending, |key, id, value| {
             let unwritten = !owned.rows.iter().any(|row| row.key == *key)
                 && written_props

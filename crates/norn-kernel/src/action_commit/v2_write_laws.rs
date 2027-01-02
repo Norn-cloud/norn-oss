@@ -114,7 +114,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     ) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
         let sources: BTreeSet<_> = self.links.iter().map(|link| &link.key.source).collect();
         let written = bound.into_iter().filter(|row| {
-            self.pending.contains_key(&row.key) || BTreeSet::contains(&sources, &row.key)
+            let mut pending = self.pending.keys();
+            self.pending.contains_key(&row.key)
+                || pending.any(|held| self.policy.may_be_one(held, &row.key))
+                || BTreeSet::contains(&sources, &row.key)
         });
         let mut laws = Vec::new();
         for (row, alias, rule) in self.written_laws(written)? {

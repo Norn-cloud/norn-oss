@@ -327,7 +327,7 @@ fn base_reversible_latest_first(rev_prop_markings: &[&str]) -> Vec<ArtifactEnvel
                     {
                         "id": "prev_entry",
                         "target": "acme.Entry",
-                        "cardinality": { "from": "one", "to": "one" }
+                        "cardinality": { "from": "many", "to": "one" }
                     }
                 ]
             },

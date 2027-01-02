@@ -2,7 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
 use norn_authoring::{EnvelopeOptions, v2};
-use norn_cell::{Model, StoreOptions};
+use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
+use norn_cell::{
+    InstalledDefinitionInput, Model, StoreOptions, function_command_record_type,
+    kernel_record_types_recording_claim_deltas,
+};
 use norn_checker::{DiagnosticSeverity, EntityArtifactSetContext, check_artifact_set};
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::v2_exec::V2Policy;
@@ -13,7 +17,52 @@ use norn_kernel::{
 use norn_testkit::finite::check_property;
 use serde_json::{Value, from_value, json};
 
-use super::review_journey::{Cell, ResultOf, call, installable};
+use super::review_journey::{Cell, Installable, ResultOf, call};
+
+fn installable(mut docs: Vec<Value>) -> ResultOf<Installable> {
+    let mut objects = kernel_record_types_recording_claim_deltas();
+    objects.push(function_command_record_type());
+    for object in docs
+        .iter()
+        .filter_map(|doc| doc.pointer("/payload/objectType"))
+    {
+        objects.push(from_value(object.clone())?);
+    }
+    docs.push(json!({"irVersion":"0.1","artifactId":"core.Document.entity","kind":"entity","namespace":"core",
+        "name":"Document","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],
+        "provenance":{"source":"system"},"payload":{"entityVersion":"2.0","interface":{"name":"core.Document"}}}));
+    let interfaces = docs
+        .iter()
+        .filter_map(|doc| doc.pointer("/payload/interface"))
+        .cloned()
+        .map(from_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    let artifacts: Vec<ArtifactEnvelope> = from_value(json!(docs))?;
+    let stated = StatedMarkings::of_artifacts(&artifacts)?;
+    let snapshot = ModelDefinitionSnapshot {
+        object_types: objects,
+        property_types: Vec::new(),
+        interfaces,
+        binding_indexes: Vec::new(),
+        law_artifacts: Vec::new(),
+        setting_artifacts: Vec::new(),
+        membership: None,
+        derived_aggregates: Vec::new(),
+        reversals: Vec::new(),
+    };
+    let model = Model::from_snapshot(&snapshot, &stated)?.with_governing_laws(&artifacts)?;
+    let input = InstalledDefinitionInput {
+        canonical_set: String::from_utf8(RuntimeValue::from_json(json!(docs))?.canonical_json()?)?,
+        registry: vec![],
+        receipt_sha256: "agg-rev-fixture".into(),
+        admission_receipt: None,
+        readmission: None,
+        diff: json!({}),
+        installed_at: 1,
+        layout: None,
+    };
+    Ok((model, artifacts, input))
+}
 
 fn map_err<T, E: Debug>(res: Result<T, E>) -> Result<T, String> {
     res.map_err(|err| format!("{err:?}"))
@@ -137,7 +186,7 @@ export const Bucket = Norn.object(app, {
     active_count: T.derivedCount({
       from: "vault.Posting",
       via: "bucket",
-      where: (row) => !row.reversed && !row.is_reversal,
+      where: (row) => !row.reversed && !row.is_reversal && row.tag === "ok",
       hi: 10000,
     }),
     balance: T.derivedSum({
@@ -160,6 +209,7 @@ export const Posting = Norn.object(app, {
   implements: ["core.Document"],
   reversible: { order: "latest_first", parent: "bucket" },
   properties: {
+    tag: T.text({ maxBytes: 32 }),
     amount: T.decimal({
       scale: 2,
       lo: "0.01",
@@ -186,7 +236,7 @@ export const post = Norn.action(app, {
   produces: { posting: Posting },
   input: { amount: T.decimal({ scale: 2, lo: "0.01", hi: "10000.00" }) },
   decide: (ctx) => ({
-    write: { posting: { amount: ctx.input.amount, bucket: ctx.bucket } },
+    write: { posting: { tag: "ok", amount: ctx.input.amount, bucket: ctx.bucket } },
   }),
 })
 export const undo = Norn.action(app, {
@@ -195,7 +245,7 @@ export const undo = Norn.action(app, {
   produces: { rev: Posting },
   reverses: { target: "orig", produced: "rev" },
   decide: (ctx) => ({
-    write: { rev: { amount: ctx.orig.amount, bucket: ctx.bucket } },
+    write: { rev: { tag: "ok", amount: ctx.orig.amount, bucket: ctx.bucket } },
   }),
 })
 export const ops = Norn.access(app, { id: "ops", grants: { clerk: [open_bucket, post, undo] } })"#;
@@ -215,7 +265,7 @@ export const Bucket = Norn.object(app, {
     active_count: T.derivedCount({
       from: "vault.Posting",
       via: "bucket",
-      where: (row) => !row.is_reversal,
+      where: (row) => !row.is_reversal && row.tag === "ok",
       hi: 10000,
     }),
     balance: T.derivedSum({
@@ -238,6 +288,7 @@ export const Posting = Norn.object(app, {
   implements: ["core.Document"],
   reversible: { order: "latest_first", parent: "bucket" },
   properties: {
+    tag: T.text({ maxBytes: 32 }),
     amount: T.decimal({
       scale: 2,
       lo: "0.01",
@@ -264,7 +315,7 @@ export const post = Norn.action(app, {
   produces: { posting: Posting },
   input: { amount: T.decimal({ scale: 2, lo: "0.01", hi: "10000.00" }) },
   decide: (ctx) => ({
-    write: { posting: { amount: ctx.input.amount, bucket: ctx.bucket } },
+    write: { posting: { tag: "ok", amount: ctx.input.amount, bucket: ctx.bucket } },
   }),
 })
 export const undo = Norn.action(app, {
@@ -273,7 +324,7 @@ export const undo = Norn.action(app, {
   produces: { rev: Posting },
   reverses: { target: "orig", produced: "rev" },
   decide: (ctx) => ({
-    write: { rev: { amount: ctx.orig.amount, bucket: ctx.bucket } },
+    write: { rev: { tag: "ok", amount: ctx.orig.amount, bucket: ctx.bucket } },
   }),
 })
 export const ops = Norn.access(app, { id: "ops", grants: { clerk: [open_bucket, post, undo] } })"#;
@@ -517,5 +568,99 @@ fn derived_aggregates_and_latest_first_reversals_execute_and_guard_migrations() 
     check_property([0_u8, 1, 2, 3], |case| {
         let res = run_runtime_case(case);
         assert!(res.is_ok(), "{res:?}");
+    });
+}
+
+fn posts_stay_within_the_law_of_their_bucket(small: bool) -> Result<(), String> {
+    let source = LEDGER_V1
+        .replacen(
+            "export const Posting",
+            r#"export const Small = Norn.object(app, {
+  name: "Small",
+  extends: Bucket,
+  implements: ["core.Document"],
+  properties: {},
+})
+export const Posting"#,
+            1,
+        )
+        .replacen(
+            "  implements: [\"core.Document\"],\n",
+            "  implements: [\"core.Document\"],\n  invariants: { one_posting: (row) => row.active_count <= 1 },\n",
+            1,
+        )
+        .replacen(
+            "export const post =",
+            r#"export const open_small = Norn.action(app, {
+  id: "open_small",
+  produces: { bucket: Small },
+  input: { currency: T.enum(["USD", "EUR"]) },
+  decide: (ctx) => ({
+    write: { bucket: { currency: ctx.input.currency } },
+  }),
+})
+export const post ="#,
+            1,
+        )
+        .replacen("[open_bucket,", "[open_bucket, open_small,", 1);
+    let (docs, _) = map_err(compile_and_check(&source))?;
+    let (model, artifacts, install) = map_err(installable(docs))?;
+    let policy = map_err(V2Policy::from_artifacts(&artifacts))?;
+    let dir = map_err(tempfile::tempdir())?;
+    let mut cell = map_err(Cell::open(
+        &dir.path().join("cell.db"),
+        model.clone(),
+        StoreOptions::default(),
+        "example/dev",
+        |_| RuntimeObject::new(),
+    ))?;
+    map_err(cell.install_definitions(model.clone(), install, Some(0)))?;
+    cell.advance_to(LogicalTime::from_millis(100));
+    let auth = OpenPolicy {
+        policy,
+        reveal: BTreeSet::new(),
+    };
+    let mut h = Harness {
+        cell,
+        model,
+        auth,
+        artifacts,
+    };
+    let (open, kind) = if small {
+        ("vault.open_small.action", "vault.Small")
+    } else {
+        ("vault.open_bucket.action", "vault.Bucket")
+    };
+    let opened = h.run_action(
+        open,
+        "open",
+        &ids(&[("bucket", "b1")]),
+        &json!({ "currency": "USD" }),
+    )?;
+    assert!(opened.is_ok(), "{small} {opened:?}");
+    for (event, fits) in [("e1", true), ("e2", false)] {
+        let posted = h.run_action(
+            "vault.post.action",
+            event,
+            &ids(&[("bucket", "b1"), ("posting", event)]),
+            &json!({ "amount": "1.00" }),
+        )?;
+        assert_eq!(posted.is_ok(), fits, "small {small} {event} {posted:?}");
+        let held = map_err(h.cell.load(&FactKey::new(kind, "b1")))?;
+        let held = some(held.values, "bucket")?;
+        assert_eq!(
+            held.get("active_count"),
+            Some(&RuntimeValue::from(1_i64)),
+            "small {small} {event}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_total_the_kernel_keeps_is_held_to_the_law_of_its_record() {
+    check_property([false, true], |small| {
+        let found = posts_stay_within_the_law_of_their_bucket(small);
+        assert!(found.is_ok(), "{small} {found:?}");
     });
 }

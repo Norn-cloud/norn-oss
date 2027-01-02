@@ -187,13 +187,15 @@ fn parse_base_object(
     let ext = payload
         .get("extensions")
         .and_then(|ext| ext.get(EXTENSION_KEY));
-    let derived_aggregates: Vec<norn_ir::v2::DerivedAggregate> = ext
-        .and_then(|e| e.get("derivedAggregates"))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
-    let reversal: Option<norn_ir::v2::ReversalSpec> = ext
-        .and_then(|e| e.get("reversal"))
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let derived_aggregates: Vec<norn_ir::v2::DerivedAggregate> =
+        match ext.and_then(|e| e.get("derivedAggregates")) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => serde_json::from_value(v.clone()).ok()?,
+        };
+    let reversal: Option<norn_ir::v2::ReversalSpec> = match ext.and_then(|e| e.get("reversal")) {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).ok()?),
+    };
     let v2_obj = ext.and_then(|ext| ext.get("object"));
     if let Some(v2) = v2_obj {
         if v2.get("invariants").is_some() {

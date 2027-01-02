@@ -498,7 +498,20 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                             });
                         !is_reversal_link && (!adds.is_empty() || !removes.is_empty())
                     });
-            let payload_changed = property_changed || outgoing_link_changed;
+            let reversal_link_rewritten = existed_before
+                && pending_links
+                    .iter()
+                    .any(|((src, link_name), (adds, removes))| {
+                        *src == event_canon
+                            && (link_name == spec.link.as_str()
+                                || spec.chain.as_ref().is_some_and(|chain| {
+                                    link_name == chain.parent_link.as_str()
+                                        || link_name == chain.previous_link.as_str()
+                                }))
+                            && (!adds.is_empty() || !removes.is_empty())
+                    });
+            let payload_changed =
+                property_changed || outgoing_link_changed || reversal_link_rewritten;
 
             event_ops.push(reversal_core::EventReversalOp {
                 event_id,

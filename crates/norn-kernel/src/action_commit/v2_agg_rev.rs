@@ -93,6 +93,7 @@ pub(super) fn register_kernel_writes(
     labels: &LabelCatalog,
     reverses: Option<&ActionReversal>,
     bound: &[Bound],
+    link_sources: &BTreeSet<&str>,
     action_writes: &mut Writes,
 ) -> KernelEffects {
     let mut effects = KernelEffects {
@@ -159,8 +160,12 @@ pub(super) fn register_kernel_writes(
             let event_expr = join_expr(parts.clone());
             let is_target = reverses.is_some_and(|r| r.target == row.name);
             let is_produced = row.mode == BindingMode::Produce;
+            let event_mutated = row.state.exists()
+                && (is_target
+                    || link_sources.contains(row.name.as_str())
+                    || action_writes.keys().any(|(b, _)| b == &row.name));
             let mut decision_static = policy.object_label(labels, &row.key.object_type);
-            if is_target {
+            if event_mutated {
                 for spec in &event_revs {
                     let rev_lbl = policy.label(
                         labels,
@@ -444,13 +449,14 @@ fn pending_link_target(
     added
 }
 
-fn ensure_bound_row<X>(
+fn ensure_bound_row<H: CellHost + ?Sized>(
+    host: &H,
     model: CommitModel<'_, '_>,
     key: &FactKey,
     bound: &[Bound],
     pending: &mut BTreeMap<FactKey, JsonObject>,
     fact_writes: &mut Vec<FactWrite>,
-) -> Result<(FactKey, FactVersion), Refused<X>> {
+) -> Result<(FactKey, FactVersion), Refused<H::Error>> {
     let canon = model.canonical_key(key);
     let row = bound
         .iter()
@@ -493,12 +499,22 @@ fn ensure_bound_row<X>(
         upsert_fact_write(model, fact_writes, &existing_key, row.state.version, values)?;
         return Ok((existing_key, row.state.version));
     }
+    let target_key = if row.mode == BindingMode::Produce {
+        row.key.clone()
+    } else {
+        let concrete = host
+            .load_bounded(canon.as_fact_key(), u64::MAX)
+            .map_err(super::super::host_failure)?
+            .and_then(|bounded| bounded.concrete_type)
+            .unwrap_or_else(|| row.key.object_type.clone());
+        FactKey::new(concrete.as_str(), row.key.key.clone())
+    };
     let values = pending
-        .entry(row.key.clone())
+        .entry(target_key.clone())
         .or_insert_with(|| row.state.carried().cloned().unwrap_or_default())
         .clone();
-    upsert_fact_write(model, fact_writes, &row.key, row.state.version, values)?;
-    Ok((row.key.clone(), row.state.version))
+    upsert_fact_write(model, fact_writes, &target_key, row.state.version, values)?;
+    Ok((target_key, row.state.version))
 }
 
 fn read_single_pre_link<H: CellHost + ?Sized>(
@@ -657,7 +673,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
             }
 
             let (target_fk, target_ver) =
-                ensure_bound_row(model, &target.key, bound, pending, fact_writes)?;
+                ensure_bound_row(host, model, &target.key, bound, pending, fact_writes)?;
             if let Some(t_vals) = pending.get_mut(&target_fk) {
                 t_vals.insert(
                     spec.reversed_property.as_str().to_owned(),
@@ -734,7 +750,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                     ));
                 };
                 let (parent_fk, parent_ver) =
-                    ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
+                    ensure_bound_row(host, model, &parent_key, bound, pending, fact_writes)?;
 
                 if let Some(written_parent) = pending_link_target(
                     link_writes,
@@ -862,7 +878,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                     ));
                 };
                 let (parent_fk, parent_ver) =
-                    ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
+                    ensure_bound_row(host, model, &parent_key, bound, pending, fact_writes)?;
                 let parent_canon = model.canonical_key(&parent_fk);
                 let head_key = (parent_canon, chain.latest_link.as_str().to_owned());
                 let parent_is_new = parent_ver == FactVersion::ABSENT;
@@ -1204,7 +1220,7 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
             continue;
         }
         let (parent_fk, parent_ver) =
-            ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
+            ensure_bound_row(host, model, &parent_key, bound, pending, fact_writes)?;
         let shape = numeric_shape(catalog, &agg_parent, &prop_name).ok_or_else(|| {
             agg_refusal(
                 "core.aggregate",
