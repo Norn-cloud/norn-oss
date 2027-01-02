@@ -7,8 +7,8 @@ use crate::action_sight::Sight;
 use crate::commit_log::kept_entries;
 use crate::compression::{decode_payload, encode_payload};
 use crate::engine_release::{
-    EngineStamp, FIRST_LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, STORAGE_VERSION, StoredVersion,
-    THIS_ENGINE, stored_version,
+    EngineStamp, FIRST_LAYOUT_VERSION, LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, STORAGE_VERSION,
+    StoredVersion, THIS_ENGINE, stored_version,
 };
 use crate::store::{has_table, meta_get};
 use crate::{ConversionStep, convert_store, convert_store_with};
@@ -43,14 +43,21 @@ CREATE INDEX "_norn_receipt/quantity_boundary" ON "_norn_receipt" ("first_event_
 CREATE UNIQUE INDEX "_norn_receipt/idempotency" ON "_norn_receipt" ("world", "idempotency_key");
 CREATE TABLE "_norn_export_journal" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "hash" TEXT NOT NULL, "record" TEXT NOT NULL);
 CREATE TABLE "_norn_action_sight" ("commit_seq" INTEGER NOT NULL PRIMARY KEY, "call" TEXT NOT NULL, "body" TEXT NOT NULL);"#;
+const OLDER_NUMBERED: &str = r#"CREATE TEMP TABLE "moment" AS SELECT "id", "logical_time", "commit_seq", "receipt_hash" FROM "_norn_clock";
+DROP TABLE "_norn_clock";
+CREATE TABLE "_norn_clock" ("id" INTEGER NOT NULL PRIMARY KEY CHECK ("id"=1), "logical_time" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "receipt_hash" TEXT NOT NULL);
+INSERT INTO "_norn_clock" SELECT * FROM "moment";
+CREATE TABLE "_norn_merkle_node" ("level" INTEGER NOT NULL, "idx" INTEGER NOT NULL, "hash" BLOB NOT NULL, PRIMARY KEY ("level", "idx")) WITHOUT ROWID;
+INSERT INTO "_norn_merkle_node" SELECT 0, "commit_seq" - 1, zeroblob(32) FROM "_norn_commit_log";
+CREATE TEMP TABLE "subjects" AS SELECT "world", "root_type", "id", "version", "subject" FROM "_norn_version" ORDER BY "subject";
+DROP TABLE "_norn_version";
+CREATE TABLE "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "subject" INTEGER NOT NULL UNIQUE, PRIMARY KEY ("world", "root_type", "id"));
+INSERT INTO "_norn_version" SELECT * FROM "subjects";
+CREATE INDEX "_norn_saved_row/commit" ON "_norn_saved_row" ("subject", "commit_seq");"#;
 const OLDER_KEYED: &str = r#"CREATE TEMP TABLE "states" AS SELECT * FROM "_norn_marking_snapshot";
 DROP TABLE "_norn_marking_snapshot";
 CREATE TABLE "_norn_marking_snapshot" ("world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "is_current" INTEGER NOT NULL, "nonempty_slots" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY ("world", "object_type", "id", "version", "is_current"));
-INSERT INTO "_norn_marking_snapshot" SELECT * FROM "states" ORDER BY "version" DESC, "id";
-CREATE TEMP TABLE "nodes" AS SELECT * FROM "_norn_merkle_node";
-DROP TABLE "_norn_merkle_node";
-CREATE TABLE "_norn_merkle_node" ("level" INTEGER NOT NULL, "idx" INTEGER NOT NULL, "hash" BLOB NOT NULL, PRIMARY KEY ("level", "idx"));
-INSERT INTO "_norn_merkle_node" SELECT * FROM "nodes" ORDER BY "idx" DESC, "level";"#;
+INSERT INTO "_norn_marking_snapshot" SELECT * FROM "states" ORDER BY "version" DESC, "id";"#;
 const OLDER_HASHES: &str = r#"CREATE TEMP TABLE "rows" AS SELECT "row", "subject", "version", "kind", "root", "commit_seq", "place", "charge", lower(hex("hash")), "rest" FROM "_norn_saved_row";
 DROP TABLE "_norn_saved_row";
 CREATE TABLE "_norn_saved_row" ("row" INTEGER NOT NULL PRIMARY KEY, "subject" INTEGER NOT NULL, "version" INTEGER NOT NULL, "kind" INTEGER NOT NULL, "root" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "place" INTEGER, "charge" INTEGER NOT NULL, "hash" TEXT NOT NULL, "rest" TEXT);
@@ -58,6 +65,7 @@ CREATE UNIQUE INDEX "_norn_saved_row/version" ON "_norn_saved_row" ("subject", "
 CREATE INDEX "_norn_saved_row/commit" ON "_norn_saved_row" ("subject", "commit_seq");
 CREATE INDEX "_norn_saved_row/root" ON "_norn_saved_row" ("root", "commit_seq", "subject");
 INSERT INTO "_norn_saved_row" SELECT * FROM "rows";"#;
+const LAYOUTS_WITH_THE_LOG: std::ops::Range<u32> = FIRST_LAYOUT_VERSION..LAYOUT_VERSION;
 const WITHOUT_THE_LOG: &str = r#"DROP TABLE "_norn_commit_log"; DROP TABLE "_norn_receipt_key"; DROP TABLE "_norn_receipt_quantity";"#;
 const A_SAVE: &str = r#"INSERT INTO "_norn_meta" ("key", "value") VALUES ('late', '1');
 DELETE FROM "_norn_meta" WHERE "key" = 'late';"#;
@@ -123,12 +131,11 @@ fn answers(desk: &mut Desk) -> Outcome<Vec<String>> {
 fn tables(desk: &mut Desk) -> Outcome<Vec<Vec<SqlValue>>> {
     let sql = r#"SELECT m."type", m."name", m."sql", t."wr" FROM sqlite_master AS m LEFT JOIN pragma_table_list AS t ON t."name" = m."name" WHERE m."name" NOT LIKE 'sqlite_stat%' ORDER BY 1, 2"#;
     let found = desk.store()?.conn.query(sql, &[])?;
-    for table in ["_norn_marking_snapshot", "_norn_merkle_node"] {
-        let keyed = found.iter().any(|row| {
-            row.get(1) == Some(&table.into()) && row.get(3) == Some(&SqlValue::Integer(1))
-        });
-        assert!(keyed, "{table} keeps its key twice");
-    }
+    let table = "_norn_marking_snapshot";
+    let keyed = found
+        .iter()
+        .any(|row| row.get(1) == Some(&table.into()) && row.get(3) == Some(&SqlValue::Integer(1)));
+    assert!(keyed, "{table} keeps its key twice");
     Ok(found)
 }
 
@@ -283,7 +290,7 @@ fn stamped(engine: &NativeEngine, storage: u32) -> Outcome<()> {
     )?)
 }
 
-fn with_hashes_as_text(desk: &mut Desk) -> Outcome<Charges> {
+fn with_the_log(desk: &mut Desk, storage: u32) -> Outcome<Charges> {
     drop(desk.store.take());
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let versions = engine.query(
@@ -293,15 +300,18 @@ fn with_hashes_as_text(desk: &mut Desk) -> Outcome<Charges> {
     let heads = crate::commit_log::heads_after(&engine, 0, u32::MAX)?;
     let receipts = heads.iter().map(|(_, head)| i64::from(head.charge));
     let receipts = receipts.collect();
-    engine.conn.execute_batch(OLDER_KEYED)?;
-    engine.conn.execute_batch(OLDER_HASHES)?;
-    stamped(&engine, FIRST_LAYOUT_VERSION)?;
+    engine.conn.execute_batch(OLDER_NUMBERED)?;
+    if storage == FIRST_LAYOUT_VERSION {
+        engine.conn.execute_batch(OLDER_KEYED)?;
+        engine.conn.execute_batch(OLDER_HASHES)?;
+    }
+    stamped(&engine, storage)?;
     Ok(Charges { versions, receipts })
 }
 
 fn as_before(desk: &mut Desk, storage: u32, whole: u64) -> Outcome<Charges> {
-    if storage == FIRST_LAYOUT_VERSION {
-        return with_hashes_as_text(desk);
+    if LAYOUTS_WITH_THE_LOG.contains(&storage) {
+        return with_the_log(desk, storage);
     }
     drop(desk.store.take());
     let model = model(desk.edition)?;
@@ -336,6 +346,7 @@ fn as_before(desk: &mut Desk, storage: u32, whole: u64) -> Outcome<Charges> {
             &older,
         )?;
     }
+    engine.conn.execute_batch(OLDER_NUMBERED)?;
     engine.conn.execute_batch(OLDER_VERSIONS)?;
     engine.conn.execute_batch(WITHOUT_THE_LOG)?;
     engine.conn.execute_batch(OLDER_KEYED)?;
@@ -356,7 +367,9 @@ fn is_older(path: &Path, storage: u32) -> Outcome<bool> {
         |row| row.get::<i64>(0),
     )?;
     Ok(
-        (has_table(&engine, OLD_HISTORY)? != has_text_hashes.is_some())
+        has_table(&engine, OLD_HISTORY)? == (storage < FIRST_LAYOUT_VERSION)
+            && has_text_hashes.is_some() == (storage == FIRST_LAYOUT_VERSION)
+            && has_table(&engine, "_norn_merkle_node")?
             && meta_get(&engine, "converting")?.is_none()
             && stored_version(&engine)? == StoredVersion::Stamped(stamp),
     )
@@ -395,7 +408,7 @@ fn only_the_store_may_be_shared(path: &Path, step: ConversionStep, rights: u32) 
         if ["-wal", "-shm", "-journal"].contains(&ending) {
             continue;
         }
-        let shared = ending.is_empty() || (ready && ending == ".converting-22");
+        let shared = ending.is_empty() || (ready && ending == ".converting-23");
         let held = file.metadata()?.permissions().mode() & 0o777;
         let expected = if shared { rights } else { 0o600 };
         if held != expected {
@@ -460,8 +473,8 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     let expected_tables = tables(&mut desk)?;
     drop(desk.store.take());
     let history = proven(&desk.path)?;
-    let storage = if draw(tc, 0..2_u8) == 0 {
-        FIRST_LAYOUT_VERSION
+    let storage = if draw(tc, 0..3_u8) > 0 {
+        draw(tc, LAYOUTS_WITH_THE_LOG)
     } else {
         draw(tc, STORAGE_VERSION..FIRST_LAYOUT_VERSION)
     };
@@ -658,7 +671,7 @@ fn a_damaged_older_store_is_refused(tc: &TestCase) -> Outcome<()> {
     Ok(())
 }
 
-fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
+fn a_damaged_log_is_refused(tc: &TestCase, many: usize, storage: u32) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
     desk.scope = a_scope(tc)?;
@@ -668,20 +681,36 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
         .collect();
     let batch = desk.batch(rows);
     let _written = desk.store()?.commit(&batch)?;
-    let _charges = as_before(&mut desk, FIRST_LAYOUT_VERSION, 1)?;
-    let one = r#"WHERE "row" = (SELECT "row" FROM "_norn_saved_row" WHERE "hash" GLOB '*[a-f]*' ORDER BY "row" LIMIT 1 OFFSET ?1)"#;
-    let hash = |changed: &str| format!(r#"UPDATE "_norn_saved_row" SET "hash" = {changed} {one}"#);
+    let _charges = as_before(&mut desk, storage, 1)?;
+    let one = r#"WHERE "row" = (SELECT "row" FROM "_norn_saved_row" WHERE typeof("hash") = 'blob' OR "hash" GLOB '*[a-f]*' ORDER BY "row" LIMIT 1 OFFSET ?1)"#;
+    let hash = |changed: &&str| {
+        Some(format!(
+            r#"UPDATE "_norn_saved_row" SET "hash" = {changed} {one}"#
+        ))
+    };
+    let wrong_hashes: &[&str] = if storage == FIRST_LAYOUT_VERSION {
+        &[
+            r#"upper("hash")"#,
+            r#"substr("hash", 2)"#,
+            r#""hash" || '0'"#,
+            r#"substr("hash", 2) || 'g'"#,
+            r#"substr("hash", 3) || char(233)"#,
+            r#"CAST("hash" AS BLOB)"#,
+            r#"unhex("hash")"#,
+            r#"substr("hash", 2) || iif("hash" LIKE '0%', '1', '0')"#,
+        ]
+    } else {
+        &[
+            r#"lower(hex("hash"))"#,
+            r#"substr("hash", 2)"#,
+            r#"CAST("hash" || x'00' AS BLOB)"#,
+            "zeroblob(32)",
+            "x''",
+        ]
+    };
     let with = |change: &str| format!("{change} WHERE ?1 IS NOT NULL");
-    for (kind, damage) in [
+    for (kind, damage) in wrong_hashes.iter().map(hash).chain([
         None,
-        Some(hash(r#"upper("hash")"#)),
-        Some(hash(r#"substr("hash", 2)"#)),
-        Some(hash(r#""hash" || '0'"#)),
-        Some(hash(r#"substr("hash", 2) || 'g'"#)),
-        Some(hash(r#"substr("hash", 3) || char(233)"#)),
-        Some(hash(r#"CAST("hash" AS BLOB)"#)),
-        Some(hash(r#"unhex("hash")"#)),
-        Some(hash(r#"substr("hash", 2) || iif("hash" LIKE '0%', '1', '0')"#)),
         Some(format!(r#"DELETE FROM "_norn_saved_row" {one}"#)),
         Some(
             r#"DELETE FROM "_norn_version" WHERE ?1 IS NOT NULL AND "subject" = (SELECT MAX("subject") FROM "_norn_version");
@@ -722,13 +751,12 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
             r#"DELETE FROM "_norn_commit_log" WHERE "commit_seq" = (SELECT MAX("commit_seq") FROM "_norn_commit_log") AND ?1 IS NOT NULL"#
                 .to_owned(),
         ),
-    ]
-    .iter()
+    ])
     .enumerate()
     {
         let copy = folder.path().join(format!("hash-{kind}.sqlite"));
         std::fs::copy(&desk.path, &copy)?;
-        if let Some(damage) = damage {
+        if let Some(damage) = &damage {
             let conn = rusqlite::Connection::open(&copy)?;
             conn.execute_batch("PRAGMA foreign_keys = OFF")?;
             let record = draw(tc, 0..i64::try_from(many)?);
@@ -737,7 +765,7 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
             }
         }
         let told = convert_store(&copy);
-        match (&told, damage) {
+        match (&told, &damage) {
             (Ok(_), None)
             | (
                 Err(CellError::HistoricalValueUnproven(_) | CellError::LedgerCorrupt { .. }),
@@ -746,7 +774,7 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
             _ => panic!("after {damage:?}: {told:?}"),
         }
         assert_eq!(is_alone(&copy)?, damage.is_some(), "{damage:?}");
-        assert_eq!(is_older(&copy, FIRST_LAYOUT_VERSION)?, damage.is_some());
+        assert_eq!(is_older(&copy, storage)?, damage.is_some());
     }
     let copy = folder.path().join("exchanged.sqlite");
     std::fs::copy(&desk.path, &copy)?;
@@ -806,8 +834,12 @@ fn a_damaged_log_is_refused(tc: &TestCase, many: usize) -> Outcome<()> {
 fn a_store_with_a_damaged_older_history_is_not_converted() {
     assert_hegel(4, |tc| {
         a_damaged_older_store_is_refused(&tc).unwrap_or_else(|error| panic!("{error}"));
-        for many in [3, 70] {
-            a_damaged_log_is_refused(&tc, many).unwrap_or_else(|error| panic!("{error}"));
+        let mut sizes = [3, 70];
+        if draw(&tc, 0..2_u8) == 0 {
+            sizes.reverse();
+        }
+        for (many, storage) in sizes.into_iter().zip(LAYOUTS_WITH_THE_LOG) {
+            a_damaged_log_is_refused(&tc, many, storage).unwrap_or_else(|error| panic!("{error}"));
         }
     });
 }

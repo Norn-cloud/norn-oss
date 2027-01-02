@@ -391,6 +391,7 @@ mod tests {
     fn merkle_frontier_matches_rfc6962_reference_across_sizes() {
         let mut frontier = ReceiptLog::new();
         let mut leaves = Vec::new();
+        let mut roots = Vec::new();
         assert_eq!(frontier.root_digest(), reference_subtree(&leaves));
         for i in 1_u64..=65 {
             let val = format!("receipt-{i:04}");
@@ -405,6 +406,34 @@ mod tests {
                 round_trip.as_ref().map(ReceiptLog::root_digest),
                 Some(expected)
             );
+            let kept = frontier.kept();
+            assert_eq!(ReceiptLog::from_kept(i, &kept).as_ref(), Some(&frontier));
+            let (short, long) = (kept.get(1..), [kept.as_slice(), &[0; 32]].concat());
+            for other in [short, Some(&long)] {
+                assert!(other.is_some_and(|other| ReceiptLog::from_kept(i, other).is_none()));
+            }
+            let root = Checkpoint(frontier.root());
+            roots.push(root.clone());
+            for (at, old) in (0_u64..).zip(&roots) {
+                let place = usize::try_from(at).unwrap_or(usize::MAX);
+                let path = |place, complete| {
+                    let mut path = Vec::new();
+                    rfc6962_path(place, &leaves, complete, &mut path);
+                    path
+                };
+                let proof = InclusionProof::try_from_bytes(path(place, None));
+                let holds = |number: u64| {
+                    let value = format!("receipt-{number:04}");
+                    let proof = proof.as_ref().ok();
+                    proof.is_some_and(|proof| root.verify_inclusion(&value, at, proof).is_ok())
+                };
+                let (own, next) = (at.saturating_add(1), at.saturating_add(2));
+                assert!(holds(own) && !holds(next), "{at} of {i}");
+                let path = path(place.saturating_add(1), Some(true));
+                let proof = ConsistencyProof::try_from_bytes(path);
+                let proof = proof.and_then(|proof| root.verify_consistency(old, &proof));
+                assert!(proof.is_ok(), "{at} of {i}");
+            }
         }
         assert!(ReceiptLog::from_peaks(2, vec![(0, [0; 32]), (0, [0; 32])]).is_none());
     }
