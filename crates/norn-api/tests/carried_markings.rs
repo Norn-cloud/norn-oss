@@ -467,6 +467,7 @@ fn on_every_route(asked: &[Question], known: &Value, confidential: bool) -> Vec<
                 ("{viewId}", "treasury.all"),
                 ("{goalId}", "treasury.balance_goal"),
                 ("{actionId}", "treasury.disburse"),
+                ("{connector}", "treasury.mail"),
                 ("{id}", "v1"),
             ]
             .into_iter()

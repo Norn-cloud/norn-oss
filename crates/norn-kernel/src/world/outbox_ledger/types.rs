@@ -101,6 +101,15 @@ pub enum ReconciliationDecision {
         next_generation: u64,
     },
     RequireCompensation,
+    NotDispatched,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaimClosure {
+    Expired,
+    TimedOut,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -122,6 +131,10 @@ pub enum OutboxRecordKind {
         commit_seq: u64,
     },
     CrashObserved,
+    ClaimClosed {
+        reason: ClaimClosure,
+        commit_seq: u64,
+    },
     RestoreFenced {
         commit_seq: u64,
     },
@@ -194,6 +207,10 @@ pub enum OutboxLedgerRefusal {
     Fenced { fenced_at: u64 },
     #[error("record does not apply to the outbox operation's current state")]
     NotPending,
+    #[error("the claim is closed: only a settlement may decide its outcome")]
+    ClaimClosed,
+    #[error("the claim is still open: it must end before it can be settled")]
+    ClaimOpen,
     #[error("outbox operation is terminal")]
     Terminal,
 }
@@ -232,6 +249,9 @@ pub enum GenerationLifecycle {
         dispatch: Option<DispatchProof>,
         outcome: RecordedOutcome,
         consumed_commit_seq: u64,
+    },
+    Withdrawn {
+        commit_seq: u64,
     },
 }
 
@@ -300,7 +320,7 @@ impl GenerationRecord {
     #[must_use]
     pub const fn dispatch(&self) -> Option<DispatchProof> {
         match self.lifecycle {
-            GenerationLifecycle::Requested => None,
+            GenerationLifecycle::Requested | GenerationLifecycle::Withdrawn { .. } => None,
             GenerationLifecycle::Dispatched { proof }
             | GenerationLifecycle::OutcomeUnknown { proof } => Some(proof),
             GenerationLifecycle::Resolved { dispatch, .. }
@@ -313,7 +333,8 @@ impl GenerationRecord {
         match self.lifecycle {
             GenerationLifecycle::Requested
             | GenerationLifecycle::Dispatched { .. }
-            | GenerationLifecycle::OutcomeUnknown { .. } => None,
+            | GenerationLifecycle::OutcomeUnknown { .. }
+            | GenerationLifecycle::Withdrawn { .. } => None,
             GenerationLifecycle::Resolved { outcome, .. }
             | GenerationLifecycle::Consumed { outcome, .. } => Some(outcome),
         }
@@ -329,7 +350,8 @@ impl GenerationRecord {
             GenerationLifecycle::Requested
             | GenerationLifecycle::Dispatched { .. }
             | GenerationLifecycle::OutcomeUnknown { .. }
-            | GenerationLifecycle::Resolved { .. } => None,
+            | GenerationLifecycle::Resolved { .. }
+            | GenerationLifecycle::Withdrawn { .. } => None,
         }
     }
 

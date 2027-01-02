@@ -129,7 +129,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<Vec<PendingCommand>, CellError> {
         self.check_live()?;
         let rows = self.conn.query(
-            &format!("SELECT \"position\", \"commit_seq\", \"command_id\", \"generation\", \"idempotency_key\", \"deadline\", \"command\", \"result\", \"queue\" FROM \"{OUTBOX}\" WHERE \"consumed_commit_seq\" IS NULL {filter} ORDER BY \"position\"{limit}"),
+            &format!("SELECT \"position\", \"commit_seq\", \"command_id\", \"generation\", \"idempotency_key\", \"deadline\", \"command\", \"result\", CASE WHEN \"queue\" = 'parked' THEN COALESCE((SELECT json_extract(r.\"record\", '$.kind.queue') FROM \"{OUTBOX_RECORD}\" r WHERE r.\"command_id\" = \"{OUTBOX}\".\"command_id\" AND r.\"epoch\" = 0 AND r.\"seq\" = 1), \"queue\") ELSE \"queue\" END FROM \"{OUTBOX}\" WHERE \"consumed_commit_seq\" IS NULL {filter} ORDER BY \"position\"{limit}"),
             bindings,
         )?;
         rows.into_iter()

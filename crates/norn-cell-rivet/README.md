@@ -185,6 +185,11 @@ local tests. The runner listens on `127.0.0.1:8787` by default. Set
 `NORN_LISTEN` to choose another address. Setting just `PORT` listens on all
 IPv4 interfaces.
 
+Keep the engine on a private network that only its own instances, the runners and
+operators can reach. Its token gives full access to every cell, so never hand it
+to a browser or another client. Clients reach cells only through the runner, which
+checks every request.
+
 Set `NORN_JWT_ISSUER` and `NORN_JWKS_URL` together or configure
 `NORN_OIDC_ISSUER` for discovery. The default `NORN_JWT_AUDIENCE` is
 `norn-cell`. A signed request carries matching `norn.org` and `norn.env`
@@ -243,6 +248,7 @@ runner that does not enforce certificates refuses to fork.
 | `norn-homes SETTINGS fork ORG/ENV WORLD CREATOR [KEEP_UNTIL_MS]` | Makes a fork. `WORLD` is 32 random hex digits. Running it again returns the same fork. |
 | `norn-homes SETTINGS list ORG/ENV` | Lists the cell's forks and their stage. |
 | `norn-homes SETTINGS rehome OLD_DEPLOYMENT [ORG/ENV] [--apply]` | Gives cells from another deployment name a certificate for this one. Lists them first; `--apply` does it. |
+| `norn-homes SETTINGS fence-work OPERATOR [ORG/ENV] [--apply]` | Takes every open connector command out of the hands of services until a person decides on it. Lists the cells first; `--apply` does it. |
 | `norn-homes SETTINGS discard ORG/ENV WORLD` | Deletes a fork for good. Its `WORLD` cannot be used again. |
 
 To change the signing key:
@@ -255,9 +261,11 @@ To change the signing key:
 After you restore the whole engine from a backup:
 
 1. Stop the original engine and its runners for good. A restored cell is the same as its original, so nothing else can tell them apart. Two that both hold certificates both run timers and send work.
-2. Choose a new deployment name. Set it on every runner and in `SETTINGS` before any runner connects to the restored engine. Cells with an older certificate now refuse to act.
+2. Choose a new deployment name. Set it on every runner, together with `NORN_HOME_ENFORCED=true`, and in `SETTINGS` before any runner connects to the restored engine. Without enforcement, a cell without a certificate serves at once and can hand out work that was already done. Cells with an older certificate now refuse to act.
 3. Run `norn-homes SETTINGS rehome OLD_DEPLOYMENT`, check the list, then run it again with `--apply`. A list with another old name needs one more run with that name.
-4. Start `watch`. It certifies cells that never had a certificate.
+4. Run `norn-homes SETTINGS fence-work OPERATOR --apply`. The backup is older than what services did since, so a connector command that looks open may be done already. `rehome --apply` fences the open commands of a cell before it gets its new certificate; this run also covers cells that never had one. Go on only when it reports no failed cell.
+5. Start `watch`. It certifies cells that never had a certificate, and they begin to serve.
+6. Settle the fenced commands. None is handed out until someone with the settle permission has checked it.
 
 `rehome` with the current deployment name also brings back cells whose signing key was dropped too early. `sweep` and `watch` never replace a certificate from another deployment or an unknown key. A certificate that names another actor or namespace, or that can't be read, stays refused, so one cell's store can't be moved into another actor.
 
