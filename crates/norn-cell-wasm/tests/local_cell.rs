@@ -3,7 +3,6 @@ use norn_cell_wasm::{
     self as wasm, ActionMsg, Ctx, Definitions, Grant, LocalCell, Policies, Principal,
 };
 use norn_ir::RuntimeValue;
-use norn_ir::v2::claims::BindingMode;
 use norn_kernel::{
     CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactMutation, FactState,
     FactVersion, FactWrite, LinkKey, LinkState, Observed, Performed,
@@ -482,37 +481,28 @@ fn a_scoped_action_is_refused_locally_by_name() -> Res {
 }
 
 #[test]
-fn a_new_record_that_needs_a_link_is_left_to_the_server() -> Res {
+fn an_action_that_leaves_out_a_link_is_left_to_the_server() -> Res {
     let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
     let plain = Definitions::from_json(&definitions)?;
-    let makes = |id: &str, linked: &str| {
-        let action = plain.actions.get(id);
-        let bindings = action.map(|action| &action.def.contract.bindings);
-        bindings
-            .into_iter()
-            .flatten()
-            .any(|held| held.mode == BindingMode::Produce && held.object_type.as_str() == linked)
-    };
-    let count = "treasury.CashCount";
-    let reconcile = plain.actions.get("treasury.reconcile_count");
-    assert!(makes("treasury.reconcile_count", count));
-    let runs = reconcile.map(|action| plain.unsupported_wasm_clause(action));
+    let reconcile = "treasury.reconcile_count";
+    let runs = plain.actions.get(reconcile);
+    let runs = runs.map(|action| plain.unsupported_wasm_clause(action));
     assert_eq!(runs, Some(None));
-    let types = [count, "treasury.CashShift", "treasury.CashDrawer"];
-    norn_testkit::finite::check_oracle(types, |linked| {
+    let named = [reconcile, "treasury.begin_count", "treasury.another"];
+    norn_testkit::finite::check_oracle(named, |named| {
         let mut bundle: Value = from_str(&definitions)?;
         bundle["authoring"]["definitions"]
             .as_array_mut()
             .ok_or("definitions")?
             .push(json!({"kind": wasm::CHANGE_RULES,
-                "payload": {"objectTypes": [], "needsLink": [linked]}}));
+                "payload": {"objectTypes": [], "needsLink": [named]}}));
         let defs = Definitions::from_json(&bundle.to_string())?;
         for (id, action) in &plain.actions {
             let before = plain.unsupported_wasm_clause(action);
             let held = defs.actions.get(id).ok_or("action")?;
             let after = defs.unsupported_wasm_clause(held);
-            let expected = before.or_else(|| makes(id, linked).then_some(wasm::CHANGE_RULES));
-            assert_eq!(after, expected, "{linked} {id}");
+            let expected = before.or_else(|| (id == named).then_some(wasm::CHANGE_RULES));
+            assert_eq!(after, expected, "{named} {id}");
         }
         Ok(())
     })

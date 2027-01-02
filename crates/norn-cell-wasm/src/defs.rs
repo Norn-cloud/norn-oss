@@ -356,7 +356,7 @@ struct ChangeRulesWire {
     #[serde(default)]
     listed_types: BTreeSet<ObjectTypeName>,
     #[serde(default)]
-    needs_link: BTreeSet<ObjectTypeName>,
+    needs_link: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -447,7 +447,7 @@ pub struct Definitions {
     pub(crate) has_global_unsupported_law: bool,
     change_ruled: BTreeSet<ObjectTypeName>,
     listed: BTreeSet<ObjectTypeName>,
-    linked: BTreeSet<ObjectTypeName>,
+    needs_link: BTreeSet<String>,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
     declassify_grants: BTreeMap<String, BTreeMap<String, Vec<MarkingId>>>,
@@ -509,9 +509,7 @@ impl Definitions {
         {
             return true;
         }
-        if bindings.iter().any(|binding| {
-            binding.mode == BindingMode::Produce && self.linked.contains(&binding.object_type)
-        }) {
+        if self.needs_link.contains(&action.contract.action_id) {
             return true;
         }
         action.writes.iter().any(|write| {
@@ -641,7 +639,7 @@ impl Definitions {
             has_global_unsupported_law: false,
             change_ruled: BTreeSet::new(),
             listed: BTreeSet::new(),
-            linked: BTreeSet::new(),
+            needs_link: BTreeSet::new(),
             catalog,
             declassify: BTreeMap::new(),
             declassify_grants: wire.declassify.grants,
@@ -681,7 +679,7 @@ impl Definitions {
                 DefinitionWire::ChangeRules(ruled) => {
                     defs.change_ruled.extend(ruled.object_types);
                     defs.listed.extend(ruled.listed_types);
-                    defs.linked.extend(ruled.needs_link);
+                    defs.needs_link.extend(ruled.needs_link);
                 }
                 DefinitionWire::Other => {}
             }

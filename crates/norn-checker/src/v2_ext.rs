@@ -34,7 +34,7 @@ mod connector_binding;
 pub(crate) mod count;
 pub use count::validate_count_contract;
 pub mod coverage;
-mod created_links;
+pub mod created_links;
 mod created_records;
 mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
