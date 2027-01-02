@@ -25,6 +25,11 @@ pub(super) struct Input {
     row: Option<SubjectKeyRow>,
 }
 
+pub(super) struct Refused {
+    pub(super) by_an_earlier_call: bool,
+    pub(super) refusal: Refusal,
+}
+
 struct Given {
     property: String,
     object_type: String,
@@ -204,12 +209,12 @@ pub(super) fn needed<E: SqlEngine>(
     host: &DevHost<E>,
     inputs: Vec<Input>,
     recorded: bool,
-    checked: Result<(), Refusal>,
+    checked: Result<(), Refused>,
 ) -> Refusal {
     if let Err(refused) = checked
-        && !(recorded && refused.code == "commit.v2.replay_mismatch")
+        && !(recorded && refused.by_an_earlier_call)
     {
-        return refused;
+        return refused.refusal;
     }
     if inputs.is_empty() {
         return setup_needed();
@@ -221,7 +226,7 @@ pub(super) fn needed<E: SqlEngine>(
             None if recorded => {
                 return Refusal::new(
                     StatusCode::CONFLICT,
-                    "commit.v2.replay_mismatch",
+                    "action.idempotency_conflict",
                     "another call is already committed under this turn",
                     "use a new idempotency key",
                 );

@@ -526,7 +526,7 @@ fn checked<E: SqlEngine>(
     cell: &mut ActionCell<E>,
     retained: &RetainedActions,
     call: &ActionCall<'_>,
-) -> Result<Result<(), Refusal>, Refusal> {
+) -> Result<Result<(), personal::Refused>, Refusal> {
     let model = cell.owner().model().clone();
     let authority = KernelAuthorizer(
         host.authorizer.as_ref(),
@@ -545,9 +545,10 @@ fn checked<E: SqlEngine>(
             )
         })
         .map_err(Refusal::host)?
-        .map_err(|error| {
-            Refusal::from_action_host_error(&error)
-                .unwrap_or_else(|| Refusal::from_kernel(error.refusal(), detail))
+        .map_err(|error| personal::Refused {
+            by_an_earlier_call: matches!(error, ActionRefusal::IdempotencyConflict { .. }),
+            refusal: Refusal::from_action_host_error(&error)
+                .unwrap_or_else(|| Refusal::from_kernel(error.refusal(), detail)),
         }))
 }
 
