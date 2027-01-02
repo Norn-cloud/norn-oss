@@ -8,8 +8,8 @@ use norn_cell::plain_rows::{Order, PlainColumn};
 
 use super::indexed_grid::{continued_row, disclose, finish_page, key, position_key, shown_total};
 use super::{
-    BestPage, Bound, Cursor, DisclosedListed, DisclosedObjectQueryPage, KeptTotal, NornQueryTotal,
-    ObjectAccess, QueryBounds, Reads, Refusal, SCAN_BATCH, ScanContext, TotalState,
+    BestPage, Bound, Cursor, DisclosedListed, DisclosedObjectQueryPage, KeptTotal, MAX_SORTED_ROWS,
+    NornQueryTotal, ObjectAccess, QueryBounds, Reads, Refusal, SCAN_BATCH, ScanContext, TotalState,
     kept_total_within, locked, not_found, object_query, reads_whole_types, row_order,
     rows_with_sources,
 };
@@ -26,7 +26,7 @@ fn readable<E: SqlEngine>(
     host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     (object_type, property): (&str, &str),
-    (most, set_aside): (Option<usize>, usize),
+    (bounded, set_aside): (bool, usize),
     (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Option<(PlainColumn, Marked)>, Refusal> {
     let scope = host.scope().key();
@@ -50,9 +50,9 @@ fn readable<E: SqlEngine>(
         else {
             return Ok(None);
         };
-        if let Some(most) = most
+        if bounded
             && !reader
-                .plain_rows_within(&column, most)
+                .plain_rows_within(&column, MAX_SORTED_ROWS)
                 .map_err(Refusal::host)?
         {
             return Ok(None);
@@ -84,7 +84,7 @@ fn plan<'q, E: SqlEngine>(
                     host,
                     access,
                     (object_type, &clause.property),
-                    (None, bounds.set_aside),
+                    (false, bounds.set_aside),
                     (&mut *start, &mut *visibility_cache),
                 )?
             {
@@ -97,7 +97,7 @@ fn plan<'q, E: SqlEngine>(
         host,
         access,
         (object_type, &sort.property),
-        (Some(bounds.plain_rows), bounds.set_aside),
+        (true, bounds.set_aside),
         (&mut *start, &mut *visibility_cache),
     )?
     else {
@@ -219,18 +219,15 @@ fn equal_rows<E: SqlEngine>(
                 .map_err(Refusal::host)?;
             Ok((rows_with_sources(reader, Ok(found.records))?, found.next))
         })?;
-        let mut room = want.saturating_sub(page.len());
+        let room = want.saturating_sub(page.len());
         page.extend(disclose(
             host,
             access,
             actor,
             (candidates, query, false),
-            |row| {
-                let fits =
-                    room > 0 && object_query::matches(&query.filter, row.comparable_values());
-                room = room.saturating_sub(usize::from(fits));
-                fits
-            },
+            (room, |row: &DisclosedListed| {
+                object_query::matches(&query.filter, row.comparable_values())
+            }),
             start,
             visibility_cache,
         )?);
@@ -263,20 +260,26 @@ fn ordered_rows<E: SqlEngine>(
             _ => None,
         },
     };
-    let (aside, candidates, present) = locked(host, access, start, |reader| {
+    let found = locked(host, access, start, |reader| {
         let ids = marked.iter().map(String::as_str).collect::<Vec<_>>();
         let aside = reader.governed_objects(MAIN_WORLD, object_type, &ids);
         let value = after.as_ref().and_then(|row| position_key(query, row));
         let seek = after.as_ref().map(|row| (value.as_ref(), row.id()));
-        let found = reader
+        let Some(found) = reader
             .plain_ordered(MAIN_WORLD, source, (order, seek), want)
-            .map_err(Refusal::host)?;
-        Ok((
+            .map_err(Refusal::host)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
             rows_with_sources(reader, aside)?,
             rows_with_sources(reader, Ok(found.records))?,
             found.present,
-        ))
+        )))
     })?;
+    let Some((aside, candidates, present)) = found else {
+        return Ok(None);
+    };
     let placed = candidates
         .iter()
         .enumerate()
@@ -289,7 +292,7 @@ fn ordered_rows<E: SqlEngine>(
         access,
         actor,
         (aside, query, false),
-        |_| true,
+        (usize::MAX, |_: &DisclosedListed| true),
         &mut *start,
         &mut *visibility_cache,
     )? {
@@ -300,7 +303,7 @@ fn ordered_rows<E: SqlEngine>(
         access,
         actor,
         (candidates, query, true),
-        |_| true,
+        (usize::MAX, |_: &DisclosedListed| true),
         start,
         visibility_cache,
     )?;

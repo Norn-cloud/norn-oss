@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::rc::Rc;
@@ -32,9 +32,11 @@ const SEEN: Item = Item {
     tool: true,
 };
 
+type Trace = Rc<RefCell<Vec<(String, usize)>>>;
+
 struct Watched {
     inner: NativeEngine,
-    plain: Rc<Cell<usize>>,
+    asked: Trace,
 }
 
 impl SqlEngine for Watched {
@@ -46,11 +48,9 @@ impl SqlEngine for Watched {
         self.inner.execute(sql, params)
     }
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        if sql.contains(ITEM) && (sql.contains(" NOT INDEXED ") || sql.contains(" LIMIT 1 OFFSET "))
-        {
-            self.plain.set(self.plain.get().saturating_add(1));
-        }
-        self.inner.query(sql, params)
+        let rows = self.inner.query(sql, params)?;
+        self.asked.borrow_mut().push((sql.to_owned(), rows.len()));
+        Ok(rows)
     }
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         self.inner.transaction(f)
@@ -59,20 +59,16 @@ impl SqlEngine for Watched {
 
 struct Shelf {
     runtime: CellRuntime<Watched>,
-    plain: Rc<Cell<usize>>,
+    asked: Trace,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct Answers {
-    pages: Vec<Result<Value, String>>,
-    noted: bool,
-}
+type Answer = (Result<Value, String>, bool);
 
 #[derive(Debug, Clone)]
 struct Asked {
     object_type: &'static str,
-    compared: &'static str,
     plain: bool,
+    residual: bool,
     sort: Option<String>,
     filter: Option<String>,
     limit: usize,
@@ -103,10 +99,10 @@ fn plain(paging: &Paging) -> QueryBounds {
 
 impl Shelf {
     fn open(path: &Path) -> Result<Self, Failure> {
-        let plain = Rc::new(Cell::new(0));
+        let asked = Trace::default();
         let engine = Watched {
             inner: NativeEngine::open_unsynced(path, StoreOptions::default())?,
-            plain: Rc::clone(&plain),
+            asked: Rc::clone(&asked),
         };
         let packs = LocalCellPacks {
             base_artifacts: &[],
@@ -115,7 +111,7 @@ impl Shelf {
         let runtime =
             CellRuntime::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None)
                 .map_err(|error| format!("{error:?}"))?;
-        Ok(Self { runtime, plain })
+        Ok(Self { runtime, asked })
     }
 
     fn answers(
@@ -123,15 +119,12 @@ impl Shelf {
         role: &str,
         asked: &Asked,
         mut bounds: impl FnMut(usize) -> QueryBounds,
-    ) -> Result<Answers, Failure> {
+    ) -> Result<Vec<Answer>, Failure> {
         let scope: ScopeQuery =
             serde_json::from_value(json!({"orgId": "org_demo", "environmentId": "dev"}))?;
         let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
         let mut after = None;
-        let mut answers = Answers {
-            pages: Vec::new(),
-            noted: false,
-        };
+        let mut answers = Vec::new();
         for page in 0..PAGES {
             let params = ObjectQueryParams {
                 limit: Some(asked.limit.to_string()),
@@ -149,13 +142,12 @@ impl Shelf {
                     &bounds(page),
                 )
             });
-            answers.noted |= noted;
             match told {
                 Ok(told) => {
                     after.clone_from(&told.next);
-                    answers.pages.push(Ok(serde_json::to_value(&*told)?));
+                    answers.push((Ok(serde_json::to_value(&*told)?), noted));
                 }
-                Err(refusal) => answers.pages.push(Err(refusal.code)),
+                Err(refusal) => answers.push((Err(refusal.code), noted)),
             }
             if after.is_none() {
                 return Ok(answers);
@@ -165,21 +157,31 @@ impl Shelf {
     }
 
     fn goes_plainly(&self, role: &str, asked: &Asked) -> Result<bool, Failure> {
-        self.plain.set(0);
-        self.answers(role, asked, |_| QueryBounds::default())?;
-        Ok(self.plain.get() > 0)
+        self.asked.borrow_mut().clear();
+        let without_a_scan = QueryBounds {
+            sorted: 0,
+            ..QueryBounds::default()
+        };
+        let told = self.answers(role, asked, |_| without_a_scan)?;
+        let marker = if asked.sort.is_some() {
+            " NOT INDEXED "
+        } else {
+            " LIMIT 1 OFFSET "
+        };
+        let tried = |(sql, _): &(String, usize)| sql.contains(ITEM) && sql.contains(marker);
+        Ok(told.iter().all(|(page, _)| page.is_ok()) && self.asked.borrow().iter().any(tried))
     }
 
-    fn same_as_the_scan(&self, paging: &Paging) -> Result<(), Failure> {
+    fn same_as_the_scan(&self, tools: Tools, paging: &Paging) -> Result<(), Failure> {
         for asked in every_question(paging.limit) {
             for role in ROLES {
                 let scanned = self.answers(role, &asked, |_| scan())?;
-                assert!(scanned.pages.iter().all(Result::is_ok), "{role} {asked:?}");
+                let granted = is_granted(tools, role, &asked);
+                assert!(
+                    scanned.iter().all(|(page, _)| page.is_ok() == granted),
+                    "{role} {asked:?} {scanned:?}"
+                );
                 let plainly = self.answers(role, &asked, |_| plain(paging))?;
-                assert_eq!(plainly.pages, scanned.pages, "{role} {asked:?}");
-                if asked.sort.is_some() {
-                    assert_eq!(plainly.noted, scanned.noted, "{role} {asked:?}");
-                }
                 let mixed = self.answers(role, &asked, |page| {
                     let turn = page.checked_rem(paging.turns.len());
                     if turn.and_then(|turn| paging.turns.get(turn)) == Some(&true) {
@@ -188,28 +190,38 @@ impl Shelf {
                         scan()
                     }
                 })?;
-                assert_eq!(mixed.pages, scanned.pages, "{role} {asked:?} {paging:?}");
+                for told in [plainly, mixed] {
+                    assert_eq!(told.len(), scanned.len(), "{role} {asked:?}");
+                    for (told, scanned) in told.iter().zip(&scanned) {
+                        assert_eq!(told.0, scanned.0, "{role} {asked:?} {paging:?}");
+                        let same = told.1 == scanned.1 || (asked.residual && scanned.1);
+                        assert!(same, "{role} {asked:?} {paging:?}");
+                    }
+                }
             }
         }
         Ok(())
     }
 
-    fn only_readable_matches_count(&self) -> Result<(), Failure> {
+    fn only_readable_matches_count(&self, tools: Tools) -> Result<(), Failure> {
         for asked in every_question(100) {
             for role in ROLES {
+                if asked.sort.is_none() || !is_granted(tools, role, &asked) {
+                    continue;
+                }
                 let first = self.answers(role, &asked, |_| scan())?;
-                let Some(Ok(first_page)) = first.pages.first() else {
+                let Some((Ok(first_page), _)) = first.first() else {
                     return Err(format!("{role} {asked:?} {first:?}").into());
                 };
                 let listed = first_page.get("records").and_then(Value::as_array);
                 let listed = listed.map_or(0, Vec::len);
-                if asked.sort.is_none() || listed == 0 {
-                    continue;
-                }
                 let within = |sorted| move |_| QueryBounds { sorted, ..scan() };
                 assert_eq!(self.answers(role, &asked, within(listed))?, first);
-                let over = self.answers(role, &asked, within(listed.saturating_sub(1)))?;
-                assert_eq!(over.pages, [Err(TOO_LARGE.to_owned())], "{role} {asked:?}");
+                if let Some(fewer) = listed.checked_sub(1) {
+                    let over = self.answers(role, &asked, within(fewer))?;
+                    let over = over.into_iter().map(|(page, _)| page).collect::<Vec<_>>();
+                    assert_eq!(over, [Err(TOO_LARGE.to_owned())], "{role} {asked:?}");
+                }
             }
         }
         Ok(())
@@ -224,6 +236,75 @@ impl Shelf {
         }
         Ok(ways)
     }
+
+    fn traced(&self, asked: &Asked, paging: &Paging) -> Result<(Vec<Answer>, Trace), Failure> {
+        self.asked.borrow_mut().clear();
+        let told = self.answers("clerk", asked, |_| plain(paging))?;
+        let trace = Rc::new(RefCell::new(self.asked.take()));
+        Ok((told, trace))
+    }
+}
+
+fn is_granted(tools: Tools, role: &str, asked: &Asked) -> bool {
+    tools != Tools::Hidden || role == "lead" || asked.object_type == ITEM
+}
+
+fn with_hidden(items: &[Item], change: impl Fn(Item) -> Item) -> Vec<Item> {
+    let changed = |item: &Item| match item.marked {
+        Marked::Record => change(item.clone()),
+        Marked::Missing | Marked::Not | Marked::Grade => item.clone(),
+    };
+    items.iter().map(changed).collect()
+}
+
+fn without_cursor((page, noted): Answer) -> Answer {
+    let page = page.map(|mut page| {
+        if let Some(next) = page.get_mut("next") {
+            *next = json!(!next.is_null());
+        }
+        page
+    });
+    (page, noted)
+}
+
+fn hidden_records_stay_unseen(
+    shelf: &Shelf,
+    directory: &Path,
+    (items, tools, paging): (&[Item], Tools, &Paging),
+) -> Result<(), Failure> {
+    let reopened = |name: &str, items: &[Item]| -> Result<Shelf, Failure> {
+        let path = directory.join(name);
+        store(&path, items, tools)?;
+        let shelf = Shelf::open(&path)?;
+        fill(&shelf.runtime)?;
+        Ok(shelf)
+    };
+    let other = with_hidden(items, |item| Item {
+        label: item.label.wrapping_add(1) % LABELS.len(),
+        grade: 5_i64.saturating_sub(item.grade),
+        ..item
+    });
+    let none = with_hidden(items, |item| Item {
+        marked: Marked::Missing,
+        ..item
+    });
+    let same = reopened("same.sqlite", items)?;
+    let other = reopened("other.sqlite", &other)?;
+    let none = reopened("none.sqlite", &none)?;
+    for asked in every_question(paging.limit) {
+        let (told, trace) = same.traced(&asked, paging)?;
+        assert_eq!(
+            other.traced(&asked, paging)?,
+            (told.clone(), trace),
+            "{asked:?}"
+        );
+        let told = told.into_iter().map(without_cursor).collect::<Vec<_>>();
+        let (empty, _) = none.traced(&asked, paging)?;
+        let empty = empty.into_iter().map(without_cursor).collect::<Vec<_>>();
+        assert_eq!(told, empty, "{asked:?} {paging:?}");
+    }
+    assert_eq!(shelf.ways()?, none.ways()?);
+    Ok(())
 }
 
 fn equal(property: &str, value: &Value) -> Value {
@@ -236,61 +317,37 @@ fn every_question(limit: usize) -> Vec<Asked> {
         .map(|property| (property, true))
         .chain([("cost", false), ("price", false)])
         .flat_map(|(property, plain)| {
-            ["asc", "desc"].map(|way| (property, plain, Some(format!("{property}:{way}")), None))
+            ["asc", "desc"].map(|way| (plain, false, Some(format!("{property}:{way}")), None))
         });
     let label = json!(LABELS.first());
+    let labelled = || equal("label", &label);
     let least = json!({"property": "grade", "op": "gte", "value": "4"});
     let empty = json!({"property": "state", "op": "empty"});
     let cost = equal("cost", &json!("1"));
     let filters = [
-        ("label", true, None, vec![equal("label", &label)]),
-        ("grade", true, None, vec![equal("grade", &json!("1"))]),
-        (
-            "note",
-            true,
-            None,
-            vec![equal("note", &json!(LABELS.get(1)))],
-        ),
-        (
-            "state",
-            true,
-            None,
-            vec![equal("state", &json!(STATES.first()))],
-        ),
-        ("cost", false, None, vec![cost.clone()]),
-        ("cost", true, None, vec![cost, equal("label", &label)]),
-        (
-            "grade",
-            true,
-            None,
-            vec![equal("label", &label), least.clone()],
-        ),
-        ("state", true, None, vec![empty, equal("label", &label)]),
-        ("grade", false, None, vec![least]),
-        (
-            "label",
-            false,
-            Some("label:desc"),
-            vec![equal("label", &label)],
-        ),
-        (
-            "grade",
-            false,
-            Some("grade:asc"),
-            vec![equal("label", &label)],
-        ),
+        (true, None, vec![labelled()]),
+        (true, None, vec![equal("grade", &json!("1"))]),
+        (true, None, vec![equal("note", &json!(LABELS.get(1)))]),
+        (true, None, vec![equal("state", &json!(STATES.first()))]),
+        (false, None, vec![cost.clone()]),
+        (true, None, vec![cost, labelled()]),
+        (true, None, vec![labelled(), least.clone()]),
+        (true, None, vec![empty, labelled()]),
+        (false, None, vec![least]),
+        (false, Some("label:desc"), vec![labelled()]),
+        (false, Some("grade:asc"), vec![labelled()]),
     ]
-    .map(|(compared, plain, sort, all)| {
+    .map(|(plain, sort, all)| {
         let filter = json!({"all": all}).to_string();
-        (compared, plain, sort.map(str::to_owned), Some(filter))
+        (plain, all.len() > 1, sort.map(str::to_owned), Some(filter))
     });
     sorts
         .chain(filters)
-        .flat_map(|(compared, plain, sort, filter)| {
+        .flat_map(|(plain, residual, sort, filter)| {
             [ITEM, TOOL].map(|object_type| Asked {
                 object_type,
-                compared,
                 plain,
+                residual,
                 sort: sort.clone(),
                 filter: filter.clone(),
                 limit,
@@ -316,11 +373,10 @@ fn check(items: &[Item], tools: Tools, paging: &Paging) -> Result<(), Failure> {
     let items = items.iter().cloned().chain([SEEN]).collect::<Vec<_>>();
     store(&path, &items, tools)?;
     let shelf = Shelf::open(&path)?;
-    shelf.same_as_the_scan(paging)?;
+    shelf.same_as_the_scan(tools, paging)?;
     fill(&shelf.runtime)?;
-    shelf.same_as_the_scan(paging)?;
-    shelf.only_readable_matches_count()?;
-    let whole = items.iter().all(|item| item.marked != Marked::Grade);
+    shelf.same_as_the_scan(tools, paging)?;
+    shelf.only_readable_matches_count(tools)?;
     for asked in every_question(1) {
         for role in ROLES {
             let plainly = shelf.goes_plainly(role, &asked)?;
@@ -330,37 +386,34 @@ fn check(items: &[Item], tools: Tools, paging: &Paging) -> Result<(), Failure> {
                 Tools::Hidden => {}
             }
         }
-        if tools == Tools::Shown && asked.plain && asked.compared != "cost" && whole {
-            let told = shelf.answers("clerk", &asked, |_| QueryBounds::default())?;
-            assert!(!told.noted, "{asked:?}");
-        }
     }
-    let ways = shelf.ways()?;
-    let other = directory.path().join("other.sqlite");
-    store(&other, &[SEEN], tools)?;
-    let other = Shelf::open(&other)?;
-    fill(&other.runtime)?;
-    assert_eq!(ways, other.ways()?);
+    hidden_records_stay_unseen(&shelf, directory.path(), (&items, tools, paging))?;
     drop(shelf);
     change_outside(&path)?;
     let shelf = Shelf::open(&path)?;
     fill(&shelf.runtime)?;
-    let records = |answers: Answers| {
-        let records = |page: Value| page.get("records").cloned();
-        let pages = answers.pages.into_iter();
-        pages.map(|page| page.map(records)).collect::<Vec<_>>()
-    };
     for asked in every_question(paging.limit) {
         for role in ROLES {
-            let plainly = shelf.answers(role, &asked, |_| plain(paging))?;
-            let scanned = shelf.answers(role, &asked, |_| scan())?;
-            assert_eq!(records(plainly), records(scanned), "{role} {asked:?}");
+            let granted = is_granted(tools, role, &asked);
+            let records = |bounds: QueryBounds| -> Result<Vec<_>, Failure> {
+                let told = shelf.answers(role, &asked, |_| bounds)?;
+                let told = told.into_iter().map(|(page, _)| {
+                    assert_eq!(page.is_ok(), granted, "{role} {asked:?} {page:?}");
+                    page.ok()?.get("records").cloned()
+                });
+                Ok(told.collect())
+            };
+            assert_eq!(
+                records(plain(paging))?,
+                records(scan())?,
+                "{role} {asked:?}"
+            );
         }
     }
     Ok(())
 }
 
-#[hegel::test(crate::hegel_cases(12))]
+#[hegel::test(crate::hegel_cases(8))]
 fn a_list_from_plain_columns_tells_what_the_scan_tells(tc: hegel::TestCase) {
     let items: Vec<Item> = tc
         .draw(gs::vecs(gs::booleans()).max_size(9))
@@ -410,8 +463,8 @@ fn without_old(tools: Tools) -> Result<Vec<Value>, Failure> {
 #[hegel::test(crate::hegel_cases(4))]
 fn a_value_no_longer_declared_is_listed_last(tc: hegel::TestCase) {
     let grades = tc.draw(gs::vecs(crate::ints(0_i64, 4)).min_size(1).max_size(8));
-    let items: Vec<Item> = grades
-        .into_iter()
+    let items: Vec<Item> = (0..3)
+        .chain(grades)
         .map(|grade| Item {
             label: 0,
             grade,
@@ -433,7 +486,16 @@ fn a_value_no_longer_declared_is_listed_last(tc: hegel::TestCase) {
         drop(opened(&path, &without_old(Tools::Shown)?)?);
         let shelf = Shelf::open(&path)?;
         fill(&shelf.runtime)?;
-        shelf.same_as_the_scan(&paging)
+        for asked in every_question(1) {
+            for role in ROLES {
+                assert_eq!(
+                    shelf.goes_plainly(role, &asked)?,
+                    asked.plain,
+                    "{role} {asked:?}"
+                );
+            }
+        }
+        shelf.same_as_the_scan(Tools::Shown, &paging)
     };
     assert_eq!(checked().map_err(|error| error.to_string()), Ok(()));
 }

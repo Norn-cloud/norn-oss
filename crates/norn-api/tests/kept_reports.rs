@@ -282,6 +282,7 @@ fn chosen(from: &[&str], at: i64) -> RuntimeValue {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Marked {
+    Missing,
     Not,
     Grade,
     Record,
@@ -324,6 +325,7 @@ pub(crate) fn store(path: &Path, items: &[Item], tools: Tools) -> Result<(), Fai
             put_row(object_type, &id, fields)
         };
         match item.marked {
+            Marked::Missing => continue,
             Marked::Not => {}
             Marked::Grade => rows.push((row(9_i64.saturating_sub(item.grade)), false)),
             Marked::Record => rows.push((row(item.grade), false)),

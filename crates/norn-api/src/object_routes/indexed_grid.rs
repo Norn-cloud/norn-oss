@@ -199,7 +199,7 @@ pub(super) fn disclose<E: SqlEngine>(
     access: &dyn ObjectAccess,
     actor: &str,
     (candidates, query, compared_raw): (Vec<super::RowWithSources>, &ObjectQuery, bool),
-    mut wanted: impl FnMut(&DisclosedListed) -> bool,
+    (room, wanted): (usize, impl Fn(&DisclosedListed) -> bool),
     start: &mut Option<super::Version>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
@@ -208,13 +208,16 @@ pub(super) fn disclose<E: SqlEngine>(
     let compared = query.compared();
     let mut out = Vec::new();
     for observed in checked.rows {
+        if out.len() >= room {
+            break;
+        }
         out.extend(listed_when(
             compared_raw,
             || {
                 project_listed_row(host, actor, &checked.catalog, observed)
                     .inspect(|row| row.note_compared(&compared))
             },
-            &mut wanted,
+            &wanted,
         ));
     }
     Ok(out)
@@ -238,7 +241,9 @@ pub(super) fn continued_row<E: SqlEngine>(
         access,
         actor,
         (candidates, query, compared_raw),
-        |row| object_query::matches(&query.filter, row.comparable_values()),
+        (1, |row: &DisclosedListed| {
+            object_query::matches(&query.filter, row.comparable_values())
+        }),
         start,
         visibility_cache,
     )?
@@ -365,17 +370,14 @@ fn fill_page<E: SqlEngine>(
             position.advance(plan, last).map_err(Refusal::host)?;
         }
         let before = page.len();
-        let mut room = want.saturating_sub(before);
         page.extend(disclose(
             host,
             access,
             actor,
             (candidates, query, plan.compares_raw()),
-            |row| {
-                let fits = room > 0 && position.includes(query, row);
-                room = room.saturating_sub(usize::from(fits));
-                fits
-            },
+            (want.saturating_sub(before), |row: &DisclosedListed| {
+                position.includes(query, row)
+            }),
             start,
             visibility_cache,
         )?);

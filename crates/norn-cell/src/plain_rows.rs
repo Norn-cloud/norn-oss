@@ -301,7 +301,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         (column, marked): (&PlainColumn, &BTreeSet<String>),
         (order, after): (Order<'_>, Option<(Option<&GridKey>, &str)>),
         most: usize,
-    ) -> Result<OrderedRows, CellError> {
+    ) -> Result<Option<OrderedRows>, CellError> {
         let id = quote_identifier(ID_COLUMN);
         let PlainColumn {
             table,
@@ -365,9 +365,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             )?);
         }
         let records = self.plain_records(world, column, &ids)?;
-        if records.len() != ids.len() {
-            return Err(CellError::OutOfRange("ordered plain rows"));
-        }
-        Ok(OrderedRows { records, present })
+        Ok((records.len() == ids.len()).then_some(OrderedRows { records, present }))
     }
 }
