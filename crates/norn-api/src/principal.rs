@@ -14,8 +14,10 @@ use rsa::pkcs1v15::{
 };
 use rsa::signature::SignatureEncoding as _;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::{
+    auth_lease_core::{End, KeyPin, Signed, sign, window},
     refusal::{Refusal, codes},
     scope::CellScope,
 };
@@ -29,8 +31,6 @@ pub fn is_reserved_principal(subject: &str) -> bool {
     subject == "service:norn.timer" || subject.starts_with(RESERVED_SERVICE_PREFIX)
 }
 
-pub const LEEWAY_SECONDS: u64 = 30;
-pub const MAX_LIFETIME_SECONDS: u64 = 300;
 pub const MAX_DOMAIN_ROLES: usize = 64;
 const MAX_DOMAIN_ROLE_LEN: usize = 128;
 pub const MAX_PRINCIPAL_ATTRIBUTES: usize = 32;
@@ -143,10 +143,42 @@ impl VerifyingKeyKind {
 }
 
 #[derive(Clone)]
+struct TrustedKey {
+    key: VerifyingKeyKind,
+    pin: KeyPin,
+}
+
+fn key_pin(algorithm: &str, parts: &[&[u8]]) -> KeyPin {
+    let mut hash = Sha256::new();
+    for part in std::iter::once(algorithm.as_bytes()).chain(parts.iter().copied()) {
+        hash.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+        hash.update(part);
+    }
+    let (mut high, mut low) = (0_u128, 0_u128);
+    for (at, byte) in hash.finalize().into_iter().enumerate() {
+        let half = if at < 16 { &mut high } else { &mut low };
+        *half = (*half << 8) | u128::from(byte);
+    }
+    KeyPin { high, low }
+}
+
+pub(crate) struct SignedPrincipal {
+    pub(crate) principal: Principal,
+    pub(crate) kid: Box<str>,
+    pub(crate) signed: Signed,
+}
+
+struct VerifiedToken {
+    claims: CustomClaims,
+    kid: Box<str>,
+    signed: Signed,
+}
+
+#[derive(Clone)]
 pub struct TokenVerifier {
     issuer: Box<str>,
     audience: Box<str>,
-    keys: BTreeMap<String, VerifyingKeyKind>,
+    keys: BTreeMap<String, TrustedKey>,
     roles: &'static RoleTable,
     require_env: bool,
 }
@@ -339,7 +371,7 @@ struct Jwk {
     kid: Option<String>,
 }
 
-fn parse_jwk(key: Jwk) -> Option<(String, VerifyingKeyKind)> {
+fn parse_jwk(key: Jwk) -> Option<(String, TrustedKey)> {
     if key.key_use.as_deref().is_some_and(|u| u != "sig") {
         return None;
     }
@@ -350,7 +382,10 @@ fn parse_jwk(key: Jwk) -> Option<(String, VerifyingKeyKind)> {
                 return None;
             }
             let bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(key.x?).ok()?.try_into().ok()?;
-            VerifyingKeyKind::Ed25519(VerifyingKey::from_bytes(&bytes).ok()?)
+            TrustedKey {
+                key: VerifyingKeyKind::Ed25519(VerifyingKey::from_bytes(&bytes).ok()?),
+                pin: key_pin("EdDSA", &[&bytes]),
+            }
         }
         "EC" => {
             if key.crv.as_deref() != Some("P-256") {
@@ -362,7 +397,12 @@ fn parse_jwk(key: Jwk) -> Option<(String, VerifyingKeyKind)> {
             *sec1.first_mut()? = 0x04;
             sec1.get_mut(1..33)?.copy_from_slice(&x);
             sec1.get_mut(33..65)?.copy_from_slice(&y);
-            VerifyingKeyKind::Es256(p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).ok()?)
+            TrustedKey {
+                key: VerifyingKeyKind::Es256(
+                    p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1).ok()?,
+                ),
+                pin: key_pin("ES256", &[&sec1]),
+            }
         }
         "RSA" => {
             let n_bytes = URL_SAFE_NO_PAD.decode(key.n?).ok()?;
@@ -378,14 +418,21 @@ fn parse_jwk(key: Jwk) -> Option<(String, VerifyingKeyKind)> {
                 RSA_MIN_MODULUS_BITS..=RSA_MAX_MODULUS_BITS,
             )
             .ok()?;
-            VerifyingKeyKind::Rs256(Box::new(RsaVerifyingKey::<rsa::sha2::Sha256>::new(
-                public_key,
-            )))
+            let plain = |bytes: &[u8]| {
+                let zeros = bytes.iter().take_while(|byte| **byte == 0).count();
+                bytes.iter().copied().skip(zeros).collect::<Vec<u8>>()
+            };
+            TrustedKey {
+                pin: key_pin("RS256", &[&plain(&n_bytes), &plain(&e_bytes)]),
+                key: VerifyingKeyKind::Rs256(Box::new(RsaVerifyingKey::<rsa::sha2::Sha256>::new(
+                    public_key,
+                ))),
+            }
         }
         _ => return None,
     };
     if let Some(alg) = key.alg.as_deref()
-        && alg != parsed.expected_alg()
+        && alg != parsed.key.expected_alg()
     {
         return None;
     }
@@ -399,14 +446,6 @@ fn denied() -> Refusal {
         "the request is not authorized",
         "the request carries no valid identity for this cell",
     )
-}
-
-fn claims_fresh(exp: u64, iat: u64, nbf: Option<u64>, now: u64) -> bool {
-    let late = now.saturating_add(LEEWAY_SECONDS);
-    exp.saturating_add(LEEWAY_SECONDS) > now
-        && iat <= late
-        && nbf.is_none_or(|nbf| nbf <= late)
-        && exp.saturating_sub(iat) <= MAX_LIFETIME_SECONDS
 }
 
 fn claim_attributes(
@@ -463,18 +502,40 @@ impl TokenVerifier {
     }
 
     pub fn principal(&self, token: &str, cell: &CellScope, now: u64) -> Result<Principal, Refusal> {
-        let claims = self.verify(token, cell, now).ok_or_else(denied)?;
-        self.principal_from_claims(&claims).ok_or_else(denied)
+        self.signed(token, cell, now, End::WithLeeway)
+            .map(|signed| signed.principal)
     }
 
-    fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<CustomClaims> {
+    pub(crate) fn signed(
+        &self,
+        token: &str,
+        cell: &CellScope,
+        now: u64,
+        end: End,
+    ) -> Result<SignedPrincipal, Refusal> {
+        let verified = self.verify(token, cell, now, end).ok_or_else(denied)?;
+        let principal = self
+            .principal_from_claims(&verified.claims)
+            .ok_or_else(denied)?;
+        Ok(SignedPrincipal {
+            principal,
+            kid: verified.kid,
+            signed: verified.signed,
+        })
+    }
+
+    pub(crate) fn pin(&self, kid: &str) -> Option<KeyPin> {
+        self.keys.get(kid).map(|trusted| trusted.pin)
+    }
+
+    fn verify(&self, token: &str, cell: &CellScope, now: u64, end: End) -> Option<VerifiedToken> {
         let untrusted = UntrustedToken::new(token).ok()?;
         let header_alg = untrusted.algorithm();
         if header_alg.eq_ignore_ascii_case("none") {
             return None;
         }
         let kid = untrusted.header().key_id.as_deref()?;
-        let key = self.keys.get(kid)?;
+        let TrustedKey { key, pin } = self.keys.get(kid)?;
         if header_alg != key.expected_alg() {
             return None;
         }
@@ -500,9 +561,7 @@ impl TokenVerifier {
             Some(ts) => Some(u64::try_from(ts.timestamp()).ok()?),
             None => None,
         };
-        if !claims_fresh(exp, iat, nbf, now) {
-            return None;
-        }
+        let signed = sign(window(exp, iat, nbf, end)?, now, *pin)?;
         let (_, claims) = verified.into_parts();
         let custom = claims.custom;
         let audience_ok = match &custom.aud {
@@ -526,7 +585,11 @@ impl TokenVerifier {
             None if self.require_env => return None,
             Some(_) | None => {}
         }
-        Some(custom)
+        Some(VerifiedToken {
+            claims: custom,
+            kid: kid.into(),
+            signed,
+        })
     }
 
     fn principal_from_claims(&self, custom: &CustomClaims) -> Option<Principal> {

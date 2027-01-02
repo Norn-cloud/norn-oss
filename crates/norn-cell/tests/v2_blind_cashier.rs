@@ -2188,3 +2188,131 @@ fn invoice_amount_plain_to_currency_bound_decimal_upgrade() {
         },
     );
 }
+
+fn run_non_blank_text_upgrade_case(
+    stored_kind: &str,
+    tighten_nullable: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("non-blank-upgrade.sqlite");
+    let ty_name = "ledger.Memo";
+    let v1_def = json!({
+        "name": ty_name,
+        "properties": [
+            {"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": tighten_nullable, "maxLength": 64}}
+        ]
+    });
+    let v2_def = json!({
+        "name": ty_name,
+        "properties": [
+            {
+                "id": "note",
+                "type": {"kind": "text"},
+                "constraints": {
+                    "nullable": false,
+                    "maxLength": 64,
+                    "pattern": r"[^\s\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]"
+                }
+            }
+        ]
+    });
+    let (v1_model, v1_input) = entity_bundle(&[v1_def], "memo-v1", 1)?;
+    let (v2_model, v2_input) = entity_bundle(&[v2_def], "memo-v2", 2)?;
+    let store = HostStore::open(&path, v1_model.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(v1_model, v1_input, Some(0))?;
+
+    let stored_val = match stored_kind {
+        "valid" => RuntimeValue::String(" ok ".to_owned()),
+        "empty" => RuntimeValue::String(String::new()),
+        "spaces" => RuntimeValue::String("   ".to_owned()),
+        "emspace" => RuntimeValue::String("\u{2003}".to_owned()),
+        _ => RuntimeValue::Null,
+    };
+    if !tighten_nullable && stored_val.is_null() {
+        return Ok(());
+    }
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(ty_name, "m1"),
+            expected: FactVersion(0),
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([("note".to_owned(), stored_val)]),
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+
+    let checked = cell.check_definitions(&v2_model, &v2_input, Some(1));
+    if tighten_nullable && stored_kind != "valid" {
+        assert!(checked.is_err(), "{stored_kind}: {checked:?}");
+        let err = checked.err().map_or_else(String::new, |e| e.to_string());
+        assert!(err.contains("cannot require property"), "{err}");
+        let installed = cell.install_definitions(v2_model, v2_input, Some(1));
+        assert!(installed.is_err(), "{stored_kind}");
+    } else {
+        assert!(checked.is_ok(), "{stored_kind}: {checked:?}");
+        let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
+        assert_eq!(installed.version, 2);
+        let catalog = v2_model.type_catalog();
+        let blank_values =
+            BTreeMap::from([("note".to_owned(), RuntimeValue::String("   ".to_owned()))]);
+        let valid_values =
+            BTreeMap::from([("note".to_owned(), RuntimeValue::String("saved".to_owned()))]);
+        let no_refinement: Option<&fn(&str) -> Option<&'static norn_ir::v2::ty::CoreType>> = None;
+        assert!(
+            !catalog.fields_in_range(
+                &norn_ir::ObjectTypeName(ty_name.to_owned()),
+                (&blank_values, &|_| false),
+                None,
+                no_refinement,
+            ),
+            "{stored_kind}: blank write must refuse"
+        );
+        assert!(
+            catalog.fields_in_range(
+                &norn_ir::ObjectTypeName(ty_name.to_owned()),
+                (&valid_values, &|_| false),
+                None,
+                no_refinement,
+            ),
+            "{stored_kind}: non-blank write must pass"
+        );
+        cell.commit(CellCommit {
+            writes: vec![FactWrite {
+                key: FactKey::new(ty_name, "m2"),
+                expected: FactVersion(0),
+                mutation: FactMutation::Put {
+                    values: valid_values,
+                },
+            }],
+            ..CellCommit::empty()
+        })?;
+        drop(cell);
+        let mut reopened = Cell::open(&path, v2_model, StoreOptions::default(), SCOPE, |_| ())?;
+        reopened.with_definitions_version(2, |_| ())?;
+    }
+    Ok(())
+}
+
+#[test]
+fn non_blank_text_upgrade_with_existing_blank_row() {
+    norn_testkit::finite::check_property(
+        [
+            ("valid", true),
+            ("empty", true),
+            ("spaces", true),
+            ("emspace", true),
+            ("null", true),
+            ("spaces", false),
+            ("valid", false),
+        ],
+        |(stored_kind, tighten_nullable)| {
+            let res = run_non_blank_text_upgrade_case(stored_kind, tighten_nullable);
+            assert!(
+                res.is_ok(),
+                "stored={stored_kind} tighten={tighten_nullable}: {res:?}"
+            );
+        },
+    );
+}
