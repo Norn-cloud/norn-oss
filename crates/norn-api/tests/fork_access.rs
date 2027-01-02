@@ -106,13 +106,15 @@ pub(crate) fn entered(
             serde_json::from_str(&text).map_err(norn_api::refusal::Refusal::host)?;
         enter(&person, &question, answer)
     });
-    match answered {
-        Ok(response) => (
-            response.status,
-            serde_json::from_str(&response.body).unwrap_or(Value::String(response.body)),
-        ),
-        Err(refusal) => (refusal.status, json!(format!("{refusal:?}"))),
-    }
+    let response = match answered {
+        Ok(response) => response,
+        Err(refusal) => norn_api::HttpResponse::refusal(&refusal),
+    };
+    let told = serde_json::from_str(&response.body);
+    (
+        response.status,
+        told.unwrap_or(Value::String(response.body)),
+    )
 }
 
 fn requests() -> Vec<HttpRequest> {

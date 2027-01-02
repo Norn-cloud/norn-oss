@@ -263,10 +263,7 @@ fn a_new_fork_takes_over_tested_definitions_with_their_authors() -> Result<(), F
     assert_eq!(rebase(&main, &new, "member+clerk", given).0, 403);
     let backwards = told_by(&main, &new, owner)?;
     let (status, told) = rebase(&main, &new, other, (LATER, Some(&backwards)));
-    assert!(
-        status == 409 && told.to_string().contains("fork.not_rebased"),
-        "{told}"
-    );
+    assert_eq!((status, &told["code"]), (409, &json!("fork.not_rebased")));
     let (status, told) = rebase(&main, &old, owner, (LATER, Some(&backwards)));
     assert_eq!((status, &told["code"]), (409, &json!("fork.not_rebased")));
     let (status, done) = rebase(&main, &new, other, given);
