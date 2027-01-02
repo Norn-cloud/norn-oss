@@ -133,6 +133,7 @@ pub struct RuleContracts {
     interfaces: BTreeMap<InterfaceName, InterfaceDef>,
     links: BTreeMap<ObjectTypeName, Option<StatedLinks>>,
     shapes: BTreeMap<ObjectTypeName, StatedShape>,
+    added: BTreeMap<ObjectTypeName, StatedShape>,
     repeated: BTreeMap<String, Vec<UnreadRule>>,
     unread: BTreeMap<String, Vec<UnreadRule>>,
 }
@@ -295,6 +296,12 @@ impl RuleContracts {
         };
         if let Some(value) = field("interface") {
             self.interface(&artifact.artifact_id, value);
+        }
+        if let Some(more) = field("objectTypeExtension")
+            && let Some(target) = member(more, "target")
+            && let Ok(target) = target.decode::<ObjectTypeName>()
+        {
+            self.added.entry(target).or_default().extend(more);
         }
         let Some(object) = field("objectType") else {
             return;
@@ -469,7 +476,9 @@ impl RuleContracts {
 
     #[must_use]
     pub fn required_links(&self, name: &ObjectTypeName) -> BTreeSet<String> {
-        let own = self.lineage(name).flat_map(|(_, shape)| &shape.roles);
+        let owners = [name].into_iter().chain(self.ancestors(name));
+        let shapes = owners.flat_map(|owner| [self.shapes.get(owner), self.added.get(owner)]);
+        let own = shapes.flatten().flat_map(|shape| &shape.roles);
         let own = own.filter(|role| role.required).map(|role| role.id.clone());
         let contracts = self.contracts_of(name.as_str()).into_iter();
         let asked = contracts.flat_map(|contract| &contract.links);

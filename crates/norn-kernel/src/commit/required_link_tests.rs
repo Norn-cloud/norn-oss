@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::error::Error;
 
-use norn_ir::{InterfaceDef, ObjectTypeDef, ObjectTypeName};
+use norn_ir::{InterfaceDef, InterfaceName, ObjectTypeDef, ObjectTypeName};
 use norn_testkit::finite::check_oracle;
 use serde_json::{from_value, json};
 
@@ -57,11 +57,11 @@ impl CommitView for Stored {
 
     fn has_link_target(
         &self,
-        _: &FactKey,
-        _: &str,
+        source: &FactKey,
+        link: &str,
         excluded: &BTreeSet<FactKey>,
     ) -> Result<Option<bool>, Infallible> {
-        if !self.exists {
+        if !self.exists || source.key != "a" || link != "on" {
             return Ok(Some(false));
         }
         Ok(self.targets.map(|held| {
@@ -78,6 +78,7 @@ enum Asks {
     ItsParent,
     AnInterface,
     AnInterfaceAbove,
+    AnInterfaceStatedApart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,9 +101,10 @@ fn types(asks: Asks) -> Result<(Vec<ObjectTypeDef>, Vec<InterfaceDef>), Box<dyn 
     let above = json!({"name": "stock.Kept", "links": on(Asks::AnInterfaceAbove)});
     let placed = json!({"name": "stock.Placed", "extends": ["stock.Kept"],
         "links": on(Asks::AnInterface)});
+    let apart = json!({"name": "stock.Apart", "links": on(Asks::AnInterfaceStatedApart)});
     Ok((
         vec![from_value(parent)?, from_value(child)?, from_value(shelf)?],
-        vec![from_value(above)?, from_value(placed)?],
+        vec![from_value(above)?, from_value(placed)?, from_value(apart)?],
     ))
 }
 
@@ -149,6 +151,7 @@ fn a_record_is_never_left_without_a_link_it_must_have() -> Result<(), Box<dyn Er
         Asks::ItsParent,
         Asks::AnInterface,
         Asks::AnInterfaceAbove,
+        Asks::AnInterfaceStatedApart,
     ];
     let stored: [Option<&'static [&'static str]>; 4] =
         [None, Some(&[]), Some(&["x"]), Some(&SAVED)];
@@ -175,7 +178,11 @@ fn a_record_is_never_left_without_a_link_it_must_have() -> Result<(), Box<dyn Er
     });
     check_oracle(possible, |(asks, row, held, taken, added)| {
         let (objects, interfaces) = types(asks)?;
-        let catalog = TypeCatalog::new(&objects).with_interfaces(&interfaces);
+        let apart = BTreeSet::from([InterfaceName("stock.Apart".to_owned())]);
+        let apart = BTreeMap::from([(COUNTED.to_owned(), apart)]);
+        let catalog = TypeCatalog::new(&objects)
+            .with_interfaces(&interfaces)
+            .with_stated_interfaces(&apart);
         let view = Stored {
             exists: row != Row::Created,
             targets: held,

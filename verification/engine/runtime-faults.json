@@ -2079,8 +2079,8 @@
           "edits": [
             {
               "path": "crates/norn-checker/src/v2_ext/created_links.rs",
-              "before": "if !set && !implied {",
-              "after": "if !set && (!implied || implied) {"
+              "before": "&& (set || implied)",
+              "after": "&& (set || implied && name.is_empty())"
             }
           ]
         },
@@ -2093,6 +2093,54 @@
               "path": "crates/norn-checker/src/inherited_rules.rs",
               "before": "asked.filter(|link| link.cardinality.required)",
               "after": "asked.filter(|link| link.cardinality.required && link.id.as_str().is_empty())"
+            }
+          ]
+        },
+        "required-link-of-a-parent-is-missed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "ItsParent Created Some([]) [] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "let own = types.flat_map(|def| &def.links);",
+              "after": "let own = types.filter(|def| def.name == *object_type).flat_map(|def| &def.links);"
+            }
+          ]
+        },
+        "required-link-of-a-kept-record-is-missed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "TheType Changed None [\"x\"] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "|| gone.contains(&source)",
+              "after": "|| !gone.contains(&source)"
+            }
+          ]
+        },
+        "created-link-of-an-extension-is-missed": {
+          "suite": "created_links",
+          "test": "an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have",
+          "failure": "AnExtension Created Not",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/inherited_rules.rs",
+              "before": "[self.shapes.get(owner), self.added.get(owner)]",
+              "after": "[self.shapes.get(owner), self.added.get(owner).filter(|_| false)]"
+            }
+          ]
+        },
+        "created-link-in-owned-rows-is-told": {
+          "suite": "created_links",
+          "test": "an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have",
+          "failure": "TheType Created AsOwnedRows",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/created_links.rs",
+              "before": ".chain(owned.iter()",
+              "after": ".chain(owned.iter().take(0)"
             }
           ]
         }

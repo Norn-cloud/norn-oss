@@ -12,6 +12,8 @@ enum Asks {
     TheType,
     ItsParent,
     AnInterface,
+    AnInterfaceAbove,
+    AnExtension,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +30,8 @@ enum Set {
     AnotherLink,
     ByTheOnlyShelf,
     TwoShelves,
+    AsOwnedRows,
+    ThePlaceOfTheParent,
 }
 
 fn entity(name: &str, form: &str, more: &Value) -> ArtifactEnvelope {
@@ -42,17 +46,37 @@ fn entity(name: &str, form: &str, more: &Value) -> ArtifactEnvelope {
 fn types(asks: Asks) -> Vec<ArtifactEnvelope> {
     let links = |by: Asks| {
         let link = |id: &str, required: bool| {
-            json!({"id": id, "target": "sample.Shelf",
+            let target = if by == Asks::ItsParent {
+                "sample.Place"
+            } else {
+                "sample.Shelf"
+            };
+            json!({"id": id, "target": target,
                 "cardinality": {"to": "one", "from": "many", "required": required}})
         };
         json!([link("on", asks == by), link("near", false)])
     };
+    let more = json!({"id": "more__by", "target": "sample.Shelf",
+        "cardinality": {"to": "one", "from": "many", "required": asks == Asks::AnExtension}});
+    let more = json!({"entityVersion": "2.0", "objectTypeExtension": {
+        "namespace": "more", "target": "sample.Counted", "links": [more]}});
     vec![
-        entity("sample.Shelf", "objectType", &json!({})),
+        envelope("sample.counted_more", "entity", &more),
+        entity("sample.Place", "objectType", &json!({})),
+        entity(
+            "sample.Shelf",
+            "objectType",
+            &json!({"extends": "sample.Place"}),
+        ),
+        entity(
+            "sample.Kept",
+            "interface",
+            &json!({"links": links(Asks::AnInterfaceAbove)}),
+        ),
         entity(
             "sample.Placed",
             "interface",
-            &json!({"links": links(Asks::AnInterface)}),
+            &json!({"extends": ["sample.Kept"], "links": links(Asks::AnInterface)}),
         ),
         entity(
             "sample.Line",
@@ -84,24 +108,39 @@ fn action(made: Made, set: Set) -> ArtifactEnvelope {
             &["first", "second"]
         }
         Set::ByTheOnlyShelf => &["first"],
+        Set::AsOwnedRows | Set::ThePlaceOfTheParent => &[],
     };
     bindings.extend(
         shelves
             .iter()
             .map(|name| binding(name, "sample.Shelf", "pin")),
     );
+    if set == Set::ThePlaceOfTheParent {
+        bindings.push(binding("first", "sample.Place", "pin"));
+    }
+    let owned = if set == Set::AsOwnedRows {
+        json!([{"binding": "line", "collection": "on",
+            "childType": "sample.Shelf", "input": "shelves"}])
+    } else {
+        json!([])
+    };
     let write =
         |alias: &str, link: &str| json!([{"alias": alias, "link": link, "targetBinding": "first"}]);
     let links = match set {
         Set::ByTheAction => write("line", "on"),
         Set::OnAnotherRecord => write("other", "on"),
         Set::AnotherLink => write("line", "near"),
-        Set::Not | Set::ByTheOnlyShelf | Set::TwoShelves => json!([]),
+        Set::Not
+        | Set::ByTheOnlyShelf
+        | Set::TwoShelves
+        | Set::AsOwnedRows
+        | Set::ThePlaceOfTheParent => json!([]),
     };
     let form = json!({"action": {
         "access": "sample.read",
         "contract": {"actionId": "sample.place", "actionVersion": "2", "bindings": bindings},
         "linkWrites": links,
+        "ownedRows": owned,
         "writes": []
     }});
     let payload = json!({
@@ -118,6 +157,8 @@ fn an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have() {
         Asks::TheType,
         Asks::ItsParent,
         Asks::AnInterface,
+        Asks::AnInterfaceAbove,
+        Asks::AnExtension,
     ];
     let ways = [
         Set::Not,
@@ -126,6 +167,8 @@ fn an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have() {
         Set::AnotherLink,
         Set::ByTheOnlyShelf,
         Set::TwoShelves,
+        Set::AsOwnedRows,
+        Set::ThePlaceOfTheParent,
     ];
     let domain = asks.into_iter().flat_map(|asks| {
         [Made::Created, Made::Changed]
@@ -142,7 +185,16 @@ fn an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have() {
             .collect();
         let left_out = asks != Asks::Nobody
             && made == Made::Created
-            && !matches!(set, Set::ByTheAction | Set::ByTheOnlyShelf);
+            && (asks == Asks::AnExtension
+                || !matches!(
+                    set,
+                    Set::ByTheAction | Set::ByTheOnlyShelf | Set::AsOwnedRows
+                ));
+        let link = if asks == Asks::AnExtension {
+            "link more__by,"
+        } else {
+            "link on,"
+        };
         assert_eq!(
             told.len(),
             usize::from(left_out),
@@ -150,7 +202,7 @@ fn an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have() {
         );
         assert!(told.iter().all(|finding| {
             !finding.is_error()
-                && finding.message.contains("link on")
+                && finding.message.contains(link)
                 && finding
                     .span
                     .as_ref()

@@ -104,13 +104,20 @@ pub(super) fn check<E, C, T, V: CommitView + ?Sized>(
             }),
         }
     };
-    let asked_of = |held: &Held<'_>| {
-        required(model, &held.object_type).map_err(|interface| CommitError::InvariantModel {
+    let mut known = BTreeMap::<ObjectTypeName, BTreeSet<&str>>::new();
+    let mut asked_of = |held: &Held<'_>| {
+        if let Some(links) = known.get(&held.object_type) {
+            return Ok(links.clone());
+        }
+        let links = required(model, &held.object_type);
+        let links = links.map_err(|interface| CommitError::InvariantModel {
             key: held.row.clone(),
             interface: interface.0,
-        })
+        })?;
+        known.insert(held.object_type.clone(), links.clone());
+        Ok(links)
     };
-    let mut new = BTreeSet::new();
+    let (mut new, mut judged) = (BTreeSet::new(), BTreeSet::new());
     for held in created {
         for link in asked_of(&held)? {
             ask(&held, link)?;
@@ -122,6 +129,7 @@ pub(super) fn check<E, C, T, V: CommitView + ?Sized>(
         if !matches!(link.mutation, LinkMutation::Remove)
             || gone.contains(&source)
             || new.contains(&source)
+            || !judged.insert((source.clone(), link.key.link.as_str()))
         {
             continue;
         }
