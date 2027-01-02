@@ -842,7 +842,562 @@
             }
           }
         ],
-        "role": "happening"
+        "role": "happening",
+        "invariants": [
+          {
+            "id": "independent_approver",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "independent_approver",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "work.PayrollRun",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "approved_by"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "prepared_by"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "fun": "ne",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 1
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "cond": 2,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 11,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 11
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 3,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "approval_state"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "approved",
+                                  "pending"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 4,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "approved"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "approved"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 5,
+                              "op": {
+                                "fun": "ne",
+                                "kind": "bin",
+                                "lhs": 3,
+                                "rhs": 4
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 10,
+                              "op": {
+                                "cond": 5,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 7,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "approved_by"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      }
+                                    },
+                                    {
+                                      "id": 8,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "text",
+                                          "value": ""
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "text",
+                                        "maxBytes": 0
+                                      }
+                                    },
+                                    {
+                                      "id": 9,
+                                      "op": {
+                                        "fun": "ne",
+                                        "kind": "bin",
+                                        "lhs": 7,
+                                        "rhs": 8
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 9
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 6,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": true
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 6
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 10
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 27,
+                      "op": {
+                        "cond": 12,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 26,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 26
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 13,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "status"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "breached",
+                                  "cancelled",
+                                  "fulfilled",
+                                  "promised",
+                                  "requested"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 14,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "promised"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "promised"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 15,
+                              "op": {
+                                "fun": "ne",
+                                "kind": "bin",
+                                "lhs": 13,
+                                "rhs": 14
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 20,
+                              "op": {
+                                "cond": 15,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 19,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 19
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 16,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "status"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "breached",
+                                          "cancelled",
+                                          "fulfilled",
+                                          "promised",
+                                          "requested"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 17,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "fulfilled"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "fulfilled"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 18,
+                                      "op": {
+                                        "fun": "ne",
+                                        "kind": "bin",
+                                        "lhs": 16,
+                                        "rhs": 17
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 18
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 25,
+                              "op": {
+                                "cond": 20,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 22,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "approval_state"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "approved",
+                                          "pending"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 23,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "approved"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "approved"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 24,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 22,
+                                        "rhs": 23
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 24
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 21,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": true
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 21
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 25
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 27
+                }
+              }
+            },
+            "message": "A promise requires an approver independent of the preparer."
+          },
+          {
+            "id": "ordered_period",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "ordered_period",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "work.PayrollRun",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "period_start"
+                        }
+                      },
+                      "ty": {
+                        "kind": "date"
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "period_end"
+                        }
+                      },
+                      "ty": {
+                        "kind": "date"
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "from": 0,
+                        "kind": "days-between",
+                        "to": 1
+                      },
+                      "ty": {
+                        "hi": 3652058,
+                        "kind": "int",
+                        "lo": -3652058
+                      }
+                    },
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 0
+                        }
+                      },
+                      "ty": {
+                        "hi": 0,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 2,
+                        "rhs": 3
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 4
+                }
+              }
+            },
+            "message": "A payroll period ends on or after its first day."
+          }
+        ]
       }
     },
     "provenance": {
@@ -1238,6 +1793,477 @@
               ]
             }
           }
+        ],
+        "invariants": [
+          {
+            "id": "net_pay",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "net_pay",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "work.Payslip",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "gross_amount"
+                        }
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 0
+                        }
+                      },
+                      "ty": {
+                        "hi": 0,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 1
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "cond": 2,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 6,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 6
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 3,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "commission_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 4,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "int",
+                                  "value": 0
+                                }
+                              },
+                              "ty": {
+                                "hi": 0,
+                                "kind": "int",
+                                "lo": 0
+                              }
+                            },
+                            {
+                              "id": 5,
+                              "op": {
+                                "fun": "ge",
+                                "kind": "bin",
+                                "lhs": 3,
+                                "rhs": 4
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 5
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "cond": 7,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 11,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 11
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 8,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "deductions_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 9,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "int",
+                                  "value": 0
+                                }
+                              },
+                              "ty": {
+                                "hi": 0,
+                                "kind": "int",
+                                "lo": 0
+                              }
+                            },
+                            {
+                              "id": 10,
+                              "op": {
+                                "fun": "ge",
+                                "kind": "bin",
+                                "lhs": 8,
+                                "rhs": 9
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 10
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 17,
+                      "op": {
+                        "cond": 12,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 16,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 16
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 13,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "advance_recovery_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 14,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "int",
+                                  "value": 0
+                                }
+                              },
+                              "ty": {
+                                "hi": 0,
+                                "kind": "int",
+                                "lo": 0
+                              }
+                            },
+                            {
+                              "id": 15,
+                              "op": {
+                                "fun": "ge",
+                                "kind": "bin",
+                                "lhs": 13,
+                                "rhs": 14
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 15
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 28,
+                      "op": {
+                        "cond": 17,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 27,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 27
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 18,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 19,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "gross_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 20,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "commission_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 21,
+                              "op": {
+                                "fun": "add",
+                                "kind": "bin",
+                                "lhs": 19,
+                                "rhs": 20
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 22,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "deductions_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 23,
+                              "op": {
+                                "fun": "sub",
+                                "kind": "bin",
+                                "lhs": 21,
+                                "rhs": 22
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 24,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "advance_recovery_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 25,
+                              "op": {
+                                "fun": "sub",
+                                "kind": "bin",
+                                "lhs": 23,
+                                "rhs": 24
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 26,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 18,
+                                "rhs": 25
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 26
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 28
+                }
+              }
+            },
+            "message": "Net pay equals gross pay plus commissions less deductions and advance recovery."
+          }
         ]
       }
     },
@@ -1374,6 +2400,228 @@
                 }
               ]
             }
+          }
+        ],
+        "invariants": [
+          {
+            "id": "independent_approver",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "independent_approver",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "work.WorkApproval",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "approver_principal"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "requester_principal"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "fun": "ne",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 1
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "cond": 2,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 11,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 11
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 3,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "decision"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "approved",
+                                  "pending",
+                                  "rejected"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 4,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "pending"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "pending"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 5,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 3,
+                                "rhs": 4
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 10,
+                              "op": {
+                                "cond": 5,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 7,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "approver_principal"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      }
+                                    },
+                                    {
+                                      "id": 8,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "text",
+                                          "value": ""
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "text",
+                                        "maxBytes": 0
+                                      }
+                                    },
+                                    {
+                                      "id": 9,
+                                      "op": {
+                                        "fun": "ne",
+                                        "kind": "bin",
+                                        "lhs": 7,
+                                        "rhs": 8
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 9
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 6,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": true
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 6
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 10
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 12
+                }
+              }
+            },
+            "message": "A decision requires an approver independent of the requester."
           }
         ]
       }
@@ -1583,446 +2831,9 @@
       },
       "rationale": "A promise requires an approver independent of the preparer.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "approved_by"
-                  }
-                },
-                "ty": {
-                  "kind": "text",
-                  "maxBytes": 65536
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "prepared_by"
-                  }
-                },
-                "ty": {
-                  "kind": "text",
-                  "maxBytes": 65536
-                }
-              },
-              {
-                "id": 2,
-                "op": {
-                  "fun": "ne",
-                  "kind": "bin",
-                  "lhs": 0,
-                  "rhs": 1
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 12,
-                "op": {
-                  "cond": 2,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 11,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 11
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 3,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "approval_state"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "approved",
-                            "pending"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 4,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "enum",
-                            "value": "approved"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "approved"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 5,
-                        "op": {
-                          "fun": "ne",
-                          "kind": "bin",
-                          "lhs": 3,
-                          "rhs": 4
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 10,
-                        "op": {
-                          "cond": 5,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 7,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "approved_by"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "text",
-                                  "maxBytes": 65536
-                                }
-                              },
-                              {
-                                "id": 8,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "text",
-                                    "value": ""
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "text",
-                                  "maxBytes": 0
-                                }
-                              },
-                              {
-                                "id": 9,
-                                "op": {
-                                  "fun": "ne",
-                                  "kind": "bin",
-                                  "lhs": 7,
-                                  "rhs": 8
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 9
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 6,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": true
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 6
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 10
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 27,
-                "op": {
-                  "cond": 12,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 26,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 26
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 13,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "status"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "breached",
-                            "cancelled",
-                            "fulfilled",
-                            "promised",
-                            "requested"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 14,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "enum",
-                            "value": "promised"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "promised"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 15,
-                        "op": {
-                          "fun": "ne",
-                          "kind": "bin",
-                          "lhs": 13,
-                          "rhs": 14
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 20,
-                        "op": {
-                          "cond": 15,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 19,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": false
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 19
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 16,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "status"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "breached",
-                                    "cancelled",
-                                    "fulfilled",
-                                    "promised",
-                                    "requested"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 17,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "enum",
-                                    "value": "fulfilled"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "fulfilled"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 18,
-                                "op": {
-                                  "fun": "ne",
-                                  "kind": "bin",
-                                  "lhs": 16,
-                                  "rhs": 17
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 18
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 25,
-                        "op": {
-                          "cond": 20,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 22,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "approval_state"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "approved",
-                                    "pending"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 23,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "enum",
-                                    "value": "approved"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "enum",
-                                  "values": [
-                                    "approved"
-                                  ]
-                                }
-                              },
-                              {
-                                "id": 24,
-                                "op": {
-                                  "fun": "eq",
-                                  "kind": "bin",
-                                  "lhs": 22,
-                                  "rhs": 23
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 24
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 21,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": true
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 21
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 25
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 27
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "work.PayrollRun",
+        "invariantId": "independent_approver"
       },
       "scope": {
         "objectTypes": [
@@ -2074,81 +2885,9 @@
       },
       "rationale": "A payroll period ends on or after its first day.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "period_start"
-                  }
-                },
-                "ty": {
-                  "kind": "date"
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "period_end"
-                  }
-                },
-                "ty": {
-                  "kind": "date"
-                }
-              },
-              {
-                "id": 2,
-                "op": {
-                  "from": 0,
-                  "kind": "days-between",
-                  "to": 1
-                },
-                "ty": {
-                  "hi": 3652058,
-                  "kind": "int",
-                  "lo": -3652058
-                }
-              },
-              {
-                "id": 3,
-                "op": {
-                  "kind": "const",
-                  "value": {
-                    "kind": "int",
-                    "value": 0
-                  }
-                },
-                "ty": {
-                  "hi": 0,
-                  "kind": "int",
-                  "lo": 0
-                }
-              },
-              {
-                "id": 4,
-                "op": {
-                  "fun": "ge",
-                  "kind": "bin",
-                  "lhs": 2,
-                  "rhs": 3
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 4
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "work.PayrollRun",
+        "invariantId": "ordered_period"
       },
       "scope": {
         "objectTypes": [
@@ -2200,207 +2939,9 @@
       },
       "rationale": "A decision requires an approver independent of the requester.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "approver_principal"
-                  }
-                },
-                "ty": {
-                  "kind": "text",
-                  "maxBytes": 65536
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "requester_principal"
-                  }
-                },
-                "ty": {
-                  "kind": "text",
-                  "maxBytes": 65536
-                }
-              },
-              {
-                "id": 2,
-                "op": {
-                  "fun": "ne",
-                  "kind": "bin",
-                  "lhs": 0,
-                  "rhs": 1
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 12,
-                "op": {
-                  "cond": 2,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 11,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 11
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 3,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "decision"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "approved",
-                            "pending",
-                            "rejected"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 4,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "enum",
-                            "value": "pending"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "pending"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 5,
-                        "op": {
-                          "fun": "eq",
-                          "kind": "bin",
-                          "lhs": 3,
-                          "rhs": 4
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 10,
-                        "op": {
-                          "cond": 5,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 7,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "approver_principal"
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "text",
-                                  "maxBytes": 65536
-                                }
-                              },
-                              {
-                                "id": 8,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "text",
-                                    "value": ""
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "text",
-                                  "maxBytes": 0
-                                }
-                              },
-                              {
-                                "id": 9,
-                                "op": {
-                                  "fun": "ne",
-                                  "kind": "bin",
-                                  "lhs": 7,
-                                  "rhs": 8
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 9
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 6,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": true
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 6
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 10
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 12
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "work.WorkApproval",
+        "invariantId": "independent_approver"
       },
       "scope": {
         "objectTypes": [
@@ -2452,456 +2993,9 @@
       },
       "rationale": "Net pay equals gross pay plus commissions less deductions and advance recovery.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "gross_amount"
-                  }
-                },
-                "ty": {
-                  "hi": "79228162514264337593543.950335",
-                  "kind": "decimal",
-                  "lo": "-79228162514264337593543.950335",
-                  "scale": 6
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "kind": "const",
-                  "value": {
-                    "kind": "int",
-                    "value": 0
-                  }
-                },
-                "ty": {
-                  "hi": 0,
-                  "kind": "int",
-                  "lo": 0
-                }
-              },
-              {
-                "id": 2,
-                "op": {
-                  "fun": "ge",
-                  "kind": "bin",
-                  "lhs": 0,
-                  "rhs": 1
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 7,
-                "op": {
-                  "cond": 2,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 6,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 6
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 3,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "commission_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 4,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "int",
-                            "value": 0
-                          }
-                        },
-                        "ty": {
-                          "hi": 0,
-                          "kind": "int",
-                          "lo": 0
-                        }
-                      },
-                      {
-                        "id": 5,
-                        "op": {
-                          "fun": "ge",
-                          "kind": "bin",
-                          "lhs": 3,
-                          "rhs": 4
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 5
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 12,
-                "op": {
-                  "cond": 7,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 11,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 11
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 8,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "deductions_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 9,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "int",
-                            "value": 0
-                          }
-                        },
-                        "ty": {
-                          "hi": 0,
-                          "kind": "int",
-                          "lo": 0
-                        }
-                      },
-                      {
-                        "id": 10,
-                        "op": {
-                          "fun": "ge",
-                          "kind": "bin",
-                          "lhs": 8,
-                          "rhs": 9
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 10
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 17,
-                "op": {
-                  "cond": 12,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 16,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 16
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 13,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "advance_recovery_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 14,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "int",
-                            "value": 0
-                          }
-                        },
-                        "ty": {
-                          "hi": 0,
-                          "kind": "int",
-                          "lo": 0
-                        }
-                      },
-                      {
-                        "id": 15,
-                        "op": {
-                          "fun": "ge",
-                          "kind": "bin",
-                          "lhs": 13,
-                          "rhs": 14
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 15
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 28,
-                "op": {
-                  "cond": 17,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 27,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 27
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 18,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 19,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "gross_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 20,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "commission_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 21,
-                        "op": {
-                          "fun": "add",
-                          "kind": "bin",
-                          "lhs": 19,
-                          "rhs": 20
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 22,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "deductions_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 23,
-                        "op": {
-                          "fun": "sub",
-                          "kind": "bin",
-                          "lhs": 21,
-                          "rhs": 22
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 24,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "advance_recovery_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 25,
-                        "op": {
-                          "fun": "sub",
-                          "kind": "bin",
-                          "lhs": 23,
-                          "rhs": 24
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 26,
-                        "op": {
-                          "fun": "eq",
-                          "kind": "bin",
-                          "lhs": 18,
-                          "rhs": 25
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 26
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 28
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "work.Payslip",
+        "invariantId": "net_pay"
       },
       "scope": {
         "objectTypes": [

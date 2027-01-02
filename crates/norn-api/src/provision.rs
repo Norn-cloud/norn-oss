@@ -231,7 +231,10 @@ pub fn unservable(detail: impl Into<String>) -> Refusal {
 }
 
 pub(crate) fn provisioning_refusal(error: CellError) -> Refusal {
-    if matches!(error, CellError::SettingDatesUnreadable { .. }) {
+    if matches!(
+        error,
+        CellError::SettingDatesUnreadable { .. } | CellError::LawsNotApplied { .. }
+    ) {
         unservable(error.to_string())
     } else if let Some(limit) = error.payload_limit() {
         crate::cell_definitions::too_large(limit)

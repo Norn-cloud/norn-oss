@@ -352,8 +352,10 @@ fn drop_stale<E: SqlEngine>(
 ) -> Result<(), CellError> {
     for table in [true, false] {
         for part in found.iter().filter(|part| part.table == table) {
-            let unique = part.sql.starts_with(UNIQUE) || part.owner.starts_with("l:");
-            if part.name.contains(KEY_PART) || (!table && unique) {
+            let end = part.name.strip_prefix(part.owner.as_str());
+            let of_link =
+                part.owner.starts_with("l:") && end.is_some_and(|end| end.starts_with('/'));
+            if part.name.contains(KEY_PART) || (!table && of_link) {
                 let name = quote_identifier(&part.name);
                 let statement = if table {
                     format!("DROP TABLE {name}")

@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::thread::LocalKey;
 
+pub(crate) use crate::earlier_install::{earlier_install_checks, with_earlier_install_checks};
 use crate::engine::{SqlEngine, SqlValue};
 use crate::error::CellError;
 use crate::read::HostReader;
@@ -73,7 +74,6 @@ thread_local! {
     static STATEMENTS: Cell<BatchStatements> = Cell::new(BatchStatements::default());
     static EARLIER_DELETION_TYPES: Cell<bool> = const { Cell::new(false) };
     static EARLIER_KEYS: Cell<bool> = const { Cell::new(false) };
-    static EARLIER_INSTALL_CHECKS: Cell<bool> = const { Cell::new(false) };
     static EARLIER_COLUMN_DEFAULTS: Cell<bool> = const { Cell::new(false) };
     static UNREADABLE_INSTALL: Cell<u64> = const { Cell::new(0) };
     static FAILED_FILL: Cell<bool> = const { Cell::new(false) };
@@ -187,15 +187,6 @@ pub(crate) fn earlier_keys() -> bool {
 pub(crate) fn with_earlier_keys<T>(run: impl FnOnce() -> T) -> T {
     let _switched = Switched::to(&EARLIER_KEYS, true);
     run()
-}
-
-pub(crate) fn earlier_install_checks() -> bool {
-    EARLIER_INSTALL_CHECKS.with(Cell::get)
-}
-
-pub(crate) fn with_earlier_install_checks<T>(install: impl FnOnce() -> T) -> T {
-    let _switched = Switched::to(&EARLIER_INSTALL_CHECKS, true);
-    install()
 }
 
 pub(crate) fn batch_budgets() -> BatchBudgets {

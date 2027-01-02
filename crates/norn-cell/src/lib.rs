@@ -100,6 +100,8 @@ pub mod timer_hold;
 mod timer_hold_core;
 #[cfg(test)]
 extern crate self as norn_cell;
+#[cfg(any(test, feature = "fault-injection"))]
+pub mod earlier_install;
 #[cfg(test)]
 #[allow(dead_code, reason = "shared test harness helpers")]
 #[path = "../tests/support/hegel.rs"]

@@ -26,7 +26,8 @@ use crate::refusal::RefusalCategory;
 use super::super::series::{V2SeriesAllocation, allocate_v2_candidate};
 use super::super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution,
-    ActionCallRecord, ActionDenial, ActionReadAuthzRequest, ActionRefusal, ClaimBinding,
+    ActionCallRecord, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
+    ActionRefusal, ClaimBinding,
 };
 use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest};
 use super::super::v2_commit::V2Stop;
@@ -176,6 +177,31 @@ impl<'a> Gate<'a> {
             && let Err(ActionDenial::Forbidden { reason }) = self.authorizer.authorize(&request)
         {
             return Err(ActionRefusal::PermissionDenied { reason });
+        }
+        Ok(())
+    }
+
+    pub(super) fn consults<'t, X>(
+        &self,
+        types: impl IntoIterator<Item = &'t ObjectTypeName>,
+    ) -> Result<(), Refused<X>> {
+        let call = self.call;
+        if call.action.slice_read_policy != SliceReadPolicy::ExplicitGrant {
+            return Ok(());
+        }
+        for object_type in types {
+            let request = ActionReadTypeAuthzRequest {
+                action: &self.reader,
+                scope: &call.scope,
+                actor: &call.actor,
+                input: &call.input,
+                object_type,
+            };
+            if self.authorizer.authorize_read_type(&request).is_err() {
+                return Err(ActionRefusal::PermissionDenied {
+                    reason: format!("a law reads {}", object_type.as_str()),
+                });
+            }
         }
         Ok(())
     }

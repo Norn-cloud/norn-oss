@@ -138,6 +138,8 @@ pub struct LinkReadTarget {
 pub struct LinkReadExpectation {
     pub source: FactKey,
     pub link: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<ObjectTypeName>,
     pub targets: Vec<LinkReadTarget>,
 }
 
@@ -588,6 +590,16 @@ pub trait CellHost {
         max_key_bytes: u64,
     ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
         let _ = (source, link, max_targets, max_key_bytes);
+        Ok(None)
+    }
+    fn read_link_sources(
+        &self,
+        target: &FactKey,
+        (holder, link): (&ObjectTypeName, &str),
+        max_sources: usize,
+        max_key_bytes: u64,
+    ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
+        let _ = (target, holder, link, max_sources, max_key_bytes);
         Ok(None)
     }
     fn read_predicate(

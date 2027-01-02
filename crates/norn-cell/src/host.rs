@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::cell_host::{JsonObject, LinkMarkingsLookup, ObjectTypeName};
+use norn_kernel::limits::{MAX_LIST_EDGES, MAX_LIST_KEY_BYTES};
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Checked, Command, CommitError, CommitModel, CommitReceipt,
     CommitVersions, CommitView, Consumed, DueTimer, Effect, FactKey, FactMutation, FactState,
@@ -757,12 +758,12 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
     }
     fn has_link_source(
         &self,
-        source_type: &ObjectTypeName,
+        source_types: &[ObjectTypeName],
         target: &FactKey,
         link: &str,
         excluded: &std::collections::BTreeSet<FactKey>,
     ) -> Result<Option<bool>, CellError> {
-        crate::link_guard::has_link_source(self.0, source_type, target, link, excluded)
+        crate::link_guard::has_link_source(self.0, source_types, target, link, excluded)
     }
     fn link_targets(
         &self,
@@ -775,8 +776,23 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
         else {
             return Ok(Some(Vec::new()));
         };
-        let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
+        let slice = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
+        let limits = SliceLimits {
+            max_records: slice
+                .max_records
+                .max(u32::try_from(MAX_LIST_EDGES).unwrap_or(u32::MAX)),
+            max_canonical_bytes: slice.max_canonical_bytes.max(MAX_LIST_KEY_BYTES),
+            ..slice
+        };
         load_link_targets(self.0, source, &src_ty, link, limits)
+    }
+    fn link_sources(
+        &self,
+        target: &FactKey,
+        held: (&ObjectTypeName, &str),
+    ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+        let limits = (MAX_LIST_EDGES, MAX_LIST_KEY_BYTES);
+        crate::link_guard::link_sources(self.0, target, held, limits)
     }
 }
 
@@ -1466,6 +1482,16 @@ where
             link,
             limits,
         )
+    }
+    fn read_link_sources(
+        &self,
+        target: &FactKey,
+        held: (&ObjectTypeName, &str),
+        max_sources: usize,
+        max_key_bytes: u64,
+    ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+        let limits = (max_sources, max_key_bytes);
+        crate::link_guard::link_sources(&self.store.read(), target, held, limits)
     }
     fn fact_property_markings(
         &self,

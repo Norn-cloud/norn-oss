@@ -1396,6 +1396,7 @@ fn invariants_predicate_pins_links_and_bounds_enforce_cell_contracts() {
         link_reads: vec![LinkReadExpectation {
             source: FactKey::new("books.Entry", "E1"),
             link: "rel".into(),
+            held_by: None,
             targets: Vec::new(),
         }],
         ..CellCommit::empty()
@@ -1418,6 +1419,7 @@ fn invariants_predicate_pins_links_and_bounds_enforce_cell_contracts() {
         link_reads: vec![LinkReadExpectation {
             source: FactKey::new("books.Entry", "E1"),
             link: "rel".into(),
+            held_by: None,
             targets: targets.clone(),
         }],
         ..CellCommit::empty()
@@ -1435,6 +1437,7 @@ fn invariants_predicate_pins_links_and_bounds_enforce_cell_contracts() {
                 link_reads: vec![LinkReadExpectation {
                     source: FactKey::new("books.Entry", "E1"),
                     link: "rel".into(),
+                    held_by: None,
                     targets
                 }],
                 ..CellCommit::empty()

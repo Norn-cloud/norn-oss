@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::engine::SqlEngine;
 use norn_checker::policy_targets::codes::WITHOUT_EFFECT;
-use norn_checker::v2_ext::codes::{DEFINITION_UNREADABLE, MARKED_PARTS};
+use norn_checker::v2_ext::codes::{
+    DEFINITION_UNREADABLE, INTERFACE_NOT_MET, LAW_NOT_APPLIED, MARKED_PARTS,
+};
 use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
@@ -21,9 +23,26 @@ const KEEPS_RUNNING: &str = ". The installed definitions keep running, and what 
 
 const UNREAD_KEEPS_RUNNING: &str = ". The installed definitions keep running until an admin or owner installs corrected definitions. A type or a field of a type whose marking can't be read stays hidden until then";
 
+const LAW_KEEPS_RUNNING: &str = ". The installed definitions keep running. Until an admin or owner installs corrected definitions, no save applies this law, and actions on the records it is about can be refused";
+
+const LAW_STAYS_IN_BASE: &str = ". The base this cell was created with holds this law, and an install doesn't replace it. No save applies it, and actions on the records it is about can be refused";
+
 const STAYS_IN_BASE: &str = ". The base this cell was created with holds this definition, and an install doesn't replace it. What this names stays hidden or refused";
 
 const UNREAD_STAYS_IN_BASE: &str = ". The base this cell was created with holds this definition, and an install doesn't replace it. A type or a field of a type whose marking can't be read stays hidden";
+
+const SHAPE_KEEPS_RUNNING: &str = ". The installed definitions keep running. Until an admin or owner installs corrected definitions, don't rely on what this interface promises about the type";
+
+const SHAPE_STAYS_IN_BASE: &str = ". The base this cell was created with holds this definition, and an install doesn't replace it. Don't rely on what this interface promises about the type";
+
+type Endings = (&'static str, &'static str, &'static str, &'static str);
+
+const KEPT: Endings = (
+    KEEPS_RUNNING,
+    UNREAD_KEEPS_RUNNING,
+    LAW_KEEPS_RUNNING,
+    SHAPE_KEEPS_RUNNING,
+);
 
 fn may_keep_running(refusal: &Refusal) -> bool {
     let mut errors = refusal
@@ -32,7 +51,12 @@ fn may_keep_running(refusal: &Refusal) -> bool {
         .filter(|diagnostic| diagnostic.severity == "error")
         .peekable();
     errors.peek().is_some()
-        && errors.all(|diagnostic| WITHOUT_EFFECT.contains(&diagnostic.code.as_str()))
+        && errors.all(|diagnostic| {
+            let code = diagnostic.code.as_str();
+            WITHOUT_EFFECT.contains(&code)
+                || INTERFACE_NOT_MET.contains(&code)
+                || code == LAW_NOT_APPLIED
+        })
 }
 
 impl<E: SqlEngine> CellRuntime<E> {
@@ -70,7 +94,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     fn marked_lines<'a>(
         &self,
         findings: impl Iterator<Item = (&'a str, &'a str)>,
-        (marked, unread): (&str, &str),
+        (marked, unread, law, shape): Endings,
     ) -> Vec<String> {
         let findings: Vec<_> = findings.collect();
         let affected = if findings
@@ -83,10 +107,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         };
         findings
             .into_iter()
-            .filter(|(code, _)| MARKED_PARTS.contains(code))
+            .filter(|(code, _)| {
+                MARKED_PARTS.contains(code)
+                    || INTERFACE_NOT_MET.contains(code)
+                    || *code == LAW_NOT_APPLIED
+            })
             .map(|(code, message)| {
                 let then = if code == DEFINITION_UNREADABLE {
                     unread
+                } else if code == LAW_NOT_APPLIED {
+                    law
+                } else if INTERFACE_NOT_MET.contains(&code) {
+                    shape
                 } else {
                     marked
                 };
@@ -110,7 +142,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let findings = diagnostics
             .iter()
             .map(|found| (found.code.as_str(), found.message.as_str()));
-        let mut lines = self.marked_lines(findings, (KEEPS_RUNNING, UNREAD_KEEPS_RUNNING));
+        let mut lines = self.marked_lines(findings, KEPT);
         lines.extend(
             diagnostics
                 .iter()
@@ -177,7 +209,12 @@ impl<E: SqlEngine> CellRuntime<E> {
                         findings
                             .iter()
                             .map(|found| (found.code.as_str(), found.message.as_str())),
-                        (STAYS_IN_BASE, UNREAD_STAYS_IN_BASE),
+                        (
+                            STAYS_IN_BASE,
+                            UNREAD_STAYS_IN_BASE,
+                            LAW_STAYS_IN_BASE,
+                            SHAPE_STAYS_IN_BASE,
+                        ),
                     ),
                 );
             }
@@ -202,7 +239,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                 let findings = installed.iter().flat_map(|set| set.diagnostics());
                 self.marked_lines(
                     findings.map(|found| (found.code.as_str(), found.message.as_str())),
-                    (KEEPS_RUNNING, UNREAD_KEEPS_RUNNING),
+                    KEPT,
                 )
             }
             Err(refusal) if refusal.diagnostics.is_empty() => vec![format!(
@@ -217,8 +254,9 @@ impl<E: SqlEngine> CellRuntime<E> {
 #[cfg(all(test, feature = "native"))]
 mod tests {
     use super::{
-        CellRuntime, DEFINITION_UNREADABLE, KEEPS_RUNNING, MARKED_PARTS, STAYS_IN_BASE,
-        STILL_STARTS, UNREAD_KEEPS_RUNNING, UNREAD_STAYS_IN_BASE, WITHOUT_EFFECT,
+        CellRuntime, DEFINITION_UNREADABLE, INTERFACE_NOT_MET, KEEPS_RUNNING, LAW_KEEPS_RUNNING,
+        LAW_NOT_APPLIED, LAW_STAYS_IN_BASE, MARKED_PARTS, SHAPE_KEEPS_RUNNING, SHAPE_STAYS_IN_BASE,
+        STAYS_IN_BASE, STILL_STARTS, UNREAD_KEEPS_RUNNING, UNREAD_STAYS_IN_BASE, WITHOUT_EFFECT,
     };
     use crate::authz::Authorizer;
     use crate::live::LiveCell as _;
@@ -229,7 +267,8 @@ mod tests {
     use crate::runtime::{DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
-    use norn_checker::object_types::codes::LINK_PROPERTY_NEEDS_DEFAULT;
+    use norn_cell::earlier_install::with_earlier_install_checks;
+    use norn_checker::object_types::codes::{LINK_PROPERTY_NEEDS_DEFAULT, MISSING_INTERFACE_LINK};
     use norn_checker::v2_ext::codes::{DECISION_MARKED, IFC_FLOW, MARKING_UNKNOWN};
     use norn_checker::{
         DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
@@ -322,7 +361,8 @@ mod tests {
                     .all(|finding| MARKED_PARTS
                         .iter()
                         .chain(WITHOUT_EFFECT.iter())
-                        .chain([&LINK_PROPERTY_NEEDS_DEFAULT])
+                        .chain(INTERFACE_NOT_MET.iter())
+                        .chain([&LINK_PROPERTY_NEEDS_DEFAULT, &LAW_NOT_APPLIED])
                         .any(|code| finding.code == *code))
         );
         let mut receipt = checked.receipt;
@@ -363,6 +403,149 @@ mod tests {
             environment_id: "dev".into(),
         };
         Ok(CellRuntime::open_file(path, scope, 1_000, &packs))
+    }
+
+    fn with_a_law_no_save_applies(version: &str) -> Vec<Value> {
+        let truth = json!({"kind": "bool"});
+        let mut pack = pack("1.0.0", &[rule("item", "demo.Item")]);
+        pack.push(artifact(
+            "demo.always.law",
+            "law",
+            version,
+            &json!({"id": "demo.always", "lawVersion": "0.1", "owner": "demo",
+                "severity": "error", "subject": "demo.Item", "modality": {"kind": "always"},
+                "response": {"kind": "predicate", "expression": {"params": [], "body": {
+                    "result": 0, "lets": [{"id": 0, "ty": truth, "op": {"kind": "const",
+                        "value": {"kind": "bool", "value": true}}}]}}}}),
+        ));
+        pack
+    }
+
+    fn with_a_link_left_out(version: &str) -> Vec<Value> {
+        let mut pack = pack("1.0.0", &[rule("item", "demo.Item")]);
+        pack.push(artifact(
+            "demo.asks.interface",
+            "entity",
+            "1.0.0",
+            &json!({"entityVersion": "2.0", "interface": {
+                "name": "demo.Asks", "properties": [],
+                "links": [{"id": "item", "target": "demo.Item",
+                    "cardinality": {"to": "one", "from": "many", "required": true}}]
+            }}),
+        ));
+        pack.push(artifact(
+            "demo.bare.entity",
+            "entity",
+            version,
+            &json!({"entityVersion": "2.0", "objectType": {
+                "name": "demo.Bare", "implements": ["demo.Asks"],
+                "properties": [{"id": "name", "type": {"kind": "text"}}]
+            }}),
+        ));
+        pack
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Flaw {
+        Law,
+        Link,
+    }
+
+    impl Flaw {
+        fn pack(self, version: &str) -> Vec<Value> {
+            match self {
+                Self::Law => with_a_law_no_save_applies(version),
+                Self::Link => with_a_link_left_out(version),
+            }
+        }
+
+        const fn told(self) -> (&'static str, &'static str, &'static str) {
+            match self {
+                Self::Law => (LAW_NOT_APPLIED, LAW_KEEPS_RUNNING, LAW_STAYS_IN_BASE),
+                Self::Link => (
+                    MISSING_INTERFACE_LINK,
+                    SHAPE_KEEPS_RUNNING,
+                    SHAPE_STAYS_IN_BASE,
+                ),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Started {
+        WithoutSource,
+        Unchanged,
+        WithAnother,
+        WithItChanged,
+        New,
+        InTheBase,
+    }
+
+    #[test]
+    fn only_what_is_installed_and_unchanged_may_keep_its_flaw() -> Test {
+        let every = [
+            Started::WithoutSource,
+            Started::Unchanged,
+            Started::WithAnother,
+            Started::WithItChanged,
+            Started::New,
+            Started::InTheBase,
+        ];
+        let domain = [Flaw::Law, Flaw::Link]
+            .into_iter()
+            .flat_map(|flaw| every.map(|started| (flaw, started)));
+        norn_testkit::finite::check_oracle(domain, |(flaw, started)| {
+            let directory = tempfile::tempdir()?;
+            let (code, runs, stays) = flaw.told();
+            let stored = flaw.pack("1.0.0");
+            match started {
+                Started::New => {}
+                Started::InTheBase => {
+                    let input = stored_beside(&[], &stored)?;
+                    with_earlier_install_checks(|| stored_in(&directory, input))?;
+                }
+                Started::WithoutSource
+                | Started::Unchanged
+                | Started::WithAnother
+                | Started::WithItChanged => {
+                    with_earlier_install_checks(|| stored_as_installed(&directory, &stored))?;
+                }
+            }
+            let source = match started {
+                Started::WithoutSource | Started::InTheBase => Vec::new(),
+                Started::Unchanged | Started::New => stored,
+                Started::WithAnother => {
+                    let mut source = stored;
+                    source.push(note());
+                    source
+                }
+                Started::WithItChanged => flaw.pack("1.0.1"),
+            };
+            let told = opened(&directory, &source)?.map(|runtime| runtime.marked_parts());
+            let end = match started {
+                Started::New | Started::WithItChanged => None,
+                Started::InTheBase => Some(stays),
+                Started::WithoutSource | Started::Unchanged | Started::WithAnother => Some(runs),
+            };
+            match (told, end) {
+                (Ok(lines), Some(end)) => {
+                    let ends = lines.iter().filter(|line| line.ends_with(end)).count();
+                    assert_eq!(
+                        (lines.len(), ends),
+                        (1, 1),
+                        "{flaw:?} {started:?} {lines:?}"
+                    );
+                }
+                (Err(refusal), None) => {
+                    let found = refusal.diagnostics.iter();
+                    let codes: Vec<&str> = found.map(|found| found.code.as_str()).collect();
+                    assert!(codes.contains(&code), "{flaw:?} {started:?} {codes:?}");
+                }
+                (Ok(lines), None) => return Err(format!("{flaw:?} {started:?} {lines:?}").into()),
+                (Err(refusal), Some(_)) => return Err(refusal.explanation.into()),
+            }
+            Ok(())
+        })
     }
 
     fn check_other_store(stored: u32, engine: u32, code: &str, advice: &str) -> Test {
