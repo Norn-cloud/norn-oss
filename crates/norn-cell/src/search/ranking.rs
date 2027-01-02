@@ -24,22 +24,43 @@ impl LoadedList {
     pub(crate) fn load(
         bytes: &[u8],
         doc_count: u32,
-        ranked: bool,
+        doc_lens: Option<&[u32]>,
         segment_docs: u32,
     ) -> Result<Self, SearchError> {
-        let mut loaded = Self {
-            list: PostingList::open(bytes, doc_count, ranked, segment_docs)?,
-            bytes: bytes.into(),
-            dense: None,
-        };
+        let list = PostingList::open(bytes, doc_count, doc_lens.is_some(), segment_docs)?;
         let total = usize::try_from(segment_docs).unwrap_or(usize::MAX);
         let count = usize::try_from(doc_count).unwrap_or(usize::MAX);
-        if count >= total.div_ceil(DENSE) {
-            let mut bits = DocBits::new(total);
-            loaded.mark(&mut bits)?;
-            loaded.dense = Some(bits);
+        let build_dense = count >= total.div_ceil(DENSE);
+        let mut dense = build_dense.then(|| DocBits::new(total));
+        if build_dense || doc_lens.is_some() {
+            let (mut ordinals_buf, mut frequencies_buf) = ([0; BLOCK_LEN], [0; BLOCK_LEN]);
+            for (at, span) in list.spans().iter().enumerate() {
+                let ordinals = list.ordinals(bytes, at, &mut ordinals_buf)?;
+                if let Some(doc_lens) = doc_lens {
+                    for ordinal in ordinals {
+                        let actual = usize::try_from(*ordinal)
+                            .ok()
+                            .and_then(|place| doc_lens.get(place).copied());
+                        if actual.is_none_or(|len| len < span.min_doc_len) {
+                            return Err(SearchError::InvalidSegment(
+                                "posting list: document shorter than block minimum".to_owned(),
+                            ));
+                        }
+                    }
+                    let _counts = list.frequencies(bytes, at, &mut frequencies_buf)?;
+                }
+                if let Some(bits) = &mut dense {
+                    for ordinal in ordinals {
+                        bits.set(*ordinal);
+                    }
+                }
+            }
         }
-        Ok(loaded)
+        Ok(Self {
+            list,
+            bytes: bytes.into(),
+            dense,
+        })
     }
 
     const fn bytes(&self) -> &[u8] {
@@ -205,6 +226,7 @@ struct Cursor<'a> {
     avgdl: f64,
     at: usize,
     last: u32,
+    min_doc_len: u32,
     bound: f64,
     essential: bool,
     count: usize,
@@ -222,6 +244,7 @@ impl<'a> Cursor<'a> {
             avgdl,
             at: usize::MAX,
             last: 0,
+            min_doc_len: 0,
             bound: 0.0,
             essential: true,
             count: 0,
@@ -246,6 +269,7 @@ impl<'a> Cursor<'a> {
         };
         self.at = next.saturating_add(ahead);
         self.last = span.last;
+        self.min_doc_len = span.min_doc_len;
         self.bound = self.query_tf
             * bm25_block_upper_bound(self.idf, span.max_tf, span.min_doc_len, self.avgdl);
         self.count = 0;
@@ -278,6 +302,11 @@ impl<'a> Cursor<'a> {
     fn score(&mut self, ordinal: u32, doc_len: u32) -> Result<Option<f64>, SearchError> {
         if self.seek(ordinal)? != Some(ordinal) {
             return Ok(None);
+        }
+        if doc_len < self.min_doc_len {
+            return Err(SearchError::InvalidSegment(
+                "posting list: document shorter than block minimum".to_owned(),
+            ));
         }
         let frequencies = if let Some(frequencies) = &self.frequencies {
             frequencies
@@ -391,7 +420,9 @@ impl Ranking<'_> {
         let doc_len = usize::try_from(ordinal)
             .ok()
             .and_then(|at| view.documents.doc_lens().get(at).copied())
-            .unwrap_or(0);
+            .ok_or_else(|| {
+                SearchError::InvalidSegment("posting list: document outside the segment".to_owned())
+            })?;
         if optional > 0.0 {
             let mut known = optional;
             for cursor in cursors.iter_mut().filter(|cursor| cursor.essential) {

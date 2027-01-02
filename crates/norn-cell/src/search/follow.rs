@@ -49,7 +49,7 @@ pub struct Followed {
 impl Followed {
     #[must_use]
     pub const fn is_finished(&self) -> bool {
-        self.listed_to.is_none() && self.through >= self.head
+        self.listed_to.is_none() && self.rows_of_next == 0 && self.through == self.head
     }
 }
 
@@ -379,10 +379,8 @@ impl<E: SqlEngine> HostStore<E> {
                 .active_definitions_identity()?
                 .map_or_else(String::new, |(version, hash)| format!("{version}:{hash}"));
             let head = reader.head_commit_seq()?;
-            let known =
-                followed.filter(|known| known.definitions == definitions && known.head <= head);
-            let known = match known {
-                Some(known) if receipt_hash(&reader, known.head)? == known.receipt => Some(known),
+            let known = match followed {
+                Some(known) if valid_known(&reader, known, &definitions, head)? => Some(known),
                 Some(_) | None => None,
             };
             let mut gathering = Gathering {
@@ -425,6 +423,45 @@ impl<E: SqlEngine> HostStore<E> {
             })
         })
     }
+}
+
+fn valid_known<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    known: &Followed,
+    definitions: &str,
+    head: u64,
+) -> Result<bool, CellError> {
+    if known.definitions != definitions
+        || known.head > head
+        || known.through > known.head
+        || (known.rows_of_next > 0 && (known.listed_to.is_some() || known.through >= known.head))
+    {
+        return Ok(false);
+    }
+    if let Some(listed) = &known.listed_to
+        && (listed.after > listed.until
+            || !reader.model().has_type(&listed.root)
+            || reader.root_type(&listed.root)? != listed.root)
+    {
+        return Ok(false);
+    }
+    if receipt_hash(reader, known.head)? != known.receipt {
+        return Ok(false);
+    }
+    if known.rows_of_next > 0 {
+        let next = known
+            .through
+            .checked_add(1)
+            .map(|seq| reader.receipt_at(seq))
+            .transpose()?
+            .flatten();
+        if !next.is_some_and(|receipt| {
+            receipt.body.world == MAIN_WORLD && known.rows_of_next < receipt.body.written.len()
+        }) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn receipt_hash<E: SqlEngine>(

@@ -294,11 +294,12 @@ impl OpenSegment {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let lists = self.windows(host, &ranges).await?;
+        let doc_lens = (keyed == Keyed::Terms).then(|| self.front.documents().doc_lens());
         for ((at, key, postings), window) in found.into_iter().zip(&lists) {
             let list = Arc::new(LoadedList::load(
                 window.as_slice(),
                 postings.doc_count,
-                keyed == Keyed::Terms,
+                doc_lens,
                 self.header.doc_count,
             )?);
             host.hold(

@@ -348,18 +348,23 @@ impl PackedFront {
                 len(keyed.postings())?,
             )
         };
-        let vector_dims = header
-            .embedding
-            .as_ref()
-            .and_then(|pin| usize::try_from(pin.dims).ok())
-            .unwrap_or(1);
         let vectors_len = header.section(Section::Vectors).len();
-        let count = vector_dims
-            .checked_mul(size_of::<f32>())
-            .filter(|each| vectors_len.is_multiple_of(*each))
-            .and_then(|each| vectors_len.checked_div(each))
-            .filter(|count| *count <= documents.len())
-            .ok_or_else(|| invalid("vectors do not fit their documents"))?;
+        let (vector_dims, count) = if let Some(pin) = &header.embedding {
+            let dims =
+                usize::try_from(pin.dims).map_err(|_err| invalid("vector dimensions too large"))?;
+            let count = dims
+                .checked_mul(size_of::<f32>())
+                .filter(|each| *each > 0 && vectors_len.is_multiple_of(*each))
+                .and_then(|each| vectors_len.checked_div(each))
+                .filter(|count| *count <= documents.len())
+                .ok_or_else(|| invalid("vectors do not fit their documents"))?;
+            (dims, count)
+        } else {
+            if vectors_len != 0 {
+                return Err(SearchError::MissingEmbeddingPin);
+            }
+            (0, 0)
+        };
         let mut reader = Reader(part(Section::VectorPlaces)?);
         let vector_places = reader.narrow_column(count)?;
         let sorted = vector_places.is_sorted_by(|before, after| before < after);
@@ -368,6 +373,9 @@ impl PackedFront {
             .is_none_or(|last| *last < header.doc_count);
         if !reader.is_empty() || !sorted || !inside {
             return Err(invalid("malformed vector places"));
+        }
+        if header.embedding.is_none() && !vector_places.is_empty() {
+            return Err(SearchError::MissingEmbeddingPin);
         }
         Ok(Self {
             stored: StoredIndex::open(
@@ -404,9 +412,15 @@ impl PackedFront {
     }
 
     pub(crate) fn vectors(&self, bytes: &[u8]) -> Result<Vec<(usize, Vec<f32>)>, SearchError> {
+        if self.vector_places.is_empty() {
+            if !bytes.is_empty() {
+                return Err(invalid("vectors do not cover their section"));
+            }
+            return Ok(Vec::new());
+        }
         let (numbers, rest) = bytes.as_chunks();
         let covered = self.vector_places.len().checked_mul(self.vector_dims);
-        if !rest.is_empty() || covered != Some(numbers.len()) {
+        if self.vector_dims == 0 || !rest.is_empty() || covered != Some(numbers.len()) {
             return Err(invalid("vectors do not cover their section"));
         }
         self.vector_places
@@ -523,10 +537,11 @@ impl PackedSegment {
         let range = self.header.within(keyed.blocks(), block.start, block.len);
         let found = block.find(&self.bytes[range.unwrap()], key).unwrap()?;
         let range = self.header.within(keyed.postings(), found.start, found.len);
+        let doc_lens = (keyed == Keyed::Terms).then(|| self.front.documents.doc_lens());
         let list = LoadedList::load(
             &self.bytes[range.unwrap()],
             found.doc_count,
-            keyed == Keyed::Terms,
+            doc_lens,
             self.header.doc_count,
         );
         Some((list.unwrap(), found.doc_count))

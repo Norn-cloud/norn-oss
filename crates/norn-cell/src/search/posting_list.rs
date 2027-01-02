@@ -108,7 +108,10 @@ impl PostingList {
         let mut cursor = bytes.len().saturating_sub(reader.0.len());
         let ordinals = ranges(&ordinal_lens, &mut cursor)?;
         let frequencies = ranges(&frequency_lens, &mut cursor)?;
-        if cursor != bytes.len() || !lasts.is_sorted_by(|before, after| before < after) {
+        if cursor != bytes.len()
+            || !lasts.is_sorted_by(|before, after| before < after)
+            || lasts.last().is_some_and(|last| *last >= segment_docs)
+        {
             return Err(invalid("blocks do not cover the list"));
         }
         let mut left = total;
@@ -119,17 +122,22 @@ impl PostingList {
             .map(|((last, (ordinals, frequencies)), (max_tf, min_doc_len))| {
                 let count = left.min(BLOCK_LEN);
                 left = left.saturating_sub(count);
-                Some(PostingSpan {
+                let max_tf = u32::try_from(*max_tf).map_err(|_err| invalid("number too large"))?;
+                let min_doc_len =
+                    u32::try_from(*min_doc_len).map_err(|_err| invalid("number too large"))?;
+                if ranked && (max_tf == 0 || min_doc_len == 0) {
+                    return Err(invalid("block bound must be positive"));
+                }
+                Ok(PostingSpan {
                     count,
                     last,
-                    max_tf: u32::try_from(*max_tf).ok()?,
-                    min_doc_len: u32::try_from(*min_doc_len).ok()?,
+                    max_tf,
+                    min_doc_len,
                     ordinals,
                     frequencies,
                 })
             })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| invalid("number too large"))?;
+            .collect::<Result<Vec<_>, SearchError>>()?;
         Ok(Self {
             spans,
             segment_docs,

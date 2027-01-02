@@ -38,6 +38,9 @@ mod link_limits;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]
+#[path = "search_validation.rs"]
+mod search_validation;
+#[cfg(feature = "native")]
 #[cfg(test)]
 mod snapshots;
 #[cfg(feature = "native")]
