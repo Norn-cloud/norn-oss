@@ -2,6 +2,9 @@ mod acyclic;
 pub(crate) mod aggregate_core;
 pub(crate) mod aggregate_guard;
 mod canonical_key;
+mod change_core;
+mod change_rules;
+pub(crate) mod immutable;
 #[cfg(test)]
 mod link_limit_tests;
 pub(crate) mod overlay_core;
@@ -13,6 +16,7 @@ pub(crate) mod reversal_core;
 pub(crate) mod reversal_guard;
 
 pub use canonical_key::{CanonicalKey, KeyScope};
+pub use change_rules::{ChangeRules, ChangeRulesUnavailable};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -541,6 +545,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             });
         }
     }
+    immutable::check_changes(commit, model, view)?;
     if !commit.links.is_empty() || has_deletes {
         check_link_cardinality(commit, model, view, &post_puts, &post_rows)?;
     }

@@ -63,8 +63,8 @@ pub use cell_host::{
 };
 pub use cell_host_proofs::CreatorStampProof;
 pub use commit::{
-    Authorized, CanonicalKey, Checked, CommitModel, CommitView, Committed, KeyScope, Proposed,
-    check_commit_identifiers, check_fact_key_identity,
+    Authorized, CanonicalKey, ChangeRules, ChangeRulesUnavailable, Checked, CommitModel,
+    CommitView, Committed, KeyScope, Proposed, check_commit_identifiers, check_fact_key_identity,
 };
 pub use counter_identity::{ParentCompatibility, TypeParent, check_parent_compatibility};
 pub use decider::{

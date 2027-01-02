@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Result, anyhow};
@@ -25,7 +26,10 @@ use crate::blob_store::{
     json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key, validate_blob_key,
     validate_safe_segment,
 };
+use crate::search_follow::{Behind, Turns, whole};
 
+const CATCHING_UP: &str =
+    "the search index is catching up with the latest saves; send the request again";
 #[doc = "`pub const SEARCH_ACTOR: &str`"]
 pub const SEARCH_ACTOR: &str = "search";
 #[doc = "`pub const SEARCH_DEFAULT_CACHE_BYTES: u64`"]
@@ -171,12 +175,14 @@ struct Readership {
 #[doc = "`pub struct SearchActorService`"]
 pub struct SearchActorService {
     store: Arc<dyn DisaggregatedBlobStore>,
-    scope: CellScope,
+    pub(crate) scope: CellScope,
     prefix: String,
-    coordination: Arc<crate::blob_store::StorageScope>,
+    pub(crate) coordination: Arc<crate::blob_store::StorageScope>,
     cache: DisposableByteCache,
     disclosures: DisclosureCache<Readership>,
     stats: Mutex<SearchServiceStats>,
+    pub(crate) recovered: AtomicBool,
+    pub(crate) damaged: AtomicBool,
 }
 
 impl SearchActorService {
@@ -206,6 +212,8 @@ impl SearchActorService {
             prefix,
             disclosures: DisclosureCache::new(DISCLOSURE_CACHE_BYTES),
             stats: Mutex::new(SearchServiceStats::default()),
+            recovered: AtomicBool::new(false),
+            damaged: AtomicBool::new(false),
         })
     }
 
@@ -237,6 +245,16 @@ impl SearchActorService {
     #[doc = "`pub fn segment_key(&self, segment_id: &str) -> String`"]
     pub fn segment_key(&self, segment_id: &str) -> String {
         format!("{}/segments/{segment_id}.nsg3", self.prefix)
+    }
+
+    async fn is_named(&self, object_path: &str) -> bool {
+        let names = |loaded: LoadedSearchManifest| {
+            let mut segments = loaded.manifest.segments.iter();
+            segments.any(|entry| entry.object_path == object_path)
+        };
+        self.load_manifest()
+            .await
+            .is_ok_and(|now| now.is_some_and(names))
     }
 
     #[doc = "`pub async fn load_manifest(&self) -> Result<Option<LoadedSearchManifest>, SearchError>`\n\n# Errors\n\n`Result<Option<LoadedSearchManifest>, SearchError>`"]
@@ -273,7 +291,7 @@ impl SearchActorService {
         }))
     }
 
-    async fn recover_segments(
+    pub(crate) async fn recover_segments(
         &self,
         current: Option<&LoadedSearchManifest>,
     ) -> Result<(), SearchError> {
@@ -287,7 +305,7 @@ impl SearchActorService {
             .map_err(|err| SearchError::Storage(err.to_string()))
     }
 
-    async fn stage_segments(&self, paths: &[String]) -> Result<(), SearchError> {
+    pub(crate) async fn stage_segments(&self, paths: &[String]) -> Result<(), SearchError> {
         crate::blob_store::plan_cleanup(self.store.as_ref(), &self.manifest_key(), paths)
             .await
             .map_err(|err| SearchError::Storage(err.to_string()))
@@ -351,6 +369,8 @@ impl SearchActorService {
                 embedding,
                 segments: vec![entry.clone()],
                 tombstones: BTreeMap::new(),
+                followed: None,
+                rebuilds: 0,
             }
         };
         for tomb in &req.tombstones {
@@ -417,6 +437,7 @@ impl SearchActorService {
             .manifest
             .next_generation(current.manifest.frontier_commit_seq)?;
         next.segments.clear();
+        next.analyzer = AnalyzerPin::default();
 
         self.recover_segments(Some(&current)).await?;
         let mut pending: Vec<_> = current
@@ -430,7 +451,7 @@ impl SearchActorService {
         } else {
             let encoded = SealedSegment::rebuild(
                 &seg_id,
-                &current.manifest.analyzer,
+                &next.analyzer,
                 current.manifest.embedding.as_ref(),
                 &live_docs,
             )?;
@@ -475,6 +496,8 @@ impl SearchActorService {
             });
         };
         let manifest = &loaded.manifest;
+        manifest.check_analyzer()?;
+        whole(manifest)?;
         if manifest.world != norn_cell::MAIN_WORLD {
             return Err(SearchError::InvalidSegment(
                 "unsupported search world".to_owned(),
@@ -527,22 +550,6 @@ impl SearchActorService {
         let path = request.uri().path();
         let body = request.body();
         match (request.method().as_str(), path) {
-            ("POST", "/v2/search/index") => {
-                let req = match serde_json::from_slice::<SearchIndexRequest>(body) {
-                    Ok(parsed) => parsed,
-                    Err(err) => {
-                        return json_refusal_rivet_response(
-                            400,
-                            "search.invalid_request",
-                            &format!("invalid search index payload: {err}"),
-                        );
-                    }
-                };
-                match self.index_segment(&req).await {
-                    Ok(resp) => json_ok(&resp),
-                    Err(err) => search_error_response(&err),
-                }
-            }
             ("POST", "/v2/search/query") => {
                 let req = match serde_json::from_slice::<SearchQueryRequest>(body) {
                     Ok(parsed) => parsed,
@@ -582,23 +589,35 @@ impl SearchActorService {
                     Err(err) => search_error_response(&err),
                 }
             }
-            ("GET", "/v2/search/manifest") => match self.load_manifest().await {
-                Ok(Some(loaded)) => json_rivet_response(
-                    200,
-                    json!({
-                        "manifest": loaded.manifest,
-                        "sha256": loaded.sha256,
-                        "eTag": loaded.version.e_tag,
-                    })
-                    .to_string(),
-                ),
-                Ok(None) => json_refusal_rivet_response(
-                    404,
-                    "search.manifest_not_found",
-                    "no search manifest exists for this tenant",
-                ),
-                Err(err) => search_error_response(&err),
-            },
+            ("POST", "/v2/search/index") if !body.is_empty() => json_refusal_rivet_response(
+                400,
+                "search.invalid_request",
+                "the search index reads its workspace itself; send this request without a body",
+            ),
+            ("GET", "/v2/search/manifest") | ("POST", "/v2/search/index") => {
+                match self.load_manifest().await {
+                    Ok(Some(loaded))
+                        if path == "/v2/search/index" && whole(&loaded.manifest).is_err() =>
+                    {
+                        json_refusal_rivet_response(503, "search.catching_up", CATCHING_UP)
+                    }
+                    Ok(Some(loaded)) => json_rivet_response(
+                        200,
+                        json!({
+                            "manifest": without_records(loaded.manifest),
+                            "sha256": loaded.sha256,
+                            "eTag": loaded.version.e_tag,
+                        })
+                        .to_string(),
+                    ),
+                    Ok(None) => json_refusal_rivet_response(
+                        404,
+                        "search.manifest_not_found",
+                        "no search manifest exists for this tenant",
+                    ),
+                    Err(err) => search_error_response(&err),
+                }
+            }
             _ => json_refusal_rivet_response(
                 404,
                 "search.route_not_found",
@@ -625,7 +644,10 @@ impl SearchActorService {
         Ok(())
     }
 
-    fn segment_entry(&self, encoded: &SealedSegment) -> Result<SegmentManifestEntry, SearchError> {
+    pub(crate) fn segment_entry(
+        &self,
+        encoded: &SealedSegment,
+    ) -> Result<SegmentManifestEntry, SearchError> {
         validate_safe_segment("segment_id", encoded.segment_id())
             .map_err(|err| SearchError::InvalidSegment(err.to_string()))?;
         let object_path = self.segment_key(encoded.segment_id());
@@ -643,7 +665,7 @@ impl SearchActorService {
         })
     }
 
-    async fn publish_segment(&self, encoded: &SealedSegment) -> Result<(), SearchError> {
+    pub(crate) async fn publish_segment(&self, encoded: &SealedSegment) -> Result<(), SearchError> {
         let object_path = self.segment_key(encoded.segment_id());
         match self
             .store
@@ -674,7 +696,7 @@ impl SearchActorService {
         Ok(())
     }
 
-    async fn advance_manifest(
+    pub(crate) async fn advance_manifest(
         &self,
         expected: Option<&LoadedSearchManifest>,
         next: &SearchManifest,
@@ -745,11 +767,22 @@ impl SegmentHost for SearchActorService {
         range: Range<u64>,
     ) -> Result<Vec<u8>, SearchError> {
         self.validate_segment_path(object_path)?;
-        let bytes = self
+        let read = self
             .store
             .get_range(object_path, range.start, range.end)
-            .await
-            .map_err(|err| SearchError::Storage(err.to_string()))?;
+            .await;
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let held = self.store.len(object_path).await;
+                let lost = matches!(held, Err(BlobError::NotFound(_)))
+                    || held.is_ok_and(|held| held < range.end);
+                if lost && self.is_named(object_path).await {
+                    self.damaged.store(true, Ordering::Release);
+                }
+                return Err(SearchError::Storage(err.to_string()));
+            }
+        };
         self.record_remote_get(bytes.len());
         Ok(bytes)
     }
@@ -773,6 +806,7 @@ impl SegmentHost for SearchActorService {
     }
 
     fn refuse(&self, _object_path: &str, _digest: &str, _range: Range<u64>) {
+        self.damaged.store(true, Ordering::Release);
         let mut stats = self.counters();
         stats.corrupt_rejections = stats.corrupt_rejections.saturating_add(1);
     }
@@ -781,7 +815,8 @@ impl SegmentHost for SearchActorService {
 #[derive(Debug)]
 #[doc = "`pub struct SearchActor`"]
 pub struct SearchActor {
-    service: SearchActorService,
+    service: Arc<SearchActorService>,
+    turns: Turns,
 }
 
 #[async_trait::async_trait]
@@ -799,7 +834,10 @@ impl Actor for SearchActor {
             .map_err(|err| anyhow!("invalid search actor key: {err}"))?;
         let service = SearchActorService::new(blob_store()?, scope, SEARCH_DEFAULT_CACHE_BYTES)
             .map_err(|err| anyhow!("init search actor service: {err}"))?;
-        Ok(Self { service })
+        Ok(Self {
+            service: Arc::new(service),
+            turns: Turns::default(),
+        })
     }
 
     async fn on_fetch_response(
@@ -813,7 +851,37 @@ impl Actor for SearchActor {
             Ok((_actor, pass)) => pass,
             Err(refused) => return Ok((*refused).into()),
         };
-        Ok(self.service.handle_http(req, pass).await.into())
+        let follows = match req.uri().path() {
+            "/v2/search/query" => true,
+            "/v2/search/index" => req.body().is_empty(),
+            _ => false,
+        };
+        if !follows {
+            let compacts = req.uri().path() == "/v2/search/compact";
+            let _following = if compacts {
+                Some(self.turns.follow.lock().await)
+            } else {
+                None
+            };
+            return Ok(self.service.handle_http(req, pass).await.into());
+        }
+        if let Err(behind) = self.turns.caught_up(&self.service).await {
+            let (code, message) = match behind {
+                Behind::StillCatchingUp => ("search.catching_up", CATCHING_UP),
+                Behind::Failed => (
+                    "search.index_unavailable",
+                    "the search index can't be brought up to date; an operator finds the reason in the log",
+                ),
+            };
+            return Ok(json_refusal_rivet_response(503, code, message).into());
+        }
+        let pass = match crate::access::search_pass(&self.service.scope, req.headers()).await {
+            Ok(pass) => pass,
+            Err(refused) => return Ok((*refused).into()),
+        };
+        let answer = self.service.handle_http(req, pass).await;
+        self.turns.merge_later(&self.service);
+        Ok(answer.into())
     }
 }
 
@@ -822,6 +890,7 @@ fn resolve_pins(
     req: &SearchIndexRequest,
 ) -> Result<(AnalyzerPin, Option<EmbeddingPin>), SearchError> {
     if let Some(prev) = current {
+        prev.manifest.check_analyzer()?;
         if let Some(req_analyzer) = &req.analyzer
             && *req_analyzer != prev.manifest.analyzer
         {
@@ -841,11 +910,20 @@ fn resolve_pins(
             prev.manifest.embedding.clone(),
         ))
     } else {
-        Ok((
-            req.analyzer.clone().unwrap_or_default(),
-            req.embedding.clone(),
-        ))
+        let analyzer = AnalyzerPin::default();
+        if req.analyzer.as_ref().is_some_and(|pin| *pin != analyzer) {
+            return Err(SearchError::PinMismatch(
+                "request analyzer pin isn't the one this release reads words with".to_owned(),
+            ));
+        }
+        Ok((analyzer, req.embedding.clone()))
     }
+}
+
+pub(crate) fn without_records(mut manifest: SearchManifest) -> SearchManifest {
+    manifest.followed = None;
+    manifest.tombstones.clear();
+    manifest
 }
 
 fn json_ok<T: Serialize>(value: &T) -> Response {

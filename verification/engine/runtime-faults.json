@@ -240,6 +240,15 @@
           ],
           "tests": "agg_rev::",
           "source": "crates/norn-kernel/tests/agg_rev.rs"
+        },
+        "change_rules": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::change_rules::",
+          "source": "crates/norn-cell/tests/change_rules.rs"
         }
       },
       "faults": {
@@ -1973,6 +1982,42 @@
               "path": "crates/norn-kernel/src/commit/reversal_guard.rs",
               "before": "return Err(CommitError::ReversalViolation { key, reason });",
               "after": "let _ = (key, reason);"
+            }
+          ]
+        },
+        "store-skips-the-change-rules": {
+          "suite": "change_rules",
+          "test": "a_saved_record_changes_only_as_its_type_allows",
+          "failure": "AppendOnly Own Row",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/mod.rs",
+              "before": "    immutable::check_changes(commit, model, view)?;\n",
+              "after": "    let _ = immutable::check_changes(commit, model, view);\n"
+            }
+          ]
+        },
+        "store-skips-a-link-without-a-save": {
+          "suite": "change_rules",
+          "test": "a_fixed_record_keeps_its_links",
+          "failure": "AppendOnly Own open Added",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/immutable.rs",
+              "before": "for (stored_as, key) in relinked {",
+              "after": "for (stored_as, key) in relinked.into_iter().take(0) {"
+            }
+          ]
+        },
+        "action-skips-the-links-of-a-fixed-record": {
+          "suite": "change_rules",
+          "test": "an_action_leaves_the_links_of_a_fixed_record",
+          "failure": "AppendOnly false open",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+              "before": "                change::check_relinked(catalog, row)?;",
+              "after": "                change::check_relinked(catalog, row).or_else(|error| if row.name.is_empty() { Err(error) } else { Ok(()) })?;"
             }
           ]
         }

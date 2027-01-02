@@ -409,6 +409,10 @@ pub enum CommitError<X> {
     },
     #[error("{key} is immutable")]
     ImmutableObject { key: FactKey },
+    #[error("{key} is in an immutable state; only a declared transition can change it")]
+    ImmutableStateWrite { key: FactKey },
+    #[error("{key}: {property} is set at creation and cannot change")]
+    CreateOnlyField { key: FactKey, property: String },
     #[error("core.txn.atomic_boundary: dependency {key} is outside the supported local profile")]
     AtomicBoundary { key: FactKey },
     #[error("core.txn.atomic_boundary: consumed delivery {consumed} is outside the local profile")]

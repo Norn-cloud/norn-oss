@@ -61,6 +61,7 @@
     "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs",
     "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
     "crates/norn-kernel/src/commit/aggregate_core.rs",
+    "crates/norn-kernel/src/commit/change_core.rs",
     "crates/norn-kernel/src/commit/overlay_core.rs",
     "crates/norn-kernel/src/commit/ownership_core.rs",
     "crates/norn-kernel/src/commit/reversal_core.rs",

@@ -944,7 +944,9 @@ pub fn prepare_action_model_installed(
                             NamingSeriesCounters::Absent
                         },
                     },
-                )?;
+                )?
+                .recorded_as(model_hash)
+                .map_err(crate::refusal::Refusal::host)?;
                 if candidate.model_hash() == model_hash {
                     return Ok(candidate);
                 }

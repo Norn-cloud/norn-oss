@@ -459,6 +459,17 @@ impl RuleContracts {
     }
 
     #[must_use]
+    pub fn inherits_lifecycle(&self, name: &ObjectTypeName, property: &str) -> bool {
+        let lookup = |name: &InterfaceName| self.interfaces.get(name);
+        self.stated_by_lineage(name)
+            .into_iter()
+            .filter_map(lookup)
+            .flat_map(|interface| interface.contract_owners(lookup))
+            .flat_map(|owner| &owner.lifecycles)
+            .any(|lifecycle| lifecycle.property.as_str() == property)
+    }
+
+    #[must_use]
     pub fn interface_rules(&self, name: &ObjectTypeName) -> AddedRules {
         let mut added = AddedRules::default();
         let (known, missing): (Vec<_>, Vec<_>) = self

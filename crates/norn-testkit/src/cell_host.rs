@@ -2096,6 +2096,7 @@ macro_rules! rehost {
 fn without_host<X>(error: CommitError<X>) -> Result<CommitError<Infallible>, X> {
     Ok(rehost!(error;
         ClassifiedLinkMutation, IdentityReuse, AtomicBoundary { key }, AtomicDeliveryBoundary { consumed }, ImmutableObject { key },
+        ImmutableStateWrite { key }, CreateOnlyField { key, property },
         IdentityCollision { owner, key, conflicts },
         OwnedRowsProtected { key }, DerivedAggregateViolation { key, reason }, ReversalViolation { key, reason }, DuplicateKey { key }, NotPending { consumed }, ReceiptNotAccepted { consumed },
         Conflict { key, expected, current }, DuplicateLink { key }, IdentifierTooLong { field, actual_bytes, max_bytes },

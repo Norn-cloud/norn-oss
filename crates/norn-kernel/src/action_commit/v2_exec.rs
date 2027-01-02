@@ -28,6 +28,8 @@ use vacant::Vacant;
 mod agg_rev;
 #[path = "v2_authority.rs"]
 mod authority;
+#[path = "v2_change.rs"]
+mod change;
 #[path = "v2_confidential.rs"]
 mod confidential;
 #[path = "v2_effects.rs"]
@@ -91,7 +93,7 @@ use resolve::{
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
-pub use rules::{LawTable, V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
+pub use rules::{LawTable, V2NoOverlap, V2Policy, V2Setting};
 pub use saved_input::{
     FilledFields, SavedInputFlow, SavedInputPolicy, SavedProtection, SavedSources,
     saved_call_protections,
@@ -722,7 +724,7 @@ where
                 || kernel_effects.governed_bindings.contains(row.name.as_str())
         })
         .collect();
-    let (governing, framed, compared) = produced.governing_paths(&governed, flow)?;
+    let (governing, framed, mut compared) = produced.governing_paths(catalog, &governed, flow)?;
     let mut snapshot = Snapshot::default();
     let rules = || {
         let guards = guards.iter().flat_map(|(_, rule, payload)| {
@@ -760,6 +762,23 @@ where
         (&bound, inputs),
         &mut snapshot,
     )?;
+    let may_relink: Vec<&Bound> = bound
+        .iter()
+        .filter(|row| row.state.exists())
+        .filter(|row| {
+            BTreeSet::contains(&link_sources, row.name.as_str())
+                || owned.owns_rows(&row.name)
+                || !catalog
+                    .reversals_for_parent(&row.key.object_type)
+                    .is_empty()
+        })
+        .collect();
+    let mut deciding = Vec::new();
+    for row in &may_relink {
+        deciding.extend(change::read_by_links(&*host, catalog, row)?);
+    }
+    produced.snapshot(catalog, deciding.iter(), &mut snapshot)?;
+    compared.extend(deciding);
     if owned.rows.iter().any(|row| {
         !row.state.exists()
             && crate::naming_series::type_series(catalog, &row.key.object_type).is_some()
@@ -787,24 +806,25 @@ where
         confidential::check_runtime_effects(
             (decl, raw),
             clauses,
-            policy,
+            (catalog, policy),
             labels,
             l_out,
             (has_series, &view.types, &owned.rows),
         )?;
         confidential::check_alias_write_conflicts(decl, &written)?;
     }
+    change::same_versions(bound.iter().chain(owned.others()), &snapshot)?;
     let contradicted = contradicted.or(deferred);
     let mut states = Vec::new();
     for row in &bound {
         let is_written =
             |state: &str| action_writes.contains_key(&(row.name.clone(), state.to_owned()));
         states.extend(stored_states(
-            (policy, labels),
+            (catalog, policy, labels),
             row,
             is_written,
             &mut snapshot,
-        ));
+        )?);
     }
     let mut summaries = summarize(
         call,
@@ -843,7 +863,7 @@ where
         (&view, &snapshot),
         &constrained,
     )?;
-    owned.summarize(policy, &mut summaries.main, &mut sinks, labels);
+    owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
     let kernel_targets = agg_rev::summarize_kernel_writes(
         &kernel_effects,
         policy,
@@ -930,6 +950,7 @@ where
         .map(|_| confidential::reach(&view, catalog, (decl, &bound, &governed), &snapshot))
         .transpose()?;
     if let Some(reach) = &reach {
+        change::still_current(&*host, &bound, &snapshot)?;
         opening.check(reach)?;
     }
     let staged_turn = (|| -> Result<_, Refused<H::Error>> {
@@ -1017,7 +1038,10 @@ where
             };
             let written = written_props.get(&key);
             review::check_correction(catalog, &policy.evidence_fields, first, (&*after, written))?;
-            let moved = transitions(policy, call, first, (&mut *after, written))?;
+            if let Some(written) = written {
+                change::check_named(catalog, first, written)?;
+            }
+            let moved = transitions(catalog, call, first, (&mut *after, written))?;
             for row in rows {
                 gate.judged(row);
                 gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
@@ -1085,6 +1109,13 @@ where
             )?;
             staged_links
         };
+        for row in &may_relink {
+            if owned.owns_rows(&row.name)
+                || link_writes.iter().any(|link| link.key.source == row.key)
+            {
+                change::check_relinked(catalog, row)?;
+            }
+        }
         for row_key in &touched_rows {
             if let Some(after_vals) = pending.get(row_key) {
                 for row in bound.iter().filter(|b| b.key == *row_key) {
@@ -1383,7 +1414,7 @@ where
             LostRace::Retry => Ok(None),
             LostRace::Refuse => {
                 let Some(reach) = &reach else {
-                    return Err(ActionRefusal::Decision(DecisionRefusal::from_commit(error)));
+                    return Err(change::store_refusal(error));
                 };
                 let refusal_ctx = confidential::RefusalCommit {
                     decl,

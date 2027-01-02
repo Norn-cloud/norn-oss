@@ -148,50 +148,52 @@ pub(crate) async fn admit(
         .map(|(actor, _pass)| actor)
 }
 
+fn denied() -> Box<rivetkit::Response> {
+    Box::new(json_refusal_rivet_response(
+        403,
+        "authz.denied",
+        "access denied",
+    ))
+}
+
+pub(crate) async fn search_pass(
+    scope: &CellScope,
+    headers: &HeaderMap,
+) -> Result<SearchPass, Box<rivetkit::Response>> {
+    match admission(scope, headers).await {
+        Admission::Open(pass) => Ok(pass),
+        Admission::Ended(message) => Err(Box::new(json_refusal_rivet_response(
+            403,
+            NO_ACTIVE_ACCESS,
+            &message,
+        ))),
+        Admission::Denied => Err(denied()),
+        Admission::SignedOut => Err(Box::new(json_refusal_rivet_response(
+            401,
+            UNAUTHENTICATED,
+            "this sign-in has ended",
+        ))),
+        Admission::Unanswered => Err(Box::new(json_refusal_rivet_response(
+            503,
+            "host.unavailable",
+            "The company's data can't be reached right now. Try again.",
+        ))),
+    }
+}
+
 pub(crate) async fn admit_search(
     target: &RouteTarget,
     req: &mut rivetkit::Request,
     limit: usize,
 ) -> Result<(LocalActor, SearchPass), Box<rivetkit::Response>> {
-    let deny = || {
-        Box::new(json_refusal_rivet_response(
-            403,
-            "authz.denied",
-            "access denied",
-        ))
-    };
     let actor = authorize(target, req.method(), req.uri(), req.headers())
         .await
-        .ok_or_else(deny)?;
+        .ok_or_else(denied)?;
     let bound = norn_api::route_table::max_body_bytes(req.method().as_str(), req.uri().path());
     if let Some(response) = collect_body(req, limit.min(bound)).await {
         return Err(Box::new(response));
     }
-    let pass = match admission(scope_of(target), req.headers()).await {
-        Admission::Open(pass) => pass,
-        Admission::Ended(message) => {
-            return Err(Box::new(json_refusal_rivet_response(
-                403,
-                NO_ACTIVE_ACCESS,
-                &message,
-            )));
-        }
-        Admission::Denied => return Err(deny()),
-        Admission::SignedOut => {
-            return Err(Box::new(json_refusal_rivet_response(
-                401,
-                UNAUTHENTICATED,
-                "this sign-in has ended",
-            )));
-        }
-        Admission::Unanswered => {
-            return Err(Box::new(json_refusal_rivet_response(
-                503,
-                "host.unavailable",
-                "The company's data can't be reached right now. Try again.",
-            )));
-        }
-    };
+    let pass = search_pass(scope_of(target), req.headers()).await?;
     Ok((actor, pass))
 }
 
@@ -203,9 +205,24 @@ pub(crate) struct SearchDisclosure {
 }
 
 impl SearchDisclosure {
+    fn hidden(&self, docs: &BTreeMap<(usize, u32), StoredDocFields>) -> BTreeSet<String> {
+        docs.get(&self.location)
+            .into_iter()
+            .flat_map(|indexed| {
+                indexed
+                    .text_fields
+                    .keys()
+                    .chain(indexed.filter_fields.keys())
+            })
+            .filter(|field| self.restricted.contains(*field))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn bind(
         self,
         docs: &BTreeMap<(usize, u32), StoredDocFields>,
+        hidden: &BTreeSet<String>,
         visibility: &mut VisibilitySet,
     ) {
         let candidate = (self.row.object_type, self.row.id);
@@ -227,7 +244,7 @@ impl SearchDisclosure {
             self.version,
             indexed,
             values,
-            &self.restricted,
+            hidden,
         );
     }
 }
@@ -241,6 +258,11 @@ pub struct SearchPass {
 }
 
 impl SearchPass {
+    #[cfg(test)]
+    pub(crate) const fn unnamed() -> Self {
+        Self { authority: None }
+    }
+
     pub(crate) fn stamp(self, scope: &CellScope, manifest_sha256: &str) -> Option<Stamp> {
         Some(Stamp {
             scope: digest_of(&sha256_hex(scope.key().as_bytes()))?,
@@ -294,7 +316,7 @@ const fn scope_of(target: &RouteTarget) -> &CellScope {
     }
 }
 
-fn cell_handle(scope: &CellScope) -> Result<ActorHandle, ()> {
+pub(crate) fn cell_handle(scope: &CellScope) -> Result<ActorHandle, ()> {
     let (_, client, _) = ACCESS.get().ok_or(())?;
     client
         .get_or_create(
@@ -396,16 +418,17 @@ impl Disclosures {
         let mut all = VisibilitySet::empty();
         let mut restricted = BTreeMap::new();
         for disclosure in readable.into_values() {
-            if !disclosure.restricted.is_empty() {
+            let hidden = disclosure.hidden(docs);
+            if !hidden.is_empty() {
                 restricted.insert(
                     (
                         disclosure.row.object_type.clone(),
                         disclosure.row.id.clone(),
                     ),
-                    disclosure.restricted.clone(),
+                    hidden.clone(),
                 );
             }
-            disclosure.bind(docs, &mut all);
+            disclosure.bind(docs, &hidden, &mut all);
         }
         let all = Arc::new(all);
         let whole = if restricted.is_empty() {
@@ -690,7 +713,7 @@ mod tests {
         BTreeMap, BTreeSet, Disclosures, NornQueriedRecord, SearchDisclosure, SearchMode,
         SearchQuery, StoredDocFields, VisibilitySet,
     };
-    use norn_cell::search::{AuthorizedCorpus, DocMetaBlock, DocMetaEntry};
+    use norn_cell::search::{AuthorizedCorpus, DocMetaBlock, DocMetaEntry, FilterPredicate};
 
     fn a_record_that_opens_nothing_still_counts_its_key() {
         let id = "x".repeat(5_000);
@@ -709,9 +732,102 @@ mod tests {
             version: 3,
             location: (2, 7),
         };
-        let kept = Disclosures::gather(BTreeMap::from([((2, 7), held)]), &BTreeMap::new());
+        let docs = BTreeMap::from([(
+            (2, 7),
+            StoredDocFields {
+                doc_id: 7,
+                text_fields: BTreeMap::from([("title".to_owned(), "alpha".to_owned())]),
+                filter_fields: BTreeMap::new(),
+            },
+        )]);
+        let kept = Disclosures::gather(BTreeMap::from([((2, 7), held)]), &docs);
         assert!(kept.all.allowed_docs.is_empty());
         assert!(kept.weight() > 5_000);
+    }
+
+    #[test]
+    fn a_hidden_field_stops_a_word_search_only_when_it_is_stored() {
+        let named = |fields: u8| -> BTreeSet<String> {
+            ["a", "b", "c"]
+                .iter()
+                .enumerate()
+                .filter(|(place, _)| fields & (1 << place) != 0)
+                .map(|(_, name)| (*name).to_owned())
+                .collect()
+        };
+        let checked = crate::check_oracle(0..512_u16, |fields| {
+            let part = |from: u16| named(u8::try_from((fields >> from) & 7).unwrap_or(0));
+            let (texts, filters, restricted) = (part(0), part(3), part(6));
+            let held = |names: &BTreeSet<String>| -> BTreeMap<String, String> {
+                names
+                    .iter()
+                    .map(|name| (name.clone(), "x".to_owned()))
+                    .collect()
+            };
+            let docs = BTreeMap::from([(
+                (0, 0),
+                StoredDocFields {
+                    doc_id: 0,
+                    text_fields: held(&texts),
+                    filter_fields: held(&filters),
+                },
+            )]);
+            let values = ["a", "b", "c"].map(|name| (name.to_owned(), "x".into()));
+            let shown = values
+                .into_iter()
+                .filter(|(name, _)| !restricted.contains(name));
+            let disclosure = SearchDisclosure {
+                row: NornQueriedRecord {
+                    object_type: "Note".to_owned(),
+                    id: "n".to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    version: Some(1),
+                    values: Some(shown.collect()),
+                    withheld: false,
+                    withheld_properties: restricted.iter().cloned().collect(),
+                    masked: BTreeMap::new(),
+                },
+                restricted: restricted.clone(),
+                version: 1,
+                location: (0, 0),
+            };
+            let kept = Disclosures::gather(BTreeMap::from([((0, 0), disclosure)]), &docs);
+            let hides = texts.union(&filters).any(|name| restricted.contains(name));
+            let has_text = texts.iter().any(|name| !restricted.contains(name));
+            let asked = |mode, named: Option<&str>| {
+                kept.visible(&SearchQuery {
+                    mode,
+                    text: Some("x".to_owned()),
+                    vector: None,
+                    substring: Some("x".to_owned()),
+                    filters: named
+                        .map(|field| FilterPredicate::Eq {
+                            field: field.to_owned(),
+                            value: "x".to_owned(),
+                        })
+                        .into_iter()
+                        .collect(),
+                    top_k: 1,
+                    include_snippets: true,
+                })
+            };
+            for named in [None, Some("a"), Some("b"), Some("c")] {
+                let words = asked(SearchMode::Bm25Wand, named);
+                assert_eq!(words.permits_doc("Note", "n"), has_text && !hides);
+                let parts = asked(SearchMode::Trigram, named);
+                let refused = named.is_some_and(|name| {
+                    restricted.contains(name) && (texts.contains(name) || filters.contains(name))
+                });
+                assert_eq!(parts.permits_doc("Note", "n"), has_text && !refused);
+                for name in restricted.intersection(&texts) {
+                    assert!(
+                        !parts.permits_doc("Note", "n") || !parts.permits_field("Note", "n", name)
+                    );
+                }
+            }
+            Ok::<(), std::convert::Infallible>(())
+        });
+        let Ok(()) = checked;
     }
 
     #[test]
@@ -775,7 +891,7 @@ mod tests {
             if !permitted {
                 visibility.allow_doc("Invoice", "inv-1");
             }
-            disclosure.bind(&docs, &mut visibility);
+            disclosure.bind(&docs, &BTreeSet::new(), &mut visibility);
             assert_eq!(
                 visibility
                     .allowed_docs

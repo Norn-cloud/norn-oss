@@ -15,7 +15,16 @@ pub(crate) enum Kind {
 pub(crate) enum Paper {
     Missing,
     Foreign,
+    Displaced,
     Own(Kind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Offer {
+    Previous,
+    Current,
+    Move,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +66,8 @@ pub(crate) enum Seat {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) closed spec fn copied(from: Facts, to: Facts) -> bool {
-        &&& to.paper == (if from.paper is Missing { Paper::Missing } else { Paper::Foreign })
+        &&& from.paper is Missing ==> to.paper is Missing
+        &&& !(to.paper is Own)
         &&& from.quarantined ==> to.quarantined
         &&& from.pin is Absent || !(to.pin is Absent)
     }
@@ -75,6 +85,80 @@ verus! {
             }
         }
     }
+
+    pub(crate) closed spec fn replaces(paper: Paper, offer: Offer) -> bool {
+        match paper {
+            Paper::Missing => !(offer is Move),
+            Paper::Own(_) => offer is Current,
+            Paper::Displaced => offer is Move,
+            Paper::Foreign => false,
+        }
+    }
+
+    pub(crate) closed spec fn honest(facts: Facts) -> bool {
+        &&& !facts.quarantined
+        &&& match facts.key {
+            Some(Kind::Main) => facts.pin is Absent && facts.lineage is Origin,
+            Some(Kind::Fork) => facts.pin is Named && facts.lineage is Source,
+            None => false,
+        }
+    }
+
+    pub(crate) closed spec fn seated(facts: Facts) -> Facts {
+        Facts { paper: Paper::Own(facts.key->0), ..facts }
+    }
+
+    pub(crate) closed spec fn admits_spec(now: Facts, offer: Offer) -> bool {
+        replaces(now.paper, offer) && honest(now)
+    }
+
+    proof fn only_a_move_replaces_a_displaced_paper(now: Facts, offer: Offer)
+        requires now.paper is Displaced, admits_spec(now, offer),
+        ensures offer is Move,
+    {}
+
+    proof fn nothing_replaces_a_foreign_paper(now: Facts, offer: Offer)
+        requires now.paper is Foreign,
+        ensures !admits_spec(now, offer),
+    {}
+
+    proof fn a_copy_is_admitted_only_as_an_adopted_fork_without_a_move(from: Facts, to: Facts, offer: Offer)
+        requires
+            copied(from, to), !(offer is Move),
+            to.paper is Missing ==> !(to.lineage is Origin),
+        ensures admits_spec(to, offer) ==> to.paper is Missing && to.key == Some(Kind::Fork) && to.pin is Named,
+    {}
+
+    proof fn a_quarantined_store_is_never_admitted(now: Facts, offer: Offer)
+        requires now.quarantined,
+        ensures !admits_spec(now, offer),
+    {}
+
+    proof fn an_admitted_store_takes_its_own_seat(now: Facts, offer: Offer)
+        requires admits_spec(now, offer),
+        ensures
+            now.key == Some(Kind::Main) ==> seat_spec(seated(now)) is Main,
+            now.key == Some(Kind::Fork) ==> seat_spec(seated(now)) is Preview,
+            now.key is Some,
+    {}
+
+    proof fn a_forked_store_is_never_admitted_as_main(now: Facts, offer: Offer)
+        requires now.key == Some(Kind::Main), !(now.pin is Absent) || !(now.lineage is Origin),
+        ensures !admits_spec(now, offer),
+    {}
+
+    proof fn an_honest_store_is_always_admitted(now: Facts)
+        requires honest(now),
+        ensures
+            now.paper is Missing ==> admits_spec(now, Offer::Current) && admits_spec(now, Offer::Previous),
+            now.paper is Own ==> admits_spec(now, Offer::Current),
+            now.paper is Displaced ==> admits_spec(now, Offer::Move),
+    {}
+
+    proof fn a_moved_store_refuses_the_same_move(now: Facts)
+        requires admits_spec(now, Offer::Move),
+        ensures !admits_spec(seated(now), Offer::Move),
+    {}
 
     pub(crate) closed spec fn effects(wakes: Seq<Facts>) -> nat
         decreases wakes.len()
@@ -163,6 +247,39 @@ pub(crate) const fn seat(facts: Facts) -> Seat {
         }
         (Some(Kind::Fork), Paper::Own(Kind::Fork), Pin::Named, Lineage::Source) => Seat::Preview,
         _ => Seat::Refused,
+    }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == admits_spec(now, offer)))]
+pub(crate) const fn admits(now: Facts, offer: Offer) -> bool {
+    let replaces = match (now.paper, offer) {
+        (Paper::Missing, Offer::Previous | Offer::Current)
+        | (Paper::Own(_), Offer::Current)
+        | (Paper::Displaced, Offer::Move) => true,
+        (Paper::Missing, Offer::Move)
+        | (Paper::Own(_), Offer::Previous | Offer::Move)
+        | (Paper::Displaced, Offer::Previous | Offer::Current)
+        | (Paper::Foreign, _) => false,
+    };
+    if !replaces {
+        return false;
+    }
+    let Some(kind) = now.key else {
+        return false;
+    };
+    let after = Facts {
+        key: now.key,
+        paper: Paper::Own(kind),
+        pin: now.pin,
+        lineage: now.lineage,
+        quarantined: now.quarantined,
+        enforced: now.enforced,
+    };
+    match (kind, seat(after)) {
+        (Kind::Main, Seat::Main) | (Kind::Fork, Seat::Preview) => true,
+        (Kind::Main, Seat::Preview | Seat::Uncertified | Seat::Refused)
+        | (Kind::Fork, Seat::Main | Seat::Uncertified | Seat::Refused) => false,
     }
 }
 

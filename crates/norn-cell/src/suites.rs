@@ -10,6 +10,9 @@ mod quantity_support;
 mod added_fields;
 #[path = "../tests/cell_identity.rs"]
 mod cell_identity;
+#[cfg(feature = "native")]
+#[path = "../tests/change_rules.rs"]
+mod change_rules;
 #[path = "../tests/companion.rs"]
 mod companion;
 #[path = "../tests/declared_members.rs"]
@@ -56,6 +59,9 @@ mod saved_text_limit;
 #[cfg(feature = "native")]
 #[path = "../tests/saved_values.rs"]
 mod saved_values;
+#[cfg(feature = "native")]
+#[path = "../tests/search_follow.rs"]
+mod search_follow;
 #[cfg(feature = "native")]
 #[path = "../tests/setting_dates.rs"]
 mod setting_dates;

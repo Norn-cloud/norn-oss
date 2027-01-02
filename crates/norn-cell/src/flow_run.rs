@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
-use crate::read::{HostReader, ObjectRecord, bounded_binding, decode_row, query_projected, to_u64};
+use crate::read::{
+    HostReader, IdPage, ObjectRecord, bounded_binding, decode_row, query_projected, to_u64,
+};
 
 macro_rules! grid_dto {
     ($( $(#[derive($($d:path),+)])? $(#[serde($($s:meta),+)])? pub struct $n:ident $(<$lt:lifetime>)? { $( $(#[$fm:meta])* $vis:vis $f:ident : $t:ty ),* $(,)? } )*) => {$(
@@ -275,7 +277,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         limit: usize,
     ) -> Result<Vec<ObjectRecord>, CellError> {
         self.shared_page(world, (object_type, after, limit), || {
-            let ids = self.type_ids_after(world, object_type, after, limit)?;
+            let ids = self.type_ids_after(world, object_type, IdPage::After(after, limit))?;
             self.governed_objects(
                 world,
                 object_type,

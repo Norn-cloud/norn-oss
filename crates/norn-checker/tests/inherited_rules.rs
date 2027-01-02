@@ -520,3 +520,99 @@ fn a_rule_that_cannot_be_read_is_named_at_the_type_or_the_one_below() {
         an_unread_rule_is_named_once(bound, in_base, part);
     });
 }
+
+fn with_stages(tree: &Tree) -> Vec<ArtifactEnvelope> {
+    let staged = |artifact: ArtifactEnvelope| -> ArtifactEnvelope {
+        let mut held = serde_json::to_value(artifact).expect("artifact");
+        let stated = held.pointer_mut("/payload/interface");
+        if let Some(stated) = stated {
+            let name = stated["name"].as_str().expect("name");
+            let stage = name.replace("sample.", "stage_").to_lowercase();
+            stated["lifecycles"] = json!([{"property": stage, "initial": ["open"],
+                "terminal": ["closed"],
+                "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]}]);
+        }
+        serde_json::from_value(held).expect("artifact")
+    };
+    artifacts(tree).into_iter().map(staged).collect()
+}
+
+#[test]
+fn a_type_has_the_lifecycles_of_every_interface_it_reaches() {
+    hegel(80, |tc| each_type_has_the_lifecycles_above_it(&tc));
+}
+
+fn each_type_has_the_lifecycles_above_it(tc: &TestCase) {
+    let tree = tree(tc);
+    let artifacts = with_stages(&tree);
+    let rules = RuleContracts::readable(&artifacts);
+    for (of, name) in TYPES.iter().enumerate() {
+        let reached = reached(&tree, of);
+        for (at, interface) in INTERFACES.iter().enumerate() {
+            let stage = interface.replace("sample.", "stage_").to_lowercase();
+            let found = rules.inherits_lifecycle(&ObjectTypeName((*name).to_owned()), &stage);
+            let expected = reached.contains(&at) && !tree.missing.contains(&at);
+            assert_eq!(found, expected, "{name} {interface} {tree:?}");
+        }
+    }
+}
+
+#[test]
+fn a_lifecycle_needs_states_wherever_it_is_stated() {
+    let places = ["own", "interface", "both", "narrowed", "joined"];
+    let domain = places
+        .into_iter()
+        .flat_map(|place| ["enum", "text", "unlisted"].map(|phase| (place, phase)))
+        .filter(|(place, phase)| *place != "own" || *phase != "unlisted");
+    norn_testkit::finite::check_property(domain, |(place, phase)| {
+        let states = json!({"id": "phase", "type": {"kind": "enum",
+            "values": [{"value": "open"}, {"value": "closed"}]}});
+        let text = json!({"id": "phase", "type": {"kind": "text"}});
+        let lifecycles = json!([{"property": "phase", "initial": ["open"],
+            "terminal": ["closed"],
+            "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]}]);
+        let mut item = json!({"name": "sample.Item", "properties": [states]});
+        if place == "own" && phase == "text" {
+            item["properties"] = json!([text]);
+        }
+        if place != "interface" {
+            item["lifecycles"] = lifecycles.clone();
+        }
+        let mut set = Vec::new();
+        if place != "own" {
+            item["implements"] = json!(["sample.Staged"]);
+            let listed = match phase {
+                "enum" => json!([states]),
+                "text" => json!([text]),
+                _ => json!([]),
+            };
+            let mut staged = json!({"name": "sample.Staged", "properties": listed,
+                "lifecycles": lifecycles});
+            let parents: &[(&str, &Value)] = match place {
+                "narrowed" => &[("sample.Written", &text)],
+                "joined" => &[("sample.Written", &text), ("sample.Placed", &states)],
+                _ => &[],
+            };
+            for (name, property) in parents {
+                let parent = json!({"name": name, "properties": [property]});
+                let payload = json!({"entityVersion": "2.0", "interface": parent});
+                set.push(envelope(name, "entity", &payload));
+            }
+            staged["extends"] = json!(parents.iter().map(|(name, _)| name).collect::<Vec<_>>());
+            set.push(envelope(
+                "sample.Staged",
+                "entity",
+                &json!({"entityVersion": "2.0", "interface": staged}),
+            ));
+        }
+        set.push(envelope(
+            "sample.Item",
+            "entity",
+            &json!({"entityVersion": "2.0", "objectType": item}),
+        ));
+        let refused =
+            set_codes(&set, &[]).contains(norn_checker::lifecycles::codes::PROPERTY_NOT_ENUM);
+        let stated = phase == "enum" || place == "joined" && phase == "unlisted";
+        assert_eq!(refused, !stated, "{place} {phase}");
+    });
+}

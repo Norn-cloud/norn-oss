@@ -120,6 +120,9 @@ impl fmt::Display for Refusal {
     }
 }
 
+pub const IMMUTABLE_OBJECT: &str = "commit.immutable_object";
+pub const CREATE_ONLY_FIELD: &str = "commit.create_only_field";
+
 pub trait Refusable {
     fn refusal(&self) -> Refusal;
 }
@@ -131,7 +134,9 @@ impl<X> CommitError<X> {
             Self::ClassifiedLinkMutation => "commit.classified_link_mutation",
             Self::IdentityReuse => norn_checker::IDENTITY_REUSE,
             Self::IdentityCollision { .. } => norn_checker::IDENTITY_COLLISION,
-            Self::ImmutableObject { .. } => "commit.immutable_object",
+            Self::ImmutableObject { .. } => IMMUTABLE_OBJECT,
+            Self::ImmutableStateWrite { .. } => norn_ir::lifecycle_codes::IMMUTABLE_STATE_WRITE,
+            Self::CreateOnlyField { .. } => CREATE_ONLY_FIELD,
             Self::AtomicBoundary { .. } | Self::AtomicDeliveryBoundary { .. } => {
                 norn_checker::execution_profile::ATOMIC_BOUNDARY_CODE
             }
@@ -179,6 +184,8 @@ impl<X> CommitError<X> {
             }
             Self::IdentityReuse
             | Self::ImmutableObject { .. }
+            | Self::ImmutableStateWrite { .. }
+            | Self::CreateOnlyField { .. }
             | Self::DanglingLink { .. }
             | Self::LinkCardinality { .. }
             | Self::LinkRequired { .. }
@@ -276,7 +283,9 @@ impl<X> DecisionRefusal<X> {
             Self::IdentityReuse
             | Self::ObjectExists { .. }
             | Self::LifecyclePropertySet { .. }
+            | Self::ImmutableObject { .. }
             | Self::ImmutableStateWrite { .. }
+            | Self::CreateOnlyField { .. }
             | Self::AccountingPosting { .. }
             | Self::InvariantViolation { .. } => RefusalCategory::Precondition,
             Self::IdentityCollision { .. }
