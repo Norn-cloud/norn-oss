@@ -132,7 +132,7 @@ pub(super) fn project<E: SqlEngine>(
             continue;
         };
         if !row_readable(host, &access, &call.actor, &historical)
-            || !row_readable(host, &access, &call.actor, &current)
+            || (current != historical && !row_readable(host, &access, &call.actor, &current))
         {
             continue;
         }
