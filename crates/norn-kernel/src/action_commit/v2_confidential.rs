@@ -473,6 +473,8 @@ fn refuses_for_good<H: CellHost + ?Sized>(host: &H, error: &CommitError<H::Error
         | CommitError::AtomicBoundary { .. }
         | CommitError::AtomicDeliveryBoundary { .. }
         | CommitError::OwnedRowsProtected { .. }
+        | CommitError::DerivedAggregateViolation { .. }
+        | CommitError::ReversalViolation { .. }
         | CommitError::DuplicateKey { .. }
         | CommitError::DuplicateLink { .. }
         | CommitError::IdentifierTooLong { .. }

@@ -49,6 +49,8 @@ use object_index::ObjectTypeIndex;
 pub struct TypeCatalog<'a> {
     pub(crate) law_artifacts: Option<&'a GoverningArtifacts>,
     pub(crate) setting_artifacts: Option<&'a GoverningArtifacts>,
+    pub(crate) derived_aggregates: &'a [norn_ir::v2::DerivedAggregate],
+    pub(crate) reversals: &'a [norn_ir::v2::ReversalSpec],
     types: ObjectTypeIndex<'a>,
     interfaces: BTreeMap<&'a str, &'a InterfaceDef>,
     stated_interfaces: Option<&'a BTreeMap<String, BTreeSet<InterfaceName>>>,
@@ -82,6 +84,8 @@ impl<'a> TypeCatalog<'a> {
             ),
             law_artifacts: None,
             setting_artifacts: None,
+            derived_aggregates: &[],
+            reversals: &[],
             interfaces: BTreeMap::new(),
             stated_interfaces: None,
             extensions: Vec::new(),
@@ -119,6 +123,122 @@ impl<'a> TypeCatalog<'a> {
     pub const fn with_settings(mut self, artifacts: &'a GoverningArtifacts) -> Self {
         self.setting_artifacts = Some(artifacts);
         self
+    }
+
+    #[must_use]
+    pub fn with_derived_aggregates(
+        mut self,
+        aggregates: &'a [norn_ir::v2::DerivedAggregate],
+    ) -> Self {
+        self.derived_aggregates = aggregates;
+        self
+    }
+
+    #[must_use]
+    pub fn with_reversals(mut self, reversals: &'a [norn_ir::v2::ReversalSpec]) -> Self {
+        self.reversals = reversals;
+        self
+    }
+
+    #[must_use]
+    pub fn derived_aggregates(&self) -> &'a [norn_ir::v2::DerivedAggregate] {
+        self.derived_aggregates
+    }
+
+    #[must_use]
+    pub fn reversals(&self) -> &'a [norn_ir::v2::ReversalSpec] {
+        self.reversals
+    }
+
+    #[must_use]
+    pub fn derived_aggregates_for_parent(
+        &self,
+        parent_type: &ObjectTypeName,
+    ) -> Vec<&'a norn_ir::v2::DerivedAggregate> {
+        let lineage: BTreeSet<&ObjectTypeName> = self
+            .ancestry(parent_type)
+            .into_iter()
+            .map(|def| &def.name)
+            .collect();
+        self.derived_aggregates
+            .iter()
+            .filter(|agg| &agg.parent == parent_type || lineage.contains(&agg.parent))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn derived_aggregates_for_child(
+        &self,
+        child_type: &ObjectTypeName,
+    ) -> Vec<&'a norn_ir::v2::DerivedAggregate> {
+        let lineage: BTreeSet<&ObjectTypeName> = self
+            .ancestry(child_type)
+            .into_iter()
+            .map(|def| &def.name)
+            .collect();
+        self.derived_aggregates
+            .iter()
+            .filter(|agg| &agg.from == child_type || lineage.contains(&agg.from))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn reversals_for_event(
+        &self,
+        event_type: &ObjectTypeName,
+    ) -> Vec<&'a norn_ir::v2::ReversalSpec> {
+        let lineage: BTreeSet<&ObjectTypeName> = self
+            .ancestry(event_type)
+            .into_iter()
+            .map(|def| &def.name)
+            .collect();
+        self.reversals
+            .iter()
+            .filter(|spec| &spec.event == event_type || lineage.contains(&spec.event))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn reversals_for_parent(
+        &self,
+        parent_type: &ObjectTypeName,
+    ) -> Vec<&'a norn_ir::v2::ReversalSpec> {
+        let lineage: BTreeSet<&ObjectTypeName> = self
+            .ancestry(parent_type)
+            .into_iter()
+            .map(|def| &def.name)
+            .collect();
+        self.reversals
+            .iter()
+            .filter(|spec| {
+                spec.chain.as_ref().is_some_and(|chain| {
+                    &chain.parent == parent_type || lineage.contains(&chain.parent)
+                })
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn is_sealed_reversal_link(&self, owner: &ObjectTypeName, link: &str) -> bool {
+        self.reversals_for_event(owner).iter().any(|spec| {
+            spec.link.as_str() == link
+                || spec
+                    .chain
+                    .as_ref()
+                    .is_some_and(|chain| chain.previous_link.as_str() == link)
+        }) || self.reversals_for_parent(owner).iter().any(|spec| {
+            spec.chain
+                .as_ref()
+                .is_some_and(|chain| chain.latest_link.as_str() == link)
+        })
+    }
+
+    #[must_use]
+    pub fn is_kernel_active_type(&self, object_type: &ObjectTypeName) -> bool {
+        !self.derived_aggregates_for_child(object_type).is_empty()
+            || !self.derived_aggregates_for_parent(object_type).is_empty()
+            || !self.reversals_for_event(object_type).is_empty()
+            || !self.reversals_for_parent(object_type).is_empty()
     }
 
     #[must_use]
@@ -845,6 +965,12 @@ impl<X> DecisionRefusal<X> {
             },
             CommitError::OwnedRowsProtected { key } => Self::InvalidOutput {
                 reason: format!("{key} belongs to a protected owned-row transaction"),
+            },
+            CommitError::DerivedAggregateViolation { key, reason } => Self::InvalidOutput {
+                reason: format!("{key} violates derived aggregate consistency: {reason}"),
+            },
+            CommitError::ReversalViolation { key, reason } => Self::InvalidOutput {
+                reason: format!("{key} violates reversal discipline: {reason}"),
             },
             CommitError::IdentifierTooLong {
                 field,

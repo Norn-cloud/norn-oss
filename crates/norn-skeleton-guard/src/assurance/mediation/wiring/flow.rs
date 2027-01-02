@@ -80,7 +80,7 @@ fn cell_permission(file: &syn::File) -> bool {
         r#"{
         ids.into_iter().all(|id| {
             id != "norn.unknown-lineage"
-                && self.reveals.is_none_or(|grants| crate::review_subjects::contains_exact(grants, id))
+                && crate::review_subjects::contains_exact(self.reveals, id)
                 && self.catalog.get(&MarkingId(id.to_owned())).is_some_and(|marking| {
                     marking.id.as_str() == id
                         && self.authority.permits_label(self.role, &ClassificationLabel::from_marking(marking),)
@@ -284,7 +284,7 @@ mod tests {
         rejects(
             source,
             "drop exact grant check",
-            "crate::review_subjects::contains_exact(grants, id)",
+            "crate::review_subjects::contains_exact(self.reveals, id)",
             "true",
             cell_permission,
         );

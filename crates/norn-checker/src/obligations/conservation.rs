@@ -22,7 +22,7 @@ pub const EFFECTS_BALANCE_LAW_ID: &str = "core.ValuedEvent.effects_balance";
 pub const UNBALANCED_CODE: &str = "law.conservation.unbalanced";
 pub const KEY_ALIAS_CODE: &str = "law.conservation.key_alias";
 
-const ACTION_KEYS: [&str; 22] = [
+const ACTION_KEYS: [&str; 23] = [
     "acceptReceipt",
     "access",
     "authority",
@@ -37,6 +37,7 @@ const ACTION_KEYS: [&str; 22] = [
     "ownedRows",
     "preconditions",
     "refusals",
+    "reverses",
     "review",
     "scope",
     "slice",
@@ -47,13 +48,15 @@ const ACTION_KEYS: [&str; 22] = [
     "writes",
 ];
 
-const EXTENSION_KEYS: [&str; 8] = [
+const EXTENSION_KEYS: [&str; 10] = [
     "action",
     "commands",
+    "derivedAggregates",
     "makerChecker",
     "noOverlap",
     "quantityEffects",
     "refusals",
+    "reversal",
     "timers",
     "unique",
 ];
@@ -181,6 +184,7 @@ struct Assembly<'a> {
     event_types: BTreeSet<String>,
     event_links: BTreeMap<String, (String, String)>,
     balance_laws: Vec<(String, String)>,
+    has_implicit_writers: bool,
 }
 
 fn rescale(value: i128, from: u8, to: u8) -> Option<i128> {
@@ -799,6 +803,7 @@ fn build_assembly<'a>(
     let mut object_names = BTreeSet::new();
     let mut links_by_type: BTreeMap<String, LinkList> = BTreeMap::new();
     let mut balance_laws = Vec::new();
+    let mut implicit_writer_types = BTreeSet::new();
 
     for (artifact, payload) in &items {
         if artifact.kind() == ArtifactKind::Law && is_effects_balance_law(payload) {
@@ -808,6 +813,17 @@ fn build_assembly<'a>(
             ));
         }
         if artifact.kind() == ArtifactKind::Entity {
+            let ext = at(payload, EXT);
+            if !at(ext, "/derivedAggregates").is_null() || !at(ext, "/reversal").is_null() {
+                if let Some(name) = at(payload, "/objectType/name").as_str() {
+                    implicit_writer_types.insert(name.to_owned());
+                }
+                if let Some(rev) = ext.get("reversal")
+                    && let Some(parent) = at(rev, "/chain/parent").as_str()
+                {
+                    implicit_writer_types.insert(parent.to_owned());
+                }
+            }
             collect_entity_metadata(
                 payload,
                 &mut all_parents,
@@ -847,6 +863,16 @@ fn build_assembly<'a>(
         }
     }
 
+    let has_implicit_writers = !implicit_writer_types.is_empty()
+        && implicit_writer_types.iter().any(|ty| {
+            effect_types.contains(ty)
+                || event_types.contains(ty)
+                || effect_types
+                    .iter()
+                    .chain(event_types.iter())
+                    .any(|et| reaches(&all_parents, et, ty) || reaches(&all_parents, ty, et))
+        });
+
     Assembly {
         items,
         object_extends,
@@ -855,6 +881,7 @@ fn build_assembly<'a>(
         event_types,
         event_links,
         balance_laws,
+        has_implicit_writers,
     }
 }
 
@@ -879,6 +906,7 @@ fn check_action_surface(payload: &Json, action: &Json) -> bool {
         || !array(at(action, "/transfers")).is_empty()
         || !array(at(action, "/commands")).is_empty()
         || !at(action, "/acceptReceipt").is_null()
+        || !at(action, "/reverses").is_null()
     {
         return false;
     }
@@ -1435,6 +1463,30 @@ fn format_currency(currency: &CurrencyKey) -> String {
     }
 }
 
+fn record_conservation_violation(
+    first_violation: &mut Option<Violation>,
+    findings: &mut Vec<ConservationFinding>,
+    artifact_id: &str,
+    action_id: String,
+    kind: (&'static str, &'static str),
+    detail: String,
+    assignment: BTreeMap<String, String>,
+) {
+    if first_violation.is_none() {
+        *first_violation = Some(Violation {
+            action: action_id.clone(),
+            assignment,
+        });
+    }
+    findings.push(ConservationFinding {
+        artifact_id: artifact_id.to_owned(),
+        action_id,
+        code: kind.0,
+        detail,
+        pointer: kind.1.to_owned(),
+    });
+}
+
 pub(crate) fn inspect_assembly(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -1443,7 +1495,10 @@ pub(crate) fn inspect_assembly(
     assembly_digest: &str,
 ) -> (ConservationOutcome, Vec<ConservationFinding>) {
     let assembly = build_assembly(artifacts, base);
-    if assembly.effect_types.is_empty() || assembly.balance_laws.is_empty() {
+    if assembly.effect_types.is_empty()
+        || assembly.balance_laws.is_empty()
+        || assembly.has_implicit_writers
+    {
         return (ConservationOutcome::Unknown, Vec::new());
     }
 
@@ -1472,22 +1527,21 @@ pub(crate) fn inspect_assembly(
                         "{action_id}: signed effects for event `{}` in currency {currency} do not balance to zero",
                         partition.event_binding
                     );
-                    if first_violation.is_none() {
-                        first_violation = Some(Violation {
-                            action: action_id.clone(),
-                            assignment: BTreeMap::from([
-                                ("event".to_owned(), partition.event_binding),
-                                ("currency".to_owned(), currency),
-                            ]),
-                        });
-                    }
-                    findings.push(ConservationFinding {
-                        artifact_id: artifact.artifact_id.clone(),
+                    record_conservation_violation(
+                        &mut first_violation,
+                        &mut findings,
+                        &artifact.artifact_id,
                         action_id,
-                        code: UNBALANCED_CODE,
+                        (
+                            UNBALANCED_CODE,
+                            "/payload/extensions/norn.v2~11.0.0/action/writes",
+                        ),
                         detail,
-                        pointer: "/payload/extensions/norn.v2~11.0.0/action/writes".to_owned(),
-                    });
+                        BTreeMap::from([
+                            ("event".to_owned(), partition.event_binding),
+                            ("currency".to_owned(), currency),
+                        ]),
+                    );
                 }
                 ActionEval::Aliased {
                     left_binding,
@@ -1496,23 +1550,21 @@ pub(crate) fn inspect_assembly(
                     let detail = format!(
                         "{action_id}: effect bindings `{left_binding}` and `{right_binding}` may alias the same row"
                     );
-                    if first_violation.is_none() {
-                        first_violation = Some(Violation {
-                            action: action_id.clone(),
-                            assignment: BTreeMap::from([
-                                ("left".to_owned(), left_binding),
-                                ("right".to_owned(), right_binding),
-                            ]),
-                        });
-                    }
-                    findings.push(ConservationFinding {
-                        artifact_id: artifact.artifact_id.clone(),
+                    record_conservation_violation(
+                        &mut first_violation,
+                        &mut findings,
+                        &artifact.artifact_id,
                         action_id,
-                        code: KEY_ALIAS_CODE,
+                        (
+                            KEY_ALIAS_CODE,
+                            "/payload/extensions/norn.v2~11.0.0/action/contract/bindings",
+                        ),
                         detail,
-                        pointer: "/payload/extensions/norn.v2~11.0.0/action/contract/bindings"
-                            .to_owned(),
-                    });
+                        BTreeMap::from([
+                            ("left".to_owned(), left_binding),
+                            ("right".to_owned(), right_binding),
+                        ]),
+                    );
                 }
                 ActionEval::Unknown => {
                     saw_unknown = true;

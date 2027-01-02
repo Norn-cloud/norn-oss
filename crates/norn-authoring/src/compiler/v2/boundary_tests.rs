@@ -2275,6 +2275,7 @@ fn every_v2_type_and_expr_builder_has_compiler_support() {
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", builders_path.display()));
     let types_src = include_str!("types.rs");
     let dx_src = include_str!("dx.rs");
+    let dx_agg_rev_src = include_str!("dx_agg_rev.rs");
     let syntax_src = include_str!("syntax.rs");
     let anf_src = include_str!("anf.rs");
     let expr_src = include_str!("expr.rs");
@@ -2298,8 +2299,9 @@ fn every_v2_type_and_expr_builder_has_compiler_support() {
             assert!(
                 types_src.contains(&needle)
                     || dx_src.contains(&needle)
+                    || dx_agg_rev_src.contains(&needle)
                     || syntax_src.contains(&needle),
-                "T.{member} has no compiler arm in types.rs, dx.rs or syntax.rs"
+                "T.{member} has no compiler arm in types.rs, dx.rs, dx_agg_rev.rs or syntax.rs"
             );
         } else {
             assert!(
@@ -2308,6 +2310,311 @@ fn every_v2_type_and_expr_builder_has_compiler_support() {
                     || core_ty_src.contains(&needle),
                 "E.{member} has no compiler arm in anf.rs, expr.rs or core_ty.rs"
             );
+        }
+    });
+}
+
+#[test]
+fn derived_aggregates_and_reversals_compile_reload_and_refuse_invalid_forms() {
+    let base_src = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "vault",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "vault.ops",
+})
+export const Bucket = Norn.object(app, {
+  name: "Bucket",
+  implements: ["core.Entity"],
+  properties: {
+    currency: T.enum(["USD", "EUR"]),
+    entry_count: T.derivedCount({
+      from: "vault.Posting",
+      via: "bucket",
+      where: (row) => !row.reversed,
+      hi: 100000,
+    }),
+    balance: T.derivedSum({
+      from: "vault.Posting",
+      via: "bucket",
+      field: "amount",
+      type: T.decimal({
+        scale: 2,
+        lo: "-1000000.00",
+        hi: "1000000.00",
+        currencySource: { links: [], property: "currency" },
+        additivity: { kind: "additive" },
+      }),
+      negateWhen: (row) => row.is_reversal,
+    }),
+  },
+})
+export const Posting = Norn.object(app, {
+  name: "Posting",
+  implements: ["core.Entity"],
+  markings: ["vault.audit"],
+  reversible: { order: "latest_first", parent: "bucket" },
+  properties: {
+    amount: T.decimal({
+      scale: 2,
+      lo: "0.01",
+      hi: "100000.00",
+      currencySource: { links: ["bucket"], property: "currency" },
+      additivity: { kind: "additive" },
+    }),
+  },
+  links: {
+    bucket: T.link(Bucket, "one"),
+  },
+})
+export const post = Norn.action(app, {
+  id: "post",
+  pins: { bucket: Bucket },
+  produces: { posting: Posting },
+  input: { amount: T.decimal({ scale: 2, lo: "0.01", hi: "100000.00" }) },
+  decide: (ctx) => ({
+    write: {
+      posting: { amount: ctx.input.amount, bucket: ctx.bucket },
+    },
+  }),
+})
+export const undo = Norn.action(app, {
+  id: "undo",
+  pins: { bucket: Bucket, orig: Posting },
+  produces: { rev: Posting },
+  reverses: { target: "orig", produced: "rev" },
+  decide: (ctx) => ({
+    write: {
+      rev: { amount: ctx.orig.amount, bucket: ctx.bucket },
+    },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [post, undo] } })"#;
+
+    let base_out = expect_ok(&[("/vault.ts", base_src)], &Options::default());
+    let base_docs = envelopes(&base_out, &EnvelopeOptions::default()).unwrap();
+    let bucket = find_artifact(&base_docs, "vault.Bucket.entity");
+    let posting = find_artifact(&base_docs, "vault.Posting.entity");
+    let undo_doc = find_artifact(&base_docs, "vault.undo.action");
+    let aggs = bucket["payload"]["extensions"]["norn.v2/1.0.0"]["derivedAggregates"]
+        .as_array()
+        .unwrap();
+    assert_eq!(aggs.len(), 2);
+    let rev = &posting["payload"]["extensions"]["norn.v2/1.0.0"]["reversal"];
+    assert_eq!(rev["order"], "latest_first");
+    let rev_prop_id = rev["chain"]["revisionProperty"].as_str().unwrap();
+    let bucket_props = bucket["payload"]["objectType"]["properties"]
+        .as_array()
+        .unwrap();
+    let rev_prop = bucket_props
+        .iter()
+        .find(|p| p["id"] == rev_prop_id)
+        .unwrap();
+    assert_eq!(rev_prop["markings"], json!(["vault.audit"]));
+    assert_eq!(
+        undo_doc["payload"]["extensions"]["norn.v2/1.0.0"]["action"]["reverses"]["target"],
+        "orig"
+    );
+    assert_eq!(
+        undo_doc["payload"]["extensions"]["norn.v2/1.0.0"]["action"]["reverses"]["produced"],
+        "rev"
+    );
+
+    let reloaded = base_objects_from_envelopes(&base_docs);
+    let base_opts = Options {
+        base_objects: reloaded,
+        ..Options::default()
+    };
+
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5, 6, 7], |case| match case {
+        0 => {
+            let ext = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "vault_ext",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "vault_ext.ops",
+})
+export const SpecialPosting = Norn.object(app, {
+  name: "SpecialPosting",
+  extends: "vault.Posting",
+  properties: { memo: T.text({ maxBytes: 32 }) },
+})
+export const undo_special = Norn.action(app, {
+  id: "undo_special",
+  pins: { bucket: "vault.Bucket", orig: SpecialPosting },
+  produces: { rev: SpecialPosting },
+  reverses: { target: "orig", produced: "rev" },
+  decide: (ctx) => ({
+    write: {
+      rev: { amount: ctx.orig.amount, memo: ctx.orig.memo, bucket: ctx.bucket },
+    },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [undo_special] } })"#;
+            expect_ok(&[("/ext.ts", ext)], &base_opts);
+        }
+        1 => {
+            let any_src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "anyrev",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "anyrev.ops",
+})
+export const Note = Norn.object(app, {
+  name: "Note",
+  implements: ["core.Entity"],
+  reversible: true,
+  properties: { qty: T.int({ lo: 1, hi: 100 }) },
+})
+export const SubNote = Norn.object(app, {
+  name: "SubNote",
+  extends: Note,
+  properties: { tag: T.text({ maxBytes: 16 }) },
+})
+export const undo = Norn.action(app, {
+  id: "undo",
+  pins: { orig: SubNote },
+  produces: { rev: SubNote },
+  reverses: { target: "orig", produced: "rev" },
+  decide: (ctx) => ({
+    write: { rev: { qty: ctx.orig.qty, tag: ctx.orig.tag } },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [undo] } })"#;
+            let out = expect_ok(&[("/any.ts", any_src)], &Options::default());
+            let docs = envelopes(&out, &EnvelopeOptions::default()).unwrap();
+            let note = find_artifact(&docs, "anyrev.Note.entity");
+            let note_rev = &note["payload"]["extensions"]["norn.v2/1.0.0"]["reversal"];
+            assert_eq!(note_rev.get("order"), None);
+            assert_eq!(note_rev.get("chain"), None);
+        }
+        2 => {
+            let bad = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "bad1", version: "1.0.0", scope: ["org", "environment"], access: "bad1.ops" })
+export const Parent = Norn.object(app, {
+  name: "Parent",
+  implements: ["core.Entity"],
+  properties: { n: T.derivedCount({ from: "bad1.Child", via: "parent" }) },
+})
+export const Child = Norn.object(app, {
+  name: "Child",
+  implements: ["core.Entity"],
+  links: { parent: T.link(Parent, "one") },
+})
+export const tamper = Norn.action(app, {
+  id: "tamper",
+  pins: { p: Parent },
+  decide: () => ({ write: { p: { n: 5 } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [tamper] } })"#;
+            assert!(matches!(
+                compile_files(&[("/bad1.ts", bad)], &Options::default()),
+                Outcome::Err { .. }
+            ));
+        }
+        3 => {
+            let bad = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "bad2", version: "1.0.0", scope: ["org", "environment"], access: "bad2.ops" })
+export const Event = Norn.object(app, {
+  name: "Event",
+  implements: ["core.Entity"],
+  reversible: true,
+  properties: { qty: T.int({ lo: 1, hi: 10 }) },
+})
+export const tamper = Norn.action(app, {
+  id: "tamper",
+  pins: { ev: Event },
+  decide: () => ({ write: { ev: { reversed: true } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [tamper] } })"#;
+            assert!(matches!(
+                compile_files(&[("/bad2.ts", bad)], &Options::default()),
+                Outcome::Err { .. }
+            ));
+        }
+        4 => {
+            let bad = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "bad3", version: "1.0.0", scope: ["org", "environment"], access: "bad3.ops" })
+export const Parent = Norn.object(app, {
+  name: "Parent",
+  implements: ["core.Entity"],
+  properties: {
+    total: T.derivedSum({
+      from: "bad3.Child",
+      via: "parent",
+      field: "qty",
+      type: T.decimal({ scale: 2, lo: "0.00", hi: "100.00" }),
+    }),
+  },
+})
+export const Child = Norn.object(app, {
+  name: "Child",
+  implements: ["core.Entity"],
+  properties: { qty: T.int({ lo: 0, hi: 10 }) },
+  links: { parent: T.link(Parent, "one") },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            assert!(matches!(
+                compile_files(&[("/bad3.ts", bad)], &Options::default()),
+                Outcome::Err { .. }
+            ));
+        }
+        5 => {
+            let bad = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "bad4", version: "1.0.0", scope: ["org", "environment"], access: "bad4.ops" })
+export const Parent = Norn.object(app, {
+  name: "Parent",
+  implements: ["core.Entity"],
+  properties: { n: T.derivedCount({ from: "bad4.Child", via: "parent", hi: 0 }) },
+})
+export const Child = Norn.object(app, {
+  name: "Child",
+  implements: ["core.Entity"],
+  links: { parent: T.link(Parent, "one") },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            assert!(matches!(
+                compile_files(&[("/bad4.ts", bad)], &Options::default()),
+                Outcome::Err { .. }
+            ));
+        }
+        6 => {
+            let bad = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "bad5", version: "1.0.0", scope: ["org", "environment"], access: "bad5.ops" })
+export const Event = Norn.object(app, {
+  name: "Event",
+  implements: ["core.Entity"],
+  reversible: { order: "latest_first", parent: "missing_link" },
+  properties: { qty: T.int({ lo: 1, hi: 10 }) },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            assert!(matches!(
+                compile_files(&[("/bad5.ts", bad)], &Options::default()),
+                Outcome::Err { .. }
+            ));
+        }
+        _ => {
+            let bad = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "bad6", version: "1.0.0", scope: ["org", "environment"], access: "bad6.ops" })
+export const Plain = Norn.object(app, {
+  name: "Plain",
+  implements: ["core.Entity"],
+  properties: { qty: T.int({ lo: 1, hi: 10 }) },
+})
+export const undo = Norn.action(app, {
+  id: "undo",
+  pins: { orig: Plain },
+  produces: { rev: Plain },
+  reverses: { target: "orig", produced: "rev" },
+  decide: (ctx) => ({ write: { rev: { qty: ctx.orig.qty } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [undo] } })"#;
+            assert!(matches!(
+                compile_files(&[("/bad6.ts", bad)], &Options::default()),
+                Outcome::Err { .. }
+            ));
         }
     });
 }

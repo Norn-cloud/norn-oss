@@ -394,6 +394,8 @@ fn shelf_model(artifacts: &Value, stated: &StatedMarkings) -> TestResult<Model> 
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
         membership: None,
+        derived_aggregates: Vec::new(),
+        reversals: Vec::new(),
     };
     Ok(Model::from_snapshot(&snapshot, stated)?)
 }

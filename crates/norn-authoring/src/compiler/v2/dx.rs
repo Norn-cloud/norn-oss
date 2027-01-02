@@ -25,7 +25,7 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 20] = [
+const OBJECT_MEMBERS: [&str; 21] = [
     "conceptId",
     "title",
     "description",
@@ -46,6 +46,7 @@ const OBJECT_MEMBERS: [&str; 20] = [
     "markings",
     "invariants",
     "distinctFrom",
+    "reversible",
 ];
 const CATEGORIES: [&str; 7] = [
     "visibility",
@@ -103,6 +104,10 @@ impl Registry {
     pub(super) fn is_foreign_project_object(&self, name: &str) -> bool {
         !self.locals.objects.contains(name) && self.objects.contains_key(name)
     }
+
+    pub(super) fn object_binding(&self, key: &str) -> Option<&ObjectTypeName> {
+        self.locals.object_bindings.get(key)
+    }
 }
 
 enum InvariantSource {
@@ -117,6 +122,8 @@ pub(super) struct DeferredInvariants {
     pub(super) invariants_node: Option<P<Node>>,
     parent: Option<InvariantSource>,
     pub(super) spec: P<Node>,
+    pub(super) aggregates: Vec<super::dx_agg_rev::PendingAggregate>,
+    pub(super) parent_chain: Option<super::dx_agg_rev::PendingParentChain>,
 }
 
 pub(super) struct LoweredInvariants {
@@ -468,9 +475,11 @@ fn object(
         naming_series: None,
         owned_rows: BTreeMap::new(),
         distinct_from,
+        derived_aggregates: Vec::new(),
+        reversal: None,
         inherited: InheritedMembers::default(),
     };
-    let pending_link_fields = members(scope, registry, &mut decl, &record)?;
+    let (aggregates, pending_link_fields) = members(scope, registry, &mut decl, &record)?;
     let rows = parent
         .as_ref()
         .map(|parent| (parent.naming_series.clone(), parent.owned_rows.clone()));
@@ -481,7 +490,23 @@ fn object(
             InvariantSource::Base(object.name.clone())
         }
     });
+    let ancestor_has_reversal = parent
+        .as_ref()
+        .is_some_and(|p| super::dx_agg_rev::has_reversal_in_lineage(registry, &p.name));
     super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
+    let parent_chain = match record.get("reversible") {
+        Some(node) => {
+            if ancestor_has_reversal {
+                return Err(CompileError::new(
+                    "NORN-V2-REVERSAL",
+                    "an ancestor already declares reversible; a subtype inherits it",
+                    node,
+                ));
+            }
+            super::dx_agg_rev::parse_object_reversal(scope, &mut decl, node)?
+        }
+        None => None,
+    };
     resolve_link_fields(registry, &mut decl, pending_link_fields)?;
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
@@ -505,15 +530,20 @@ fn object(
         .locals
         .object_bindings
         .insert(binding.to_owned(), object_type.clone());
-    let pending =
-        (invariants_node.is_some() || decl.extends.is_some()).then(|| DeferredInvariants {
-            domain: domain.clone(),
-            name,
-            object_type,
-            invariants_node,
-            parent: invariant_source,
-            spec,
-        });
+    let pending = (invariants_node.is_some()
+        || decl.extends.is_some()
+        || !aggregates.is_empty()
+        || parent_chain.is_some())
+    .then(|| DeferredInvariants {
+        domain: domain.clone(),
+        name,
+        object_type,
+        invariants_node,
+        parent: invariant_source,
+        spec,
+        aggregates,
+        parent_chain,
+    });
     Ok((
         Declared {
             kind: DefinitionKind::Object,
@@ -581,10 +611,19 @@ fn members(
     registry: &Registry,
     decl: &mut ObjectDecl,
     record: &Record,
-) -> Result<Vec<PendingLinkField>, CompileError> {
+) -> Result<
+    (
+        Vec<super::dx_agg_rev::PendingAggregate>,
+        Vec<PendingLinkField>,
+    ),
+    CompileError,
+> {
+    let mut aggregates = Vec::new();
     let mut pending = Vec::new();
     for (member, value, prop) in scope.entries(record.require("properties")?)? {
-        property(scope, registry, decl, member, value, prop, &mut pending)?;
+        if let Some(agg) = property(scope, registry, decl, member, value, prop, &mut pending)? {
+            aggregates.push(agg);
+        }
     }
     if let Some(links) = record.get("links") {
         for (member, value, prop) in scope.entries(links)? {
@@ -595,7 +634,7 @@ fn members(
                     value,
                 ));
             }
-            property(scope, registry, decl, member, value, prop, &mut pending)?;
+            let _ = property(scope, registry, decl, member, value, prop, &mut pending)?;
         }
     }
     if let Some(node) = record.get("lifecycle") {
@@ -618,13 +657,14 @@ fn members(
             ty,
             markings: Vec::new(),
             prose: false,
+            sealed_kernel: false,
             create_only: false,
             snapshot: None,
         };
         decl.properties.insert(STATUS.to_owned(), status);
         decl.lifecycle = Some(lifecycle);
     }
-    Ok(pending)
+    Ok((aggregates, pending))
 }
 
 type Invariants = (Vec<RulePayloadV3>, Vec<(String, CoreProgram)>);
@@ -675,7 +715,7 @@ fn property(
     value: P<Node>,
     prop: P<Node>,
     pending: &mut Vec<PendingLinkField>,
-) -> Result<(), CompileError> {
+) -> Result<Option<super::dx_agg_rev::PendingAggregate>, CompileError> {
     if !is_member_id(member)
         || decl.properties.contains_key(member)
         || decl.links.contains_key(member)
@@ -685,7 +725,7 @@ fn property(
     }
     if let Some(link) = link_spec(scope, registry, value)? {
         decl.links.insert(member.to_owned(), link);
-        return Ok(());
+        return Ok(None);
     }
     let mut ty_node = value;
     let mut markings = Vec::new();
@@ -699,6 +739,16 @@ fn property(
         };
         markings.push(marking_id(scope, *id)?);
         ty_node = *inner;
+    }
+    if let Some((derived_prop, agg)) = super::dx_agg_rev::parse_derived_property(
+        scope,
+        &decl.name,
+        member,
+        ty_node,
+        markings.clone(),
+    )? {
+        decl.properties.insert(member.to_owned(), derived_prop);
+        return Ok(Some(agg));
     }
     if let Some((is_snapshot, path)) = link_field_spec(scope, ty_node)? {
         if !is_snapshot && !markings.is_empty() {
@@ -715,7 +765,7 @@ fn property(
             markings,
             node: prop,
         });
-        return Ok(());
+        return Ok(None);
     }
     let (contract, ty, prose) = super::types::property_type(scope, ty_node)?;
     decl.properties.insert(
@@ -725,11 +775,12 @@ fn property(
             ty,
             markings,
             prose,
+            sealed_kernel: false,
             create_only: false,
             snapshot: None,
         },
     );
-    Ok(())
+    Ok(None)
 }
 
 fn link_field_spec(
@@ -1038,6 +1089,7 @@ fn resolve_one_link_field(
         ty,
         markings,
         prose: false,
+        sealed_kernel: false,
         create_only: true,
         snapshot: Some(resolved_path),
     }))
@@ -1123,6 +1175,7 @@ fn link_spec(
     Ok(Some(LinkDecl {
         target,
         cardinality,
+        sealed_kernel: false,
     }))
 }
 

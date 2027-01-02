@@ -432,14 +432,72 @@ fn unknown_action_keys(action: &Value) -> Vec<String> {
     keys
 }
 
+fn resolve_lineage_links(
+    ty: &str,
+    parents: &BTreeMap<String, String>,
+    out: &EntityLinks,
+    direct_series: &BTreeSet<String>,
+    sealed_links: &BTreeSet<(String, String)>,
+) -> (Vec<(String, String)>, bool) {
+    let mut lineage = Vec::new();
+    let mut cursor = Some(ty);
+    let mut visited = BTreeSet::new();
+    while let Some(name) = cursor {
+        if !visited.insert(name) {
+            break;
+        }
+        lineage.push(name);
+        cursor = parents.get(name).map(String::as_str);
+    }
+    let sealed_for_ty: BTreeSet<&str> = lineage
+        .iter()
+        .flat_map(|owner| {
+            sealed_links
+                .iter()
+                .filter(move |(sealed_owner, _)| sealed_owner.as_str() == *owner)
+                .map(|(_, link_id)| link_id.as_str())
+        })
+        .collect();
+    let mut seen_link_ids: BTreeSet<String> = BTreeSet::new();
+    let mut collected: Vec<(String, String)> = Vec::new();
+    let mut is_series = false;
+    for name in lineage {
+        if direct_series.contains(name) {
+            is_series = true;
+        }
+        if let Some(links) = out.get(name) {
+            for (link_id, target) in links {
+                if !sealed_for_ty.contains(link_id.as_str())
+                    && seen_link_ids.insert(link_id.clone())
+                {
+                    collected.push((link_id.clone(), target.clone()));
+                }
+            }
+        }
+    }
+    collected.sort();
+    collected.dedup();
+    (collected, is_series)
+}
+
 fn collect_entity_metadata(artifacts: &[&ArtifactEnvelope]) -> (EntityLinks, BTreeSet<String>) {
     let mut out: EntityLinks = BTreeMap::new();
     let mut direct_series: BTreeSet<String> = BTreeSet::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     let mut all_types: BTreeSet<String> = BTreeSet::new();
+    let mut sealed_links: BTreeSet<(String, String)> = BTreeSet::new();
     for artifact in artifacts {
         if artifact.kind() != ArtifactKind::Entity {
             continue;
+        }
+        if let Some(rev) = at(&super::payload_json(artifact), EXT).get("reversal")
+            && let Ok(spec) = serde_json::from_value::<norn_ir::v2::ReversalSpec>(rev.clone())
+        {
+            sealed_links.insert((spec.event.0.clone(), spec.link.0));
+            if let Some(chain) = spec.chain {
+                sealed_links.insert((spec.event.0, chain.previous_link.0));
+                sealed_links.insert((chain.parent.0, chain.latest_link.0));
+            }
         }
         let Ok(root) = artifact.payload.to_json_value().decode::<EntityRoot>() else {
             continue;
@@ -484,31 +542,12 @@ fn collect_entity_metadata(artifacts: &[&ArtifactEnvelope]) -> (EntityLinks, BTr
     let mut resolved_links: EntityLinks = BTreeMap::new();
     let mut series_types = BTreeSet::new();
     for ty in &all_types {
-        let mut cursor = Some(ty.as_str());
-        let mut visited = BTreeSet::new();
-        let mut seen_link_ids: BTreeSet<String> = BTreeSet::new();
-        let mut collected: Vec<(String, String)> = Vec::new();
-        while let Some(name) = cursor {
-            if !visited.insert(name) {
-                break;
-            }
-            if direct_series.contains(name) {
-                series_types.insert(ty.clone());
-            }
-            if let Some(links) = out.get(name) {
-                for (link_id, target) in links {
-                    if seen_link_ids.insert(link_id.clone()) {
-                        collected.push((link_id.clone(), target.clone()));
-                    }
-                }
-            }
-            cursor = parents.get(name).map(String::as_str);
+        let (collected, is_series) =
+            resolve_lineage_links(ty, &parents, &out, &direct_series, &sealed_links);
+        if is_series {
+            series_types.insert(ty.clone());
         }
-        collected.sort();
-        collected.dedup();
-        if !collected.is_empty() {
-            resolved_links.insert(ty.clone(), collected);
-        }
+        resolved_links.insert(ty.clone(), collected);
     }
     for (ty, links) in out {
         resolved_links.entry(ty).or_insert(links);

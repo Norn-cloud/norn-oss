@@ -13,8 +13,9 @@ use std::sync::LazyLock;
 use hegel::TestCase;
 use hegel::generators::{Collection, Integer, integers, weighted_booleans};
 use norn_kernel::cell_host::{
-    ArtifactEnvelope, ConsumptionMode, InterfaceDef, JsonObject, JsonValue, Link, LinkCardinality,
-    LinkId, Multiplicity, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
+    ArtifactEnvelope, ConsumptionMode, DerivedAggregate, InterfaceDef, JsonObject, JsonValue, Link,
+    LinkCardinality, LinkId, Multiplicity, ObjectTypeDef, ObjectTypeName, PropertyTypeDef,
+    ResourceStatus, ReversalSpec,
 };
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Command, CommandId, CommitError, CommitModel, CommitReceipt,
@@ -93,6 +94,8 @@ struct CellCore<E, C, I> {
     interfaces: Vec<InterfaceDef>,
     property_types: Vec<PropertyTypeDef>,
     law_artifacts: GoverningArtifacts,
+    derived_aggregates: Vec<DerivedAggregate>,
+    reversals: Vec<ReversalSpec>,
     facts: BTreeMap<FactKey, FactState>,
     concrete: BTreeMap<FactKey, ObjectTypeName>,
     last_concrete: BTreeMap<FactKey, ObjectTypeName>,
@@ -115,6 +118,8 @@ impl<E, C, I> Default for CellCore<E, C, I> {
             interfaces: Vec::new(),
             property_types: Vec::new(),
             law_artifacts: GoverningArtifacts::default(),
+            derived_aggregates: Vec::new(),
+            reversals: Vec::new(),
             facts: BTreeMap::new(),
             concrete: BTreeMap::new(),
             last_concrete: BTreeMap::new(),
@@ -136,6 +141,8 @@ impl<E, C, I> CellCore<E, C, I> {
             .with_governing_laws(&self.law_artifacts)
             .with_interfaces(&self.interfaces)
             .with_property_types(&self.property_types)
+            .with_derived_aggregates(&self.derived_aggregates)
+            .with_reversals(&self.reversals)
     }
 
     fn load_with_concrete(&self, key: &FactKey) -> (FactState, Option<ObjectTypeName>) {
@@ -412,6 +419,16 @@ impl<E, C, I> MemoryCell<E, C, I> {
     #[must_use]
     pub fn with_governing_laws(mut self, artifacts: Vec<ArtifactEnvelope>) -> Self {
         self.core.law_artifacts = artifacts.into();
+        self
+    }
+    #[must_use]
+    pub fn with_derived_aggregates(mut self, aggregates: Vec<DerivedAggregate>) -> Self {
+        self.core.derived_aggregates = aggregates;
+        self
+    }
+    #[must_use]
+    pub fn with_reversals(mut self, reversals: Vec<ReversalSpec>) -> Self {
+        self.core.reversals = reversals;
         self
     }
     #[must_use]
@@ -2081,7 +2098,7 @@ fn without_host<X>(error: CommitError<X>) -> Result<CommitError<Infallible>, X> 
         ClassifiedLinkMutation, IdentityReuse, AtomicBoundary { key }, AtomicDeliveryBoundary { consumed }, ImmutableObject { key },
         ImmutableStateWrite { key }, CreateOnlyField { key, property },
         IdentityCollision { owner, key, conflicts },
-        OwnedRowsProtected { key }, DuplicateKey { key }, NotPending { consumed }, ReceiptNotAccepted { consumed },
+        OwnedRowsProtected { key }, DerivedAggregateViolation { key, reason }, ReversalViolation { key, reason }, DuplicateKey { key }, NotPending { consumed }, ReceiptNotAccepted { consumed },
         Conflict { key, expected, current }, DuplicateLink { key }, IdentifierTooLong { field, actual_bytes, max_bytes },
         LinkConflict { key, expected, current }, LinkReadConflict { source_key, link },
         UnsupportedLinkRead { source_key, link }, DuplicateLinkRead { source_key, link },
