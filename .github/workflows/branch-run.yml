@@ -1,0 +1,81 @@
+name: Branch run
+run-name: planted mistakes ${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full pushed commit to change
+        type: string
+        required: true
+      suites:
+        description: Suites whose planted mistakes are tried, separated by commas
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: planted-mistakes-${{ inputs.sha }}-${{ inputs.suites }}
+  cancel-in-progress: true
+jobs:
+  mistakes:
+    name: planted mistakes (${{ inputs.suites }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      SHA: ${{ inputs.sha }}
+      SUITES: ${{ inputs.suites }}
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check the request
+        run: |
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $SUITES =~ ^[a-z0-9_,]+$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Plant one mistake at a time and run the test that must notice
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cat > "$RUNNER_TEMP/plant.py" <<'SCRIPT'
+          import json, os, pathlib, subprocess, sys
+          group = json.load(open("verification/engine/runtime-faults.json"))["groups"]["runtime"]
+          wrong = 0
+          def run(suite):
+              cargo = ["cargo", "test", "--locked", *suite["cargo"], "--", suite["tests"]]
+              done = subprocess.run(cargo, capture_output=True, text=True)
+              return done.returncode, done.stdout + done.stderr
+          for name in os.environ["SUITES"].split(","):
+              suite = group["suites"][name]
+              code, text = run(suite)
+              if code or "test result: ok. 0 passed" in text and " 0 filtered" in text:
+                  print("UNCHANGED CODE FAILS", name, text[-6000:], flush=True)
+                  wrong += 1
+                  continue
+              print("unchanged", name, "passes", flush=True)
+              for mistake, fault in group["faults"].items():
+                  if fault["suite"] != name:
+                      continue
+                  before = {edit["path"]: pathlib.Path(edit["path"]).read_text() for edit in fault["edits"]}
+                  for edit in fault["edits"]:
+                      path = pathlib.Path(edit["path"])
+                      text = path.read_text()
+                      assert text.count(edit["before"]) == 1, mistake
+                      path.write_text(text.replace(edit["before"], edit["after"]))
+                  code, text = run(suite)
+                  for path, content in before.items():
+                      pathlib.Path(path).write_text(content)
+                  noticed = code == 101 and "test result: FAILED" in text and fault["test"] in text and fault["failure"] in text
+                  print("noticed" if noticed else "NOT NOTICED", mistake, flush=True)
+                  if not noticed:
+                      wrong += 1
+                      print(text[-6000:], flush=True)
+          sys.exit(wrong)
+          SCRIPT
+          python3 "$RUNNER_TEMP/plant.py"
