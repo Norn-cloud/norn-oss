@@ -494,6 +494,36 @@ object Measure
       artifactId: "d.desk.policy",
       kind: "policy",
       payload: {
+        rules: [],
+        extensions: {
+          "norn.v2/1.0.0": {
+            declared: true,
+            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk", timezone: "Africa/Cairo" },
+            access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+          },
+        },
+      },
+    }
+    const basePolicyWithTouch = {
+      artifactId: "d.desk.policy",
+      kind: "policy",
+      payload: {
+        rules: [
+          {
+            ruleId: "touch",
+            actions: ["d.touch"],
+            resourceType: "d.Item",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }],
+          },
+          {
+            ruleId: "read_Item",
+            actions: ["norn.read"],
+            resourceType: "d.Item",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }],
+          },
+        ],
         extensions: {
           "norn.v2/1.0.0": {
             declared: true,
@@ -550,6 +580,7 @@ object Measure
         extensions: {
           "norn.v2/1.0.0": {
             action: {
+              access: "d.desk",
               confidentialOutcome: ["d.secret"],
               contract: { actionId: "d.touch", bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }] },
               writes: [],
@@ -559,15 +590,68 @@ object Measure
       },
     }
 
+    const basePolicyWithReadItem = {
+      artifactId: "d.desk.policy",
+      kind: "policy",
+      payload: {
+        rules: [
+          {
+            ruleId: "read_Item",
+            actions: ["norn.read"],
+            resourceType: "d.Item",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }],
+          },
+        ],
+        extensions: {
+          "norn.v2/1.0.0": {
+            declared: true,
+            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk", timezone: "Africa/Cairo" },
+            access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+          },
+        },
+      },
+    }
     const actionNamedAllPolicy = {
       artifactId: "d.desk.policy",
       kind: "policy",
       payload: {
+        rules: [
+          {
+            ruleId: "all",
+            actions: ["d.all"],
+            resourceType: "d.Item",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk", "viewer"] } }],
+          },
+          {
+            ruleId: "read_Item",
+            actions: ["norn.read"],
+            resourceType: "d.Item",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk", "viewer"] } }],
+          },
+        ],
         extensions: {
           "norn.v2/1.0.0": {
             declared: true,
             domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
             access: { policyId: "d.desk", roles: ["clerk"], grants: { viewer: ["d.all"] }, version: "1.0.0" },
+          },
+        },
+      },
+    }
+    const actionNamedAllAction = {
+      artifactId: "d.all.action",
+      kind: "action",
+      payload: {
+        extensions: {
+          "norn.v2/1.0.0": {
+            action: {
+              access: "d.desk",
+              contract: { actionId: "d.all", bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }] },
+              writes: [],
+            },
           },
         },
       },
@@ -1088,7 +1172,7 @@ object Measure
         "printIrToNorn preserves valid IR faithfully and refuses every unsupported or invalid IR shape",
         [
           () => {
-            const printed = printIrToNorn([basePolicy, entityWithViewEqAndDecimal, confidentialAction])
+            const printed = printIrToNorn([basePolicyWithTouch, entityWithViewEqAndDecimal, confidentialAction])
             expect(printed).toContain('timezone "Africa/Cairo"')
             expect(printed).toContain("price as 0 to 1000.00")
             expect(printed).toContain("|> only a == b")
@@ -1097,12 +1181,12 @@ object Measure
             expect(formatNorn(printed, "printed.norn")).toBe(printed)
           },
           () => {
-            const printedAllGrant = printIrToNorn([actionNamedAllPolicy])
+            const printedAllGrant = printIrToNorn([actionNamedAllPolicy, entityWithViewEqAndDecimal, actionNamedAllAction])
             expect(printedAllGrant).toContain("  role clerk\n    | can run all\n")
             expect(printedAllGrant).toContain("  role viewer\n    | can run d.all\n")
             expect(printedAllGrant).not.toContain("  role viewer\n    | can run all\n")
             const emittedAllGrant = emitTs(parseNorn(printedAllGrant, "all_grant.norn"))
-            expect(emittedAllGrant.code).toContain('grants: { "viewer": ["d.all"] }')
+            expect(emittedAllGrant.code).toContain('grants: { "viewer": [all] }')
             expect(emittedAllGrant.code).not.toContain('roles: ["clerk", "viewer"]')
           },
           () => {
@@ -1111,7 +1195,7 @@ object Measure
           },
           () => {
             const printedHopView = printIrToNorn([
-              basePolicy,
+              basePolicyWithReadItem,
               {
                 artifactId: "d.Item.entity",
                 kind: "entity",
@@ -1603,6 +1687,7 @@ view ok_lim
       artifactId: "d.desk.policy",
       kind: "policy",
       payload: {
+        rules: [],
         extensions: {
           "norn.v2/1.0.0": {
             declared: true,
@@ -1940,10 +2025,26 @@ view ok_lim
   })
 
   test("v1.1 hardening regressions enforce identifier qualification, is-some/exists bijection, exact policy matching, snapshot write completeness, and lifecycle order", () => {
-    const basePolicy = {
+    const makeBasePolicy = (readObjects: readonly string[] = [], actionRules: readonly { readonly id: string; readonly fqn: string; readonly res: string }[] = []) => ({
       artifactId: "d.desk.policy",
       kind: "policy",
       payload: {
+        rules: [
+          ...actionRules.map((a) => ({
+            ruleId: a.id,
+            actions: [a.fqn],
+            resourceType: a.res,
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }],
+          })),
+          ...readObjects.map((obj) => ({
+            ruleId: `read_${obj.replace(/^d\./, "")}`,
+            actions: ["norn.read"],
+            resourceType: obj,
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }],
+          })),
+        ],
         extensions: {
           "norn.v2/1.0.0": {
             declared: true,
@@ -1952,7 +2053,8 @@ view ok_lim
           },
         },
       },
-    }
+    })
+    const basePolicy = makeBasePolicy()
 
     const itemEntity = {
       artifactId: "d.Item.entity",
@@ -2080,25 +2182,38 @@ view ok_lim
       },
     }
 
-    const synthSnapWrite = {
+    const makeSynthSnapWrite = (actionFqn: string, ruleOverrides: Record<string, unknown> = {}) => ({
       binding: "line",
       objectType: "d.Line",
       property: "unit_price",
       rule: {
+        ruleId: `${actionFqn}.write.line.unit_price`,
+        ruleVersion: "3",
+        params: {},
+        output: { kind: "int", lo: 0, hi: 100 },
+        slice: [{ key: "triggerObject", name: "product", objectType: "d.Product" }],
         program: {
           params: [],
           body: {
-            lets: [{ id: 0, op: { kind: "read", path: { alias: "product", property: "price" } } }],
+            lets: [
+              {
+                id: 0,
+                ty: { kind: "int", lo: 0, hi: 100 },
+                op: { kind: "read", path: { alias: "product", property: "price" } },
+              },
+            ],
             result: 0,
           },
         },
+        ...ruleOverrides,
       },
-    }
+    })
+    const synthSnapWrite = makeSynthSnapWrite("d.make_dup")
 
     const checks: readonly (() => void)[] = [
       () => {
         const printed = printIrToNorn([
-          basePolicy,
+          makeBasePolicy(["d.Row", "d.Bucket"]),
           {
             artifactId: "d.Row.entity",
             kind: "entity",
@@ -2305,7 +2420,7 @@ view ok_lim
       },
       () => {
         const printed = printIrToNorn([
-          basePolicy,
+          makeBasePolicy(["d.Item"]),
           {
             artifactId: "d.Item.entity",
             kind: "entity",
@@ -2461,6 +2576,94 @@ view ok_lim
         expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
           /does not exactly match rules reproduced from X\.access/,
         )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const { rules: _dropped, ...withoutRules } = pol.payload
+        expect(() => printIrToNorn([{ ...pol, payload: withoutRules }, itemEntity, actSave])).toThrow(
+          /missing required payload\.rules/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const reversed = [...(pol.payload.rules as Record<string, unknown>[])].reverse()
+        expect(() => printIrToNorn([validFullPolicy({ rules: reversed }), itemEntity, actSave])).toThrow(
+          /does not exactly match rules reproduced from X\.access/,
+        )
+      },
+      () => {
+        const snapPolicy = makeBasePolicy(["d.Product", "d.Line"], [{ id: "make_meta", fqn: "d.make_meta", res: "d.Product" }])
+        const makeMetaAction = (ruleOverrides: Record<string, unknown>) => ({
+          artifactId: "d.make_meta.action",
+          kind: "action",
+          payload: {
+            extensions: {
+              "norn.v2/1.0.0": {
+                action: {
+                  access: "d.desk",
+                  contract: {
+                    actionId: "d.make_meta",
+                    bindings: [
+                      { mode: "pin", name: "product", objectType: "d.Product" },
+                      { mode: "produce", name: "line", objectType: "d.Line" },
+                    ],
+                  },
+                  linkWrites: [
+                    { alias: "line", objectType: "d.Line", link: "product", targetType: "d.Product", targetBinding: "product" },
+                  ],
+                  writes: [makeSynthSnapWrite("d.make_meta", ruleOverrides)],
+                },
+              },
+            },
+          },
+        })
+        expect(printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction({})])).toContain("action make_meta")
+        expect(() => printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction({ slice: [] })])).toThrow(
+          /does not match synthesized snapshot capture/,
+        )
+        expect(() => printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction({ ruleId: "d.other" })])).toThrow(
+          /does not match synthesized snapshot capture/,
+        )
+        expect(() => printIrToNorn([snapPolicy, snapProduct, snapLine, makeMetaAction({ output: { kind: "bool" } })])).toThrow(
+          /does not match synthesized snapshot capture/,
+        )
+      },
+      () => {
+        expect(() =>
+          printIrToNorn([
+            makeBasePolicy(["d.Item"]),
+            {
+              artifactId: "d.Item.entity",
+              kind: "entity",
+              payload: {
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    object: {
+                      name: "d.Item",
+                      properties: { declassify: { type: { kind: "bool" } } },
+                    },
+                    views: [
+                      {
+                        viewId: "d.bad_declassify",
+                        from: "d.Item",
+                        filter: {
+                          program: {
+                            params: [],
+                            body: {
+                              lets: [{ id: 0, op: { kind: "read", path: { alias: "r", property: "declassify" } } }],
+                              result: 0,
+                            },
+                          },
+                        },
+                        select: [{ name: "d_col", value: { kind: "field", path: { property: "declassify" } } }],
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/bare property 'declassify'/)
       },
       () => {
         expect(() =>

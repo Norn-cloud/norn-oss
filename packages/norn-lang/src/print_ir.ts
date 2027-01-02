@@ -38,6 +38,7 @@ import type {
   WriteNode,
 } from "./ast.ts"
 import { formatAst } from "./fmt.ts"
+import { canonicalJson } from "./hash.ts"
 import { RESERVED_EXPR_WORDS, RESERVED_VARIANTS } from "./lexer.ts"
 import type { Span } from "./span.ts"
 
@@ -628,6 +629,7 @@ const BARE_LITERAL_OR_ALIAS_WORDS: ReadonlySet<string> = new Set([
   "none",
   "true",
   "false",
+  "declassify",
 ])
 
 interface DecodedSlot {
@@ -664,7 +666,13 @@ function buildReadExpr(
     }
     const segs = [...hops, prop]
     const head = segs[0]!
-    if (head === "none" || head === "true" || head === "false" || RESERVED_EXPR_WORDS.has(head)) {
+    if (
+      head === "none" ||
+      head === "true" ||
+      head === "false" ||
+      head === "declassify" ||
+      RESERVED_EXPR_WORDS.has(head)
+    ) {
       throw new Error(
         `cannot print IR view filter with bare property '${head}' that collides with a literal or keyword`,
       )
@@ -1082,13 +1090,38 @@ function resolveSnapshotInheritedMarkings(
   return hopMarkings
 }
 
+const SUPPORTED_SYNTHESIZED_SNAPSHOT_RULE_KEYS: ReadonlySet<string> = new Set([
+  "ruleId",
+  "ruleVersion",
+  "params",
+  "output",
+  "slice",
+  "program",
+])
+
 function isExactSynthesizedSnapshotWrite(
+  actionId: string,
   rule: JsonObj,
   binding: string,
+  property: string,
   snap: { readonly hops: readonly string[]; readonly property: string },
   propType: JsonObj | undefined,
   linkWriteTargetByAliasLink: ReadonlyMap<string, string>,
+  bindingFqn: ReadonlyMap<string, string>,
 ): boolean {
+  for (const key of Object.keys(rule)) {
+    if (!SUPPORTED_SYNTHESIZED_SNAPSHOT_RULE_KEYS.has(key)) return false
+  }
+  if (asStr(rule["ruleId"]) !== `${actionId}.write.${binding}.${property}`) return false
+  const ruleVersion = asStr(rule["ruleVersion"])
+  if (ruleVersion !== undefined && ruleVersion !== "3") return false
+  const ruleParams = asObj(rule["params"])
+  if (rule["params"] !== undefined && (ruleParams === undefined || Object.keys(ruleParams).length !== 0)) {
+    return false
+  }
+  if (propType === undefined || rule["output"] === undefined) return false
+  if (canonicalJson(rule["output"]) !== canonicalJson(propType)) return false
+
   const program = asObj(rule["program"])
   if (program === undefined) return false
   if (asArr(program["params"]).length !== 0 || asArr(program["tables"]).length !== 0) return false
@@ -1097,13 +1130,21 @@ function isExactSynthesizedSnapshotWrite(
   if (lets.length !== 1 || asNum(body?.["result"]) !== 0) return false
   const only = asObj(lets[0])
   if (asNum(only?.["id"]) !== 0) return false
-  const op = asObj(only?.["op"])
+  if (only?.["ty"] === undefined || canonicalJson(only["ty"]) !== canonicalJson(propType)) return false
+  const op = asObj(only["op"])
   if (op === undefined) return false
 
   const firstHop = snap.hops[0]!
   const restHops = snap.hops.slice(1)
   const targetAlias = linkWriteTargetByAliasLink.get(`${binding}.${firstHop}`)
+  const actualSlice = rule["slice"] === undefined ? [] : asArr(rule["slice"])
+  if (rule["slice"] !== undefined && !Array.isArray(rule["slice"])) return false
+
   if (targetAlias !== undefined) {
+    const targetFqn = bindingFqn.get(targetAlias)
+    if (targetFqn === undefined) return false
+    const expectedSlice = [{ key: "triggerObject", name: targetAlias, objectType: targetFqn }]
+    if (canonicalJson(actualSlice) !== canonicalJson(expectedSlice)) return false
     if (asStr(op["kind"]) !== "read") return false
     const path = asObj(op["path"])
     if (path === undefined) return false
@@ -1112,7 +1153,8 @@ function isExactSynthesizedSnapshotWrite(
     const actualHops = asArr(path["hops"]).map((h) => String(h))
     return sameStringArray(actualHops, restHops)
   }
-  if (asStr(propType?.["kind"]) !== "option") return false
+  if (actualSlice.length !== 0) return false
+  if (asStr(propType["kind"]) !== "option") return false
   if (asStr(op["kind"]) !== "const") return false
   const val = asObj(op["value"])
   return asStr(val?.["kind"]) === "none"
@@ -1198,6 +1240,9 @@ function verifyPolicyPayloadRules(
     }
   }
   if (payload === undefined || payload["rules"] === undefined) {
+    if (declared && acc !== undefined) {
+      throw new Error(`cannot print IR policy '${artifactId}': missing required payload.rules`)
+    }
     return
   }
   if (!Array.isArray(payload["rules"])) {
@@ -1457,11 +1502,9 @@ function verifyPolicyPayloadRules(
     )
   }
 
-  const sortedActual = [...actualSigs].sort()
-  const sortedExpected = [...expectedSigs].sort()
-  if (!sameStringArray(sortedActual, sortedExpected)) {
+  if (!sameStringArray(actualSigs, expectedSigs)) {
     throw new Error(
-      `cannot print IR policy '${artifactId}': payload.rules does not exactly match rules reproduced from X.access (actual=${sortedActual.length}, expected=${sortedExpected.length})`,
+      `cannot print IR policy '${artifactId}': payload.rules does not exactly match rules reproduced from X.access (actual=${actualSigs.length}, expected=${expectedSigs.length})`,
     )
   }
 }
@@ -1699,6 +1742,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
     }
   }
 
+  const pendingPolicyVerifications: (() => void)[] = []
   for (const env of envelopes) {
     const kind = asStr(env["kind"])
     const payload = asObj(env["payload"])
@@ -1723,16 +1767,18 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
       const accObj = asObj(ext["access"])
       const declaredFlag = asBool(ext["declared"]) === true
       const policyId = asStr(accObj?.["policyId"]) ?? asStr(payload?.["policyId"]) ?? ""
-      verifyPolicyPayloadRules(
-        String(env["artifactId"] ?? ""),
-        policyId,
-        payload,
-        accObj,
-        declaredFlag,
-        domain.scope,
-        objectByFqn,
-        actionsById,
-        timerTargets,
+      pendingPolicyVerifications.push(() =>
+        verifyPolicyPayloadRules(
+          String(env["artifactId"] ?? ""),
+          policyId,
+          payload,
+          accObj,
+          declaredFlag,
+          domain.scope,
+          objectByFqn,
+          actionsById,
+          timerTargets,
+        ),
       )
     } else if (kind === "action") {
       assertSupportedKeys(ext, SUPPORTED_ACTION_EXT_KEYS, `action ${String(env["artifactId"] ?? "")}`)
@@ -2317,7 +2363,8 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
       if (contract !== undefined) {
         assertSupportedKeys(contract, SUPPORTED_CONTRACT_KEYS, `action contract ${String(env["artifactId"] ?? "")}`)
       }
-      const actionId = validateIdent(stripNamespace(asStr(contract?.["actionId"]) ?? "", namespace), "action id")
+      const rawActionId = asStr(contract?.["actionId"]) ?? ""
+      const actionId = validateIdent(stripNamespace(rawActionId, namespace), "action id")
       const actAccess = asStr(act["access"])
       const rawConfidential = act["confidentialOutcome"]
       let confidentialOutcome: string[] = []
@@ -2564,11 +2611,14 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           const snapPath = parseLinkFieldPath(propInfo["snapshot"], `snapshot ${targetObjFqn}.${property}`)
           if (
             !isExactSynthesizedSnapshotWrite(
+              rawActionId,
               rule,
               binding,
+              property,
               snapPath,
               asObj(propInfo["type"]),
               linkWriteTargetByAliasLink,
+              bindingFqn,
             )
           ) {
             throw new Error(
@@ -2722,6 +2772,10 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
       })
       permissions.push({ kind: "permissions", id, roles, span: ZERO_SPAN })
     }
+  }
+
+  for (const verifyPolicy of pendingPolicyVerifications) {
+    verifyPolicy()
   }
 
   const declarations: TopLevelDecl[] = []
