@@ -4,7 +4,7 @@ use norn_ir::{PropertyId, RuntimeObject};
 use norn_projections::sqlite_ddl::{ID_COLUMN, WORLD_COLUMN, quote_identifier};
 
 use super::HostReader;
-use super::objects::ObjectRecord;
+use super::objects::{IdPage, ObjectRecord};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::model::ColumnRef;
@@ -170,7 +170,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<bool, CellError> {
         let mut after = None;
         loop {
-            let ids = self.type_ids_after(world, object_type, after.as_deref(), PAGE)?;
+            let ids =
+                self.type_ids_after(world, object_type, IdPage::After(after.as_deref(), PAGE))?;
             for id in &ids {
                 if self
                     .authoritative_object(world, object_type, id)?

@@ -30,7 +30,7 @@ pub use decide::{
     ActionMsg, Change, Ctx, Decided, MaskedField, Preflight, Preview, Principal, REFUSAL_FORMAT,
     RefusalV2, RevealPrompt, call_input, decide, decide_with_catalog,
 };
-pub use defs::{Definitions, DefsError, FUEL_BUDGET};
+pub use defs::{CHANGE_RULES, Definitions, DefsError, FUEL_BUDGET};
 #[cfg(not(target_arch = "wasm32"))]
 pub use issuer::{Grant, IssueError, Policies};
 pub use query::{Answer, Overlay, Patch, Query, QueryRow};

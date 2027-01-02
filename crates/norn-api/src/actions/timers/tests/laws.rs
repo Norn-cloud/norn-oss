@@ -70,9 +70,13 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 impl Desk {
     fn new() -> Outcome<(Self, Host)> {
+        Self::with(&day_pass_documents("UTC"))
+    }
+
+    fn with(documents: &[Value]) -> Outcome<(Self, Host)> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("desk.sqlite");
-        let store = open_day_pass_store(&path, &day_pass_documents("UTC"))?;
+        let store = open_day_pass_store(&path, documents)?;
         let desk = Self {
             _dir: dir,
             path,
@@ -498,6 +502,10 @@ fn record_gone(denied: bool, tried_before: bool) -> Checked {
     }
     let work = turn(&host, now)?;
     assert_eq!((work.timers, work.failed.len(), work.next), (1, 0, None));
+    assert_ended(&host, now, "timer.instance_missing")
+}
+
+fn assert_ended(host: &Host, now: u64, code: &str) -> Checked {
     let cell = host.cell().map_err(refused)?;
     let ended: Vec<_> = cell
         .owner()
@@ -513,7 +521,7 @@ fn record_gone(denied: bool, tried_before: bool) -> Checked {
                 .map(str::to_owned)
         })
         .collect();
-    assert_eq!(ended, ["timer.instance_missing"]);
+    assert_eq!(ended, [code]);
     assert_eq!(
         cell.owner()
             .read()
@@ -522,6 +530,38 @@ fn record_gone(denied: bool, tried_before: bool) -> Checked {
         0
     );
     Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(8))]
+fn a_timer_on_a_record_that_may_not_change_ends_with_one_receipt(tc: hegel::TestCase) {
+    let append_only = tc.draw(gs::booleans());
+    let late = tc.draw(crate::ints(0_u64, 3));
+    unchangeable(append_only, late).unwrap();
+}
+
+fn unchangeable(append_only: bool, late: u64) -> Checked {
+    let mut documents = day_pass_documents("UTC");
+    let pass = documents
+        .iter_mut()
+        .find(|doc| doc["artifactId"] == "passes.DayPass.entity")
+        .and_then(|doc| doc.pointer_mut("/payload/objectType"))
+        .ok_or("no pass type")?;
+    let code = if append_only {
+        pass["immutable"] = json!(true);
+        "commit.immutable_object"
+    } else {
+        let code = pass.pointer_mut("/properties/0").ok_or("no code")?;
+        code["immutableAfterCreate"] = json!(true);
+        "commit.create_only_field"
+    };
+    let (_desk, host) = Desk::with(&documents)?;
+    issue(&host, "p0", 0)?;
+    let now = FIRST_DUE.saturating_add(late.saturating_mul(DAY));
+    let work = turn(&host, now)?;
+    assert_eq!((work.timers, work.failed.len(), work.next), (1, 0, None));
+    assert!(!expired(&host, "p0")?);
+    assert_eq!(turn(&host, now.saturating_add(DAY))?.timers, 0);
+    assert_ended(&host, now, code)
 }
 
 #[hegel::test(crate::hegel_cases(40))]

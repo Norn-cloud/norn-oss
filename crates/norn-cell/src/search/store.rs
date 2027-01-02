@@ -25,7 +25,7 @@ use super::{
     sealed::SealedSegment,
     segment::{is_valid_segment_id, sha256_hex},
     segment_reader::{Ready, SegmentHost},
-    types::{SearchError, SearchQuery, SearchResponse, VisibilitySet},
+    types::{AnalyzerPin, SearchError, SearchQuery, SearchResponse, VisibilitySet},
 };
 
 #[cfg(feature = "native")]
@@ -520,11 +520,12 @@ impl DisaggregatedSearchStore {
             .manifest
             .next_generation(current.manifest.frontier_commit_seq)?;
         next.segments.clear();
+        next.analyzer = AnalyzerPin::default();
 
         if !live_docs.is_empty() {
             let sealed = SealedSegment::rebuild(
                 compacted_segment_id,
-                &current.manifest.analyzer,
+                &next.analyzer,
                 current.manifest.embedding.as_ref(),
                 &live_docs,
             )?;
@@ -539,6 +540,7 @@ impl DisaggregatedSearchStore {
         visibility: &VisibilitySet,
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
+        manifest.check_analyzer()?;
         let snapshot = SearchSnapshot::open(self, manifest).await?;
         let readable = snapshot.readable(visibility);
         let (response, skipped) = snapshot.answer(self, &readable, query).await?;

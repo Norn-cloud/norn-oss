@@ -45,7 +45,7 @@ pub use links::{
     LinkDirection, LinkEdgeRecord, LinkPagePosition, LinkReadPage, LinkRecord, LinkRef,
 };
 pub use objects::ObjectRecord;
-pub(crate) use objects::{HEADER_COLUMNS, marking_header};
+pub(crate) use objects::{HEADER_COLUMNS, IdPage, marking_header};
 pub use queue::{PendingCommand, PendingObservation, PendingTimer, RunRecord, classify};
 pub use saved_input::ReportedMarkings;
 pub(crate) use shared::SharedReads;

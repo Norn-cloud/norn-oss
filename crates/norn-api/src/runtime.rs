@@ -795,6 +795,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         ))
     }
 
+    pub fn search_changes(
+        &self,
+        followed: Option<&norn_cell::search::Followed>,
+    ) -> Result<norn_cell::search::SearchChanges, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let cell = self.host.cell()?;
+        crate::privacy::cell_disclosure::search_changes(cell.owner(), &self.scope().key(), followed)
+    }
+
     pub fn project_batch(
         &self,
         request: &HttpRequest,

@@ -69,6 +69,7 @@ const ALLOWED_EXTERNAL_TEST_INCLUDES: readonly string[] = [
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell-rivet/src/access.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell-rivet/src/disclosure_cache.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell-rivet/src/search_actor.rs",
+  "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell-rivet/src/search_follow.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/actor.rs -> crates/norn-cell/src/search/types.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/canonical_key.rs -> crates/norn-cell/src/host/v2_commit.rs",
   "crates/norn-skeleton-guard/src/assurance/mediation/wiring/canonical_key.rs -> crates/norn-kernel/src/action_commit/v2_bind.rs",

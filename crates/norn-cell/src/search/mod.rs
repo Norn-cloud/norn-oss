@@ -1,7 +1,9 @@
+mod analyzer;
 mod bits_core;
 mod dictionary;
 mod doc_bits;
 mod documents;
+mod follow;
 mod governed;
 #[cfg(test)]
 mod legacy_writer;
@@ -28,14 +30,16 @@ pub mod types;
 mod visibility_core;
 mod wire;
 
+pub use analyzer::{extract_trigrams, fold, tokenize};
+pub use follow::{AnswerLimits, Followed, Listed, Removed, SearchChanges};
 pub use governed::{ReadableRecords, SearchSnapshot};
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 pub use revision_core::{LiveDocRef, selects_live_revision};
 pub use scoring::{
     AuthorizedCorpus, AuthorizedDoc, BM25_B, BM25_K1, RRF_K, TrigramOutcome, VectorOutcome,
     bm25_block_upper_bound, bm25_idf, bm25_term_score, canonical_query_terms, cmp_hits,
-    dot_product_f64, extract_snippet, extract_trigrams, rrf_fuse, score_vectors_exact, tokenize,
-    trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
+    dot_product_f64, extract_snippet, rrf_fuse, score_vectors_exact, trigram_candidates,
+    validate_and_prepare_vector, verify_trigram_matches,
 };
 pub use sealed::SealedSegment;
 pub use segment::{

@@ -41,14 +41,47 @@ a configured store. The router and the selected actor both check current
 authority. Legacy static keys cannot authorize storage requests.
 
 Search and analytics require explicit `orgId` and `environmentId`. Raw analytics,
-indexing, raw manifests and compaction require admin or owner. Search checks
+raw manifests and compaction require admin or owner. Search checks
 each live document against the main world's cell projection before scoring.
-A stale, masked, withheld or mismatched row contributes no hits.
-Indexing and compaction still check `build_config`, but segments now choose
-their own block sizes, so its values have no effect.
-Segments written by older versions stay searchable. They are converted in memory,
-and a converted segment larger than the block cache is converted again for every
-query, so compact older indexes after an upgrade.
+A stale, withheld or mismatched row contributes no hits. A record with a masked
+or withheld field is still found by its open text. If the index holds that
+field, only a substring search finds the record.
+
+The search index follows its workspace. Each `POST /v2/search/query` first
+fetches what was saved since the last one. If that isn't done within two
+seconds, the query gets a 503 with `search.catching_up`. Send it again: the
+index goes on in the background. If the index can't be updated, for example
+because the disk is full, the code is `search.index_unavailable` and the log
+names the reason. `search.snapshot_moved` means that records or the index
+changed during the search; send it again. A first search, new definitions, a
+restored workspace, a new version of the word rules, damaged index files or
+many deletions start a full rebuild, and large workspaces answer 503 until it
+is done. A query that finds a damaged, cut or lost file can get a 500 or 503,
+and the next one starts the rebuild. Parts of a file that the server already
+holds in memory stay correct, so their damage shows only after a restart or once
+they leave memory. If `manifest.json` itself is damaged,
+every query gets `search.index_unavailable` until the folder that holds it is
+removed. The next query then builds the index again. A query can take longer
+while small parts of the index are being merged or an admin runs
+`POST /v2/search/compact`.
+
+Text fields are searched, and choice fields can be used in filters. Marked
+fields, and records that only some people may know about, stay out of the
+index. A record without text fields is not found, and neither is one that was
+deleted and saved again under another type with marked fields. One record adds
+at most 256 KB, counting its field names; fields beyond that are not found.
+Filters match values up to 256 bytes. Text that is changed, deleted or marked
+later is no longer found, but its old copy can stay in `NORN_LAKE_DIR` until
+the index is rebuilt or compacted. Words match in any letter case and with or
+without Latin accents and Arabic vowel marks.
+
+An admin can run `POST /v2/search/index` without a body to bring the index up
+to date before anyone searches. It takes no documents, because nothing but the
+workspace itself writes to the index.
+`GET /v2/search/manifest` no longer names records.
+
+Compaction still checks `build_config`, but segments now choose their own block
+sizes, so its values have no effect.
 
 Agent requests require explicit `orgId` and `environmentId` and the rooms
 model. Members can register personal agents under their own JWT subject.
@@ -240,6 +273,10 @@ Send any request with the header `x-norn-world: WORLD` and your usual sign-in.
 The fork asks main about you on every request. You see and do only what both
 main's current rules and the fork's own rules allow, and nothing when main does
 not answer. Live updates are not available in a fork.
+
+To change definitions in a fork you need the right to change them in main, and
+full read access to every record type main has saved records of. A type that
+exists only in the fork can be read by people with that same full access.
 
 ### Promote a fork's definitions
 

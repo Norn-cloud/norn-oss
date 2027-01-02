@@ -20,6 +20,8 @@ use crate::authz::AuthzKeys;
 
 pub use norn_core::fuel::V2_RULE_FUEL as FUEL_BUDGET;
 
+pub const CHANGE_RULES: &str = "changeRules";
+
 crate::string_error!(DefsError);
 
 fn error(context: &str, detail: impl fmt::Display) -> DefsError {
@@ -50,6 +52,7 @@ enum DefinitionWire {
     Law(Box<RulePayloadV3>),
     Ledger(LedgerWire),
     NoOverlap(NoOverlapWire),
+    ChangeRules(ChangeRulesWire),
     Other,
 }
 
@@ -62,6 +65,7 @@ impl DefinitionWire {
             "law" => serde_json::from_str(raw).map(|l| Self::Law(Box::new(l))),
             "ledger" => serde_json::from_str(raw).map(Self::Ledger),
             "noOverlap" => serde_json::from_str(raw).map(Self::NoOverlap),
+            CHANGE_RULES => serde_json::from_str(raw).map(Self::ChangeRules),
             _ => return Ok(Self::Other),
         }
         .map_err(E::custom)
@@ -112,6 +116,9 @@ impl<'de> Deserialize<'de> for DefinitionWire {
                                 }
                                 Some("noOverlap") => {
                                     decoded = Some(DefinitionWire::NoOverlap(map.next_value()?));
+                                }
+                                Some(CHANGE_RULES) => {
+                                    decoded = Some(DefinitionWire::ChangeRules(map.next_value()?));
                                 }
                                 Some(_) => {
                                     let _: IgnoredAny = map.next_value()?;
@@ -343,6 +350,12 @@ struct NoOverlapWire {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChangeRulesWire {
+    object_types: BTreeSet<ObjectTypeName>,
+}
+
+#[derive(Deserialize)]
 struct PropertyWire {
     #[serde(default)]
     named: Option<norn_ir::PropertyTypeName>,
@@ -428,6 +441,7 @@ pub struct Definitions {
     pub(crate) laws: BTreeMap<ObjectTypeName, Vec<LocalLaw>>,
     pub(crate) unsupported_law_types: BTreeSet<ObjectTypeName>,
     pub(crate) has_global_unsupported_law: bool,
+    change_ruled: BTreeSet<ObjectTypeName>,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
     declassify_grants: BTreeMap<String, BTreeMap<String, Vec<MarkingId>>>,
@@ -466,6 +480,9 @@ impl Definitions {
         {
             return Some("writeLaws");
         }
+        if self.changes_ruled_record(&action.def) {
+            return Some(CHANGE_RULES);
+        }
         if action.def.writes.iter().any(|write| {
             self.touches_owned_child_hierarchy(&write.object_type)
                 || action
@@ -475,6 +492,21 @@ impl Definitions {
             return Some("ownedRows");
         }
         None
+    }
+
+    fn changes_ruled_record(&self, action: &ActionDef) -> bool {
+        action.writes.iter().any(|write| {
+            let binding = action
+                .contract
+                .bindings
+                .iter()
+                .find(|binding| binding.name == write.binding);
+            binding.is_none_or(|binding| {
+                binding.mode != BindingMode::Produce
+                    && (self.change_ruled.contains(&binding.object_type)
+                        || self.change_ruled.contains(&write.object_type))
+            })
+        })
     }
 
     #[must_use]
@@ -588,6 +620,7 @@ impl Definitions {
             laws: BTreeMap::new(),
             unsupported_law_types: BTreeSet::new(),
             has_global_unsupported_law: false,
+            change_ruled: BTreeSet::new(),
             catalog,
             declassify: BTreeMap::new(),
             declassify_grants: wire.declassify.grants,
@@ -624,6 +657,7 @@ impl Definitions {
                 DefinitionWire::NoOverlap(no_overlap) => {
                     defs.unsupported_law_types.insert(no_overlap.object_type);
                 }
+                DefinitionWire::ChangeRules(ruled) => defs.change_ruled.extend(ruled.object_types),
                 DefinitionWire::Other => {}
             }
         }

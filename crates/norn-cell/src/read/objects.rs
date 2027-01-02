@@ -94,6 +94,12 @@ macro_rules! quantity_reads {
     )*};
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum IdPage<'a> {
+    After(Option<&'a str>, usize),
+    Last,
+}
+
 impl<'a, E: SqlEngine> HostReader<'a, E> {
     quantity_reads! {
         quantity_balance(world: &str, ledger: &str, key: &norn_kernel::quantity::QuantityKey) -> norn_kernel::quantity::QuantityBalance => balance;
@@ -547,7 +553,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<ObjectRecord>, CellError> {
-        let ids = self.type_ids_after(world, object_type, after, limit)?;
+        let ids = self.type_ids_after(world, object_type, IdPage::After(after, limit))?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(record) = self.object(world, object_type, &id)? {
@@ -561,8 +567,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         &self,
         world: &str,
         object_type: &str,
-        after: Option<&str>,
-        limit: usize,
+        page: IdPage<'_>,
     ) -> Result<BTreeSet<String>, CellError> {
         self.check_live()?;
         let root = self
@@ -571,12 +576,9 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .into_iter()
             .next()
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
-        if limit == 0 {
+        if matches!(page, IdPage::After(_, 0)) {
             return Ok(BTreeSet::new());
         }
-        let fetch = i64::try_from(limit)
-            .unwrap_or(MAX_SAFE_INTEGER)
-            .min(MAX_SAFE_INTEGER);
         let types_json = serde_json::to_string(
             &self
                 .model
@@ -586,17 +588,23 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                 .collect::<Vec<_>>(),
         )?;
         let id_col = quote_identifier(ID_COLUMN);
-        let (extra, args): (&str, Vec<SqlValue>) = if let Some(after) = after {
-            (
-                " AND {id} > ?3 ORDER BY {id} LIMIT ?4",
-                vec![world.into(), types_json.into(), after.into(), fetch.into()],
-            )
-        } else {
-            (
-                " ORDER BY {id} LIMIT ?3",
-                vec![world.into(), types_json.into(), fetch.into()],
-            )
+        let most = |limit: usize| {
+            i64::try_from(limit)
+                .unwrap_or(MAX_SAFE_INTEGER)
+                .min(MAX_SAFE_INTEGER)
         };
+        let (extra, more): (&str, Vec<SqlValue>) = match page {
+            IdPage::After(Some(after), limit) => (
+                " AND {id} > ?3 ORDER BY {id} LIMIT ?4",
+                vec![after.into(), most(limit).into()],
+            ),
+            IdPage::After(None, limit) => (" ORDER BY {id} LIMIT ?3", vec![most(limit).into()]),
+            IdPage::Last => (" ORDER BY {id} DESC LIMIT 1", Vec::new()),
+        };
+        let args: Vec<SqlValue> = [world.into(), types_json.into()]
+            .into_iter()
+            .chain(more)
+            .collect();
         let sql = format!(
             "SELECT {id_col} FROM {} WHERE {} = ?1 AND {} IN (SELECT value FROM json_each(?2)){}",
             quote_identifier(&root.table),

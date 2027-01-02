@@ -11,7 +11,9 @@ use norn_cell::{
     StoreOptions, WithoutSights,
 };
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
-use norn_ir::{ActionRoot, ArtifactEnvelope, ObjectTypeDef, PropertyTypeDef, RuntimeValue};
+use norn_ir::{
+    ActionRoot, ArtifactEnvelope, InterfaceDef, ObjectTypeDef, PropertyTypeDef, RuntimeValue,
+};
 use norn_kernel::action_commit::{preflight_action, v2_exec::V2Policy};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -114,11 +116,11 @@ const HELD: [Held; 5] = [
     Held::Text(OTHER),
 ];
 
-fn object(object: &Value) -> Value {
+pub(crate) fn object(object: &Value) -> Value {
     json!({"entityVersion": "2.0", "objectType": object})
 }
 
-fn documents(entities: Vec<Value>) -> Vec<Value> {
+pub(crate) fn documents(entities: Vec<Value>) -> Vec<Value> {
     let entities = entities.into_iter().enumerate();
     entities
         .map(|(at, payload)| {
@@ -132,7 +134,10 @@ fn documents(entities: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-fn installing(definitions: &[Value], at: u64) -> TestResult<(Model, InstalledDefinitionInput)> {
+pub(crate) fn installing(
+    definitions: &[Value],
+    at: u64,
+) -> TestResult<(Model, InstalledDefinitionInput)> {
     let members = |pointer: &'static str| {
         let documents = definitions.iter();
         documents.filter_map(move |document| document.pointer(pointer).cloned())
@@ -144,7 +149,10 @@ fn installing(definitions: &[Value], at: u64) -> TestResult<(Model, InstalledDef
     let shared = members("/payload/propertyTypes")
         .map(from_value::<Vec<PropertyTypeDef>>)
         .collect::<Result<Vec<_>, _>>()?;
-    let model = Model::from_definitions(&types, &shared.concat())?;
+    let interfaces = members("/payload/interface")
+        .map(from_value)
+        .collect::<Result<Vec<InterfaceDef>, _>>()?;
+    let model = Model::from_definitions_with_interfaces(&types, &shared.concat(), &interfaces)?;
     let set = RuntimeValue::from_json(json!(definitions))?.canonical_json()?;
     let input = install_input(String::from_utf8(set)?, format!("{at:064x}"), json!({}), at);
     Ok((model, input))
@@ -275,7 +283,7 @@ fn cell(store: HostStore) -> TestResult<Cell> {
     Ok(SqliteCell::new(store, SCOPE, |_| JsonObject::new())?)
 }
 
-fn stock_definition(id: &str) -> TestResult<Value> {
+pub(crate) fn stock_definition(id: &str) -> TestResult<Value> {
     let documents: Vec<Value> = serde_json::from_str(include_str!(
         "../../norn-checker/tests/fixtures/v2/stock.json"
     ))?;

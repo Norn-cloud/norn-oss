@@ -132,3 +132,24 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
         })
         .collect())
 }
+
+pub(crate) fn search_changes<E: SqlEngine>(
+    store: &HostStore<E>,
+    scope_key: &str,
+    followed: Option<&norn_cell::search::Followed>,
+) -> Result<norn_cell::search::SearchChanges, Refusal> {
+    let authority = issue_authority(
+        store,
+        scope_key,
+        "norn.search-index",
+        DisclosureRole::Read,
+        ClassificationLabel::default(),
+    );
+    store
+        .search_changes(
+            &authority,
+            followed,
+            norn_cell::search::AnswerLimits::default(),
+        )
+        .map_err(disclosure_refusal)
+}

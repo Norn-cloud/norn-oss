@@ -32,8 +32,8 @@ Statuses were reviewed at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/c
 
 | Feature | Status | Evidence | Where, and what is missing |
 |---|---|---|---|
-| Verus proofs on shipped Rust | Live & Proven | Checked proof, per function | 59 modules listed in `crates/norn-skeleton-guard/verus-obligations.json` |
-| Protocol models | Live & Proven | Exhaustive finite or bounded, of the model only | 18 specs in `formal/spock`, now with hosted fork adoption, entry and promotion, agent actor recovery, hosted approval, hosted timers (#758), the wake stored before a hosted save and the live change feed |
+| Verus proofs on shipped Rust | Live & Proven | Checked proof, per function | 74 modules listed in `crates/norn-skeleton-guard/verus-obligations.json` |
+| Protocol models | Live & Proven | Exhaustive finite or bounded, of the model only | 21 specs in `formal/spock`, now with hosted fork adoption, entry and promotion, agent actor recovery, hosted approval, hosted timers (#758), the wake stored before a hosted save and the live change feed |
 | Laws proved from the actions that write them | Wired / Needs Polish | Checked certificates for the supported fragment | `crates/norn-checker/tests/law_preservation.rs` (#757, #776). Text, lists, products, rounding and linked reads stay `Unknown`. The commit check stays on |
 | Lean assurance core | Live & Proven | Checked proof of the promise definitions | `verification/assurance`. It does not prove the Rust code |
 | Engine gate and boundary guards | Live & Proven | Runtime enforced in CI | `crates/norn-skeleton-guard` |
@@ -48,7 +48,7 @@ Statuses were reviewed at [`077b74e1a`](https://github.com/Norn-cloud/norn-oss/c
 |---|---|---|---|
 | Cell | Live & Proven | Sampled | `crates/norn-cell-rivet` |
 | Analytics | Wired / Needs Polish | Sampled | Off by default, `/v2/analytics/` |
-| Search | Wired / Needs Polish | Sampled | Off by default, `/v2/search/`. Checks live documents in batches (#762) |
+| Search | Wired / Needs Polish | Sampled | Off by default, hosted runner only, `/v2/search/`. Each query first indexes new saves and then checks live documents in batches (#762) |
 | Agent | Wired / Needs Polish | Runtime enforced, sampled. Lease recovery is modelled in Spock | Off by default, `/v2/agents/`. Leases, renewal, handoff, revocation and proposals work, and Studio watcher jobs can use them (#761). Nothing publishes without a person. Live failover is untested |
 | Solver | Planned | None | No actor exists |
 
