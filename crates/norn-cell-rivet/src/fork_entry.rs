@@ -162,6 +162,40 @@ impl CellActor {
         into_rivet_response(answered.unwrap_or_else(|refused| *refused))
     }
 
+    async fn admit(
+        &self,
+        ctx: &Ctx<Self>,
+        request: &HttpRequest,
+        scope: &CellScope,
+        now: u64,
+    ) -> Result<(ForkQuestion, ForkAnswer), Box<HttpResponse>> {
+        let refused = |refusal: Refusal| Box::new(HttpResponse::refusal(&refusal));
+        let gone = |_gone| Box::new(unavailable_response("cell worker unavailable"));
+        let asked = self.entry.asked.fetch_add(1, Ordering::Relaxed);
+        let nonce = format!("{}/{now}/{asked}", ctx.actor_id());
+        let home = scope.clone();
+        let held = self
+            .cell
+            .call(move |slot| runtime_on_slot(slot, home, now)?.frozen_for())
+            .await
+            .map_err(gone)?
+            .map_err(refused)?;
+        if held.is_some() {
+            self.settle_alone(ctx, held)
+                .await
+                .map_err(|_error| Box::new(unavailable_response(UNCONFIRMED)))?;
+        }
+        let (home, sent) = (scope.clone(), request.clone());
+        let question = self
+            .cell
+            .call(move |slot| runtime_on_slot(slot, home, now)?.ask_for_fork(&sent, &nonce))
+            .await
+            .map_err(gone)?
+            .map_err(refused)?;
+        let answer = ask_main(ctx, scope, request, &question).await?;
+        Ok((question, answer))
+    }
+
     async fn enter_fork(
         &self,
         ctx: &Ctx<Self>,
@@ -184,31 +218,11 @@ impl CellActor {
             .cell
             .enter(Some(&person))
             .ok_or_else(|| Box::new(unavailable_response("too many requests are waiting")))?;
-        let _alone = self.entry.alone().await;
-        let asked = self.entry.asked.fetch_add(1, Ordering::Relaxed);
-        let nonce = format!("{}/{now}/{asked}", ctx.actor_id());
-        let home = scope.clone();
-        let held = self
-            .cell
-            .call(move |slot| runtime_on_slot(slot, home, now)?.frozen_for())
-            .await
-            .map_err(gone)?
-            .map_err(refused)?;
-        if held.is_some() {
-            self.settle_alone(ctx, held)
-                .await
-                .map_err(|_error| Box::new(unavailable_response(UNCONFIRMED)))?;
-        }
-        let (home, sent) = (scope.clone(), request.clone());
-        let question = self
-            .cell
-            .call(move |slot| runtime_on_slot(slot, home, now)?.ask_for_fork(&sent, &nonce))
-            .await
-            .map_err(gone)?
-            .map_err(refused)?;
-        let answer = ask_main(ctx, &scope, &request, &question).await?;
+        let mut alone = self.entry.alone().await;
+        let (mut question, mut answer) = self.admit(ctx, &request, &scope, now).await?;
         let rebases = request.method == "POST" && request.path == REBASE_PATH;
-        let source = if rebases {
+        let mut source = None;
+        if rebases {
             let (home, sent, asking) = (scope.clone(), request.clone(), Arc::clone(&person));
             let (asked, told) = (question.clone(), answer.clone());
             let from = self
@@ -224,13 +238,14 @@ impl CellActor {
                 .await
                 .map_err(gone)?
                 .map_err(refused)?;
-            match from {
-                Some(from) => self.seek_source(ctx, &scope, &request, from).await?,
-                None => None,
+            if let Some(from) = from {
+                drop(alone);
+                source = self.seek_source(ctx, &scope, &request, from).await?;
+                alone = self.entry.alone().await;
+                (question, answer) = self.admit(ctx, &request, &scope, now).await?;
             }
-        } else {
-            None
-        };
+        }
+        let _held_until_answered = alone;
         let tells = request.method == "POST" && request.path == SOURCE_PATH;
         let announced = norn_api::route_table::installing(&request.method, &request.path)
             .map(|_installs| self.cell.announce());

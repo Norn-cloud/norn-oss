@@ -313,8 +313,8 @@ step. It copies no records.
   definitions must not have been changed yet. Each fork can do this once.
 - Asking again returns the same answer, even after the old fork is discarded.
   While the new fork is proposed to main, it is refused until main has decided.
-- You need the right to change definitions and full read access in main, in the
-  old fork and in the new one.
+- You need the right to change definitions and full read access in main. The old
+  fork and the new one each check this again with your own sign-in.
 - If the new definitions loosen a law, the answer names it. Send it again with
   `approvedLawChanges`, as for `definitions:apply`.
 - Everyone who changed the definitions in the old fork still counts as their

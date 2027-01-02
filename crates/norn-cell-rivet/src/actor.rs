@@ -493,7 +493,7 @@ impl CellActor {
                 })
                 .into();
         }
-        if req.uri().path() == SOURCE_PATH {
+        if req.uri().path() == norn_api::fork_rebase::SOURCE_PATH {
             return self
                 .find_source(ctx, main, &mut req)
                 .await

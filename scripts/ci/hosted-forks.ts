@@ -574,8 +574,12 @@ function rebases(d: Desk, old: string): Effect.Effect<void, AppError> {
     const ask = { from: old }
     const itself = yield* d.within(next, `${DEFINITIONS}rebase`, { from: next })
     yield* d.ok("a fork takes nothing from itself", codeOf(itself) === "fork.not_rebased", itself)
-    const taken = yield* d.within(next, `${DEFINITIONS}rebase`, ask)
+    const [taken, crossed] = yield* Effect.all([
+      d.within(next, `${DEFINITIONS}rebase`, ask),
+      d.within(old, `${DEFINITIONS}rebase`, { from: next }),
+    ], { concurrency: 2 })
     yield* d.ok("a newer fork takes over the tested definitions", taken.status === 200, taken)
+    yield* d.ok("two forks that ask each other at once both answer", codeOf(crossed) === "fork.not_rebased", crossed)
     const fresh = yield* d.within(next, "/v1/objects/bench.Order/o3")
     yield* d.ok("the newer fork has main's newer record", fresh.status === 200, fresh)
     const stayed = yield* d.within(next, "/v1/objects/bench.Order/old-only")
