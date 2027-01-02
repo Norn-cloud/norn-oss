@@ -18,6 +18,11 @@ struct Index {
     back: Vec<String>,
 }
 
+fn front_windows(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let (windows, _) = bytes.as_chunks::<WINDOW>();
+    windows.iter().map(<[u8; WINDOW]>::as_slice)
+}
+
 fn matched<'a>(old: &[String], new: impl Iterator<Item = &'a [u8]>) -> usize {
     old.iter()
         .zip(new)
@@ -50,7 +55,7 @@ impl Index {
         Self {
             digest,
             bytes: bytes.len(),
-            front: bytes.chunks_exact(WINDOW).map(sha256_hex).collect(),
+            front: front_windows(bytes).map(sha256_hex).collect(),
             back: bytes.rchunks_exact(WINDOW).map(sha256_hex).collect(),
         }
     }
@@ -59,7 +64,7 @@ impl Index {
         if self.bytes / WINDOW != self.front.len() || self.front.len() != self.back.len() {
             return None;
         }
-        let prefix = matched(&self.front, bytes.chunks_exact(WINDOW));
+        let prefix = matched(&self.front, front_windows(bytes));
         let end = bytes.len().min(self.bytes).checked_sub(prefix)?;
         let suffix = matched(&self.back, bytes.rchunks_exact(WINDOW).take(end / WINDOW));
         encode(&self.digest, bytes, prefix, suffix)
