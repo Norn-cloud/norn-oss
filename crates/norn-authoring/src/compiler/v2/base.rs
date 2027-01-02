@@ -34,6 +34,8 @@ pub struct BaseObjectSchema {
     pub implements: Vec<InterfaceName>,
     #[serde(default)]
     pub consumption: ConsumptionMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub immutable: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, PropertyDecl>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -65,6 +67,7 @@ impl BaseObjectSchema {
             concept_id: self.concept_id.clone(),
             implements: self.implements.clone(),
             consumption: self.consumption,
+            immutable: self.immutable,
             properties: self.properties.clone(),
             through: self.through.clone(),
             links: self.links.clone(),
@@ -203,6 +206,9 @@ fn parse_base_object(
         }
         let mut schema = parse_v2_extension_object(v2, invariants, catalog)?;
         schema.concept_id = concept_id;
+        if obj.get("immutable").and_then(Value::as_bool) == Some(true) {
+            schema.immutable = true;
+        }
         for property in obj
             .get("properties")
             .and_then(Value::as_array)
@@ -256,6 +262,10 @@ fn parse_base_object(
         .get("consumption")
         .and_then(|v| serde_json::from_value::<ConsumptionMode>(v.clone()).ok())
         .unwrap_or_default();
+    let immutable = obj
+        .get("immutable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let markings = string_list(obj.get("markings"))
         .into_iter()
         .map(MarkingId)
@@ -270,6 +280,7 @@ fn parse_base_object(
         extends,
         implements,
         consumption,
+        immutable,
         properties,
         through: BTreeMap::new(),
         links,
@@ -336,6 +347,10 @@ fn parse_v2_extension_object(
         .get("consumption")
         .and_then(|v| serde_json::from_value::<ConsumptionMode>(v.clone()).ok())
         .unwrap_or_default();
+    let immutable = v2
+        .get("immutable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let markings = string_list(v2.get("markings"))
         .into_iter()
         .map(MarkingId)
@@ -377,10 +392,18 @@ fn parse_v2_extension_object(
         if !BTreeSet::contains(&allowed, initial.as_str()) {
             return None;
         }
+        let immutable = string_list(lc.get("immutable"));
+        if immutable
+            .iter()
+            .any(|state| !BTreeSet::contains(&allowed, state.as_str()))
+        {
+            return None;
+        }
         let endings = super::lifecycle::parse_json_endings(lc.get("endings"), Some(&allowed))?;
         Some(LifecycleDecl {
             states,
             initial,
+            immutable,
             endings,
         })
     });
@@ -406,6 +429,7 @@ fn parse_v2_extension_object(
         extends,
         implements,
         consumption,
+        immutable,
         properties,
         through,
         links,
@@ -795,6 +819,10 @@ fn parse_entity_lifecycle(raw: Option<&Value>) -> Option<LifecycleDecl> {
             }
         }
     }
+    let immutable = string_list(lc.get("immutable"));
+    for state in &immutable {
+        states.insert(state.clone());
+    }
     let endings = super::lifecycle::parse_json_endings(lc.get("endings"), None)?;
     for entry in &endings {
         states.insert(entry.state.clone());
@@ -802,6 +830,7 @@ fn parse_entity_lifecycle(raw: Option<&Value>) -> Option<LifecycleDecl> {
     Some(LifecycleDecl {
         states: states.into_iter().collect(),
         initial,
+        immutable,
         endings,
     })
 }
@@ -973,9 +1002,13 @@ fn resolve_one(
     match (&mut schema.lifecycle, parent.lifecycle) {
         (None, Some(parent_lc)) => schema.lifecycle = Some(parent_lc),
         (Some(child_lc), Some(parent_lc)) => {
+            super::lifecycle::merge_inherited_immutable(child_lc, &parent_lc);
             super::lifecycle::merge_inherited_endings(child_lc, &parent_lc);
         }
         (_, None) => {}
+    }
+    if parent.immutable {
+        schema.immutable = true;
     }
     if consumption_rank(parent.consumption) > consumption_rank(schema.consumption) {
         schema.consumption = parent.consumption;

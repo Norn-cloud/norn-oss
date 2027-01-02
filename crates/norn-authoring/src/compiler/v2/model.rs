@@ -88,6 +88,8 @@ pub struct LifecycleDecl {
     pub states: Vec<String>,
     pub initial: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub immutable: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub endings: Vec<LifecycleEnding>,
 }
 
@@ -128,6 +130,8 @@ pub struct ObjectDecl {
     pub implements: Vec<InterfaceName>,
     #[serde(skip_serializing_if = "ConsumptionMode::is_unrestricted")]
     pub consumption: ConsumptionMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub immutable: bool,
     pub properties: BTreeMap<String, PropertyDecl>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub through: BTreeMap<String, ThroughDecl>,

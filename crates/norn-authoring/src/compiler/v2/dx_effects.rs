@@ -101,6 +101,7 @@ pub(super) fn transfers(
         let ledger = ledger(scope, registry, record.require("ledger")?)?;
         let prop = registry
             .local_object(&ledger.object_type.0)
+            .filter(|decl| !decl.immutable)
             .and_then(|decl| decl.properties.get(&ledger.property.0))
             .ok_or_else(|| transfer_error(item, "the ledger's balance property is not declared"))?;
         if prop.sealed_kernel {
@@ -550,7 +551,9 @@ pub(super) fn receipt(
                     ),
                 ));
             }
-            if prop.snapshot.is_some() || (prop.create_only && binding.mode != BindingMode::Produce)
+            if prop.snapshot.is_some()
+                || ((prop.create_only || decl.is_some_and(|d| d.immutable))
+                    && binding.mode != BindingMode::Produce)
             {
                 return Err(effect_error(
                     node,

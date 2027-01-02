@@ -5,7 +5,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::{CellRuntime, HttpRequest, HttpResponse, encode_json_result};
-use crate::actions::timers::{overdue, retained_actions};
+use crate::actions::timers::{any_overdue, overdue, retained_actions};
 use crate::authz::read_denied;
 use crate::host::DevHost;
 use crate::object_routes::ObjectAccess;
@@ -79,6 +79,14 @@ pub fn get_overdue_timers<E: SqlEngine>(
     if !host.audits(actor) {
         return Err(read_denied());
     }
+    drop(ChangeReader::open(&reads, actor, access)?);
+    if !any_overdue(&reads, now_ms)? {
+        return Ok(TimedActions {
+            actions: Vec::new(),
+            partial: false,
+        });
+    }
+    reads.release_store();
     let retained = retained_actions(host)?;
     let mut reader = ChangeReader::open(&reads, actor, access)?;
     let (timers, partial) = overdue(&reads, retained, now_ms, LOOKED_AT)?;

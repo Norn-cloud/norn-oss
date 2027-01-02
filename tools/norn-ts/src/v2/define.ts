@@ -82,10 +82,11 @@ export type LifecycleEndings<State extends string = string> = {
   readonly [S in State]?: LifecycleOutcome
 }
 
-/** Required fields: `states`, `initial`. Optional fields: `endings`. */
+/** Required fields: `states`, `initial`. Optional fields: `immutable`, `endings`. */
 export interface Lifecycle<State extends string> {
   readonly states: readonly [State, ...State[]]
   readonly initial: NoInfer<State>
+  readonly immutable?: readonly NoInfer<State>[]
   readonly endings?: LifecycleEndings<NoInfer<State>>
 }
 
@@ -115,7 +116,7 @@ export interface ActionReversalSpec<Pi = unknown, Pr = unknown> {
 
 declare const revBrand: unique symbol
 
-/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `conceptId`, `catalog`, `presentation`, `reversible`. */
+/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `conceptId`, `immutable`, `createOnly`, `catalog`, `presentation`, `reversible`. */
 export interface ObjectDef<
   Type extends string = string,
   Props extends PropertySpecs = PropertySpecs,
@@ -129,6 +130,8 @@ export interface ObjectDef<
   readonly conceptId?: ConceptId
   readonly implements: readonly [InterfaceName, ...InterfaceName[]]
   readonly consumption: Consumption
+  readonly immutable?: boolean
+  readonly createOnly?: ReadonlyArray<string>
   readonly properties: Props
   readonly links: Links
   readonly lifecycle: Lifecycle<State> | null
@@ -151,9 +154,10 @@ type BaseProps<B> = Bound<B> extends ObjectDef<string, infer Props> ? Props : No
 type BaseLinks<B> = Bound<B> extends ObjectDef<string, PropertySpecs, infer Links> ? Links : NoSpecs
 type BaseState<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
 type Merged<Base, Own> = Omit<Base, keyof Own> & Own
-type DisplayKeys<Props, State> = ({
+type StoredPropKeys<Props> = {
   [K in keyof Props]: Props[K] extends LinkSpec<unknown> ? never : K
-}[keyof Props] & string) | ([State] extends [never] ? never : "status")
+}[keyof Props] & string
+type DisplayKeys<Props, State> = StoredPropKeys<Props> | ([State] extends [never] ? never : "status")
 
 export interface ObjectBindings {
   readonly [name: ObjectTypeName]: ObjectDef
@@ -619,6 +623,8 @@ export const Define = {
       readonly extends?: Base
       readonly implements?: readonly [InterfaceName, ...InterfaceName[]]
       readonly consumption?: Consumption
+      readonly immutable?: boolean
+      readonly createOnly?: ReadonlyArray<StoredPropKeys<Merged<BaseProps<Base>, Props>>>
       readonly properties: Props
       readonly links?: Links
       readonly lifecycle?: Lifecycle<State>
@@ -645,6 +651,8 @@ export const Define = {
       ...(spec.conceptId === undefined ? {} : { conceptId: spec.conceptId }),
       implements: spec.implements ?? base?.implements ?? mint<readonly [InterfaceName]>([]),
       consumption: spec.consumption ?? base?.consumption ?? "unrestricted",
+      ...(spec.immutable === undefined ? {} : { immutable: spec.immutable }),
+      ...(spec.createOnly === undefined ? {} : { createOnly: spec.createOnly }),
       properties: mint<Merged<BaseProps<Base>, Props>>({ ...base?.properties, ...spec.properties }),
       links: mint<Merged<BaseLinks<Base>, Links>>({ ...base?.links, ...spec.links }),
       lifecycle: spec.lifecycle ?? mint<Lifecycle<State> | null>(base?.lifecycle ?? null),
