@@ -16,6 +16,7 @@ use norn_cell_wasm::{
     ActionMsg, CapabilityToken, Decision, Definitions, Grant, Policies, Principal, REFUSAL_FORMAT,
     RefusalV2, Snapshot,
 };
+use norn_checker::inherited_rules::RuleContracts;
 use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::{ArtifactEnvelope, InterfaceName, ObjectTypeName, RuntimeObject};
@@ -182,6 +183,59 @@ fn action_mount_uses_version_and_receipt_for_cached_outcomes() {
         );
         mount.invalidate_derived();
         assert!(mount.lookup(&identity).is_none());
+    });
+}
+
+#[cfg(test)]
+fn linked_set(place: &str, required: bool) -> Vec<Value> {
+    let link = |at: &str| {
+        let ends = json!({"from": "many", "to": "one", "required": required});
+        let link = json!([{"id": "held", "target": "sample.Item", "cardinality": ends}]);
+        if at == place { link } else { json!([]) }
+    };
+    let forms = [
+        json!({"objectType": {"name": "sample.Item", "properties": []}}),
+        json!({"objectType": {"name": "sample.Above", "properties": [], "links": link("above")}}),
+        json!({"interface": {"name": "sample.Asked", "properties": [], "links": link("asked")}}),
+        json!({"objectType": {"name": "sample.Row", "extends": "sample.Above",
+            "implements": ["sample.Asked"], "properties": [], "links": link("own")}}),
+        json!({"objectTypeExtension": {"namespace": "more", "target": "sample.Row",
+            "links": link("extension")}}),
+    ];
+    let forms = forms.into_iter().enumerate();
+    forms
+        .map(|(at, mut payload)| {
+            payload["entityVersion"] = json!("2.0");
+            let id = format!("sample.form-{at}");
+            json!({
+                "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "sample",
+                "name": id, "version": "1.0.0", "lifecycle": "draft", "scope": {},
+                "dependencies": [], "provenance": {"source": "system"}, "payload": payload
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn the_browser_is_told_which_new_records_need_a_link() {
+    let places = ["own", "above", "asked", "extension", "nowhere"];
+    let domain = places
+        .into_iter()
+        .flat_map(|place| [false, true].map(|required| (place, required)));
+    norn_testkit::finite::check_property(domain, |(place, required)| {
+        let set = linked_set(place, required);
+        let asks = required && place != "nowhere";
+        assert_eq!(set.iter().any(requires_a_link), asks, "{place} {required}");
+        let artifacts: Result<Vec<ArtifactEnvelope>, _> = serde_json::from_value(json!(set));
+        let told = artifacts.map(|artifacts| types_requiring_links(&artifacts));
+        let also = match place {
+            "above" => Some("sample.Above"),
+            "asked" => Some("sample.Asked"),
+            _ => None,
+        };
+        let expected = also.into_iter().chain(["sample.Row"]).filter(|_| asks);
+        let expected: BTreeSet<String> = expected.map(str::to_owned).collect();
+        assert_eq!(told.ok(), Some(expected), "{place} {required}");
     });
 }
 
@@ -474,6 +528,25 @@ fn states_own_law(envelope: &Value) -> bool {
     laws.is_some_and(|laws| !laws.is_empty())
 }
 
+fn requires_a_link(envelope: &Value) -> bool {
+    let forms = ["objectType", "objectTypeExtension", "interface"].into_iter();
+    let links = forms.filter_map(|form| {
+        let links = envelope.pointer(&format!("/payload/{form}/links"))?;
+        links.as_array()
+    });
+    let mut links = links.flatten();
+    links.any(|link| link.pointer("/cardinality/required") == Some(&Value::Bool(true)))
+}
+
+fn types_requiring_links(artifacts: &[ArtifactEnvelope]) -> BTreeSet<String> {
+    let rules = RuleContracts::readable(artifacts);
+    let types = rules.types_by_kind().into_keys();
+    types
+        .filter(|name| !rules.required_links(name).is_empty())
+        .map(|name| name.as_str().to_owned())
+        .collect()
+}
+
 fn types_read_from_afar(envelopes: &[Value], artifacts: &[ArtifactEnvelope]) -> BTreeSet<String> {
     V2Policy::from_artifacts(artifacts).map_or_else(
         |_| stated_types(envelopes),
@@ -640,10 +713,20 @@ impl SharedV2Pack {
         if envelopes.iter().any(states_own_law) || envelopes.iter().any(declares_laws) {
             listed.extend(types_read_from_afar(envelopes, &artifacts()?));
         }
-        if !ruled.is_empty() || !listed.is_empty() {
+        let linked = if envelopes.iter().any(requires_a_link) {
+            types_requiring_links(&artifacts()?)
+        } else {
+            BTreeSet::new()
+        };
+        if [&ruled, &listed, &linked]
+            .into_iter()
+            .any(|held| !held.is_empty())
+        {
             definitions.push(json!({
                 "kind": norn_cell_wasm::CHANGE_RULES,
-                "payload": { "objectTypes": ruled, "listedTypes": listed },
+                "payload": {
+                    "objectTypes": ruled, "listedTypes": listed, "linkedTypes": linked
+                },
             }));
         }
         let ledger = namespaces.first().filter(|_| namespaces.len() == 1);

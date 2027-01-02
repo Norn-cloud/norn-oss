@@ -3,6 +3,7 @@ use norn_cell_wasm::{
     self as wasm, ActionMsg, Ctx, Definitions, Grant, LocalCell, Policies, Principal,
 };
 use norn_ir::RuntimeValue;
+use norn_ir::v2::claims::BindingMode;
 use norn_kernel::{
     CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactMutation, FactState,
     FactVersion, FactWrite, LinkKey, LinkState, Observed, Performed,
@@ -477,6 +478,37 @@ fn a_scoped_action_is_refused_locally_by_name() -> Res {
         let named = format!("{:?}", decided.preflight.refusal).contains("scopedAccess");
         assert_eq!(named, scoped);
     }
+    Ok(())
+}
+
+#[test]
+fn a_new_record_that_needs_a_link_is_left_to_the_server() -> Res {
+    let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let types = ["CashShift", "CashDrawer", "CashCount"].map(|name| format!("treasury.{name}"));
+    let plain = Definitions::from_json(&definitions)?;
+    let mut declined = BTreeSet::new();
+    for linked in &types {
+        let mut bundle: Value = from_str(&definitions)?;
+        bundle["authoring"]["definitions"]
+            .as_array_mut()
+            .ok_or("definitions")?
+            .push(json!({"kind": wasm::CHANGE_RULES,
+                "payload": {"objectTypes": [], "linkedTypes": [linked]}}));
+        let defs = Definitions::from_json(&bundle.to_string())?;
+        for (id, action) in &plain.actions {
+            let mut bindings = action.def.contract.bindings.iter();
+            let makes = bindings.any(|held| {
+                held.mode == BindingMode::Produce && held.object_type.as_str() == linked
+            });
+            let before = plain.unsupported_wasm_clause(action);
+            let held = defs.actions.get(id).ok_or("action")?;
+            let after = defs.unsupported_wasm_clause(held);
+            let expected = before.or_else(|| makes.then_some(wasm::CHANGE_RULES));
+            assert_eq!(after, expected, "{linked} {id}");
+            declined.extend(makes.then_some((linked, before.is_none())));
+        }
+    }
+    assert!(declined.iter().any(|(_, runs)| *runs), "{declined:?}");
     Ok(())
 }
 

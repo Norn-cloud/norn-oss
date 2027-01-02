@@ -237,11 +237,25 @@ fn unattached(artifact: &ArtifactEnvelope, payload: &Value) -> Vec<StandingLaw> 
 }
 
 fn through_links(payload: &Value) -> impl Iterator<Item = (String, Value, CoreProgram)> {
-    laws(payload).into_iter().filter_map(|(pointer, law)| {
-        let program = serde_json::from_value::<CoreProgram>(at(&law, "/program").clone()).ok()?;
-        let mut paths = program.read_paths().into_iter();
-        let linked = paths.any(|path| !path.hops.is_empty()) && !trigger(&law).is_empty();
-        linked.then_some((pointer, law, program))
+    let own = laws(payload).into_iter();
+    let own = own.filter(|(_, law)| !trigger(law).is_empty());
+    own.chain(of_interface(payload))
+        .filter_map(|(pointer, law)| {
+            let program = at(&law, "/program").clone();
+            let program = serde_json::from_value::<CoreProgram>(program).ok()?;
+            let mut paths = program.read_paths().into_iter();
+            let linked = paths.any(|path| !path.hops.is_empty());
+            linked.then_some((pointer, law, program))
+        })
+}
+
+fn of_interface(payload: &Value) -> impl Iterator<Item = (String, Value)> {
+    let rules = array(at(payload, "/interface/invariants")).iter();
+    let refuses = |rule: &Value| at(rule, "/classification").as_str() == Some("integrity");
+    let rules = rules.enumerate().filter(move |(_, rule)| refuses(rule));
+    rules.map(|(index, rule)| {
+        let pointer = format!("/payload/interface/invariants/{index}/rule");
+        (pointer, at(rule, "/rule").clone())
     })
 }
 
@@ -250,7 +264,8 @@ fn leading_nowhere(
     payload: &Value,
     known: Contracts<'_>,
 ) -> Vec<StandingLaw> {
-    let Some(owner) = at(payload, "/objectType/name").as_str() else {
+    let mut named = ["/objectType/name", "/interface/name"].into_iter();
+    let Some(owner) = named.find_map(|name| at(payload, name).as_str()) else {
         return Vec::new();
     };
     through_links(payload)

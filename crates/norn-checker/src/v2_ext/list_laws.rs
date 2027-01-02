@@ -471,7 +471,14 @@ fn bound(stated: &Stated, known: &Known<'_>) -> Result<Vec<(ObjectTypeName, List
         };
         known.fields(owner, &law, &stated.read)?;
         if law.relations.is_empty() {
-            continue;
+            if law.unless_empty {
+                continue;
+            }
+            return Err(format!(
+                "no record can be linked to {} as {}, and the law doesn't leave out an empty list",
+                owner.as_str(),
+                law.role
+            ));
         }
         out.push((owner.clone(), law));
     }

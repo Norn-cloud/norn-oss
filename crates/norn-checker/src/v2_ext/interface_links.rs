@@ -94,11 +94,11 @@ struct Holder<'a> {
 struct Declared<'a> {
     holders: Vec<Holder<'a>>,
     links: BTreeMap<&'a str, Vec<(&'a ScopeRef, Link<'a>)>>,
-    roles: BTreeMap<&'a str, Vec<Role<'a>>>,
+    roles: BTreeMap<String, Vec<Role<'a>>>,
 }
 
 impl<'a> Declared<'a> {
-    fn of(entities: &[(&'a ArtifactEnvelope, &'a Value)]) -> Self {
+    fn of(entities: &[(&'a ArtifactEnvelope, &'a Value)], rules: &RuleContracts) -> Self {
         let mut found = Self::default();
         for &(artifact, payload) in entities {
             for (form, named) in FORMS {
@@ -119,7 +119,7 @@ impl<'a> Declared<'a> {
                         let Some(role) = at(link, "/inverse").as_str() else {
                             continue;
                         };
-                        let every = found.roles.entry(role).or_default();
+                        let every = found.roles.entry(role.to_owned()).or_default();
                         every.extend(Link::stated(link).map(|link| Role {
                             scope: &artifact.scope,
                             source: name,
@@ -137,7 +137,30 @@ impl<'a> Declared<'a> {
                 }
             }
         }
+        found.add_inherited_roles(rules);
         found
+    }
+
+    fn add_inherited_roles(&mut self, rules: &RuleContracts) {
+        let mut named = Vec::new();
+        for holder in self.holders.iter().filter(|held| held.form == "objectType") {
+            let name = ObjectTypeName(holder.name.to_owned());
+            for (_, role) in rules.roles_of(&name) {
+                let link = self.link(rules, holder, &role.id);
+                named.extend(role.inverse.zip(link).map(|(inverse, link)| {
+                    let (scope, source) = (&holder.artifact.scope, holder.name);
+                    let role = Role {
+                        scope,
+                        source,
+                        link,
+                    };
+                    (inverse, role)
+                }));
+            }
+        }
+        for (inverse, role) in named {
+            self.roles.entry(inverse).or_default().push(role);
+        }
     }
 
     fn link(&self, rules: &RuleContracts, holder: &Holder<'_>, id: &str) -> Option<Link<'a>> {
@@ -155,18 +178,15 @@ impl<'a> Declared<'a> {
 
     fn role_misfits(&self, rules: &RuleContracts, holder: &Holder<'_>, asked: &Link<'_>) -> bool {
         let inverses = self.roles.get(asked.id).into_iter().flatten();
-        let mut inverses = inverses
-            .filter(|role| {
-                scope_visible(&holder.artifact.scope, role.scope)
-                    && leads_to(rules, holder.name, role.link.target)
-            })
-            .peekable();
-        inverses.peek().is_some()
-            && !inverses.any(|role| {
-                leads_to(rules, role.source, asked.target)
-                    && (!asked.ends.to_one || role.link.ends.from_one)
-                    && (!asked.ends.from_one || role.link.ends.to_one)
-            })
+        let mut inverses = inverses.filter(|role| {
+            scope_visible(&holder.artifact.scope, role.scope)
+                && leads_to(rules, holder.name, role.link.target)
+        });
+        !inverses.all(|role| {
+            leads_to(rules, role.source, asked.target)
+                && (!asked.ends.to_one || role.link.ends.from_one)
+                && (!asked.ends.from_one || role.link.ends.to_one)
+        })
     }
 }
 
@@ -277,7 +297,7 @@ fn clashes(
 
 fn judge(entities: &[(&ArtifactEnvelope, &Value)]) -> Vec<Diagnostic> {
     let rules = RuleContracts::readable(entities.iter().map(|(artifact, _)| *artifact));
-    let declared = Declared::of(entities);
+    let declared = Declared::of(entities, &rules);
     let mut out = Vec::new();
     for holder in &declared.holders {
         let contracts: BTreeMap<&str, &InterfaceDef> = rules

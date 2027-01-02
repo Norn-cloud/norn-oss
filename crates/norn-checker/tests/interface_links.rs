@@ -225,37 +225,84 @@ fn a_link_stays_within_the_link_its_interface_asks_for() {
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    Stated,
+    ByInterface,
+    ByInterfaceOfParent,
+}
+
+fn rows(naming: Option<Naming>, back: &Value, tagged: bool) -> Vec<ArtifactEnvelope> {
+    let mut named = back.clone();
+    if let Some(stated) = named.as_object_mut() {
+        stated.insert("inverse".to_owned(), json!("held"));
+    }
+    let own = if naming == Some(Naming::Stated) {
+        &named
+    } else {
+        back
+    };
+    let by_interface = matches!(
+        naming,
+        Some(Naming::ByInterface | Naming::ByInterfaceOfParent)
+    );
+    let kinds = [("sample.Tag", tagged), ("sample.Backed", by_interface)];
+    let kinds: Vec<&str> = kinds
+        .into_iter()
+        .filter_map(|(kind, has)| has.then_some(kind))
+        .collect();
+    let (row, above) = if naming == Some(Naming::ByInterfaceOfParent) {
+        ("sample.RowAbove", Some("sample.Row"))
+    } else {
+        ("sample.Row", None)
+    };
+    let mut every = vec![
+        interface("sample.Backed", &json!({"links": [named]})),
+        object(row, &json!({"implements": kinds, "links": [own]})),
+    ];
+    every.extend(above.map(|name| object(name, &json!({"extends": row}))));
+    every
+}
+
 #[test]
 fn a_role_named_from_the_other_side_fits_the_link_it_stands_for() {
-    let targets_of = [HOLDER, ABOVE, "sample.Other"];
+    let namings = [
+        None,
+        Some(Naming::Stated),
+        Some(Naming::ByInterface),
+        Some(Naming::ByInterfaceOfParent),
+    ];
     let domain = (0_usize..64).flat_map(|ends| {
-        targets_of.into_iter().flat_map(move |target| {
-            [
-                (None, false),
-                (None, true),
-                (Some("held"), false),
-                (Some("held"), true),
-            ]
-            .map(|(role, tagged)| (ends & 7, ends >> 3, target, role, tagged))
-        })
+        [HOLDER, ABOVE, "sample.Other"]
+            .into_iter()
+            .flat_map(move |target| {
+                namings.into_iter().flat_map(move |naming| {
+                    (0_usize..4).map(move |more| {
+                        let (tagged, another) = (more & 1 != 0, more & 2 != 0);
+                        (ends & 7, ends >> 3, target, naming, (tagged, another))
+                    })
+                })
+            })
     });
-    norn_testkit::finite::check_property(domain, |(asks, has, target, role, tagged)| {
-        let mut back = json!({"id": "doc", "target": target, "cardinality": cardinality(has)});
-        if let (Some(stated), Some(role)) = (back.as_object_mut(), role) {
-            stated.insert("inverse".to_owned(), json!(role));
-        }
-        let kinds: &[&str] = if tagged { &["sample.Tag"] } else { &[] };
+    norn_testkit::finite::check_property(domain, |(asks, has, target, naming, more)| {
+        let (tagged, another) = more;
+        let back = json!({"id": "doc", "target": target, "cardinality": cardinality(has)});
         let mut every = targets();
         every.push(interface(
             ASKED,
             &json!({"links": [link("sample.Tag", asks)]}),
         ));
         every.extend(holder(&[(ASKED, Route::Direct)], None));
-        every.push(object(
-            "sample.Row",
-            &json!({"implements": kinds, "links": [back]}),
-        ));
-        let stands = role.is_some() && target != "sample.Other";
+        every.extend(rows(naming, &back, tagged));
+        if another {
+            let fitting = json!({"id": "doc", "target": HOLDER, "inverse": "held",
+                "cardinality": cardinality(3)});
+            every.push(object(
+                "sample.Another",
+                &json!({"implements": ["sample.Tag"], "links": [fitting]}),
+            ));
+        }
+        let stands = naming.is_some() && target != "sample.Other";
         let turned = (has & 1) << 1 | (has & 2) >> 1;
         let fits = tagged && asks & 3 & !turned == 0;
         let lacks = asks & 4 != 0 || stands && !fits;
@@ -263,7 +310,7 @@ fn a_role_named_from_the_other_side_fits_the_link_it_stands_for() {
         assert_eq!(
             told(&every, &[]),
             expected,
-            "{asks} {has} {target} {role:?} {tagged}"
+            "{asks} {has} {target} {naming:?} {tagged} {another}"
         );
     });
 }

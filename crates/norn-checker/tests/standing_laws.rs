@@ -415,12 +415,8 @@ fn a_law_over_linked_records_is_applied_or_refused() {
         .flat_map(|kept| FORMS.map(|form| (kept, form)));
     norn_testkit::finite::check_property(domain, |(kept, form)| {
         let sound = matches!(form, Form::Plain | Form::UnlessEmpty);
-        let about_members = matches!(
-            form,
-            Form::NoSuchMemberField | Form::ProtectedMember | Form::TextMember
-        );
         let refuses = match kept {
-            Kept::Unfilled => !sound && !about_members,
+            Kept::Unfilled => form != Form::UnlessEmpty,
             Kept::OneWithInverse
             | Kept::OnOwner
             | Kept::DeclaredWithInverse
@@ -476,6 +472,126 @@ fn a_law_over_linked_records_is_applied_or_refused() {
         });
         if sound && kept.declared() {
             assert_eq!(!refused(&types, &named).is_empty(), refuses, "{case}");
+        }
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Supplies {
+    Apart,
+    Nothing,
+    Records,
+}
+
+const SUPPLIES: [Supplies; 3] = [Supplies::Apart, Supplies::Nothing, Supplies::Records];
+
+fn supplying(at: usize, supplies: Supplies) -> Vec<ArtifactEnvelope> {
+    let count = json!({"id": "count", "type": {"kind": "integer"}});
+    let one = json!({"from": "many", "to": "one"});
+    let (name, row) = (format!("sample.Owner{at}"), format!("sample.Row{at}"));
+    let kinds = if supplies == Supplies::Apart {
+        json!([])
+    } else {
+        json!([NAMED])
+    };
+    let (up, own) = if supplies == Supplies::Records {
+        (
+            json!([{"id": "owner", "target": name, "inverse": "parts", "cardinality": one}]),
+            json!([{"id": "owner", "target": ITEM, "cardinality": one}]),
+        )
+    } else {
+        (json!([]), json!([]))
+    };
+    let object = |name: &str, kinds: &Value, links: &Value| {
+        json!({"entityVersion": "2.0", "objectType": {
+            "name": name, "properties": [count], "implements": kinds, "links": links
+        }})
+    };
+    vec![
+        envelope(
+            &format!("sample.owner{at}"),
+            "entity",
+            &object(&name, &kinds, &own),
+        ),
+        envelope(
+            &format!("sample.row{at}"),
+            "entity",
+            &object(&row, &json!([HELD]), &up),
+        ),
+    ]
+}
+
+fn shared(rule: bool) -> Vec<ArtifactEnvelope> {
+    let count = json!({"id": "count", "type": {"kind": "integer"}});
+    let shape = Shape {
+        place: if rule {
+            Place::Interface
+        } else {
+            Place::Nowhere
+        },
+        bits: 3,
+    };
+    let links = json!([
+        {"id": "parts", "target": HELD, "cardinality": {"from": "many", "to": "many"}},
+        {"id": "owner", "target": ITEM, "cardinality": {"from": "many", "to": "one"}}
+    ]);
+    let named = json!({"entityVersion": "2.0", "interface": {
+        "name": NAMED, "properties": [count], "links": links,
+        "invariants": rules(NAMED, Place::Interface, shape)
+    }});
+    let held = json!({"entityVersion": "2.0", "interface": {"name": HELD, "properties": [count]}});
+    let item = json!({"entityVersion": "2.0", "objectType": {"name": ITEM, "properties": [count]}});
+    vec![
+        envelope("sample.named", "entity", &named),
+        envelope("sample.held", "entity", &held),
+        envelope("sample.item", "entity", &item),
+    ]
+}
+
+#[test]
+fn a_shared_law_applies_to_every_type_that_has_its_interface() {
+    let domain = (0_usize..3).flat_map(|law| {
+        SUPPLIES
+            .into_iter()
+            .flat_map(move |one| SUPPLIES.map(move |two| (law, one, two)))
+    });
+    norn_testkit::finite::check_property(domain, |(law, one, two)| {
+        let (as_rule, unless_empty) = (law == 0, law == 2);
+        let form = if unless_empty {
+            Form::UnlessEmpty
+        } else {
+            Form::Plain
+        };
+        let mut base = shared(as_rule);
+        if !as_rule {
+            base.push(list_law(Kept::DeclaredWithInverse, form));
+        }
+        let about = if as_rule {
+            "sample.named"
+        } else {
+            "sample.law"
+        };
+        let misses = |supplies: Supplies| supplies == Supplies::Nothing && !unless_empty;
+        let told = |missed: bool| BTreeSet::from_iter(missed.then(|| about.to_owned()));
+        let case = format!("{law} {one:?} {two:?}");
+        let (first, second) = (supplying(1, one), supplying(2, two));
+        let missed = misses(one) || misses(two);
+        let every: Vec<_> = base.iter().chain(&first).chain(&second).cloned().collect();
+        assert_eq!(refused(&every, &[]), told(missed), "at once: {case}");
+        assert_eq!(!never_applied(&every, &[]).is_empty(), missed, "{case}");
+        let before: Vec<_> = base.iter().chain(&first).cloned().collect();
+        let broken = misses(two) && !misses(one);
+        assert_eq!(refused(&second, &before), told(broken), "added: {case}");
+        if !as_rule && !missed {
+            let applied = [one, two].contains(&Supplies::Records);
+            let reach = if applied {
+                LawReach::EveryAction
+            } else {
+                LawReach::Unused
+            };
+            let found = standing_laws(&every, &[]);
+            assert!(found.iter().all(|law| law.reach == reach), "{case}");
+            assert_eq!(found.len(), 1, "{case}");
         }
     });
 }

@@ -298,6 +298,25 @@
           ],
           "tests": "created_links::",
           "source": "crates/norn-checker/tests/created_links.rs"
+        },
+        "list_laws": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::list_laws::",
+          "source": "crates/norn-cell/tests/list_laws.rs"
+        },
+        "standing_laws": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "standing_laws::",
+          "source": "crates/norn-checker/tests/standing_laws.rs"
         }
       },
       "faults": {
@@ -2073,7 +2092,7 @@
         "interface-role-of-another-kind-is-accepted": {
           "suite": "interface_links",
           "test": "a_role_named_from_the_other_side_fits_the_link_it_stands_for",
-          "failure": "0 0 sample.Holder Some(\"held\") false",
+          "failure": "0 0 sample.Holder Some(Stated) false false",
           "edits": [
             {
               "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
@@ -2271,6 +2290,78 @@
               "path": "crates/norn-checker/src/v2_ext/created_links.rs",
               "before": ".chain(owned.iter()",
               "after": ".chain(owned.iter().take(0)"
+            }
+          ]
+        },
+        "interface-role-from-an-interface-is-missed": {
+          "suite": "interface_links",
+          "test": "a_role_named_from_the_other_side_fits_the_link_it_stands_for",
+          "failure": "0 0 sample.Holder Some(ByInterface) false false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "for (_, role) in rules.roles_of(&name) {",
+              "after": "for (_, role) in rules.roles_of(&name).into_iter().take(0) {"
+            }
+          ]
+        },
+        "shared-list-law-skips-a-type": {
+          "suite": "standing_laws",
+          "test": "a_shared_law_applies_to_every_type_that_has_its_interface",
+          "failure": "at once: 1 Apart Nothing",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/list_laws.rs",
+              "before": "if law.unless_empty {\n                continue;",
+              "after": "if law.unless_empty || law.relations.is_empty() {\n                continue;"
+            }
+          ]
+        },
+        "shared-rule-skips-a-type": {
+          "suite": "standing_laws",
+          "test": "a_shared_law_applies_to_every_type_that_has_its_interface",
+          "failure": "at once: 0 Apart Nothing",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/standing_laws.rs",
+              "before": "own.chain(of_interface(payload))",
+              "after": "own.chain(of_interface(payload).take(0))"
+            }
+          ]
+        },
+        "changed-list-does-not-stop-the-save": {
+          "suite": "list_laws",
+          "test": "a_crate_that_arrives_before_the_save_ends_stops_it",
+          "failure": "true true Ok(())",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_list_laws.rs",
+              "before": "Ok((laws, reads.collect()))",
+              "after": "Ok((laws, reads.take(0).collect()))"
+            }
+          ]
+        },
+        "changed-list-member-is-not-judged": {
+          "suite": "list_laws",
+          "test": "a_save_keeps_the_law_over_every_list_it_changes",
+          "failure": "Note(2) Ok(())",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_list_laws.rs",
+              "before": "!differs(change, &law.member_fields)",
+              "after": "!differs(change, &BTreeSet::new())"
+            }
+          ]
+        },
+        "change-further-along-is-not-judged": {
+          "suite": "linked_laws",
+          "test": "a_change_far_along_a_law_is_checked_for_every_record_it_reaches",
+          "failure": "Write(2) [1] 1 Ok(())",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_far_laws.rs",
+              "before": "in self.far_starts(turn, changes, read)? {",
+              "after": "in self.far_starts(turn, changes, read)?.into_iter().take(0) {"
             }
           ]
         }
