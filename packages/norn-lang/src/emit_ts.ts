@@ -1,15 +1,16 @@
-import type {
-  ActionNode,
-  ExprNode,
-  GoalNode,
-  LabelsNode,
-  NornFile,
-  ObjectNode,
-  PermissionsNode,
-  RefusalsNode,
-  TypeNode,
-  ViewNode,
-  ViewSelectExpr,
+import {
+  MAX_VIEW_LIMIT,
+  type ActionNode,
+  type ExprNode,
+  type GoalNode,
+  type LabelsNode,
+  type NornFile,
+  type ObjectNode,
+  type PermissionsNode,
+  type RefusalsNode,
+  type TypeNode,
+  type ViewNode,
+  type ViewSelectExpr,
 } from "./ast.ts"
 import {
   assertSafeFiniteNumber,
@@ -1069,10 +1070,46 @@ function emitView(
       .join(", ")
     push(`  orderBy: [${orders}],`, decl.span)
   }
-  if (decl.limitDefault !== undefined) {
-    const defLim = assertSafeFiniteNumber(decl.limitDefault, "view.limitDefault", decl.span)
-    const maxLim = assertSafeFiniteNumber(decl.limitMax ?? decl.limitDefault, "view.limitMax", decl.span)
-    push(`  limit: { default: ${defLim}, max: ${maxLim} },`, decl.span)
+  if (
+    decl.limitDefault !== undefined &&
+    (!Number.isSafeInteger(decl.limitDefault) || decl.limitDefault < 1 || decl.limitDefault > MAX_VIEW_LIMIT)
+  ) {
+    diagnostics.push({
+      code: "NORN-LANG-VIEW-LIMIT",
+      severity: "error",
+      message: `view '${decl.name}' limitDefault (${String(decl.limitDefault)}) must be an integer between 1 and ${MAX_VIEW_LIMIT}`,
+      span: decl.span,
+    })
+  } else if (
+    decl.limitMax !== undefined &&
+    (!Number.isSafeInteger(decl.limitMax) || decl.limitMax < 1 || decl.limitMax > MAX_VIEW_LIMIT)
+  ) {
+    diagnostics.push({
+      code: "NORN-LANG-VIEW-LIMIT",
+      severity: "error",
+      message: `view '${decl.name}' limitMax (${String(decl.limitMax)}) must be an integer between 1 and ${MAX_VIEW_LIMIT}`,
+      span: decl.span,
+    })
+  } else if (decl.limitDefault === undefined && decl.limitMax !== undefined) {
+    diagnostics.push({
+      code: "NORN-LANG-VIEW-LIMIT",
+      severity: "error",
+      message: `view '${decl.name}' cannot specify limitMax without limitDefault`,
+      span: decl.span,
+    })
+  } else if (decl.limitDefault !== undefined) {
+    const defLim = decl.limitDefault
+    const maxLim = decl.limitMax ?? decl.limitDefault
+    if (maxLim < defLim) {
+      diagnostics.push({
+        code: "NORN-LANG-VIEW-LIMIT",
+        severity: "error",
+        message: `view '${decl.name}' limitMax (${maxLim}) cannot be less than limitDefault (${defLim})`,
+        span: decl.span,
+      })
+    } else {
+      push(`  limit: { default: ${defLim}, max: ${maxLim} },`, decl.span)
+    }
   }
   push("})", decl.span)
 }
@@ -1125,19 +1162,37 @@ function emitPermissions(
   const grantsEntries: string[] = []
 
   for (const r of decl.roles) {
-    const isWildcard = r.run.length === 1 && r.run[0] === "all"
-    if (r.run.includes("all") && !isWildcard) {
+    if (r.run.includes("all")) {
       diagnostics.push({
         code: "NORN-LANG-PERM-WILDCARD",
         severity: "error",
         message: `role '${r.role}' cannot mix wildcard 'all' with explicit actions; qualify an action named 'all' as '${ns}.all'`,
         span: r.span,
       })
+      continue
     }
-    const hasExplicitActions = r.run.length > 0 && !isWildcard
-    const hasOnlyRevealOrDeclassify =
-      r.run.length === 0 && (r.reveal.length > 0 || r.declassify.length > 0)
-    if (!hasOnlyRevealOrDeclassify && !hasExplicitActions) {
+    if (r.runAll === true && r.run.length > 0) {
+      diagnostics.push({
+        code: "NORN-LANG-PERM-WILDCARD",
+        severity: "error",
+        message: `role '${r.role}' cannot combine wildcard runAll with explicit actions`,
+        span: r.span,
+      })
+      continue
+    }
+    const isWildcard = r.runAll === true
+    const hasExplicitActions = r.run.length > 0
+    const hasRevealOrDeclassify = r.reveal.length > 0 || r.declassify.length > 0
+    if (!isWildcard && !hasExplicitActions && !hasRevealOrDeclassify) {
+      diagnostics.push({
+        code: "NORN-LANG-EMPTY-ROLE",
+        severity: "error",
+        message: `role '${r.role}' has no grants (run, reveal, or declassify) and runAll is false`,
+        span: r.span,
+      })
+      continue
+    }
+    if (isWildcard) {
       roles.push(r.role)
     }
     if (hasExplicitActions) {

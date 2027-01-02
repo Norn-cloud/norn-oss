@@ -452,6 +452,16 @@ impl<'a> Module<'a> {
         if !overlaps.is_empty() {
             set(&mut extension, "noOverlap", json!(overlaps));
         }
+        if !object.derived_aggregates.is_empty() {
+            set(
+                &mut extension,
+                "derivedAggregates",
+                json!(object.derived_aggregates),
+            );
+        }
+        if let Some(reversal) = &object.reversal {
+            set(&mut extension, "reversal", json!(reversal));
+        }
         let views: Vec<_> = self
             .views
             .iter()

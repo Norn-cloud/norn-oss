@@ -23,6 +23,29 @@ export interface RunOptions {
 const DEFAULT_SUBPROCESS_TIMEOUT_MS = 30_000
 const MAX_SUBPROCESS_TIMEOUT_MS = 600_000
 const DEFAULT_MAX_SUBPROCESS_OUTPUT_BYTES = 16 * 1024 * 1024
+const DEFAULT_MAX_CONCURRENT_SUBPROCESSES = 4
+
+let activeSubprocesses = 0
+const subprocessWaitQueue: (() => void)[] = []
+
+async function acquireSubprocessSlot(): Promise<void> {
+  if (activeSubprocesses < DEFAULT_MAX_CONCURRENT_SUBPROCESSES) {
+    activeSubprocesses += 1
+    return
+  }
+  await new Promise<void>((resolve) => {
+    subprocessWaitQueue.push(resolve)
+  })
+}
+
+function releaseSubprocessSlot(): void {
+  const next = subprocessWaitQueue.shift()
+  if (next !== undefined) {
+    next()
+    return
+  }
+  activeSubprocesses = Math.max(0, activeSubprocesses - 1)
+}
 
 function resolveMaxOutputBytes(options: Pick<RunOptions, "maxOutputBytes"> = {}): number {
   return options.maxOutputBytes !== undefined && Number.isFinite(options.maxOutputBytes) && options.maxOutputBytes > 0
@@ -181,12 +204,17 @@ async function runNornSubprocess(
   args: readonly string[],
   options: Pick<RunOptions, "timeoutMs" | "maxOutputBytes"> = {},
 ): Promise<SubprocessResult> {
-  const proc = Bun.spawn([bin, ...args], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  return runBoundedProcess(proc, options)
+  await acquireSubprocessSlot()
+  try {
+    const proc = Bun.spawn([bin, ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    return await runBoundedProcess(proc, options)
+  } finally {
+    releaseSubprocessSlot()
+  }
 }
 
 export interface CompileResult {

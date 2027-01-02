@@ -1,31 +1,32 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use http::StatusCode;
 use norn_cell::compute::lineage::{keyed_lineage_handle, keyed_receipt_handle};
 use norn_cell::{
-    ActionSight, MAIN_WORLD, RefusedAcceptance, SealBinding, SealPurpose, ShownSeal,
+    ActionSight, CellError, MAIN_WORLD, RefusedAcceptance, SealBinding, SealPurpose, ShownSeal,
     engine::SqlEngine,
 };
 use norn_ir::ActionRoot;
 use norn_ir::provenance::FactRef;
 use norn_kernel::action_commit::v2_exec::review::{
-    Accepted as AcceptedContent, Finding, Proposal, accept_stored, evidence_state, propose_current,
-    propose_stored,
+    Accepted as AcceptedContent, Finding, Proposal, Stopped, accept_stored, evidence_state,
+    propose_current, propose_stored,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::actions::MAX_ACTION_BODY_BYTES;
+use crate::actions::{MAX_ACTION_BODY_BYTES, confidential};
 use crate::authz::{
     AccessRequest, KernelAuthorizer, Operation, ReadCapability, RefusalDetailRequest,
 };
 use crate::host::{ActionCell, DevHost};
 use crate::object_routes::{
     ObjectAccess, not_found, permitted, question_sources_permitted, row_and_sources_readable,
-    rows_with_sources, snapshot_moved, version_of,
+    snapshot_moved, unless_failed, version_of,
 };
 use crate::privacy::Opening;
-use crate::refusal::Refusal;
+use crate::refusal::{Refusal, codes::HOST_ERROR};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -161,9 +162,10 @@ fn turned_down() -> String {
 
 fn refused<E: SqlEngine>(
     cell: &mut ActionCell<E>,
-    (key, code): (&[u8], Option<&str>),
+    (key, code, saving): (&[u8], Option<&str>, &Cell<bool>),
     acceptance: &RefusedAcceptance,
 ) -> Result<String, Refusal> {
+    saving.set(true);
     let attempt = keyed_lineage_handle(
         key,
         &format!(
@@ -186,12 +188,34 @@ pub(in crate::actions::v2) fn http<E: SqlEngine>(
     now: u64,
     step: Step,
 ) -> (StatusCode, String) {
-    match review(host, actor, access, action, body, now, step) {
+    let saving = Cell::new(false);
+    let answer = review(host, actor, access, action, body, now, (step, &saving));
+    let answer = answer.map_err(|refusal| {
+        if saving.get() && refusal.code == HOST_ERROR {
+            let cause = refusal.extra.and_then(|extra| extra.cause);
+            confidential::save_unconfirmed(
+                "It isn't confirmed whether the request was saved. Send it again.",
+                "send the same request again",
+            )
+            .with_cause(cause.unwrap_or_default())
+        } else {
+            refusal
+        }
+    });
+    match answer {
         Ok(value) => (StatusCode::OK, value),
         Err(error) => super::wire::denied(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             &error,
         ),
+    }
+}
+
+fn found<T>(answer: Result<T, Stopped<CellError>>) -> Result<Result<T, Finding>, Refusal> {
+    match answer {
+        Ok(value) => Ok(Ok(value)),
+        Err(Stopped::Host(error)) if error.is_storage_failure() => Err(Refusal::host(error)),
+        Err(stopped) => Ok(Err(stopped.finding())),
     }
 }
 
@@ -202,27 +226,24 @@ fn readable<E: SqlEngine>(
     actor: &str,
     fact: &FactRef,
     evidence: bool,
-) -> Result<(), Refusal> {
+) -> Result<bool, Refusal> {
     let reader = cell.owner().read();
-    let row = reader
-        .object(MAIN_WORLD, fact.object_type.as_str(), &fact.key)
-        .map_err(|_error| not_found())?
-        .ok_or_else(not_found)?;
-    let (row, sources) = rows_with_sources(&reader, Ok(vec![row]))
-        .map_err(|_error| not_found())?
-        .pop()
-        .ok_or_else(not_found)?;
-    if !row_and_sources_readable(host, access, actor, &row, &sources)
-        || !permitted(host, access, actor, &row, ReadCapability::Sources)
-        || !question_sources_permitted(host, access, actor, &sources, ReadCapability::Sources)
-        || !evidence
-            && reader
-                .observation_is_quarantined(MAIN_WORLD, &row)
-                .unwrap_or(true)
-    {
-        return Err(not_found());
-    }
-    Ok(())
+    let row = reader.object(MAIN_WORLD, fact.object_type.as_str(), &fact.key);
+    let Some(row) = unless_failed(row)?.flatten() else {
+        return Ok(false);
+    };
+    let rows = reader.run_question_sources_batch(MAIN_WORLD, vec![row]);
+    let Some((row, sources)) = unless_failed(rows)?.and_then(|mut rows| rows.pop()) else {
+        return Ok(false);
+    };
+    Ok(
+        row_and_sources_readable(host, access, actor, &row, &sources)
+            && permitted(host, access, actor, &row, ReadCapability::Sources)
+            && question_sources_permitted(host, access, actor, &sources, ReadCapability::Sources)
+            && (evidence
+                || unless_failed(reader.observation_is_quarantined(MAIN_WORLD, &row))?
+                    == Some(false)),
+    )
 }
 
 fn review<E: SqlEngine>(
@@ -232,7 +253,7 @@ fn review<E: SqlEngine>(
     action_id: &str,
     body: &str,
     now: u64,
-    step: Step,
+    (step, saving): (Step, &Cell<bool>),
 ) -> Result<String, Refusal> {
     let subject = super::verified_subject(host, actor)?;
     if body.len() > MAX_ACTION_BODY_BYTES {
@@ -297,7 +318,9 @@ fn review<E: SqlEngine>(
             shown => shown,
         },
     };
-    readable(host, &cell, access, &subject, &request.evidence, true)?;
+    if !readable(host, &cell, access, &subject, &request.evidence, true)? {
+        return Err(not_found());
+    }
     let msg = super::unmarked(super::request(action_id, r#"{"ids":{}}"#, true)?)?;
     let mut call = super::build_call(
         host,
@@ -327,7 +350,7 @@ fn review<E: SqlEngine>(
             .and_then(|shown| shown.versions.first().copied())
             .unwrap_or(request.evidence.version),
     );
-    let attempted = (key.as_slice(), request.acceptance.as_deref());
+    let attempted = (key.as_slice(), request.acceptance.as_deref(), saving);
     let mut refusal = RefusedAcceptance {
         action_id: action_id.to_owned(),
         object_type: shown_evidence.object_type.as_str().to_owned(),
@@ -335,7 +358,8 @@ fn review<E: SqlEngine>(
         version: shown_evidence.version,
         actor: reader.clone(),
     };
-    let state = match evidence_state(&*cell, &catalog, &call, &authority, &request.evidence) {
+    let state = evidence_state(&*cell, &catalog, &call, &authority, &request.evidence);
+    let state = match found(state)? {
         Err(Finding::Unavailable | Finding::InvalidMapping) => return Err(not_found()),
         Err(_) if step == Step::Accept => return refused(&mut cell, attempted, &refusal),
         Err(finding) => return Ok(rejected(&finding)),
@@ -368,6 +392,7 @@ fn review<E: SqlEngine>(
         property: state.property.as_str(),
     };
     if protected && step == Step::Open {
+        saving.set(true);
         opening.record(
             host,
             &mut cell,
@@ -389,12 +414,12 @@ fn review<E: SqlEngine>(
             }
         })
         .map_err(Refusal::host)?;
-    let readable_facts = result.as_ref().map_or(Ok(()), |proposal| {
-        proposal
-            .facts
-            .values()
-            .try_for_each(|fact| readable(host, &cell, access, &call.actor, fact, false))
-    });
+    let result = found(result)?;
+    let facts = result.iter().flat_map(|proposal| proposal.facts.values());
+    let mut readable_facts = true;
+    for fact in facts {
+        readable_facts = readable_facts && readable(host, &cell, access, &call.actor, fact, false)?;
+    }
     if version_of(&cell.owner().read())? != snapshot {
         return Err(snapshot_moved());
     }
@@ -420,9 +445,7 @@ fn review<E: SqlEngine>(
     };
     if protected && step == Step::Show {
         let (digest, mut versions) = match (result, readable_facts) {
-            (Ok(mut proposal), Ok(())) => {
-                (proposal.acceptance.take(), proposal.versions().collect())
-            }
+            (Ok(mut proposal), true) => (proposal.acceptance.take(), proposal.versions().collect()),
             (Ok(_) | Err(_), _) => (None, vec![request.evidence.version]),
         };
         versions.resize(state.compared_records, 0);
@@ -441,11 +464,13 @@ fn review<E: SqlEngine>(
         })
         .to_string());
     }
-    let blocked = readable_facts.is_err() || result.is_err();
+    let blocked = !readable_facts || result.is_err();
     if step == Step::Accept && blocked {
         return refused(&mut cell, attempted, &refusal);
     }
-    readable_facts?;
+    if !readable_facts {
+        return Err(not_found());
+    }
     let mut proposal = match result {
         Err(Finding::Unavailable | Finding::InvalidMapping) => return Err(not_found()),
         Err(finding) => return Ok(json!({"ok":false, "finding":finding}).to_string()),
@@ -470,7 +495,11 @@ fn review<E: SqlEngine>(
             ),
             (&proposal, &shown.versions),
         );
+        if let Err(code) = &sight.records {
+            return Err(Refusal::host(code));
+        }
         let _kept = cell.owner().keep_sight(sight).map_err(Refusal::host)?;
+        saving.set(true);
         let outcome = cell
             .with_definitions_version(retained.version, |cell| {
                 accept_stored(
@@ -486,7 +515,7 @@ fn review<E: SqlEngine>(
                 )
             })
             .map_err(Refusal::host)?;
-        return match outcome {
+        return match found(outcome)? {
             Ok(norn_kernel::ActionOutcome::Committed { receipt, .. }) => {
                 let stored = cell
                     .owner()

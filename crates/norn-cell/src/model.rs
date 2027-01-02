@@ -136,6 +136,8 @@ model_dto! {
         #[serde(skip_serializing_if = "Vec::is_empty")] law_artifacts: Vec<ArtifactEnvelope>,
         #[serde(skip_serializing_if = "Vec::is_empty")] setting_artifacts: Vec<ArtifactEnvelope>,
         #[serde(skip_serializing_if = "Option::is_none")] membership: Option<&'a MembershipRoot>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] reversals: Vec<norn_ir::v2::ReversalSpec>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -147,6 +149,8 @@ model_dto! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub law_artifacts: Vec<ArtifactEnvelope>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub setting_artifacts: Vec<ArtifactEnvelope>,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub membership: Option<Box<MembershipRoot>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub reversals: Vec<norn_ir::v2::ReversalSpec>,
     }
 }
 
@@ -357,11 +361,13 @@ struct AppliedMarkings {
     loose: Loose,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatedMarkings {
     carried: Arc<BTreeMap<String, CarriedMarkings>>,
     proven: Arc<BTreeMap<String, CarriedMarkings>>,
     interfaces: Arc<BTreeMap<String, BTreeSet<InterfaceName>>>,
+    derived_aggregates: Arc<[norn_ir::v2::DerivedAggregate]>,
+    reversals: Arc<[norn_ir::v2::ReversalSpec]>,
     as_saved: bool,
 }
 
@@ -377,10 +383,16 @@ impl StatedMarkings {
         let declared = norn_checker::marking_catalog_from_artifacts(artifacts)
             .into_keys()
             .collect();
+        let derived_aggregates = V2Policy::derived_aggregates_of(artifacts)
+            .map_err(CellError::DefinitionReceiptInvalid)?;
+        let reversals =
+            V2Policy::reversals_of(artifacts).map_err(CellError::DefinitionReceiptInvalid)?;
         Ok(Self {
             carried: Arc::new(contracts.carried_by_each()),
             proven: Arc::new(contracts.proven(&declared).carried_by_each()),
             interfaces: Arc::new(V2Policy::interfaces_of_each(artifacts).unwrap_or_default()),
+            derived_aggregates: Arc::from(derived_aggregates),
+            reversals: Arc::from(reversals),
             as_saved: false,
         })
     }
@@ -765,6 +777,8 @@ impl Model {
                 law_artifacts: law_artifacts.clone(),
                 setting_artifacts: setting_artifacts.clone(),
                 membership,
+                derived_aggregates: stated_markings.derived_aggregates.to_vec(),
+                reversals: stated_markings.reversals.to_vec(),
             },
             interfaces,
         )?;
@@ -965,6 +979,8 @@ impl Model {
             .with_stated_interfaces(&self.inner.stated_markings.interfaces)
             .with_property_types(self.property_types())
             .with_settings(&self.inner.setting_artifacts)
+            .with_derived_aggregates(&self.inner.stated_markings.derived_aggregates)
+            .with_reversals(&self.inner.stated_markings.reversals)
             .with_definition_work(Arc::clone(&self.inner.definition_work))
     }
 
@@ -988,6 +1004,14 @@ impl Model {
     #[must_use]
     pub fn has_type(&self, object_type: &str) -> bool {
         self.inner.types.contains_key(object_type)
+    }
+    #[must_use]
+    pub fn derived_aggregates(&self) -> &[norn_ir::v2::DerivedAggregate] {
+        &self.inner.stated_markings.derived_aggregates
+    }
+    #[must_use]
+    pub fn reversals(&self) -> &[norn_ir::v2::ReversalSpec] {
+        &self.inner.stated_markings.reversals
     }
     pub fn object_types(&self) -> impl Iterator<Item = &ObjectTypeDef> {
         self.inner.types.values()
@@ -1313,6 +1337,8 @@ impl Model {
             law_artifacts: self.law_artifacts().to_vec(),
             setting_artifacts: self.setting_artifacts().to_vec(),
             membership: self.membership().cloned().map(Box::new),
+            derived_aggregates: self.derived_aggregates().to_vec(),
+            reversals: self.reversals().to_vec(),
         }
     }
 
@@ -1321,6 +1347,20 @@ impl Model {
         stated_markings: &StatedMarkings,
         validate_identity: bool,
     ) -> Result<Self, CellError> {
+        let mut effective = stated_markings.clone();
+        if effective.derived_aggregates.is_empty() && !s.derived_aggregates.is_empty() {
+            let mut aggs = s.derived_aggregates.clone();
+            aggs.sort_by(|a, b| {
+                (a.parent.as_str(), a.property.as_str())
+                    .cmp(&(b.parent.as_str(), b.property.as_str()))
+            });
+            effective.derived_aggregates = Arc::from(aggs);
+        }
+        if effective.reversals.is_empty() && !s.reversals.is_empty() {
+            let mut revs = s.reversals.clone();
+            revs.sort_by(|a, b| a.event.as_str().cmp(b.event.as_str()));
+            effective.reversals = Arc::from(revs);
+        }
         Self::build(
             &SqliteDdlInput {
                 object_types: &s.object_types,
@@ -1333,7 +1373,7 @@ impl Model {
                 &s.setting_artifacts,
                 s.membership.as_deref(),
             ),
-            stated_markings,
+            &effective,
             validate_identity,
         )
     }

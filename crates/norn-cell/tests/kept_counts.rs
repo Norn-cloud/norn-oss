@@ -241,6 +241,8 @@ fn model(edition: Edition) -> Outcome<Model> {
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
         membership: None,
+        derived_aggregates: Vec::new(),
+        reversals: Vec::new(),
     };
     let documents = serde_json::from_value::<Vec<ArtifactEnvelope>>(json!(documents))?;
     let stated = StatedMarkings::of_artifacts(&documents)?;
