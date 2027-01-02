@@ -1204,9 +1204,6 @@ impl<E: SqlEngine> HostStore<E> {
             let stated = crate::model::StatedMarkings::of_installed(&install.installed)?;
             store.model = Model::from_snapshot(&install.model, &stated)?
                 .recorded_as(&install.installed.model_hash)?;
-            store
-                .transparency
-                .replace(crate::transparency::load(&store.conn)?);
         }
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -1417,8 +1414,8 @@ impl<E: SqlEngine> HostStore<E> {
         let Some((commits, export_hash)) = export_journal::head_hash(&self.conn)? else {
             return Ok(None);
         };
-        let stored = crate::transparency::load_frontier_fast(&self.conn, commits)?;
-        if stored.is_none_or(|stored| stored.root_digest() != transparency.root_digest()) {
+        let stored = crate::transparency::kept(&self.conn, commits)?;
+        if stored.as_ref() != Some(&*transparency) {
             return Ok(None);
         }
         crate::open_checkpoint::checked(
@@ -1485,6 +1482,7 @@ impl<E: SqlEngine> HostStore<E> {
         store
             .transparency
             .replace(self.transparency.borrow().clone());
+        store.tail.replace(self.tail.borrow().clone());
         store.fork = Some(pin);
         store.fork_state.set(Some(crate::fork::ForkState::Open));
         store
@@ -2135,6 +2133,7 @@ impl<E: SqlEngine> HostStore<E> {
         let installed_law_checked = Cell::new(None::<u64>);
         let provisioned_history = RefCell::new(None);
         let committed_install = RefCell::new(None);
+        let moved_log = RefCell::new(None);
         let moved_counts = RefCell::new(None);
         let moved_tallies = RefCell::new(None);
         let result = self.conn.transaction(|| -> Result<_, GuardedError<X>> {
@@ -2511,11 +2510,12 @@ impl<E: SqlEngine> HostStore<E> {
                         ]))
                     }
                 };
+                let kept_log = crate::transparency::with_receipt(&self.conn, &self.transparency.borrow(), receipt.body.commit_seq, &receipt.hash)?;
+                let follows = self.transparency.borrow().followed_by(&kept_log, &receipt.hash);
                 self.conn.execute(
-                    r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3 WHERE id=1"#,
-                    params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
+                    r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3,peaks=?4 WHERE id=1"#,
+                    params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash, SqlValue::Blob(kept_log.kept())],
                 )?;
-                crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
                 let sight = self.record_sight(effective_batch, commit_seq)?;
                 let (export_head_hash, entry) = export_journal::record(
                     &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
@@ -2530,13 +2530,10 @@ impl<E: SqlEngine> HostStore<E> {
                     let written = writer.counting_reader(commit_model);
                     self.tallied_after_write(&written, before)
                 }));
-                if let Some(key) = self.conn.checkpoint_key() {
-                    let mut next_log = self.transparency.borrow().clone();
-                    if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
-                        next_log.push(&receipt.hash);
-                    } else {
-                        next_log = crate::transparency::load(&self.conn)?;
-                    }
+                if let Some(key) = self.conn.checkpoint_key()
+                    && follows
+                    && self.tail.borrow().as_ref().and_then(|tail| tail.commits.checked_add(1)) == Some(receipt.body.commit_seq)
+                {
                     let next_head = LedgerHead {
                         seq: next_ledger_seq,
                         hash: receipt.body.ledger_head.clone(),
@@ -2548,10 +2545,11 @@ impl<E: SqlEngine> HostStore<E> {
                         &next_head,
                         Some(export_head_hash),
                         admitted_boundary.get(),
-                        &next_log,
+                        &kept_log,
                     )?;
                     crate::open_checkpoint::persist(&self.conn, key, checked)?;
                 }
+                moved_log.replace(Some((kept_log, follows)));
                 Ok(receipt)
             })?;
             probe(CommitPoint::ReceiptWritten)?;
@@ -2585,9 +2583,9 @@ impl<E: SqlEngine> HostStore<E> {
             (admitted, CommitOutcome::Committed(receipt)) => {
                 self.keep_counts(moved_counts.into_inner());
                 self.keep_tallies(moved_tallies.into_inner());
-                if self.transparency.borrow().len().checked_add(1) == Some(receipt.body.commit_seq)
-                {
-                    self.transparency.borrow_mut().push(&receipt.hash);
+                let (log, follows) = moved_log.into_inner().unwrap_or_default();
+                self.transparency.replace(log);
+                if follows {
                     let held = self.tail.borrow().as_ref().map(|head| head.commits);
                     if held.and_then(|held| held.checked_add(1)) == Some(receipt.body.commit_seq)
                         && let Some(seq) = crate::history_selection::receipt_last_sequence(
@@ -2601,8 +2599,8 @@ impl<E: SqlEngine> HostStore<E> {
                             commits: receipt.body.commit_seq,
                         }));
                     }
-                } else if let Err(error) = self.refresh_transparency() {
-                    tracing::warn!(%error, "committed receipt; transparency cache refresh deferred");
+                } else {
+                    self.forget_checked_history();
                 }
                 #[cfg(feature = "native")]
                 self.export_notify.notify_one();

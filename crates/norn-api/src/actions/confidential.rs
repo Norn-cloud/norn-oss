@@ -50,7 +50,7 @@ fn clears<E: SqlEngine>(
     actor: &str,
 ) -> bool {
     let catalog = LabelCatalog::new(&policy.markings);
-    let Ok(wanted) = catalog.label(markings) else {
+    let Ok(wanted) = catalog.reading_label(markings) else {
         return false;
     };
     let revealed: Vec<MarkingId> = policy
@@ -61,7 +61,7 @@ fn clears<E: SqlEngine>(
         .collect();
     !matches!(wanted.integrity, IntegrityLevel::Untrusted)
         && catalog
-            .label(&revealed)
+            .reading_label(&revealed)
             .is_ok_and(|held| catalog.flows_to(&wanted, &held))
 }
 
@@ -215,15 +215,22 @@ pub(super) fn unconfirmed(error: &ActionRefusal<CellError>) -> Option<Refusal> {
     ) {
         return None;
     }
+    let refusal = save_unconfirmed(
+        "It isn't confirmed whether the action was saved. Send it again with the same idempotency key.",
+        "send the same action and idempotency key again",
+    );
+    Some(refusal.with_cause(format!("{error:?}")))
+}
+
+pub(super) fn save_unconfirmed(message: &str, next: &str) -> Refusal {
     let mut refusal = Refusal::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "action.save_unconfirmed",
-        "It isn't confirmed whether the action was saved. Send it again with the same idempotency key.",
-        "send the same action and idempotency key again",
-    )
-    .with_cause(format!("{error:?}"));
+        message,
+        next,
+    );
     refusal.retryable = true;
-    Some(refusal)
+    refusal
 }
 
 #[must_use]

@@ -299,6 +299,18 @@
           "tests": "commit::required_link_tests::",
           "source": "crates/norn-kernel/src/commit/required_link_tests.rs"
         },
+        "kernel_totals": {
+          "cargo": [
+            "-p",
+            "norn-tests-runtime",
+            "--features",
+            "native",
+            "--test",
+            "suites"
+          ],
+          "tests": "agg_rev_runtime::",
+          "source": "crates/norn-tests-runtime/tests/agg_rev_runtime.rs"
+        },
         "created_links": {
           "cargo": [
             "-p",
@@ -2137,6 +2149,30 @@
               "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
               "before": "others.iter().any(|other| other.key == row.key)",
               "after": "others.iter().any(|other| other.key == row.key && row.name.is_empty())"
+            }
+          ]
+        },
+        "kept-total-is-not-held-to-a-law-under-a-general-name": {
+          "suite": "kernel_totals",
+          "test": "a_total_the_kernel_keeps_is_held_to_the_law_of_its_record",
+          "failure": "small true e2",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_write_laws.rs",
+              "before": "pending.any(|held| self.policy.may_be_one(held, &row.key))",
+              "after": "pending.any(|held| *held == row.key)"
+            }
+          ]
+        },
+        "parent-link-of-a-reversal-is-called-missing": {
+          "suite": "created_links",
+          "test": "a_reversal_gets_the_parent_link_that_the_engine_sets",
+          "failure": "Some(\"latest_first\") true false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/created_links.rs",
+              "before": "if !(given || ",
+              "after": "if !(given && link.is_empty() || "
             }
           ]
         },

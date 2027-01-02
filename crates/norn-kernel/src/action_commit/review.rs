@@ -11,9 +11,9 @@ use serde::Serialize;
 
 use super::super::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
 use super::{
-    ActionAuthorizer, ActionCall, ActionCallRecord, ActionRefusal, CellHost, FactEvent, FactKey,
-    FactMutation, FactWrite, JsonObject, RefusalCategory, TypeCatalog, V2_EXTENSION,
-    cached_label_catalog, cached_v2_action, declares_v2, resolve_clearance,
+    ActionAuthorizer, ActionCall, ActionCallRecord, ActionRefusal, CellHost, DecisionRefusal,
+    FactEvent, FactKey, FactMutation, FactWrite, JsonObject, RefusalCategory, TypeCatalog,
+    V2_EXTENSION, cached_label_catalog, cached_v2_action, declares_v2, resolve_clearance,
 };
 
 const ACCEPTED_DOMAIN: &[u8] = b"norn.review.accept.v2\0";
@@ -40,6 +40,28 @@ pub enum Finding {
     ApprovalRequired,
     StaleEvidence,
     Replay,
+}
+
+#[derive(Debug)]
+pub enum Stopped<E> {
+    Found(Finding),
+    Host(E),
+}
+
+impl<E> From<Finding> for Stopped<E> {
+    fn from(finding: Finding) -> Self {
+        Self::Found(finding)
+    }
+}
+
+impl<E> Stopped<E> {
+    #[must_use]
+    pub fn finding(self) -> Finding {
+        match self {
+            Self::Found(finding) => finding,
+            Self::Host(_) => Finding::Unavailable,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -302,7 +324,7 @@ fn read_fact<H: CellHost + ?Sized>(
     auth: &dyn ActionAuthorizer,
     key: &FactKey,
     trusted: bool,
-) -> Result<ReadFact, Finding> {
+) -> Result<ReadFact, Stopped<H::Error>> {
     crate::check_fact_key_identity::<()>(key).map_err(|_error| Finding::InvalidInput)?;
     let mut action = call.action.clone();
     action.slice_read_policy = SliceReadPolicy::ExplicitGrant;
@@ -314,7 +336,7 @@ fn read_fact<H: CellHost + ?Sized>(
         object_type: &key.object_type,
     })
     .map_err(|_error| Finding::Unavailable)?;
-    let state = host.load(key).map_err(|_error| Finding::Unavailable)?;
+    let state = host.load(key).map_err(Stopped::Host)?;
     let values = state.values.ok_or(Finding::Unavailable)?;
     auth.authorize_read(&ActionReadAuthzRequest {
         action: &action,
@@ -328,8 +350,7 @@ fn read_fact<H: CellHost + ?Sized>(
     .map_err(|_error| Finding::Unavailable)?;
     let dynamic = host
         .fact_property_markings(key, state.version, None)
-        .ok()
-        .flatten()
+        .map_err(Stopped::Host)?
         .ok_or(Finding::Unavailable)?;
     let policy = auth.v2_policy().ok_or(Finding::Unavailable)?;
     let mut labels: Vec<_> = dynamic.into_iter().map(MarkingId).collect();
@@ -355,7 +376,7 @@ fn read_fact<H: CellHost + ?Sized>(
                 .reading_label(&labels)
                 .is_ok_and(|label| label.integrity == norn_ir::v2::label::IntegrityLevel::Trusted)
     {
-        return Err(Finding::Unavailable);
+        return Err(Finding::Unavailable.into());
     }
     Ok(ReadFact {
         reference: FactRef::new(key.object_type.as_str(), &key.key, state.version.0),
@@ -364,8 +385,9 @@ fn read_fact<H: CellHost + ?Sized>(
     })
 }
 
-fn refusal<X>(error: ActionRefusal<X>) -> Finding {
-    match error {
+fn refusal<X>(error: ActionRefusal<X>) -> Stopped<X> {
+    Stopped::Found(match error {
+        ActionRefusal::Decision(DecisionRefusal::Host(error)) => return Stopped::Host(error),
         ActionRefusal::ApprovedIntentChanged | ActionRefusal::StalePreconditionRead { .. } => {
             Finding::StaleEvidence
         }
@@ -389,7 +411,7 @@ fn refusal<X>(error: ActionRefusal<X>) -> Finding {
         | ActionRefusal::V2Refused { .. }
         | ActionRefusal::V2Domain { .. }
         | ActionRefusal::Decision(_) => Finding::Unavailable,
-    }
+    })
 }
 
 fn validate_mapping(
@@ -455,12 +477,12 @@ pub fn evidence_state<H: CellHost + ?Sized>(
     template: &ActionCall<'_>,
     auth: &dyn ActionAuthorizer,
     source: &FactRef,
-) -> Result<EvidenceState, Finding> {
+) -> Result<EvidenceState, Stopped<H::Error>> {
     let compiled = validate_mapping(catalog, template)?;
     let decl = &compiled.ext.action;
     let mapping = decl.review.as_ref().ok_or(Finding::InvalidMapping)?;
     if mapping.subject_type != source.object_type {
-        return Err(Finding::Unavailable);
+        return Err(Finding::Unavailable.into());
     }
     let key = FactKey::new(source.object_type.as_str(), &source.key);
     let row = read_fact(host, catalog, template, auth, &key, false)?;
@@ -471,8 +493,7 @@ pub fn evidence_state<H: CellHost + ?Sized>(
             crate::FactVersion(row.reference.version),
             Some(&[property.as_str()]),
         )
-        .ok()
-        .flatten()
+        .map_err(Stopped::Host)?
         .ok_or(Finding::Unavailable)?;
     let policy = auth.v2_policy().ok_or(Finding::Unavailable)?;
     for ty in catalog.lineage(&key.object_type) {
@@ -489,7 +510,7 @@ pub fn evidence_state<H: CellHost + ?Sized>(
     let call = stored_call(template, source)?;
     let saved = host
         .load(&FactKey::new(super::ACTION_CALL_TYPE, &call.turn.id))
-        .map_err(|_error| Finding::Unavailable)?;
+        .map_err(Stopped::Host)?;
     let decided = saved.values.map(|values| Decided {
         recorded_as: ActionCallRecord::from_values(&values)
             .and_then(|record| recorded_content(&record, &call).map(str::to_owned)),
@@ -517,7 +538,7 @@ pub fn propose_stored<H>(
     template: &ActionCall<'_>,
     auth: &dyn ActionAuthorizer,
     source: &FactRef,
-) -> Result<Proposal, Finding>
+) -> Result<Proposal, Stopped<H::Error>>
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
@@ -533,7 +554,7 @@ pub fn propose_current<H>(
     template: &ActionCall<'_>,
     auth: &dyn ActionAuthorizer,
     source: &FactRef,
-) -> Result<Proposal, Finding>
+) -> Result<Proposal, Stopped<H::Error>>
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
@@ -557,7 +578,7 @@ fn propose_at<H>(
     auth: &dyn ActionAuthorizer,
     source: &FactRef,
     pinned: Pinned,
-) -> Result<(FactRef, Proposal), Finding>
+) -> Result<(FactRef, Proposal), Stopped<H::Error>>
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
@@ -572,12 +593,12 @@ where
         .as_ref()
         .ok_or(Finding::InvalidMapping)?;
     if mapping.subject_type != source.object_type {
-        return Err(Finding::Unavailable);
+        return Err(Finding::Unavailable.into());
     }
     let key = FactKey::new(source.object_type.as_str(), &source.key);
     let row = read_fact(host, catalog, template, auth, &key, false)?;
     if pinned == Pinned::Exactly && row.reference != *source {
-        return Err(Finding::StaleEvidence);
+        return Err(Finding::StaleEvidence.into());
     }
     let source = &row.reference;
     let graph = decode_graph(&row.values, &mapping.graph_property)?;
@@ -589,14 +610,10 @@ where
     };
     let call = stored_call(template, source)?;
     let result = propose_inner(host, catalog, &call, auth, &evidence, Some(source));
-    if host
-        .load(&key)
-        .map_err(|_error| Finding::Unavailable)?
-        .version
-        .0
-        != source.version
+    if !matches!(result, Err(Stopped::Host(_)))
+        && host.load(&key).map_err(Stopped::Host)?.version.0 != source.version
     {
-        return Err(Finding::StaleEvidence);
+        return Err(Finding::StaleEvidence.into());
     }
     Ok((source.clone(), result?))
 }
@@ -607,7 +624,7 @@ pub fn propose<H>(
     template: &ActionCall<'_>,
     auth: &dyn ActionAuthorizer,
     evidence: &ScopedEvidence<'_>,
-) -> Result<Proposal, Finding>
+) -> Result<Proposal, Stopped<H::Error>>
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
@@ -624,7 +641,7 @@ fn propose_inner<H>(
     auth: &dyn ActionAuthorizer,
     evidence: &ScopedEvidence<'_>,
     source: Option<&FactRef>,
-) -> Result<Proposal, Finding>
+) -> Result<Proposal, Stopped<H::Error>>
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
@@ -639,7 +656,7 @@ where
     frontier.needs_review_count = 1;
     let mut call = template.clone();
     call.input = project(mapping, evidence.subject_id, &graph)?;
-    let (ids, _) = super::split_input::<()>(&call).map_err(refusal)?;
+    let (ids, _) = super::split_input::<H::Error>(&call).map_err(refusal)?;
     let mut facts = BTreeMap::new();
     let mut before = BTreeMap::new();
     let mut confirmed = BTreeMap::new();
@@ -718,25 +735,20 @@ where
             }
             (Some(Finding::Replay), None, None)
         }
-        Ok(super::ActionOutcome::Committed { .. }) => return Err(Finding::Unavailable),
+        Ok(super::ActionOutcome::Committed { .. }) => return Err(Finding::Unavailable.into()),
         Err(error) => {
-            let finding = refusal(error);
-            if matches!(finding, Finding::Unavailable) {
-                return Err(finding);
-            }
+            let finding = match refusal(error) {
+                Stopped::Found(Finding::Unavailable) => return Err(Finding::Unavailable.into()),
+                Stopped::Found(finding) => finding,
+                Stopped::Host(error) => return Err(Stopped::Host(error)),
+            };
             (Some(finding), None, None)
         }
     };
     for fact in facts.values() {
         let key = FactKey::new(fact.object_type.as_str(), &fact.key);
-        if host
-            .load(&key)
-            .map_err(|_error| Finding::Unavailable)?
-            .version
-            .0
-            != fact.version
-        {
-            return Err(Finding::StaleEvidence);
+        if host.load(&key).map_err(Stopped::Host)?.version.0 != fact.version {
+            return Err(Finding::StaleEvidence.into());
         }
     }
     if finding.is_some() && finding != Some(Finding::Replay) {
@@ -949,7 +961,7 @@ pub fn accept_stored<H>(
     auth: &dyn ActionAuthorizer,
     source: &FactRef,
     acceptance: Accepted<'_>,
-) -> Result<super::ActionOutcome, Finding>
+) -> Result<super::ActionOutcome, Stopped<H::Error>>
 where
     H: CellHost + ?Sized,
     H::Event: From<FactEvent>,
@@ -958,10 +970,10 @@ where
 {
     let (source, proposal) = propose_at(host, catalog, template, auth, source, Pinned::ToRecord)?;
     if let Some(finding) = proposal.finding {
-        return Err(finding);
+        return Err(finding.into());
     }
     if proposal.acceptance.as_deref() != Some(acceptance.content) {
-        return Err(Finding::StaleEvidence);
+        return Err(Finding::StaleEvidence.into());
     }
     let compiled = validate_mapping(catalog, template)?;
     let mapping = compiled
