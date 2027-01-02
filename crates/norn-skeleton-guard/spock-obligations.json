@@ -19,6 +19,17 @@
     },
     "specification_sha256": "e950bb8366e7c474d9ce7d5d16b4873ba2fa693723efa69f07c9a8d8a9e8acee"
   },
+  "spock:prove:derived-aggregate": {
+    "model": "derived_aggregate",
+    "obligation_statements": {
+      "State::conflict_frame": "4af04985e78dff789c269a6eba24d0e874e66953b4ad6ae643820b8690111f94",
+      "State::counts_exact": "e74d86bd5b3affeaacda39e970cd30b8531e97fd83c88907729a04ed8f561a30",
+      "State::counts_non_negative": "9f02c73a5b2894dc6bc442186392975946f9c4c7ab8617934b0cde5761596f84",
+      "State::totals_exact": "b445c8bb8796f6a71ad361fddcff75823a533cfa7d878d28fd760821faef5290",
+      "State::valid_domain": "f5054acc5bb55c32602fc343452e73599fbf6bba5d24d93a0072d329d03b3598"
+    },
+    "specification_sha256": "8c3435247c3916cff75ab260d4efef4e92502e700ab14c7c2e98d9a8d8277974"
+  },
   "spock:prove:handoff": {
     "model": "handoff",
     "obligation_statements": {
@@ -71,6 +82,16 @@
       "State::valid_review": "650bb27654aeb81061e2f8467ea5de211a33cc86ffd830d418f8cb579b082d57"
     },
     "specification_sha256": "65b27332c83dd0c26bd77aff8427465debfc82d1764c254379dcdc7998ff7567"
+  },
+  "spock:prove:reversal-chain": {
+    "model": "reversal_chain",
+    "obligation_statements": {
+      "State::payload_frozen": "064a507f7c866b007afc26abae03e0b73a498852580f6b875d5875018803ba85",
+      "State::revision_monotonic": "cbb16c7a5f9d864161bc640c9b8ce6f4a916c527c67658e5cdeb3f65e2ab9167",
+      "State::single_reversal": "21138f72eec0ec6f2bce62b565468dc81a30d64b909acb0d944c810bf7163edf",
+      "State::stack_coherent": "a8f2e48fda58a11c70a568ba358b168c4fc1302f9cbc77fd2366ae8b66f24dbe"
+    },
+    "specification_sha256": "95c0023a4cd020abbdfee4bf52ef7c10e3dc425a458644e256de5b4a8f6a4fc4"
   },
   "spock:prove:search-deletions": {
     "model": "search_deletions",

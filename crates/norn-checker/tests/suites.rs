@@ -5,6 +5,7 @@
     reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
 )]
 mod admitted_world;
+mod agg_rev;
 mod carried_markings;
 #[path = "support/checker_fixture.rs"]
 mod checker_fixture;

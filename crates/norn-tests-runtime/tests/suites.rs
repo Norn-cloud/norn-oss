@@ -38,5 +38,7 @@ mod used_parts;
 mod anf_cse;
 
 #[cfg(feature = "native")]
+mod agg_rev_runtime;
+#[cfg(feature = "native")]
 mod bounded_writes;
 mod marked_places;

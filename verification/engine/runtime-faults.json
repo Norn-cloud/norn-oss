@@ -242,6 +242,16 @@
           "tests": "live::budget::laws::",
           "source": "crates/norn-api/src/live/budget.rs"
         },
+        "agg_rev": {
+          "cargo": [
+            "-p",
+            "norn-kernel",
+            "--test",
+            "suites"
+          ],
+          "tests": "agg_rev::",
+          "source": "crates/norn-kernel/tests/agg_rev.rs"
+        },
         "change_rules": {
           "cargo": [
             "-p",
@@ -1986,6 +1996,66 @@
             }
           ]
         },
+        "agg-guard-skip-link-only-reparent": {
+          "suite": "agg_rev",
+          "test": "aggregate_guard_refuses_every_tampering_mode",
+          "failure": "must fail with DerivedAggregateViolation",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/aggregate_guard.rs",
+              "before": "if relevant {\n            touched_children.insert(src_canon, link.key.source.clone());\n        }",
+              "after": "let _ = relevant;"
+            }
+          ]
+        },
+        "agg-guard-skip-delta-check": {
+          "suite": "agg_rev",
+          "test": "aggregate_guard_refuses_every_tampering_mode",
+          "failure": "must fail with DerivedAggregateViolation",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/aggregate_guard.rs",
+              "before": "return Err(CommitError::DerivedAggregateViolation { key, reason });",
+              "after": "let _ = (key, reason);"
+            }
+          ]
+        },
+        "rev-guard-ignore-payload-change": {
+          "suite": "agg_rev",
+          "test": "reversal_guard_enforces_lifo_single_reversal_payload_freeze_and_occ_precedence",
+          "failure": "payload mutation after reversal must fail with ReversalViolation",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/reversal_guard.rs",
+              "before": "k.as_str() != spec.reversed_property.as_str() && pre.get(k) != post.get(k)",
+              "after": "{ let _ = k; false }"
+            }
+          ]
+        },
+        "rev-guard-ignore-outgoing-link-change": {
+          "suite": "agg_rev",
+          "test": "reversal_guard_enforces_lifo_single_reversal_payload_freeze_and_occ_precedence",
+          "failure": "outgoing link repoint on reversed event must fail with ReversalViolation",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/reversal_guard.rs",
+              "before": "!is_reversal_link && (!adds.is_empty() || !removes.is_empty())",
+              "after": "{ let _ = (is_reversal_link, adds, removes); false }"
+            }
+          ]
+        },
+        "rev-guard-skip-transition-check": {
+          "suite": "agg_rev",
+          "test": "reversal_guard_enforces_lifo_single_reversal_payload_freeze_and_occ_precedence",
+          "failure": "non-head latest_first reversal must fail with ReversalViolation",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/reversal_guard.rs",
+              "before": "return Err(CommitError::ReversalViolation { key, reason });",
+              "after": "let _ = (key, reason);"
+            }
+          ]
+        },
         "store-skips-the-change-rules": {
           "suite": "change_rules",
           "test": "a_saved_record_changes_only_as_its_type_allows",
@@ -2329,6 +2399,28 @@
           "accepted": {
             "path": "crates/norn-kernel/src/action_commit/resolve.rs",
             "text": "\nfn _make_a_slot<'id>(slot: CallSlot) -> VacantSlot<'id> {\n    VacantSlot { slot, form: loop {}, attempt: std::marker::PhantomData }\n}\n"
+          }
+        },
+        "aggregate-closed-made-outside-its-module": {
+          "code": "E0451",
+          "refused": {
+            "path": "crates/norn-kernel/src/commit/mod.rs",
+            "text": "\nfn _forge_aggregate_closed<'tx>() -> aggregate_guard::AggregateClosed<'tx> {\n    aggregate_guard::AggregateClosed { _commit: std::marker::PhantomData }\n}\n"
+          },
+          "accepted": {
+            "path": "crates/norn-kernel/src/commit/aggregate_guard.rs",
+            "text": "\nfn _forge_aggregate_closed<'tx>() -> AggregateClosed<'tx> {\n    AggregateClosed { _commit: PhantomData }\n}\n"
+          }
+        },
+        "reversal-closed-made-outside-its-module": {
+          "code": "E0451",
+          "refused": {
+            "path": "crates/norn-kernel/src/commit/mod.rs",
+            "text": "\nfn _forge_reversal_closed<'tx>() -> reversal_guard::ReversalClosed<'tx> {\n    reversal_guard::ReversalClosed { _commit: std::marker::PhantomData }\n}\n"
+          },
+          "accepted": {
+            "path": "crates/norn-kernel/src/commit/reversal_guard.rs",
+            "text": "\nfn _forge_reversal_closed<'tx>() -> ReversalClosed<'tx> {\n    ReversalClosed { _commit: PhantomData }\n}\n"
           }
         }
       }

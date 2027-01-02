@@ -1,6 +1,6 @@
 import { Record as Dict } from "effect"
 import { type CalendarDate, type ConceptId, type Consumption, type Currency, type IsoDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
-import type { Expr, Native, Operand, TypeSpec, UnknownPolicy } from "./builders.ts"
+import type { DerivedSpec, Expr, Native, Operand, TypeSpec, UnknownPolicy } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
 import { presentation, type Presentation } from "./presentation.ts"
 
@@ -29,6 +29,7 @@ export interface LinkSpec<Target, C extends Cardinality = Cardinality> {
 }
 
 type ValueOf<S> = S extends TypeSpec<infer V> ? V : never
+type RawSpec<S> = S extends Marked<infer Inner> ? RawSpec<Inner> : S
 type Unwrapped<S> = S extends Marked<infer Inner>
   ? Unwrapped<Inner>
   : ValueOf<S>
@@ -91,7 +92,7 @@ export interface Lifecycle<State extends string> {
 type CatalogValue<V> = V extends Decimal ? DecimalString : V extends CalendarDate ? IsoDate : V extends Currency<infer C> ? C : V
 type CatalogRow<Props> = {
   readonly key: string
-  readonly fields: { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: CatalogValue<Unmarked<Props[K]>> }
+  readonly fields: { readonly [K in keyof Props as RawSpec<Props[K]> extends LinkSpec<unknown> | DerivedSpec<unknown> ? never : K]?: CatalogValue<Unmarked<Props[K]>> }
 }
 
 /** Required fields: `tier`, `action`, `rows`. */
@@ -101,13 +102,27 @@ export interface Catalog<Props> {
   readonly rows: readonly [CatalogRow<Props>, ...CatalogRow<Props>[]]
 }
 
-/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `conceptId`, `catalog`, `presentation`. */
+export type ReversalOption =
+  | boolean
+  | { readonly order: "any" }
+  | { readonly order: "latest_first"; readonly parent: string }
+
+/** Required fields: `target`, `produced`. */
+export interface ActionReversalSpec<Pi = unknown, Pr = unknown> {
+  readonly target: BindingName<Pi>
+  readonly produced: BindingName<Pr>
+}
+
+declare const revBrand: unique symbol
+
+/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `conceptId`, `catalog`, `presentation`, `reversible`. */
 export interface ObjectDef<
   Type extends string = string,
   Props extends PropertySpecs = PropertySpecs,
   Links extends LinkSpecs = LinkSpecs,
   State extends string = string,
   Rows extends Collections = Collections,
+  Rev extends boolean = boolean,
 > {
   readonly kind: "object"
   readonly objectType: Type
@@ -124,7 +139,12 @@ export interface ObjectDef<
   readonly presentation?: Presentation
   readonly namingSeries: NamingSeries | null
   readonly ownedRows: Rows
+  readonly reversible?: ReversalOption
+  readonly [revBrand]?: Rev
 }
+
+type IsReversible<R> = [R] extends [false | undefined] ? false : true
+type BaseRev<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, string, Collections, infer Rev> ? Rev : false
 
 type BaseRows<B> = Bound<B> extends ObjectDef ? Bound<B>["ownedRows"] : NoSpecs
 type BaseProps<B> = Bound<B> extends ObjectDef<string, infer Props> ? Props : NoSpecs
@@ -163,10 +183,12 @@ type FieldView<S> =
 
 export type ObjectView<D> = ReadFields<Bound<D>>
 type ReadFields<D> =
-  D extends ObjectDef<string, infer Props, infer Links, infer State>
+  D extends ObjectDef<string, infer Props, infer Links, infer State, Collections, infer Rev>
     ? { readonly [K in keyof Props]: FieldView<Props[K]> } & { readonly [K in keyof Links]: FieldView<Links[K]> } & ([State] extends [never]
           ? unknown
-          : { readonly status: Native<State> })
+          : { readonly status: Native<State> }) & ([Rev] extends [true]
+          ? { readonly reversed: Native<boolean>; readonly is_reversal: Native<boolean> }
+          : unknown)
     : Readonly<Record<string, Expr<never>>>
 
 declare const directInput: unique symbol
@@ -185,7 +207,7 @@ type ProducedLink<D, Name extends string = ObjectName<Bound<D>>> = [Name] extend
   ? never
   : ProducedHandle<Name>
 type Writable<Props> = {
-  readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
+  readonly [K in keyof Props as RawSpec<Props[K]> extends LinkSpec<unknown> | DerivedSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
 type Relinkable<Links> = {
   readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
@@ -364,7 +386,7 @@ export interface ReceiptSpec<B = unknown> {
   readonly resultBindings?: Readonly<Record<string, string>>
 }
 
-/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `authority`, `review`, `global`, `preflightOnly`. */
+/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `authority`, `reverses`, `review`, `global`, `preflightOnly`. */
 export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown, Rows = RowWrites<C & Pi & Pr>> {
   readonly kind: "action"
   readonly actionId: Id
@@ -381,6 +403,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly ownedRows: Rows
   readonly decisionBasis?: DecisionBasis<C, Pi, Pr>
   readonly authority?: string
+  readonly reverses?: ActionReversalSpec<Pi, Pr>
   readonly review?: ReviewSpec<In, C & Pi & Pr>
   readonly confidentialOutcome: ReadonlyArray<string>
   readonly global?: true
@@ -395,7 +418,7 @@ type GeneratedKeys<Row> =
 type RowInput<Row> = Row extends OwnedRows<infer Child>
   ? {
       readonly [K in Exclude<keyof Child["properties"], GeneratedKeys<Row>> as
-        Child["properties"][K] extends LinkSpec<unknown> ? never : K]: Unmarked<Child["properties"][K]>
+        RawSpec<Child["properties"][K]> extends LinkSpec<unknown> | DerivedSpec<unknown> ? never : K]: Unmarked<Child["properties"][K]>
     }
   : never
 type CollectionFields<R, W> = {
@@ -584,6 +607,7 @@ export const Define = {
     const Base extends ObjectRef | null = null,
     const State extends string = BaseState<Base>,
     const Rows extends Collections = NoSpecs,
+    const Rev extends ReversalOption | undefined = undefined,
   >(
     domain: DomainDef<NS>,
     spec: Presentation<
@@ -603,15 +627,16 @@ export const Define = {
       readonly catalog?: Catalog<NoInfer<Merged<BaseProps<Base>, Props>>>
       readonly namingSeries?: NamingSeries
       readonly ownedRows?: Rows
+      readonly reversible?: Rev
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
       readonly invariants?: Readonly<
         Record<
           string,
-          Invariant<ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State>>>
+          Invariant<ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>, [Rev] extends [undefined] ? BaseRev<Base> : IsReversible<Rev>>>>
         >
       >
     },
-  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>> => {
+  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>, [Rev] extends [undefined] ? BaseRev<Base> : IsReversible<Rev>> => {
     const { ref, base } = inheritance(spec)
     return {
       kind: "object",
@@ -629,6 +654,7 @@ export const Define = {
       ...(spec.catalog === undefined ? {} : { catalog: spec.catalog }),
       namingSeries: spec.namingSeries ?? base?.namingSeries ?? null,
       ownedRows: mint<Merged<BaseRows<Base>, Rows>>({ ...base?.ownedRows, ...spec.ownedRows }),
+      ...(spec.reversible === undefined ? {} : { reversible: spec.reversible }),
     }
   },
   refusal: <const NS extends string, const Code extends string, const Payload extends ValueSpecs = NoSpecs>(
@@ -669,6 +695,7 @@ export const Define = {
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
       readonly decisionBasis?: NoInfer<DecisionBasis<C, Pi, Pr>>
       readonly authority?: NoInfer<BindingName<C & Pi>>
+      readonly reverses?: ActionReversalSpec<NoInfer<Pi>, NoInfer<Pr>>
       readonly review?: ReviewSpec<NoInfer<In>, NoInfer<C & Pi & Pr>>
       readonly confidentialOutcome?: ReadonlyArray<string>
       readonly global?: true
@@ -690,6 +717,7 @@ export const Define = {
     ownedRows: spec.ownedRows ?? none<Rows>(),
     ...(spec.decisionBasis === undefined ? {} : { decisionBasis: spec.decisionBasis }),
     ...(spec.authority === undefined ? {} : { authority: spec.authority }),
+    ...(spec.reverses === undefined ? {} : { reverses: spec.reverses }),
     ...(spec.review === undefined ? {} : { review: spec.review }),
     confidentialOutcome: spec.confidentialOutcome ?? [],
     ...(spec.global === undefined ? {} : { global: spec.global }),

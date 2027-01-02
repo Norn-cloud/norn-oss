@@ -134,6 +134,8 @@ pub struct RuleContracts {
     links: BTreeMap<ObjectTypeName, Option<StatedLinks>>,
     shapes: BTreeMap<ObjectTypeName, StatedShape>,
     added: BTreeMap<ObjectTypeName, StatedShape>,
+    sealed_links: BTreeSet<(ObjectTypeName, String)>,
+    reversal_parents: BTreeSet<(ObjectTypeName, String)>,
     repeated: BTreeMap<String, Vec<UnreadRule>>,
     unread: BTreeMap<String, Vec<UnreadRule>>,
 }
@@ -359,6 +361,7 @@ impl RuleContracts {
                 let interfaces = member(declared, "implements").cloned();
                 stated.extend(interfaces.map(|value| (name.clone(), value)));
             }
+            self.record_reversal_sealed_links(form);
         }
         self.shapes.entry(name.clone()).or_default().extend(object);
         let links = member(object, "links").map_or_else(|| Some(Vec::new()), stated_links);
@@ -386,6 +389,25 @@ impl RuleContracts {
         }
         if let Some(parent) = extends {
             self.parents.insert(name, parent);
+        }
+    }
+
+    fn record_reversal_sealed_links(&mut self, form: &JsonValue) {
+        if let Some(rev) = member(form, "reversal")
+            && let Ok(spec) = rev.decode::<norn_ir::v2::ReversalSpec>()
+        {
+            self.sealed_links
+                .insert((spec.event.clone(), spec.link.as_str().to_owned()));
+            if let Some(chain) = spec.chain {
+                if spec.order == norn_ir::v2::ReversalOrder::LatestFirst {
+                    let parent = (spec.event.clone(), chain.parent_link.as_str().to_owned());
+                    self.reversal_parents.insert(parent);
+                }
+                self.sealed_links
+                    .insert((spec.event, chain.previous_link.as_str().to_owned()));
+                self.sealed_links
+                    .insert((chain.parent, chain.latest_link.as_str().to_owned()));
+            }
         }
     }
 
@@ -474,6 +496,14 @@ impl RuleContracts {
         found
     }
 
+    pub(crate) fn a_reversal_gets(&self, name: &ObjectTypeName, link: &str) -> bool {
+        let mut owners = [name].into_iter().chain(self.ancestors(name));
+        owners.any(|owner| {
+            let named = (owner.clone(), link.to_owned());
+            self.reversal_parents.contains(&named)
+        })
+    }
+
     #[must_use]
     pub fn required_links(&self, name: &ObjectTypeName) -> BTreeSet<String> {
         let owners = [name].into_iter().chain(self.ancestors(name));
@@ -546,6 +576,14 @@ impl RuleContracts {
     }
 
     #[must_use]
+    pub fn is_sealed_link(&self, name: &ObjectTypeName, link: &str) -> bool {
+        self.ancestors(name).into_iter().chain([name]).any(|owner| {
+            self.sealed_links
+                .contains(&(owner.clone(), link.to_owned()))
+        })
+    }
+
+    #[must_use]
     pub fn links_in_lineage(&self, name: &ObjectTypeName) -> Option<Vec<(&str, &str)>> {
         let mut found = Vec::new();
         for owner in self.ancestors(name).into_iter().chain([name]) {
@@ -553,6 +591,7 @@ impl RuleContracts {
             found.extend(
                 links
                     .iter()
+                    .filter(|(link, _)| !self.sealed_links.contains(&(owner.clone(), link.clone())))
                     .map(|(link, target)| (link.as_str(), target.as_str())),
             );
         }

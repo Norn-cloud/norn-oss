@@ -80,6 +80,8 @@ pub struct V2Policy {
     pub settings: BTreeMap<String, Vec<V2Setting>>,
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
     pub timezones: BTreeMap<ObjectTypeName, String>,
+    pub derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+    pub reversals: Vec<norn_ir::v2::ReversalSpec>,
 }
 
 #[test]
@@ -204,6 +206,10 @@ struct EntityExt {
     ledgers: Vec<LedgerWire>,
     #[serde(default, rename = "noOverlap")]
     no_overlap: Vec<V2NoOverlap>,
+    #[serde(default, rename = "derivedAggregates")]
+    derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+    #[serde(default)]
+    reversal: Option<norn_ir::v2::ReversalSpec>,
     #[serde(default)]
     object: Option<ObjectExt>,
 }
@@ -318,6 +324,10 @@ impl V2Policy {
                         .or_default()
                         .extend(ext.no_overlap);
                 }
+                policy.derived_aggregates.extend(ext.derived_aggregates);
+                if let Some(reversal) = ext.reversal {
+                    policy.reversals.push(reversal);
+                }
                 if let Some(declared) = ext.object {
                     policy.object_policy(&object.name, declared);
                 }
@@ -335,6 +345,12 @@ impl V2Policy {
                 }
             }
         }
+        policy.derived_aggregates.sort_by(|a, b| {
+            (a.parent.as_str(), a.property.as_str()).cmp(&(b.parent.as_str(), b.property.as_str()))
+        });
+        policy
+            .reversals
+            .sort_by(|a, b| a.event.as_str().cmp(b.event.as_str()));
         super::inherit::resolve(policy, artifacts)
     }
 
@@ -348,6 +364,50 @@ impl V2Policy {
         artifacts: &[ArtifactEnvelope],
     ) -> Result<BTreeMap<String, BTreeSet<InterfaceName>>, String> {
         super::inherit::interfaces_of_each(artifacts)
+    }
+
+    pub fn derived_aggregates_of(
+        artifacts: &[ArtifactEnvelope],
+    ) -> Result<Vec<norn_ir::v2::DerivedAggregate>, String> {
+        let mut out = Vec::new();
+        for artifact in artifacts {
+            if artifact.kind() != ArtifactKind::Entity {
+                continue;
+            }
+            let entity: EntityWire = decode(artifact.payload.to_json_value())
+                .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+            if let Some(ext) = entity.extensions.get(V2_EXTENSION) {
+                let ext: EntityExt =
+                    decode(ext.clone()).map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+                out.extend(ext.derived_aggregates);
+            }
+        }
+        out.sort_by(|a, b| {
+            (a.parent.as_str(), a.property.as_str()).cmp(&(b.parent.as_str(), b.property.as_str()))
+        });
+        Ok(out)
+    }
+
+    pub fn reversals_of(
+        artifacts: &[ArtifactEnvelope],
+    ) -> Result<Vec<norn_ir::v2::ReversalSpec>, String> {
+        let mut out = Vec::new();
+        for artifact in artifacts {
+            if artifact.kind() != ArtifactKind::Entity {
+                continue;
+            }
+            let entity: EntityWire = decode(artifact.payload.to_json_value())
+                .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+            if let Some(ext) = entity.extensions.get(V2_EXTENSION) {
+                let ext: EntityExt =
+                    decode(ext.clone()).map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+                if let Some(rev) = ext.reversal {
+                    out.push(rev);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.event.as_str().cmp(b.event.as_str()));
+        Ok(out)
     }
 
     pub fn stated_interfaces(
@@ -577,6 +637,8 @@ pub(super) struct ActionDecl {
     pub(super) count_binding: Option<norn_ir::v2::decision::CountBinding>,
     #[serde(default)]
     pub(super) authority: Option<String>,
+    #[serde(default)]
+    pub(super) reverses: Option<norn_ir::v2::ActionReversal>,
     #[serde(default, rename = "refusals")]
     _refusals: IgnoredAny,
     #[serde(default, rename = "timezone")]

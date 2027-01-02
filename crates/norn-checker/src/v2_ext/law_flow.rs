@@ -206,7 +206,11 @@ impl Bindings {
     }
 
     #[must_use]
-    pub(crate) fn of_action(action: &Value, objects: &BTreeMap<String, Value>) -> Self {
+    pub(crate) fn of_action(
+        action: &Value,
+        objects: &BTreeMap<String, Value>,
+        rules: &crate::inherited_rules::RuleContracts,
+    ) -> Self {
         fn text<'v>(value: &'v Value, pointer: &str) -> &'v str {
             at(value, pointer).as_str().unwrap_or_default()
         }
@@ -237,8 +241,11 @@ impl Bindings {
             let Some(object) = objects.get(object_type) else {
                 return out;
             };
+            let owner = norn_ir::ObjectTypeName(object_type.to_owned());
             for (link, decl) in at(object, "/links").as_object().into_iter().flatten() {
-                if let Some(target) = at(decl, "/target").as_str() {
+                if !rules.is_sealed_link(&owner, link)
+                    && let Some(target) = at(decl, "/target").as_str()
+                {
                     out.push((link.clone(), target.to_owned()));
                 }
             }
