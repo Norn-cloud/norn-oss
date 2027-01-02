@@ -138,11 +138,15 @@ const fn grade(sight: &MainSight) -> Sight {
 
 fn told(answer: &ForkAnswer, name: &str) -> MainSight {
     match answer.sources.get(name) {
-        None | Some(MainSight::Nothing) if answer.every_type => MainSight::Whole {
-            removed: BTreeSet::new(),
-            behind: false,
-            marked: BTreeSet::new(),
-        },
+        None | Some(MainSight::Nothing)
+            if answer.every_type && !crate::fork_access::is_own_record(name) =>
+        {
+            MainSight::Whole {
+                removed: BTreeSet::new(),
+                behind: false,
+                marked: BTreeSet::new(),
+            }
+        }
         None => MainSight::Nothing,
         Some(sight) => sight.clone(),
     }

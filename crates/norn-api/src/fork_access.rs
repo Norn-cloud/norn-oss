@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::{HostReader, LedgerHead, MAIN_WORLD, engine::SqlEngine};
 use norn_ir::RuntimeObject;
-use norn_kernel::FactKey;
+use norn_kernel::{FactKey, KernelRecordKind};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -136,6 +136,12 @@ impl ForkQuestion {
     }
 }
 
+pub(crate) fn is_own_record(name: &str) -> bool {
+    KernelRecordKind::ALL
+        .iter()
+        .any(|kind| kind.as_str() == name)
+}
+
 fn too_many() -> Refusal {
     Refusal::new(
         http::StatusCode::PAYLOAD_TOO_LARGE,
@@ -257,7 +263,9 @@ impl<E: SqlEngine> Main<'_, E> {
             Ok(reader
                 .model()
                 .object_types()
-                .map(|kind| kind.name.as_str().to_owned())
+                .map(|kind| kind.name.as_str())
+                .filter(|kind| !is_own_record(kind))
+                .map(str::to_owned)
                 .collect())
         })?;
         for kind in kinds {

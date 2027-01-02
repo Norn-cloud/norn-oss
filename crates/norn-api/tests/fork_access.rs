@@ -170,7 +170,8 @@ fn a_person_works_in_a_fork_as_in_main_and_main_keeps_its_own() -> Result<(), Fa
     )?;
     forked(&stored, &copied)?;
     let (main, fork) = (opened(&stored, &[])?, opened(&copied, &[])?);
-    let save = json!({"ids": {"order": "f1"}, "input": {"note": "only here"}, "idempotencyKey": "k"});
+    let save =
+        json!({"ids": {"order": "f1"}, "input": {"note": "only here"}, "idempotencyKey": "k"});
     let orders = "/v1/objects/bench.Order";
     let steps = [
         ("GET", format!("{orders}/o2"), Value::Null),
@@ -178,13 +179,15 @@ fn a_person_works_in_a_fork_as_in_main_and_main_keeps_its_own() -> Result<(), Fa
         ("GET", format!("{orders}/f1"), Value::Null),
         ("GET", orders.to_owned(), Value::Null),
     ];
-    for (method, path, body) in &steps {
+    norn_testkit::finite::check_oracle(0..steps.len(), |step| -> Result<(), Failure> {
+        let (method, path, body) = &steps[step];
         let request = asked(method, path, "", body);
         let (status, told) = through(&main, &fork, "member+clerk", &request);
         assert_eq!(status, 200, "{method} {path}: {told}");
         let (status, told) = through(&main, &fork, "visitor", &request);
         assert_eq!(status, 403, "{method} {path} for a visitor: {told}");
-    }
+        Ok(())
+    })?;
     let clerk = LocalActor::new("clerk@demo", vec!["member".to_owned(), "clerk".to_owned()]);
     let home = main.dispatch(
         &asked("GET", &format!("{orders}/f1"), "", &Value::Null),
@@ -213,7 +216,7 @@ fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
     )?;
     forked(&stored, &copied)?;
     installed_as_given(&copied, &opened_up(documents()?), 20)?;
-    for stage in 0..4_u8 {
+    norn_testkit::finite::check_oracle(0..4_u8, |stage| -> Result<(), Failure> {
         match stage {
             1 => changed(&stored, 30, vec![vault("v1", "changed", 801)])?,
             2 => changed(
@@ -255,6 +258,116 @@ fn a_fork_never_shows_more_than_main_allows_now() -> Result<(), Failure> {
                 }
             }
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn definitions_tried_in_a_fork_reach_main_once_and_only_when_applied() -> Result<(), Failure> {
+    norn_testkit::finite::check_oracle([true, false], promoted)
+}
+
+fn promoted(lands: bool) -> Result<(), Failure> {
+    const FIXTURE: &str = include_str!("../../norn-cell-rivet/tests/fixtures/hosted_fork.json");
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("main.sqlite");
+    let copied = directory.path().join("fork.sqlite");
+    let order = put_row(
+        "bench.Order",
+        "o2",
+        [("note", "o2".into()), ("status", "open".into())],
+    );
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    filled(
+        &stored,
+        &serde_json::from_str::<Vec<Value>>(FIXTURE)?,
+        &writes(demo_scope().key(), time, vec![order]),
+    )?;
+    forked(&stored, &copied)?;
+    let (main, fork) = (opened(&stored, &[])?, opened(&copied, &[])?);
+    let wider: Vec<Value> =
+        serde_json::from_str(&FIXTURE.replace(r#"["clerk"]"#, r#"["clerk","visitor"]"#))?;
+    let desk: Vec<Value> = wider
+        .into_iter()
+        .filter(|document| document["artifactId"] == "bench.desk.policy")
+        .collect();
+    let (plan, apply, propose) = (
+        "/v1/cell/definitions:plan",
+        "/v1/cell/definitions:apply",
+        "/v1/cell/definitions:propose",
+    );
+    let (order, save) = (
+        asked("GET", "/v1/objects/bench.Order/o2", "", &Value::Null),
+        asked(
+            "POST",
+            "/v2/actions/bench.open",
+            "",
+            &json!({"ids": {"order": "f1"}, "input": {"note": "late"}, "idempotencyKey": "k"}),
+        ),
+    );
+    let in_fork = |role: &str, request: &HttpRequest| through(&main, &fork, role, request);
+    let planning = asked("POST", plan, "", &json!({"artifacts": desk}));
+    assert_eq!(in_fork("member+clerk", &planning).0, 403);
+    let (status, planned) = in_fork("admin+clerk", &planning);
+    assert_eq!(status, 200, "{planned}");
+    let body = json!({"artifacts": desk, "expectedVersion": planned["baseVersion"]});
+    let (status, tried) = in_fork("admin+clerk", &asked("POST", apply, "", &body));
+    assert_eq!(status, 200, "{tried}");
+    assert_eq!(in_fork("visitor", &order).0, 403);
+    let (status, told) = in_fork("admin+clerk", &order);
+    assert_eq!(status, 200, "{told}");
+
+    let person = |roles: &str| {
+        LocalActor::new(
+            format!("{roles}@demo"),
+            roles.split('+').map(str::to_owned).collect(),
+        )
+    };
+    let owner = person("admin+clerk");
+    let at_home = |who: &LocalActor, request: &HttpRequest| -> Result<(u16, Value), Failure> {
+        let answer = main.dispatch(request, Some(who));
+        Ok((answer.status, serde_json::from_str(&answer.body)?))
+    };
+    assert_eq!(at_home(&person("visitor"), &order)?.0, 403);
+    let proposal = asked(
+        "POST",
+        propose,
+        "",
+        &json!({"operation": "p1", "world": WORLD}),
+    );
+    let world = main.world_to_promote(&proposal, Some(&owner));
+    assert_eq!(
+        world.map_err(|error| format!("{error:?}"))?.as_deref(),
+        Some(WORLD)
+    );
+    let kept = main.keep_proposal(&proposal, Some(&owner));
+    assert_eq!(kept.map_err(|error| format!("{error:?}"))?.operation, "p1");
+    let settle = |held: Option<&str>| {
+        main.decision_for(WORLD, held)
+            .and_then(|decision| fork.settle_fork(held, &decision))
+            .map_err(|error| format!("{error:?}"))
+    };
+    let frozen = settle(None)?.ok_or("the fork was not held still")?;
+    assert_ne!(in_fork("admin+clerk", &save).0, 200);
+    let reviewed = main.review_fork(&proposal, Some(&owner), "p1", &frozen);
+    assert_eq!(reviewed.status, 200, "{}", reviewed.body);
+    let path = if lands {
+        apply
+    } else {
+        "/v1/cell/definitions:abort"
+    };
+    let decide = asked("POST", path, "", &json!({"operation": "p1"}));
+    let (status, decided) = at_home(&owner, &decide)?;
+    assert_eq!(status, 200, "{decided}");
+    let head = main.head_commit_seq();
+    if lands {
+        assert_eq!(at_home(&owner, &decide)?, (200, decided));
+        assert_eq!(main.head_commit_seq(), head);
     }
+    let (status, told) = at_home(&person("visitor"), &order)?;
+    assert_eq!(status == 200, lands, "{told}");
+    assert!(settle(Some("p1"))?.is_none());
+    let (status, told) = in_fork("admin+clerk", &save);
+    assert_eq!(status, 200, "{told}");
     Ok(())
 }

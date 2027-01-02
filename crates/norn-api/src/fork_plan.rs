@@ -280,11 +280,11 @@ fn roots<E: SqlEngine>(
 }
 
 fn own_records(plan: &Plan) -> BTreeSet<&'static str> {
-    let saves = matches!(plan.question.operation, ForkOperation::Act { .. });
+    let writes = plan.question.operation != ForkOperation::Read;
     KernelRecordKind::ALL
         .iter()
         .map(|kind| kind.as_str())
-        .filter(|kind| saves && !plan.reading.asked.contains(*kind))
+        .filter(|kind| writes && !plan.reading.asked.contains(*kind))
         .collect()
 }
 
@@ -350,7 +350,14 @@ impl<E: SqlEngine> CellRuntime<E> {
                 .collect();
             let (asked, named) = match &asks {
                 Asks::Nothing => (BTreeSet::new(), None),
-                Asks::Every => (types.clone(), None),
+                Asks::Every => (
+                    types
+                        .iter()
+                        .filter(|name| !crate::fork_access::is_own_record(name))
+                        .cloned()
+                        .collect(),
+                    None,
+                ),
                 Asks::Listed(object_type, _) => (BTreeSet::from([object_type.clone()]), None),
                 Asks::One(object_type, id) => (
                     BTreeSet::from([object_type.clone()]),
@@ -461,10 +468,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             let planned =
                 (question.operation != ForkOperation::Define).then(|| roots(&reader, usable));
             let names = reader.type_names().map_err(Refusal::host)?;
-            (
-                Arc::new(names.without(&own_records(&plan))),
-                planned,
-            )
+            (Arc::new(names.without(&own_records(&plan))), planned)
         };
         let (response, watched) = norn_cell::fork_reads::watching(names, planned, || {
             with_view(view, || self.dispatch(request, actor))
