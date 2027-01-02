@@ -280,3 +280,32 @@ impl<E: SqlEngine> HostReader<'_, E> {
         crate::promotion::kept_set(self.conn, EDGES)
     }
 }
+
+#[cfg(all(test, feature = "native", not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::{HostStore, Model};
+
+    #[test]
+    fn what_a_ledger_posting_writes_comes_from_every_source() -> Result<(), CellError> {
+        norn_testkit::finite::check_oracle(0..8_u8, |case| -> Result<(), CellError> {
+            let (counts, planned, whole) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+            let store = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
+            let may_read = planned.then(|| {
+                let every = whole.then(|| EVERY_SOURCE.to_owned());
+                every.into_iter().collect()
+            });
+            let moved = ["stock.Move".to_owned()];
+            let (kept, watched) = watching(Arc::default(), may_read, || {
+                keep_edges(&store.conn, &moved, counts)
+            });
+            let refused = counts && planned && !whole;
+            assert_eq!(watched.uncovered, refused);
+            assert_eq!(kept.is_err(), refused);
+            let edges: BTreeSet<(String, String)> = crate::promotion::kept_set(&store.conn, EDGES)?;
+            let from_every = edges.contains(&("stock.Move".to_owned(), EVERY_SOURCE.to_owned()));
+            assert_eq!(from_every, counts && !refused);
+            Ok(())
+        })
+    }
+}
