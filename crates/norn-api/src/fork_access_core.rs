@@ -195,10 +195,6 @@ fn marks_node(marks: &[bool], node: usize) -> bool {
 }
 
 #[must_use]
-#[cfg_attr(
-    not(verus_keep_ghost),
-    expect(clippy::indexing_slicing, reason = "the proof bounds every index")
-)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == closes(asked@, edges@, marked@, whole@),
     r ==> forall|node: usize| #[trigger] feeds(asked@, edges@, node) ==> marked_at(whole@, node),
@@ -217,8 +213,9 @@ pub(crate) fn sources_are_whole(
         decreases asked@.len() - at,
     ))]
     while at < asked.len() {
-        if !marks_node(marked, asked[at]) {
-            return false;
+        match asked.get(at) {
+            Some(node) if marks_node(marked, *node) => {}
+            _ => return false,
         }
         at = at.saturating_add(1);
     }
@@ -231,9 +228,9 @@ pub(crate) fn sources_are_whole(
         decreases edges@.len() - at,
     ))]
     while at < edges.len() {
-        let (target, source) = edges[at];
-        if marks_node(marked, target) && !marks_node(marked, source) {
-            return false;
+        match edges.get(at) {
+            Some(edge) if !marks_node(marked, edge.0) || marks_node(marked, edge.1) => {}
+            _ => return false,
         }
         at = at.saturating_add(1);
     }

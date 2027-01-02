@@ -24,6 +24,8 @@ use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::{HostSnapshot, LabelRefusal};
 use vacant::Vacant;
 
+#[path = "v2_agg_rev.rs"]
+mod agg_rev;
 #[path = "v2_authority.rs"]
 mod authority;
 #[path = "v2_change.rs"]
@@ -655,7 +657,7 @@ where
             || receipt_binding == Some(row.name.as_str())
     };
     let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
-    let mut link_writes = produced_links(&*host, policy, &bound)?;
+    let mut link_writes = produced_links(&*host, catalog, policy, &bound)?;
     let view = View {
         host: &*host,
         policy,
@@ -702,12 +704,26 @@ where
             });
     }
     admitted_clauses.register_receipt_writes(&mut action_writes);
-    let links = shape(raw, &bound, policy)?;
-    let flow = (&action_writes, &links);
     let link_sources = admitted_clauses.link_sources();
+    agg_rev::check_catalog_consistency(catalog, policy)?;
+    let kernel_effects = agg_rev::register_kernel_writes(
+        catalog,
+        policy,
+        labels,
+        decl.reverses.as_ref(),
+        &bound,
+        &link_sources,
+        &mut action_writes,
+    );
+    let links = shape(raw, &bound, catalog, policy)?;
+    let flow = (&action_writes, &links);
     let governed: Vec<_> = bound
         .iter()
-        .filter(|row| writes_fact(row) || BTreeSet::contains(&link_sources, row.name.as_str()))
+        .filter(|row| {
+            writes_fact(row)
+                || BTreeSet::contains(&link_sources, row.name.as_str())
+                || kernel_effects.governed_bindings.contains(row.name.as_str())
+        })
         .collect();
     let (governing, framed, mut compared) = produced.governing_paths(catalog, &governed, flow)?;
     let mut snapshot = Snapshot::default();
@@ -751,7 +767,11 @@ where
         .iter()
         .filter(|row| row.state.exists())
         .filter(|row| {
-            BTreeSet::contains(&link_sources, row.name.as_str()) || owned.owns_rows(&row.name)
+            BTreeSet::contains(&link_sources, row.name.as_str())
+                || owned.owns_rows(&row.name)
+                || !catalog
+                    .reversals_for_parent(&row.key.object_type)
+                    .is_empty()
         })
         .collect();
     let mut deciding = Vec::new();
@@ -766,14 +786,24 @@ where
     }) {
         return Err(invalid("$owned_rows"));
     }
+    if owned
+        .others()
+        .iter()
+        .any(|row| catalog.is_kernel_active_type(&row.key.object_type))
+    {
+        return Err(invalid("$owned_rows"));
+    }
     if decl
         .decision_basis
         .is_some_and(norn_ir::v2::decision::DecisionBasis::is_count)
-        && !owned.rows.is_empty()
+        && (!owned.rows.is_empty() || kernel_effects.active)
     {
         return Err(denied(String::new()));
     }
     if let Some(l_out) = outcome_label {
+        if kernel_effects.active {
+            return Err(denied(String::new()));
+        }
         confidential::check_runtime_effects(
             (decl, raw),
             clauses,
@@ -835,6 +865,13 @@ where
         &constrained,
     )?;
     owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
+    let kernel_targets = agg_rev::summarize_kernel_writes(
+        &kernel_effects,
+        policy,
+        labels,
+        &mut summaries.main,
+        &mut sinks,
+    );
     if let Some(admission) = review {
         admission.attach(&mut snapshot, &mut summaries.main, labels)?;
     }
@@ -849,7 +886,10 @@ where
         let mut marked = BTreeSet::new();
         for (write, rule) in decl.writes.iter().zip(writes) {
             let field = (write.binding.clone(), write.property.as_str().to_owned());
-            if view.reads_unmarked(labels, rule, &at) {
+            if view
+                .reads_unmarked(labels, rule, &at)
+                .map_err(super::host_failure)?
+            {
                 unmarked.insert(field);
             } else {
                 marked.insert(field);
@@ -986,6 +1026,13 @@ where
                 grouped.push((row.key.clone(), vec![row]));
             }
         }
+        agg_rev::seed_produced_kernel_fields(
+            catalog,
+            decl.reverses.as_ref(),
+            &bound,
+            &mut pending,
+            &mut written_props,
+        )?;
         for (key, rows) in grouped {
             let Some(first) = rows.first().copied() else {
                 continue;
@@ -1038,6 +1085,34 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
+        let mut touched_rows: BTreeSet<FactKey> = BTreeSet::new();
+        let staged_kernel_links = {
+            let mut stage_state = agg_rev::StageState {
+                pending: &mut pending,
+                written_props: &mut written_props,
+                fact_writes: &mut fact_writes,
+                link_writes: &mut link_writes,
+                touched_rows: &mut touched_rows,
+            };
+            let staged_links = agg_rev::stage_reversals(
+                &*host,
+                catalog,
+                policy,
+                decl.reverses.as_ref(),
+                &bound,
+                &log,
+                &mut stage_state,
+            )?;
+            agg_rev::stage_derived_aggregates(
+                &*host,
+                catalog,
+                policy,
+                &bound,
+                &log,
+                &mut stage_state,
+            )?;
+            staged_links
+        };
         for row in &may_relink {
             if owned.owns_rows(&row.name)
                 || link_writes.iter().any(|link| link.key.source == row.key)
@@ -1045,6 +1120,20 @@ where
                 change::check_relinked(catalog, row)?;
             }
         }
+        for row_key in &touched_rows {
+            if let Some(after_vals) = pending.get(row_key) {
+                for row in bound.iter().filter(|b| b.key == *row_key) {
+                    gate.judged(row);
+                    gate.check(
+                        &row.name,
+                        &row.key,
+                        Some(&authorized(row, after_vals, &events)),
+                    )?;
+                }
+            }
+        }
+        let mut framed = framed;
+        framed.retain(|(key, _)| !touched_rows.contains(key));
         policy.check_fields(catalog, &pending, |key, id, value| {
             let unwritten = !owned.rows.iter().any(|row| row.key == *key)
                 && written_props
@@ -1089,7 +1178,7 @@ where
             links: &link_writes,
             ..view
         };
-        if !link_sources.is_empty() {
+        if !link_sources.is_empty() || staged_kernel_links {
             let read = (bound.as_slice(), governing.as_slice());
             after.post_link_reads(catalog, read, &mut snapshot, &mut summaries.main)?;
             plan(&[], &snapshot, &summaries.main)?;
@@ -1214,6 +1303,7 @@ where
         .map(|row| row.key.clone())
         .collect();
     targets.extend(series_targets);
+    targets.extend(kernel_targets);
     let proof = if commit.consumes.is_some() {
         None
     } else {

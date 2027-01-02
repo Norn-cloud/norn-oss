@@ -591,7 +591,7 @@ impl<E: SqlEngine> HostStore<E> {
         inputs_hold(&self.conn, &self.read(), review, || Ok(dates))
     }
 
-    #[doc = "`pub fn review_change(&self, operation: &str, submission: Option<String>, found: Findings) -> Result<Change, CellError>`\n\n# Errors\n\n`Result<Change, CellError>`"]
+    #[doc = "`pub fn review_change(&self, operation: &str, submission: Option<String>, mut found: Findings) -> Result<Change, CellError>`\n\n# Errors\n\n`Result<Change, CellError>`"]
     pub fn review_change(
         &self,
         operation: &str,

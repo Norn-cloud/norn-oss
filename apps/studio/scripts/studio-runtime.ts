@@ -16,6 +16,8 @@ import { scopedPath } from "../exact/installed.ts"
 import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
+import { changeRequest } from "./studio-approval.ts"
+import { forkRequest } from "./studio-fork.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
 import { cellRefusal } from "./studio-release-refusal.ts"
@@ -81,6 +83,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       return plan
     }
   }
+
+  const changes=(session:StudioSession)=>changeRequest(step=>origin+"/v1/cell/definitions:"+step+"?"+query,()=>"Bearer "+sign(session))
 
   try { await store.recover() }
   catch (error) { store.close(); throw error }
@@ -261,9 +265,11 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
-    const test=testSession(session,current), admitted=native(origin,session)
+    const test=testSession(session,current), admitted=native(origin,session), request=changes(session)
+    if (param("section")==="releases" && editor.publish) await store.approvals.refresh(request)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
-    const view = studioEditor({dir,editor,people,store,current,test,native:admitted,financePolicy:store.financePolicy},
+    const view = studioEditor({dir,editor,people,store,current,test,native:admitted,request,
+      fork:forkRequest(step=>origin+"/v1/cell/"+step+"?"+query,()=>"Bearer "+sign(session)),financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
     let command

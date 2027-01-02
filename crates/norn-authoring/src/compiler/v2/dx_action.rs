@@ -22,7 +22,7 @@ use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, 
 use super::used::used_parts;
 use crate::compiler::types::CompileError;
 
-const ACTION_MEMBERS: [&str; 19] = [
+const ACTION_MEMBERS: [&str; 20] = [
     "id",
     "review",
     "decisionBasis",
@@ -42,6 +42,7 @@ const ACTION_MEMBERS: [&str; 19] = [
     "confidentialOutcome",
     "global",
     "preflightOnly",
+    "reverses",
 ];
 const MODES: [(&str, BindingMode); 3] = [
     ("consumes", BindingMode::Consume),
@@ -162,6 +163,12 @@ pub(super) fn action(
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
     let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
     let confidential_outcome = parse_confidential_outcome(scope, registry, &record)?;
+    let reverses = super::dx_agg_rev::parse_action_reverses(
+        scope,
+        registry,
+        &bindings,
+        record.get("reverses"),
+    )?;
     let contract = ActionContractV2 {
         action_id: action_id.clone(),
         action_version: ActionVersionV2::V2,
@@ -232,6 +239,7 @@ pub(super) fn action(
         decision_basis,
         count_binding,
         authority,
+        reverses,
         prose: None,
     };
     if decl.authority.is_some() {
@@ -692,6 +700,15 @@ fn targets(
                 ));
             }
             if let Some(declared) = decl.and_then(|decl| decl.properties.get(property)) {
+                if declared.sealed_kernel {
+                    return Err(write_error(
+                        at,
+                        format!(
+                            "{property:?} on {} is maintained by the kernel and cannot be written directly",
+                            resource.object_type.0
+                        ),
+                    ));
+                }
                 if declared.snapshot.is_some() {
                     return Err(write_error(
                         at,
@@ -722,6 +739,15 @@ fn targets(
                     ),
                 ));
             };
+            if link.sealed_kernel {
+                return Err(write_error(
+                    at,
+                    format!(
+                        "{property:?} on {} is maintained by the kernel and cannot be written directly",
+                        resource.object_type.0
+                    ),
+                ));
+            }
             if link.cardinality.to != norn_ir::Multiplicity::One {
                 return Err(write_error(
                     at,

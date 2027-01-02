@@ -48,6 +48,8 @@ fn model() -> Outcome<Model> {
         law_artifacts: Vec::new(),
         setting_artifacts: Vec::new(),
         membership: None,
+        derived_aggregates: Vec::new(),
+        reversals: Vec::new(),
     };
     let stated = StatedMarkings::of_artifacts(&[])?;
     Ok(Model::from_snapshot(&snapshot, &stated)?)

@@ -17,7 +17,7 @@ use crate::query_support::governed::commit_owned;
 
 const KEY: &str = "once";
 const UNCONFIRMED: &str = "action.save_unconfirmed";
-const STEPS: u32 = 4096;
+pub(crate) const STEPS: u32 = 4096;
 const AMOUNTS: [i64; 2] = [3, 900];
 const CALLS: &str = "\"o:norn.ActionCall\"";
 
@@ -155,6 +155,21 @@ fn renamed(record: Record) -> CommitBatch {
     };
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     writes(demo_scope().key(), time, vec![row])
+}
+
+impl Faults {
+    pub(crate) fn fail_at(&self, step: u32, busy: bool) {
+        self.busy.set(busy);
+        self.call.set(Some(step));
+    }
+
+    pub(crate) fn fail_save_at(&self, step: u32) {
+        self.commit.set(Some(step));
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.call.take().is_none() && self.commit.take().is_none()
+    }
 }
 
 pub(crate) struct Faulty {

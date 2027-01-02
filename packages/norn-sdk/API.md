@@ -157,7 +157,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`clientRefusal`](../../tools/norn-ts/src/client/wire.ts#L81) | Variable | — |
 | [`compareCapabilities`](../../tools/norn-ts/src/client/impact.ts#L192) | Function | — |
 | [`compareImpact`](../../tools/norn-ts/src/client/impact.ts#L151) | Function | `` ImpactEvidence `` |
-| [`components`](src/generated/norn-api.ts#L377) | Interface | — |
+| [`components`](src/generated/norn-api.ts#L485) | Interface | — |
 | [`computeOutputManifestDigest`](src/perform.ts#L201) | Function | `` Promise<Digest> `` |
 | [`confirmedFacts`](../../tools/norn-ts/src/client/review.ts#L63) | Function | — |
 | [`createCompositeTelemetrySink`](src/telemetry.ts#L92) | Function | `` TelemetrySink `` |
@@ -192,7 +192,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`parseDate`](../../tools/norn-ts/src/client/index.ts#L63) | Variable | — |
 | [`parseDecimal`](../../tools/norn-ts/src/client/index.ts#L61) | Variable | — |
 | [`parseExactJson`](src/exact-json.ts#L10) | Function | `` ExactJson \| undefined `` |
-| [`paths`](src/generated/norn-api.ts#L187) | Interface | — |
+| [`paths`](src/generated/norn-api.ts#L229) | Interface | — |
 | [`readJson`](src/exact-json.ts#L16) | Function | `` Json<N> \| undefined `` |
 | [`recordCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L19) | Function | `` Promise<ForecastHistoryReport> `` |
 | [`revealed`](../../tools/norn-ts/src/v2/hooks.ts#L60) | Variable | — |
@@ -306,8 +306,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | Export | Declaration | Contract |
 | --- | --- | --- |
 | [`Schemas`](src/schema.ts#L3) | TypeAlias | `` components["schemas"] `` |
-| [`components`](src/generated/norn-api.ts#L377) | Interface | — |
-| [`paths`](src/generated/norn-api.ts#L187) | Interface | — |
+| [`components`](src/generated/norn-api.ts#L485) | Interface | — |
+| [`paths`](src/generated/norn-api.ts#L229) | Interface | — |
 
 ## `@norn/sdk/legacy`
 

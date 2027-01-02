@@ -291,6 +291,8 @@ impl Stated {
                 law_artifacts: Vec::new(),
                 setting_artifacts: from_value(json!(settings))?,
                 membership: None,
+                derived_aggregates: Vec::new(),
+                reversals: Vec::new(),
             },
             &StatedMarkings::of_artifacts(&artifacts)?,
         )?;
