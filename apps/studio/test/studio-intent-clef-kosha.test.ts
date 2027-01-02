@@ -86,7 +86,7 @@ test("pinned signed search sends only query data and orders disclosed current ve
   expect(requests).toEqual([])
   expect((await picker.resolve())?.matches).toEqual([rows[1]!,rows[0]!])
   expect(requests).toEqual([["/api/host/v2/search/query?orgId=org&environmentId=dev","POST","current",{text:"river 5000"}]])
-  expect(wire).toEqual([{by_meaning:true,query:{mode:"hybrid_rrf",text:"river 5000",substring:"river 5000",
+  expect(wire).toEqual([{by_meaning:false,query:{mode:"hybrid_rrf",text:"river 5000",substring:"river 5000",
     filters:[],top_k:24,include_snippets:false,fix_typos:true}}])
 })
 
@@ -97,6 +97,13 @@ test("records found only by meaning stay apart, listed, current and without an a
   const close = [hit("other.Entry","east"),hit("notes.Entry","west"),hit("notes.Entry","east",1),hit("notes.Entry","gone")]
   expect(await rankedDirectory(rows,"late deliveries",answer(close))).toEqual({matches:[],related:[rows[1]!]})
   expect(await rankedDirectory(rows,"river",answer(close))).toEqual({matches:rows})
+  const asked:unknown[] = []
+  const filling:Send = async (_,init) => searchDirectory(bytes(init),async body => {
+    asked.push(JSON.parse(body).by_meaning)
+    return Response.json({hits:[],total_hits:0,meaning:"catching_up"})
+  },() => true,current)
+  expect(await rankedDirectory(rows,"late deliveries",filling,undefined,true)).toEqual({matches:[],waiting:true})
+  expect(asked).toEqual([true])
   expect(await rankedDirectory(rows,"late deliveries",answer(Array(6).fill(close[1])))).toEqual({matches:[]})
 })
 
@@ -276,7 +283,7 @@ test("Work reads only the installed aggregate and surfaces stale, unavailable, a
     return response
   }
   const query = (text:string) => workDirectory(send,[adapter],page.id,active.pin,text,true)
-  expect(await query("Compare volume")).toEqual({matches:[],related:[],prompt:"count 9007199254740993"})
+  expect(await query("Compare volume")).toEqual({matches:[],related:[],waiting:false,prompt:"count 9007199254740993"})
   expect(paths).toEqual(["GET /api/host/v1/views/notes.Volume?orgId=org&environmentId=dev"])
   expect((await query("sum missing")).prompt).toBe("Report unavailable")
   expect(paths).toHaveLength(1)

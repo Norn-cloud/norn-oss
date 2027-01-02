@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ const MOST_RELATED: usize = 5;
 const ASKED_TOGETHER: usize = 4;
 const READ_TOGETHER: usize = 1_024;
 const SAVED_TOGETHER: usize = 256;
-const MOST_TRIES: u8 = 3;
+const MOST_TOGETHER: usize = 4_096;
 const QUERY_WAITS: Duration = Duration::from_millis(300);
 const RECORD_WAITS: Duration = Duration::from_secs(20);
 const SHORTEST_REST: Duration = Duration::from_secs(5);
@@ -78,6 +79,7 @@ pub(crate) struct Meanings {
     table: Mutex<Option<Arc<Table>>>,
     filled: Mutex<Option<String>>,
     rest: Mutex<Rest>,
+    failed: Mutex<BTreeMap<Key, u32>>,
 }
 
 fn text_of(fields: &StoredDocFields) -> Option<String> {
@@ -189,6 +191,22 @@ impl Meanings {
         rest.until = Instant::now().checked_add(pause.min(LONGEST_REST));
     }
 
+    fn failures(&self, key: &Key) -> u32 {
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.get(key).copied().unwrap_or_default()
+    }
+
+    fn fails(&self, key: Key) {
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let failures = failed.entry(key).or_default();
+        *failures = failures.saturating_add(1);
+    }
+
+    fn forget(&self, still: &BTreeSet<Key>, made: &Vectors) {
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.retain(|key, _| still.contains(key) && !made.contains_key(key));
+    }
+
     fn is_filled(&self, manifest: &str) -> bool {
         let filled = self.filled.lock().unwrap_or_else(PoisonError::into_inner);
         filled.as_deref() == Some(manifest)
@@ -202,7 +220,19 @@ impl Meanings {
 
 struct Wanted {
     live: BTreeSet<Key>,
-    missing: BTreeMap<Key, String>,
+    missing: BTreeMap<(u32, Key), String>,
+}
+
+async fn settled(endpoint: &MeaningEndpoint, text: &str) -> Result<Option<Arc<[i16]>>, NoVector> {
+    match endpoint.record(text, RECORD_WAITS).await {
+        Err(NoVector::Refused) => {}
+        answer => return answer.map(|vector| Some(vector.into())),
+    }
+    endpoint.record("ready", RECORD_WAITS).await?;
+    match endpoint.record(text, RECORD_WAITS).await {
+        Err(NoVector::Refused) => Ok(None),
+        answer => answer.map(|vector| Some(vector.into())),
+    }
 }
 
 impl SearchActorService {
@@ -322,8 +352,12 @@ impl SearchActorService {
                     continue;
                 };
                 let key = key_of(endpoint.pin(), name, &text);
-                if !table.vectors.contains_key(&key) && wanted.missing.len() < most {
-                    wanted.missing.insert(key, text);
+                if !table.vectors.contains_key(&key) {
+                    let failures = self.meanings.failures(&key);
+                    wanted.missing.insert((failures, key), text);
+                    if wanted.missing.len() > most {
+                        wanted.missing.pop_last();
+                    }
                 }
                 wanted.live.insert(key);
             }
@@ -345,10 +379,10 @@ impl SearchActorService {
     }
 
     async fn fill_from(&self, endpoint: &MeaningEndpoint) -> Result<(), SearchError> {
-        let mut tries: BTreeMap<Key, u8> = BTreeMap::new();
         loop {
             let table = self.meaning_table(endpoint).await?;
-            let most = SAVED_TOGETHER.max(table.vectors.len().div_ceil(4));
+            let most = table.vectors.len().div_ceil(4);
+            let most = most.clamp(SAVED_TOGETHER, MOST_TOGETHER);
             let Some((manifest, wanted)) = self.wanted(endpoint, &table, most).await? else {
                 return Ok(());
             };
@@ -367,11 +401,14 @@ impl SearchActorService {
                 .collect();
             let kept = vectors.len();
             let complete = wanted.missing.is_empty();
-            let asked = self
-                .ask_for(endpoint, wanted.missing, &mut tries, &mut vectors)
-                .await;
+            let asked = self.ask_for(endpoint, wanted.missing, &mut vectors).await;
+            self.meanings.forget(&wanted.live, &vectors);
+            let progress = vectors.len() > kept;
             if vectors.len() != kept || kept != table.vectors.len() {
                 self.save_meanings(endpoint, &table, vectors).await?;
+            }
+            if progress {
+                self.meanings.worked(true);
             }
             asked?;
             if complete {
@@ -385,33 +422,35 @@ impl SearchActorService {
     async fn ask_for(
         &self,
         endpoint: &MeaningEndpoint,
-        missing: BTreeMap<Key, String>,
-        tries: &mut BTreeMap<Key, u8>,
+        missing: BTreeMap<(u32, Key), String>,
         vectors: &mut Vectors,
     ) -> Result<(), SearchError> {
+        let again = missing.keys().all(|(failures, _)| *failures > 0);
+        let together = if again { 1 } else { ASKED_TOGETHER };
+        let stopped = AtomicBool::new(false);
         let mut asked = futures_util::stream::iter(missing)
-            .map(|(key, text)| async move { (key, endpoint.record(&text, RECORD_WAITS).await) })
-            .buffer_unordered(ASKED_TOGETHER);
+            .filter(|((failures, _), _)| std::future::ready(again || *failures == 0))
+            .take_while(|_| std::future::ready(!stopped.load(Ordering::Relaxed)))
+            .map(|((_, key), text)| async move { (key, settled(endpoint, &text).await) })
+            .buffer_unordered(together);
+        let mut trouble = None;
         while let Some((key, answer)) = asked.next().await {
-            let failed = match answer {
+            match answer {
                 Ok(vector) => {
-                    vectors.insert(key, Some(vector.into()));
-                    continue;
+                    vectors.insert(key, vector);
                 }
-                Err(failed) => failed,
-            };
-            if let Err(why) = endpoint.record("ready", RECORD_WAITS).await {
-                return Err(SearchError::Storage(format!(
-                    "the embeddings endpoint: {why}"
-                )));
-            }
-            let failures = tries.entry(key).or_default();
-            *failures = failures.saturating_add(1);
-            if matches!(failed, NoVector::Refused) || *failures >= MOST_TRIES {
-                vectors.insert(key, None);
+                Err(why) => {
+                    stopped.store(true, Ordering::Relaxed);
+                    self.meanings.fails(key);
+                    trouble = Some(why);
+                }
             }
         }
-        Ok(())
+        trouble.map_or(Ok(()), |why| {
+            Err(SearchError::Storage(format!(
+                "the embeddings endpoint: {why}"
+            )))
+        })
     }
 
     async fn save_meanings(

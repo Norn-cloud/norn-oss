@@ -80,7 +80,7 @@ export async function searchDirectory(bytes: Uint8Array, send: (body: string) =>
   const request = await new Response(new TextDecoder().decode(bytes)).json().catch(() => null)
   const text = request?.text
   if (typeof text !== "string" || !text.trim() || text.length > 200) return new Response(null, {status:400})
-  const response = await send(JSON.stringify({by_meaning:true,query:{
+  const response = await send(JSON.stringify({by_meaning:request.related === true,query:{
     mode:"hybrid_rrf", text, substring:text.length >= 3 ? text : null, filters:[], top_k:24, include_snippets:false, fix_typos:true,
   }})).catch(() => null)
   if (!response?.ok) return new Response(null, {status:response?.status ?? 503})
@@ -113,7 +113,7 @@ export async function searchDirectory(bytes: Uint8Array, send: (body: string) =>
   }))
   const admitted = fixes.length > 0 && inScope.every(Boolean)
   if (!await current()) return new Response(null, {status:409})
-  return Response.json({hits, ...(related.length ? {related} : {}), ...(admitted ? {corrections:fixes} : {})}, {headers:{"cache-control":"no-store"}})
+  return Response.json({hits, ...(related.length ? {related} : {}), ...(result.meaning === "catching_up" ? {waiting:true} : {}), ...(admitted ? {corrections:fixes} : {})}, {headers:{"cache-control":"no-store"}})
 }
 
 function record(input:unknown): input is Record<string,unknown> {

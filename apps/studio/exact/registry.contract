@@ -403,6 +403,7 @@ shape StreamHit
 shape StreamDirectory
   matches: StreamHit[]
   related: StreamHit[]
+  waiting: bool
   prompt: string
 
 component RecordQuickFind
@@ -416,18 +417,25 @@ component RecordQuickFind
   state query = ""
   state selected = ""
   state version = 0
+  state rereads = 0
   mutation fresh as shape StreamDirectory then checkSelection
   action search
     query = railQuery
   action clearSelection
     selected = ""
     query = ""
+    rereads = 0
     fresh = none
   task invalidate when true key=(pin + ":" + page + ":" + railQuery)
     change(clearSelection)
   task find when railQuery.trim() != "" and railQuery.length <= 200 key=railQuery
     after(180, search)
   resource records = workDirectory(page, pin, query, false) when query != "" and query == railQuery as shape StreamDirectory else empty()
+  action reread
+    rereads = rereads + 1
+    refresh records
+  task catchUp when query != "" and query == railQuery and rereads < 5 and current(records) and !failed(records) and records.waiting and !pending(fresh)
+    every(4000, reread)
   action choose(id: string, value: number)
     if current(records) and !pending(fresh) and railQuery == query
       selected = id

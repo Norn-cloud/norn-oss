@@ -27,7 +27,7 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
   if (compose && analyticalIntent(text)) {
     const report = await routeIntent(binding,parseIntent(text,[]),[],[],signal)
     await work.check()
-    return {matches:[],related:[],prompt:report.prompt ?? "Report unavailable"}
+    return {matches:[],related:[],waiting:false,prompt:report.prompt ?? "Report unavailable"}
   }
   const list = await work.adapter.load(work.context)
   if (work.incomplete) throw Error("Directory incomplete")
@@ -43,7 +43,7 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
   })
   const admitted = [...actions.values()]
   const draft = parseIntent(text,admitted)
-  const listed = compose ? undefined : await rankedDirectory(rows,text,active.searchEnabled ? request : undefined)
+  const listed = compose ? undefined : await rankedDirectory(rows,text,active.searchEnabled ? request : undefined,undefined,true)
   const result = listed ?? await routeIntent(binding,draft,admitted,rows,signal,attachment)
   const hits = result.matches
   const preview = previewMatches(draft,hits)
@@ -58,7 +58,7 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
   }))
   const related = (listed?.related ?? []).map(({id,title,subtitle,version}) => ({id,title,subtitle,version,step:"",label:"",stamp:""}))
   await work.check()
-  return {matches, related, prompt:result.prompt ?? (compose ? preview.prompt : "")}
+  return {matches, related, waiting:listed?.waiting === true, prompt:result.prompt ?? (compose ? preview.prompt : "")}
 }
 
 export async function workStream(send:Send, adapters:readonly WorkAdapter[], page:string, pin:string, record:string) {
