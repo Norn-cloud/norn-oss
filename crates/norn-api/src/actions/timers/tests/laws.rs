@@ -753,6 +753,96 @@ fn issue_as_clerk(runtime: &CellRuntime<NativeEngine>, pass: &str) -> Checked {
     with_actor(Some(&pass_issuer()), || issue(runtime.host(), pass, 0))
 }
 
+fn asked(
+    runtime: &CellRuntime<NativeEngine>,
+    path: &str,
+    actor: Option<&LocalActor>,
+) -> (u16, String) {
+    let scope = demo_scope();
+    let answer = runtime.dispatch(
+        &HttpRequest {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            query: format!(
+                "orgId={}&environmentId={}",
+                scope.org_id, scope.environment_id
+            ),
+            headers: BTreeMap::new(),
+            body: String::new(),
+        },
+        actor,
+    );
+    (answer.status, answer.body)
+}
+
+#[hegel::test(crate::hegel_cases(4))]
+fn a_timer_list_keeps_no_read_waiting_behind_a_save(tc: hegel::TestCase) {
+    let lists = tc.draw(crate::ints(4_usize, 8));
+    lists_beside_a_save(lists).unwrap();
+}
+
+fn lists_beside_a_save(lists: usize) -> Checked {
+    const LONGEST: Duration = Duration::from_secs(20);
+    const TIMERS: &str = "/v1/cell/timers";
+    const RECORD: &str = "/v1/objects/passes.DayPass/seen";
+    let (_dir, runtime) = runtime(&audited_documents()?)?;
+    let roles = ["clerk", "records_auditor"].map(str::to_owned);
+    let auditor = LocalActor::new("casey", roles.to_vec());
+    issue_as_clerk(&runtime, "seen")?;
+    let ask = |path: &str| asked(&runtime, path, Some(&auditor));
+    let during_a_save = |path: &'static str, waiting: usize| -> Outcome<_> {
+        let host = runtime.host();
+        let saving = host.cell().map_err(refused)?;
+        let started = std::sync::Barrier::new(waiting.saturating_add(1));
+        std::thread::scope(|scope| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let (ask, started) = (&ask, &started);
+            let lists: Vec<_> = (0..waiting)
+                .map(|_| {
+                    scope.spawn(move || {
+                        started.wait();
+                        ask(TIMERS)
+                    })
+                })
+                .collect();
+            started.wait();
+            let since = Instant::now();
+            let at_rest = || host.waiting.load(Ordering::Acquire) > 0 && host.reads_at_rest();
+            let mut rested = waiting == 0;
+            while !rested && since.elapsed() < LONGEST {
+                std::thread::sleep(Duration::from_millis(5));
+                rested = at_rest();
+            }
+            scope.spawn(move || tell.send(ask(path)));
+            let answer = told.recv_timeout(LONGEST);
+            drop(saving);
+            assert!(rested, "a list waits for a save with a read connection");
+            for list in lists {
+                let late = list.join().ok();
+                assert!(
+                    late.as_ref()
+                        .is_some_and(|late| late.0 == 200 && late.1.contains("passes.expire")),
+                    "{late:?}"
+                );
+            }
+            Ok(answer?)
+        })
+    };
+    let quiet = during_a_save(TIMERS, 0)?;
+    assert_eq!(quiet.0, 200, "{}", quiet.1);
+    assert_eq!(quiet, ask(TIMERS));
+    let record = ask(RECORD);
+    assert_eq!(record.0, 200, "{}", record.1);
+    let _now = runtime.advance_clock_to(FIRST_DUE + 1);
+    assert_eq!(during_a_save(RECORD, lists)?, record);
+    let late = ask(TIMERS);
+    assert!(
+        late.0 == 200 && late.1.contains("passes.expire"),
+        "{late:?}"
+    );
+    Ok(())
+}
+
 #[hegel::test(crate::hegel_cases(16))]
 fn only_an_auditor_learns_that_an_action_is_overdue(tc: hegel::TestCase) {
     let roles = tc.draw(gs::vecs(crate::ints(0_usize, 4)).max_size(5));
@@ -763,23 +853,7 @@ fn only_an_auditor_learns_that_an_action_is_overdue(tc: hegel::TestCase) {
 fn overdue_visibility(roles: &[usize], pending: u64) -> Checked {
     const ROLES: [&str; 5] = ["viewer", "member", "admin", "owner", "records_auditor"];
     let (_dir, runtime) = runtime(&audited_documents()?)?;
-    let get = |path: &str, actor: Option<&LocalActor>| {
-        let scope = demo_scope();
-        let answer = runtime.dispatch(
-            &HttpRequest {
-                method: "GET".to_owned(),
-                path: path.to_owned(),
-                query: format!(
-                    "orgId={}&environmentId={}",
-                    scope.org_id, scope.environment_id
-                ),
-                headers: BTreeMap::new(),
-                body: String::new(),
-            },
-            actor,
-        );
-        (answer.status, answer.body)
-    };
+    let get = |path: &str, actor: Option<&LocalActor>| asked(&runtime, path, actor);
     let caller = LocalActor::new(
         "casey",
         roles
