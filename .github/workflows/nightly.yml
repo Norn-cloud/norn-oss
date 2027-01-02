@@ -574,7 +574,7 @@ jobs:
           prove_protocol timers timers 33 verification/kernel-v2/models
           prove_protocol overlay overlay 13 verification/kernel-v2/models
           prove_protocol outbox outbox 11 verification/kernel-v2/models
-          prove_protocol external-work external_work 106 verification/kernel-v2/models
+          prove_protocol external-work external_work 136 verification/kernel-v2/models
           prove_protocol search-deletions search_deletions 13 verification/kernel-v2/models
           prove_protocol tallies tallies 367 verification/kernel-v2/models
           node verification/kernel-v2/quantity.mjs "$dir/spock"
