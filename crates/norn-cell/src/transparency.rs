@@ -4,8 +4,7 @@ use transparency_sha2::{Digest as _, Sha256};
 
 use crate::{
     CellError, HostStore,
-    engine::{SqlEngine, params_ref},
-    read::to_i64,
+    engine::{MAX_SAFE_INTEGER, SqlEngine, params_ref},
 };
 
 const MAX_TREE_SIZE: u64 = 1_u64 << 63;
@@ -214,12 +213,16 @@ pub(crate) fn kept<E: SqlEngine>(
     conn: &E,
     num_leaves: u64,
 ) -> Result<Option<ReceiptLog>, CellError> {
-    let peaks = conn.query_optional_ref(
-        r#"SELECT "peaks" FROM "_norn_clock" WHERE "id"=1 AND "commit_seq"=?1 AND typeof("peaks")='blob'"#,
-        params_ref![to_i64(num_leaves, "receipt count")?],
-        |row| row.get::<Vec<u8>>(0),
+    let stored = conn.query_optional_ref(
+        r#"SELECT "commit_seq","peaks" FROM "_norn_clock" WHERE "id"=1 AND typeof("commit_seq")='integer' AND typeof("peaks")='blob'"#,
+        params_ref![],
+        |row| Ok((row.get::<i64>(0)?, row.get::<Vec<u8>>(1)?)),
     )?;
-    Ok(peaks.and_then(|peaks| ReceiptLog::from_kept(num_leaves, &peaks)))
+    Ok(stored.and_then(|(commits, peaks)| {
+        crate::history_selection::decode_high_water(Some(commits), MAX_SAFE_INTEGER)
+            .filter(|commits| *commits == num_leaves)?;
+        ReceiptLog::from_kept(num_leaves, &peaks)
+    }))
 }
 
 pub(crate) fn with_receipt<E: SqlEngine>(

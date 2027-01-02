@@ -2460,9 +2460,9 @@ impl<E: SqlEngine> HostStore<E> {
                 };
                 let kept_log = crate::transparency::with_receipt(&self.conn, &self.transparency.borrow(), receipt.body.commit_seq, &receipt.hash)?;
                 let follows = self.transparency.borrow().followed_by(&kept_log, &receipt.hash);
-                self.conn.execute_ref(
+                self.conn.execute(
                     r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3,peaks=?4 WHERE id=1"#,
-                    crate::engine::params_ref![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash, kept_log.kept()],
+                    params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash, SqlValue::Blob(kept_log.kept())],
                 )?;
                 let sight = self.record_sight(effective_batch, commit_seq)?;
                 let (export_head_hash, entry) = export_journal::record(
