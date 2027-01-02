@@ -120,6 +120,15 @@ pub(super) enum Upload<'a> {
     Request(&'a HttpRequest),
 }
 
+pub fn encoded(request: &HttpRequest) -> Result<bool, Refusal> {
+    match request.headers.get("content-encoding").map(Vec::as_slice) {
+        None => Ok(false),
+        Some([value]) if value == "identity" => Ok(false),
+        Some([value]) if value == CODING => Ok(true),
+        Some(_) => Err(Refusal::invalid("unsupported definitions content encoding")),
+    }
+}
+
 impl Plans {
     pub(super) fn clear(&self) {
         if let Ok(mut slot) = self.0.lock() {
@@ -154,10 +163,8 @@ impl Plans {
             Upload::Plain(body) => return Ok(Cow::Borrowed(body)),
             Upload::Request(request) => request,
         };
-        match request.joined_header("content-encoding").as_deref() {
-            None | Some("identity") => return Ok(Cow::Borrowed(&request.body)),
-            Some(CODING) => {}
-            Some(_) => return Err(Refusal::invalid("unsupported definitions content encoding")),
+        if !encoded(request)? {
+            return Ok(Cow::Borrowed(&request.body));
         }
         crate::cell_definitions::check_body_size(request.body.len())?;
         let change: Change<'_> = serde_json::from_str(&request.body)
@@ -188,6 +195,33 @@ impl Plans {
 mod tests {
     use super::{CODING, Change, HttpRequest, OFFER, Plans, URL_SAFE_NO_PAD, Upload, sha256_hex};
     use base64::Engine as _;
+
+    #[test]
+    fn a_plan_that_does_not_fit_leaves_the_previous_digest_available() {
+        use sha2::{Digest as _, Sha256};
+        let mut bytes = Vec::new();
+        for i in 0_u32..34_000 {
+            bytes.extend_from_slice(&Sha256::digest(i.to_be_bytes()));
+        }
+        let large = URL_SAFE_NO_PAD.encode(bytes);
+        let small = "a".repeat(8192);
+        let plans = Plans::default();
+        let mut request = HttpRequest::default();
+        request.headers.insert(OFFER.into(), vec![CODING.into()]);
+        let digest = sha256_hex(small.as_bytes());
+        norn_testkit::finite::check_property([(&small, true), (&large, false)], |(body, fits)| {
+            let kept = plans.keep(Upload::Request(&request), body, Some("owner"));
+            assert_eq!(kept.is_some(), fits);
+            assert_eq!(
+                plans
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.as_ref().map(|plan| plan.digest.clone())),
+                Some(digest.clone())
+            );
+        });
+    }
 
     #[test]
     fn moves_the_suffix_across_a_replacement_of_any_size() {

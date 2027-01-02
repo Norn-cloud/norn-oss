@@ -118,7 +118,7 @@ impl Modify for RouteEffects {
         crate::provision::ProvisionRequest,
         crate::provision::ProvisionReceipt,
         crate::provision::ProvisionOutcome,
-        crate::cell_definitions::DefinitionsChangeRequest,
+        crate::cell_definitions::DefinitionsChangeRequest<'_>,
         crate::cell_definitions::PlannedArtifact,
         crate::cell_definitions::DefinitionsPlan,
         crate::cell_definitions::ApplyOutcome,
