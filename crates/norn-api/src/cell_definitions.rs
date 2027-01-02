@@ -257,7 +257,7 @@ struct Candidate {
     members: Members,
 }
 
-fn canonical(artifact: &ArtifactEnvelope) -> Result<Vec<u8>, Refusal> {
+pub(crate) fn canonical(artifact: &ArtifactEnvelope) -> Result<Vec<u8>, Refusal> {
     if kernel_set::json_decode::artifact_fast_canonical_state(artifact).direct_canonical {
         return norn_ir::canonical::canonical_json_of(artifact).map_err(Refusal::host);
     }
@@ -280,7 +280,7 @@ fn planned(artifact: &ArtifactEnvelope, from: Option<&ArtifactEnvelope>) -> Plan
     }
 }
 
-fn check_body_size(body: &str) -> Result<(), Refusal> {
+pub(crate) fn check_body_size(body: &str) -> Result<(), Refusal> {
     if body.len() > crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES {
         return Err(Refusal::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -292,17 +292,10 @@ fn check_body_size(body: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn submission(
+fn submission_from_request(
     scope: &crate::scope::CellScope,
-    body: &str,
-) -> Result<(DefinitionsChangeRequest, Submission), Refusal> {
-    check_body_size(body)?;
-    kernel_set::reject_lossy_ir_numbers(body).map_err(Refusal::invalid)?;
-    let request: DefinitionsChangeRequest = serde_json::from_str(body).map_err(|error| {
-        Refusal::invalid(format!(
-            "the request body is not a definitions change: {error}"
-        ))
-    })?;
+    request: &DefinitionsChangeRequest,
+) -> Result<Submission, Refusal> {
     if request.artifacts.is_empty() {
         return Err(Refusal::invalid(
             "a definitions change names at least one artifact",
@@ -328,6 +321,21 @@ fn submission(
         refusal.diagnostics = repeated;
         return Err(refusal);
     }
+    Ok(added)
+}
+
+fn submission(
+    scope: &crate::scope::CellScope,
+    body: &str,
+) -> Result<(DefinitionsChangeRequest, Submission), Refusal> {
+    check_body_size(body)?;
+    kernel_set::reject_lossy_ir_numbers(body).map_err(Refusal::invalid)?;
+    let request: DefinitionsChangeRequest = serde_json::from_str(body).map_err(|error| {
+        Refusal::invalid(format!(
+            "the request body is not a definitions change: {error}"
+        ))
+    })?;
+    let added = submission_from_request(scope, &request)?;
     Ok((request, added))
 }
 
@@ -774,11 +782,23 @@ fn candidate<E: SqlEngine>(
     turn: &Turn<'_>,
 ) -> Result<(Candidate, review::Guard), Refusal> {
     let (request, added) = submission(host.scope(), body)?;
+    candidate_for(host, actor, &request, &added, mode, now_ms, turn)
+}
+
+fn candidate_for<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: Option<&str>,
+    request: &DefinitionsChangeRequest,
+    added: &Submission,
+    mode: review::Mode,
+    now_ms: u64,
+    turn: &Turn<'_>,
+) -> Result<(Candidate, review::Guard), Refusal> {
     let approval = LawApproval::authorize(host, actor, &request.approved_law_changes)?;
     let active = Arc::new(active_set(host)?);
     let accepted = host
         .accepted_sets
-        .admit(turn, &active, &added)
+        .admit(turn, &active, added)
         .map_err(|refusal| not_admitted(refusal, added.artifacts()))?;
     let as_of = request
         .impact_context
@@ -791,7 +811,7 @@ fn candidate<E: SqlEngine>(
     let guard = review::Guard::capture(
         host,
         actor,
-        &request,
+        request,
         &active,
         (accepted.admission().receipt_sha256(), &dates),
         mode,
@@ -809,7 +829,7 @@ fn candidate<E: SqlEngine>(
         let current = review::Guard::capture(
             host,
             actor,
-            &request,
+            request,
             &prepared.active,
             (&prepared.plan.receipt_sha256, &dates),
             mode,
@@ -1061,6 +1081,28 @@ pub(crate) fn plan_definitions<E: SqlEngine>(
     Ok(candidate.plan)
 }
 
+pub(crate) fn plan_definitions_request<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    request: &DefinitionsChangeRequest,
+    now_ms: u64,
+    turn: &Turn<'_>,
+) -> Result<DefinitionsPlan, Refusal> {
+    authorize_write(host, scope, actor)?;
+    let added = submission_from_request(host.scope(), request)?;
+    let (candidate, _guard) = candidate_for(
+        host,
+        actor,
+        request,
+        &added,
+        review::Mode::Plan,
+        now_ms,
+        turn,
+    )?;
+    Ok(candidate.plan)
+}
+
 pub(crate) fn check_change<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -1080,6 +1122,37 @@ pub(crate) fn check_change<E: SqlEngine>(
         now_ms,
         turn,
     )?;
+    check_expected_version(candidate, guard)
+}
+
+pub(crate) fn check_change_request<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    request: &DefinitionsChangeRequest,
+    now_ms: u64,
+    turn: &Turn<'_>,
+) -> Result<CheckedChange, Refusal> {
+    authorize_write(host, scope, actor)?;
+    let added = submission_from_request(host.scope(), request)?;
+    let (candidate, guard) = candidate_for(
+        host,
+        actor,
+        request,
+        &added,
+        review::Mode::Apply {
+            include_advisory: true,
+        },
+        now_ms,
+        turn,
+    )?;
+    check_expected_version(candidate, guard)
+}
+
+fn check_expected_version(
+    candidate: Candidate,
+    guard: review::Guard,
+) -> Result<CheckedChange, Refusal> {
     let expected = guard.expected_version.ok_or_else(|| {
         guard.disclose(Refusal::invalid(
             "an apply names the expectedVersion its plan was made against",
@@ -1132,7 +1205,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
     let installed = change
         .install_if_changed(host, &active, plan.unchanged)
         .map_err(|error| guard.disclose(error))?;
-    let Some(installed) = installed else {
+    let Some((installed, live_law_checked)) = installed else {
         return Ok(DefinitionsApplied {
             outcome: ApplyOutcome::Unchanged,
             definitions_version: active.version,
@@ -1143,7 +1216,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
         });
     };
     if let Some(checked) = &mut plan.checked_objects {
-        *checked = host.cell()?.owner().live_law_checked();
+        *checked = live_law_checked;
     }
     Ok(DefinitionsApplied {
         outcome: ApplyOutcome::Installed,
@@ -1161,6 +1234,10 @@ pub(crate) struct CheckedChange {
 }
 
 impl CheckedChange {
+    pub(crate) const fn plan(&self) -> &DefinitionsPlan {
+        &self.candidate.plan
+    }
+
     pub(crate) fn compiled(&self) -> Option<Arc<CompiledPack>> {
         let Candidate {
             input, model, plan, ..
@@ -1192,7 +1269,7 @@ impl DefinitionInstall<'_> {
         host: &DevHost<E>,
         active: &InstalledDefinitionSet,
         unchanged: bool,
-    ) -> Result<Option<InstalledDefinitionSet>, Refusal> {
+    ) -> Result<Option<(InstalledDefinitionSet, u64)>, Refusal> {
         let still_active = |store: &norn_cell::HostStore<E>| {
             store
                 .check_active(active.version, active.commit_seq)

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::carried_markings::{Failure, VAULT, filled, kept, opened};
 use crate::cell_fixture::{demo_scope, put_row, writes};
-use crate::outcome_choice::without_outcome;
+use crate::outcome_choice::strip_outcome;
 use crate::query_support::governed::commit_owned;
 
 const KEY: &str = "once";
@@ -361,11 +361,11 @@ fn previewed([snapshot, closed, scoped, used, cold]: [bool; 5]) -> Result<(), Fa
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("vault.sqlite");
     vault(&stored)?;
-    let mut documents: Vec<Value> = if closed {
-        serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?
-    } else {
-        without_outcome()?
-    };
+    let mut documents: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
+    if !closed {
+        documents = strip_outcome(documents)?;
+    }
     if scoped {
         let conditions = documents
             .iter_mut()

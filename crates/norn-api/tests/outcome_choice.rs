@@ -640,8 +640,7 @@ fn a_result_that_cannot_be_opened_is_answered_alike() -> Result<(), Failure> {
     Ok(())
 }
 
-pub(crate) fn without_outcome() -> Result<Vec<Value>, Failure> {
-    let mut documents = marked()?;
+pub(crate) fn strip_outcome(mut documents: Vec<Value>) -> Result<Vec<Value>, Failure> {
     let document = part(&mut documents, "treasury.disburse.action")?;
     let action = format!("{RULES}/action");
     let filled = json!({
@@ -666,6 +665,10 @@ pub(crate) fn without_outcome() -> Result<Vec<Value>, Failure> {
         .ok_or("no action")?
         .remove("confidentialOutcome");
     Ok(documents)
+}
+
+fn without_outcome() -> Result<Vec<Value>, Failure> {
+    strip_outcome(marked()?)
 }
 
 #[test]

@@ -13,6 +13,7 @@ pub mod contracts;
 pub mod declared_reads;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub mod explore;
+pub mod fork_promotion;
 pub mod goal_routes;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]

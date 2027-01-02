@@ -276,6 +276,44 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     pub fn fork_state(&self) -> Result<Option<crate::fork::ForkState>, CellError> {
         self.store.fork_state()
     }
+    pub fn promoting_head(&self) -> Result<Option<crate::fork::ForkPromotionHead>, CellError> {
+        self.store.promoting_head()
+    }
+    pub fn active_definitions_for_promotion(
+        &self,
+    ) -> Result<crate::fork::ForkDefinitionsForPromotion, CellError> {
+        self.store.active_definitions_for_promotion()
+    }
+    pub fn verify_fork_lineage_for(&self, fork: &Self) -> Result<(), CellError> {
+        self.store.verify_fork_lineage_for(&fork.store)
+    }
+    pub fn begin_fork_promotion(
+        &mut self,
+        head: &crate::fork::ForkPromotionHead,
+    ) -> Result<(), CellError> {
+        self.store.begin_fork_promotion(head)
+    }
+    pub fn mark_fork_promotion_committing(
+        &mut self,
+        expected: &crate::fork::ForkPromotionHead,
+        target_version: u64,
+        target_receipt_sha256: &str,
+    ) -> Result<crate::fork::ForkPromotionHead, CellError> {
+        self.store
+            .mark_fork_promotion_committing(expected, target_version, target_receipt_sha256)
+    }
+    pub fn complete_fork_promotion(
+        &mut self,
+        expected: &crate::fork::ForkPromotionHead,
+    ) -> Result<(), CellError> {
+        self.store.complete_fork_promotion(expected)
+    }
+    pub fn abort_fork_promotion(
+        &mut self,
+        expected: &crate::fork::ForkPromotionHead,
+    ) -> Result<(), CellError> {
+        self.store.abort_fork_promotion(expected)
+    }
     pub fn discard_fork(&mut self) -> Result<(), CellError> {
         self.store.discard_fork()
     }

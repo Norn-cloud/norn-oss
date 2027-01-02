@@ -30,6 +30,9 @@ mod dpor_cell_interleavings;
 #[cfg(feature = "native")]
 mod extraction_review;
 #[cfg(feature = "native")]
+#[path = "fork_promotion.rs"]
+mod fork_promotion;
+#[cfg(feature = "native")]
 #[path = "interface_laws.rs"]
 mod interface_laws;
 #[cfg(feature = "native")]

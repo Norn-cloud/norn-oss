@@ -29,6 +29,33 @@ fork_types! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct ForkPin { pub world: String, pub parent: String, pub base: LedgerHead, pub main_horizon: u64 }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum ForkPromotionStage {
+        Checking,
+        Committing {
+            #[serde(rename = "targetVersion")]
+            target_version: u64,
+            #[serde(rename = "targetReceiptSha256")]
+            target_receipt_sha256: String,
+        },
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub struct ForkPromotionHead {
+        pub main_version: u64,
+        pub main_receipt_sha256: String,
+        pub fork_version: u64,
+        pub fork_receipt_sha256: String,
+        pub stage: ForkPromotionStage,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ForkDefinitionsForPromotion {
+        pub pin: ForkPin,
+        pub cell_id: crate::cell_identity::CellId,
+        pub scope: String,
+        pub definitions: crate::store::InstalledDefinitionSet,
+    }
     #[derive(Debug, Clone, PartialEq)]
     pub struct StoreImage { pub tables: BTreeMap<String, Vec<Vec<SqlValue>>> }
 }
@@ -80,6 +107,82 @@ pub(crate) fn write_state<E: SqlEngine>(conn: &E, state: ForkState) -> Result<()
 }
 pub(crate) fn read_promoting_head<E: SqlEngine>(conn: &E) -> Result<Option<String>, CellError> {
     meta_get(conn, PROMOTING_KEY)
+}
+
+fn parse_promoting_head(raw: &str) -> Result<ForkPromotionHead, CellError> {
+    serde_json::from_str(raw).map_err(|e| CellError::Encoding(format!("fork promoting head: {e}")))
+}
+
+fn check_digest_token(digest: &str) -> Result<(), CellError> {
+    if digest.is_empty()
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(CellError::ForkMergeRefused {
+            reason: "fork promotion receipt digest must be a non-empty identifier".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn encode_promoting_head(head: &ForkPromotionHead) -> Result<String, CellError> {
+    check_digest_token(&head.main_receipt_sha256)?;
+    check_digest_token(&head.fork_receipt_sha256)?;
+    match &head.stage {
+        ForkPromotionStage::Checking => Ok(format!(
+            r#"{{"mainVersion":{},"mainReceiptSha256":"{}","forkVersion":{},"forkReceiptSha256":"{}","stage":{{"stage":"checking"}}}}"#,
+            head.main_version,
+            head.main_receipt_sha256,
+            head.fork_version,
+            head.fork_receipt_sha256
+        )),
+        ForkPromotionStage::Committing {
+            target_version,
+            target_receipt_sha256,
+        } => {
+            check_digest_token(target_receipt_sha256)?;
+            Ok(format!(
+                r#"{{"mainVersion":{},"mainReceiptSha256":"{}","forkVersion":{},"forkReceiptSha256":"{}","stage":{{"stage":"committing","targetVersion":{target_version},"targetReceiptSha256":"{target_receipt_sha256}"}}}}"#,
+                head.main_version,
+                head.main_receipt_sha256,
+                head.fork_version,
+                head.fork_receipt_sha256
+            ))
+        }
+    }
+}
+
+fn write_promoting_head<E: SqlEngine>(conn: &E, head: &ForkPromotionHead) -> Result<(), CellError> {
+    let encoded = encode_promoting_head(head)?;
+    write_state(conn, ForkState::Open)?;
+    crate::store::meta_insert(conn, PROMOTING_KEY, &encoded)
+}
+
+fn require_promoting_match<E: SqlEngine>(
+    conn: &E,
+    pin: &ForkPin,
+    expected: &ForkPromotionHead,
+) -> Result<ForkPromotionHead, CellError> {
+    let state = read_state(conn)?;
+    if !state.is_open() {
+        return Err(CellError::ForkClosed {
+            world: pin.world.clone(),
+            state: state.as_str().to_owned(),
+        });
+    }
+    let Some(raw) = read_promoting_head(conn)? else {
+        return Err(CellError::ForkMergeRefused {
+            reason: "no fork promotion is in progress".to_owned(),
+        });
+    };
+    let current = parse_promoting_head(&raw)?;
+    if &current != expected {
+        return Err(CellError::ForkMergeRefused {
+            reason: "the fork promotion marker does not match the active promotion".to_owned(),
+        });
+    }
+    Ok(current)
 }
 
 pub(crate) fn read_pin_unvalidated_state<E: SqlEngine>(
@@ -296,6 +399,236 @@ impl<E: SqlEngine> HostStore<E> {
         self.write_tx(|| write_state(&self.conn, target))?;
         self.fork_state.set(Some(target));
         Ok(())
+    }
+
+    pub fn promoting_head(&self) -> Result<Option<ForkPromotionHead>, CellError> {
+        self.scrub.borrow().refuse_fenced()?;
+        crate::open_checkpoint::check_fence(&self.conn)?;
+        if self.fork.is_none() {
+            return Ok(None);
+        }
+        read_promoting_head(&self.conn)?
+            .as_deref()
+            .map(parse_promoting_head)
+            .transpose()
+    }
+
+    pub fn active_definitions_for_promotion(
+        &self,
+    ) -> Result<ForkDefinitionsForPromotion, CellError> {
+        self.check_writable()?;
+        self.refuse_fork_write()?;
+        let Some(pin) = self.fork.clone() else {
+            return Err(CellError::WorldSimulationForbidden);
+        };
+        let _head = self.verified_head()?;
+        let Some(cell_id) = self.cell_id()? else {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork has no bound cell identity".to_owned(),
+            });
+        };
+        let Some(scope) = crate::definition_scope::bound_scope(&self.conn)? else {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork has no bound scope".to_owned(),
+            });
+        };
+        let Some(definitions) = self.read().installed_definitions(None)? else {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork has no installed definitions".to_owned(),
+            });
+        };
+        if definitions.admission_receipt.is_none()
+            || definitions.receipt_sha256.is_empty()
+            || definitions.canonical_set.trim().is_empty()
+        {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork's active definitions have no verified admission receipt"
+                    .to_owned(),
+            });
+        }
+        let decoded: Vec<serde_json::Value> = serde_json::from_str(&definitions.canonical_set)
+            .map_err(|e| CellError::ForkMergeRefused {
+                reason: format!("the fork's active definitions are malformed: {e}"),
+            })?;
+        if decoded.is_empty() {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork's active definition set is empty".to_owned(),
+            });
+        }
+        crate::definition_scope::verify_active(&self.conn, &self.model, &definitions)?;
+        Ok(ForkDefinitionsForPromotion {
+            pin,
+            cell_id,
+            scope,
+            definitions,
+        })
+    }
+
+    pub fn verify_fork_lineage_for(&self, fork: &Self) -> Result<(), CellError> {
+        self.check_writable()?;
+        if self.fork.is_some() {
+            return Err(CellError::WorldSimulationForbidden);
+        }
+        fork.check_writable()?;
+        let Some(pin) = fork.fork_pin() else {
+            return Err(CellError::WorldSimulationForbidden);
+        };
+        let (Some(main_id), Some(fork_id)) = (self.cell_id()?, fork.cell_id()?) else {
+            return Err(CellError::ForkMergeRefused {
+                reason: "both main and fork require bound cell identities".to_owned(),
+            });
+        };
+        if main_id != fork_id {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork belongs to a different cell".to_owned(),
+            });
+        }
+        let (Some(main_scope), Some(fork_scope)) = (
+            crate::definition_scope::bound_scope(&self.conn)?,
+            crate::definition_scope::bound_scope(&fork.conn)?,
+        ) else {
+            return Err(CellError::ForkMergeRefused {
+                reason: "both main and fork require bound scopes".to_owned(),
+            });
+        };
+        if main_scope != fork_scope {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork belongs to a different scope".to_owned(),
+            });
+        }
+        if pin.main_horizon == 0 {
+            if pin.parent == MAIN_WORLD && pin.base != LedgerHead::genesis() {
+                return Err(CellError::ForkMergeRefused {
+                    reason: "the fork base does not match main genesis".to_owned(),
+                });
+            }
+            return Ok(());
+        }
+        let (Some(main_receipt), Some(fork_receipt)) = (
+            self.read().receipt_at(pin.main_horizon)?,
+            fork.read().receipt_at(pin.main_horizon)?,
+        ) else {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork horizon is absent from main".to_owned(),
+            });
+        };
+        if main_receipt != fork_receipt {
+            return Err(CellError::ForkMergeRefused {
+                reason: "the fork horizon receipt diverges from main".to_owned(),
+            });
+        }
+        if pin.parent == MAIN_WORLD {
+            let last_seq = crate::history_selection::receipt_last_sequence(
+                main_receipt.body.first_event_seq,
+                main_receipt.body.event_count,
+            );
+            if main_receipt.body.commit_seq != pin.base.commits
+                || main_receipt.body.ledger_head != pin.base.hash
+                || last_seq != Some(pin.base.seq)
+            {
+                return Err(CellError::ForkMergeRefused {
+                    reason: "the fork base head does not match main".to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn begin_fork_promotion(&mut self, head: &ForkPromotionHead) -> Result<(), CellError> {
+        if self.fork.is_none() {
+            return Err(CellError::WorldSimulationForbidden);
+        }
+        if !matches!(head.stage, ForkPromotionStage::Checking) {
+            return Err(CellError::ForkMergeRefused {
+                reason: "fork promotion must begin in the checking stage".to_owned(),
+            });
+        }
+        check_digest_token(&head.main_receipt_sha256)?;
+        check_digest_token(&head.fork_receipt_sha256)?;
+        self.write_tx(|| {
+            let Some((version, digest)) = self.read().active_definitions_identity()? else {
+                return Err(CellError::ForkMergeRefused {
+                    reason: "the fork has no active definitions".to_owned(),
+                });
+            };
+            if version != head.fork_version {
+                return Err(CellError::DefinitionVersionConflict {
+                    expected: Some(head.fork_version),
+                    actual: Some(version),
+                });
+            }
+            if digest != head.fork_receipt_sha256 {
+                return Err(CellError::ForkMergeRefused {
+                    reason: "the fork definitions changed before promotion freeze".to_owned(),
+                });
+            }
+            write_promoting_head(&self.conn, head)
+        })
+    }
+
+    pub fn mark_fork_promotion_committing(
+        &mut self,
+        expected: &ForkPromotionHead,
+        target_version: u64,
+        target_receipt_sha256: &str,
+    ) -> Result<ForkPromotionHead, CellError> {
+        let Some(pin) = self.fork.as_ref() else {
+            return Err(CellError::WorldSimulationForbidden);
+        };
+        if target_version <= expected.main_version {
+            return Err(CellError::ForkMergeRefused {
+                reason: "committing promotion requires an advancing main version".to_owned(),
+            });
+        }
+        check_digest_token(target_receipt_sha256)?;
+        self.check_writable()?;
+        self.conn.transaction(|| {
+            crate::open_checkpoint::check_fence(&self.conn)?;
+            let current = require_promoting_match(&self.conn, pin, expected)?;
+            if !matches!(current.stage, ForkPromotionStage::Checking) {
+                return Err(CellError::ForkMergeRefused {
+                    reason: "fork promotion is already past the checking stage".to_owned(),
+                });
+            }
+            let next = ForkPromotionHead {
+                stage: ForkPromotionStage::Committing {
+                    target_version,
+                    target_receipt_sha256: target_receipt_sha256.to_owned(),
+                },
+                ..current
+            };
+            write_promoting_head(&self.conn, &next)?;
+            Ok(next)
+        })
+    }
+
+    pub fn complete_fork_promotion(
+        &mut self,
+        expected: &ForkPromotionHead,
+    ) -> Result<(), CellError> {
+        let Some(pin) = self.fork.as_ref() else {
+            return Err(CellError::WorldSimulationForbidden);
+        };
+        self.check_writable()?;
+        self.conn.transaction(|| {
+            crate::open_checkpoint::check_fence(&self.conn)?;
+            let _current = require_promoting_match(&self.conn, pin, expected)?;
+            write_state(&self.conn, ForkState::Promoted)
+        })?;
+        self.fork_state.set(Some(ForkState::Promoted));
+        Ok(())
+    }
+
+    pub fn abort_fork_promotion(&mut self, expected: &ForkPromotionHead) -> Result<(), CellError> {
+        let Some(pin) = self.fork.as_ref() else {
+            return Err(CellError::WorldSimulationForbidden);
+        };
+        self.check_writable()?;
+        self.conn.transaction(|| {
+            crate::open_checkpoint::check_fence(&self.conn)?;
+            let _current = require_promoting_match(&self.conn, pin, expected)?;
+            write_state(&self.conn, ForkState::Open)
+        })
     }
 
     #[must_use]

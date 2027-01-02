@@ -590,24 +590,278 @@ fn preflight_reveal_policy_changes<E: SqlEngine>(
         ));
     }
     if let Some(prev) = previous {
-        check_reveal_roles(prev, candidate)?;
+        check_reveal_roles(previous_model, prev, candidate)?;
     }
     preflight_new_evidence_values(engine, previous_model, &prior_effective, next_effective)
 }
 
+const MAX_REVEAL_ASSIGNMENTS: usize = 4096;
+
+enum RevealTarget {
+    All,
+    Specific(BTreeSet<String>),
+}
+
+struct RevealRuleClause {
+    target: RevealTarget,
+    role_clauses: Vec<BTreeSet<String>>,
+}
+
+impl RevealRuleClause {
+    fn matches_marking(&self, marking: &str) -> bool {
+        match &self.target {
+            RevealTarget::All => true,
+            RevealTarget::Specific(markings) => markings.contains(marking),
+        }
+    }
+}
+
+fn simplify_role_clauses(mut clauses: Vec<BTreeSet<String>>) -> Vec<BTreeSet<String>> {
+    clauses.sort_by_key(BTreeSet::len);
+    let mut kept: Vec<BTreeSet<String>> = Vec::with_capacity(clauses.len());
+    for clause in clauses {
+        if !kept.iter().any(|prior| prior.is_subset(&clause)) {
+            kept.push(clause);
+        }
+    }
+    kept
+}
+
+fn decode_active_reveal_rule(rule: &norn_ir::access::AccessRule) -> Option<RevealRuleClause> {
+    if !rule
+        .actions
+        .iter()
+        .any(|action| action == norn_ir::access::REVEAL_ACTION)
+    {
+        return None;
+    }
+    let mut marking_filter: Option<BTreeSet<String>> = None;
+    let mut role_clauses: Vec<BTreeSet<String>> = Vec::new();
+    for condition in &rule.all_of {
+        match condition {
+            norn_ir::access::AccessCondition::Role(cond) => {
+                let set: BTreeSet<String> = cond.any_of.iter().cloned().collect();
+                if set.is_empty() {
+                    return None;
+                }
+                role_clauses.push(set);
+            }
+            norn_ir::access::AccessCondition::Marking(cond) => {
+                let set: BTreeSet<String> = cond
+                    .any_of
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect();
+                let next = match marking_filter {
+                    Some(existing) => existing.intersection(&set).cloned().collect(),
+                    None => set,
+                };
+                if next.is_empty() {
+                    return None;
+                }
+                marking_filter = Some(next);
+            }
+            norn_ir::access::AccessCondition::Rel(_)
+            | norn_ir::access::AccessCondition::Context(_)
+            | norn_ir::access::AccessCondition::Resource(_)
+            | norn_ir::access::AccessCondition::Entitlement(_) => return None,
+        }
+    }
+    let rt = rule.resource_type.as_str();
+    let target = if rt == norn_ir::access::MARKING_RESOURCE_TYPE {
+        let dims = &rule.scope.dimensions;
+        let scope_ok = dims.contains(&norn_ir::access::ScopeDimension::Org)
+            && dims.iter().all(|dim| {
+                matches!(
+                    dim,
+                    norn_ir::access::ScopeDimension::Org
+                        | norn_ir::access::ScopeDimension::Environment
+                )
+            });
+        if !scope_ok || role_clauses.is_empty() {
+            return None;
+        }
+        RevealTarget::Specific(marking_filter?)
+    } else if rt == "*" {
+        match marking_filter {
+            Some(set) => RevealTarget::Specific(set),
+            None => RevealTarget::All,
+        }
+    } else {
+        if let Some(set) = &marking_filter
+            && !set.contains(rt)
+        {
+            return None;
+        }
+        RevealTarget::Specific(BTreeSet::from([rt.to_owned()]))
+    };
+    Some(RevealRuleClause {
+        target,
+        role_clauses: simplify_role_clauses(role_clauses),
+    })
+}
+
+fn access_reveal_rules(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    fail_on_decode_error: bool,
+) -> Result<Vec<RevealRuleClause>, CellError> {
+    let mut clauses = Vec::new();
+    for artifact in artifacts {
+        let norn_ir::ArtifactPayload::Policy(policy) = &artifact.payload else {
+            continue;
+        };
+        if policy.access_version.is_absent() {
+            continue;
+        }
+        let access = match policy.to_json_value().decode::<norn_ir::access::AccessIr>() {
+            Ok(access) => access,
+            Err(error) if fail_on_decode_error => {
+                return Err(CellError::DefinitionMigrationRefused(format!(
+                    "cannot decode access policy `{}` for reveal role check: {error}",
+                    artifact.artifact_id
+                )));
+            }
+            Err(_) => continue,
+        };
+        for rule in &access.rules {
+            if let Some(clause) = decode_active_reveal_rule(rule) {
+                clauses.push(clause);
+            }
+        }
+    }
+    Ok(clauses)
+}
+
+fn v1_reveal_clauses(legacy: &BTreeMap<String, BTreeSet<String>>) -> Vec<RevealRuleClause> {
+    legacy
+        .iter()
+        .filter(|(_, allowed)| !allowed.is_empty())
+        .map(|(marking, allowed)| RevealRuleClause {
+            target: RevealTarget::Specific(BTreeSet::from([marking.clone()])),
+            role_clauses: vec![allowed.clone()],
+        })
+        .collect()
+}
+
+fn clause_permits(role_clauses: &[BTreeSet<String>], held: &BTreeSet<String>) -> bool {
+    role_clauses
+        .iter()
+        .all(|any_of| any_of.iter().any(|role| held.contains(role)))
+}
+
+fn subsumed_dfs(
+    candidate: &[BTreeSet<String>],
+    index: usize,
+    prior: &[&[BTreeSet<String>]],
+    held: &mut BTreeSet<String>,
+    visited: &mut usize,
+) -> bool {
+    if prior.iter().any(|rule| clause_permits(rule, held)) {
+        return true;
+    }
+    let Some(clause) = candidate.get(index) else {
+        return false;
+    };
+    for role in clause {
+        if *visited >= MAX_REVEAL_ASSIGNMENTS {
+            return false;
+        }
+        *visited = visited.saturating_add(1);
+        let inserted = held.insert(role.clone());
+        let ok = subsumed_dfs(candidate, index.saturating_add(1), prior, held, visited);
+        if inserted {
+            held.remove(role);
+        }
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn candidate_rule_subsumed(candidate: &[BTreeSet<String>], prior: &[&[BTreeSet<String>]]) -> bool {
+    if prior.is_empty() {
+        return false;
+    }
+    let mut held = BTreeSet::new();
+    let mut visited = 0_usize;
+    subsumed_dfs(candidate, 0, prior, &mut held, &mut visited)
+}
+
+fn existing_markings(
+    previous_model: &Model,
+    previous: &[norn_ir::ArtifactEnvelope],
+    old_legacy: &BTreeMap<String, BTreeSet<String>>,
+    old_access: &[RevealRuleClause],
+) -> Result<BTreeSet<String>, CellError> {
+    let mut markings: BTreeSet<String> = norn_checker::marking_catalog_from_artifacts(previous)
+        .into_keys()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    for object_type in previous_model.object_types() {
+        for listed in previous_model
+            .definition_markings(object_type.name.as_str())?
+            .into_values()
+        {
+            markings.extend(listed);
+        }
+    }
+    markings.extend(old_legacy.keys().cloned());
+    for clause in old_access {
+        if let RevealTarget::Specific(targets) = &clause.target {
+            markings.extend(targets.iter().cloned());
+        }
+    }
+    Ok(markings)
+}
+
 fn check_reveal_roles(
+    previous_model: &Model,
     previous: &[norn_ir::ArtifactEnvelope],
     candidate: &[norn_ir::ArtifactEnvelope],
 ) -> Result<(), CellError> {
-    let old = reveal_roles(previous);
-    for (marking, new_roles) in reveal_roles(candidate) {
-        if new_roles
+    let old_legacy = reveal_roles(previous);
+    let new_legacy = reveal_roles(candidate);
+    let old_access = access_reveal_rules(previous, false)?;
+    let new_access = access_reveal_rules(candidate, true)?;
+
+    let mut prior_all = v1_reveal_clauses(&old_legacy);
+    prior_all.extend(old_access);
+    let mut cand_all = v1_reveal_clauses(&new_legacy);
+    cand_all.extend(new_access);
+
+    let mut checked_markings =
+        existing_markings(previous_model, previous, &old_legacy, &prior_all)?;
+    checked_markings.extend(new_legacy.keys().cloned());
+
+    for marking in &checked_markings {
+        let prior_for: Vec<&[BTreeSet<String>]> = prior_all
             .iter()
-            .any(|r| !old.get(&marking).is_some_and(|rs| rs.contains(r)))
-        {
-            return Err(CellError::DefinitionMigrationRefused(format!(
-                "install widens reveal roles for marking `{marking}`"
-            )));
+            .filter(|clause| clause.matches_marking(marking))
+            .map(|clause| clause.role_clauses.as_slice())
+            .collect();
+        for clause in cand_all.iter().filter(|c| c.matches_marking(marking)) {
+            if !candidate_rule_subsumed(&clause.role_clauses, &prior_for) {
+                return Err(CellError::DefinitionMigrationRefused(format!(
+                    "install widens reveal roles for marking `{marking}`"
+                )));
+            }
+        }
+    }
+
+    let prior_wildcards: Vec<&[BTreeSet<String>]> = prior_all
+        .iter()
+        .filter(|clause| matches!(clause.target, RevealTarget::All))
+        .map(|clause| clause.role_clauses.as_slice())
+        .collect();
+    for clause in cand_all
+        .iter()
+        .filter(|clause| matches!(clause.target, RevealTarget::All))
+    {
+        if !candidate_rule_subsumed(&clause.role_clauses, &prior_wildcards) {
+            return Err(CellError::DefinitionMigrationRefused(
+                "install widens reveal roles for marking `*`".to_owned(),
+            ));
         }
     }
     Ok(())
@@ -1104,6 +1358,10 @@ impl<E: SqlEngine> HostStore<E> {
         &self,
         generate: impl FnOnce(&mut [u8; 32]) -> Result<(), CellError>,
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, CellError> {
+        self.check_writable()?;
+        if let Some(key) = Self::read_receipt_key(&self.conn)? {
+            return Ok(key);
+        }
         self.write_tx(|| {
             if let Some(key) = Self::read_receipt_key(&self.conn)? {
                 return Ok(key);
@@ -1678,6 +1936,17 @@ impl<E: SqlEngine> HostStore<E> {
             return self.require_cell_id(&id);
         }
         let meta_key = format!("binding:{key}");
+        match meta_get(&self.conn, &meta_key)? {
+            Some(found) if found == value => return Ok(()),
+            Some(found) => {
+                return Err(CellError::BindingMismatch {
+                    key: key.to_owned(),
+                    expected: value.to_owned(),
+                    found,
+                });
+            }
+            None => {}
+        }
         self.write_tx(|| match meta_get(&self.conn, &meta_key)? {
             Some(found) if found == value => Ok(()),
             Some(found) => Err(CellError::BindingMismatch {

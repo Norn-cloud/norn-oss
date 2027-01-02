@@ -65,7 +65,16 @@ pub fn valid_projection_key(ty: &str, id: &str) -> bool {
 
 const LOCAL_OWNER_ACTOR: &str = "local:owner";
 const PROVISIONED_DEFINITIONS_VERSION: u64 = 1;
-const PLAN_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const PLAN_WAIT: Duration = Duration::from_secs(5);
+
+pub(crate) enum CommitCheckedError {
+    ConfirmedPreCommit(Refusal),
+    UnconfirmedOrAfterCommit(Refusal),
+}
+
+const fn is_confirmed_pre_commit_refusal(refusal: &Refusal) -> bool {
+    matches!(refusal.status, 400 | 403 | 409 | 413 | 422)
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalCellPacks<'a> {
@@ -159,12 +168,12 @@ impl HttpResponse {
 }
 
 pub struct CellRuntime<E: SqlEngine> {
-    host: DevHost<E>,
+    pub(crate) host: DevHost<E>,
     clock: Arc<ManualClock>,
     policy: PolicyEngine,
     trusted_base: Option<TrustedBase>,
-    changes: ChangeLock,
-    definitions_epoch: RwLock<()>,
+    pub(crate) changes: ChangeLock,
+    pub(crate) definitions_epoch: RwLock<()>,
     installs: std::sync::atomic::AtomicU64,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
     timer_loop: crate::timer_service::TimerLoop,
@@ -663,7 +672,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.changes.at_once().ok_or_else(busy)
     }
 
-    fn may_change_definitions(
+    pub(crate) fn may_change_definitions(
         &self,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
@@ -722,18 +731,43 @@ impl<E: SqlEngine> CellRuntime<E> {
             check_change(&self.host, scope, actor_id, body, self.clock_ms(), &turn)
         })?;
         drop(checking);
+        self.commit_checked_change(scope, actor, checked)
+            .map_err(|error| match error {
+                CommitCheckedError::ConfirmedPreCommit(refusal)
+                | CommitCheckedError::UnconfirmedOrAfterCommit(refusal) => refusal,
+            })
+    }
+
+    pub(crate) fn commit_checked_change(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        checked: crate::cell_definitions::CheckedChange,
+    ) -> Result<DefinitionsApplied, CommitCheckedError> {
+        let actor_id = actor.map(|a| a.user_id.as_str());
         let ahead = checked.compiled();
-        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+        let _epoch = self
+            .definitions_epoch
+            .write()
+            .map_err(|error| CommitCheckedError::UnconfirmedOrAfterCommit(Refusal::host(error)))?;
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
             let now_ms = self.clock_ms();
             apply_definitions(&self.host, scope, actor_id, checked, now_ms)
+        })
+        .map_err(|refusal| {
+            if is_confirmed_pre_commit_refusal(&refusal) {
+                CommitCheckedError::ConfirmedPreCommit(refusal)
+            } else {
+                CommitCheckedError::UnconfirmedOrAfterCommit(refusal)
+            }
         })?;
         if applied.outcome == ApplyOutcome::Installed {
             self.installs
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
-        self.refresh_with(|store| intern_active_pack(store, ahead))?;
+        self.refresh_with(|store| intern_active_pack(store, ahead))
+            .map_err(CommitCheckedError::UnconfirmedOrAfterCommit)?;
         let current = self.host.compiled_pack();
         if let Some(replaced) = replaced
             && !current.is_some_and(|pack| Arc::ptr_eq(&pack, &replaced))
@@ -741,6 +775,72 @@ impl<E: SqlEngine> CellRuntime<E> {
             global_pack_registry().retire(replaced);
         }
         Ok(applied)
+    }
+
+    pub fn fork_pin(&self) -> Result<Option<norn_cell::ForkPin>, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        Ok(self.host.locked_cell()?.owner().fork_pin().cloned())
+    }
+
+    pub fn fork_state(&self) -> Result<Option<norn_cell::ForkState>, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        self.host
+            .locked_cell()?
+            .fork_state()
+            .map_err(crate::fork_promotion::fork_promotion_refusal)
+    }
+
+    pub fn promoting_head(&self) -> Result<Option<norn_cell::ForkPromotionHead>, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        self.host
+            .locked_cell()?
+            .promoting_head()
+            .map_err(crate::fork_promotion::fork_promotion_refusal)
+    }
+
+    pub fn discard_fork(&self) -> Result<(), Refusal> {
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+        self.host
+            .fork_cell()?
+            .discard_fork()
+            .map_err(crate::fork_promotion::fork_promotion_refusal)
+    }
+
+    pub fn expire_fork(&self) -> Result<(), Refusal> {
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
+        self.host
+            .fork_cell()?
+            .expire_fork()
+            .map_err(crate::fork_promotion::fork_promotion_refusal)
+    }
+
+    pub fn plan_fork_promotion(
+        &self,
+        fork: &Self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        request: &crate::fork_promotion::ForkPromotionRequest,
+    ) -> Result<crate::fork_promotion::ForkPromotionPlan, Refusal> {
+        crate::fork_promotion::plan_fork_promotion(self, fork, scope, actor, request)
+    }
+
+    pub fn promote_fork_definitions(
+        &self,
+        fork: &Self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        request: &crate::fork_promotion::ForkPromotionRequest,
+    ) -> Result<crate::fork_promotion::ForkPromotionApplied, Refusal> {
+        crate::fork_promotion::promote_fork_definitions(self, fork, scope, actor, request)
+    }
+
+    pub fn reconcile_fork_promotion(
+        &self,
+        fork: &Self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<crate::fork_promotion::ForkPromotionReconciliation, Refusal> {
+        crate::fork_promotion::reconcile_fork_promotion(self, fork, scope, actor)
     }
 
     pub fn open_in_emergency(
@@ -1610,8 +1710,64 @@ impl<E: SqlEngine> crate::mcp::Backend for RuntimeMcpBackend<'_, E> {
     }
 }
 
+impl<E: norn_cell::ForkEngine> CellRuntime<E> {
+    pub fn fork(&self, world: &str) -> Result<Self, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (store, compiled) = {
+            let cell = self.host.locked_cell()?;
+            let head = cell.owner().verified_head().map_err(Refusal::host)?;
+            let store = cell
+                .owner()
+                .fork(world, &head)
+                .map_err(crate::fork_promotion::fork_promotion_refusal)?;
+            if let Some(pin) = store.pack_seal_binding().map_err(Refusal::host)? {
+                PackSeal::check_reopen(None, Some(&pin))?;
+            }
+            (store, self.host.compiled_pack())
+        };
+        let mut forked = Self::from_base_store(
+            store,
+            compiled.as_ref(),
+            self.scope().clone(),
+            self.clock_ms(),
+            None,
+        )?;
+        forked.trusted_base.clone_from(&self.trusted_base);
+        forked.initialize_cell()?;
+        Ok(forked)
+    }
+}
+
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 impl CellRuntime<norn_cell::engine::NativeEngine> {
+    pub fn fork_to_file(&self, world: &str, dest: &std::path::Path) -> Result<Self, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let pin = {
+            let cell = self.host.locked_cell()?;
+            let head = cell.owner().verified_head().map_err(Refusal::host)?;
+            let pin = cell
+                .owner()
+                .fork_pin_for(world, &head)
+                .map_err(crate::fork_promotion::fork_promotion_refusal)?;
+            cell.owner().backup_to_file(dest).map_err(Refusal::host)?;
+            pin
+        };
+        let engine =
+            norn_cell::engine::NativeEngine::open(dest, norn_cell::StoreOptions::default())
+                .map_err(|error| Refusal::from_open_error(&error))?;
+        norn_cell::adopt_fork(&engine, &pin)
+            .map_err(crate::fork_promotion::fork_promotion_refusal)?;
+        let mut forked = Self::open_engine(
+            engine,
+            self.scope().clone(),
+            self.clock_ms(),
+            &LocalCellPacks::default(),
+            None,
+        )?;
+        forked.trusted_base.clone_from(&self.trusted_base);
+        Ok(forked)
+    }
+
     pub fn open_in_memory(
         scope: CellScope,
         clock_ms: u64,

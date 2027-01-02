@@ -84,6 +84,8 @@ mod carried_places;
 mod catalog_counts;
 #[cfg(not(target_arch = "wasm32"))]
 mod earlier_reads;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod fork_promotion;
 mod host_perimeter;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod kept_reports;

@@ -313,13 +313,22 @@ impl<E: SqlEngine> DevHost<E> {
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
         self.door.admit_request(cell)
     }
-    fn locked_cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
+    pub(crate) fn locked_cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
         self.waiting.fetch_add(1, Ordering::AcqRel);
         let guard = self.cell.lock();
         self.waiting.fetch_sub(1, Ordering::AcqRel);
         let guard = guard.map_err(Refusal::host)?;
         let cell = CellGuard::taken(guard, &self.door)?;
         Refusal::check_scrub(cell.owner().scrub_status())?;
+        Ok(cell)
+    }
+    pub(crate) fn fork_cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
+        let cell = self.locked_cell()?;
+        if cell.owner().fork_pin().is_none() {
+            return Err(crate::fork_promotion::fork_promotion_refusal(
+                CellError::WorldSimulationForbidden,
+            ));
+        }
         Ok(cell)
     }
     pub(crate) fn cell(&self) -> Result<CellGuard<'_, E>, Refusal> {
@@ -741,6 +750,7 @@ impl<E: SqlEngine> DevHost<E> {
                 }
             },
         )
+        .map(|(installed, _)| installed)
     }
 
     pub(crate) fn install_reopened_definitions(
@@ -750,7 +760,7 @@ impl<E: SqlEngine> DevHost<E> {
         expected_version: u64,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         known: (Option<&norn_cell::store::DefinitionSnapshot>, Members),
-    ) -> Result<InstalledDefinitionSet, Refusal> {
+    ) -> Result<(InstalledDefinitionSet, u64), Refusal> {
         self.install_with_model(input, Some(expected_version), check, &[], known, |_, _| {
             Ok(model)
         })
@@ -764,7 +774,7 @@ impl<E: SqlEngine> DevHost<E> {
         riding: &[norn_cell::retained::RetainedDefinitionChange],
         (snapshot, mut members): (Option<&norn_cell::store::DefinitionSnapshot>, Members),
         model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
-    ) -> Result<InstalledDefinitionSet, Refusal> {
+    ) -> Result<(InstalledDefinitionSet, u64), Refusal> {
         let _epoch = self.definition_write()?;
         let mut cell = self.cell()?;
         check(cell.owner())?;
@@ -784,9 +794,10 @@ impl<E: SqlEngine> DevHost<E> {
             cell.install_definitions_riding(candidate_model, &input, expected_version, riding)
         };
         let installed = installed.map_err(install_backfill::map_install_error)?;
+        let live_law_checked = cell.owner().live_law_checked();
         self.model_changed(&cell);
         self.accepted_sets.forget_other_than(&installed);
-        Ok(installed)
+        Ok((installed, live_law_checked))
     }
 
     pub(crate) fn open_for(
