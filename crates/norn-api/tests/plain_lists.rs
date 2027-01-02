@@ -412,7 +412,7 @@ fn check(items: &[Item], tools: Tools, paging: &Paging) -> Result<(), Failure> {
     Ok(())
 }
 
-#[hegel::test(crate::hegel_cases(8))]
+#[hegel::test(crate::hegel_cases(16))]
 fn a_list_from_plain_columns_tells_what_the_scan_tells(tc: hegel::TestCase) {
     let items: Vec<Item> = tc
         .draw(gs::vecs(gs::booleans()).max_size(9))
@@ -430,6 +430,8 @@ fn a_list_from_plain_columns_tells_what_the_scan_tells(tc: hegel::TestCase) {
         })
         .collect();
     let tools = tc.draw(gs::sampled_from(vec![
+        Tools::Shown,
+        Tools::Shown,
         Tools::Shown,
         Tools::Hidden,
         Tools::Private,
