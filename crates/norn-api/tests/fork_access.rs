@@ -346,8 +346,8 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     );
     let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
     let mut installed: Vec<Value> = serde_json::from_str(FIXTURE)?;
-    let order = installed[0].clone();
-    let (draft, mut sample) = (named(&order, "Draft")?, named(&order, "Sample")?);
+    let entity = installed[0].clone();
+    let (draft, mut sample) = (named(&entity, "Draft")?, named(&entity, "Sample")?);
     let under = json!("bench.Hidden");
     sample["payload"]["objectType"] =
         json!({"extends": under, "name": "bench.Sample", "properties": []});
