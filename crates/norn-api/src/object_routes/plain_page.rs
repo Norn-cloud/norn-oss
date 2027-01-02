@@ -1,67 +1,66 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
 use norn_cell::MAIN_WORLD;
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::GridKey;
-use norn_cell::plain_rows::{Order, PlainColumn, PlainRows};
+use norn_cell::plain_rows::{Order, PlainColumn};
 
-use super::indexed_grid::{
-    compared_raw, continued_row, disclose, finish_page, key, position_key, shown_total,
-};
+use super::indexed_grid::{continued_row, disclose, finish_page, key, position_key, shown_total};
 use super::{
-    Bound, Cursor, DisclosedListed, DisclosedObjectQueryPage, KeptTotal, NornQueryTotal,
+    BestPage, Bound, Cursor, DisclosedListed, DisclosedObjectQueryPage, KeptTotal, NornQueryTotal,
     ObjectAccess, QueryBounds, Reads, Refusal, SCAN_BATCH, ScanContext, TotalState,
-    kept_total_within, locked, object_query, quarantine_count_within, reads_whole_types, row_order,
+    kept_total_within, locked, not_found, object_query, reads_whole_types, row_order,
     rows_with_sources,
 };
 use object_query::{Kind, ObjectQuery, Op, Operand, SortKey};
 
-const ROUNDS: usize = 4;
+type Marked = Option<BTreeSet<String>>;
 
 enum Plain<'q> {
-    Equal(GridKey),
-    Ordered(&'q SortKey, KeptTotal),
-}
-
-fn equal(query: &ObjectQuery) -> Option<(&str, GridKey)> {
-    query.filter.iter().find_map(|clause| {
-        let (Op::Eq, Operand::One(value)) = (clause.op, &clause.operand) else {
-            return None;
-        };
-        Some((clause.property.as_str(), key(&clause.kind, value)?))
-    })
+    Equal(GridKey, Marked),
+    Ordered(&'q SortKey, BTreeSet<String>, KeptTotal),
 }
 
 fn readable<E: SqlEngine>(
     host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     (object_type, property): (&str, &str),
-    most: usize,
+    (most, set_aside): (Option<usize>, usize),
     (start, visibility_cache): ScanContext<'_, '_, E>,
-) -> Result<Option<PlainColumn>, Refusal> {
+) -> Result<Option<(PlainColumn, Marked)>, Refusal> {
     let scope = host.scope().key();
     locked(host, access, start, |reader| {
         let model = reader.model();
+        if !model.has_type(object_type) {
+            return Err(not_found());
+        }
         if !reads_whole_types(host, model, visibility_cache, object_type)
             || !model
                 .object_types()
                 .map(|definition| definition.name.as_str())
                 .filter(|name| model.is_a(name, object_type))
                 .all(|name| visibility_cache.whole_type(name, &scope) == (true, true))
-            || model
-                .marks_any_property(object_type, &[property].into())
+        {
+            return Ok(None);
+        }
+        let Some(column) = reader
+            .plain_column(object_type, property, &scope)
+            .map_err(Refusal::host)?
+        else {
+            return Ok(None);
+        };
+        if let Some(most) = most
+            && !reader
+                .plain_rows_within(&column, most)
                 .map_err(Refusal::host)?
         {
             return Ok(None);
         }
-        let Some(column) = compared_raw(host, reader, reader.plain_column(object_type, property))?
-        else {
-            return Ok(None);
-        };
-        Ok(reader
-            .plain_rows_within(&column, most)
-            .map_err(Refusal::host)?
-            .then_some(column))
+        let marked = reader
+            .marked_ids(MAIN_WORLD, &column, set_aside)
+            .map_err(Refusal::host)?;
+        Ok(Some((column, marked)))
     })
 }
 
@@ -69,37 +68,47 @@ fn plan<'q, E: SqlEngine>(
     host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     context @ (_, object_type): (&str, &str),
-    (query, most): (&'q ObjectQuery, usize),
+    (query, bounds): (&'q ObjectQuery, &QueryBounds),
     (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Option<(PlainColumn, Plain<'q>)>, Refusal> {
-    let (property, asked) = match (query.sort.as_slice(), query.filter.as_slice()) {
-        ([], [_, ..]) => {
-            let Some((property, value)) = equal(query) else {
-                return Ok(None);
-            };
-            (property, Some(value))
-        }
-        ([sort], []) => (sort.property.as_str(), None),
+    let sort = match query.sort.as_slice() {
+        [] => None,
+        [sort] if query.filter.is_empty() => Some(sort),
         _ => return Ok(None),
     };
-    let Some(column) = readable(
+    let Some(sort) = sort else {
+        for clause in &query.filter {
+            if let (Op::Eq, Operand::One(value)) = (clause.op, &clause.operand)
+                && let Some(value) = key(&clause.kind, value)
+                && let Some((column, marked)) = readable(
+                    host,
+                    access,
+                    (object_type, &clause.property),
+                    (None, bounds.set_aside),
+                    (&mut *start, &mut *visibility_cache),
+                )?
+            {
+                return Ok(Some((column, Plain::Equal(value, marked))));
+            }
+        }
+        return Ok(None);
+    };
+    let Some((column, Some(marked))) = readable(
         host,
         access,
-        (object_type, property),
-        most,
+        (object_type, &sort.property),
+        (Some(bounds.plain_rows), bounds.set_aside),
         (&mut *start, &mut *visibility_cache),
     )?
     else {
         return Ok(None);
     };
-    if let Some(value) = asked {
-        return Ok(Some((column, Plain::Equal(value))));
-    }
-    let total = kept_total_within(host, access, context, start, visibility_cache)?;
-    let (TotalState::Counted(kept), Some(sort)) = (total, query.sort.first()) else {
-        return Ok(None);
-    };
-    Ok(Some((column, Plain::Ordered(sort, kept))))
+    Ok(
+        match kept_total_within(host, access, context, start, visibility_cache)? {
+            TotalState::Counted(kept) => Some((column, Plain::Ordered(sort, marked, kept))),
+            TotalState::Counting | TotalState::NotKept => None,
+        },
+    )
 }
 
 pub(super) fn page<E: SqlEngine>(
@@ -109,11 +118,14 @@ pub(super) fn page<E: SqlEngine>(
     (query, bound, cursor, bounds): (&ObjectQuery, Bound, Option<&Cursor>, &QueryBounds),
     (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Option<DisclosedObjectQueryPage>, Refusal> {
+    if !bounds.plain {
+        return Ok(None);
+    }
     let Some((column, plain)) = plan(
         host,
         access,
         context,
-        (query, bounds.plain_rows),
+        (query, bounds),
         (&mut *start, &mut *visibility_cache),
     )?
     else {
@@ -130,90 +142,89 @@ pub(super) fn page<E: SqlEngine>(
             )
         })
         .transpose()?;
-    let quarantine = quarantine_count_within(
-        host,
-        access,
-        context,
-        true,
-        (&mut *start, &mut *visibility_cache),
-    )?;
-    let filled = if quarantine.all_held {
-        Some(Vec::new())
-    } else {
-        let scan = (&mut *start, &mut *visibility_cache);
-        match &plain {
-            Plain::Equal(value) => Some(equal_rows(
+    let scan = (&mut *start, &mut *visibility_cache);
+    let (page, total) = match plain {
+        Plain::Equal(value, marked) => {
+            let page = equal_rows(
                 host,
                 access,
                 context,
-                (query, &column, value, after, bounds.window),
+                (
+                    query,
+                    (&column, marked.as_ref()),
+                    &value,
+                    after,
+                    bounds.window,
+                ),
                 scan,
-            )?),
-            Plain::Ordered(sort, _) => {
-                ordered_rows(host, access, context, (query, &column, sort, after), scan)?
-            }
+            )?;
+            let total = shown_total(query, cursor, page.len());
+            (page, total)
+        }
+        Plain::Ordered(sort, marked, kept) => {
+            let found = ordered_rows(
+                host,
+                access,
+                context,
+                (query, (&column, &marked), sort, after),
+                scan,
+            )?;
+            let Some(page) = found else {
+                return Ok(None);
+            };
+            let total = NornQueryTotal {
+                count: kept.listed,
+                approximate: false,
+            };
+            (page, total)
         }
     };
-    let Some(page) = filled else {
-        return Ok(None);
-    };
     locked(host, access, start, |_| Ok(()))?;
-    let total = match plain {
-        Plain::Equal(_) => shown_total(query, cursor, page.len()),
-        Plain::Ordered(_, kept) => NornQueryTotal {
-            count: kept.listed,
-            approximate: false,
-        },
-    };
     Ok(Some(finish_page(
         context.1,
         (query, bound),
         (start.unwrap_or_default(), total),
         page,
-        quarantine.count,
+        0,
     )))
 }
 
 fn equal_rows<E: SqlEngine>(
     host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
-    (actor, object_type): (&str, &str),
-    (query, column, value, after, window): (
+    (actor, _): (&str, &str),
+    (query, source, value, after, window): (
         &ObjectQuery,
-        &PlainColumn,
+        (&PlainColumn, Option<&BTreeSet<String>>),
         &GridKey,
         Option<DisclosedListed>,
         NonZeroUsize,
     ),
     (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
-    let scope = host.scope().key();
-    let want = NonZeroUsize::MIN.saturating_add(query.limit);
+    let want = query.limit.saturating_add(1);
+    let most = NonZeroUsize::MIN.saturating_add(SCAN_BATCH);
     let mut after = after.map(|row| row.id().to_owned());
-    let mut take = want;
-    let mut page = Vec::with_capacity(want.get());
-    while page.len() < want.get() {
+    let mut take = NonZeroUsize::MIN.saturating_add(query.limit);
+    let mut page = Vec::with_capacity(want);
+    while page.len() < want {
         let (candidates, next) = locked(host, access, start, |reader| {
             let found = reader
                 .plain_equal(
                     MAIN_WORLD,
-                    &PlainRows {
-                        object_type,
-                        scope: &scope,
-                        column,
-                    },
+                    source,
                     (value, after.as_deref()),
                     (window, take),
                 )
                 .map_err(Refusal::host)?;
             Ok((rows_with_sources(reader, Ok(found.records))?, found.next))
         })?;
-        let mut room = want.get().saturating_sub(page.len());
+        let mut room = want.saturating_sub(page.len());
         page.extend(disclose(
             host,
             access,
             actor,
-            (candidates, query, true),
+            (candidates, query, false),
             |row| {
                 let fits =
                     room > 0 && object_query::matches(&query.filter, row.comparable_values());
@@ -223,8 +234,7 @@ fn equal_rows<E: SqlEngine>(
             start,
             visibility_cache,
         )?);
-        take = take.saturating_mul(NonZeroUsize::MIN.saturating_add(1));
-        take = take.min(NonZeroUsize::MIN.saturating_add(SCAN_BATCH));
+        take = take.saturating_add(take.get()).min(most);
         let Some(next) = next else {
             break;
         };
@@ -237,15 +247,14 @@ fn ordered_rows<E: SqlEngine>(
     host: &Reads<'_, E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
-    (query, column, sort, after): (
+    (query, source @ (_, marked), sort, after): (
         &ObjectQuery,
-        &PlainColumn,
+        (&PlainColumn, &BTreeSet<String>),
         &SortKey,
         Option<DisclosedListed>,
     ),
     (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Option<Vec<DisclosedListed>>, Refusal> {
-    let scope = host.scope().key();
     let want = query.limit.saturating_add(1);
     let order = Order {
         descending: sort.descending,
@@ -254,68 +263,55 @@ fn ordered_rows<E: SqlEngine>(
             _ => None,
         },
     };
-    let mut after = after.map(|row| (position_key(query, &row), row.id().to_owned()));
-    let mut take = want;
-    let mut page: Vec<DisclosedListed> = Vec::with_capacity(want);
-    for _ in 0..ROUNDS {
-        let (candidates, present) = locked(host, access, start, |reader| {
-            let seek = after
-                .as_ref()
-                .map(|(value, id)| (value.as_ref(), id.as_str()));
-            let found = reader
-                .plain_ordered(
-                    MAIN_WORLD,
-                    &PlainRows {
-                        object_type,
-                        scope: &scope,
-                        column,
-                    },
-                    (order, seek),
-                    take,
-                )
-                .map_err(Refusal::host)?;
-            let rows = rows_with_sources(reader, Ok(found.records))?;
-            Ok((rows, found.present))
-        })?;
-        let ended = candidates.len() < take;
-        let places = candidates
-            .iter()
-            .enumerate()
-            .map(|(at, (row, _))| (row.id.clone(), at < present))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let last = candidates.last().map(|(row, _)| {
-            let value = object_query::stored(row.values.get(&sort.property), &sort.kind);
-            let value = value.filter(|_| present == candidates.len());
-            (
-                value.and_then(|value| key(&sort.kind, &value)),
-                row.id.clone(),
-            )
-        });
-        let shown = disclose(
-            host,
-            access,
-            actor,
-            (candidates, query, true),
-            |_| true,
-            start,
-            visibility_cache,
-        )?;
-        let as_placed = shown
-            .iter()
-            .all(|row| places.get(row.id()) == Some(&position_key(query, row).is_some()))
-            && shown.windows(2).all(
-                |pair| matches!(pair, [one, two] if row_order(query, one) < row_order(query, two)),
-            );
-        if !as_placed {
-            return Ok(None);
-        }
-        page.extend(shown);
-        page.truncate(want);
-        if ended || page.len() == want {
-            return Ok(Some(page));
-        }
-        after = last;
-        take = take.saturating_mul(2).min(SCAN_BATCH);
+    let (aside, candidates, present) = locked(host, access, start, |reader| {
+        let ids = marked.iter().map(String::as_str).collect::<Vec<_>>();
+        let aside = reader.governed_objects(MAIN_WORLD, object_type, &ids);
+        let value = after.as_ref().and_then(|row| position_key(query, row));
+        let seek = after.as_ref().map(|row| (value.as_ref(), row.id()));
+        let found = reader
+            .plain_ordered(MAIN_WORLD, source, (order, seek), want)
+            .map_err(Refusal::host)?;
+        Ok((
+            rows_with_sources(reader, aside)?,
+            rows_with_sources(reader, Ok(found.records))?,
+            found.present,
+        ))
+    })?;
+    let placed = candidates
+        .iter()
+        .enumerate()
+        .map(|(at, (row, _))| (row.id.clone(), at < present))
+        .collect::<Vec<_>>();
+    let after = after.map(|row| row_order(query, &row));
+    let mut best = BestPage::new(after, want);
+    for row in disclose(
+        host,
+        access,
+        actor,
+        (aside, query, false),
+        |_| true,
+        &mut *start,
+        &mut *visibility_cache,
+    )? {
+        best.offer(row_order(query, &row), row);
     }
-    Ok(None)
+    let shown = disclose(
+        host,
+        access,
+        actor,
+        (candidates, query, true),
+        |_| true,
+        start,
+        visibility_cache,
+    )?;
+    let as_placed = shown
+        .iter()
+        .map(|row| (row.id().to_owned(), position_key(query, row).is_some()));
+    if !as_placed.eq(placed) {
+        return Ok(None);
+    }
+    for row in shown {
+        best.offer(row_order(query, &row), row);
+    }
+    Ok(Some(best.into_rows()))
 }

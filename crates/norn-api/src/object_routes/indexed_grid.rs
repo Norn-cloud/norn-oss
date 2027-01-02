@@ -51,7 +51,7 @@ fn equality<E: SqlEngine>(
     })
 }
 
-pub(super) fn compared_raw<E: SqlEngine, T>(
+fn compared_raw<E: SqlEngine, T>(
     host: &DevHost<E>,
     reader: &HostReader<'_, E>,
     indexed: Option<T>,

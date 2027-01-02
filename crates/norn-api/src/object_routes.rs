@@ -376,7 +376,9 @@ pub struct QueryBounds {
     pub scanned: usize,
     pub sorted: usize,
     pub first_total: usize,
+    pub plain: bool,
     pub plain_rows: usize,
+    pub set_aside: usize,
     pub window: NonZeroUsize,
 }
 
@@ -386,7 +388,9 @@ impl Default for QueryBounds {
             scanned: MAX_QUERY_SCAN,
             sorted: MAX_SORTED_ROWS,
             first_total: FIRST_TOTAL,
+            plain: true,
             plain_rows: MAX_SORTED_ROWS,
+            set_aside: SCAN_BATCH,
             window: PLAIN_WINDOW,
         }
     }
