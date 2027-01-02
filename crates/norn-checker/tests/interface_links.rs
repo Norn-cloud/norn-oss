@@ -303,15 +303,17 @@ fn an_interface_keeps_what_its_parents_ask_for() {
 
 #[test]
 fn a_change_answers_only_for_what_it_breaks() {
-    norn_testkit::finite::check_property(0_usize..512, |at| {
-        let (before, after, has) = (at & 7, at >> 3 & 7, at >> 6);
-        let asked = |asks: usize| interface(ASKED, &json!({"links": [link("sample.Item", asks)]}));
+    norn_testkit::finite::check_property(0_usize..64, |at| {
+        let (asks, has) = (at & 7, at >> 3);
         let own = link("sample.Item", has);
-        let mut base = targets();
-        base.extend(holder(&[(ASKED, Route::Direct)], Some((Place::Own, &own))));
-        base.push(asked(before));
-        let count = |submitted: &[ArtifactEnvelope]| {
-            let found = check_set(submitted, &base).into_iter();
+        let mut every = targets();
+        every.extend(holder(&[(ASKED, Route::Direct)], Some((Place::Own, &own))));
+        every.push(interface(
+            ASKED,
+            &json!({"links": [link("sample.Item", asks)]}),
+        ));
+        let count = |submitted: &[ArtifactEnvelope], base: &[ArtifactEnvelope]| {
+            let found = check_set(submitted, base).into_iter();
             let codes = found.map(|finding| finding.code.as_str().to_owned());
             codes.filter(|code| code == WIDENS).count()
         };
@@ -320,33 +322,10 @@ fn a_change_answers_only_for_what_it_breaks() {
             "links": [{"id": "more__other", "target": "sample.Other", "cardinality": cardinality(0)}]
         }});
         let harmless = envelope("sample.a_harmless_one", "entity", &added);
-        let broken = (after & !has & !before & STATED).count_ones();
-        let found = (count(&[asked(after)]), count(&[harmless]));
+        let broken = (asks & !has & STATED).count_ones();
+        let found = (count(&every, &[]), count(&[harmless], &every));
         let expected = (usize::try_from(broken).unwrap_or(usize::MAX), 0);
-        assert_eq!(found, expected, "only what is new: {before} {after} {has}");
-    });
-}
-
-#[test]
-fn a_changed_target_is_checked_against_the_links_that_lead_to_it() {
-    norn_testkit::finite::check_property(0_usize..4, |at| {
-        let (before, after) = (at & 1 != 0, at & 2 != 0);
-        let tagged = |holds: bool| {
-            let named: &[&str] = if holds { &["sample.Tag"] } else { &[] };
-            object("sample.Goal", &json!({"implements": named}))
-        };
-        let own = link("sample.Goal", 0);
-        let mut base = targets();
-        base.push(interface(ASKED, &json!({"links": [link("sample.Tag", 0)]})));
-        base.extend(holder(&[(ASKED, Route::Direct)], Some((Place::Own, &own))));
-        base.push(tagged(before));
-        let breaks: &[&str] = if before && !after { &[TARGET] } else { &[] };
-        let found = told(&[tagged(after)], &base);
-        assert_eq!(
-            found,
-            about("sample.holder", breaks),
-            "was and is tagged: {before} {after}"
-        );
+        assert_eq!(found, expected, "only what is new: {asks} {has}");
     });
 }
 

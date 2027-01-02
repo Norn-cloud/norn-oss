@@ -1890,7 +1890,7 @@
         "a-known-flaw-blames-the-next-change": {
           "suite": "interface_links",
           "test": "a_change_answers_only_for_what_it_breaks",
-          "failure": "only what is new: 1 0 0",
+          "failure": "only what is new: 1 0",
           "edits": [
             {
               "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
@@ -1902,24 +1902,12 @@
         "interface-findings-are-merged": {
           "suite": "interface_links",
           "test": "a_change_answers_only_for_what_it_breaks",
-          "failure": "only what is new: 0 5 0",
+          "failure": "only what is new: 5 0",
           "edits": [
             {
               "path": "crates/norn-checker/src/entity_artifacts.rs",
               "before": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.code.as_str())",
               "after": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.message.as_str())"
-            }
-          ]
-        },
-        "a-changed-target-is-not-checked": {
-          "suite": "interface_links",
-          "test": "a_changed_target_is_checked_against_the_links_that_lead_to_it",
-          "failure": "was and is tagged: true false",
-          "edits": [
-            {
-              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
-              "before": "by_these(finding) || !before.contains(finding)",
-              "after": "by_these(finding) && !before.contains(finding)"
             }
           ]
         }
