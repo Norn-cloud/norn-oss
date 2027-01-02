@@ -2198,3 +2198,77 @@ fn deletions_outlive_compaction_in_any_order(tc: TestCase) {
         }
     });
 }
+
+#[test]
+fn typo_speed() {
+    run_async(async {
+        for count in [10_000_u32, 50_000] {
+            let mut seed = 7_u64;
+            let mut word = || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let mut left = seed >> 20;
+                let len = 4 + left % 7;
+                left /= 7;
+                let mut out = String::new();
+                for _ in 0..len {
+                    out.push(char::from(b'a' + u8::try_from(left % 26).unwrap()));
+                    left /= 26;
+                }
+                out
+            };
+            let docs: Vec<SearchDocument> = (0..count)
+                .map(|doc_id| {
+                    let title: Vec<String> = (0..10).map(|_| word()).collect();
+                    let mut doc = make_doc(DocSpec {
+                        doc_id,
+                        object_type: "Report",
+                        object_id: &format!("doc-{doc_id:06}"),
+                        version: 1,
+                        commit_seq: 1,
+                        title: &format!("{} quantum settlement", title.join(" ")),
+                        secret_note: "n",
+                        status: "open",
+                        embedding: vec![1.0, 0.0, 0.0, 0.0],
+                    });
+                    doc.embedding = None;
+                    doc
+                })
+                .collect();
+            let mem = Arc::new(InMemory::new());
+            let cache = || DisposableSearchCache::new(1 << 30, None);
+            let writer = DisaggregatedSearchStore::new(Arc::clone(&mem) as Arc<dyn ObjectStore>, "t", cache());
+            let sealed = SealedSegment::build("seg-01", &AnalyzerPin::default(), None, &docs).unwrap();
+            let entry = writer.publish_segment(&sealed).await.unwrap();
+            let manifest = base_manifest(None, vec![entry], 50);
+            let visible = bind_segment_docs(0, &docs);
+            for (typed, fix_typos) in [("quantum", false), ("quantum", true), ("quantm", false), ("quantm", true), ("setlemnt", true), ("zzzzqqqq", true)] {
+                let store = DisaggregatedSearchStore::new(Arc::clone(&mem) as Arc<dyn ObjectStore>, "t", cache());
+                let query = SearchQuery {
+                    mode: SearchMode::Bm25Wand,
+                    text: Some(typed.to_owned()),
+                    vector: None,
+                    substring: None,
+                    filters: vec![],
+                    top_k: 10,
+                    include_snippets: false,
+                    fix_typos,
+                };
+                let snapshot = SearchSnapshot::open(&store, &manifest).await.unwrap();
+                let readable = snapshot.readable(&visible);
+                let before = store.stats();
+                let started = std::time::Instant::now();
+                let (answer, _) = snapshot.answer(&store, &readable, &query).await.unwrap();
+                let cold = started.elapsed();
+                let after = store.stats();
+                let mut warm = Vec::new();
+                for _ in 0..50 {
+                    let started = std::time::Instant::now();
+                    drop(snapshot.answer(&store, &readable, &query).await.unwrap());
+                    warm.push(started.elapsed());
+                }
+                warm.sort();
+                println!("SPEED docs={count} typed={typed} fix={fix_typos} cold={cold:?} warm_p50={:?} warm_max={:?} gets={} bytes={} hits={} fix={:?}", warm[25], warm[49], after.remote_gets - before.remote_gets, after.remote_bytes - before.remote_bytes, answer.total_hits, answer.corrections);
+            }
+        }
+    });
+}

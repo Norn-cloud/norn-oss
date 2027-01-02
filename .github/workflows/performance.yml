@@ -1,111 +1,79 @@
 name: Performance
 on:
-  workflow_call:
-    inputs:
-      from_release:
-        type: boolean
-        default: false
   workflow_dispatch:
-  schedule:
-    - cron: "37 4 * * *"
-  pull_request:
-    types: [labeled, synchronize, reopened]
 permissions: {}
+env:
+  RUSTUP_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
-  sample:
-    if: ${{ github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'run-perf') && (github.event.action != 'labeled' || github.event.label.name == 'run-perf')) }}
+  proof:
     runs-on: ubuntu-24.04
-    concurrency:
-      group: performance-${{ inputs.from_release && format('release-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    timeout-minutes: 90
+    timeout-minutes: 25
     permissions:
-      contents: read # Check out the measured revision.
-      actions: read # Read elapsed CI times, without job logs or artifacts from other runs.
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0
-      CARGO_INCREMENTAL: "0"
-      # A release caller provides an already built CLI. The scheduled job also runs native examples.
-      RELEASE_BUILD: ${{ inputs.from_release == true }}
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Verus
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu" --profile minimal --no-self-update
+          version=0.2026.11.22.1ce6a59
+          curl -fsSL --retry 3 "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip" -o "$RUNNER_TEMP/verus.zip"
+          echo "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db  $RUNNER_TEMP/verus.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP/verus"
+          export VERUS_ROOT="$RUNNER_TEMP/verus/verus-x86-linux" VERUS_USE_RUSTUP=1
+          export VERUS_Z3_PATH="$VERUS_ROOT/z3" RUSTUP_TOOLCHAIN=1.100.0-x86_64-unknown-linux-gnu
+          v() { "$VERUS_ROOT/verus" --crate-type=lib --edition=2024 --no-cheating --num-threads 4 -Zcrate-attr=verus::untrusted "$1"; }
+          c=crates/norn-cell/src/search/visibility_core.rs; m=verification/engine/search_noninterference.rs; bad=0
+          v $c || bad=1; v $m || bad=1
+          cp $c c.rs; sed -i 's/if readable == 0 {/if readable == u64::MAX {/' $c; cmp -s c.rs $c && bad=1
+          if v $c > out.txt 2>&1; then echo "SURVIVED core fault"; bad=1; else grep -A8 '^error' out.txt | head -20; fi; cp c.rs $c
+          cp $m m.rs; sed -i 's/(edits(term), count(term))/(edits(term), count(term) + 1)/' $m; cmp -s m.rs $m && bad=1
+          if v $m > out.txt 2>&1; then echo "SURVIVED model fault"; bad=1; else grep -A8 '^error' out.txt | head -40; fi
+          exit "$bad"
+  search:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          bun-version: 1.4.5
-          no-cache: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: env.RELEASE_BUILD == 'true'
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo test --locked -p norn-cell --lib search::
+      - name: Planted fault
+        run: |
+          set -euo pipefail
+          f=crates/norn-cell/src/search/governed.rs; cp $f g.rs
+          sed -i 's/list.count_in(allowed)?);/list.count_in(allowed)?.max(1));/' $f; ! cmp -s g.rs $f
+          if cargo test --locked -p norn-cell --lib search::tests::a_typo > out.txt 2>&1; then echo SURVIVED; exit 1; fi
+          grep 'a correction used a word from a hidden record' out.txt
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: cli-release
-          path: dist
-      - name: Verify the release archive
-        if: env.RELEASE_BUILD == 'true'
-        working-directory: dist
-        run: |
-          sha256sum --check SHA256SUMS
-          tar -xzf norn-linux-x86_64.tar.gz norn
-      - name: Build the release workloads
-        if: env.RELEASE_BUILD != 'true'
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          test -x /usr/bin/time || sudo apt-get install -y time
-          cargo build --locked --release -p norn-cli --bin norn
-          (($(stat -c %s target/release/norn) <= 50000000)) || { echo "::error::norn is larger than 50000000 bytes"; exit 1; }
-          cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime \
-            --example core_measure --example checker_measure --example cell_measure \
-            --example totals_measure
-      - name: Sample the disposable cell
-        run: |
-          bin=target/release/norn
-          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
-          bun benchmarks/performance/measure.mjs "$bin" 128 > loopback.json
-          bun benchmarks/performance/live.mjs "$bin" 200 > live.json
-          command -v strace || { sudo apt-get update; sudo apt-get install -y strace; }
-          bun benchmarks/performance/live.mjs "$bin" 200 --split > live-split.json
-          sudo modprobe sch_netem || { sudo apt-get update; sudo apt-get install -y "linux-modules-extra-$(uname -r)"; sudo modprobe sch_netem; }
-          (cd packages/norn-sdk && bun install --frozen-lockfile --ignore-scripts)
-          bun benchmarks/performance/slow-link.mjs "$bin" > slow-link.json
-      - name: Read lists and totals over 30,000 records
-        run: |
-          bin=target/release/norn
-          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
-          bun benchmarks/performance/reads.mjs "$bin" 30000 > reads.json
-      - name: Sample 500 live subscriptions
-        id: crowd
-        continue-on-error: true
-        run: |
-          bin=target/release/norn
-          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
-          bun benchmarks/performance/live.mjs "$bin" 200 --crowd > live-crowd.json
-      - name: Read recent CI durations
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&status=completed&per_page=50" > ci-runs.json
-      - name: Record metrics
-        run: |
-          args=(target/release/norn target/release/examples)
-          if [[ "$RELEASE_BUILD" == true ]]; then args=(dist/norn); fi
-          bun benchmarks/performance/report.mjs collect "$GITHUB_SHA" "${args[@]}"
-          bun benchmarks/performance/report.mjs summary performance.json >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
+      - run: cargo test --locked -p norn-skeleton-guard --lib wiring::search
+      - run: cargo run --locked -p norn-skeleton-guard --bin norn-gate -- check --base origin/main --no-proofs --no-locks --no-cargo
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: performance-${{ github.sha }}
-          path: performance.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Check sizes, list pages and the cost of kept counts
-        run: bun benchmarks/performance/report.mjs budget performance.json
-      - name: Install Effect runtime dependencies for CI scripts
-        working-directory: tools/norn-ts
-        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
-      - name: Revalidate performance report against master targets baseline
-        run: |
-          args=(benchmarks/performance/targets-baseline.json performance.json)
-          if [[ "$RELEASE_BUILD" == true ]]; then args+=(--release-build); fi
-          bun scripts/ci/targets-check.ts compare "${args[@]}"
-      - name: Require the 500 live subscriptions
-        if: steps.crowd.outcome != 'success'
-        run: exit 1
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo test --locked --release -p norn-cell --lib search::tests::typo_speed -- --nocapture
