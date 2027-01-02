@@ -108,7 +108,7 @@ impl<'a> ScenarioBatch<'a> {
                 return Err(refusal);
             }
         };
-        let checked = prepare_change(host, active, &accepted, true, None, None)?;
+        let checked = prepare_change(host, active, &accepted, super::Mode::Plan, None, None)?;
         let mut change = checked.change();
         change.set_time(cell, &checked.active);
         let _installed =

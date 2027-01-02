@@ -17,7 +17,7 @@ use utoipa::ToSchema;
 use crate::{
     HttpRequest, HttpResponse,
     authz::{AccessRequest, Operation, read_denied},
-    cell_definitions::{busy, review_definitions},
+    cell_definitions::{Mode, busy, review_definitions},
     fork_plan::Mentions,
     kernel_set,
     policy::{LocalActor, with_actor},
@@ -563,7 +563,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             .ok_or_else(busy)?;
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let (plan, set, impact) = with_actor(Some(actor), || {
-            review_definitions(self.host(), scope, Some(&actor.user_id), body, now, &turn)
+            let asked = (body.as_str(), Mode::Plan);
+            review_definitions(self.host(), scope, Some(&actor.user_id), asked, now, &turn)
         })?;
         if plan.unchanged {
             return Err(Refusal::new(
@@ -583,13 +584,16 @@ impl<E: SqlEngine> CellRuntime<E> {
             .chain(model.interfaces().map(|shared| shared.name.as_str()))
             .map(str::to_owned)
             .collect();
-        let reads = plan
-            .added
-            .iter()
-            .chain(&plan.changed)
+        let moved = || plan.added.iter().chain(&plan.changed);
+        let held = model
+            .membership()
+            .filter(|_held| moved().any(|artifact| artifact.kind == "membership"))
+            .map(|held| held.object_type.as_str().to_owned());
+        let reads = moved()
             .filter(|artifact| !WITHOUT_RECORDS.contains(&artifact.kind.as_str()))
             .filter_map(|artifact| mentions.types_of(&artifact.artifact_id, &types))
             .flatten()
+            .chain(held)
             .collect();
         drop(cell);
         let dates =
@@ -664,10 +668,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let (Some(review), Decision::Pending) = (&change.review, change.decision) else {
             return Ok(state_of(change, None));
         };
-        let Some(body) = &change.submission else {
-            return Ok(state_of(change, Some(review.plan.clone())));
-        };
-        let plan = self.still_as_reviewed(scope, actor, (body, review))?;
+        let plan = self.still_as_reviewed(scope, actor, (change.submission.as_deref(), review))?;
         let stale = plan.is_none();
         let mut state = state_of(change, plan);
         if stale {
@@ -680,24 +681,32 @@ impl<E: SqlEngine> CellRuntime<E> {
         &self,
         scope: &ScopeQuery,
         actor: &LocalActor,
-        (body, review): (&str, &Review),
+        (submission, review): (Option<&str>, &Review),
     ) -> Result<Option<Value>, Refusal> {
+        let holds = |dates: Vec<String>| -> Result<bool, Refusal> {
+            let cell = self.host().cell()?;
+            cell.owner()
+                .review_holds(review, dates)
+                .map_err(Refusal::host)
+        };
+        let Some(body) = submission else {
+            return Ok(holds(Vec::new())?.then(|| review.plan.clone()));
+        };
         let turn = self
             .changes
             .within(crate::runtime::PLAN_WAIT)
             .ok_or_else(busy)?;
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        let (plan, _set, impact) = with_actor(Some(actor), || {
-            review_definitions(
-                self.host(),
-                scope,
-                Some(&actor.user_id),
-                body,
-                self.clock_ms(),
-                &turn,
-            )
+        let now = self.clock_ms();
+        let asking = Some(actor.user_id.as_str());
+        let (plan, set, impact) = with_actor(Some(actor), || {
+            review_definitions(self.host(), scope, asking, (body, Mode::Review), now, &turn)
         })?;
         if plan.receipt_sha256 != review.candidate || impact != review.impact {
+            return Ok(None);
+        }
+        let set = kernel_set::retained_artifacts(&set).map_err(Refusal::host)?;
+        if !holds(DefinitionSnapshot::law_dates(&set, now).map_err(Refusal::from_compute)?)? {
             return Ok(None);
         }
         serde_json::to_value(&plan).map(Some).map_err(Refusal::host)
@@ -717,9 +726,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         let held = self.change_named(&asked.operation)?;
         if held.decision == Decision::Pending
-            && let (Some(body), Some(review)) = (&held.submission, &held.review)
+            && let Some(review) = &held.review
             && self
-                .still_as_reviewed(scope, actor, (body, review))?
+                .still_as_reviewed(scope, actor, (held.submission.as_deref(), review))?
                 .is_none()
         {
             return Err(told(&CellError::ComputeRefused(NEEDS_FRESH_REVIEW)));

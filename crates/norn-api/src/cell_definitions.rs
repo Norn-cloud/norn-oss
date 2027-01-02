@@ -1,7 +1,7 @@
 mod disclosure;
 mod refusals;
 mod review;
-pub(crate) use review::stale_snapshot;
+pub(crate) use review::{Mode, stale_snapshot};
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
 
@@ -472,9 +472,13 @@ fn access_advice<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &ActionCell<E>,
     (candidate, saved): (&Model, &SavedCallers),
+    mode: Mode,
 ) -> Result<AccessAdvice, Refusal> {
     const NAMED: usize = 50;
-    let mut losing = host.admit_declaration(cell, candidate, saved)?;
+    let mut losing = match mode {
+        Mode::Review => host.losing_access(cell, candidate, saved)?,
+        Mode::Plan | Mode::Apply { .. } => host.admit_declaration(cell, candidate, saved)?,
+    };
     let bound = (losing.every.clone(), losing.owners_stay, losing.cut_short);
     if !losing.named {
         losing = crate::host::Losing::default();
@@ -808,15 +812,8 @@ fn candidate<E: SqlEngine>(
         (accepted.admission().receipt_sha256(), &dates),
         mode,
     )?;
-    let mut prepared = prepare_change(
-        host,
-        active,
-        &accepted,
-        mode.advisory(),
-        as_of,
-        approval.as_ref(),
-    )
-    .map_err(|error| guard.disclose(error))?;
+    let mut prepared = prepare_change(host, active, &accepted, mode, as_of, approval.as_ref())
+        .map_err(|error| guard.disclose(error))?;
     if let Some(snapshot) = &guard.snapshot {
         let current = review::Guard::capture(
             host,
@@ -839,7 +836,7 @@ fn prepare_change<E: SqlEngine>(
     host: &DevHost<E>,
     active: Arc<InstalledDefinitionSet>,
     accepted: &Accepted<'_>,
-    include_advisory: bool,
+    mode: Mode,
     as_of: Option<u64>,
     approval: Option<&LawApproval>,
 ) -> Result<Candidate, Refusal> {
@@ -850,7 +847,7 @@ fn prepare_change<E: SqlEngine>(
         changed,
         same,
     } = accepted.difference()?;
-    let mut diagnostics = if include_advisory {
+    let mut diagnostics = if mode.advisory() {
         admission_diagnostics(accepted)?
     } else {
         Vec::new()
@@ -897,7 +894,7 @@ fn prepare_change<E: SqlEngine>(
         } else {
             let changes = store.marking_changes(&model).map_err(preflight_refusal)?;
             let marking = marking_advice(&changes);
-            let (access, losing) = access_advice(host, &cell, (&model, &saved))?;
+            let (access, losing) = access_advice(host, &cell, (&model, &saved), mode)?;
             impact = norn_ir::canonical::domain_hash_hex(IMPACT, &(losing, told_of(&marking)))
                 .map_err(Refusal::host)?;
             diagnostics.extend(marking);
@@ -1086,12 +1083,12 @@ pub(crate) fn review_definitions<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
-    body: &str,
+    (body, mode): (&str, Mode),
     now_ms: u64,
     turn: &Turn<'_>,
 ) -> Result<(DefinitionsPlan, String, String), Refusal> {
     authorize_write(host, scope, actor)?;
-    let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan, now_ms, turn)?;
+    let (candidate, _guard) = candidate(host, actor, body, mode, now_ms, turn)?;
     Ok((
         candidate.plan,
         candidate.input.canonical_set,

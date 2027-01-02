@@ -10,15 +10,16 @@ use crate::principal::AttrValue;
 use crate::refusal::Refusal;
 
 #[derive(Clone, Copy)]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     Plan,
+    Review,
     Apply { include_advisory: bool },
 }
 
 impl Mode {
     pub(super) const fn advisory(self) -> bool {
         match self {
-            Self::Plan => true,
+            Self::Plan | Self::Review => true,
             Self::Apply { include_advisory } => include_advisory,
         }
     }

@@ -2428,6 +2428,57 @@ fn a_plan_names_the_people_who_lose_access_and_says_when_owners_do() -> Result<(
     Ok(())
 }
 
+#[test]
+fn a_moved_declaration_is_reviewed_again_after_a_new_member() -> Result<(), Failure> {
+    norn_testkit::finite::check_oracle([false, true], |joins| -> Result<(), Failure> {
+        let directory = tempfile::tempdir()?;
+        let stored = directory.path().join("sample.sqlite");
+        let mut documents = with_helpers()?;
+        documents.push(declaration("1.0.0", &["active"], &["keeper"], &[]));
+        let mut helper = keeper("kept");
+        if let FactWriteRow::Put { object_type, .. } = &mut helper {
+            HELPER.clone_into(object_type);
+        }
+        let rows = vec![
+            keeper("kept"),
+            helper,
+            Held::ACTIVE.row("m1", "user:clerk")?,
+        ];
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+        filled(&stored, &documents, &writes(demo_scope().key(), time, rows))?;
+        let runtime = opened(&stored, &[])?;
+        let asks = |who: &str, step: &str, body: Value| {
+            let path = format!("/v1/cell/definitions:{step}");
+            posted(&runtime, &person(who), &path, &body)
+        };
+        let named = json!({"operation": "moves"});
+        let mut next = declaration("1.0.1", &["active"], &["keeper"], &[]);
+        next["payload"]["objectType"] = json!(HELPER);
+        let proposal = json!({"operation": "moves", "artifacts": [next]});
+        let (status, told) = asks("kept", "propose", proposal)?;
+        assert_eq!(status, 200, "{told}");
+        let (status, told) = asks("clerk", "change", named.clone())?;
+        assert_eq!((status, told["terms"].is_object()), (200, true), "{told}");
+        let row = if joins {
+            Held::ACTIVE.row("m2", "user:new")?
+        } else {
+            put_row("sample.Card", "c1", [("label", "one".into())])
+        };
+        let batch = writes(demo_scope().key(), time.saturating_add(10_000), vec![row]);
+        drop(commit_owned(kept(&stored)?, &batch)?);
+        let (status, told) = asks("clerk", "change", named.clone())?;
+        assert_eq!((status, told["terms"].is_null()), (200, joins), "{told}");
+        let (status, told) = asks("kept", "apply", named)?;
+        let wanted = if joins {
+            (409, json!("defs.needs_fresh_review"))
+        } else {
+            (200, Value::Null)
+        };
+        assert_eq!((status, told["code"].clone()), wanted, "{told}");
+        Ok(())
+    })
+}
+
 fn some_member(tc: &hegel::TestCase) -> Member {
     let day = || {
         let at = tc.draw(crate::ints(

@@ -854,6 +854,15 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<door::Losing, Refusal> {
         self.door
             .admit_declaration(self, cell, candidate, &saved.members)?;
+        self.losing_access(cell, candidate, saved)
+    }
+
+    pub(crate) fn losing_access(
+        &self,
+        cell: &ActionCell<E>,
+        candidate: &Model,
+        saved: &SavedCallers,
+    ) -> Result<door::Losing, Refusal> {
         self.door.losing_access(self, cell, candidate, saved)
     }
 
