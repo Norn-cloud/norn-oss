@@ -7,7 +7,6 @@ use crate::{
     commit_log::LOG,
     engine::{SqlEngine, params, params_ref},
     read::to_i64,
-    system::MERKLE_NODE,
 };
 
 const MAX_TREE_SIZE: u64 = 1_u64 << 63;
@@ -103,15 +102,6 @@ impl Checkpoint {
     }
 }
 
-const fn largest_pow2_lt(n: u64) -> u64 {
-    let prev = n.saturating_sub(1);
-    if prev == 0 {
-        0
-    } else {
-        1_u64 << (63_u32.saturating_sub(prev.leading_zeros()))
-    }
-}
-
 fn leaf_hash(value: &str) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update([0_u8]);
@@ -125,17 +115,6 @@ fn internal_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     h.update(left);
     h.update(right);
     h.finalize().into()
-}
-
-fn decode_digest(bytes: &[u8]) -> Result<[u8; 32], CellError> {
-    if bytes.len() != 32 {
-        return Err(CellError::Encoding(
-            "merkle node digest must be 32 bytes".to_owned(),
-        ));
-    }
-    let mut out = [0_u8; 32];
-    out.copy_from_slice(bytes);
-    Ok(out)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -175,7 +154,10 @@ impl ReceiptLog {
     }
 
     pub(crate) fn push(&mut self, value: &str) {
-        let mut hash = leaf_hash(value);
+        self.push_leaf(leaf_hash(value));
+    }
+
+    fn push_leaf(&mut self, mut hash: [u8; 32]) {
         let mut level = 0_u8;
         while let Some(&(top_level, left)) = self.peaks.last() {
             if top_level != level {
@@ -187,6 +169,24 @@ impl ReceiptLog {
         }
         self.peaks.push((level, hash));
         self.num_leaves = self.num_leaves.saturating_add(1);
+    }
+
+    pub(crate) fn kept(&self) -> Vec<u8> {
+        self.peaks.iter().flat_map(|(_, hash)| *hash).collect()
+    }
+
+    fn from_kept(num_leaves: u64, kept: &[u8]) -> Option<Self> {
+        let levels = (0_u8..63)
+            .rev()
+            .filter(|level| (num_leaves >> level) & 1 == 1);
+        let peaks = levels
+            .zip(kept.chunks(32))
+            .map(|(level, hash)| Some((level, <[u8; 32]>::try_from(hash).ok()?)))
+            .collect::<Option<Vec<_>>>()?;
+        if peaks.len().checked_mul(32) != Some(kept.len()) {
+            return None;
+        }
+        Self::from_peaks(num_leaves, peaks)
     }
 
     pub(crate) fn root_digest(&self) -> [u8; 32] {
@@ -205,201 +205,82 @@ impl ReceiptLog {
     }
 }
 
-fn read_node<E: SqlEngine>(conn: &E, level: u8, idx: u64) -> Result<Option<[u8; 32]>, CellError> {
-    let idx_sql = to_i64(idx, "merkle node index")?;
-    conn.query_optional_ref(
-        &format!("SELECT \"hash\" FROM \"{MERKLE_NODE}\" WHERE \"level\"=?1 AND \"idx\"=?2"),
-        params_ref![i64::from(level), idx_sql],
-        |r| {
-            let blob: Vec<u8> = r.get(0)?;
-            decode_digest(&blob)
-        },
-    )
-}
-
-fn insert_node<E: SqlEngine>(
-    conn: &E,
-    level: u8,
-    idx: u64,
-    hash: &[u8; 32],
-) -> Result<(), CellError> {
-    let idx_sql = to_i64(idx, "merkle node index")?;
-    conn.execute_ref(
-        &format!("INSERT OR REPLACE INTO \"{MERKLE_NODE}\" (\"level\",\"idx\",\"hash\") VALUES (?1,?2,?3)"),
-        params_ref![i64::from(level), idx_sql, hash.as_slice()],
-    )
-}
-
-pub(crate) fn persist_leaf_nodes<E: SqlEngine>(
-    conn: &E,
-    commit_seq: u64,
-    receipt_hash: &str,
-) -> Result<(), CellError> {
-    let Some(mut idx) = commit_seq.checked_sub(1) else {
-        return Ok(());
-    };
-    let mut hash = leaf_hash(receipt_hash);
-    let mut level = 0_u8;
-    insert_node(conn, level, idx, &hash)?;
-    while idx & 1 == 1 {
-        let left_idx = idx.saturating_sub(1);
-        let Some(left) = read_node(conn, level, left_idx)? else {
-            break;
-        };
-        hash = internal_hash(&left, &hash);
-        level = level.saturating_add(1);
-        idx >>= 1;
-        insert_node(conn, level, idx, &hash)?;
-    }
-    Ok(())
-}
-
-fn ensure_merkle_nodes<E: SqlEngine>(conn: &E, num_leaves: u64) -> Result<(), CellError> {
-    if num_leaves == 0 {
-        return Ok(());
-    }
-    let last_idx = num_leaves.saturating_sub(1);
-    if read_node(conn, 0, last_idx)?.is_some() && read_node(conn, 0, 0)?.is_some() {
-        return Ok(());
-    }
-    let mut frontier: Vec<(u8, u64, [u8; 32])> = Vec::with_capacity(64);
-    let mut after = 0_u64;
-    let mut leaf_idx = 0_u64;
-    loop {
-        let rows = crate::commit_log::heads_after(conn, after, 256)?;
-        if rows.is_empty() {
-            break;
-        }
-        for (commit_seq, head) in rows {
-            after = commit_seq;
-            let mut hash = leaf_hash(&head.receipt);
-            let mut level = 0_u8;
-            let mut idx = leaf_idx;
-            insert_node(conn, level, idx, &hash)?;
-            while let Some(&(top_level, _, left)) = frontier.last() {
-                if top_level != level {
-                    break;
-                }
-                frontier.pop();
-                hash = internal_hash(&left, &hash);
-                level = level.saturating_add(1);
-                idx >>= 1;
-                insert_node(conn, level, idx, &hash)?;
-            }
-            frontier.push((level, idx, hash));
-            leaf_idx = leaf_idx.saturating_add(1);
-        }
-    }
-    Ok(())
-}
-
-fn range_hash_from_nodes<E: SqlEngine>(
-    conn: &E,
-    start: u64,
-    end: u64,
-) -> Result<[u8; 32], CellError> {
-    if start >= end {
-        return Ok(Sha256::digest(b"").into());
-    }
-    let mut blocks: Vec<[u8; 32]> = Vec::new();
-    let mut cur = start;
-    while cur < end {
-        let rem = end.saturating_sub(cur);
-        let max_by_align = if cur == 0 {
-            62_u32
-        } else {
-            cur.trailing_zeros().min(62)
-        };
-        let max_by_rem = 63_u32.saturating_sub(rem.leading_zeros());
-        let h_u32 = max_by_align.min(max_by_rem);
-        let level = u8::try_from(h_u32).map_err(|_err| CellError::OutOfRange("merkle height"))?;
-        let span = 1_u64 << h_u32;
-        let idx = cur >> h_u32;
-        let digest =
-            read_node(conn, level, idx)?.ok_or(CellError::OutOfRange("merkle node missing"))?;
-        blocks.push(digest);
-        cur = cur.saturating_add(span);
-    }
-    let mut iter = blocks.into_iter().rev();
-    let mut acc = iter.next().ok_or(CellError::OutOfRange("merkle range"))?;
-    for left in iter {
-        acc = internal_hash(&left, &acc);
-    }
-    Ok(acc)
-}
-
-fn rfc6962_path_from_nodes<E: SqlEngine>(
-    conn: &E,
-    m: u64,
-    offset: u64,
-    n: u64,
-    complete: Option<bool>,
-    out: &mut Vec<u8>,
-) -> Result<(), CellError> {
-    if let Some(c) = complete {
-        if m == n {
-            if !c {
-                out.extend_from_slice(&range_hash_from_nodes(
-                    conn,
-                    offset,
-                    offset.saturating_add(n),
-                )?);
-            }
-            return Ok(());
-        }
-    } else if n <= 1 {
-        return Ok(());
-    }
-    let k = largest_pow2_lt(n);
-    let go_left = if complete.is_some() { m <= k } else { m < k };
-    if go_left {
-        rfc6962_path_from_nodes(conn, m, offset, k, complete, out)?;
-        out.extend_from_slice(&range_hash_from_nodes(
-            conn,
-            offset.saturating_add(k),
-            offset.saturating_add(n),
-        )?);
-    } else {
-        rfc6962_path_from_nodes(
-            conn,
-            m.saturating_sub(k),
-            offset.saturating_add(k),
-            n.saturating_sub(k),
-            complete.map(|_| false),
-            out,
-        )?;
-        out.extend_from_slice(&range_hash_from_nodes(
-            conn,
-            offset,
-            offset.saturating_add(k),
-        )?);
-    }
-    Ok(())
-}
-
-pub(crate) fn load_frontier_fast<E: SqlEngine>(
+pub(crate) fn kept<E: SqlEngine>(
     conn: &E,
     num_leaves: u64,
 ) -> Result<Option<ReceiptLog>, CellError> {
-    if num_leaves == 0 {
-        return Ok(Some(ReceiptLog::new()));
+    let peaks = conn.query_optional_ref(
+        r#"SELECT "peaks" FROM "_norn_clock" WHERE "id"=1 AND "commit_seq"=?1 AND typeof("peaks")='blob'"#,
+        params_ref![to_i64(num_leaves, "receipt count")?],
+        |row| row.get::<Vec<u8>>(0),
+    )?;
+    Ok(peaks.and_then(|peaks| ReceiptLog::from_kept(num_leaves, &peaks)))
+}
+
+pub(crate) fn with_receipt<E: SqlEngine>(
+    conn: &E,
+    held: &ReceiptLog,
+    commit_seq: u64,
+    receipt_hash: &str,
+) -> Result<ReceiptLog, CellError> {
+    let mut log = if held.len().checked_add(1) == Some(commit_seq) {
+        held.clone()
+    } else {
+        load(conn)?
+    };
+    log.push(receipt_hash);
+    Ok(log)
+}
+
+fn range_hash(leaves: &[[u8; 32]]) -> [u8; 32] {
+    let mut log = ReceiptLog::new();
+    for leaf in leaves {
+        log.push_leaf(*leaf);
     }
-    let mut peaks = Vec::new();
-    let mut offset = 0_u64;
-    let mut rem = num_leaves;
-    while rem > 0 {
-        let h_u32 = 63_u32.saturating_sub(rem.leading_zeros());
-        let level = u8::try_from(h_u32).map_err(|_err| CellError::OutOfRange("merkle height"))?;
-        let idx = offset >> h_u32;
-        let Some(digest) = read_node(conn, level, idx)? else {
-            return Ok(None);
-        };
-        peaks.push((level, digest));
-        let span = 1_u64 << h_u32;
-        offset = offset.saturating_add(span);
-        rem = rem.saturating_sub(span);
+    log.root_digest()
+}
+
+fn rfc6962_path(at: usize, leaves: &[[u8; 32]], complete: Option<bool>, out: &mut Vec<u8>) {
+    if let Some(known) = complete {
+        if at == leaves.len() {
+            if !known {
+                out.extend_from_slice(&range_hash(leaves));
+            }
+            return;
+        }
+    } else if leaves.len() <= 1 {
+        return;
     }
-    Ok(ReceiptLog::from_peaks(num_leaves, peaks))
+    let half = leaves.len().next_power_of_two() >> 1;
+    let (left, right) = leaves.split_at(half);
+    let goes_left = if complete.is_some() {
+        at <= half
+    } else {
+        at < half
+    };
+    let beside = if goes_left {
+        rfc6962_path(at, left, complete, out);
+        right
+    } else {
+        let known = complete.map(|_known| false);
+        rfc6962_path(at.saturating_sub(half), right, known, out);
+        left
+    };
+    out.extend_from_slice(&range_hash(beside));
+}
+
+fn each_receipt<E: SqlEngine>(conn: &E, mut read: impl FnMut(&str)) -> Result<(), CellError> {
+    let mut after = 0_u64;
+    loop {
+        let rows = crate::commit_log::heads_after(conn, after, 256)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for (commit_seq, head) in rows {
+            after = commit_seq;
+            read(&head.receipt);
+        }
+    }
 }
 
 pub(crate) fn load<E: SqlEngine>(conn: &E) -> Result<ReceiptLog, CellError> {
@@ -408,21 +289,15 @@ pub(crate) fn load<E: SqlEngine>(conn: &E) -> Result<ReceiptLog, CellError> {
             r.get(0)
         })?;
     let num_leaves = u64::try_from(count).map_err(|_err| CellError::OutOfRange("receipt count"))?;
-    if let Some(fast) = load_frontier_fast(conn, num_leaves)? {
-        return Ok(fast);
+    if let Some(kept) = kept(conn, num_leaves)? {
+        return Ok(kept);
     }
+    from_receipts(conn)
+}
+
+pub(crate) fn from_receipts<E: SqlEngine>(conn: &E) -> Result<ReceiptLog, CellError> {
     let mut log = ReceiptLog::new();
-    let mut after = 0_u64;
-    loop {
-        let rows = crate::commit_log::heads_after(conn, after, 256)?;
-        if rows.is_empty() {
-            break;
-        }
-        for (commit_seq, head) in rows {
-            after = commit_seq;
-            log.push(&head.receipt);
-        }
-    }
+    each_receipt(conn, |receipt| log.push(receipt))?;
     Ok(log)
 }
 
@@ -446,6 +321,16 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(())
     }
 
+    fn leaves_at(&self, at: u64, size: u64) -> Result<(usize, Vec<[u8; 32]>), CellError> {
+        let mut leaves = Vec::new();
+        each_receipt(&self.conn, |receipt| leaves.push(leaf_hash(receipt)))?;
+        if u64::try_from(leaves.len()).ok() != Some(size) {
+            return Err(CellError::OutOfRange("receipt count"));
+        }
+        let at = usize::try_from(at).map_err(|_err| CellError::OutOfRange("receipt number"))?;
+        Ok((at, leaves))
+    }
+
     pub fn transparency_checkpoint(&self) -> Result<Checkpoint, CellError> {
         self.read().check_history("transparency checkpoint")?;
         if self.transparency.borrow().len() != self.read().head_commit_seq()? {
@@ -460,9 +345,9 @@ impl<E: SqlEngine> HostStore<E> {
         if index >= size {
             return Ok(None);
         }
-        ensure_merkle_nodes(&self.conn, size)?;
+        let (at, leaves) = self.leaves_at(index, size)?;
         let mut bytes = Vec::new();
-        rfc6962_path_from_nodes(&self.conn, index, 0, size, None, &mut bytes)?;
+        rfc6962_path(at, &leaves, None, &mut bytes);
         let proof = InclusionProof::try_from_bytes(bytes)
             .map_err(|_err| CellError::OutOfRange("transparency inclusion proof"))?;
         Ok(Some(proof))
@@ -477,9 +362,9 @@ impl<E: SqlEngine> HostStore<E> {
         if old_size == 0 || old_size > size {
             return Ok(None);
         }
-        ensure_merkle_nodes(&self.conn, size)?;
+        let (at, leaves) = self.leaves_at(old_size, size)?;
         let mut bytes = Vec::new();
-        rfc6962_path_from_nodes(&self.conn, old_size, 0, size, Some(true), &mut bytes)?;
+        rfc6962_path(at, &leaves, Some(true), &mut bytes);
         let proof = ConsistencyProof::try_from_bytes(bytes)
             .map_err(|_err| CellError::OutOfRange("transparency consistency proof"))?;
         Ok(Some(proof))
@@ -495,9 +380,7 @@ mod tests {
             [] => Sha256::digest(b"").into(),
             [only] => *only,
             _ => {
-                let split =
-                    usize::try_from(largest_pow2_lt(u64::try_from(leaves.len()).unwrap_or(0)))
-                        .unwrap_or(0);
+                let split = leaves.len().next_power_of_two() / 2;
                 let (l, r) = leaves.split_at(split);
                 internal_hash(&reference_subtree(l), &reference_subtree(r))
             }

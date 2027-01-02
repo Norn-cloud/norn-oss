@@ -1377,7 +1377,7 @@ impl<E: SqlEngine> HostStore<E> {
         let Some((commits, export_hash)) = export_journal::head_hash(&self.conn)? else {
             return Ok(None);
         };
-        let stored = crate::transparency::load_frontier_fast(&self.conn, commits)?;
+        let stored = crate::transparency::kept(&self.conn, commits)?;
         if stored.is_none_or(|stored| stored.root_digest() != transparency.root_digest()) {
             return Ok(None);
         }
@@ -2436,11 +2436,13 @@ impl<E: SqlEngine> HostStore<E> {
                         ]))
                     }
                 };
-                self.conn.execute(
-                    r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3 WHERE id=1"#,
-                    params![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash],
+                let next_log = crate::transparency::with_receipt(
+                    &self.conn, &self.transparency.borrow(), receipt.body.commit_seq, &receipt.hash,
                 )?;
-                crate::transparency::persist_leaf_nodes(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
+                self.conn.execute_ref(
+                    r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3,peaks=?4 WHERE id=1"#,
+                    crate::engine::params_ref![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash, next_log.kept()],
+                )?;
                 let sight = self.record_sight(effective_batch, commit_seq)?;
                 let (export_head_hash, entry) = export_journal::record(
                     &self.conn, commit_model, commit_store_format, effective_batch, quantity_input.as_ref(),
@@ -2456,12 +2458,6 @@ impl<E: SqlEngine> HostStore<E> {
                     self.tallied_after_write(&written, before)
                 }));
                 if let Some(key) = self.conn.checkpoint_key() {
-                    let mut next_log = self.transparency.borrow().clone();
-                    if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
-                        next_log.push(&receipt.hash);
-                    } else {
-                        next_log = crate::transparency::load(&self.conn)?;
-                    }
                     let next_head = LedgerHead {
                         seq: next_ledger_seq,
                         hash: receipt.body.ledger_head.clone(),
