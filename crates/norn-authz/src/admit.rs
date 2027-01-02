@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use cedar_policy::{EntityTypeName, Policy, PolicyId, PolicySet, ValidationMode, Validator};
+use cedar_policy::{
+    EntityTypeName, EntityUid, Policy, PolicyId, PolicySet, ValidationMode, Validator,
+};
 
 use crate::base::AuthzSchema;
 use crate::by_resource::ByResource;
@@ -129,8 +131,8 @@ impl ValidatedPolicySet {
         Some(self)
     }
 
-    pub(crate) fn applicable(&self, resource: &EntityTypeName) -> &PolicySet {
-        self.inner.by_resource.applicable(resource)
+    pub(crate) fn applicable(&self, resource: &EntityTypeName, action: &EntityUid) -> &PolicySet {
+        self.inner.by_resource.applicable(resource, action)
     }
 
     pub(crate) fn shares_schema(&self, other: &Self) -> bool {
@@ -224,12 +226,13 @@ pub(crate) fn admit(
             .for_policy(open.id().to_string()),
         ]));
     }
-    let by_resource = ByResource::new(&set).map_err(|error| {
-        AuthzError::new(vec![AuthzDiagnostic::new(
-            AuthzCode::AccessRuleDuplicate,
-            error.to_string(),
-        )])
-    })?;
+    let by_resource =
+        ByResource::new(&set, Some(schema.validator().schema())).map_err(|error| {
+            AuthzError::new(vec![AuthzDiagnostic::new(
+                AuthzCode::AccessRuleDuplicate,
+                error.to_string(),
+            )])
+        })?;
     let uses_entitlements = policies.iter().any(|policy| policy.uses_entitlements);
     let mut compact_policies = Vec::with_capacity(policies.len());
     let mut policy_positions = HashMap::with_capacity(policies.len());

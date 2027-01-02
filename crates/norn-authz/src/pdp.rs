@@ -118,6 +118,8 @@ struct PreparedEntities {
     scope: ScopeKey,
     kinds: Option<BTreeSet<&'static str>>,
     lowered: LoweredEntities,
+    scope_expr: RestrictedExpression,
+    empty_context: Context,
 }
 
 struct LoweredEntities {
@@ -262,22 +264,14 @@ impl Pdp {
         if request.delegation != Delegation::Direct {
             return PdpDecision::Deny(DenyReason::Delegation);
         }
-        let scope_expr = scope_record(scope);
         let enforced_kinds = if self.access.uses_entitlements() && !entitlements.is_empty() {
             evaluate_enforced_kinds(request, scope, entitlements)
         } else {
             BTreeSet::new()
         };
         access_decision(
-            self.access_evaluation(
-                request,
-                scope,
-                scope_expr.as_ref(),
-                &enforced_kinds,
-                false,
-                memo,
-            )
-            .outcome,
+            self.access_evaluation(request, scope, None, &enforced_kinds, false, memo)
+                .outcome,
         )
     }
 
@@ -533,12 +527,9 @@ impl Pdp {
     ) -> Result<Response, String> {
         let authz_schema = self.access.schema();
         let schema = authz_schema.cedar();
-        let scope_value =
-            scope_expr.ok_or_else(|| "request scope could not be lowered to Cedar".to_owned())?;
-
         let kinds = self.access.uses_entitlements().then_some(entitlement_kinds);
         let fresh;
-        let lowered = if let Some(cache) = memo {
+        let (lowered, context) = if let Some(cache) = memo {
             let hit = cache.0.as_ref().is_some_and(|entry| {
                 self.access.shares_schema(&entry.access)
                     && entry.principal == request.principal
@@ -547,7 +538,12 @@ impl Pdp {
                     && entry.kinds.as_ref() == kinds
             });
             if !hit {
-                let built = self.lower_entities(request, scope, scope_value, kinds)?;
+                let scope_value = scope_expr
+                    .cloned()
+                    .or_else(|| scope_record(scope))
+                    .ok_or_else(|| "request scope could not be lowered to Cedar".to_owned())?;
+                let built = self.lower_entities(request, scope, &scope_value, kinds)?;
+                let empty_context = build_empty_context(&scope_value)?;
                 cache.0 = Some(Box::new(PreparedEntities {
                     access: self.access.clone(),
                     principal: request.principal.clone(),
@@ -555,32 +551,42 @@ impl Pdp {
                     scope: scope.clone(),
                     kinds: kinds.cloned(),
                     lowered: built,
+                    scope_expr: scope_value,
+                    empty_context,
                 }));
             }
-            cache
+            let entry = cache
                 .0
                 .as_ref()
-                .map(|entry| &entry.lowered)
-                .ok_or_else(|| "missing validated entities".to_owned())?
+                .ok_or_else(|| "missing validated entities".to_owned())?;
+            let context = if request.context.is_empty() {
+                entry.empty_context.clone()
+            } else {
+                build_context(authz_schema, &entry.scope_expr, &request.context)?
+            };
+            (&entry.lowered, context)
         } else {
+            let owned_scope;
+            let scope_value = if let Some(expr) = scope_expr {
+                expr
+            } else {
+                owned_scope = scope_record(scope)
+                    .ok_or_else(|| "request scope could not be lowered to Cedar".to_owned())?;
+                &owned_scope
+            };
             fresh = self.lower_entities(request, scope, scope_value, kinds)?;
-            &fresh
+            let context = if request.context.is_empty() {
+                build_empty_context(scope_value)?
+            } else {
+                build_context(authz_schema, scope_value, &request.context)?
+            };
+            (&fresh, context)
         };
-        let applicable = self.access.applicable(lowered.resource.type_name());
-
-        let mut pairs = Vec::with_capacity(request.context.len().saturating_add(1));
-        pairs.push((SCOPE_ATTRIBUTE.to_owned(), scope_value.clone()));
-        for (name, value) in &request.context {
-            pairs.push((
-                name.clone(),
-                restricted(authz_schema, value).ok_or_else(|| {
-                    format!("context value '{name}' could not be lowered to Cedar")
-                })?,
-            ));
-        }
-        let context = Context::from_pairs(pairs).map_err(|error| error.to_string())?;
         let action = cached_uid(&ACTION_NAME, ACTION_TYPE, &request.action_id)
             .ok_or_else(|| "action could not be lowered to a Cedar entity id".to_owned())?;
+        let applicable = self
+            .access
+            .applicable(lowered.resource.type_name(), &action);
         let cedar_request = Request::new(
             lowered.principal.clone(),
             action,
@@ -592,6 +598,28 @@ impl Pdp {
 
         Ok(Authorizer::new().is_authorized(&cedar_request, applicable, &lowered.entities))
     }
+}
+
+fn build_empty_context(scope_value: &RestrictedExpression) -> Result<Context, String> {
+    Context::from_pairs([(SCOPE_ATTRIBUTE.to_owned(), scope_value.clone())])
+        .map_err(|error| error.to_string())
+}
+
+fn build_context(
+    authz_schema: &RuntimeAuthzSchema,
+    scope_value: &RestrictedExpression,
+    values: &BTreeMap<String, AttrValue>,
+) -> Result<Context, String> {
+    let mut pairs = Vec::with_capacity(values.len().saturating_add(1));
+    pairs.push((SCOPE_ATTRIBUTE.to_owned(), scope_value.clone()));
+    for (name, value) in values {
+        pairs.push((
+            name.clone(),
+            restricted(authz_schema, value)
+                .ok_or_else(|| format!("context value '{name}' could not be lowered to Cedar"))?,
+        ));
+    }
+    Context::from_pairs(pairs).map_err(|error| error.to_string())
 }
 
 fn capability_query(request: &AccessRequest) -> CapabilityQuery<'_> {

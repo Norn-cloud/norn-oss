@@ -180,7 +180,7 @@ fn decide(policies: &ValidatedPolicySet, patch: &Value) -> Decision {
         .expect("context conforms to the schema");
     let alice = uid(r#"Norn::Actor::"alice""#);
     let so1 = uid(r#"commerce::SalesOrder::"so1""#);
-    let applicable = policies.applicable(so1.type_name());
+    let applicable = policies.applicable(so1.type_name(), &action);
     let request = Request::new(alice, action, so1, context, Some(schema))
         .expect("request conforms to the schema");
     Authorizer::new()
@@ -537,5 +537,328 @@ mod pdp {
         })
         .settings(Settings::new().test_cases(32))
         .run();
+    }
+
+    const MULTI_ACTION_SCHEMA: &str = r#"
+namespace commerce {
+  entity SalesOrder = {
+    scope: Norn::Scope,
+    total: Long
+  };
+  entity Invoice = {
+    scope: Norn::Scope,
+    total: Long
+  };
+}
+namespace Norn {
+  entity Actor in [Role] = {
+    scope: Scope
+  };
+  action "commerce.order.view" appliesTo {
+    principal: [Actor],
+    resource: [commerce::SalesOrder],
+    context: { scope: Scope }
+  };
+  action "commerce.order.export" appliesTo {
+    principal: [Actor],
+    resource: [commerce::SalesOrder],
+    context: { scope: Scope }
+  };
+  action "commerce.order.approve" appliesTo {
+    principal: [Actor],
+    resource: [commerce::SalesOrder],
+    context: { scope: Scope, mfa: Bool, channel: String }
+  };
+  action "commerce.invoice.view" appliesTo {
+    principal: [Actor],
+    resource: [commerce::Invoice],
+    context: { scope: Scope }
+  };
+  action "commerce.invoice.post" appliesTo {
+    principal: [Actor],
+    resource: [commerce::Invoice],
+    context: { scope: Scope, mfa: Bool }
+  };
+}
+"#;
+
+    fn multi_action_pdps() -> (Pdp, Pdp) {
+        let access = access_ir(serde_json::json!({
+            "accessVersion": "0.1",
+            "policyId": "commerce.multi",
+            "rules": [
+                {
+                    "ruleId": "order_view",
+                    "actions": ["commerce.order.view"],
+                    "resourceType": "commerce.SalesOrder",
+                    "scope": { "dimensions": ["org", "tenant", "environment"] },
+                    "allOf": [{ "role": { "anyOf": ["auditor", "approver"] } }]
+                },
+                {
+                    "ruleId": "order_export",
+                    "actions": ["commerce.order.export"],
+                    "resourceType": "commerce.SalesOrder",
+                    "scope": { "dimensions": ["org", "tenant", "environment"] },
+                    "allOf": [{ "role": { "anyOf": ["exporter"] } }]
+                },
+                {
+                    "ruleId": "order_approve",
+                    "actions": ["commerce.order.approve"],
+                    "resourceType": "commerce.SalesOrder",
+                    "scope": { "dimensions": ["org", "tenant", "environment"] },
+                    "allOf": [
+                        { "role": { "anyOf": ["approver"] } },
+                        { "context": { "name": "mfa", "op": "eq", "value": true } },
+                        { "context": { "name": "channel", "op": "eq", "value": "web" } }
+                    ]
+                },
+                {
+                    "ruleId": "invoice_view",
+                    "actions": ["commerce.invoice.view"],
+                    "resourceType": "commerce.Invoice",
+                    "scope": { "dimensions": ["org", "tenant", "environment"] },
+                    "allOf": [{ "role": { "anyOf": ["auditor"] } }]
+                },
+                {
+                    "ruleId": "invoice_post",
+                    "actions": ["commerce.invoice.post"],
+                    "resourceType": "commerce.Invoice",
+                    "scope": { "dimensions": ["org", "tenant", "environment"] },
+                    "allOf": [
+                        { "role": { "anyOf": ["approver"] } },
+                        { "context": { "name": "mfa", "op": "eq", "value": true } }
+                    ]
+                }
+            ]
+        }));
+        let schema =
+            AuthzSchema::from_projected_cedarschema(MULTI_ACTION_SCHEMA).expect("multi schema");
+        let compiled_divided = compile(&schema, &access).expect("divided compiles");
+        let compiled_undivided = compile(&schema, &access)
+            .expect("undivided compiles")
+            .undivided()
+            .expect("unshared policy set");
+        assert_eq!(compiled_divided.to_cedar(), compiled_undivided.to_cedar());
+        let caps = [
+            "commerce.order.view",
+            "commerce.order.export",
+            "commerce.order.approve",
+            "commerce.invoice.view",
+            "commerce.invoice.post",
+            "commerce.order.unknown",
+        ];
+        let grants = [
+            grant("alice", scope(), &caps),
+            grant(
+                "alice",
+                super::scope_key("o1", Some("t2"), Some("prod")),
+                &caps,
+            ),
+        ];
+        (
+            Pdp::new(compiled_divided, &grants).expect("divided pdp"),
+            Pdp::new(compiled_undivided, &grants).expect("undivided pdp"),
+        )
+    }
+
+    fn drawn_context(action_id: &str, mode: u8) -> std::collections::BTreeMap<String, AttrValue> {
+        match (action_id, mode) {
+            ("commerce.order.approve", 0) => attrs([
+                ("mfa", AttrValue::Bool(true)),
+                ("channel", AttrValue::String("web".to_owned())),
+            ]),
+            ("commerce.order.approve", 1) => attrs([
+                ("mfa", AttrValue::Bool(false)),
+                ("channel", AttrValue::String("web".to_owned())),
+            ]),
+            ("commerce.order.approve", 2) => attrs([
+                ("mfa", AttrValue::String("wrong".to_owned())),
+                ("channel", AttrValue::String("web".to_owned())),
+            ]),
+            ("commerce.invoice.post", 0) => attrs([("mfa", AttrValue::Bool(true))]),
+            ("commerce.invoice.post", 1) => attrs([("mfa", AttrValue::Bool(false))]),
+            ("commerce.invoice.post", 2) => attrs([("mfa", AttrValue::String("wrong".to_owned()))]),
+            _ => std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn record_step_stats(
+        stats: &mut std::collections::BTreeMap<&'static str, u64>,
+        prev_id: Option<*const ()>,
+        now_id: Option<*const ()>,
+        same_entity_run: bool,
+        decision: PdpDecision,
+    ) {
+        if let (Some(before), Some(after)) = (prev_id, now_id) {
+            let key = if before == after && same_entity_run {
+                Some("cache_hit")
+            } else if before != after {
+                Some("cache_miss")
+            } else {
+                None
+            };
+            if let Some(name) = key
+                && let Some(slot) = stats.get_mut(name)
+            {
+                *slot = slot.saturating_add(1);
+            }
+        }
+        let bucket = match decision {
+            PdpDecision::Allow => Some("allow"),
+            PdpDecision::Deny(DenyReason::Access) => Some("deny_access"),
+            PdpDecision::Deny(DenyReason::AccessError) => Some("deny_error"),
+            PdpDecision::Deny(
+                DenyReason::InvalidRequest
+                | DenyReason::AbsentScope
+                | DenyReason::Capability
+                | DenyReason::Delegation,
+            ) => None,
+        };
+        if let Some(name) = bucket
+            && let Some(slot) = stats.get_mut(name)
+        {
+            *slot = slot.saturating_add(1);
+        }
+    }
+
+    struct StepEntity<'a> {
+        roles: Vec<&'a str>,
+        object_type: &'a str,
+        object_id: &'a str,
+        scope_idx: usize,
+        missing_total: bool,
+    }
+
+    fn draw_step_request(
+        tc: &norn_testkit::hegel::TestCase,
+        entity: &StepEntity<'_>,
+        scopes: &[ScopeKey],
+        all_caps: &[&str],
+    ) -> (ScopeKey, AccessRequest) {
+        let action_idx = tc.draw(gs::integers::<usize>().min_value(0).max_value(5));
+        let action_id = *all_caps.get(action_idx).expect("action index");
+        let request_scope = scopes.get(entity.scope_idx).expect("scope index").clone();
+        let alt_scope_idx = entity
+            .scope_idx
+            .saturating_add(1)
+            .checked_rem(scopes.len())
+            .expect("non-empty scopes");
+        let resource_scope = if tc.draw(gs::integers::<u8>().max_value(7)) == 0 {
+            scopes.get(alt_scope_idx).expect("alt scope").clone()
+        } else {
+            request_scope.clone()
+        };
+        let mut req = super::request(
+            &entity.roles,
+            resource_scope,
+            action_id,
+            action_id,
+            entity.object_type,
+            entity.object_id,
+        );
+        req.scope =
+            (tc.draw(gs::integers::<u8>().max_value(9)) != 0).then(|| request_scope.clone());
+        req.binding = Binding::Unbound(UnboundProfile::HostedAction);
+        if !entity.missing_total {
+            req.resource.attributes = attrs([("total", AttrValue::Long(10))]);
+        }
+        req.context = drawn_context(action_id, tc.draw(gs::integers::<u8>().max_value(3)));
+        if tc.draw(gs::integers::<u8>().max_value(11)) == 0 {
+            req.delegation = Delegation::Biscuit("token".to_owned());
+        }
+        (request_scope, req)
+    }
+
+    #[test]
+    fn cached_and_indexed_decisions_match_undivided_across_contexts_and_actions() {
+        let (divided, undivided) = multi_action_pdps();
+        let all_caps = [
+            "commerce.order.view",
+            "commerce.order.export",
+            "commerce.order.approve",
+            "commerce.invoice.view",
+            "commerce.invoice.post",
+            "commerce.order.unknown",
+        ];
+        let scopes = [
+            scope(),
+            super::scope_key("o1", Some("t2"), Some("prod")),
+            super::scope_key("o2", Some("t1"), Some("prod")),
+        ];
+        let mut stats = std::collections::BTreeMap::from([
+            ("cache_hit", 0_u64),
+            ("cache_miss", 0_u64),
+            ("allow", 0_u64),
+            ("deny_access", 0_u64),
+            ("deny_error", 0_u64),
+        ]);
+        Hegel::new(|tc| {
+            let mut memo = crate::RequestEntities::default();
+            let mut prev_id = None;
+            let mut entity = StepEntity {
+                roles: vec!["approver"],
+                object_type: "commerce.SalesOrder",
+                object_id: "id-1",
+                scope_idx: 0,
+                missing_total: false,
+            };
+            for step in 0..10_usize {
+                let same_entity_run = if step == 0 || !tc.draw(gs::booleans()) {
+                    entity.roles = ["approver", "auditor", "exporter", "intruder"]
+                        .into_iter()
+                        .filter(|_| tc.draw(gs::booleans()))
+                        .collect();
+                    entity.object_type = if tc.draw(gs::booleans()) {
+                        "commerce.Invoice"
+                    } else {
+                        "commerce.SalesOrder"
+                    };
+                    entity.object_id = if tc.draw(gs::booleans()) {
+                        "id-2"
+                    } else {
+                        "id-1"
+                    };
+                    entity.scope_idx = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
+                    entity.missing_total = tc.draw(gs::integers::<u8>().max_value(7)) == 0;
+                    false
+                } else {
+                    true
+                };
+                let (request_scope, req) = draw_step_request(&tc, &entity, &scopes, &all_caps);
+                let cached = divided.decide_with_direct_grant_using(
+                    &req,
+                    "alice",
+                    crate::ActorKind::User,
+                    &request_scope,
+                    &all_caps,
+                    Some(&mut memo),
+                );
+                let uncached = divided.decide_with_direct_grant(
+                    &req,
+                    "alice",
+                    crate::ActorKind::User,
+                    &request_scope,
+                    &all_caps,
+                );
+                let reference = undivided.decide_with_direct_grant(
+                    &req,
+                    "alice",
+                    crate::ActorKind::User,
+                    &request_scope,
+                    &all_caps,
+                );
+                assert_eq!(cached, uncached);
+                assert_eq!(cached, reference);
+                assert_eq!(divided.decide(&req), undivided.decide(&req));
+                assert_eq!(divided.explain(&req), undivided.explain(&req));
+
+                let now_id = memo.identity();
+                record_step_stats(&mut stats, prev_id, now_id, same_entity_run, cached);
+                prev_id = now_id;
+            }
+        })
+        .settings(norn_testkit::hegel_settings(128))
+        .run();
+        assert!(stats.values().all(|count| *count > 0), "{stats:?}");
     }
 }
