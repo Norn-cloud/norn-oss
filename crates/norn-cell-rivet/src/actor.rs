@@ -4,11 +4,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
+use norn_api::auth_lease::LeaseEnd;
 use norn_api::http_server::PrincipalResolver;
 use norn_api::live::LiveCell as _;
 use norn_api::pseudonym_secret::PseudonymSecret;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
+use norn_api::signed_in::SignedIn;
 use norn_api::timer_service::{ASK_AGAIN_MS, CLOCK_JUMP_MS};
 use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
 use norn_cell::search::{Followed, SearchChanges};
@@ -131,8 +133,8 @@ impl Actor for CellActor {
             forks: ForkRegistry::default(),
             watching: tokio::sync::OnceCell::new(),
             failed_wakes: AtomicU32::new(0),
+            live: live_updates().then(|| Arc::new(Live::new(Arc::clone(&resolver)))),
             resolver,
-            live: live_updates().then(Arc::default),
         })
     }
 
@@ -468,6 +470,23 @@ impl CellActor {
         self.serve_http(ctx, main, req).await
     }
 
+    async fn asked_by(
+        &self,
+        http_req: &HttpRequest,
+        scope: &CellScope,
+        now: u64,
+    ) -> Result<Option<SignedIn>, Refusal> {
+        if norn_api::route_table::is_public_health(&http_req.method, &http_req.path) {
+            return Ok(None);
+        }
+        let now_secs = Duration::from_millis(now).as_secs();
+        let lease = self
+            .resolver
+            .lease_async(http_req, scope, (now_secs, LeaseEnd::WithLeeway))
+            .await?;
+        Ok(Some(lease.who().clone()))
+    }
+
     async fn serve_http(
         self: &Arc<Self>,
         ctx: &Ctx<Self>,
@@ -516,20 +535,12 @@ impl CellActor {
             body,
         };
         let now = now_ms();
-        let now_secs = Duration::from_millis(now).as_secs();
-        let actor = if norn_api::route_table::is_public_health(&http_req.method, &http_req.path) {
-            None
-        } else {
-            match self
-                .resolver
-                .resolve_async(&http_req, &scope, now_secs)
-                .await
-            {
-                Ok(actor) => actor,
-                Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
-            }
+        let asked_by = match self.asked_by(&http_req, &scope, now).await {
+            Ok(asked_by) => asked_by,
+            Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
         };
-        let Some(place) = self.cell.enter(actor.as_ref()) else {
+        let actor = asked_by.as_ref().and_then(SignedIn::actor);
+        let Some(place) = self.cell.enter(actor.map(Arc::as_ref)) else {
             return overloaded_response("too many requests are waiting").into();
         };
         let scope_for_alarm = scope.clone();
@@ -549,7 +560,7 @@ impl CellActor {
                     slot,
                     (scope, failed_wakes),
                     &http_req,
-                    actor.as_ref(),
+                    asked_by.as_ref(),
                     now,
                     is_mutating,
                     (live.as_deref(), guard),
@@ -665,7 +676,7 @@ fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
     (scope, failed_wakes): (CellScope, u32),
     http_req: &HttpRequest,
-    actor: Option<&norn_api::LocalActor>,
+    asked_by: Option<&SignedIn>,
     now: u64,
     is_mutating: bool,
     (live, guard): (Option<&Live>, impl FnOnce(&Handle) -> Result<Covered>),
@@ -696,9 +707,11 @@ fn dispatch_on_slot(
             return (unarmed_response(), None);
         }
     };
-    let writer = actor.map(|actor| actor.user_id.as_str());
-    let resp = waking(live, runtime, writer, |runtime| {
-        answer(runtime, &ready, actor)
+    let writer = asked_by.and_then(SignedIn::actor);
+    let writer = writer.map(|actor| actor.user_id.as_str());
+    let resp = waking(live, runtime, writer, |runtime| match asked_by {
+        Some(who) => who.ask(|actor| answer(runtime, &ready, actor)),
+        None => answer(runtime, &ready, None),
     });
     let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
         next_timer_on(runtime, now)

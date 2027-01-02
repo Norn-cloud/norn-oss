@@ -1,0 +1,116 @@
+const JUMPS_TO_HEAD: Bool;
+const FAILED_READ_IS_EMPTY: Bool;
+const GLANCES_PAST_THE_ROWS: Bool;
+const FORGETS_BEHIND: Bool;
+const TRIMS_SILENTLY: Bool;
+
+struct View { one: Bool, two: Bool, three: Bool, row: Int, read: Int, due: Bool, behind: Bool }
+struct State {
+    a: View, b: View, head: Int, from: Int, to: Int, glanced: Int,
+    pulsing: Int, current: Int, gaps: Bool, refused: Bool,
+}
+fn saved(view: View, touches: Bool, at: Int) -> View {
+    if !touches { view }
+    else if at == 1 { View { ..view, one: true } }
+    else if at == 2 { View { ..view, two: true } }
+    else { View { ..view, three: true } }
+}
+fn listed(view: View, to: Int) -> View {
+    if view.three && to == 3 { View { ..view, row: 3 } }
+    else if view.two && to == 2 { View { ..view, row: 2 } }
+    else if view.one && to == 1 { View { ..view, row: 1 } }
+    else { view }
+}
+fn wanted(view: View, glanced: Int, every: Bool) -> View {
+    View { ..view, due: every || view.behind || view.row > glanced }
+}
+fn answered(view: View, settled: Bool, head: Int) -> View {
+    if settled { View { ..view, due: false, behind: false, read: head } }
+    else { View { ..view, due: false, behind: !FORGETS_BEHIND } }
+}
+fn covered(view: View, through: Int) -> Bool {
+    let missed = (view.one && view.read < 1 && through >= 1) || (view.two && view.read < 2 && through >= 2)
+        || (view.three && view.read < 3 && through >= 3);
+    !missed || view.due || view.behind
+}
+impl State {
+    action init() -> State {
+        let view = View { one: false, two: false, three: false, row: 0, read: 0, due: false, behind: false };
+        State { a: view, b: view, head: 0, from: 0, to: 0, glanced: 0, pulsing: 0, current: 0,
+            gaps: false, refused: false }
+    }
+    action save(self, a: Bool, b: Bool) -> State {
+        require self.head < 3;
+        let at = self.head + 1;
+        Self { ..self, head: at, a: saved(self.a, a, at), b: saved(self.b, b, at) }
+    }
+    action list_next(self) -> State {
+        require self.to < self.head;
+        let to = self.to + 1;
+        let next = Self { ..self, a: listed(self.a, to), b: listed(self.b, to), to: to };
+        if JUMPS_TO_HEAD { Self { ..next, to: self.head } } else { next }
+    }
+    action lose_rows(self) -> State {
+        require self.to < self.head;
+        if FAILED_READ_IS_EMPTY { Self { ..self, to: self.head } }
+        else { Self { ..self, from: self.head, to: self.head, gaps: true } }
+    }
+    action trim(self) -> State {
+        require self.from < self.to;
+        let from = self.from + 1;
+        let next = Self { ..self, a: View { ..self.a, row: if self.a.row <= from { 0 } else { self.a.row } },
+            b: View { ..self.b, row: if self.b.row <= from { 0 } else { self.b.row } } };
+        if TRIMS_SILENTLY { next } else { Self { ..next, from: from } }
+    }
+    action glance(self) -> State {
+        require !self.a.due && !self.b.due && self.pulsing == 0;
+        let gap = self.glanced < self.from;
+        let through = if gap || GLANCES_PAST_THE_ROWS { self.head } else { self.to };
+        Self { ..self, a: wanted(self.a, self.glanced, gap), b: wanted(self.b, self.glanced, gap), glanced: through }
+    }
+    action pulse(self) -> State {
+        require !self.a.due && !self.b.due && self.pulsing == 0 && self.head > self.current;
+        Self { ..self, a: View { ..self.a, due: true }, b: View { ..self.b, due: true }, pulsing: self.head,
+            glanced: if self.to > self.glanced { self.to } else { self.glanced } }
+    }
+    action answer(self, settled: Bool) -> State {
+        require self.a.due || self.b.due;
+        let next = Self { ..self, refused: self.refused || !settled };
+        if self.a.due { Self { ..next, a: answered(self.a, settled, self.head) } }
+        else { Self { ..next, b: answered(self.b, settled, self.head) } }
+    }
+    action finish(self) -> State {
+        require self.pulsing > 0 && !self.a.due && !self.b.due;
+        Self { ..self, pulsing: 0,
+            current: if self.a.behind || self.b.behind { self.current } else { self.pulsing } }
+    }
+    action next(self) -> State {
+        any {
+            any a in {true, false} { any b in {true, false} { self.save(a, b) } }, self.list_next(),
+            self.lose_rows(), self.trim(), self.glance(), self.pulse(),
+            any settled in {true, false} { self.answer(settled) }, self.finish()
+        }
+    }
+    fn no_change_is_missed(self) -> Bool { covered(self.a, self.glanced) && covered(self.b, self.glanced) }
+    fn current_is_true(self) -> Bool { self.a.read >= self.current && self.b.read >= self.current }
+    fn recovers() -> Temporal {
+        possibly(fn(s: State) { s.gaps && s.refused && s.head == 3 && s.current == 3 && s.a.three })
+    }
+}
+model live_follow {
+    const JUMPS_TO_HEAD = false;
+    const FAILED_READ_IS_EMPTY = false;
+    const GLANCES_PAST_THE_ROWS = false;
+    const FORGETS_BEHIND = false;
+    const TRIMS_SILENTLY = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_change_is_missed, State::current_is_true];
+    deadlock = false;
+}
+model live_follow_paths { ..live_follow; properties = [State::recovers]; }
+model jumps_to_head { ..live_follow; const JUMPS_TO_HEAD = true; expect = invariant(State::no_change_is_missed); }
+model failed_read_is_empty { ..live_follow; const FAILED_READ_IS_EMPTY = true; expect = invariant(State::no_change_is_missed); }
+model glances_past_the_rows { ..live_follow; const GLANCES_PAST_THE_ROWS = true; expect = invariant(State::no_change_is_missed); }
+model forgets_behind { ..live_follow; const FORGETS_BEHIND = true; expect = invariant(State::no_change_is_missed); }
+model trims_silently { ..live_follow; const TRIMS_SILENTLY = true; expect = invariant(State::no_change_is_missed); }

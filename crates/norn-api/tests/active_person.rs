@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use hegel::generators as gs;
 use norn_api::authz::ReadCapability;
 use norn_api::cell_restore::{ExportSights, backup_cell, restore_cell, restore_export};
-use norn_api::live::{CHANGES_PROTOCOL, LiveReads, LiveSession, Outgoing};
+use norn_api::live::{CHANGES_PROTOCOL, LiveCell as _, LiveReads, LiveSession, Outgoing};
 use norn_api::object_query::ObjectQueryParams;
 use norn_api::object_routes::{ObjectAccess, get_object_query, get_queried_object};
 use norn_api::policy::{LocalActor, PolicyObjectAccess, with_actor};
@@ -26,6 +26,7 @@ use norn_api::runtime::{
     LocalCellPacks,
 };
 use norn_api::scope::CellScope;
+use norn_api::signed_in::SignedIn;
 use norn_cell::engine::{
     CallbackEngine, CallbackStorageEmulator, NativeEngine, SqlEngine, SqlValue,
 };
@@ -620,7 +621,7 @@ fn no_message_is_answered_after_the_last_day() -> Result<(), Failure> {
             let mut session = followed(&runtime, &reader)?;
             if let Some(first) = first {
                 let told = session.receive(&reads, &runtime, &first.to_string());
-                let shown = |sent: &Outgoing| matches!(sent, Outgoing::Message(text) if text.contains("label"));
+                let shown = |sent: &Outgoing| matches!(sent, Outgoing::Message(text) if text.to_string().contains("label"));
                 assert!(told.iter().any(shown), "{told:?}");
             }
             sessions.push((message, session));
@@ -1602,6 +1603,164 @@ fn check_emergency(
     Ok(())
 }
 
+fn check_ends(steps: Vec<(usize, u64, &str, bool)>) -> Result<(), Failure> {
+    const WHO: [&str; 3] = ["user:kept", "service:importer", "user:kept-too"];
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    let rows = writes(demo_scope().key(), time, vec![keeper("kept")]);
+    filled(&stored, &documents()?, &rows)?;
+    let mut runtime = opened(&stored, &[])?;
+    let (mut epochs, mut newest) = ([0_u64; 3], 0);
+    for (who, at, reason, reopens) in steps {
+        let ended = runtime.end_sign_ins(WHO[who], ("operator", reason), at);
+        assert_eq!(ended.is_ok(), !reason.is_empty() && at < u64::MAX);
+        if let Ok(ended) = ended {
+            epochs[who] = epochs[who].max(at.saturating_add(30));
+            assert_eq!(ended.revocation_epoch, epochs[who]);
+            assert_eq!(runtime.revocation_epoch(WHO[who]), Some(epochs[who]));
+            let latest = runtime.newest_end_of_sign_ins();
+            assert!(latest > Some(newest));
+            newest = latest.unwrap_or_default();
+        }
+        if reopens {
+            drop(runtime);
+            runtime = opened(&stored, &[])?;
+        }
+        assert_eq!(runtime.newest_end_of_sign_ins(), Some(newest));
+        for (who, epoch) in WHO.iter().zip(epochs) {
+            assert_eq!(runtime.revocation_epoch(who), Some(epoch), "{who}");
+        }
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn ended_sign_ins_stay_ended_after_a_restart(tc: hegel::TestCase) {
+    let steps = (0..tc.draw(crate::ints(1_usize, 6)))
+        .map(|_| {
+            let reason = tc.draw(gs::sampled_from(vec!["left", "lost phone", ""]));
+            let at = tc.draw(crate::ints(0_u64, 200));
+            let at = if at == 200 { u64::MAX } else { at };
+            (
+                tc.draw(crate::ints(0_usize, 2)),
+                at,
+                reason,
+                tc.draw(gs::booleans()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let shown = format!("{steps:?}");
+    let checked = check_ends(steps).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{shown}");
+}
+
+#[derive(Debug)]
+struct Ending {
+    wait_secs: u64,
+    operator: usize,
+    person: usize,
+    while_asking: bool,
+}
+
+const ASKERS: [&str; 3] = ["user:kept", "user:twice", "service:led"];
+
+fn asking(who: usize, issued: u64) -> SignedIn {
+    let actor = match who {
+        0 => person("kept"),
+        1 => person("twice"),
+        _ => key("led", Some("twice")),
+    };
+    SignedIn::new(Some(actor), issued)
+}
+
+fn holds(epochs: &[u64; 3], who: usize, issued: u64) -> bool {
+    let stands = |ended: u64| ended == 0 || issued > ended;
+    stands(epochs[who]) && (who < 2 || stands(epochs[1]))
+}
+
+fn check_requests_after_an_end(steps: &[Ending]) -> Result<(), Failure> {
+    const END: &str = "/v1/cell/sign-ins:end";
+    let signed_out = (401, json!("auth.unauthenticated"));
+    let directory = tempfile::tempdir()?;
+    let stored = directory.path().join("sample.sqlite");
+    let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
+    let rows = vec![card(), keeper("kept"), keeper("twice")];
+    filled(
+        &stored,
+        &documents()?,
+        &writes(demo_scope().key(), time, rows),
+    )?;
+    let runtime = opened(&stored, &[])?;
+    let mut epochs = [0_u64; 3];
+    for step in steps {
+        let waited = step.wait_secs.saturating_mul(1_000);
+        let now = runtime.advance_clock_to(runtime.clock_ms().saturating_add(waited)) / 1_000;
+        let body = json!({"person": ASKERS[step.person], "reason": "left"});
+        let clerk = LocalActor::new("user:kept", vec!["clerk".to_owned()]);
+        let before = runtime.head_commit_seq();
+        assert_eq!(posted(&runtime, &clerk, END, &body)?.0, 403);
+        assert_eq!(runtime.head_commit_seq(), before);
+        for named in ["kept", "user:", "service:", " user:kept", "User:kept"] {
+            let body = json!({"person": named, "reason": "left"});
+            let (status, told) = posted(&runtime, &person("kept"), END, &body)?;
+            assert_eq!(status, 400, "{named}: {told}");
+            assert_eq!(runtime.head_commit_seq(), before);
+        }
+        let (status, told) = asking(step.operator, now).ask(|actor| {
+            let actor = actor.ok_or("no operator")?;
+            posted(&runtime, actor, END, &body)
+        })?;
+        if holds(&epochs, step.operator, now) {
+            epochs[step.person] = epochs[step.person].max(now.saturating_add(30));
+            assert_eq!(status, 200, "{told}");
+            assert_eq!(told["issuedThrough"], json!(epochs[step.person]));
+        } else {
+            assert_eq!((status, told["code"].clone()), signed_out);
+            assert_eq!(runtime.head_commit_seq(), before);
+        }
+        if step.while_asking {
+            let issued = epochs[step.person].max(epochs[1]).saturating_add(1);
+            let read = asking(step.person, issued).ask(|actor| {
+                let read = || runtime.get_object(&demo_query(), actor, "sample.Card", "c1");
+                assert!(read().is_ok());
+                let by = ("operator", "left");
+                let _ended = runtime.end_sign_ins(ASKERS[step.person], by, issued)?;
+                Ok::<_, Refusal>(read().err().map(|refusal| refusal.status))
+            });
+            epochs[step.person] = issued.saturating_add(30);
+            assert_eq!(read.map_err(|refusal| refusal.code)?, Some(401));
+        }
+        for (who, name) in ASKERS.iter().enumerate() {
+            for issued in epochs.into_iter().flat_map(|at| [at, at.saturating_add(1)]) {
+                let cards = ("GET", "/v1/objects/sample.Card");
+                let told = asking(who, issued).ask(|actor| asked(&runtime, actor, cards));
+                let wanted = if holds(&epochs, who, issued) {
+                    (200, Value::Null)
+                } else {
+                    signed_out.clone()
+                };
+                assert_eq!(told, wanted, "{name} signed in at {issued}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(40))]
+fn an_ended_sign_in_gets_no_answer_and_saves_nothing(tc: hegel::TestCase) {
+    let steps = (0..tc.draw(crate::ints(1_usize, 6)))
+        .map(|_| Ending {
+            wait_secs: tc.draw(crate::ints(0_u64, 90)),
+            operator: tc.draw(crate::ints(0_usize, 2)),
+            person: tc.draw(crate::ints(0_usize, 2)),
+            while_asking: tc.draw(gs::booleans()),
+        })
+        .collect::<Vec<_>>();
+    let checked = check_requests_after_an_end(&steps).map_err(|error| error.to_string());
+    assert_eq!(checked, Ok(()), "{steps:?}");
+}
+
 #[hegel::test(crate::hegel_cases(24))]
 fn an_emergency_start_lets_one_person_in_until_it_ends(tc: hegel::TestCase) {
     let person = tc.draw(gs::sampled_from(vec![
@@ -2063,7 +2222,7 @@ fn check_steps(helpers: Records, steps: &[Step]) -> Result<usize, Failure> {
             assert_eq!(ended, !open, "{who}: {out:?}");
             let shown = |text: &str| {
                 out.iter().any(
-                    |sent| matches!(sent, Outgoing::Message(message) if message.contains(text)),
+                    |sent| matches!(sent, Outgoing::Message(message) if message.to_string().contains(text)),
                 )
             };
             if open {

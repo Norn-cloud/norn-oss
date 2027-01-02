@@ -6,8 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
+use norn_api::auth_lease::LeaseEnd;
+use norn_api::live::HeldBudget;
 use norn_api::local_cell::LocalCell;
 use norn_api::pseudonym_secret::PseudonymSecret;
+use norn_api::runtime::{HttpRequest, HttpResponse};
 use serde_json::json;
 
 use crate::authoring::CommandOutput;
@@ -16,12 +19,10 @@ use super::dev_server::{
     DevPackArgs, HostClock, RoutedResponse, ServeHooks, parse_bind, route_request_outcome,
     serve_listener, wall_clock_ms,
 };
-use super::http_wire::{HttpRequest, HttpResponse, method_not_allowed};
 use super::pack::PackInput;
 use super::serve_auth::{
     HOST_AUDIENCE, HostTokens, PrincipalResolver, ServeAuth, StaticToken, check_auth_config,
 };
-use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
@@ -73,6 +74,9 @@ struct ServeRunArgs {
     #[doc = " Permit a non-loopback --bind (put TLS in front of it)."]
     #[arg(long)]
     allow_non_loopback: bool,
+    #[doc = " Memory for answers that live connections share, in MiB (default 256)."]
+    #[arg(long, value_name = "MIB")]
+    live_cache_mib: Option<usize>,
     #[command(flatten)]
     auth: ServeAuthArgs,
     #[command(flatten)]
@@ -161,7 +165,7 @@ struct ServeAuthArgs {
 }
 
 pub(super) struct ServeState {
-    resolver: PrincipalResolver,
+    pub(super) resolver: Arc<PrincipalResolver>,
     ready: AtomicBool,
     stop: AtomicBool,
     #[cfg_attr(
@@ -183,7 +187,7 @@ impl ServeState {
             IpAddr::V4(_) | IpAddr::V6(_) => bound,
         };
         Self {
-            resolver,
+            resolver: Arc::new(resolver),
             ready: AtomicBool::new(true),
             stop: AtomicBool::new(false),
             wake,
@@ -314,6 +318,9 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(addr) => addr,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
+    if let Some(Err(err)) = run.live_cache_mib.map(HeldBudget::limit_process) {
+        return CommandOutput::usage_or_io_error(err);
+    }
     let scope = super::local_scope(org, env);
     let resolver = match configure_auth(&run.auth, &scope) {
         Ok(resolver) => resolver,
@@ -397,10 +404,9 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
     ));
     let wal = WalCheckpointer::new(WalCheckpointPolicy::default_serve());
     let dispatch = |req: &HttpRequest| dispatch_serve_outcome(&cell, &state, req);
-    let live_auth = |req: &HttpRequest| authenticate_serve_live(&cell, &state, req);
     let hooks = ServeHooks {
         dispatch: &dispatch,
-        live_auth: &live_auth,
+        resolver: &state.resolver,
         wal: Some(&wal),
     };
     let served = serve_listener(&listener, &cell, &HostClock::Live, &hooks, &state.stop);
@@ -421,25 +427,6 @@ pub(super) fn finish(cell: &LocalCell) -> Result<CommandOutput, String> {
     Ok(CommandOutput::ok(String::new()))
 }
 
-pub(super) fn authenticate_serve_live(
-    cell: &LocalCell,
-    state: &ServeState,
-    req: &HttpRequest,
-) -> Result<LiveCaller, HttpResponse> {
-    let resolved = state
-        .resolver
-        .resolve_caller(req, cell.scope(), wall_clock_secs())
-        .map_err(|refusal| HttpResponse::refusal(&refusal))?;
-    let jwt_authorization = resolved
-        .via_jwt
-        .then(|| req.header("authorization").map(str::to_owned))
-        .flatten();
-    Ok(LiveCaller {
-        actor: resolved.actor,
-        jwt_authorization,
-    })
-}
-
 pub(super) fn dispatch_serve_outcome(
     cell: &LocalCell,
     state: &ServeState,
@@ -447,7 +434,7 @@ pub(super) fn dispatch_serve_outcome(
 ) -> RoutedResponse {
     let probe_path = matches!(req.path.as_str(), "/healthz" | "/readyz");
     if probe_path && req.method != "GET" {
-        return RoutedResponse::plain(method_not_allowed("GET"));
+        return RoutedResponse::plain(HttpResponse::method_not_allowed("GET"));
     }
     if req.path == "/healthz" {
         return RoutedResponse::plain(cell.dispatch(req, None));
@@ -461,11 +448,9 @@ pub(super) fn dispatch_serve_outcome(
         }
         return RoutedResponse::plain(cell.dispatch(req, None));
     }
-    match state
-        .resolver
-        .resolve_caller(req, cell.scope(), wall_clock_secs())
-    {
-        Ok(caller) => route_request_outcome(cell, req, caller.actor.as_ref()),
+    let at = (wall_clock_secs(), LeaseEnd::WithLeeway);
+    match state.resolver.lease(req, cell.scope(), at) {
+        Ok(lease) => route_request_outcome(cell, req, lease.who()),
         Err(refusal) => RoutedResponse::plain(HttpResponse::refusal(&refusal)),
     }
 }

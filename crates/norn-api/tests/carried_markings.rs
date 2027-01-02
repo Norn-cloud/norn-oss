@@ -672,7 +672,8 @@ pub(crate) fn received(heard: Vec<Outgoing>) -> Value {
         .into_iter()
         .map(|message| match message {
             Outgoing::Message(text) => {
-                serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.into()))
+                let text = text.to_string();
+                serde_json::from_str(&text).unwrap_or(Value::String(text))
             }
             other @ (Outgoing::Renew { .. } | Outgoing::Close { .. }) => {
                 json!(format!("{other:?}"))
@@ -691,6 +692,7 @@ fn unmarked(heard: &[Outgoing]) -> Value {
     let unmarked = |sent: &&Outgoing| matches!(sent, Outgoing::Message(text) if text.is_unmarked());
     for sent in heard.iter().filter(|sent| !unmarked(sent)) {
         if let Outgoing::Message(text) = sent {
+            let text = text.to_string();
             let stays = text.contains(SNAPSHOT) && text.contains(ON_THE_DEVICE);
             assert!(!stays, "{text}");
         }

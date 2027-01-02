@@ -9,14 +9,15 @@ use serde::Deserialize;
 
 use rusqlite::{Connection, OpenFlags, Rows, Statement};
 
-use super::{NAME, Rest, Row, TABLE};
+use super::{Kind, NAME, ROOT, Rest, Row, TABLE};
 use crate::action_sight::Sight;
 use crate::codec::{canonical_json, hash_json};
 use crate::commit_log::stored_rows;
 use crate::compression::{PackDictionary, decode_payload, encode_wrapped};
-use crate::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue, params_ref};
+use crate::engine::{NativeEngine, SqlEngine, SqlRow, SqlValue, SqlValueRef, params_ref};
 use crate::engine_release::{
-    EXPORTS, EngineStamp, LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, StoredVersion, admit,
+    Admission, CONVERTING, EXPORTS, EngineStamp, EngineVersion, FIRST_LAYOUT_VERSION,
+    LAYOUT_VERSION, OLD_HISTORY, STAMP_KEY, StoredVersion, THIS_ENGINE, admit,
 };
 use crate::error::CellError;
 use crate::export::ExportRecord;
@@ -25,14 +26,39 @@ use crate::history::{FactSnapshot, unproven_snapshot};
 use crate::open_checkpoint::CHECKPOINT_META_KEY;
 use crate::read::{LedgerEntry, entry_hash_with_pin, to_i64, to_u64};
 use crate::store::{FactWriteRow, Receipt, ReceiptBody, has_table, meta_get, meta_insert};
-use crate::system::{GENESIS_HASH, LEDGER, META, PACK_DICT, VERSIONS};
+use crate::system::{
+    GENESIS_HASH, LEDGER, MARKING_SNAPSHOT, MERKLE_NODE, META, PACK_DICT, VERSIONS,
+};
 
-const CONVERTING: &str = "converting";
 const OLD_RECEIPT: &str = "_norn_receipt";
 const OLD_JOURNAL: &str = "_norn_export_journal";
 const OLD_SIGHT: &str = "_norn_action_sight";
 const CONTEXT: &str = "_norn_export_context";
 const OPENED: &str = "another process has it open";
+const ANY_LAYOUT: EngineVersion = EngineVersion {
+    storage: LAYOUT_VERSION,
+    reads_through: THIS_ENGINE.reads_through,
+    upgrades_from: EXPORTS.upgrades_from,
+};
+const WITH_THE_LOG: EngineVersion = EngineVersion {
+    storage: LAYOUT_VERSION,
+    reads_through: THIS_ENGINE.reads_through,
+    upgrades_from: FIRST_LAYOUT_VERSION,
+};
+const KEYED: [Rebuilt; 2] = [
+    Rebuilt {
+        table: MARKING_SNAPSHOT,
+        columns: r#""world","object_type","id","version","is_current","nonempty_slots""#,
+        order: "1,2,3,4,5",
+    },
+    Rebuilt {
+        table: MERKLE_NODE,
+        columns: r#""level","idx","hash""#,
+        order: "1,2",
+    },
+];
+const ROWS: &str =
+    r#""row","subject","version","kind","root","commit_seq","place","charge","rest""#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversionStep {
@@ -52,6 +78,12 @@ pub struct Converted {
 
 struct Moving {
     held: u32,
+}
+
+struct Rebuilt {
+    table: &'static str,
+    columns: &'static str,
+    order: &'static str,
 }
 
 struct OlderCommit {
@@ -93,15 +125,30 @@ pub fn convert_store_with(
     let moving = Moving {
         held: serde_json::from_str::<EngineStamp>(&stamp)?.storage,
     };
+    for ending in [".converting-21", ".before-21.partial"] {
+        moving.removed_with_sidecars(&beside(path, ending))?;
+    }
     after(ConversionStep::Locked)?;
-    let backup = moving.back_up(&from, path, &stamp)?;
+    let without = |copies: &[&Path], error| {
+        for copy in copies {
+            let _removed = moving.removed_with_sidecars(copy);
+        }
+        error
+    };
+    let partial = beside(path, ".before-22.partial");
+    let backup = moving
+        .back_up(&from, path, &stamp)
+        .map_err(|error| without(&[&partial], error))?;
     after(ConversionStep::BackedUp)?;
-    let next = beside(path, ".converting-21");
-    let versions = moving.build(&from, &next)?;
+    let next = beside(path, ".converting-22");
+    let refused = |error| without(&[&next, &backup], error);
+    let versions = moving.build(&from, &next).map_err(refused)?;
     after(ConversionStep::Built)?;
-    moving.compare(&from, &next)?;
-    rights_of(path, &next).map_err(|error| failed(&error))?;
-    moving.synced(&next)?;
+    moving
+        .compare(&from, &next)
+        .and_then(|()| rights_of(path, &next).map_err(|error| failed(&error)))
+        .and_then(|()| moving.synced(&next))
+        .map_err(refused)?;
     after(ConversionStep::Compared)?;
     moving.mark(&from, &stamp)?;
     after(ConversionStep::Marked)?;
@@ -159,15 +206,19 @@ fn beside(path: &Path, ending: &str) -> PathBuf {
 }
 
 fn older_stamp(from: &NativeEngine) -> Result<String, CellError> {
-    if !has_table(from, META)? || !has_table(from, OLD_HISTORY)? {
-        return Err(stopped("it does not have the older layout"));
+    let has_log = has_table(from, crate::commit_log::LOG)?;
+    let other = || stopped("it does not have an older layout");
+    if !has_table(from, META)? || has_table(from, OLD_HISTORY)? == has_log {
+        return Err(other());
     }
-    let found = match meta_get(from, CONVERTING)? {
-        Some(stamp) => Some(stamp),
-        None => meta_get(from, STAMP_KEY)?,
-    };
-    let stamp = found.ok_or_else(|| stopped("it has no engine stamp"))?;
-    admit(&StoredVersion::Stamped(stamp.clone()), EXPORTS)?;
+    let newest = meta_get(from, STAMP_KEY)?.ok_or_else(|| stopped("it has no engine stamp"))?;
+    let _admitted = admit(&StoredVersion::Stamped(newest.clone()), ANY_LAYOUT)?;
+    let stamp = meta_get(from, CONVERTING)?.unwrap_or(newest);
+    let window = if has_log { WITH_THE_LOG } else { EXPORTS };
+    let admitted = admit(&StoredVersion::Stamped(stamp.clone()), window)?;
+    if has_log && admitted == Admission::Current {
+        return Err(other());
+    }
     Ok(stamp)
 }
 
@@ -239,6 +290,13 @@ impl Moving {
         }
     }
 
+    fn removed_with_sidecars(&self, path: &Path) -> Result<(), CellError> {
+        for ending in ["", "-journal", "-wal", "-shm"] {
+            self.removed(&beside(path, ending))?;
+        }
+        Ok(())
+    }
+
     fn without_sidecars(&self, path: &Path) -> Result<(), CellError> {
         if crate::marking_evidence::raised_version(self.held, LAYOUT_VERSION) != LAYOUT_VERSION {
             return Err(backwards());
@@ -289,9 +347,7 @@ impl Moving {
     }
 
     fn copied(&self, from: &NativeEngine, to: &Path) -> Result<NativeEngine, CellError> {
-        for ending in ["", "-journal", "-wal", "-shm"] {
-            self.removed(&beside(to, ending))?;
-        }
+        self.removed_with_sidecars(to)?;
         only_for_the_owner(to)?;
         from.backup_to_file(to)?;
         let copy = NativeEngine::configured(Connection::open(to)?)?;
@@ -303,7 +359,7 @@ impl Moving {
     }
 
     fn back_up(&self, from: &NativeEngine, path: &Path, stamp: &str) -> Result<PathBuf, CellError> {
-        let partial = beside(path, ".before-21.partial");
+        let partial = beside(path, ".before-22.partial");
         let copy = self.copied(from, &partial)?;
         if meta_get(&copy, CONVERTING)?.is_some() {
             copy.transaction(|| {
@@ -313,11 +369,11 @@ impl Moving {
         }
         drop(copy);
         self.synced(&partial)?;
-        let mut backup = beside(path, ".before-21");
+        let mut backup = beside(path, ".before-22");
         let mut copies = 1_u32;
         while backup.try_exists().map_err(|error| failed(&error))? {
             copies = copies.saturating_add(1);
-            backup = beside(path, &format!(".before-21-{copies}"));
+            backup = beside(path, &format!(".before-22-{copies}"));
         }
         self.renamed(&partial, &backup)?;
         Ok(backup)
@@ -326,24 +382,22 @@ impl Moving {
     fn build(&self, from: &NativeEngine, next: &Path) -> Result<u64, CellError> {
         let to = self.copied(from, next)?;
         let versions = to.transaction(|| {
-            self.run(
-                &to.conn,
-                &format!(
-                    r#"CREATE TEMP TABLE "kept_versions" AS SELECT * FROM "{VERSIONS}" ORDER BY rowid; DROP TABLE "{VERSIONS}""#
-                ),
-            )?;
-            for table in [OLD_HISTORY, OLD_RECEIPT, OLD_JOURNAL, OLD_SIGHT, LEDGER] {
-                self.run(&to.conn, &format!(r#"DROP TABLE IF EXISTS "{table}""#))?;
+            for Rebuilt { table, .. } in KEYED {
+                self.set_aside(&to, table)?;
             }
-            crate::system::init_core_tables(&to)?;
-            crate::export_journal::init(&to)?;
-            self.run(
-                &to.conn,
-                &format!(
-                    r#"INSERT INTO "{VERSIONS}" ("world","root_type","id","version","subject") SELECT "world","root_type","id","version",ROW_NUMBER() OVER (ORDER BY rowid) FROM "kept_versions""#
-                ),
-            )?;
-            let versions = self.move_commits(from, &to)?;
+            let versions = if self.has_the_log() {
+                self.move_rows(&to)?
+            } else {
+                self.move_history(from, &to)?
+            };
+            for Rebuilt { table, columns, .. } in KEYED {
+                self.run(
+                    &to.conn,
+                    &format!(
+                        r#"INSERT INTO "{table}" ({columns}) SELECT {columns} FROM temp."kept{table}""#
+                    ),
+                )?;
+            }
             self.forget_meta(&to, CHECKPOINT_META_KEY)?;
             self.forget_meta(&to, CONVERTING)?;
             self.set_meta(&to, STAMP_KEY, &self.new_stamp()?)?;
@@ -352,6 +406,62 @@ impl Moving {
         drop(to);
         self.run(&Connection::open(next)?, "VACUUM")?;
         Ok(versions)
+    }
+
+    const fn has_the_log(&self) -> bool {
+        self.held >= FIRST_LAYOUT_VERSION
+    }
+
+    fn set_aside(&self, to: &NativeEngine, table: &str) -> Result<(), CellError> {
+        self.run(
+            &to.conn,
+            &format!(
+                r#"CREATE TEMP TABLE "kept{table}" AS SELECT * FROM "{table}"; DROP TABLE "{table}""#
+            ),
+        )
+    }
+
+    fn move_rows(&self, to: &NativeEngine) -> Result<u64, CellError> {
+        let unreadable: i64 = self.one(
+            &to.conn,
+            &format!(
+                r#"SELECT COUNT(*) FROM "{TABLE}" WHERE typeof("hash") <> 'text' OR octet_length("hash") <> 64 OR "hash" GLOB '*[^0-9a-f]*'"#
+            ),
+        )?;
+        if unreadable != 0 {
+            return Err(damaged("a version has an unreadable hash"));
+        }
+        self.set_aside(to, TABLE)?;
+        crate::system::init_core_tables(to)?;
+        self.run(
+            &to.conn,
+            &format!(
+                r#"INSERT INTO "{TABLE}" ({ROWS},"hash") SELECT {ROWS},unhex("hash") FROM temp."kept{TABLE}" ORDER BY "row""#
+            ),
+        )?;
+        let moved: i64 = self.one(&to.conn, &format!(r#"SELECT COUNT(*) FROM "{TABLE}""#))?;
+        to_u64(moved, "moved versions")
+    }
+
+    fn move_history(&self, from: &NativeEngine, to: &NativeEngine) -> Result<u64, CellError> {
+        self.run(
+            &to.conn,
+            &format!(
+                r#"CREATE TEMP TABLE "kept_versions" AS SELECT * FROM "{VERSIONS}" ORDER BY rowid; DROP TABLE "{VERSIONS}""#
+            ),
+        )?;
+        for table in [OLD_HISTORY, OLD_RECEIPT, OLD_JOURNAL, OLD_SIGHT, LEDGER] {
+            self.run(&to.conn, &format!(r#"DROP TABLE IF EXISTS "{table}""#))?;
+        }
+        crate::system::init_core_tables(to)?;
+        crate::export_journal::init(to)?;
+        self.run(
+            &to.conn,
+            &format!(
+                r#"INSERT INTO "{VERSIONS}" ("world","root_type","id","version","subject") SELECT "world","root_type","id","version",ROW_NUMBER() OVER (ORDER BY rowid) FROM "kept_versions""#
+            ),
+        )?;
+        self.move_commits(from, to)
     }
 
     fn commits(&self, from: &NativeEngine) -> Result<u64, CellError> {
@@ -408,6 +518,11 @@ impl Moving {
         if places.next().is_some() {
             return Err(damaged("a version has no commit"));
         }
+        self.no_version_is_missing(to)?;
+        Ok(moved)
+    }
+
+    fn no_version_is_missing(&self, to: &NativeEngine) -> Result<(), CellError> {
         let gaps: i64 = self.one(
             &to.conn,
             &format!(
@@ -417,21 +532,57 @@ impl Moving {
         if gaps != 0 {
             return Err(damaged("a record does not have all its versions"));
         }
-        Ok(moved)
+        Ok(())
     }
 
     fn compare(&self, from: &NativeEngine, next: &Path) -> Result<(), CellError> {
         let to = NativeEngine::open_read_only(next)?;
+        crate::engine_release::require_current(&to)?;
+        if self.has_the_log() {
+            self.same_rows(
+                (
+                    from,
+                    &format!(r#"SELECT {ROWS},"hash" FROM "{TABLE}" ORDER BY "row""#),
+                ),
+                (
+                    &to,
+                    &format!(r#"SELECT {ROWS},lower(hex("hash")) FROM "{TABLE}" ORDER BY "row""#),
+                ),
+            )?;
+            self.prove_history(&to)?;
+        } else {
+            self.compare_history(from, &to)?;
+        }
+        for Rebuilt {
+            table,
+            columns,
+            order,
+        } in KEYED
+        {
+            let sql = format!(r#"SELECT {columns} FROM "{table}" ORDER BY {order}"#);
+            self.same_rows((from, &sql), (&to, &sql))?;
+        }
+        self.compare_rest(from, &to)?;
+        match crate::quantity::clock_floor(&to) {
+            Ok(_) => Ok(()),
+            Err(CellError::Quantity(_)) => {
+                Err(damaged("its clock does not match its newest commit"))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn compare_history(&self, from: &NativeEngine, to: &NativeEngine) -> Result<(), CellError> {
         let (mut contexts, mut moved) = (Contexts::new(), Contexts::new());
         let (mut events, mut sights) = (0_usize, 0_usize);
         let commits = self.commits(from)?;
         for commit_seq in 1..=commits {
             let old = older_commit(from, commit_seq, &mut contexts)?;
-            let entry = crate::commit_log::entry_at(&to, commit_seq)?
+            let entry = crate::commit_log::entry_at(to, commit_seq)?
                 .ok_or_else(|| stopped("the new file lost a commit"))?;
-            let record = crate::export_journal::record_of_entry(&to, &entry, &mut moved)?;
-            crate::commit_log::check_indexes(&to, &[(&entry, &record.entries)])?;
-            let sight = crate::commit_log::sight_at(&to, commit_seq)?;
+            let record = crate::export_journal::record_of_entry(to, &entry, &mut moved)?;
+            crate::commit_log::check_indexes(to, &[(&entry, &record.entries)])?;
+            let sight = crate::commit_log::sight_at(to, commit_seq)?;
             if record != old.record
                 || entry.head.charge != old.charge
                 || sight != Some(old.sight.clone())
@@ -447,13 +598,13 @@ impl Moving {
         let records: i64 =
             self.one(&from.conn, &format!(r#"SELECT COUNT(*) FROM "{VERSIONS}""#))?;
         for (engine, table, expected) in [
-            (&to, NAME, usize::try_from(records).unwrap_or(0)),
-            (&to, TABLE, places.len()),
-            (&to, LEDGER, events),
+            (to, NAME, usize::try_from(records).unwrap_or(0)),
+            (to, TABLE, places.len()),
+            (to, LEDGER, events),
             (from, LEDGER, events),
             (from, OLD_SIGHT, sights),
             (
-                &to,
+                to,
                 crate::commit_log::LOG,
                 usize::try_from(commits).unwrap_or(0),
             ),
@@ -468,25 +619,94 @@ impl Moving {
             }
         }
         for (_, place) in places {
-            if !reads_back(&to, &older(from, place)?)? {
+            if !reads_back(to, &older(from, place)?)? {
                 return Err(stopped("a version reads differently in the new file"));
             }
         }
-        self.same_rows(
-            from,
-            &to,
-            &format!(
-                r#"SELECT "world","root_type","id","version" FROM "{VERSIONS}" ORDER BY rowid"#
-            ),
-        )?;
-        self.same_rows(
-            from,
-            &to,
-            &format!(
-                r#"SELECT "key","value" FROM "{META}" WHERE "key" NOT IN ('{STAMP_KEY}','{CONVERTING}','{CHECKPOINT_META_KEY}') ORDER BY "key""#
-            ),
-        )?;
-        let (old, new) = (self.parts(from)?, self.parts(&to)?);
+        let sql = format!(
+            r#"SELECT "world","root_type","id","version" FROM "{VERSIONS}" ORDER BY rowid"#
+        );
+        self.same_rows((from, &sql), (to, &sql))
+    }
+
+    fn prove_history(&self, to: &NativeEngine) -> Result<(), CellError> {
+        let sql = format!(
+            r#"SELECT r."commit_seq",v."world",v."root_type",v."id",r."version" FROM "{TABLE}" AS r LEFT JOIN "{VERSIONS}" AS v ON v."subject" = r."subject" AND v."root_type" = (SELECT o."name" FROM "{ROOT}" AS o WHERE o."id" = r."root") ORDER BY r."commit_seq",r."row""#
+        );
+        let mut statement = to.conn.prepare(&sql)?;
+        let places = self.rows(&mut statement)?.mapped(|row| {
+            let commit: i64 = row.get(0)?;
+            let key: [String; 3] = [row.get(1)?, row.get(2)?, row.get(3)?];
+            Ok((commit, key, row.get::<_, i64>(4)?))
+        });
+        let mut places = places.peekable();
+        let (mut contexts, mut indexed) = (Contexts::new(), crate::commit_log::Indexed::default());
+        let commits = crate::commit_log::newest_commit(to)?;
+        let mut events = 0_usize;
+        for commit_seq in 1..=commits {
+            let entry = crate::commit_log::entry_at(to, commit_seq)?
+                .ok_or_else(|| lost(commit_seq, "is missing"))?;
+            let record = crate::export_journal::record_of_entry(to, &entry, &mut contexts)?;
+            crate::commit_log::check_indexes(to, &[(&entry, &record.entries)])?;
+            let commit = to_i64(commit_seq, "commit_seq")?;
+            let mut versions = Vec::new();
+            while let Some(place) =
+                places.next_if(|place| place.as_ref().is_ok_and(|(at, ..)| *at == commit))
+            {
+                let (_, [world, root, key], version) = place?;
+                let (row, snapshot) = saved_again(to, [&world, &root, &key], version)?
+                    .ok_or_else(|| lost(commit_seq, "has a version that cannot be read"))?;
+                versions.push(Older {
+                    world,
+                    commit_seq: commit,
+                    hash: row.hash,
+                    charge: 0,
+                    snapshot,
+                });
+            }
+            as_listed(&record.receipt.body, &versions)?;
+            indexed.count(&record.receipt.body);
+            events = events.saturating_add(record.entries.len());
+        }
+        if places.next().is_some() {
+            return Err(damaged("a version has no commit"));
+        }
+        indexed.check(to)?;
+        let held: i64 = self.one(&to.conn, &format!(r#"SELECT COUNT(*) FROM "{LEDGER}""#))?;
+        if usize::try_from(held).ok() != Some(events) {
+            return Err(damaged("its search rows do not match its commits"));
+        }
+        let names: i64 = self.one(&to.conn, &format!(r#"SELECT COUNT(*) FROM "{NAME}""#))?;
+        let sql = format!(
+            r#"SELECT v."world",v."id",n."name" FROM "{VERSIONS}" AS v LEFT JOIN "{NAME}" AS n ON n."subject" = v."subject""#
+        );
+        let (mut statement, mut named) = (to.conn.prepare(&sql)?, 0_i64);
+        let mut rows = self.rows(&mut statement)?;
+        while let Some(row) = rows.next()? {
+            let (world, key): (String, String) = (row.get(0)?, row.get(1)?);
+            if row.get::<_, Option<Vec<u8>>>(2)? != Some(super::name_of(&world, &key)) {
+                return Err(damaged("a record has another name"));
+            }
+            named = named.saturating_add(1);
+        }
+        if named != names {
+            return Err(damaged("a name has no record"));
+        }
+        self.no_version_is_missing(to)
+    }
+
+    fn compare_rest(&self, from: &NativeEngine, to: &NativeEngine) -> Result<(), CellError> {
+        let sql = format!(
+            r#"SELECT "key","value" FROM "{META}" WHERE "key" NOT IN ('{STAMP_KEY}','{CONVERTING}','{CHECKPOINT_META_KEY}') ORDER BY "key""#
+        );
+        self.same_rows((from, &sql), (to, &sql))?;
+        let (old, new) = (self.parts(from)?, self.parts(to)?);
+        let added = |part: &&(String, String)| part.0 != "index" && !old.contains_key(*part);
+        if self.has_the_log()
+            && let Some((_, name)) = new.keys().find(added)
+        {
+            return Err(stopped(&format!("the new file adds {name}")));
+        }
         for ((kind, name), sql) in &old {
             if new.get(&(kind.clone(), name.clone())) != Some(sql) {
                 return Err(stopped(&format!("the new file changes {name}")));
@@ -494,15 +714,12 @@ impl Moving {
             if kind == "table" && name != META {
                 let table = norn_projections::sqlite_ddl::quote_identifier(name);
                 let kept = match name.as_str() {
-                    PACK_DICT => self.older_ids(from, &table, "dict_id")?,
-                    CONTEXT => self.older_ids(from, &table, "id")?,
+                    PACK_DICT if !self.has_the_log() => self.older_ids(from, &table, "dict_id")?,
+                    CONTEXT if !self.has_the_log() => self.older_ids(from, &table, "id")?,
                     _ => String::new(),
                 };
-                self.same_rows(
-                    from,
-                    &to,
-                    &format!("SELECT * FROM {table} NOT INDEXED{kept}"),
-                )?;
+                let sql = format!("SELECT * FROM {table} NOT INDEXED{kept}");
+                self.same_rows((from, &sql), (to, &sql))?;
             }
         }
         Ok(())
@@ -520,8 +737,15 @@ impl Moving {
         &self,
         engine: &NativeEngine,
     ) -> Result<BTreeMap<(String, String), String>, CellError> {
+        let compared_before = if self.has_the_log() {
+            format!(r#""type" = 'table' AND "name" = '{TABLE}'"#)
+        } else {
+            format!(
+                r#""tbl_name" IN ('{OLD_HISTORY}','{VERSIONS}','{OLD_RECEIPT}','{OLD_JOURNAL}','{OLD_SIGHT}','{LEDGER}')"#
+            )
+        };
         let mut statement = engine.conn.prepare(&format!(
-            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND "tbl_name" NOT IN ('{OLD_HISTORY}','{VERSIONS}','{OLD_RECEIPT}','{OLD_JOURNAL}','{OLD_SIGHT}','{LEDGER}')"#
+            r#"SELECT "type","name","sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND "name" NOT LIKE 'sqlite_stat%' AND NOT ({compared_before}) AND NOT ("type" = 'table' AND "name" IN ('{MARKING_SNAPSHOT}','{MERKLE_NODE}'))"#
         ))?;
         let parts = self
             .rows(&mut statement)?
@@ -531,11 +755,10 @@ impl Moving {
 
     fn same_rows(
         &self,
-        from: &NativeEngine,
-        to: &NativeEngine,
-        sql: &str,
+        (from, sql): (&NativeEngine, &str),
+        (to, new_sql): (&NativeEngine, &str),
     ) -> Result<(), CellError> {
-        let (mut old, mut new) = (from.conn.prepare(sql)?, to.conn.prepare(sql)?);
+        let (mut old, mut new) = (from.conn.prepare(sql)?, to.conn.prepare(new_sql)?);
         let columns = old.column_count();
         let (mut old, mut new) = (self.rows(&mut old)?, self.rows(&mut new)?);
         loop {
@@ -824,6 +1047,7 @@ fn insert(
         .map(i64::try_from)
         .transpose()
         .map_err(|_err| CellError::OutOfRange("write place"))?;
+    let hash = crate::commit_log::hash_bytes(&old.hash).ok_or_else(unproven_snapshot)?;
     let rest = match rest {
         Some(rest) => encode_wrapped(to, &canonical_json(rest)?, dictionary)?,
         None => SqlValue::Null,
@@ -840,11 +1064,48 @@ fn insert(
             old.commit_seq,
             place,
             old.charge,
-            old.hash,
+            SqlValueRef::Blob(&hash),
             rest
         ],
     )?;
     super::keep_name(to, (&old.world, root, &old.snapshot.key), version)
+}
+
+fn as_saved(kind: &Kind) -> Result<String, CellError> {
+    let Kind {
+        object_type,
+        lineage,
+        model,
+        scope,
+        fields,
+    } = kind;
+    canonical_json(&(object_type, lineage, model, scope, fields))
+}
+
+fn saved_again(
+    to: &NativeEngine,
+    [world, root, key]: [&str; 3],
+    version: i64,
+) -> Result<Option<(Row, FactSnapshot)>, CellError> {
+    let row = to.query_optional_ref(
+        &super::at_version(),
+        params_ref![world, root, key, version],
+        |row| Row::read(to, row),
+    )?;
+    let Some(row) = row else { return Ok(None) };
+    let snapshot = super::rebuilt(to, &row, |commit| super::SavedWrites::at(to, commit))?;
+    let named = crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage);
+    let listed = row.kind.as_ref().map(as_saved).transpose()?;
+    if snapshot.hash() != row.hash
+        || named != Some(root)
+        || (snapshot.world.as_str(), snapshot.root_type.as_str()) != (world, root)
+        || nfc(&snapshot.key) != nfc(key)
+        || to_i64(snapshot.version, "fact version")? != version
+        || listed != Some(as_saved(&Kind::of(&snapshot))?)
+    {
+        return Err(unproven_snapshot());
+    }
+    Ok(Some((row, snapshot.into_snapshot())))
 }
 
 fn reads_back(to: &NativeEngine, old: &Older) -> Result<bool, CellError> {
@@ -852,18 +1113,11 @@ fn reads_back(to: &NativeEngine, old: &Older) -> Result<bool, CellError> {
     let root =
         crate::history_selection::storage_root(&old.snapshot.object_type, &old.snapshot.lineage)
             .ok_or_else(unproven_snapshot)?;
-    let row = to.query_optional_ref(
-        &super::at_version(),
-        params_ref![old.world, root, old.snapshot.key, version],
-        |row| Row::read(to, row),
-    )?;
-    let Some(row) = row else { return Ok(false) };
-    if row.commit_seq != old.commit_seq || row.hash != old.hash {
-        return Ok(false);
-    }
-    match super::rebuilt(to, &row, |commit| super::SavedWrites::at(to, commit)) {
-        Ok(snapshot) => Ok(canonical_json(&*snapshot)? == canonical_json(&old.snapshot)?),
-        Err(CellError::HistoricalValueUnproven(_)) => Ok(false),
+    match saved_again(to, [&old.world, root, &old.snapshot.key], version) {
+        Ok(None) | Err(CellError::HistoricalValueUnproven(_)) => Ok(false),
+        Ok(Some((row, snapshot))) => Ok(row.commit_seq == old.commit_seq
+            && row.hash == old.hash
+            && canonical_json(&snapshot)? == canonical_json(&old.snapshot)?),
         Err(error) => Err(error),
     }
 }

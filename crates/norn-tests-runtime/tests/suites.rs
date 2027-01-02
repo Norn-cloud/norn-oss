@@ -37,4 +37,6 @@ mod used_parts;
 #[cfg(feature = "native")]
 mod anf_cse;
 
+#[cfg(feature = "native")]
+mod bounded_writes;
 mod marked_places;

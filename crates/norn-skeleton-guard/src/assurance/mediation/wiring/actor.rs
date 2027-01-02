@@ -339,6 +339,9 @@ fn binds_admission_answer(file: &syn::File) -> bool {
     if status == StatusCode::OK {
         return Admission::Open(SearchPass { authority });
     }
+    if status == StatusCode::UNAUTHORIZED {
+        return Admission::SignedOut;
+    }
     if status != StatusCode::FORBIDDEN {
         return Admission::Unanswered;
     }
@@ -1251,6 +1254,10 @@ mod tests {
                     "headers.clone();\n    let Ok(response)",
                 ),
                 ("status == StatusCode::OK", "true"),
+                (
+                    "return Admission::SignedOut;",
+                    "return Admission::Open(SearchPass { authority });",
+                ),
             ],
         );
         let source =

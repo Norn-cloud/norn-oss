@@ -12,6 +12,8 @@ use crate::compiler::types::CompileError;
 
 const MAX_TYPE_DEPTH: usize = 16;
 pub(super) const MAX_DECIMAL_SCALE: u8 = 28;
+pub(super) const NON_BLANK_TEXT_PATTERN: &str =
+    r"[^\s\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]";
 
 pub(super) fn core_type(scope: &Scope, input: P<Node>) -> Result<CoreType, CompileError> {
     nested(scope, input, 0)
@@ -64,6 +66,10 @@ pub(super) fn property_type(
         && let [spec] = call.as_call_expression().arguments().nodes()
     {
         decimal(scope, *spec, Some(&mut contract))?
+    } else if let Some((Namespace::Type, "text", call)) = scope.builder_call(node)
+        && let [spec] = call.as_call_expression().arguments().nodes()
+    {
+        text(scope, *spec, Some(&mut contract))?
     } else if let Some((Namespace::Type, "prose", call)) = scope.builder_call(node)
         && let [spec] = call.as_call_expression().arguments().nodes()
         && contract.named.is_none()
@@ -125,12 +131,7 @@ fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, Compi
         ("duration", []) => CoreType::Duration,
         ("int", [spec]) => int(scope, *spec)?,
         ("decimal", [spec]) => decimal(scope, *spec, None)?,
-        ("text", [spec]) => {
-            let spec = scope.record(*spec, &["maxBytes"], &["maxBytes"])?;
-            CoreType::Text {
-                max_bytes: scope.unsigned(spec.require("maxBytes")?)?,
-            }
-        }
+        ("text", [spec]) => text(scope, *spec, None)?,
         ("prose", _) => {
             return Err(super::dx_prose::prose_error(
                 call,
@@ -185,6 +186,33 @@ fn int(scope: &Scope, spec: P<Node>) -> Result<CoreType, CompileError> {
         ));
     }
     Ok(CoreType::Int(IntRange { lo, hi }))
+}
+
+fn text(
+    scope: &Scope,
+    spec: P<Node>,
+    contract: Option<&mut PropertyContract>,
+) -> Result<CoreType, CompileError> {
+    let record = scope.record(spec, &["maxBytes", "nonBlank"], &["maxBytes"])?;
+    let max_bytes = scope.unsigned(record.require("maxBytes")?)?;
+    if let Some(flag) = record.get("nonBlank") {
+        let Some(contract) = contract else {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "nonBlank is supported on object properties; in action inputs or nested values, refuse blank text with E.len(E.trim(...)) === 0",
+                flag,
+            ));
+        };
+        if !scope.boolean(flag)? {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "nonBlank must be true; omit it to allow blank text",
+                flag,
+            ));
+        }
+        contract.non_blank = true;
+    }
+    Ok(CoreType::Text { max_bytes })
 }
 
 fn dimension_member(scope: &Scope, node: P<Node>) -> Result<String, CompileError> {

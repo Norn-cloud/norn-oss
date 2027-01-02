@@ -5,10 +5,11 @@ use crate::router::{RouteTarget, parse_route_target, scope_part};
 use crate::services::{ActorKind, StorageServices};
 use anyhow::{Result, anyhow};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use norn_api::auth_lease::LeaseEnd;
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
 use norn_api::http_server::PrincipalResolver;
 use norn_api::objects::NornQueriedRecord;
-use norn_api::refusal::codes::NO_ACTIVE_ACCESS;
+use norn_api::refusal::codes::{NO_ACTIVE_ACCESS, UNAUTHENTICATED};
 use norn_api::route_table::{AuthzPolicy, lookup};
 use norn_api::runtime::{
     DISCLOSURE_AUTHORITY_HEADER, MAX_PROJECTION_KEYS, ProjectionRevision, valid_projection_key,
@@ -114,12 +115,16 @@ pub async fn authorize(
             .or_default()
             .push(value.to_str().ok()?.to_owned());
     }
-    let caller = resolver
-        .resolve_caller_async(&request, scope, Duration::from_millis(now_ms()).as_secs())
-        .await
-        .ok()?;
-    let actor = caller.actor?;
-    if !caller.via_jwt || !actor.is_valid() {
+    let at = (
+        Duration::from_millis(now_ms()).as_secs(),
+        LeaseEnd::WithLeeway,
+    );
+    let lease = resolver.lease_async(&request, scope, at).await.ok()?;
+    if !lease.is_signed() {
+        return None;
+    }
+    let actor = lease.actor().map(|actor| (**actor).clone())?;
+    if !actor.is_valid() {
         return None;
     }
     norn_api::policy::with_actor(Some(&actor), || {
@@ -163,6 +168,11 @@ pub(crate) async fn search_pass(
             &message,
         ))),
         Admission::Denied => Err(denied()),
+        Admission::SignedOut => Err(Box::new(json_refusal_rivet_response(
+            401,
+            UNAUTHENTICATED,
+            "this sign-in has ended",
+        ))),
         Admission::Unanswered => Err(Box::new(json_refusal_rivet_response(
             503,
             "host.unavailable",
@@ -179,11 +189,11 @@ pub(crate) async fn admit_search(
     let actor = authorize(target, req.method(), req.uri(), req.headers())
         .await
         .ok_or_else(denied)?;
-    let pass = search_pass(scope_of(target), req.headers()).await?;
     let bound = norn_api::route_table::max_body_bytes(req.method().as_str(), req.uri().path());
     if let Some(response) = collect_body(req, limit.min(bound)).await {
         return Err(Box::new(response));
     }
+    let pass = search_pass(scope_of(target), req.headers()).await?;
     Ok((actor, pass))
 }
 
@@ -270,6 +280,8 @@ pub enum Admission {
     Ended(String),
     #[doc = "`Denied`"]
     Denied,
+    #[doc = "`SignedOut`"]
+    SignedOut,
     #[doc = "`Unanswered`"]
     Unanswered,
 }
@@ -366,6 +378,9 @@ pub async fn admission(scope: &CellScope, headers: &HeaderMap) -> Admission {
 fn admission_of(status: StatusCode, body: &[u8], authority: Option<Digest>) -> Admission {
     if status == StatusCode::OK {
         return Admission::Open(SearchPass { authority });
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Admission::SignedOut;
     }
     if status != StatusCode::FORBIDDEN {
         return Admission::Unanswered;
