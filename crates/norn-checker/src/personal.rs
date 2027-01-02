@@ -294,7 +294,10 @@ fn without_write(rest: &mut Value, one: &Personal<'_>) {
     let Some(index) = writes.iter().position(|write| copies_input(write, one)) else {
         return;
     };
-    writes.remove(index);
+    let optional = writes
+        .remove(index)
+        .pointer("/rule/output/kind")
+        .is_some_and(|kind| kind == "option");
     if let Some(inputs) = at_mut(rest, &action)
         .and_then(|action| action.get_mut("inputSchema"))
         .and_then(Value::as_object_mut)
@@ -307,7 +310,8 @@ fn without_write(rest: &mut Value, one: &Personal<'_>) {
     if let Some(all) = input.get_mut("properties").and_then(Value::as_object_mut) {
         without_input(all, &one.property);
     }
-    if let Some(required) = input.get_mut("required").and_then(Value::as_array_mut)
+    if !optional
+        && let Some(required) = input.get_mut("required").and_then(Value::as_array_mut)
         && let Some(index) = required
             .iter()
             .position(|name| name.as_str() == Some(&one.property))
