@@ -370,6 +370,12 @@ impl V2Policy {
                 }
             }
         }
+        policy.derived_aggregates.sort_by(|a, b| {
+            (a.parent.as_str(), a.property.as_str()).cmp(&(b.parent.as_str(), b.property.as_str()))
+        });
+        policy
+            .reversals
+            .sort_by(|a, b| a.event.as_str().cmp(b.event.as_str()));
         super::inherit::resolve(policy, artifacts)
     }
 
@@ -401,6 +407,9 @@ impl V2Policy {
                 out.extend(ext.derived_aggregates);
             }
         }
+        out.sort_by(|a, b| {
+            (a.parent.as_str(), a.property.as_str()).cmp(&(b.parent.as_str(), b.property.as_str()))
+        });
         Ok(out)
     }
 
@@ -422,6 +431,7 @@ impl V2Policy {
                 }
             }
         }
+        out.sort_by(|a, b| a.event.as_str().cmp(b.event.as_str()));
         Ok(out)
     }
 
@@ -991,6 +1001,12 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             .filter(|write| matches!(write.mutation, crate::cell_host::LinkMutation::Add { .. }))
             .map(|write| ((&write.key.source, &write.key.link), &write.key.target))
             .collect();
+        let removed: BTreeSet<(&FactKey, &String, &FactKey)> = self
+            .links
+            .iter()
+            .filter(|write| matches!(write.mutation, crate::cell_host::LinkMutation::Remove))
+            .map(|write| (&write.key.source, &write.key.link, &write.key.target))
+            .collect();
         for hop in &path.hops {
             visits.push(at.clone());
             if let Some(&next) = pending.get(&(&at, &hop.0)) {
@@ -1002,9 +1018,18 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             if let Some(holder) = holder {
                 match read_target(self.host, &holder, &hop.0, self.log)? {
                     Linked::To(next) => {
-                        links.push(LinkKey::new(holder, hop.0.clone(), next.clone()));
-                        at = next;
-                        continue;
+                        if removed.contains(&(&holder, &hop.0, &next))
+                            || removed.contains(&(&at, &hop.0, &next))
+                        {
+                            let named = (holder.object_type, hop.0.clone());
+                            if self.policy.optional_links.contains(&named) {
+                                empty = Some(named.0);
+                            }
+                        } else {
+                            links.push(LinkKey::new(holder, hop.0.clone(), next.clone()));
+                            at = next;
+                            continue;
+                        }
                     }
                     Linked::Empty => {
                         let named = (holder.object_type, hop.0.clone());

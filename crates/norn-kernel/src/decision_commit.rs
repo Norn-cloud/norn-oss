@@ -216,6 +216,29 @@ impl<'a> TypeCatalog<'a> {
     }
 
     #[must_use]
+    pub fn is_sealed_reversal_link(&self, owner: &ObjectTypeName, link: &str) -> bool {
+        self.reversals_for_event(owner).iter().any(|spec| {
+            spec.link.as_str() == link
+                || spec
+                    .chain
+                    .as_ref()
+                    .is_some_and(|chain| chain.previous_link.as_str() == link)
+        }) || self.reversals_for_parent(owner).iter().any(|spec| {
+            spec.chain
+                .as_ref()
+                .is_some_and(|chain| chain.latest_link.as_str() == link)
+        })
+    }
+
+    #[must_use]
+    pub fn is_kernel_active_type(&self, object_type: &ObjectTypeName) -> bool {
+        !self.derived_aggregates_for_child(object_type).is_empty()
+            || !self.derived_aggregates_for_parent(object_type).is_empty()
+            || !self.reversals_for_event(object_type).is_empty()
+            || !self.reversals_for_parent(object_type).is_empty()
+    }
+
+    #[must_use]
     pub fn with_interfaces(
         mut self,
         interfaces: impl IntoIterator<Item = &'a InterfaceDef>,

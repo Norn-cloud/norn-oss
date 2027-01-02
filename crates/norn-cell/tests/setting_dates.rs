@@ -69,6 +69,8 @@ fn definitions(
             law_artifacts: Vec::new(),
             setting_artifacts: serde_json::from_value(json!(settings))?,
             membership: None,
+            derived_aggregates: Vec::new(),
+            reversals: Vec::new(),
         },
         &StatedMarkings::of_artifacts(&artifacts)?,
     )?;

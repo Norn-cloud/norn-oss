@@ -386,6 +386,14 @@ impl RuleContracts {
     }
 
     #[must_use]
+    pub fn is_sealed_link(&self, name: &ObjectTypeName, link: &str) -> bool {
+        self.ancestors(name).into_iter().chain([name]).any(|owner| {
+            self.sealed_links
+                .contains(&(owner.clone(), link.to_owned()))
+        })
+    }
+
+    #[must_use]
     pub fn links_in_lineage(&self, name: &ObjectTypeName) -> Option<Vec<(&str, &str)>> {
         let mut found = Vec::new();
         for owner in self.ancestors(name).into_iter().chain([name]) {

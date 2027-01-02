@@ -47,6 +47,7 @@ pub(super) struct PendingParentChain {
     pub(super) event: ObjectTypeName,
     pub(super) latest_link: String,
     pub(super) revision_property: String,
+    pub(super) markings: Vec<MarkingId>,
     pub(super) node: P<Node>,
 }
 
@@ -396,6 +397,7 @@ pub(super) fn parse_object_reversal(
                 event: decl.name.clone(),
                 latest_link,
                 revision_property,
+                markings: decl.markings.clone(),
                 node,
             };
             (Some(chain), Some(pending))
@@ -460,7 +462,7 @@ pub(super) fn apply_parent_chain(
                 lo: 0,
                 hi: MAX_SAFE_REV,
             }),
-            markings: Vec::new(),
+            markings: pending.markings.clone(),
             prose: false,
             sealed_kernel: true,
         },

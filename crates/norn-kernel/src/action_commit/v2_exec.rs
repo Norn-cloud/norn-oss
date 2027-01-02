@@ -655,7 +655,7 @@ where
             || receipt_binding == Some(row.name.as_str())
     };
     let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
-    let mut link_writes = produced_links(&*host, policy, &bound)?;
+    let mut link_writes = produced_links(&*host, catalog, policy, &bound)?;
     let view = View {
         host: &*host,
         policy,
@@ -703,14 +703,15 @@ where
     }
     admitted_clauses.register_receipt_writes(&mut action_writes);
     agg_rev::check_catalog_consistency(catalog, policy)?;
-    let mut kernel_effects = agg_rev::register_kernel_writes(
+    let kernel_effects = agg_rev::register_kernel_writes(
         catalog,
+        policy,
+        labels,
         decl.reverses.as_ref(),
         &bound,
-        &[],
         &mut action_writes,
     );
-    let links = shape(raw, &bound, policy)?;
+    let links = shape(raw, &bound, catalog, policy)?;
     let flow = (&action_writes, &links);
     let link_sources = admitted_clauses.link_sources();
     let governed: Vec<_> = bound
@@ -765,22 +766,12 @@ where
     }) {
         return Err(invalid("$owned_rows"));
     }
-    if !owned.rows.is_empty() {
-        let owned_effects = agg_rev::register_kernel_writes(
-            catalog,
-            decl.reverses.as_ref(),
-            &bound,
-            &owned.rows,
-            &mut action_writes,
-        );
-        kernel_effects.active |= owned_effects.active;
-        kernel_effects.write_sites.extend(owned_effects.write_sites);
-        kernel_effects
-            .governed_bindings
-            .extend(owned_effects.governed_bindings);
-        kernel_effects
-            .contributing_bindings
-            .extend(owned_effects.contributing_bindings);
+    if owned
+        .others()
+        .iter()
+        .any(|row| catalog.is_kernel_active_type(&row.key.object_type))
+    {
+        return Err(invalid("$owned_rows"));
     }
     if decl
         .decision_basis
@@ -1059,16 +1050,16 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
-        let mut touched_parents: BTreeSet<FactKey> = BTreeSet::new();
-        {
+        let mut touched_rows: BTreeSet<FactKey> = BTreeSet::new();
+        let staged_kernel_links = {
             let mut stage_state = agg_rev::StageState {
                 pending: &mut pending,
                 written_props: &mut written_props,
                 fact_writes: &mut fact_writes,
                 link_writes: &mut link_writes,
-                touched_parents: &mut touched_parents,
+                touched_rows: &mut touched_rows,
             };
-            agg_rev::stage_reversals(
+            let staged_links = agg_rev::stage_reversals(
                 &*host,
                 catalog,
                 policy,
@@ -1085,17 +1076,22 @@ where
                 &log,
                 &mut stage_state,
             )?;
-        }
-        for parent_key in &touched_parents {
-            if let Some(after_vals) = pending.get(parent_key) {
-                for row in bound.iter().filter(|b| b.key == *parent_key) {
+            staged_links
+        };
+        for row_key in &touched_rows {
+            if let Some(after_vals) = pending.get(row_key) {
+                for row in bound.iter().filter(|b| b.key == *row_key) {
                     gate.judged(row);
-                    gate.check(&row.name, &row.key, Some(after_vals))?;
+                    gate.check(
+                        &row.name,
+                        &row.key,
+                        Some(&authorized(row, after_vals, &events)),
+                    )?;
                 }
             }
         }
         let mut framed = framed;
-        framed.retain(|(key, _)| !touched_parents.contains(key));
+        framed.retain(|(key, _)| !touched_rows.contains(key));
         policy.check_fields(catalog, &pending, |key, id, value| {
             let unwritten = !owned.rows.iter().any(|row| row.key == *key)
                 && written_props
@@ -1140,7 +1136,7 @@ where
             links: &link_writes,
             ..view
         };
-        if !link_sources.is_empty() {
+        if !link_sources.is_empty() || staged_kernel_links {
             let read = (bound.as_slice(), governing.as_slice());
             after.post_link_reads(catalog, read, &mut snapshot, &mut summaries.main)?;
             plan(&[], &snapshot, &summaries.main)?;

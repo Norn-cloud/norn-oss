@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow::{Writes, Written};
 use norn_ir::v2::claims::BindingMode;
+use norn_ir::v2::core::{CoreProgram, Op};
 use norn_ir::v2::idx::{Idx, ValueId};
-use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
-use norn_ir::v2::{ActionReversal, ReversalOrder};
+use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet, WriteSite};
+use norn_ir::v2::{ActionReversal, DerivedAggregateOp, ReversalOrder};
 use norn_ir::{ObjectTypeName, PropertyId, RuntimeValue};
 
 use crate::cell_host::{
@@ -29,9 +30,31 @@ fn agg_refusal<X>(code: &str, message: &str) -> Refused<X> {
 
 pub(super) struct KernelEffects {
     pub(super) active: bool,
-    pub(super) write_sites: BTreeSet<(ObjectTypeName, PropertyId)>,
+    pub(super) write_sites: BTreeMap<(ObjectTypeName, PropertyId), Vec<LabelExpr>>,
+    pub(super) decision_reads: Vec<LabelExpr>,
     pub(super) governed_bindings: BTreeSet<String>,
-    pub(super) contributing_bindings: Vec<(String, ObjectTypeName, bool)>,
+}
+
+fn direct_program_reads(program: &CoreProgram) -> BTreeSet<String> {
+    let mut props = BTreeSet::new();
+    program.each_let(&mut |binding| {
+        if let Op::Read { path } | Op::Exists { path } = &binding.op
+            && path.hops.is_empty()
+        {
+            props.insert(path.property.as_str().to_owned());
+        }
+    });
+    props
+}
+
+fn join_expr(parts: Vec<LabelExpr>) -> LabelExpr {
+    if parts.is_empty() {
+        LabelExpr::Static {
+            label: LabelSet::default(),
+        }
+    } else {
+        LabelExpr::Join { parts }
+    }
 }
 
 pub(super) fn check_catalog_consistency<X>(
@@ -51,45 +74,75 @@ pub(super) fn check_catalog_consistency<X>(
 
 pub(super) fn register_kernel_writes(
     catalog: &TypeCatalog<'_>,
+    policy: &V2Policy,
+    labels: &LabelCatalog,
     reverses: Option<&ActionReversal>,
     bound: &[Bound],
-    owned_rows: &[Bound],
     action_writes: &mut Writes,
 ) -> KernelEffects {
     let mut effects = KernelEffects {
-        active: false,
-        write_sites: BTreeSet::new(),
+        active: reverses.is_some(),
+        write_sites: BTreeMap::new(),
+        decision_reads: Vec::new(),
         governed_bindings: BTreeSet::new(),
-        contributing_bindings: Vec::new(),
     };
     if catalog.derived_aggregates().is_empty() && catalog.reversals().is_empty() {
         return effects;
     }
 
-    let mut touched_agg_parents: BTreeSet<(ObjectTypeName, PropertyId)> = BTreeSet::new();
-    let mut touched_rev_parents: BTreeSet<(ObjectTypeName, PropertyId)> = BTreeSet::new();
+    let mut agg_contrib_labels: BTreeMap<(ObjectTypeName, PropertyId), Vec<LabelExpr>> =
+        BTreeMap::new();
+    let mut rev_contrib_labels: BTreeMap<(ObjectTypeName, PropertyId), Vec<LabelExpr>> =
+        BTreeMap::new();
 
-    for row in bound.iter().chain(owned_rows.iter()) {
-        let child_aggs = catalog.derived_aggregates_for_child(&row.key.object_type);
-        if !child_aggs.is_empty() {
+    for row in bound {
+        if catalog.is_kernel_active_type(&row.key.object_type) {
             effects.active = true;
-            effects.contributing_bindings.push((
-                row.name.clone(),
-                row.key.object_type.clone(),
-                row.state.exists(),
-            ));
-            for agg in child_aggs {
-                touched_agg_parents.insert((agg.parent.clone(), agg.property.clone()));
-            }
         }
+        let child_aggs = catalog.derived_aggregates_for_child(&row.key.object_type);
+        for agg in child_aggs {
+            let mut static_label = policy.object_label(labels, &row.key.object_type);
+            let mut read_props = BTreeSet::new();
+            if let Some(filter) = &agg.filter {
+                read_props.extend(direct_program_reads(filter));
+            }
+            if let DerivedAggregateOp::Sum { field, negate_when } = &agg.op {
+                read_props.insert(field.as_str().to_owned());
+                if let Some(neg) = negate_when {
+                    read_props.extend(direct_program_reads(neg));
+                }
+            }
+            for prop in read_props {
+                let p_lbl = policy.label(labels, &row.key.object_type, &prop);
+                static_label = labels.join(&static_label, &p_lbl);
+            }
+            let mut parts = vec![LabelExpr::Static {
+                label: static_label,
+            }];
+            if row.state.exists() {
+                parts.push(LabelExpr::RowMarkings {
+                    path: liveness_path(&row.name),
+                });
+            }
+            let contrib = join_expr(parts);
+            effects.decision_reads.push(contrib.clone());
+            agg_contrib_labels
+                .entry((agg.parent.clone(), agg.property.clone()))
+                .or_default()
+                .push(contrib);
+        }
+
         let event_revs = catalog.reversals_for_event(&row.key.object_type);
         if !event_revs.is_empty() {
-            effects.active = true;
-            effects.contributing_bindings.push((
-                row.name.clone(),
-                row.key.object_type.clone(),
-                row.state.exists(),
-            ));
+            let obj_label = policy.object_label(labels, &row.key.object_type);
+            let mut parts = vec![LabelExpr::Static { label: obj_label }];
+            if row.state.exists() {
+                parts.push(LabelExpr::RowMarkings {
+                    path: liveness_path(&row.name),
+                });
+            }
+            let event_expr = join_expr(parts);
+            effects.decision_reads.push(event_expr.clone());
             let is_target = reverses.is_some_and(|r| r.target == row.name);
             let is_produced = row.mode == BindingMode::Produce;
             for spec in event_revs {
@@ -105,12 +158,16 @@ pub(super) fn register_kernel_writes(
                         );
                         effects
                             .write_sites
-                            .insert((row.key.object_type.clone(), prop.clone()));
+                            .entry((row.key.object_type.clone(), prop.clone()))
+                            .or_default()
+                            .push(event_expr.clone());
                     }
                     effects.governed_bindings.insert(row.name.clone());
                     if let Some(chain) = &spec.chain {
-                        touched_rev_parents
-                            .insert((chain.parent.clone(), chain.revision_property.clone()));
+                        rev_contrib_labels
+                            .entry((chain.parent.clone(), chain.revision_property.clone()))
+                            .or_default()
+                            .push(event_expr.clone());
                     }
                 }
             }
@@ -120,10 +177,18 @@ pub(super) fn register_kernel_writes(
     for row in bound {
         let parent_aggs = catalog.derived_aggregates_for_parent(&row.key.object_type);
         for agg in parent_aggs {
-            let needs_write = row.mode == BindingMode::Produce
-                || touched_agg_parents.contains(&(agg.parent.clone(), agg.property.clone()));
-            if needs_write {
-                effects.active = true;
+            let key = (agg.parent.clone(), agg.property.clone());
+            let contribs = agg_contrib_labels.get(&key);
+            if row.mode == BindingMode::Produce || contribs.is_some() {
+                let mut parent_parts = vec![LabelExpr::Static {
+                    label: policy.label(labels, &row.key.object_type, agg.property.as_str()),
+                }];
+                if row.state.exists() {
+                    parent_parts.push(LabelExpr::RowMarkings {
+                        path: liveness_path(&row.name),
+                    });
+                }
+                effects.decision_reads.push(join_expr(parent_parts));
                 action_writes.insert(
                     (row.name.clone(), agg.property.as_str().to_owned()),
                     Written {
@@ -132,9 +197,13 @@ pub(super) fn register_kernel_writes(
                         output: None,
                     },
                 );
-                effects
+                let slot = effects
                     .write_sites
-                    .insert((row.key.object_type.clone(), agg.property.clone()));
+                    .entry((row.key.object_type.clone(), agg.property.clone()))
+                    .or_default();
+                if let Some(items) = contribs {
+                    slot.extend(items.iter().cloned());
+                }
                 effects.governed_bindings.insert(row.name.clone());
             }
         }
@@ -143,11 +212,22 @@ pub(super) fn register_kernel_writes(
             let Some(chain) = &spec.chain else {
                 continue;
             };
-            let needs_write = row.mode == BindingMode::Produce
-                || touched_rev_parents
-                    .contains(&(chain.parent.clone(), chain.revision_property.clone()));
-            if needs_write {
-                effects.active = true;
+            let key = (chain.parent.clone(), chain.revision_property.clone());
+            let contribs = rev_contrib_labels.get(&key);
+            if row.mode == BindingMode::Produce || contribs.is_some() {
+                let mut parent_parts = vec![LabelExpr::Static {
+                    label: policy.label(
+                        labels,
+                        &row.key.object_type,
+                        chain.revision_property.as_str(),
+                    ),
+                }];
+                if row.state.exists() {
+                    parent_parts.push(LabelExpr::RowMarkings {
+                        path: liveness_path(&row.name),
+                    });
+                }
+                effects.decision_reads.push(join_expr(parent_parts));
                 action_writes.insert(
                     (
                         row.name.clone(),
@@ -159,9 +239,13 @@ pub(super) fn register_kernel_writes(
                         output: None,
                     },
                 );
-                effects
+                let slot = effects
                     .write_sites
-                    .insert((row.key.object_type.clone(), chain.revision_property.clone()));
+                    .entry((row.key.object_type.clone(), chain.revision_property.clone()))
+                    .or_default();
+                if let Some(items) = contribs {
+                    slot.extend(items.iter().cloned());
+                }
                 effects.governed_bindings.insert(row.name.clone());
             }
         }
@@ -177,43 +261,21 @@ pub(super) fn summarize_kernel_writes(
     summary: &mut IfcSummary,
     sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
 ) {
-    if effects.write_sites.is_empty() {
-        return;
-    }
-    let mut parts = Vec::new();
-    for (name, ty, exists) in &effects.contributing_bindings {
-        let mut static_label = policy.object_label(labels, ty);
-        for (obj, prop) in policy.properties.keys() {
-            if obj == ty {
-                let prop_label = policy.label(labels, obj, prop);
-                static_label = labels.join(&static_label, &prop_label);
-            }
-        }
-        parts.push(LabelExpr::Static {
-            label: static_label,
-        });
-        if *exists {
-            parts.push(LabelExpr::RowMarkings {
-                path: liveness_path(name),
-            });
-        }
-    }
-    let write_label = if parts.is_empty() {
-        LabelExpr::Static {
-            label: LabelSet::default(),
-        }
-    } else {
-        LabelExpr::Join { parts }
-    };
     let guard = ValueId::from_raw(0);
-    for (object_type, property) in &effects.write_sites {
+    for label in &effects.decision_reads {
+        summary.implicit_reads.push(ImplicitRead {
+            guard,
+            label: label.clone(),
+        });
+    }
+    for ((object_type, property), parts) in &effects.write_sites {
         let sink = policy.label(labels, object_type, property.as_str());
         sinks.insert((object_type.clone(), property.clone()), sink);
         summary.writes.push(WriteSite {
             object_type: object_type.clone(),
             property: property.clone(),
             value: guard,
-            label: write_label.clone(),
+            label: join_expr(parts.clone()),
         });
     }
 }
@@ -377,7 +439,7 @@ pub(super) struct StageState<'a> {
     pub(super) written_props: &'a mut BTreeMap<FactKey, BTreeSet<String>>,
     pub(super) fact_writes: &'a mut Vec<FactWrite>,
     pub(super) link_writes: &'a mut Vec<LinkWrite>,
-    pub(super) touched_parents: &'a mut BTreeSet<FactKey>,
+    pub(super) touched_rows: &'a mut BTreeSet<FactKey>,
 }
 
 pub(super) fn stage_reversals<H: CellHost + ?Sized>(
@@ -388,19 +450,26 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
     bound: &[Bound],
     log: &LinkLog,
     state: &mut StageState<'_>,
-) -> Result<(), Refused<H::Error>> {
+) -> Result<bool, Refused<H::Error>> {
     let all_specs = catalog.reversals();
     if all_specs.is_empty() {
-        return Ok(());
+        if reverses.is_some() {
+            return Err(agg_refusal(
+                "core.not_reversible",
+                "reversal action targets a model with no declared reversal contracts",
+            ));
+        }
+        return Ok(false);
     }
     let StageState {
         pending,
         written_props,
         fact_writes,
         link_writes,
-        touched_parents,
+        touched_rows,
     } = state;
     let model = CommitModel::new(catalog);
+    let mut staged_links = false;
 
     for row in bound.iter().filter(|b| b.mode == BindingMode::Produce) {
         for spec in catalog.reversals_for_parent(&row.key.object_type) {
@@ -417,6 +486,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                     .insert(chain.revision_property.as_str().to_owned());
                 let updated = values.clone();
                 upsert_fact_write(model, fact_writes, &row.key, FactVersion::ABSENT, updated)?;
+                touched_rows.insert(row.key.clone());
             }
         }
     }
@@ -485,7 +555,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                     .insert(spec.reversed_property.as_str().to_owned());
                 let cloned = t_vals.clone();
                 upsert_fact_write(model, fact_writes, &target_fk, target_ver, cloned)?;
-                touched_parents.insert(target_fk.clone());
+                touched_rows.insert(target_fk.clone());
             }
 
             if let Some(p_vals) = pending.get_mut(&produced.key) {
@@ -508,6 +578,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                     FactVersion::ABSENT,
                     cloned,
                 )?;
+                touched_rows.insert(produced.key.clone());
             }
 
             remove_link_writes_for(model, link_writes, &produced.key, spec.link.as_str());
@@ -524,6 +595,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                     values: JsonObject::new(),
                 },
             });
+            staged_links = true;
 
             if spec.order == ReversalOrder::LatestFirst
                 && let Some(chain) = &spec.chain
@@ -632,7 +704,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                         .insert(chain.revision_property.as_str().to_owned());
                     let cloned = par_vals.clone();
                     upsert_fact_write(model, fact_writes, &parent_fk, parent_ver, cloned)?;
-                    touched_parents.insert(parent_fk);
+                    touched_rows.insert(parent_fk);
                 }
                 current_chain_head.insert(head_key, target_prev);
             }
@@ -662,6 +734,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                 props.insert(spec.reversed_property.as_str().to_owned());
                 let cloned = e_vals.clone();
                 upsert_fact_write(model, fact_writes, &row.key, FactVersion::ABSENT, cloned)?;
+                touched_rows.insert(row.key.clone());
             }
 
             if spec.order == ReversalOrder::LatestFirst
@@ -713,6 +786,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                             values: JsonObject::new(),
                         },
                     });
+                    staged_links = true;
                 }
 
                 if let Some(par_vals) = pending.get_mut(&parent_fk) {
@@ -730,7 +804,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                         .insert(chain.revision_property.as_str().to_owned());
                     let cloned = par_vals.clone();
                     upsert_fact_write(model, fact_writes, &parent_fk, parent_ver, cloned)?;
-                    touched_parents.insert(parent_fk);
+                    touched_rows.insert(parent_fk);
                 }
                 current_chain_head.insert(head_key, Some(row.key.clone()));
             }
@@ -762,6 +836,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                 expected,
                 mutation: LinkMutation::Remove,
             });
+            staged_links = true;
         }
         if let Some(new_fk) = final_head
             && pre_head
@@ -780,10 +855,11 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                     values: JsonObject::new(),
                 },
             });
+            staged_links = true;
         }
     }
 
-    Ok(())
+    Ok(staged_links)
 }
 
 pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
@@ -802,7 +878,7 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
         written_props,
         fact_writes,
         link_writes,
-        touched_parents,
+        touched_rows,
     } = state;
     let model = CommitModel::new(catalog);
 
@@ -838,6 +914,7 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
             }
             let cloned = vals.clone();
             upsert_fact_write(model, fact_writes, &parent_key, FactVersion::ABSENT, cloned)?;
+            touched_rows.insert(parent_key);
         }
     }
 
@@ -1012,7 +1089,7 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
                 .insert(prop_name);
             let cloned = vals.clone();
             upsert_fact_write(model, fact_writes, &parent_fk, parent_ver, cloned)?;
-            touched_parents.insert(parent_fk);
+            touched_rows.insert(parent_fk);
         }
     }
 

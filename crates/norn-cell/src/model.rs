@@ -149,6 +149,8 @@ model_dto! {
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub law_artifacts: Vec<ArtifactEnvelope>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] pub setting_artifacts: Vec<ArtifactEnvelope>,
         #[serde(default, skip_serializing_if = "Option::is_none")] pub membership: Option<Box<MembershipRoot>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] pub reversals: Vec<norn_ir::v2::ReversalSpec>,
     }
 }
 
@@ -1310,6 +1312,8 @@ impl Model {
             law_artifacts: self.law_artifacts().to_vec(),
             setting_artifacts: self.setting_artifacts().to_vec(),
             membership: self.membership().cloned().map(Box::new),
+            derived_aggregates: self.derived_aggregates().to_vec(),
+            reversals: self.reversals().to_vec(),
         }
     }
 
@@ -1318,6 +1322,20 @@ impl Model {
         stated_markings: &StatedMarkings,
         validate_identity: bool,
     ) -> Result<Self, CellError> {
+        let mut effective = stated_markings.clone();
+        if effective.derived_aggregates.is_empty() && !s.derived_aggregates.is_empty() {
+            let mut aggs = s.derived_aggregates.clone();
+            aggs.sort_by(|a, b| {
+                (a.parent.as_str(), a.property.as_str())
+                    .cmp(&(b.parent.as_str(), b.property.as_str()))
+            });
+            effective.derived_aggregates = Arc::from(aggs);
+        }
+        if effective.reversals.is_empty() && !s.reversals.is_empty() {
+            let mut revs = s.reversals.clone();
+            revs.sort_by(|a, b| a.event.as_str().cmp(b.event.as_str()));
+            effective.reversals = Arc::from(revs);
+        }
         Self::build(
             &SqliteDdlInput {
                 object_types: &s.object_types,
@@ -1330,7 +1348,7 @@ impl Model {
                 &s.setting_artifacts,
                 s.membership.as_deref(),
             ),
-            stated_markings,
+            &effective,
             validate_identity,
         )
     }

@@ -855,7 +855,7 @@ impl World {
         action: &'a Value,
         writes: &law_flow::Writes,
     ) -> Vec<GoverningLaw<'a>> {
-        let shape = law_flow::Bindings::of_action(action, &self.objects);
+        let shape = law_flow::Bindings::of_action(action, &self.objects, &self.rules);
         let mut governing = Vec::new();
         for (binding, object_type) in law_flow::written(action) {
             for law in self.governed.get(object_type).into_iter().flatten() {

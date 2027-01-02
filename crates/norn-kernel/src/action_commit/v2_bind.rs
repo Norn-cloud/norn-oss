@@ -1106,26 +1106,16 @@ pub(super) fn earlier_claims<X>(
 
 pub(super) fn produced_links<H: CellHost + ?Sized>(
     host: &H,
+    catalog: &TypeCatalog<'_>,
     policy: &V2Policy,
     bound: &[Bound],
 ) -> Result<Vec<LinkWrite>, Refused<H::Error>> {
-    let is_sealed_link = |owner: &str, link: &str| {
-        policy.reversals.iter().any(|spec| {
-            (spec.event.as_str() == owner
-                && (spec.link.as_str() == link
-                    || spec
-                        .chain
-                        .as_ref()
-                        .is_some_and(|chain| chain.previous_link.as_str() == link)))
-                || spec.chain.as_ref().is_some_and(|chain| {
-                    chain.parent.as_str() == owner && chain.latest_link.as_str() == link
-                })
-        })
-    };
     let links_of = |owner: &str| {
+        let owner_ty = ObjectTypeName(owner.to_owned());
         let stated = policy.links.iter();
-        let own =
-            stated.filter(|((of, link), _)| of.as_str() == owner && !is_sealed_link(owner, link));
+        let own = stated.filter(|((of, link), _)| {
+            of.as_str() == owner && !catalog.is_sealed_reversal_link(&owner_ty, link)
+        });
         own.map(|((_, link), target)| (link.as_str(), target.as_str()))
             .collect()
     };
@@ -1202,6 +1192,7 @@ impl LinkDecl {
 pub(super) fn shape<X>(
     raw: &JsonValue,
     bound: &[Bound],
+    catalog: &TypeCatalog<'_>,
     policy: &V2Policy,
 ) -> Result<law_flow::Bindings, Refused<X>> {
     let decls: LinkExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
@@ -1230,9 +1221,10 @@ pub(super) fn shape<X>(
         })
         .collect();
     let links_of = |object_type: &str| {
+        let owner_ty = ObjectTypeName(object_type.to_owned());
         let mut out = Vec::new();
         for ((owner, link), target) in &policy.links {
-            if owner.as_str() == object_type {
+            if owner.as_str() == object_type && !catalog.is_sealed_reversal_link(&owner_ty, link) {
                 out.push((link.clone(), target.as_str().to_owned()));
             }
         }

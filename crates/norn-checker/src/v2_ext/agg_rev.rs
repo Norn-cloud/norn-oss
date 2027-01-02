@@ -433,9 +433,6 @@ fn currency_paths_compatible(
         (None, None) => true,
         (Some(_), None) | (None, Some(_)) => false,
         (Some(child), Some(parent)) => {
-            if child == parent && child.links.is_empty() {
-                return true;
-            }
             let mut expected_links = Vec::with_capacity(parent.links.len().saturating_add(1));
             expected_links.push(agg.via.clone());
             expected_links.extend(parent.links.iter().cloned());
@@ -566,10 +563,6 @@ pub(super) fn check_declared(
                 }
             }
         }
-    }
-
-    if all_aggs.is_empty() && all_revs.is_empty() {
-        return out;
     }
 
     let mut derived_fields: BTreeSet<(ObjectTypeName, String)> = BTreeSet::new();
@@ -828,16 +821,21 @@ pub(super) fn check_declared(
                                         "derivedSum field must be non-nullable".to_owned(),
                                     ));
                                 }
-                                if !matches!(
-                                    child_num.additivity,
-                                    PropertyAdditivity::Undeclared {}
-                                        | PropertyAdditivity::Additive {}
-                                ) {
+                                let additivity_ok = match &child_num.additivity {
+                                    PropertyAdditivity::Additive {} => true,
+                                    PropertyAdditivity::Undeclared {} => {
+                                        child_num.currency_source.is_none()
+                                    }
+                                    PropertyAdditivity::SemiAdditive {}
+                                    | PropertyAdditivity::NonAdditive {}
+                                    | PropertyAdditivity::Ratio { .. } => false,
+                                };
+                                if !additivity_ok {
                                     out.push(diag(
                                         report_artifact,
                                         format!("{path}/op/field"),
                                         codes::CORE_ADMIT,
-                                        "derivedSum cannot sum a non-additive or semi-additive property".to_owned(),
+                                        "derivedSum requires an additive child property (currency-bearing decimals must declare additivity: additive)".to_owned(),
                                     ));
                                 }
                                 if child_num.is_int != parent_num.is_int
@@ -1114,10 +1112,11 @@ pub(super) fn check_declared(
         }
     }
 
-    for (artifact, payload) in declared.iter().skip(candidate_start) {
+    for (idx, (artifact, payload)) in declared.iter().enumerate() {
         if artifact.kind() != ArtifactKind::Entity {
             continue;
         }
+        let is_cand = idx >= candidate_start;
         let ext = at(payload, EXT);
         if let Some(rows_map) = at(ext, "/object/ownedRows").as_object() {
             for (coll, row_spec) in rows_map {
@@ -1125,9 +1124,19 @@ pub(super) fn check_declared(
                     continue;
                 };
                 let child_ty = ObjectTypeName(child_name.to_owned());
-                if kernel_active_types.contains(&child_ty) {
+                if kernel_active_types.contains(&child_ty)
+                    && (is_cand || candidate_objects.contains(&child_ty))
+                {
+                    let report_artifact = if is_cand {
+                        *artifact
+                    } else {
+                        object_artifacts
+                            .get(&child_ty)
+                            .copied()
+                            .unwrap_or(*artifact)
+                    };
                     out.push(diag(
-                        artifact,
+                        report_artifact,
                         format!("{SLOT}/object/ownedRows/{coll}"),
                         codes::CORE_ADMIT,
                         format!(
@@ -1143,10 +1152,11 @@ pub(super) fn check_declared(
     let rev_by_event: BTreeMap<ObjectTypeName, &ReversalSpec> =
         all_revs.iter().map(|(_, s)| (s.event.clone(), s)).collect();
 
-    for (artifact, payload) in declared.iter().skip(candidate_start) {
+    for (idx, (artifact, payload)) in declared.iter().enumerate() {
         if artifact.kind() != ArtifactKind::Action {
             continue;
         }
+        let is_cand = idx >= candidate_start;
         let action = at(payload, &format!("{EXT}/action"));
         if action.is_null() {
             continue;
@@ -1168,6 +1178,22 @@ pub(super) fn check_declared(
             .any(|b| kernel_active_types.contains(&b.object_type))
             || !at(action, "/reverses").is_null();
 
+        let touches_candidate_kernel = contract.bindings.iter().any(|b| {
+            kernel_active_types.contains(&b.object_type)
+                && candidate_objects.contains(&b.object_type)
+        }) || array(at(action, "/ownedRows")).iter().any(|owned| {
+            owned
+                .get("childType")
+                .and_then(Value::as_str)
+                .is_some_and(|c| {
+                    let ty = ObjectTypeName(c.to_owned());
+                    kernel_active_types.contains(&ty) && candidate_objects.contains(&ty)
+                })
+        });
+        if !is_cand && !touches_candidate_kernel {
+            continue;
+        }
+
         if touches_kernel_type {
             if !array(at(action, "/confidentialOutcome")).is_empty() {
                 out.push(diag(
@@ -1178,10 +1204,9 @@ pub(super) fn check_declared(
                 ));
             }
             let db = at(action, "/decisionBasis");
-            let is_count_basis = db
-                .get("kind")
-                .and_then(Value::as_str)
-                .is_some_and(|k| k == "beginCount" || k == "recordCount");
+            let is_count_basis = !db.is_null()
+                && serde_json::from_value::<norn_ir::v2::decision::DecisionBasis>(db.clone())
+                    .is_ok_and(|basis| basis.is_count());
             if is_count_basis {
                 out.push(diag(
                     artifact,
