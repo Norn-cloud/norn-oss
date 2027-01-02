@@ -244,13 +244,25 @@ A caller needs one record whose `subject` is their id (`user:ada`), whose `statu
 
 An action's `commands` entry without a `functionBinding` waits in its connector's queue until a service does it. Each connector has its own queue, so one that stands still doesn't hold up another.
 
-Grant both permissions in an access policy, for one connector each. Conditions may only name roles:
+Grant both permissions for one connector each. `Norn.access` can't grant them, so put a compiled policy next to the TypeScript files, in a folder that `sources` names, for example `src/connectors.policy.json`. Use your own namespace, organization and environment. Conditions may only name roles:
 
-```ts
-{ ruleId: "serve_mail", resourceType: "norn.Connector", actions: ["norn.serve:messaging.connector"],
-  scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["mail_worker"] } }] },
-{ ruleId: "settle_mail", resourceType: "norn.Connector", actions: ["norn.settle:messaging.connector"],
-  scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["operations"] } }] },
+```json
+{
+  "artifactId": "messaging.connectors.policy", "kind": "policy", "irVersion": "0.1", "version": "1.0.0",
+  "namespace": "messaging", "name": "connectors", "lifecycle": "draft", "dependencies": [],
+  "scope": { "orgId": "acme", "environmentId": "dev" },
+  "provenance": { "source": "authoring_sdk", "sourcePath": "src/connectors.policy.json" },
+  "payload": {
+    "accessVersion": "0.1",
+    "policyId": "messaging.connectors",
+    "rules": [
+      { "ruleId": "serve_mail", "resourceType": "norn.Connector", "actions": ["norn.serve:messaging.connector"],
+        "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["mail_worker"] } }] },
+      { "ruleId": "settle_mail", "resourceType": "norn.Connector", "actions": ["norn.settle:messaging.connector"],
+        "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["operations"] } }] }
+    ]
+  }
+}
 ```
 
 Only a service account with a responsible person can serve, and only a person can settle. Whoever answers for a service account can't settle what it claimed, so give the settle permission to somebody else as well.
@@ -259,16 +271,17 @@ Only a service account with a responsible person can serve, and only a person ca
 | --- | --- | --- |
 | `POST /v1/connectors/NAME/work:claim` | `requestKey`, `leaseMillis` | `state` is `claimed` with `work`, `empty`, `busy` with `until`, or `needs_settlement` |
 | `POST /v1/connectors/NAME/work:report` | `token`, `outcome` (`succeeded`, `failed`, `timed_out`, `unknown`), `value` | `recordedAt`, `repeated` |
-| `GET /v1/connectors/NAME/work` | | `work` holds the open commands with their claims and reports, `compensating` those that wait for compensation; `attempts` holds earlier generations |
+| `GET /v1/connectors/NAME/work` | | `work` holds the open commands with their claims and reports, `compensating` those that wait for compensation; `attempts` holds earlier generations; `partial` is true when something was left out |
 | `POST /v1/connectors/NAME/work:settle` | `operationKey`, `generation`, `revision`, `decision`, `note` | `settledAt` |
 
 - A claim lasts `leaseMillis`, at most 15 minutes. Sending the same `requestKey` again while it lasts returns the same claim. Use a new key for the next command.
 - Give `operationKey` to the other system as its idempotency key. It stays the same when a command is issued again.
 - `work` holds only what the command declares: `operation`, `doctype`, `name` and `fields`. A marking added to a record later doesn't take back a command that already waits.
-- Sending the same report again gives the first answer. A report after the claim ended is refused and kept as `evidence` for whoever settles the command. Don't do the work again in that case.
+- Sending the same report again gives the first answer. A report after the claim ended is refused. The first one is kept as `evidence` for whoever settles the command, and a later `succeeded` takes its place. Other later reports aren't kept. Don't do the work again in that case.
 - `failed` means that the other system surely did nothing. Report `unknown` when you can't tell.
 - After `timed_out`, `unknown` or an expired claim the command is never tried again by itself, and the ones behind it wait. `decision` is `"reissue"`, `{"confirm": {"ok": true, "value": …}}`, `"require_compensation"`, later `{"compensated": {"ok": true}}`, or `"not_dispatched"` for a command that was never claimed. If an earlier generation is reported as done after the command was issued again, it waits for a person again: confirm that earlier `generation`, then mark the new one `not_dispatched`, or confirm it with `"ok": false` to let the new one go ahead. Everyone with the settle permission sees record names and reports of that connector.
-- Take `generation` and `revision` from the list. If a report or evidence arrived after you listed the work, settling answers `external.work_changed`. List it again before you decide.
+- The list shows up to 100 entries in each of `work`, `compensating` and `earlier`, or up to 500 with `?limit=500`. If `partial` is true, settle the listed ones or raise the limit to see the rest.
+- Take `generation` and `revision` from the list. If a report or evidence was recorded after you listed the work, settling answers `external.work_changed`. List it again before you decide.
 - Commands that were queued before this release stay in the old queue. The list shows them under `earlier`, and they can only be marked `not_dispatched`, or confirmed after a restore.
 - Settle every open command before you remove the last action that uses its connector. Without that action the settle permission is refused too.
 - Once a cell has queued such a command, older releases refuse the cell.
