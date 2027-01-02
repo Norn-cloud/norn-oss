@@ -434,7 +434,7 @@ fn in_one_spelling(answer: &str) -> String {
         })
 }
 
-fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
+fn a_moved_store_answers_as_before(tc: &TestCase, only: Option<ConversionStep>) -> Outcome<()> {
     let folder = tempfile::tempdir()?;
     let mut desk = Desk::unbound(&folder.path().join("cell.sqlite"), draw(tc, 0..2_u8) == 0)?;
     desk.scope = a_scope(tc)?;
@@ -481,7 +481,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
     } else {
         draw(tc, STORAGE_VERSION..FIRST_LAYOUT_VERSION)
     };
-    let full_log = draw(tc, 0..2_u8) == 0;
+    let full_log = draw(tc, 0..2_u8) == 0 && only.is_none();
     let charges = as_before(&mut desk, storage, draw(tc, 1..4_u64))?;
     if draw(tc, 0..2_u8) == 0 {
         keeps_its_log(&desk.path)?.execute_batch("ANALYZE")?;
@@ -504,7 +504,8 @@ fn a_moved_store_answers_as_before(tc: &TestCase) -> Outcome<()> {
         idle.execute_batch("PRAGMA journal_mode = DELETE")?;
     }
     let _known: i64 = idle.query_row("SELECT COUNT(*) FROM _norn_meta", [], |row| row.get(0))?;
-    let stop = *STEPS.get(draw(tc, 0..STEPS.len())).ok_or("a step")?;
+    let drawn = *STEPS.get(draw(tc, 0..STEPS.len())).ok_or("a step")?;
+    let stop = only.unwrap_or(drawn);
     let rights = *[0o600, 0o640, 0o644]
         .get(draw(tc, 0..3_usize))
         .ok_or("rights")?;
@@ -910,6 +911,14 @@ fn a_long_commit_never_stands_for_its_versions() {
 #[test]
 fn a_store_moved_to_the_new_layout_answers_as_before_wherever_the_move_stopped() {
     assert_hegel(24, |tc| {
-        a_moved_store_answers_as_before(&tc).unwrap_or_else(|error| panic!("{error}"));
+        a_moved_store_answers_as_before(&tc, None).unwrap_or_else(|error| panic!("{error}"));
+    });
+}
+
+#[test]
+fn a_store_whose_move_was_stopped_opens_only_when_it_is_finished() {
+    assert_hegel(3, |tc| {
+        a_moved_store_answers_as_before(&tc, Some(ConversionStep::Marked))
+            .unwrap_or_else(|error| panic!("{error}"));
     });
 }
