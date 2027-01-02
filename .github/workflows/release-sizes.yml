@@ -1,0 +1,148 @@
+name: Release sizes
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        type: string
+        default: ""
+      runner:
+        type: string
+        default: ""
+      older:
+        type: string
+        default: ""
+permissions: {}
+concurrency:
+  group: search-follow-${{ inputs.only }}-${{ inputs.runner }}
+  cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: "0"
+jobs:
+  hosted:
+    if: inputs.only == '' || inputs.only == 'hosted'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Take a built runner
+        if: inputs.runner != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.runner }}
+        run: |
+          gh run download "$RUN" --name runner --dir crates/norn-cell-rivet/target/release
+          chmod +x crates/norn-cell-rivet/target/release/norn-cell-rivet
+      - name: Build the runner
+        if: inputs.runner == ''
+        working-directory: crates/norn-cell-rivet
+        run: cargo build --locked --release --bin norn-cell-rivet
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: runner
+          path: crates/norn-cell-rivet/target/release/norn-cell-rivet
+          retention-days: 1
+      - if: inputs.older != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.older }}
+          path: older
+          persist-credentials: false
+      - name: Build the older runner
+        if: inputs.older != ''
+        working-directory: older/crates/norn-cell-rivet
+        run: cargo build --locked --release --bin norn-cell-rivet
+  trial:
+    needs: hosted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [3000, 9000]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: runner
+          path: crates/norn-cell-rivet/target/release
+      - run: chmod +x crates/norn-cell-rivet/target/release/norn-cell-rivet
+      - name: Search a hosted workspace
+        env:
+          OLDER_COMMIT: ${{ inputs.older }}
+          NORN_TRIAL: ${{ matrix.trial }}
+        run: |
+          set -euo pipefail
+          mkdir engine
+          curl -fsSL https://registry.npmjs.org/@rivetkit/engine-cli-linux-x64-musl/-/engine-cli-linux-x64-musl-3.1.6.tgz -o engine.tgz
+          [[ "sha512-$(openssl dgst -sha512 -binary engine.tgz | base64 -w0)" == "sha512-o1ygVtBmo9umNgrtfwyh9rI/3TVe+6V4FAtcP8z6bvZdtD5kCrJXcznYoRnWiA3ZED0ixkkhaqOmgAZOl+BMdA==" ]]
+          tar -xzf engine.tgz -C engine
+          if [[ -n "$OLDER_COMMIT" ]]; then
+            lscpu | grep "Model name"
+            export ROUNDS=10
+            for turn in 1 2; do
+              echo "older, turn $turn"
+              OLDER=1 bun .github/search.mjs "$PWD/engine/package/rivet-engine" "$PWD/older/crates/norn-cell-rivet/target/release/norn-cell-rivet" .github/notes.json
+              echo "newer, turn $turn"
+              bun .github/search.mjs "$PWD/engine/package/rivet-engine" "$PWD/crates/norn-cell-rivet/target/release/norn-cell-rivet" .github/notes.json
+            done
+            exit 0
+          fi
+          lscpu | grep "Model name"
+          bun .github/search.mjs "$PWD/engine/package/rivet-engine" "$PWD/crates/norn-cell-rivet/target/release/norn-cell-rivet" .github/notes.json
+  broken-cell:
+    if: inputs.only == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Check that broken versions fail
+        run: bun .github/broken.ts cell
+  broken-runner:
+    if: inputs.only == ''
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Check that broken versions fail
+        run: bun .github/broken.ts runner ${{ matrix.part }}/2
