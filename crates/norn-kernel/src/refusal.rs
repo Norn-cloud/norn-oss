@@ -160,6 +160,8 @@ impl<X> CommitError<X> {
             Self::LinkCardinality { .. } => "commit.link_cardinality",
             Self::LinkRequired { .. } => "commit.link_required",
             Self::OwnedRowsProtected { .. } => "commit.owned_rows_protected",
+            Self::DerivedAggregateViolation { .. } => "commit.derived_aggregate_violation",
+            Self::ReversalViolation { .. } => "commit.reversal_violation",
             Self::TypeMismatch { .. } => "commit.type_mismatch",
             Self::EffectiveValues { .. } => "commit.effective_values",
             Self::TraversalLimitExceeded { .. } => "commit.traversal_limit_exceeded",
@@ -188,6 +190,8 @@ impl<X> CommitError<X> {
             | Self::LinkCardinality { .. }
             | Self::LinkRequired { .. }
             | Self::AccountingPosting { .. }
+            | Self::DerivedAggregateViolation { .. }
+            | Self::ReversalViolation { .. }
             | Self::InvariantViolation { .. } => RefusalCategory::Precondition,
             Self::IdentityCollision { .. }
             | Self::NotPending { .. }

@@ -209,3 +209,64 @@ fn an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have() {
         }));
     });
 }
+
+#[test]
+fn a_reversal_gets_the_parent_link_that_the_engine_sets() {
+    let orders = [Some("latest_first"), Some("any"), None];
+    let domain = orders.into_iter().flat_map(|order| {
+        [(false, false), (false, true), (true, false), (true, true)]
+            .map(|(reverses, other)| (order, reverses, other))
+    });
+    check_property(domain, |(order, reverses, other)| {
+        let required = if other { "near" } else { "on" };
+        let links = ["on", "near", "undoes", "before"].map(|id| {
+            let target = if matches!(id, "on" | "near") {
+                "sample.Shelf"
+            } else {
+                "sample.Counted"
+            };
+            json!({"id": id, "target": target, "cardinality":
+                {"to": "one", "from": "many", "required": id == required}})
+        });
+        let counted = json!({"name": "sample.Counted", "properties": [], "links": links});
+        let reversal = order.map(|order| {
+            json!({"event": "sample.Counted", "link": "undoes", "order": order,
+                "reversedProperty": "undone", "isReversalProperty": "undoing",
+                "chain": {"parent": "sample.Shelf", "parentLink": "on",
+                    "previousLink": "before", "latestLink": "latest",
+                    "revisionProperty": "revision"}})
+        });
+        let form = reversal.map_or_else(|| json!({}), |held| json!({"reversal": held}));
+        let counted = json!({"entityVersion": "2.0", "objectType": counted,
+            "extensions": {(EXTENSION_KEY): form}});
+        let mut contract = json!({"access": "sample.read", "linkWrites": [], "ownedRows": [],
+            "writes": [], "contract": {"actionId": "sample.place", "actionVersion": "2",
+                "bindings": [
+                    {"name": "line", "objectType": "sample.Counted", "mode": "produce"},
+                    {"name": "old", "objectType": "sample.Counted", "mode": "pin"}]}});
+        if reverses && let Some(held) = contract.as_object_mut() {
+            held.insert(
+                "reverses".to_owned(),
+                json!({"target": "old", "produced": "line"}),
+            );
+        }
+        let action = json!({"actionId": "sample.place",
+            "extensions": {(EXTENSION_KEY): {"action": contract}}});
+        let artifacts = [
+            entity("sample.Shelf", "objectType", &json!({})),
+            envelope("sample.counted", "entity", &counted),
+            envelope("sample.place_line", "action", &action),
+        ];
+        let found = check_set(&artifacts, &[]);
+        let told = found
+            .iter()
+            .filter(|finding| finding.code.as_str() == LINK_NOT_SET)
+            .count();
+        let given = order == Some("latest_first") && reverses && !other;
+        assert_eq!(
+            told,
+            usize::from(!given),
+            "{order:?} {reverses} {other} {found:?}"
+        );
+    });
+}

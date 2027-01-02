@@ -59,7 +59,11 @@ pub(super) fn check(world: &World, site: &mut Site<'_>, action_id: &str, action:
             let implied = made
                 .iter()
                 .any(|made| made.link == link && text(made.source, "/name", name));
-            if !(declared.contains(&&link) && (set || implied)) {
+            let given = text(action, "/reverses/produced", name)
+                && world
+                    .rules
+                    .a_reversal_gets(&ObjectTypeName(object_type.to_owned()), &link);
+            if !(given || declared.contains(&&link) && (set || implied)) {
                 site.push(
                     codes::LINK_NOT_SET,
                     &format!("{SLOT}/action/contract/bindings/{index}"),

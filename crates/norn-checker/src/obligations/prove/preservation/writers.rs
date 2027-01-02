@@ -7,13 +7,15 @@ use serde_json::Value as Json;
 
 use crate::v2_ext::{ACTION_KEYS, EXT, array, at, decode, payload_json};
 
-const EXTENSION_KEYS: [&str; 8] = [
+const EXTENSION_KEYS: [&str; 10] = [
     "action",
     "commands",
+    "derivedAggregates",
     "makerChecker",
     "noOverlap",
     "quantityEffects",
     "refusals",
+    "reversal",
     "timers",
     "unique",
 ];
@@ -158,6 +160,15 @@ fn types(pool: &Pool<'_>, owner: &str) -> Option<Types> {
         };
         let parents = at(object, "/extends");
         if mentions(parents, owner) || (name == owner && !parents.is_null()) {
+            return None;
+        }
+        let ext = at(payload, EXT);
+        if name == owner
+            && (!at(ext, "/derivedAggregates").is_null() || !at(ext, "/reversal").is_null())
+        {
+            return None;
+        }
+        if at(ext, "/reversal/chain/parent").as_str() == Some(owner) {
             return None;
         }
         let lifecycles = match object.get("lifecycles") {
@@ -309,6 +320,7 @@ impl Action {
         if !local
             || !within(at(payload, EXT), &EXTENSION_KEYS)
             || !within(action, &ACTION_KEYS)
+            || !at(action, "/reverses").is_null()
             || mentions(at(action, "/ownedRows"), owner)
             || at(action, "/acceptReceipt/binding")
                 .as_str()

@@ -23,6 +23,8 @@ const PLAIN_CLAUSES: &[&str] = &[
     "refusals",
     "unique",
     "noOverlap",
+    "derivedAggregates",
+    "reversal",
     "makerChecker",
     "proseEdit",
 ];
@@ -38,6 +40,7 @@ const PLAIN_ACTION: &[&str] = &[
     "timezone",
     "systemParams",
     "distinctFrom",
+    "reverses",
     "confidentialOutcome",
 ];
 

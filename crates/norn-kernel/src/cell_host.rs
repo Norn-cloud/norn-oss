@@ -4,6 +4,7 @@ use norn_ir::posting::AccountingError;
 use norn_ir::{DataQualityOutcome, InvariantId, InvariantOwner};
 use serde::{Deserialize, Serialize};
 
+pub use norn_ir::v2::{DerivedAggregate, ReversalSpec};
 pub use norn_ir::{
     ArtifactEnvelope, ConsumptionMode, InterfaceDef, Link, LinkCardinality, LinkId, Multiplicity,
     ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
@@ -420,6 +421,10 @@ pub enum CommitError<X> {
     AtomicDeliveryBoundary { consumed: Consumed },
     #[error("{key} is protected by an owned child collection transaction")]
     OwnedRowsProtected { key: FactKey },
+    #[error("{key} violates derived aggregate consistency: {reason}")]
+    DerivedAggregateViolation { key: FactKey, reason: String },
+    #[error("{key} violates reversal discipline: {reason}")]
+    ReversalViolation { key: FactKey, reason: String },
     #[error("fact {key} appears more than once in one commit")]
     DuplicateKey { key: FactKey },
     #[error("{consumed} is not pending")]
