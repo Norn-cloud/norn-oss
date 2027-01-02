@@ -1675,7 +1675,8 @@ fn asking(who: usize, issued: u64) -> SignedIn {
 }
 
 fn holds(epochs: &[u64; 3], who: usize, issued: u64) -> bool {
-    issued > epochs[who] && (who < 2 || issued > epochs[1])
+    let stands = |ended: u64| ended == 0 || issued > ended;
+    stands(epochs[who]) && (who < 2 || stands(epochs[1]))
 }
 
 fn check_requests_after_an_end(steps: &[Ending]) -> Result<(), Failure> {

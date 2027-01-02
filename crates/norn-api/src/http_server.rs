@@ -663,6 +663,14 @@ impl PrincipalResolver {
         lease.evidence(&authority)
     }
 
+    pub(crate) fn names_callers_in_headers(&self, token: &str) -> bool {
+        self.dev_token.is_some()
+            || self
+                .static_token
+                .as_ref()
+                .is_some_and(|shared| shared.verify(token))
+    }
+
     pub fn keep_keys(&self) {
         if let Some(jwks) = &self.jwks
             && jwks.cached_fresh().is_none()
