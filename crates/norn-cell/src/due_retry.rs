@@ -55,6 +55,18 @@ pub fn backoff(attempts: u32, base_ms: u64, cap_ms: u64) -> u64 {
     delay
 }
 
+pub(crate) fn pending_timer(row: &SqlRow) -> Result<PendingTimer, CellError> {
+    let timer: String = row.get(3)?;
+    Ok(PendingTimer {
+        commit_seq: to_u64(row.get(0)?, "timer incarnation")?,
+        timer: TimerEntry {
+            timer_id: row.get(1)?,
+            due: to_u64(row.get(2)?, "timer due")?,
+            timer: serde_json::from_str(&timer)?,
+        },
+    })
+}
+
 const TIMER_JOIN: &str = r#"LEFT JOIN "_norn_due_retry" AS r ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq""#;
 const QUANTITY: &str =
     r#"t."timer_id">='norn.quantity.expiry/' AND t."timer_id"<'norn.quantity.expiry0'"#;
@@ -85,16 +97,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )?;
         let mut out = Vec::with_capacity(rows.len());
         for values in rows {
-            let row = SqlRow(values);
-            let timer: String = row.get(3)?;
-            out.push(PendingTimer {
-                commit_seq: to_u64(row.get(0)?, "timer incarnation")?,
-                timer: TimerEntry {
-                    timer_id: row.get(1)?,
-                    due: to_u64(row.get(2)?, "timer due")?,
-                    timer: serde_json::from_str(&timer)?,
-                },
-            });
+            out.push(pending_timer(&SqlRow(values))?);
         }
         Ok(out)
     }

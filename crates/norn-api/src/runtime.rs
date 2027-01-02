@@ -25,8 +25,8 @@ use serde_json::{json, value::RawValue};
 
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
-    APPLY_PATH, ApplyOutcome, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions,
-    authorize_write, busy, check_change, plan_definitions,
+    APPLY_PATH, ApplyOutcome, DefinitionsApplied, DefinitionsPlan, InstallFor, PLAN_PATH,
+    apply_definitions, authorize_write, busy, check_change, plan_definitions,
 };
 use crate::change_lock::{ChangeLock, Turn};
 use crate::clock::{Clock as _, ManualClock};
@@ -171,6 +171,7 @@ pub struct CellRuntime<E: SqlEngine> {
     pub(crate) definers: std::sync::Mutex<std::collections::BTreeSet<String>>,
     pub(crate) fork_mentions: std::sync::Mutex<Option<Arc<crate::fork_plan::Mentions>>>,
     opening: disclosure::Opening,
+    own_time: bool,
 }
 
 fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
@@ -415,8 +416,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     fn initialize_cell(&self) -> Result<(), Refusal> {
         #[cfg(not(target_arch = "wasm32"))]
         crate::actions::v2::bind_receipt_key(&self.host)?;
-        self.clock.advance_to(self.host.cell()?.now().as_millis());
-        Ok(())
+        self.follow_store()
     }
 
     fn open_base(
@@ -460,7 +460,8 @@ impl<E: SqlEngine> CellRuntime<E> {
             policy.refresh(&store)?;
             None
         };
-        let clock = Arc::new(ManualClock::at(clock_ms));
+        let opened_at = store.open_clock(clock_ms).map_err(Refusal::host)?;
+        let clock = Arc::new(ManualClock::at(opened_at));
         let in_fork = store.fork_pin().is_some();
         let host = DevHost::from_store(store, scope, echo_payload)?;
         let host = if in_fork {
@@ -489,6 +490,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             definers: std::sync::Mutex::default(),
             fork_mentions: std::sync::Mutex::default(),
             opening: disclosure::Opening::new(),
+            own_time: in_fork,
         })
     }
 
@@ -537,15 +539,24 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn advance_clock(&self, delta_ms: u64) -> u64 {
-        let next = self.clock.present().as_millis().saturating_add(delta_ms);
-        self.clock.advance_to(next);
-        self.clock.present().as_millis()
+        self.advance_clock_to(self.clock.present().as_millis().saturating_add(delta_ms))
     }
 
     #[must_use]
     pub fn advance_clock_to(&self, target_ms: u64) -> u64 {
-        self.clock.advance_to(target_ms);
+        if !self.own_time {
+            self.clock.advance_to(target_ms);
+        }
         self.clock.present().as_millis()
+    }
+
+    pub(crate) const fn keeps_own_time(&self) -> bool {
+        self.own_time
+    }
+
+    pub(crate) fn follow_store(&self) -> Result<(), Refusal> {
+        self.clock.advance_to(self.host.cell()?.now().as_millis());
+        Ok(())
     }
 
     pub fn next_due_timer(&self) -> Result<Option<u64>, Refusal> {
@@ -652,8 +663,12 @@ impl<E: SqlEngine> CellRuntime<E> {
         now_ms: u64,
     ) -> Result<norn_cell::ProofStep, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        self.host
-            .prove_next_records(waited, self.clock_ms().max(now_ms))
+        let at = if self.own_time {
+            now_ms
+        } else {
+            self.clock_ms().max(now_ms)
+        };
+        self.host.prove_next_records(waited, at)
     }
 
     pub fn close_idle_reads(&self) {
@@ -730,7 +745,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         body: &str,
     ) -> Result<DefinitionsApplied, Refusal> {
         self.note_definer(actor)?;
-        self.install_for(by, scope, actor, (body, None))
+        self.install_for(by, scope, actor, (body, InstallFor::Itself))
     }
 
     pub(crate) fn install_for(
@@ -738,7 +753,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         _by: &Installing,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
-        (body, operation): (&str, Option<&str>),
+        (body, asked_for): (&str, InstallFor<'_>),
     ) -> Result<DefinitionsApplied, Refusal> {
         self.may_change_definitions(scope, actor)?;
         let turn = self.definition_turn()?;
@@ -753,7 +768,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
             let now_ms = self.clock_ms();
-            apply_definitions(&self.host, scope, actor_id, checked, (now_ms, operation))
+            apply_definitions(&self.host, scope, actor_id, checked, (now_ms, asked_for))
         })?;
         if applied.outcome == ApplyOutcome::Installed {
             self.installs
@@ -1263,6 +1278,16 @@ impl<E: SqlEngine> CellRuntime<E> {
             && let Some(answered) = self.dispatch_change(path, scope, actor, &req.body)
         {
             return encode_json_result(answered);
+        }
+        if method == "POST" && path == crate::fork_rebase::REBASE_PATH {
+            return encode_json_result(crate::fork_rebase::rebase_route(
+                self, scope, actor, &req.body,
+            ));
+        }
+        if method == "POST" && path == crate::fork_clock::ADVANCE_PATH {
+            return encode_json_result(crate::fork_clock::advance_route(
+                self, scope, actor, &req.body,
+            ));
         }
         if path == "/v1/defs" || path == "/v1/definitions" {
             return if method == "GET" {

@@ -10,9 +10,11 @@ use crate::{
     declared_reads::ROW_MARKER,
     fork_access::{ForkAnswer, ForkOperation, ForkQuestion, MainSight},
     fork_access_core::{self, Sides, Sight, Source, Use, Verdict},
+    host::DevHost,
     policy::PolicyEngine,
     refusal::{Refusal, codes},
 };
+use norn_cell::engine::SqlEngine;
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
     result_reconciliation::{ResultAuthzRequest, ResultDenial},
@@ -20,6 +22,68 @@ use norn_kernel::{
 
 thread_local! {
     static VIEW: RefCell<Option<Arc<MainView>>> = const { RefCell::new(None) };
+    static FIRING: RefCell<Option<Firing>> = const { RefCell::new(None) };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Firing {
+    action_id: String,
+    as_timer: bool,
+}
+
+pub(crate) struct PreviewExecution<'h, E: SqlEngine>(&'h DevHost<E>);
+
+struct Unfiring(Option<Firing>);
+
+impl Drop for Unfiring {
+    fn drop(&mut self) {
+        FIRING.set(self.0.take());
+    }
+}
+
+impl<'h, E: SqlEngine> PreviewExecution<'h, E> {
+    pub(crate) fn admit(host: &'h DevHost<E>, actor: &str) -> Result<Self, Refusal> {
+        host.authorizer.authorize(&AccessRequest {
+            scope: host.scope(),
+            actor: Some(actor),
+            operation: Operation::WriteDefinitions,
+        })?;
+        let open = {
+            let cell = host.cell()?;
+            let state = cell.owner().fork_state().map_err(Refusal::host)?;
+            state.is_some_and(norn_cell::ForkState::is_open)
+        };
+        if !open || VIEW.with_borrow(Option::is_none) {
+            return Err(not_permitted());
+        }
+        norn_cell::fork_reads::saw_every_source();
+        Ok(Self(host))
+    }
+
+    pub(crate) const fn host(&self) -> &'h DevHost<E> {
+        self.0
+    }
+
+    pub(crate) fn firing<T>(
+        &self,
+        action_id: &str,
+        deliver: impl FnOnce(&'h DevHost<E>) -> T,
+    ) -> T {
+        let _before = Unfiring(FIRING.replace(Some(Firing {
+            action_id: action_id.to_owned(),
+            as_timer: false,
+        })));
+        deliver(self.0)
+    }
+}
+
+fn fired(ask: impl FnOnce(&str) -> bool) -> Option<bool> {
+    FIRING.with_borrow(|firing| {
+        firing
+            .as_ref()
+            .filter(|firing| firing.as_timer)
+            .map(|firing| ask(&firing.action_id))
+    })
 }
 
 #[derive(Debug)]
@@ -282,8 +346,9 @@ pub(crate) fn with_view<T>(view: MainView, work: impl FnOnce() -> T) -> T {
 
 fn main_allows(ask: impl FnOnce(&MainView) -> bool) -> (bool, bool) {
     VIEW.with_borrow(|view| {
-        view.as_ref()
-            .map_or((false, false), |view| (true, ask(view)))
+        view.as_ref().map_or((false, false), |view| {
+            (true, fired(|_action| true).unwrap_or_else(|| ask(view)))
+        })
     })
 }
 
@@ -298,6 +363,9 @@ fn both(ask: impl FnOnce(&MainView) -> bool, candidate: impl FnOnce() -> bool) -
 }
 
 fn keeps(object_type: &str, property: &str, marked: bool) -> bool {
+    if fired(|_action| true).is_some() {
+        return true;
+    }
     VIEW.with_borrow(|view| {
         view.as_ref()
             .is_none_or(|view| match view.sights.get(object_type) {
@@ -420,9 +488,16 @@ impl Authorizer for InFork {
 
     fn with_timer_principal(
         &self,
-        _deliver: &mut dyn FnMut() -> Result<(), Refusal>,
+        deliver: &mut dyn FnMut() -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        Err(read_denied())
+        let firing = FIRING.with_borrow(Clone::clone).ok_or_else(read_denied)?;
+        self.0.with_timer_principal(&mut || {
+            let _before = Unfiring(FIRING.replace(Some(Firing {
+                as_timer: true,
+                ..firing.clone()
+            })));
+            deliver()
+        })
     }
 
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
@@ -462,6 +537,9 @@ impl Authorizer for InFork {
 
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let mut denial = refused_action();
+        if fired(|action| action != request.action.action_id) == Some(true) {
+            return Err(denial);
+        }
         both(
             |view| view.acts(&request.action.action_id),
             || match self.0.action(request) {
@@ -578,6 +656,10 @@ impl Authorizer for InFork {
     }
 
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+        let its_own = |action: &str| matches!(&request.operation, Operation::CallAction(asked) if asked == action);
+        if fired(its_own) == Some(false) {
+            return Err(read_denied());
+        }
         both(
             |view| view.admits(&request.operation),
             || self.0.authorize(request).is_ok(),

@@ -1,6 +1,6 @@
 use super::{CellRuntime, HttpRequest, LocalCellPacks, PLAN_WAIT};
 use crate::cell_definitions::{
-    APPLY_PATH, PLAN_PATH, apply_definitions, check_change, codes::BUSY,
+    APPLY_PATH, InstallFor, PLAN_PATH, apply_definitions, check_change, codes::BUSY,
 };
 use crate::object_query::ObjectQueryParams;
 use crate::policy::{LocalActor, with_actor};
@@ -381,7 +381,13 @@ fn a_checked_change_is_asked_again(name: &str, again: Again) -> Test {
     let actor = if again.allowed { &f.owner } else { &member };
     let told = with_actor(Some(actor), || {
         let (host, now) = (&f.cell.host, f.cell.clock_ms());
-        apply_definitions(host, &f.scope, Some(&actor.user_id), checked, (now, None))
+        apply_definitions(
+            host,
+            &f.scope,
+            Some(&actor.user_id),
+            checked,
+            (now, InstallFor::Itself),
+        )
     });
     let moved = match again.meanwhile {
         Meanwhile::Nothing => false,

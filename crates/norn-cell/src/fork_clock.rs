@@ -1,0 +1,173 @@
+use serde::{Deserialize, Serialize};
+
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, params};
+use crate::error::CellError;
+use crate::fork_clock_core::{Aim, aim, reached, tries_again};
+use crate::promotion::{keep, read_kept};
+use crate::promotion_core::Decision;
+use crate::read::{HostReader, PendingTimer, to_i64};
+use crate::store::HostStore;
+use crate::system::{META, TIMER};
+use crate::timer_hold::ACTION_TIMER;
+
+#[doc = "`pub const CLOCK_BACK: &str`"]
+pub const CLOCK_BACK: &str = "fork.clock_back";
+#[doc = "`pub const CLOCK_OPEN: &str`"]
+pub const CLOCK_OPEN: &str = "fork.clock_open";
+#[doc = "`pub const CLOCK_LIMIT: &str`"]
+pub const CLOCK_LIMIT: &str = "fork.clock_limit";
+
+const CLOCK: &str = "fork:clock";
+const TRIED: &str = "fork:tried/";
+const TEN_YEARS_MS: u64 = 315_576_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Kept {
+    now: u64,
+    target: Option<u64>,
+    limit: u64,
+}
+
+fn write<E: SqlEngine>(engine: &E, kept: Kept) -> Result<(), CellError> {
+    keep(engine, (CLOCK, &kept), (None, Decision::Pending))
+}
+
+fn forget_tried<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
+    engine.execute(
+        &format!(r#"DELETE FROM "{META}" WHERE "key" GLOB ?1"#),
+        params![format!("{TRIED}*")],
+    )
+}
+
+impl<E: SqlEngine> HostReader<'_, E> {
+    fn untried_timer(&self, from: u64, until: u64) -> Result<Option<PendingTimer>, CellError> {
+        self.check_live()?;
+        self.conn
+            .query_optional(
+                &format!(
+                    r#"SELECT t."commit_seq",t."timer_id",t."due",t."timer" FROM "{TIMER}" AS t INDEXED BY "_norn_timer/due" JOIN "{ACTION_TIMER}" AS a ON a."timer_id"=t."timer_id" AND a."incarnation"=t."commit_seq" WHERE t."due">=?1 AND t."due"<=?2 AND NOT EXISTS (SELECT 1 FROM "{META}" AS m WHERE m."key"=?3||t."commit_seq"||'/'||t."timer_id") ORDER BY t."due",t."timer_id" LIMIT 1"#
+                ),
+                params![
+                    to_i64(from, "timer time")?,
+                    i64::try_from(until)
+                        .unwrap_or(MAX_SAFE_INTEGER)
+                        .min(MAX_SAFE_INTEGER),
+                    TRIED
+                ],
+                crate::due_retry::pending_timer,
+            )
+    }
+}
+
+impl<E: SqlEngine> HostStore<E> {
+    fn kept_clock(&self) -> Result<Kept, CellError> {
+        let kept: Kept = read_kept(&self.conn, CLOCK)?.ok_or(CellError::WorldPerformForbidden)?;
+        Ok(Kept {
+            now: reached(kept.now, self.read().clock_floor()?),
+            ..kept
+        })
+    }
+
+    #[doc = "`pub fn open_clock(&self, wall: u64) -> Result<u64, CellError>`\n\n# Errors\n\n`Result<u64, CellError>`"]
+    pub fn open_clock(&self, wall: u64) -> Result<u64, CellError> {
+        if self.fork.is_none() {
+            return Ok(wall);
+        }
+        if read_kept::<E, Kept>(&self.conn, CLOCK)?.is_some() {
+            return Ok(self.kept_clock()?.now);
+        }
+        let stored = self.read().clock_floor()?;
+        if self.frozen()?.is_some() {
+            return Ok(stored);
+        }
+        let now = reached(wall, stored);
+        self.write_tx(|| {
+            write(
+                &self.conn,
+                Kept {
+                    now,
+                    target: None,
+                    limit: now.saturating_add(TEN_YEARS_MS),
+                },
+            )
+        })?;
+        Ok(now)
+    }
+
+    #[doc = "`pub fn aim_clock(&self, to: u64) -> Result<u64, CellError>`\n\n# Errors\n\n`Result<u64, CellError>`"]
+    pub fn aim_clock(&self, to: u64) -> Result<u64, CellError> {
+        self.match_action_timers()?;
+        self.write_tx(|| {
+            let kept = self.kept_clock()?;
+            let refused = |code| Err(CellError::ComputeRefused(code));
+            let target = match aim(kept.now, kept.target, kept.limit, to) {
+                Aim::Toward => Some(to),
+                Aim::Stop => None,
+                Aim::Back => return refused(CLOCK_BACK),
+                Aim::Open => return refused(CLOCK_OPEN),
+                Aim::TooFar => return refused(CLOCK_LIMIT),
+            };
+            if tries_again(kept.target, to) {
+                forget_tried(&self.conn)?;
+            }
+            write(&self.conn, Kept { target, ..kept })?;
+            Ok(kept.now)
+        })
+    }
+
+    #[doc = "`pub fn next_untried_timer(&self, until: u64) -> Result<Option<(PendingTimer, u64)>, CellError>`\n\n# Errors\n\n`Result<Option<(PendingTimer, u64)>, CellError>`"]
+    pub fn next_untried_timer(&self, until: u64) -> Result<Option<(PendingTimer, u64)>, CellError> {
+        let now = self.kept_clock()?.now;
+        Ok(self.read().untried_timer(0, until)?.map(|next| {
+            let at = reached(now, next.timer.due);
+            (next, at)
+        }))
+    }
+
+    #[doc = "`pub fn next_timer_after(&self, now: u64) -> Result<Option<u64>, CellError>`\n\n# Errors\n\n`Result<Option<u64>, CellError>`"]
+    pub fn next_timer_after(&self, now: u64) -> Result<Option<u64>, CellError> {
+        Ok(self
+            .read()
+            .untried_timer(now.saturating_add(1), u64::MAX)?
+            .map(|next| next.timer.due))
+    }
+
+    #[doc = "`pub fn pass_timer(&self, tried: &PendingTimer, at: u64) -> Result<(), CellError>`\n\n# Errors\n\n`Result<(), CellError>`"]
+    pub fn pass_timer(&self, tried: &PendingTimer, at: u64) -> Result<(), CellError> {
+        self.write_tx(|| {
+            let kept = self.kept_clock()?;
+            let slot = format!("{TRIED}{}/{}", tried.commit_seq, tried.timer.timer_id);
+            keep(&self.conn, (&slot, &at), (None, Decision::Pending))?;
+            write(
+                &self.conn,
+                Kept {
+                    now: reached(kept.now, at),
+                    ..kept
+                },
+            )
+        })
+    }
+
+    #[doc = "`pub fn reach_target(&self) -> Result<u64, CellError>`\n\n# Errors\n\n`Result<u64, CellError>`"]
+    pub fn reach_target(&self) -> Result<u64, CellError> {
+        self.write_tx(|| {
+            let kept = self.kept_clock()?;
+            let target = kept.target.unwrap_or(kept.now);
+            if self.read().untried_timer(0, target)?.is_some() && kept.target.is_some() {
+                return Err(CellError::ComputeRefused(CLOCK_OPEN));
+            }
+            let now = reached(kept.now, target);
+            forget_tried(&self.conn)?;
+            write(
+                &self.conn,
+                Kept {
+                    now,
+                    target: None,
+                    ..kept
+                },
+            )?;
+            Ok(now)
+        })
+    }
+}

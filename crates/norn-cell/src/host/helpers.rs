@@ -16,7 +16,7 @@ use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::reactive::{DecodeBudget, ReactiveLimits};
 use crate::read::{HostReader, PendingTimer, to_i64, to_u64};
-use crate::store::{Consumption, EffectRow, FactWriteRow, MAIN_WORLD, TimerEntry};
+use crate::store::{Consumption, EffectRow, FactWriteRow, MAIN_WORLD};
 use crate::system::LEDGER;
 use crate::timer_hold::{
     ACTION_TIMER, HELD_EVENT_TYPE, REFUSED_EVENT_TYPE, TimerHold, TimerOutlook,
@@ -513,16 +513,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )?;
         let mut out = Vec::with_capacity(rows.len());
         for values in rows {
-            let row = SqlRow(values);
-            let timer: String = row.get(3)?;
-            out.push(PendingTimer {
-                commit_seq: to_u64(row.get(0)?, "timer incarnation")?,
-                timer: TimerEntry {
-                    timer_id: row.get(1)?,
-                    due: to_u64(row.get(2)?, "timer due")?,
-                    timer: serde_json::from_str(&timer)?,
-                },
-            });
+            out.push(crate::due_retry::pending_timer(&SqlRow(values))?);
         }
         Ok(out)
     }

@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use norn_api::fork_access::{ForkAnswer, ForkQuestion};
+use norn_api::fork_rebase::REBASE_PATH;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, HttpResponse};
@@ -203,6 +205,34 @@ impl CellActor {
             .map_err(gone)?
             .map_err(refused)?;
         let answer = ask_main(ctx, &scope, &request, &question).await?;
+        let rebases = request.method == "POST" && request.path == REBASE_PATH;
+        let source = if rebases {
+            let (home, sent, asking) = (scope.clone(), request.clone(), Arc::clone(&person));
+            let (asked, told) = (question.clone(), answer.clone());
+            let from = self
+                .cell
+                .call(move |slot| {
+                    runtime_on_slot(slot, home, now)?.fork_to_rebase(
+                        &sent,
+                        Some(&asking),
+                        &asked,
+                        told,
+                    )
+                })
+                .await
+                .map_err(gone)?
+                .map_err(refused)?;
+            match from {
+                Some(from) => self.seek_source(ctx, from).await.map_err(|_error| {
+                    Box::new(unavailable_response(
+                        "the other fork cannot be reached right now",
+                    ))
+                })?,
+                None => None,
+            }
+        } else {
+            None
+        };
         let announced = norn_api::route_table::installing(&request.method, &request.path)
             .map(|_installs| self.cell.announce());
         self.cell
@@ -210,6 +240,12 @@ impl CellActor {
                 announced,
                 place.until_served(move |slot: &mut crate::thread::Slot| {
                     match runtime_on_slot(slot, scope, now) {
+                        Ok(runtime) if rebases => runtime.rebase_in_fork(
+                            &request,
+                            Some(&person),
+                            (&question, answer),
+                            source.as_ref(),
+                        ),
                         Ok(runtime) => {
                             runtime.dispatch_in_fork(&request, Some(&person), &question, answer)
                         }

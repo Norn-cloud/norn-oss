@@ -28,7 +28,7 @@ use crate::alarm::{
 use crate::config::parse_scope_pair;
 use crate::cover::{Ready, ready};
 use crate::fork_entry::{FORK_ACCESS, ForkEntry, Received, receive};
-use crate::fork_promotion::{DECISION_PATH, SETTLE_PATH, decides};
+use crate::fork_promotion::{DECISION_PATH, SETTLE_PATH, SOURCE_PATH, decides};
 use crate::fork_registry::{FORKS_PATH, ForkRegistry};
 use crate::home::{Home, MainExecution, Standing};
 use crate::live::{Live, follow};
@@ -469,6 +469,15 @@ impl CellActor {
                     })
                     .into();
             }
+            Standing::Preview if req.uri().path() == SOURCE_PATH => {
+                return self
+                    .tell_source(ctx)
+                    .await
+                    .unwrap_or_else(|error| {
+                        unavailable_rivet(&format!("the fork cannot be read: {error:#}"))
+                    })
+                    .into();
+            }
             Standing::Preview => return self.serve_fork(ctx, req).await.into(),
             Standing::Refused => {
                 return into_rivet_response(HttpResponse::refusal(&norn_api::authz::read_denied()))
@@ -490,6 +499,15 @@ impl CellActor {
                 .await
                 .unwrap_or_else(|error| {
                     unavailable_rivet(&format!("the cell cannot decide for its fork: {error:#}"))
+                })
+                .into();
+        }
+        if req.uri().path() == SOURCE_PATH {
+            return self
+                .find_source(ctx, main, &mut req)
+                .await
+                .unwrap_or_else(|error| {
+                    unavailable_rivet(&format!("the cell cannot reach that fork: {error:#}"))
                 })
                 .into();
         }

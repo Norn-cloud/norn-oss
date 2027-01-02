@@ -4,6 +4,7 @@ use norn_api::cell_definitions::APPLY_PATH;
 use norn_api::definition_changes::{
     ABORT_PATH, DefinitionsOperation, ForkDecision, FrozenFork, PROPOSE_PATH,
 };
+use norn_api::fork_rebase::RebaseSource;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::signed_in::SignedIn;
@@ -24,6 +25,7 @@ use crate::home::{MainExecution, is_world, place_of_key};
 
 pub(crate) const DECISION_PATH: &str = "/_norn/decision";
 pub(crate) const SETTLE_PATH: &str = "/_norn/settle";
+pub(crate) const SOURCE_PATH: &str = "/_norn/rebase-source";
 const QUESTION_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +34,14 @@ struct Asked {
     world: String,
     fork_actor_id: String,
     held: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Sought {
+    world: String,
+    fork_actor_id: String,
+    from: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +158,64 @@ impl CellActor {
             })
             .await?
             .map_err(|refusal| anyhow::anyhow!(refusal.code))
+    }
+
+    pub(crate) async fn seek_source(
+        &self,
+        ctx: &Ctx<Self>,
+        from: String,
+    ) -> Result<Option<RebaseSource>> {
+        let (scope, world) = Self::home_scope(ctx)?;
+        let sought = Sought {
+            world: world.context("main takes no definitions from a fork this way")?,
+            fork_actor_id: ctx.actor_id().to_owned(),
+            from,
+        };
+        let main = ctx
+            .client()?
+            .get(CELL_ACTOR, vec![cell_key(&scope)], GetOptions::default())?;
+        ask(&main, SOURCE_PATH, &sought).await
+    }
+
+    pub(crate) async fn find_source(
+        &self,
+        ctx: &Ctx<Self>,
+        main: &MainExecution,
+        req: &mut Request,
+    ) -> Result<Response> {
+        if let Some(too_large) = collect_body(req, QUESTION_BYTES).await {
+            return Ok(too_large);
+        }
+        let sought: Sought = serde_json::from_slice(req.body())?;
+        let known = self
+            .forks
+            .is_open(ctx, main, &sought.world, &sought.fork_actor_id)
+            .await?;
+        let from = if known && is_world(&sought.from) {
+            self.forks.open_actor(ctx, main, &sought.from).await?
+        } else {
+            None
+        };
+        let source: Option<RebaseSource> = match from {
+            Some(fork) => {
+                let fork = ctx
+                    .client()?
+                    .get_for_id(CELL_ACTOR, &fork, GetOptions::default())?;
+                Some(ask(&fork, SOURCE_PATH, &()).await?)
+            }
+            None => None,
+        };
+        host_answer(Some(&source))
+    }
+
+    pub(crate) async fn tell_source(&self, ctx: &Ctx<Self>) -> Result<Response> {
+        let (scope, _world) = Self::home_scope(ctx)?;
+        let source = self
+            .cell
+            .call(move |slot| runtime_on_slot(slot, scope, now_ms())?.rebase_source())
+            .await?
+            .map_err(|refusal| anyhow::anyhow!(refusal.code))?;
+        host_answer(Some(&source))
     }
 
     async fn settle_there(&self, ctx: &Ctx<Self>, fork: &str) -> Result<Option<FrozenFork>> {

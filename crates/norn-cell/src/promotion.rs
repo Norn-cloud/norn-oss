@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
+use crate::fork::ForkPin;
+use crate::fork_rebase::{Rebase, admit_rebase, land_rebase};
 use crate::promotion_core::{Approver, Evidence, Outcome, approved, one_is_enough, outcome};
 pub use crate::promotion_core::{Decision, Rule};
 use crate::read::{HostReader, LedgerHead};
@@ -53,6 +55,8 @@ pub struct Installer {
     pub approver_has_access: bool,
     #[doc = "`pub impact: String`"]
     pub impact: String,
+    #[doc = "`pub rebase: Option<Rebase>`"]
+    pub rebase: Option<Rebase>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,7 +256,7 @@ impl Change {
     }
 }
 
-fn read_kept<E: SqlEngine, T: serde::de::DeserializeOwned>(
+pub(crate) fn read_kept<E: SqlEngine, T: serde::de::DeserializeOwned>(
     engine: &E,
     slot: &str,
 ) -> Result<Option<T>, CellError> {
@@ -326,9 +330,11 @@ fn people<E: SqlEngine>(engine: &E, installed: bool) -> Result<BTreeSet<String>,
     kept_set(engine, if installed { INSTALLED } else { DEFINERS })
 }
 
-fn keep_person<E: SqlEngine>(engine: &E, person: &str, installed: bool) -> Result<(), CellError> {
-    let slot = if installed { INSTALLED } else { DEFINERS };
-    add_to_set(engine, slot, [person.to_owned()])
+pub(crate) fn add_installers<E: SqlEngine>(
+    engine: &E,
+    people: impl IntoIterator<Item = String>,
+) -> Result<(), CellError> {
+    add_to_set(engine, INSTALLED, people)
 }
 
 fn holders<E: SqlEngine>(engine: &E) -> Result<u64, CellError> {
@@ -423,13 +429,19 @@ pub(crate) fn admit_install<'a, E: SqlEngine>(
     engine: &E,
     reader: &HostReader<'_, E>,
     install: &DefinitionInstallContext<'a>,
-    in_fork: bool,
+    fork: Option<&ForkPin>,
 ) -> Result<Cow<'a, Value>, CellError> {
     let diff = &install.input.diff;
-    if in_fork {
+    if let Some(pin) = fork {
+        if let Some(rebase) = install.by.and_then(|by| by.rebase.as_ref()) {
+            admit_rebase(engine, reader, pin, rebase)?;
+        }
         let person = install.by.map_or("", |by| by.person.as_str());
-        keep_person(engine, person, true)?;
+        add_installers(engine, [person.to_owned()])?;
         return Ok(Cow::Borrowed(diff));
+    }
+    if install.by.is_some_and(|by| by.rebase.is_some()) {
+        return Err(CellError::WorldSimulationForbidden);
     }
     let operation = install.by.and_then(|by| by.operation.as_deref());
     let note = match (install.by, operation) {
@@ -475,22 +487,29 @@ pub(crate) fn admit_install<'a, E: SqlEngine>(
     Ok(Cow::Owned(noted))
 }
 
+pub(crate) fn landed(installed: &InstalledDefinitionSet) -> Landed {
+    Landed {
+        definitions_version: installed.version,
+        commit_seq: installed.commit_seq,
+        receipt_sha256: installed.receipt_sha256.clone(),
+    }
+}
+
 pub(crate) fn land<E: SqlEngine>(
     engine: &E,
     install: &DefinitionInstallContext<'_>,
     installed: &InstalledDefinitionSet,
 ) -> Result<(), CellError> {
+    if let Some(rebase) = install.by.and_then(|by| by.rebase.as_ref()) {
+        return land_rebase(engine, rebase, installed);
+    }
     let Some(operation) = install.by.and_then(|by| by.operation.as_deref()) else {
         return Ok(());
     };
     let mut change = load(engine, operation)?.ok_or(CellError::ComputeRefused(UNKNOWN_CHANGE))?;
     change.open()?;
     change.decision = Decision::Committed;
-    change.landed = Some(Landed {
-        definitions_version: installed.version,
-        commit_seq: installed.commit_seq,
-        receipt_sha256: installed.receipt_sha256.clone(),
-    });
+    change.landed = Some(landed(installed));
     save(engine, &change)
 }
 
@@ -503,7 +522,7 @@ impl<E: SqlEngine> HostStore<E> {
 
     #[doc = "`pub fn keep_definer(&self, person: &str) -> Result<(), CellError>`\n\n# Errors\n\n`Result<(), CellError>`"]
     pub fn keep_definer(&self, person: &str) -> Result<(), CellError> {
-        self.write_tx(|| keep_person(&self.conn, person, false))
+        self.write_tx(|| add_to_set(&self.conn, DEFINERS, [person.to_owned()]))
     }
 
     #[doc = "`pub fn change(&self, operation: &str) -> Result<Option<Change>, CellError>`\n\n# Errors\n\n`Result<Option<Change>, CellError>`"]

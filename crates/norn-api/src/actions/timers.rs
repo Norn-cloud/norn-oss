@@ -19,10 +19,11 @@ use norn_kernel::{
     DecisionTurn, DueTimer, FactKey, LedgerSeq, LogicalTime, RefusalCategory, Timer, World,
     commit_action, resolve_next_local_day_start_millis,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::authz::{AccessRequest, KernelAuthorizer, Operation};
+use crate::fork_gate::PreviewExecution;
 use crate::host::{ActionCell, DevHost, Reads};
 use crate::kernel_set::retained_artifacts;
 use crate::principal::TIMER_KEY_PREFIX;
@@ -60,6 +61,39 @@ type Retained = Result<Arc<RetainedActions>, Refusal>;
 enum Firing {
     Delivered,
     Held { first: bool, refusal: Refusal },
+    PostsToLedger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Live,
+    Preview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[doc = "`pub enum NotRun`"]
+pub enum NotRun {
+    #[doc = "`NotPermitted`"]
+    NotPermitted,
+    #[doc = "`PostsToLedger`"]
+    PostsToLedger,
+    #[doc = "`Refused`"]
+    Refused,
+}
+
+pub(crate) struct Passed {
+    pub(crate) action: String,
+    pub(crate) due: u64,
+    pub(crate) why: NotRun,
+}
+
+pub(crate) struct Moved {
+    pub(crate) now: u64,
+    pub(crate) done: bool,
+    pub(crate) ran: usize,
+    pub(crate) passed: Vec<Passed>,
+    pub(crate) next: Option<u64>,
 }
 
 enum Unfired {
@@ -422,24 +456,17 @@ fn fire<E: SqlEngine>(
     work: &mut DueWork,
 ) -> Result<(), Refusal> {
     let timer_id = &pending.timer.timer_id;
-    let action = || {
-        pending
-            .timer
-            .timer
-            .pointer("/payload/action")
-            .and_then(RuntimeValue::as_str)
-            .unwrap_or("unknown")
-            .to_owned()
-    };
+    let action = || timed_action(pending).to_owned();
     let head = head(cell)?;
     let refusal = match decode_due_timer(pending)
-        .and_then(|due| deliver(host, cell, (&due, retained), (effective, head)))
+        .and_then(|due| deliver(host, cell, (&due, retained), (effective, head), Turn::Live))
     {
         Ok(Firing::Delivered) => {
             work.timers = work.timers.saturating_add(1);
             work.committed = true;
             return Ok(());
         }
+        Ok(Firing::PostsToLedger) => return Ok(()),
         Ok(Firing::Held { first, refusal }) => {
             if first {
                 work.committed = true;
@@ -474,6 +501,86 @@ fn fire<E: SqlEngine>(
     Ok(())
 }
 
+fn timed_action(pending: &norn_cell::PendingTimer) -> &str {
+    pending
+        .timer
+        .timer
+        .pointer("/payload/action")
+        .and_then(RuntimeValue::as_str)
+        .unwrap_or("unknown")
+}
+
+pub(crate) fn run_until<E: SqlEngine>(
+    preview: &PreviewExecution<'_, E>,
+    to: u64,
+) -> Result<Moved, Refusal> {
+    let host = preview.host();
+    let _epoch = host.definition_read()?;
+    let (mut cell, retained) = with_retained(host)?;
+    let told = |error: &norn_cell::CellError| crate::fork_clock::told(error);
+    let from = cell.owner().aim_clock(to).map_err(|error| told(&error))?;
+    cell.advance_to(LogicalTime::from_millis(from));
+    let (mut ran, mut passed) = (0_usize, Vec::new());
+    while let Some((pending, at)) = cell
+        .owner()
+        .next_untried_timer(to)
+        .map_err(|error| told(&error))?
+    {
+        if ran.saturating_add(passed.len()) == MAX_DUE_PER_TURN {
+            return Ok(Moved {
+                now: cell.now().as_millis(),
+                done: false,
+                ran,
+                passed,
+                next: Some(pending.timer.due),
+            });
+        }
+        cell.advance_to(LogicalTime::from_millis(at));
+        let (now, head) = (cell.now(), head(&cell)?);
+        let fired = decode_due_timer(&pending).and_then(|due| {
+            preview.firing(timed_action(&pending), |host| {
+                deliver(
+                    host,
+                    &mut cell,
+                    (&due, &retained),
+                    (now, head),
+                    Turn::Preview,
+                )
+            })
+        });
+        let why = match fired {
+            Ok(Firing::Delivered) => {
+                ran = ran.saturating_add(1);
+                continue;
+            }
+            Ok(Firing::Held { .. }) => NotRun::NotPermitted,
+            Ok(Firing::PostsToLedger) => NotRun::PostsToLedger,
+            Err(_kept_from_the_caller) => NotRun::Refused,
+        };
+        cell.owner()
+            .pass_timer(&pending, at)
+            .map_err(|error| told(&error))?;
+        passed.push(Passed {
+            action: timed_action(&pending).to_owned(),
+            due: pending.timer.due,
+            why,
+        });
+    }
+    let now = cell.owner().reach_target().map_err(|error| told(&error))?;
+    cell.advance_to(LogicalTime::from_millis(now));
+    let next = cell
+        .owner()
+        .next_timer_after(now)
+        .map_err(|error| told(&error))?;
+    Ok(Moved {
+        now,
+        done: true,
+        ran,
+        passed,
+        next,
+    })
+}
+
 const fn is_technical(refusal: &Refusal) -> bool {
     refusal.status >= StatusCode::INTERNAL_SERVER_ERROR.as_u16()
 }
@@ -487,6 +594,7 @@ fn deliver<E: SqlEngine>(
     cell: &mut ActionCell<E>,
     (due, retained): (&DueTimer<RuntimeObject>, &Retained),
     (now, head): (LogicalTime, u64),
+    turn: Turn,
 ) -> Result<Firing, Refusal> {
     if now < due.timer.due {
         return Err(Refusal::host("action timer delivered before deadline"));
@@ -501,6 +609,7 @@ fn deliver<E: SqlEngine>(
             (&delivery, retained),
             due,
             (now, head),
+            turn,
         ));
         Ok(())
     })?;
@@ -729,6 +838,7 @@ fn dispatch<E: SqlEngine>(
     (delivery, retained): (&Delivery<'_>, &RetainedActions),
     due: &DueTimer<RuntimeObject>,
     (now, head): (LogicalTime, u64),
+    turn: Turn,
 ) -> Result<Firing, Refusal> {
     retained.check_installed(cell)?;
     retained.check_authority(host)?;
@@ -745,6 +855,9 @@ fn dispatch<E: SqlEngine>(
         return orphaned(cell);
     };
     let action = target.root()?;
+    if turn == Turn::Preview && posts_quantity(action) {
+        return Ok(Firing::PostsToLedger);
+    }
     if review_mapped(action) {
         return consume_terminal_timer(cell, retained, delivery, due, "timer.review_target")
             .map(|()| Firing::Delivered);
@@ -786,6 +899,7 @@ fn dispatch<E: SqlEngine>(
     }
     let first = match unfired {
         Unfired::Unavailable(refusal) => return Err(*refusal),
+        Unfired::NotPermitted if turn == Turn::Preview => false,
         Unfired::NotPermitted => hold_timer(
             cell,
             retained,
