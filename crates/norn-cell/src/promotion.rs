@@ -626,12 +626,6 @@ impl<E: SqlEngine> HostStore<E> {
             })? {
                 return Err(CellError::ComputeRefused(NEEDS_FRESH_REVIEW));
             }
-            if let Some(held) = &change.approval
-                && held.person == person
-                && held.terms == terms
-            {
-                return Ok(change);
-            }
             let who = change.approver(person, true, &terms);
             if !approved(Rule::Second, Rule::Second, holders(&self.conn)?, who) {
                 return Err(CellError::ComputeRefused(NOT_INDEPENDENT));

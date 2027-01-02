@@ -262,7 +262,7 @@ async fn ask_main(
         .ok_or_else(unanswered)?;
     match status.as_u16() {
         200 => serde_json::from_slice(&told).map_err(|_error| unanswered()),
-        403 | 409 | 413 => Err(Box::new(HttpResponse::json(
+        401 | 403 | 409 | 413 => Err(Box::new(HttpResponse::json(
             status.as_u16(),
             String::from_utf8(told.to_vec()).map_err(|_error| unanswered())?,
         ))),

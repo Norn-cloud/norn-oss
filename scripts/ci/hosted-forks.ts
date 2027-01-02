@@ -32,6 +32,7 @@ const FIXTURE = join(import.meta.dir, "../../crates/norn-cell-rivet/tests/fixtur
 const CELL = "org_demo/dev"
 const QUERY = "orgId=org_demo&environmentId=dev"
 const DEFINITIONS = "/v1/cell/definitions:"
+const SIGN_INS = "/v1/cell/sign-ins:"
 const ISSUER = "hosted-forks"
 const AUDIENCE = "norn-cell"
 
@@ -273,7 +274,7 @@ function desk(lab: Lab) {
     authorization: signIn.bearer(who, role, held),
     "content-type": "application/json",
   })
-  const roleFor = (path: string) => path.startsWith(DEFINITIONS) ? "admin" : "member"
+  const roleFor = (path: string) => [DEFINITIONS, SIGN_INS].some(held => path.startsWith(held)) ? "admin" : "member"
   const main = (path: string, body?: unknown) =>
     call(web, `${path}?${QUERY}`, {
       method: body ? "POST" : "GET",
@@ -492,6 +493,23 @@ function opened(text: string): readonly unknown[] {
   return Array.isArray(all) ? all.filter(one => Schema.is(Policy)(one)) : []
 }
 
+function approvesAgain(d: Desk, fork: string, terms: unknown): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const approval = { operation: "promote-1", terms }
+    const ended = yield* d.main(`${SIGN_INS}end`, { person: "user:operator-2", reason: "lost laptop" })
+    yield* d.ok("main ends the approver's sign-ins", ended.status === 200, ended)
+    const inside = yield* call(d.web, `/v1/objects/bench.Order/o2?${QUERY}`, {
+      headers: { ...d.person("operator-2"), "x-norn-world": fork },
+    })
+    yield* d.ok("a sign-in ended in main opens no fork", inside.status === 401, inside)
+    const stale = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
+    yield* d.ok("an approval from an ended sign-in installs nothing", stale.status === 409, stale)
+    yield* Effect.sleep(32_000)
+    const again = yield* d.as("operator-2", `${DEFINITIONS}approve`, approval)
+    yield* d.ok("the approver signs in and approves again", again.status === 200, again)
+  })
+}
+
 function promotes(d: Desk, forks: readonly string[]): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const [fork = "", other = ""] = forks
@@ -536,6 +554,7 @@ function promotes(d: Desk, forks: readonly string[]): Effect.Effect<void, AppErr
     yield* d.ok("an approval of something else is refused", other2.status === 409, other2)
     const yes = yield* d.as("operator-2", `${DEFINITIONS}approve`, { operation: "promote-1", terms: change.terms })
     yield* d.ok("the second person approves", yes.status === 200, yes)
+    yield* approvesAgain(d, fork, change.terms)
     const landed = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
     yield* d.ok("the approved definitions are installed in main", landed.status === 200, landed)
     const replayed = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
