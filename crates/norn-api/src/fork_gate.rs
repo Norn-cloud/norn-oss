@@ -205,6 +205,7 @@ pub(crate) fn judge(
     digest: &str,
     answer: ForkAnswer,
 ) -> Result<(MainView, BTreeSet<String>), Refusal> {
+    eprintln!("DIAG judge same={} plan={plan:?} answer={answer:?}", answer.question == digest);
     if answer.question != digest || !answer.permitted {
         return Err(not_permitted());
     }

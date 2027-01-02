@@ -105,6 +105,7 @@ impl Watch {
                 .is_some_and(|planned| !planned.contains(root))
             {
                 self.uncovered = true;
+                eprintln!("DIAG uncovered name={name} root={root} planned={:?}", self.planned);
             }
             if !self.read.contains(root) {
                 self.read.insert(root.clone());
@@ -137,8 +138,10 @@ fn note_texts<'t>(sql: &str, texts: impl Iterator<Item = &'t str>) -> Result<(),
         let Some(watch) = watch.as_mut() else {
             return Ok(());
         };
+        let before = watch.uncovered;
         watch.saw_statement(sql);
         texts.for_each(|text| watch.saw_text(text));
+        if watch.uncovered && !before { eprintln!("DIAG sql={sql} at {}", std::backtrace::Backtrace::force_capture()); }
         covered(watch)
     })
 }
