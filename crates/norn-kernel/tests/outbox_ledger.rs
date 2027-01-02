@@ -160,7 +160,7 @@ fn external_step_is_allowed(cur: &OperationLedger, action: &OutboxRecord) {
 fn ledger_transitions_preserve_prior_generations_and_fences() {
     let op = op_key("transitions");
     let queues = [Queue::Fifo, Queue::External].map(|queue| (queue, candidates(queue, op)));
-    norn_testkit::assert_hegel(800, |tc| {
+    norn_testkit::assert_hegel(3000, |tc| {
         let external = tc.draw(norn_testkit::hegel::generators::booleans());
         let [fifo, outside] = &queues;
         let (queue, candidates) = if external { outside } else { fifo };
@@ -289,7 +289,12 @@ fn check_transitions(
                 assert_eq!(next, ledger);
             }
         }
+        if choice.checked_rem(8) != Some(0) && steps.iter().any(|(_, next)| !next.is_terminal()) {
+            steps.retain(|(_, next)| !next.is_terminal());
+        }
         let Some((action, next)) = choice
+            .checked_div(8)
+            .unwrap_or_default()
             .checked_rem(steps.len())
             .map(|index| steps.swap_remove(index))
         else {
