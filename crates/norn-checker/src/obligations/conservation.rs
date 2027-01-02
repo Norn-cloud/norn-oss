@@ -146,8 +146,23 @@ enum CurrencyKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum EventPartition {
+    Bound(String),
+    PinnedLink { binding: String, link: String },
+}
+
+impl EventPartition {
+    fn display_name(&self) -> String {
+        match self {
+            Self::Bound(name) => name.clone(),
+            Self::PinnedLink { binding, link } => format!("{binding}.{link}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct PartitionKey {
-    event_binding: String,
+    event: EventPartition,
     currency: CurrencyKey,
 }
 
@@ -176,11 +191,15 @@ enum ActionEval {
 struct Assembly<'a> {
     items: Vec<(&'a ArtifactEnvelope, Json)>,
     object_extends: BTreeMap<String, String>,
+    links_by_type: BTreeMap<String, LinkList>,
     effect_types: BTreeSet<String>,
+    effect_ancestors: BTreeSet<String>,
     other_effects_linkers: BTreeSet<String>,
     event_types: BTreeSet<String>,
+    event_ancestors: BTreeSet<String>,
     event_links: BTreeMap<String, (String, String)>,
     balance_laws: Vec<(String, String)>,
+    ambiguous_schema: bool,
 }
 
 fn rescale(value: i128, from: u8, to: u8) -> Option<i128> {
@@ -631,11 +650,21 @@ fn response_matches_effects_sum_zero(core: &CoreProgram) -> bool {
     field == "amount" && is_self_effects_read(&core.body, *list) && is_zero_const(&core.body, *rhs)
 }
 
+fn is_absent_or_empty_array(value: &Json) -> bool {
+    value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+}
+
 fn is_effects_balance_law(payload: &Json) -> bool {
     if at(payload, "/id").as_str() != Some(EFFECTS_BALANCE_LAW_ID)
         || at(payload, "/subject").as_str() != Some(VALUED_EVENT_INTERFACE)
         || at(payload, "/modality/kind").as_str() != Some("always")
         || at(payload, "/response/kind").as_str() != Some("predicate")
+        || !at(payload, "/rule").is_null()
+        || !at(payload, "/timing").is_null()
+        || !at(payload, "/objectType").is_null()
+        || !is_absent_or_empty_array(at(payload, "/exceptions"))
+        || !is_absent_or_empty_array(at(at(payload, EXT), "/laws"))
+        || !is_absent_or_empty_array(at(at(payload, EXT), "/ledgers"))
     {
         return false;
     }
@@ -677,51 +706,193 @@ fn lineage_root(object_extends: &BTreeMap<String, String>, start: &str) -> Strin
 
 type LinkList = Vec<(String, String, Option<String>)>;
 
-fn collect_entity_metadata(
-    payload: &Json,
-    all_parents: &mut BTreeMap<String, Vec<String>>,
-    object_extends: &mut BTreeMap<String, String>,
-    object_names: &mut BTreeSet<String>,
-    links_by_type: &mut BTreeMap<String, LinkList>,
+#[derive(Default)]
+struct EntityMeta {
+    all_parents: BTreeMap<String, Vec<String>>,
+    object_extends: BTreeMap<String, String>,
+    object_names: BTreeSet<String>,
+    links_by_type: BTreeMap<String, LinkList>,
+    computed_effect_fields: BTreeSet<String>,
+    ambiguous_schema: bool,
+}
+
+fn collect_object_links(links: &[Json], target_links: &mut LinkList, ambiguous_schema: &mut bool) {
+    for link in links {
+        match (at(link, "/id").as_str(), at(link, "/target").as_str()) {
+            (Some(id), Some(target)) => {
+                let inv_val = at(link, "/inverse");
+                if !inv_val.is_null() && inv_val.as_str().is_none() {
+                    *ambiguous_schema = true;
+                }
+                let inv = inv_val.as_str().map(str::to_owned);
+                target_links.push((id.to_owned(), target.to_owned(), inv));
+            }
+            _ => {
+                *ambiguous_schema = true;
+            }
+        }
+    }
+}
+
+fn collect_v2_object_links(
+    v2_links: &Json,
+    target_links: &mut LinkList,
+    ambiguous_schema: &mut bool,
 ) {
+    if v2_links.is_null() {
+        return;
+    }
+    let Some(map) = v2_links.as_object() else {
+        *ambiguous_schema = true;
+        return;
+    };
+    for (id, link) in map {
+        let Some(target) = at(link, "/target").as_str() else {
+            *ambiguous_schema = true;
+            continue;
+        };
+        let inv_val = at(link, "/inverse");
+        if !inv_val.is_null() && inv_val.as_str().is_none() {
+            *ambiguous_schema = true;
+        }
+        let inv = inv_val.as_str().map(str::to_owned);
+        if let Some((_, existing_target, existing_inv)) =
+            target_links.iter_mut().find(|(eid, _, _)| eid == id)
+        {
+            if existing_target != target {
+                *ambiguous_schema = true;
+            } else if let Some(new_inv) = inv {
+                match existing_inv {
+                    Some(prev) if *prev != new_inv => *ambiguous_schema = true,
+                    Some(_) => {}
+                    None => *existing_inv = Some(new_inv),
+                }
+            }
+        } else {
+            target_links.push((id.clone(), target.to_owned(), inv));
+        }
+    }
+}
+
+fn collect_computed_effect_fields(
+    owner: &str,
+    props: &[Json],
+    computed_effect_fields: &mut BTreeSet<String>,
+) {
+    for prop in props {
+        if matches!(at(prop, "/id").as_str(), Some("amount" | "currency"))
+            && !at(prop, "/computed").is_null()
+        {
+            computed_effect_fields.insert(owner.to_owned());
+        }
+    }
+}
+
+fn check_optional_array(value: &Json, ambiguous_schema: &mut bool) {
+    if !value.is_null() && !value.is_array() {
+        *ambiguous_schema = true;
+    }
+}
+
+fn collect_entity_metadata(payload: &Json, meta: &mut EntityMeta) {
     let iface = at(payload, "/interface");
     if let Some(name) = at(iface, "/name").as_str() {
-        let ext: Vec<String> = array(at(iface, "/extends"))
-            .iter()
-            .filter_map(Json::as_str)
-            .map(str::to_owned)
-            .collect();
-        all_parents.entry(name.to_owned()).or_default().extend(ext);
+        let ext_val = at(iface, "/extends");
+        check_optional_array(ext_val, &mut meta.ambiguous_schema);
+        let entry = meta.all_parents.entry(name.to_owned()).or_default();
+        for item in array(ext_val) {
+            if let Some(parent) = item.as_str() {
+                entry.push(parent.to_owned());
+            } else {
+                meta.ambiguous_schema = true;
+            }
+        }
+    }
+    let ext_obj = at(payload, "/objectTypeExtension");
+    if let Some(target_obj) = at(ext_obj, "/target").as_str() {
+        meta.object_names.insert(target_obj.to_owned());
+        let ext_links = at(ext_obj, "/links");
+        let ext_props = at(ext_obj, "/properties");
+        check_optional_array(ext_links, &mut meta.ambiguous_schema);
+        check_optional_array(ext_props, &mut meta.ambiguous_schema);
+        let type_links = meta.links_by_type.entry(target_obj.to_owned()).or_default();
+        collect_object_links(array(ext_links), type_links, &mut meta.ambiguous_schema);
+        collect_computed_effect_fields(
+            target_obj,
+            array(ext_props),
+            &mut meta.computed_effect_fields,
+        );
     }
     if let Some((name, _)) = law_flow::entity_object_shape(payload) {
-        object_names.insert(name);
+        meta.object_names.insert(name);
     }
     let obj = at(payload, "/objectType");
     let Some(name) = at(obj, "/name").as_str() else {
         return;
     };
-    let entry = all_parents.entry(name.to_owned()).or_default();
-    if let Some(ext) = at(obj, "/extends").as_str() {
-        entry.push(ext.to_owned());
-        object_extends.insert(name.to_owned(), ext.to_owned());
-    }
-    for imp in array(at(obj, "/implements"))
-        .iter()
-        .chain(array(at(
-            payload,
-            "/extensions/norn.v2~11.0.0/object/implements",
-        )))
-        .filter_map(Json::as_str)
-    {
-        entry.push(imp.to_owned());
-    }
-    let type_links = links_by_type.entry(name.to_owned()).or_default();
-    for link in array(at(obj, "/links")) {
-        if let (Some(id), Some(target)) = (at(link, "/id").as_str(), at(link, "/target").as_str()) {
-            let inv = at(link, "/inverse").as_str().map(str::to_owned);
-            type_links.push((id.to_owned(), target.to_owned(), inv));
+    meta.object_names.insert(name.to_owned());
+    let entry = meta.all_parents.entry(name.to_owned()).or_default();
+    let v2_obj = at(at(payload, EXT), "/object");
+    for ext_val in [at(obj, "/extends"), at(v2_obj, "/extends")] {
+        if !ext_val.is_null() && ext_val.as_str().is_none() {
+            meta.ambiguous_schema = true;
+        }
+        if let Some(ext) = ext_val.as_str() {
+            if !entry.iter().any(|p| p == ext) {
+                entry.push(ext.to_owned());
+            }
+            if let Some(prev) = meta.object_extends.insert(name.to_owned(), ext.to_owned())
+                && prev != ext
+            {
+                meta.ambiguous_schema = true;
+            }
         }
     }
+    for imp_val in [at(obj, "/implements"), at(v2_obj, "/implements")] {
+        check_optional_array(imp_val, &mut meta.ambiguous_schema);
+        for item in array(imp_val) {
+            if let Some(imp) = item.as_str() {
+                entry.push(imp.to_owned());
+            } else {
+                meta.ambiguous_schema = true;
+            }
+        }
+    }
+    let obj_props = at(obj, "/properties");
+    let obj_links = at(obj, "/links");
+    check_optional_array(obj_props, &mut meta.ambiguous_schema);
+    check_optional_array(obj_links, &mut meta.ambiguous_schema);
+    collect_computed_effect_fields(name, array(obj_props), &mut meta.computed_effect_fields);
+    let type_links = meta.links_by_type.entry(name.to_owned()).or_default();
+    collect_object_links(array(obj_links), type_links, &mut meta.ambiguous_schema);
+    collect_v2_object_links(at(v2_obj, "/links"), type_links, &mut meta.ambiguous_schema);
+}
+
+fn upward_closure(
+    seeds: &BTreeSet<String>,
+    all_parents: &BTreeMap<String, Vec<String>>,
+    object_extends: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let mut seen: BTreeSet<String> = seeds.clone();
+    let mut ancestors = BTreeSet::new();
+    let mut stack: Vec<String> = seeds.iter().cloned().collect();
+    while let Some(node) = stack.pop() {
+        if let Some(parents) = all_parents.get(&node) {
+            for parent in parents {
+                if seen.insert(parent.clone()) {
+                    ancestors.insert(parent.clone());
+                    stack.push(parent.clone());
+                }
+            }
+        }
+        if let Some(parent) = object_extends.get(&node)
+            && seen.insert(parent.clone())
+        {
+            ancestors.insert(parent.clone());
+            stack.push(parent.clone());
+        }
+    }
+    ancestors
 }
 
 fn find_inherited_event_link(
@@ -731,22 +902,32 @@ fn find_inherited_event_link(
     event_types: &BTreeSet<String>,
 ) -> Option<(String, String)> {
     let mut matches: Vec<(String, String)> = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen_types = BTreeSet::new();
+    let mut overridden_ids = BTreeSet::new();
     let mut current = Some(eff);
     while let Some(ty) = current {
-        if !seen.insert(ty) {
+        if !seen_types.insert(ty) {
             break;
         }
+        let mut level_ids = BTreeSet::new();
         if let Some(links) = links_by_type.get(ty) {
             for (id, target, inv) in links {
-                if inv.as_deref() == Some("effects")
-                    && (event_types.contains(target) || target == VALUED_EVENT_INTERFACE)
-                    && !matches.iter().any(|(existing, _)| existing == id)
-                {
-                    matches.push((id.clone(), target.clone()));
+                if !level_ids.insert(id.as_str()) {
+                    return None;
+                }
+                if overridden_ids.contains(id.as_str()) {
+                    continue;
+                }
+                if inv.as_deref() == Some("effects") {
+                    if event_types.contains(target) || target == VALUED_EVENT_INTERFACE {
+                        matches.push((id.clone(), target.clone()));
+                    } else {
+                        return None;
+                    }
                 }
             }
         }
+        overridden_ids.extend(level_ids.into_iter().map(str::to_owned));
         current = object_extends.get(ty).map(String::as_str);
     }
     match matches.as_slice() {
@@ -778,6 +959,25 @@ fn has_any_effects_inverse_link(
     false
 }
 
+fn has_computed_effect_field(
+    ty: &str,
+    object_extends: &BTreeMap<String, String>,
+    computed_effect_fields: &BTreeSet<String>,
+) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut current = Some(ty);
+    while let Some(name) = current {
+        if !seen.insert(name) {
+            break;
+        }
+        if computed_effect_fields.contains(name) {
+            return true;
+        }
+        current = object_extends.get(name).map(String::as_str);
+    }
+    false
+}
+
 fn build_assembly<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
@@ -794,10 +994,7 @@ fn build_assembly<'a>(
         }
     }
 
-    let mut all_parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut object_extends: BTreeMap<String, String> = BTreeMap::new();
-    let mut object_names = BTreeSet::new();
-    let mut links_by_type: BTreeMap<String, LinkList> = BTreeMap::new();
+    let mut meta = EntityMeta::default();
     let mut balance_laws = Vec::new();
 
     for (artifact, payload) in &items {
@@ -808,40 +1005,53 @@ fn build_assembly<'a>(
             ));
         }
         if artifact.kind() == ArtifactKind::Entity {
-            collect_entity_metadata(
-                payload,
-                &mut all_parents,
-                &mut object_extends,
-                &mut object_names,
-                &mut links_by_type,
-            );
+            collect_entity_metadata(payload, &mut meta);
         }
     }
 
     let mut event_types = BTreeSet::new();
     let mut effect_types = BTreeSet::new();
-    for name in &object_names {
-        if reaches(&all_parents, name, VALUED_EVENT_INTERFACE) {
+    for name in &meta.object_names {
+        if reaches(&meta.all_parents, name, VALUED_EVENT_INTERFACE) {
             event_types.insert(name.clone());
         }
-        if reaches(&all_parents, name, VALUED_LEDGER_EFFECT_INTERFACE) {
+        if reaches(&meta.all_parents, name, VALUED_LEDGER_EFFECT_INTERFACE) {
             effect_types.insert(name.clone());
         }
     }
 
     let mut other_effects_linkers = BTreeSet::new();
-    for name in &object_names {
+    for name in &meta.object_names {
         if !effect_types.contains(name)
-            && has_any_effects_inverse_link(name, &object_extends, &links_by_type)
+            && has_any_effects_inverse_link(name, &meta.object_extends, &meta.links_by_type)
         {
             other_effects_linkers.insert(name.clone());
         }
     }
 
+    let mut effect_ancestors =
+        upward_closure(&effect_types, &meta.all_parents, &meta.object_extends);
+    for ancestor in upward_closure(
+        &other_effects_linkers,
+        &meta.all_parents,
+        &meta.object_extends,
+    ) {
+        if !effect_types.contains(&ancestor) {
+            effect_ancestors.insert(ancestor);
+        }
+    }
+    let event_ancestors = upward_closure(&event_types, &meta.all_parents, &meta.object_extends);
+
+    if effect_types.iter().any(|eff| {
+        has_computed_effect_field(eff, &meta.object_extends, &meta.computed_effect_fields)
+    }) {
+        meta.ambiguous_schema = true;
+    }
+
     let mut event_links = BTreeMap::new();
     for eff in &effect_types {
         if let Some(found) =
-            find_inherited_event_link(eff, &object_extends, &links_by_type, &event_types)
+            find_inherited_event_link(eff, &meta.object_extends, &meta.links_by_type, &event_types)
         {
             event_links.insert(eff.clone(), found);
         }
@@ -849,12 +1059,16 @@ fn build_assembly<'a>(
 
     Assembly {
         items,
-        object_extends,
+        object_extends: meta.object_extends,
+        links_by_type: meta.links_by_type,
         effect_types,
+        effect_ancestors,
         other_effects_linkers,
         event_types,
+        event_ancestors,
         event_links,
         balance_laws,
+        ambiguous_schema: meta.ambiguous_schema,
     }
 }
 
@@ -875,9 +1089,9 @@ fn check_action_surface(payload: &Json, action: &Json) -> bool {
     {
         return false;
     }
-    if !array(at(action, "/ownedRows")).is_empty()
-        || !array(at(action, "/transfers")).is_empty()
-        || !array(at(action, "/commands")).is_empty()
+    if !is_absent_or_empty_array(at(action, "/ownedRows"))
+        || !is_absent_or_empty_array(at(action, "/transfers"))
+        || !is_absent_or_empty_array(at(action, "/commands"))
         || !at(action, "/acceptReceipt").is_null()
     {
         return false;
@@ -892,7 +1106,7 @@ fn resolve_event_target(
     (event_link, event_link_target): (&str, &str),
     bindings: &BTreeMap<&str, (&str, BindingMode)>,
     event_types: &BTreeSet<String>,
-) -> Option<String> {
+) -> Option<EventPartition> {
     let link_writes = array(at(action, "/linkWrites"));
     if link_writes.iter().any(|lw| {
         at(lw, "/alias").as_str().is_none()
@@ -918,10 +1132,15 @@ fn resolve_event_target(
         }
         let target = at(lw, "/targetBinding").as_str()?;
         let (target_ty, _) = bindings.get(target)?;
-        return event_types.contains(*target_ty).then(|| target.to_owned());
+        return event_types
+            .contains(*target_ty)
+            .then(|| EventPartition::Bound(target.to_owned()));
     }
     if !is_produced {
-        return Some(format!("{binding_name}.{event_link}"));
+        return Some(EventPartition::PinnedLink {
+            binding: binding_name.to_owned(),
+            link: event_link.to_owned(),
+        });
     }
     let mut implicit_targets = bindings
         .iter()
@@ -930,7 +1149,7 @@ fn resolve_event_target(
         })
         .map(|(name, _)| *name);
     match (implicit_targets.next(), implicit_targets.next()) {
-        (Some(only), None) => Some(only.to_owned()),
+        (Some(only), None) => Some(EventPartition::Bound(only.to_owned())),
         _ => None,
     }
 }
@@ -968,7 +1187,7 @@ fn extract_pinned_leg(
     let Some(amount_rule) = tables.writes.get(&(name, "amount")) else {
         return PinnedLeg::Skip;
     };
-    let Some(event_binding) = resolve_event_target(
+    let Some(event) = resolve_event_target(
         action,
         name,
         false,
@@ -1001,10 +1220,7 @@ fn extract_pinned_leg(
     });
     let alias_group = lineage_root(&assembly.object_extends, object_type);
     PinnedLeg::Leg(Box::new(ExtractedLeg {
-        partition: PartitionKey {
-            event_binding,
-            currency,
-        },
+        partition: PartitionKey { event, currency },
         binding_name: name.to_owned(),
         is_produced: false,
         alias_group,
@@ -1013,24 +1229,14 @@ fn extract_pinned_leg(
     }))
 }
 
-fn extract_action_legs(
+fn extract_action_legs<'a>(
     assembly: &Assembly<'_>,
     payload: &Json,
-    action: &Json,
+    action: &'a Json,
+    bindings: BTreeMap<&'a str, (&'a str, BindingMode)>,
 ) -> Option<Vec<ExtractedLeg>> {
     if !check_action_surface(payload, action) {
         return None;
-    }
-    let contract: ActionContractV2 =
-        serde_json::from_value(at(action, "/contract").clone()).ok()?;
-    let mut bindings: BTreeMap<&str, (&str, BindingMode)> = BTreeMap::new();
-    for b in &contract.bindings {
-        if bindings
-            .insert(b.name.as_str(), (b.object_type.as_str(), b.mode))
-            .is_some()
-        {
-            return None;
-        }
     }
 
     let mut writes: BTreeMap<(&str, &str), RulePayloadV3> = BTreeMap::new();
@@ -1074,7 +1280,7 @@ fn extract_action_legs(
         }
         let amount_rule = tables.writes.get(&(*name, "amount"))?;
         let currency_rule = tables.writes.get(&(*name, "currency"))?;
-        let event_binding = resolve_event_target(
+        let event = resolve_event_target(
             action,
             name,
             true,
@@ -1082,6 +1288,9 @@ fn extract_action_legs(
             &tables.bindings,
             &assembly.event_types,
         )?;
+        let EventPartition::Bound(ref event_binding) = event else {
+            return None;
+        };
         let mut atom_bounds = BTreeMap::new();
         let affine = extract_affine_with_bounds(
             &amount_rule.program,
@@ -1092,15 +1301,12 @@ fn extract_action_legs(
             &currency_rule.program,
             currency_rule.program.body.result,
             event_link,
-            &event_binding,
+            event_binding,
             name,
         )?;
         let alias_group = lineage_root(&assembly.object_extends, object_type);
         legs.push(ExtractedLeg {
-            partition: PartitionKey {
-                event_binding,
-                currency,
-            },
+            partition: PartitionKey { event, currency },
             binding_name: (*name).to_owned(),
             is_produced: true,
             alias_group,
@@ -1191,29 +1397,152 @@ fn binding_is_caller_supplied(action: &Json, binding_name: &str) -> bool {
     }
 }
 
+fn is_effect_related_type(assembly: &Assembly<'_>, ty: &str) -> bool {
+    assembly.effect_types.contains(ty)
+        || assembly.effect_ancestors.contains(ty)
+        || assembly.other_effects_linkers.contains(ty)
+}
+
+fn declared_link_entries<'a>(
+    assembly: &'a Assembly<'_>,
+    source_ty: &str,
+    link_id: &str,
+) -> Vec<(&'a str, Option<&'a str>)> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut current = Some(source_ty);
+    while let Some(ty) = current {
+        if !seen.insert(ty) {
+            break;
+        }
+        if let Some(links) = assembly.links_by_type.get(ty) {
+            for (id, target, inv) in links {
+                if id == link_id {
+                    out.push((target.as_str(), inv.as_deref()));
+                }
+            }
+        }
+        current = assembly.object_extends.get(ty).map(String::as_str);
+    }
+    out
+}
+
+fn event_has_implicit_effects_link(assembly: &Assembly<'_>, event_ty: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut current = Some(event_ty);
+    while let Some(ty) = current {
+        if !seen.insert(ty) {
+            break;
+        }
+        if assembly.links_by_type.get(ty).is_some_and(|links| {
+            links
+                .iter()
+                .any(|(id, target, _)| id == "effects" || is_effect_related_type(assembly, target))
+        }) {
+            return true;
+        }
+        current = assembly.object_extends.get(ty).map(String::as_str);
+    }
+    false
+}
+
 fn writes_event_effects(assembly: &Assembly<'_>, payload: &Json, action: &Json) -> bool {
+    let raw_links = at(action, "/linkWrites");
+    let has_effects_link_write = (!raw_links.is_null() && !raw_links.is_array())
+        || array(raw_links).iter().any(|lw| {
+            at(lw, "/link").as_str().is_none()
+                || at(lw, "/alias").as_str().is_none()
+                || at(lw, "/link").as_str() == Some("effects")
+        });
     let has_event_binding = array(at(action, "/contract/bindings")).iter().any(|b| {
-        at(b, "/objectType")
-            .as_str()
-            .is_some_and(|ty| assembly.event_types.contains(ty))
+        at(b, "/objectType").as_str().is_some_and(|ty| {
+            assembly.event_types.contains(ty) || assembly.event_ancestors.contains(ty)
+        })
     });
-    let has_effects_link_write = array(at(action, "/linkWrites")).iter().any(|lw| {
-        at(lw, "/link").as_str().is_none()
-            || at(lw, "/alias").as_str().is_none()
-            || at(lw, "/link").as_str() == Some("effects")
+    let produces_linking_event = array(at(action, "/contract/bindings")).iter().any(|b| {
+        at(b, "/mode").as_str() == Some("produce")
+            && at(b, "/objectType").as_str().is_some_and(|ty| {
+                (assembly.event_types.contains(ty) || assembly.event_ancestors.contains(ty))
+                    && event_has_implicit_effects_link(assembly, ty)
+            })
     });
     let has_event_unmodeled_surface = has_event_binding
         && (!check_action_surface(payload, action)
             || array(at(action, "/writes"))
                 .iter()
                 .any(|w| at(w, "/property").as_str() == Some("effects")));
-    has_effects_link_write || has_event_unmodeled_surface
+    has_effects_link_write || produces_linking_event || has_event_unmodeled_surface
+}
+
+fn has_unsafe_link_write(
+    assembly: &Assembly<'_>,
+    action: &Json,
+    bindings: &BTreeMap<&str, (&str, BindingMode)>,
+) -> bool {
+    for lw in array(at(action, "/linkWrites")) {
+        let (Some(alias), Some(link)) = (at(lw, "/alias").as_str(), at(lw, "/link").as_str())
+        else {
+            return true;
+        };
+        if link == "effects" {
+            continue;
+        }
+        let Some(&(source_ty, source_mode)) = bindings.get(alias) else {
+            return true;
+        };
+        if assembly.effect_ancestors.contains(source_ty)
+            || assembly.other_effects_linkers.contains(source_ty)
+        {
+            return true;
+        }
+        let declared = declared_link_entries(assembly, source_ty, link);
+        if declared.is_empty()
+            || declared
+                .iter()
+                .any(|(target, _)| is_effect_related_type(assembly, target))
+        {
+            return true;
+        }
+        if assembly.effect_types.contains(source_ty) {
+            let Some((event_link, _)) = assembly.event_links.get(source_ty) else {
+                return true;
+            };
+            if link == event_link {
+                if source_mode != BindingMode::Produce {
+                    return true;
+                }
+                continue;
+            }
+        }
+        if declared.iter().any(|(_, inv)| *inv == Some("effects")) {
+            return true;
+        }
+        if let Some(target) = at(lw, "/targetBinding").as_str() {
+            if !at(lw, "/rule").is_null() {
+                return true;
+            }
+            let Some(&(target_ty, _)) = bindings.get(target) else {
+                return true;
+            };
+            if is_effect_related_type(assembly, target_ty) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_produced_binding(action: &Json, binding_name: &str) -> bool {
     array(at(action, "/contract/bindings")).iter().any(|b| {
         at(b, "/name").as_str() == Some(binding_name) && at(b, "/mode").as_str() == Some("produce")
     })
+}
+
+fn event_partition_is_produced(action: &Json, event: &EventPartition) -> bool {
+    match event {
+        EventPartition::Bound(name) => is_produced_binding(action, name),
+        EventPartition::PinnedLink { .. } => false,
+    }
 }
 
 fn residual_has_feasible_nonzero(
@@ -1225,17 +1554,17 @@ fn residual_has_feasible_nonzero(
     if action_has_guards(payload, action) {
         return false;
     }
-    if !is_produced_binding(action, &partition.event_binding)
+    if !event_partition_is_produced(action, &partition.event)
         && extracted.iter().any(|leg| {
-            leg.partition.event_binding != partition.event_binding
-                && !is_produced_binding(action, &leg.partition.event_binding)
+            leg.partition.event != partition.event
+                && !event_partition_is_produced(action, &leg.partition.event)
         })
     {
         return false;
     }
     let event_currencies: BTreeSet<&CurrencyKey> = extracted
         .iter()
-        .filter(|leg| leg.partition.event_binding == partition.event_binding)
+        .filter(|leg| leg.partition.event == partition.event)
         .map(|leg| &leg.partition.currency)
         .collect();
     if event_currencies.len() > 1
@@ -1321,57 +1650,35 @@ fn residual_has_feasible_nonzero(
     has_free_param || (!has_read_term && eval_at_lo != 0)
 }
 
-fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
-    if !assembly.other_effects_linkers.is_empty()
-        && mentions_any(payload, &assembly.other_effects_linkers)
-    {
-        return ActionEval::Unknown;
+fn writes_match_bindings(action: &Json, bindings: &BTreeMap<&str, (&str, BindingMode)>) -> bool {
+    let raw_writes = at(action, "/writes");
+    if !raw_writes.is_null() && !raw_writes.is_array() {
+        return false;
     }
-    let mentions_effect = mentions_any(payload, &assembly.effect_types);
-    let action = at(at(payload, EXT), "/action");
-    if !action.is_object() {
-        return if mentions_effect
-            || mentions_any(payload, &assembly.event_types)
-            || mentions_any(payload, &BTreeSet::from([PARENT_ROWS_EFFECT.to_owned()]))
+    for w in array(raw_writes) {
+        let Some(binding) = at(w, "/binding").as_str() else {
+            return false;
+        };
+        let Some(&(bound_ty, _)) = bindings.get(binding) else {
+            return false;
+        };
+        if w.get("objectType")
+            .is_some_and(|declared| declared.as_str() != Some(bound_ty))
         {
-            ActionEval::Unknown
-        } else {
-            ActionEval::NotWriter
-        };
+            return false;
+        }
     }
+    true
+}
 
-    if writes_event_effects(assembly, payload, action) {
-        return ActionEval::Unknown;
-    }
-
-    let touches_effect = array(at(action, "/contract/bindings")).iter().any(|b| {
-        at(b, "/objectType")
-            .as_str()
-            .is_some_and(|ty| assembly.effect_types.contains(ty))
-    }) || array(at(action, "/writes")).iter().any(|w| {
-        at(w, "/objectType")
-            .as_str()
-            .is_some_and(|ty| assembly.effect_types.contains(ty))
-    });
-    if !touches_effect {
-        return if mentions_effect {
-            ActionEval::Unknown
-        } else {
-            ActionEval::NotWriter
-        };
-    }
-
-    let Some(extracted) = extract_action_legs(assembly, payload, action) else {
-        return ActionEval::Unknown;
-    };
-    if extracted.is_empty() {
-        return ActionEval::NotWriter;
-    }
-    let Some((core_legs, n_vars, partition_names)) = lower_to_core_legs(&extracted) else {
-        return ActionEval::Unknown;
-    };
-
-    match verify_action_balance(&core_legs, n_vars) {
+fn eval_balance_verdict(
+    payload: &Json,
+    action: &Json,
+    extracted: &[ExtractedLeg],
+    partition_names: &[PartitionKey],
+    verdict: BalanceVerdict,
+) -> ActionEval {
+    match verdict {
         BalanceVerdict::Balanced(verified) => ActionEval::Balanced(verified),
         BalanceVerdict::Unbalanced { partition } => {
             let idx = usize::try_from(partition).unwrap_or(usize::MAX);
@@ -1379,7 +1686,7 @@ fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
                 .get(idx)
                 .cloned()
                 .map_or(ActionEval::Unknown, |p| {
-                    if residual_has_feasible_nonzero(payload, action, &extracted, &p) {
+                    if residual_has_feasible_nonzero(payload, action, extracted, &p) {
                         ActionEval::Unbalanced { partition: p }
                     } else {
                         ActionEval::Unknown
@@ -1415,6 +1722,82 @@ fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
     }
 }
 
+fn evaluate_action(assembly: &Assembly<'_>, payload: &Json) -> ActionEval {
+    if (!assembly.other_effects_linkers.is_empty()
+        && mentions_any(payload, &assembly.other_effects_linkers))
+        || (!assembly.effect_ancestors.is_empty()
+            && mentions_any(payload, &assembly.effect_ancestors))
+    {
+        return ActionEval::Unknown;
+    }
+    let mentions_effect = mentions_any(payload, &assembly.effect_types);
+    let action = at(at(payload, EXT), "/action");
+    if !action.is_object()
+        || !at(payload, "/effectProgram").is_null()
+        || !at(payload, "/synchronousRule").is_null()
+    {
+        return if mentions_effect
+            || mentions_any(payload, &assembly.event_types)
+            || mentions_any(payload, &assembly.event_ancestors)
+            || mentions_any(payload, &BTreeSet::from([PARENT_ROWS_EFFECT.to_owned()]))
+        {
+            ActionEval::Unknown
+        } else {
+            ActionEval::NotWriter
+        };
+    }
+
+    if writes_event_effects(assembly, payload, action) {
+        return ActionEval::Unknown;
+    }
+
+    let Ok(contract) = serde_json::from_value::<ActionContractV2>(at(action, "/contract").clone())
+    else {
+        return ActionEval::Unknown;
+    };
+    let mut bindings: BTreeMap<&str, (&str, BindingMode)> = BTreeMap::new();
+    for b in &contract.bindings {
+        if bindings
+            .insert(b.name.as_str(), (b.object_type.as_str(), b.mode))
+            .is_some()
+        {
+            return ActionEval::Unknown;
+        }
+    }
+
+    if has_unsafe_link_write(assembly, action, &bindings)
+        || !writes_match_bindings(action, &bindings)
+    {
+        return ActionEval::Unknown;
+    }
+
+    let touches_effect = bindings
+        .values()
+        .any(|(ty, _)| assembly.effect_types.contains(*ty));
+    if !touches_effect {
+        return if mentions_effect {
+            ActionEval::Unknown
+        } else {
+            ActionEval::NotWriter
+        };
+    }
+    if contract.preflight_only {
+        return ActionEval::Unknown;
+    }
+
+    let Some(extracted) = extract_action_legs(assembly, payload, action, bindings) else {
+        return ActionEval::Unknown;
+    };
+    if extracted.is_empty() {
+        return ActionEval::NotWriter;
+    }
+    let Some((core_legs, n_vars, partition_names)) = lower_to_core_legs(&extracted) else {
+        return ActionEval::Unknown;
+    };
+    let verdict = verify_action_balance(&core_legs, n_vars);
+    eval_balance_verdict(payload, action, &extracted, &partition_names, verdict)
+}
+
 fn format_currency(currency: &CurrencyKey) -> String {
     match currency {
         CurrencyKey::Literal(s) => format!("{s:?}"),
@@ -1435,6 +1818,65 @@ fn format_currency(currency: &CurrencyKey) -> String {
     }
 }
 
+fn record_violation_finding(
+    artifact_id: &str,
+    action_id: String,
+    eval: ActionEval,
+    first_violation: &mut Option<Violation>,
+    findings: &mut Vec<ConservationFinding>,
+) {
+    match eval {
+        ActionEval::Unbalanced { partition } => {
+            let event_name = partition.event.display_name();
+            let currency = format_currency(&partition.currency);
+            let detail = format!(
+                "{action_id}: signed effects for event `{event_name}` in currency {currency} do not balance to zero"
+            );
+            if first_violation.is_none() {
+                *first_violation = Some(Violation {
+                    action: action_id.clone(),
+                    assignment: BTreeMap::from([
+                        ("event".to_owned(), event_name),
+                        ("currency".to_owned(), currency),
+                    ]),
+                });
+            }
+            findings.push(ConservationFinding {
+                artifact_id: artifact_id.to_owned(),
+                action_id,
+                code: UNBALANCED_CODE,
+                detail,
+                pointer: "/payload/extensions/norn.v2~11.0.0/action/writes".to_owned(),
+            });
+        }
+        ActionEval::Aliased {
+            left_binding,
+            right_binding,
+        } => {
+            let detail = format!(
+                "{action_id}: effect bindings `{left_binding}` and `{right_binding}` may alias the same row"
+            );
+            if first_violation.is_none() {
+                *first_violation = Some(Violation {
+                    action: action_id.clone(),
+                    assignment: BTreeMap::from([
+                        ("left".to_owned(), left_binding),
+                        ("right".to_owned(), right_binding),
+                    ]),
+                });
+            }
+            findings.push(ConservationFinding {
+                artifact_id: artifact_id.to_owned(),
+                action_id,
+                code: KEY_ALIAS_CODE,
+                detail,
+                pointer: "/payload/extensions/norn.v2~11.0.0/action/contract/bindings".to_owned(),
+            });
+        }
+        ActionEval::NotWriter | ActionEval::Balanced(_) | ActionEval::Unknown => {}
+    }
+}
+
 pub(crate) fn inspect_assembly(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -1443,7 +1885,10 @@ pub(crate) fn inspect_assembly(
     assembly_digest: &str,
 ) -> (ConservationOutcome, Vec<ConservationFinding>) {
     let assembly = build_assembly(artifacts, base);
-    if assembly.effect_types.is_empty() || assembly.balance_laws.is_empty() {
+    if assembly.ambiguous_schema
+        || assembly.effect_types.is_empty()
+        || assembly.balance_laws.is_empty()
+    {
         return (ConservationOutcome::Unknown, Vec::new());
     }
 
@@ -1466,53 +1911,14 @@ pub(crate) fn inspect_assembly(
                     total_legs = total_legs.saturating_add(verified.leg_count());
                     covered.push((action_id, verified));
                 }
-                ActionEval::Unbalanced { partition } => {
-                    let currency = format_currency(&partition.currency);
-                    let detail = format!(
-                        "{action_id}: signed effects for event `{}` in currency {currency} do not balance to zero",
-                        partition.event_binding
-                    );
-                    if first_violation.is_none() {
-                        first_violation = Some(Violation {
-                            action: action_id.clone(),
-                            assignment: BTreeMap::from([
-                                ("event".to_owned(), partition.event_binding),
-                                ("currency".to_owned(), currency),
-                            ]),
-                        });
-                    }
-                    findings.push(ConservationFinding {
-                        artifact_id: artifact.artifact_id.clone(),
+                eval @ (ActionEval::Unbalanced { .. } | ActionEval::Aliased { .. }) => {
+                    record_violation_finding(
+                        &artifact.artifact_id,
                         action_id,
-                        code: UNBALANCED_CODE,
-                        detail,
-                        pointer: "/payload/extensions/norn.v2~11.0.0/action/writes".to_owned(),
-                    });
-                }
-                ActionEval::Aliased {
-                    left_binding,
-                    right_binding,
-                } => {
-                    let detail = format!(
-                        "{action_id}: effect bindings `{left_binding}` and `{right_binding}` may alias the same row"
+                        eval,
+                        &mut first_violation,
+                        &mut findings,
                     );
-                    if first_violation.is_none() {
-                        first_violation = Some(Violation {
-                            action: action_id.clone(),
-                            assignment: BTreeMap::from([
-                                ("left".to_owned(), left_binding),
-                                ("right".to_owned(), right_binding),
-                            ]),
-                        });
-                    }
-                    findings.push(ConservationFinding {
-                        artifact_id: artifact.artifact_id.clone(),
-                        action_id,
-                        code: KEY_ALIAS_CODE,
-                        detail,
-                        pointer: "/payload/extensions/norn.v2~11.0.0/action/contract/bindings"
-                            .to_owned(),
-                    });
                 }
                 ActionEval::Unknown => {
                     saw_unknown = true;
@@ -1521,6 +1927,7 @@ pub(crate) fn inspect_assembly(
         } else if kind != ArtifactKind::Entity
             && !is_passive(&kind)
             && (mentions_any(payload, &assembly.effect_types)
+                || mentions_any(payload, &assembly.effect_ancestors)
                 || mentions_any(payload, &assembly.other_effects_linkers))
         {
             saw_unknown = true;
@@ -1554,7 +1961,10 @@ pub(crate) fn check_artifact_set(
     base: &[ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
     let assembly = build_assembly(artifacts, base);
-    if assembly.effect_types.is_empty() || assembly.balance_laws.is_empty() {
+    if assembly.ambiguous_schema
+        || assembly.effect_types.is_empty()
+        || assembly.balance_laws.is_empty()
+    {
         return Vec::new();
     }
     let Some((law_artifact_id, law_id)) = assembly.balance_laws.first() else {
@@ -1586,7 +1996,10 @@ pub(crate) fn certify_for_report(
     assembly_digest_of: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<(String, String, ConservationOutcome)> {
     let assembly = build_assembly(artifacts, base);
-    if assembly.effect_types.is_empty() || assembly.balance_laws.is_empty() {
+    if assembly.ambiguous_schema
+        || assembly.effect_types.is_empty()
+        || assembly.balance_laws.is_empty()
+    {
         return Vec::new();
     }
     let mut out = Vec::with_capacity(assembly.balance_laws.len());

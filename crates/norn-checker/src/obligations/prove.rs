@@ -167,18 +167,6 @@ impl ProofReport {
                 } else {
                     ". Every declared action that creates or writes this object keeps the predicate true. Writes from outside the declared actions rely on the runtime check."
                 });
-            } else if let Some((digest, _)) = self.balance_certificates.get(&key)
-                && set.current(&entry.artifact_id, digest)
-            {
-                entry.proof = LawProofStatus::CheckedProof;
-                entry.evidence_digest = Some(digest.clone());
-                let reason = entry.reason.get_or_insert_default();
-                if let Some(enforcement) = reason.strip_suffix(", not proved") {
-                    reason.truncate(enforcement.len());
-                }
-                reason.push_str(
-                    ". Every declared action writing signed ledger effects balances to zero per event and currency.",
-                );
             } else {
                 entry.proof = LawProofStatus::Unknown;
                 entry
@@ -207,6 +195,7 @@ impl ProofReport {
                 ),
             });
         }
+        entries.sort();
         entries
     }
 
@@ -379,14 +368,19 @@ pub fn prove_admitted_artifact_set(
             report.record_law_proof(&artifact, &id, LawProofStatus::Unknown, None);
         }
     }
-    let base_digests: BTreeMap<String, Option<String>> = base
+    let base_law_ids: BTreeSet<String> = base
         .iter()
         .filter(|a| a.kind() == norn_ir::ArtifactKind::Law)
-        .map(|a| (a.artifact_id.clone(), super::exact_artifact_digest(a).ok()))
+        .map(|a| a.artifact_id.clone())
         .collect();
+    let base_digests = crate::grades::exact_unique_artifact_digests(base, &base_law_ids);
+    let local_ids: BTreeSet<&str> = artifacts.iter().map(|a| a.artifact_id.as_str()).collect();
     let balance_digest = |artifact_id: &str| -> Option<String> {
         if let Some(digest) = set.with_writers(artifact_id) {
             return Some(digest);
+        }
+        if local_ids.contains(artifact_id) {
+            return None;
         }
         let own = base_digests.get(artifact_id)?.as_ref()?;
         let parts = [own, set.all.as_ref()?, set.base.as_ref()?];
