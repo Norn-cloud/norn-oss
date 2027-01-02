@@ -79,8 +79,9 @@ machine. Redirects and proxy settings are ignored.
 `floor_percent` is how close a record has to be to count as related. The right
 value depends on the model, so try a few searches. Optional settings are
 `key_file` (a file with the API key), `document_prefix` and `query_prefix` (for
-models that expect a task name before the text) and `shorten` (asks the
-endpoint for `dims` numbers when the model makes more).
+models that expect a task name before the text), `shorten` (asks the
+endpoint for `dims` numbers when the model makes more) and `most_megabytes`
+(256 unless set).
 
 Send `"by_meaning": true` beside `query`. The answer keeps its `hits` exactly
 as they are without it, and adds `meaning` and sometimes `related`:
@@ -96,9 +97,11 @@ changed record is found by its words at once and by meaning a little later. The
 first 8,000 characters of a record count. A record the endpoint refuses, or
 fails on three times while it answers other requests, is left out until its
 text changes. Vectors are stored in one file per workspace. Those of changed or
-deleted records are dropped the next time the file is written. Up to 256 MB of
-vectors are kept per workspace, about 170,000 records with 768 numbers each.
-Beyond that no new ones are made and the log says so. Queries can't bring their
+deleted records are dropped the next time the file is written. Vectors are
+kept in memory up to `most_megabytes` per workspace. 256 MB holds about 170,000
+records with 768 numbers each. A workspace that outgrows it gets no new
+vectors, so people with a new or changed record only get `catching_up` until
+the limit is raised. The log says so. Queries can't bring their
 own `vector`.
 
 The search index follows its workspace. Each `POST /v2/search/query` first

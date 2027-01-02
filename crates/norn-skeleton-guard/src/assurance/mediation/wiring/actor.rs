@@ -983,6 +983,70 @@ fn binds_followed_changes(file: &syn::File) -> bool {
         )
 }
 
+fn binds_own_text(file: &syn::File) -> bool {
+    same_method(
+        file,
+        "impl SearchActorService {
+    async fn wanted(
+        &self,
+        endpoint: &MeaningEndpoint,
+        table: &Table,
+        most: usize,
+    ) -> Result<Option<(String, Wanted)>, SearchError> {
+        let reader = self.coordination.gate.read().await;
+        let Some(loaded) = self.load_manifest().await? else {
+            return Ok(None);
+        };
+        if self.meanings.is_filled(&loaded.sha256) || whole(&loaded.manifest).is_err() {
+            return Ok(None);
+        }
+        let snapshot = SearchSnapshot::open(self, &loaded.manifest).await?;
+        drop(reader);
+        let live: Vec<_> = snapshot.live_records().into_iter().collect();
+        let mut wanted = Wanted {
+            live: BTreeSet::new(),
+            missing: BTreeMap::new(),
+        };
+        for some in live.chunks(READ_TOGETHER) {
+            let places = some.iter().map(|(_, live)| (live.segment_idx, live.doc_id));
+            let docs = snapshot.stored_fields(self, places).await?;
+            for (name, live) in some {
+                let fields = docs.get(&(live.segment_idx, live.doc_id));
+                let Some(text) = fields.and_then(text_of) else {
+                    continue;
+                };
+                let key = key_of(endpoint.pin(), name, &text);
+                if !table.vectors.contains_key(&key) && wanted.missing.len() < most {
+                    wanted.missing.insert(key, text);
+                }
+                wanted.live.insert(key);
+            }
+        }
+        Ok(Some((loaded.sha256, wanted)))
+    }
+}",
+    ) && exact(
+        file,
+        "text_of",
+        r#"{
+    let values: Vec<&str> = fields.text_fields.values().map(String::as_str).collect();
+    let text: String = values.join("\n").trim().chars().take(MOST_TEXT).collect();
+    (!text.is_empty()).then_some(text)
+}"#,
+    ) && exact(
+        file,
+        "key_of",
+        "{
+    let mut hash = Sha256::new();
+    for part in [pin, object_type, object_id, text] {
+        hash.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.finalize().into()
+}",
+    )
+}
+
 fn binds_related(file: &syn::File) -> bool {
     imports_only(file, "related", &[&["norn_cell", "search"]])
         && same_method(
@@ -1061,27 +1125,7 @@ fn binds_related(file: &syn::File) -> bool {
     }
 }",
         )
-        && exact(
-            file,
-            "text_of",
-            r#"{
-    let values: Vec<&str> = fields.text_fields.values().map(String::as_str).collect();
-    let text: String = values.join("\n").trim().chars().take(MOST_TEXT).collect();
-    (!text.is_empty()).then_some(text)
-}"#,
-        )
-        && exact(
-            file,
-            "key_of",
-            "{
-    let mut hash = Sha256::new();
-    for part in [pin, object_type, object_id, text] {
-        hash.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
-        hash.update(part.as_bytes());
-    }
-    hash.finalize().into()
-}",
-        )
+        && binds_own_text(file)
 }
 
 fn binds_pass_after_following(file: &syn::File) -> bool {
@@ -1461,6 +1505,10 @@ mod tests {
                 ),
                 ("it.contains(&text.place)", "true"),
                 ("endpoint.floor()", "0"),
+                (
+                    "wanted.missing.insert(key, text)",
+                    "wanted.missing.insert(key, other)",
+                ),
             ],
         );
     }

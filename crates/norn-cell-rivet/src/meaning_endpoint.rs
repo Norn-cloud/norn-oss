@@ -23,6 +23,8 @@ struct Settings {
     dims: u32,
     floor_percent: u8,
     workspaces: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default = "usual_megabytes")]
+    most_megabytes: u32,
     #[serde(default)]
     shorten: bool,
     #[serde(default)]
@@ -33,10 +35,23 @@ struct Settings {
     key_file: Option<PathBuf>,
 }
 
+const fn usual_megabytes() -> u32 {
+    256
+}
+
 #[derive(Debug)]
 pub(crate) enum NoVector {
     Refused,
     Unavailable(String),
+}
+
+impl std::fmt::Display for NoVector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused => f.write_str("it refuses every text"),
+            Self::Unavailable(why) => f.write_str(why),
+        }
+    }
 }
 
 #[doc = "`pub struct MeaningEndpoint`"]
@@ -192,6 +207,12 @@ impl MeaningEndpoint {
 
     pub(crate) const fn dims(&self) -> u32 {
         self.settings.dims
+    }
+
+    pub(crate) fn most_bytes(&self) -> usize {
+        usize::try_from(self.settings.most_megabytes)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(1_048_576)
     }
 
     pub(crate) fn floor(&self) -> i64 {
