@@ -186,7 +186,9 @@ sources = [
     "crates/norn-api/src/host/sign_ins.rs",
     "crates/norn-api/src/live/room.rs",
     "crates/norn-api/src/object_routes.rs",
+    "crates/norn-api/src/object_routes/best_page.rs",
     "crates/norn-api/src/object_routes/indexed_grid.rs",
+    "crates/norn-api/src/object_routes/plain_page.rs",
     "crates/norn-api/src/pack_registry.rs",
     "crates/norn-api/src/policy.rs",
     "crates/norn-api/src/principal.rs",
@@ -365,6 +367,7 @@ sources = [
     "crates/norn-cell/src/migration.rs",
     "crates/norn-cell/src/model.rs",
     "crates/norn-cell/src/observation_quality.rs",
+    "crates/norn-cell/src/plain_rows.rs",
     "crates/norn-cell/src/read/holders.rs",
     "crates/norn-cell/src/read/late_markings.rs",
     "crates/norn-cell/src/read/ledger.rs",
@@ -1098,6 +1101,12 @@ layer = "durable"
 unit = "crates/norn-cell/src/count_groups.rs"
 law = "recovery"
 guard = "crate::count_groups::counted_after_commit"
+
+[mediation."crates/norn-cell/src/plain_rows.rs::HostReader::plain_read -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
 
 [mediation."crates/norn-cell/src/record_proof.rs::HostReader::records_before_release -> query"]
 layer = "durable"

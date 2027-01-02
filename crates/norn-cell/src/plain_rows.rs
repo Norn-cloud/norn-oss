@@ -10,7 +10,7 @@ use norn_projections::sqlite_ddl::{
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue};
 use crate::error::CellError;
 use crate::flow_run::GridKey;
-use crate::read::{HostReader, ObjectRecord};
+use crate::read::{HostReader, ObjectRecord, batch_binding};
 use crate::system::{
     MARKING_CURRENT, MARKING_CURRENT_NONEMPTY, MARKING_OCCURRENCE, MARKING_SUBJECT,
 };
@@ -60,7 +60,8 @@ fn id_range(args: &mut Vec<SqlValue>, id: &str, ends: (Option<&str>, Option<&str
         .into_iter()
         .filter_map(|(end, side)| Some((end?, side)))
         .map(|(end, side)| format!(" AND {id} {side} ?{}", bound_at(args, end)))
-        .collect()
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 impl PlainColumn {
@@ -131,22 +132,26 @@ impl<E: SqlEngine> HostReader<'_, E> {
             object_type: object_type.to_owned(),
             table: quote_identifier(&found.table.table),
             column: quote_identifier(&column),
-            types: serde_json::to_string(&types)?,
+            types: batch_binding(&types)?,
             one_type: types.len() == 1,
             scope: scope.to_owned(),
-            places: serde_json::to_string(&places)?,
+            places: batch_binding(&places)?,
         }))
     }
 
     pub fn plain_rows_within(&self, column: &PlainColumn, most: usize) -> Result<bool, CellError> {
-        let spread = self.conn.query_optional(
-            &format!(
-                "SELECT COALESCE((SELECT max(rowid) FROM {0}) - (SELECT min(rowid) FROM {0}) + 1, 0)",
-                column.table
-            ),
-            &[],
-            |row| row.get::<i64>(0),
-        )?;
+        let spread = self
+            .plain_read(
+                column,
+                &format!(
+                    "SELECT COALESCE((SELECT max(rowid) FROM {0}) - (SELECT min(rowid) FROM {0}) + 1, 0)",
+                    column.table
+                ),
+                &[],
+            )?
+            .pop()
+            .map(|row| SqlRow(row).get::<i64>(0))
+            .transpose()?;
         Ok(spread
             .and_then(|spread| usize::try_from(spread).ok())
             .is_some_and(|spread| spread <= most))
@@ -159,6 +164,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         most: usize,
     ) -> Result<Option<BTreeSet<String>>, CellError> {
         let ids = self.plain_ids(
+            column,
             &format!(
                 r#"SELECT DISTINCT ms."id" FROM "{MARKING_CURRENT}" AS m INDEXED BY "{MARKING_CURRENT_NONEMPTY}"
                 CROSS JOIN "{MARKING_SUBJECT}" AS ms ON ms."subject" = m."subject"
@@ -190,6 +196,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let between = id_range(&mut args, r#"ms."id""#, ends);
         let most = bound_at(&mut args, whole(most));
         let ids = self.plain_ids(
+            column,
             &format!(
                 r#"SELECT DISTINCT ms."id" FROM "{MARKING_SUBJECT}" AS ms
                 WHERE ms."world" = ?1 AND ms."object_type" {} (SELECT value FROM json_each(?2)){between}
@@ -204,9 +211,31 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(ids.into_iter().collect())
     }
 
-    fn plain_ids(&self, sql: &str, args: &[SqlValue]) -> Result<Vec<String>, CellError> {
-        self.conn
-            .query(sql, args)?
+    fn plain_read(
+        &self,
+        column: &PlainColumn,
+        sql: &str,
+        args: &[SqlValue],
+    ) -> Result<Vec<Vec<SqlValue>>, CellError> {
+        let model = self.model();
+        let root = crate::history_selection::storage_root(
+            &column.object_type,
+            model.chain(&column.object_type)?,
+        );
+        let table = root.map(|root| model.table(root)).transpose()?;
+        if table.is_none_or(|table| quote_identifier(&table.table) != column.table) {
+            return Err(CellError::UnknownObjectType(column.object_type.clone()));
+        }
+        self.conn.query(sql, args)
+    }
+
+    fn plain_ids(
+        &self,
+        column: &PlainColumn,
+        sql: &str,
+        args: &[SqlValue],
+    ) -> Result<Vec<String>, CellError> {
+        self.plain_read(column, sql, args)?
             .into_iter()
             .map(|row| SqlRow(row).get(0))
             .collect()
@@ -243,6 +272,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let skipped = bound_at(&mut args, whole(window.get().saturating_sub(1)));
         let border = self
             .plain_ids(
+                column,
                 &format!(
                     "SELECT {id} FROM {table} WHERE {} = ?1{beyond} ORDER BY {id} LIMIT 1 OFFSET ?{skipped}",
                     quote_identifier(WORLD_COLUMN),
@@ -270,9 +300,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let (within, mut args) = column.rows(world);
         let equal = value.bind(&mut args);
         let between = id_range(&mut args, &id, (after, until.as_deref()));
-        let set_aside = bound_at(&mut args, serde_json::to_string(&aside)?);
+        let set_aside = bound_at(&mut args, batch_binding(&aside)?);
         let limit = bound_at(&mut args, whole(most.get()));
         let mut ids = self.plain_ids(
+            column,
             &format!(
                 "SELECT {id} FROM {table} WHERE {within}{between} AND CASE WHEN {id} NOT IN (SELECT value FROM json_each(?{set_aside})) THEN {compared} = {equal} END ORDER BY {id} LIMIT ?{limit}"
             ),
@@ -309,10 +340,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
             ..
         } = column;
         let (within, mut args) = column.rows(world);
-        let set_aside = bound_at(&mut args, serde_json::to_string(marked)?);
+        let set_aside = bound_at(&mut args, batch_binding(marked)?);
         let (present, absent) = match order.declared {
             Some(declared) => {
-                let declared = bound_at(&mut args, serde_json::to_string(declared)?);
+                let declared = bound_at(&mut args, batch_binding(&declared)?);
                 let values = format!("(SELECT value FROM json_each(?{declared}))");
                 (
                     format!("{compared} IN {values}"),
@@ -349,6 +380,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             });
             let limit = bound_at(&mut args, whole(most));
             ids = self.plain_ids(
+                column,
                 &format!(
                     "{from} AND {present}{seek} ORDER BY {compared} {direction}, {id} LIMIT ?{limit}"
                 ),
@@ -360,6 +392,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             let beyond = id_range(&mut args, &id, (tail, None));
             let limit = bound_at(&mut args, whole(most.saturating_sub(present)));
             ids.extend(self.plain_ids(
+                column,
                 &format!("{from} AND {absent}{beyond} ORDER BY {id} LIMIT ?{limit}"),
                 &args,
             )?);
