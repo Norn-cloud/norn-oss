@@ -299,11 +299,12 @@ fn shown(cell: &Cell, principal: &str, granted: bool) -> Option<BTreeMap<String,
     let authority = cell.owner().issue_caller_authority(AuthorityGrants {
         principal: principal.to_owned(),
         clearance,
+        reveals,
         roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
         declassifications: BTreeSet::new(),
     });
     cell.store()
-        .read(&authority, &reveals)
+        .read(&authority)
         .object(ACTION_CALL_TYPE, CALL)
         .expect("read")
         .map(|found| {

@@ -139,20 +139,24 @@ fn expect_governed_rows(view: &GovernedReadView<'_>, expected: &[&str]) -> VoprR
 }
 
 fn auth(s: &HostStore, critical: bool) -> CallerAuthority {
-    let clearance = if critical {
-        ClassificationLabel::new(
-            ClassificationLevel::Critical,
-            ["restricted.secret".to_owned()],
-            true,
+    let (clearance, reveals) = if critical {
+        (
+            ClassificationLabel::new(
+                ClassificationLevel::Critical,
+                ["restricted.secret".to_owned()],
+                true,
+            ),
+            vec!["restricted.secret".to_owned()],
         )
     } else {
-        ClassificationLabel::default()
+        (ClassificationLabel::default(), Vec::new())
     };
     let scope = BTreeSet::from([SCOPE.to_owned()]);
     let roles = BTreeMap::from([(DisclosureRole::Read, scope)]);
     s.issue_caller_authority(AuthorityGrants {
         principal: "caller".to_owned(),
         clearance,
+        reveals,
         roles,
         declassifications: BTreeSet::new(),
     })
@@ -349,7 +353,7 @@ impl Run<'_> {
             ..Batch::empty()
         }))?;
         let low = auth(cell.owner(), false);
-        let view = cell.store().read(&low, &[]);
+        let view = cell.store().read(&low);
         let row = ok(view.object(IFC_OBJECT, "r1"))?.ok_or_else(|| "visible".to_owned())?;
         req("redacted", !row.row().fields().contains_key("secret"))?;
         eq(
@@ -358,8 +362,7 @@ impl Run<'_> {
             &Ok(None),
         )?;
         let high = auth(cell.owner(), true);
-        let secret = ["restricted.secret".to_owned()];
-        let high_view = cell.store().read(&high, &secret);
+        let high_view = cell.store().read(&high);
         let hrow = ok(high_view.object(IFC_OBJECT, "r1"))?.ok_or_else(|| "high".to_owned())?;
         req(
             "high sees secret",
@@ -381,12 +384,13 @@ impl Run<'_> {
         let bad = cell.owner().issue_caller_authority(AuthorityGrants {
             principal: "none".into(),
             clearance: ClassificationLabel::default(),
+            reveals: Vec::new(),
             roles: BTreeMap::new(),
             declassifications: BTreeSet::new(),
         });
         eq(
             "unauth",
-            &cell.store().read(&bad, &[]).object(IFC_OBJECT, "r1"),
+            &cell.store().read(&bad).object(IFC_OBJECT, "r1"),
             &Err(DisclosureError::Unavailable),
         )?;
         bump(&mut self.c.disclosure_refusals);

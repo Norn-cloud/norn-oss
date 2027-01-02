@@ -182,6 +182,7 @@ fn authority(store: &HostStore) -> CallerAuthority {
     store.issue_caller_authority(AuthorityGrants {
         principal: "search".to_owned(),
         clearance: ClassificationLabel::default(),
+        reveals: Vec::new(),
         roles: BTreeMap::from([(
             DisclosureRole::Read,
             std::iter::once(SCOPE.to_owned()).collect(),

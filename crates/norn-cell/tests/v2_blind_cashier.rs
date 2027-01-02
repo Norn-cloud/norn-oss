@@ -88,10 +88,11 @@ fn a_filtered_query_gives_the_listed_rows_that_match() -> Result<(), Box<dyn std
         let reader = cell.owner().issue_caller_authority(AuthorityGrants {
             principal: "reader".to_owned(),
             clearance,
+            reveals,
             roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
             declassifications: BTreeSet::new(),
         });
-        let view = cell.store().read(&reader, &reveals);
+        let view = cell.store().read(&reader);
         let listed = view.list(SHIFT, None, 10)?;
         assert_eq!(listed.len(), 1);
         for name in [
@@ -107,6 +108,265 @@ fn a_filtered_query_gives_the_listed_rows_that_match() -> Result<(), Box<dyn std
                 want.retain(|row| row.fields().get(name).map(DisclosedField::value) == Some(value));
                 assert_eq!(view.query(SHIFT, &filter, None, 10)?, want, "{filter:?}");
             }
+        }
+        Ok(())
+    })
+}
+
+fn sealed_hierarchy_cell(
+    path: &std::path::Path,
+) -> Result<(Cell, Vec<norn_ir::MarkingIr>), Box<dyn std::error::Error>> {
+    let markings: Vec<norn_ir::MarkingIr> = from_value(json!([
+        {"id": "yard", "label": "Yard", "severity": "high", "category": "untrusted", "mask": {"kind": "redacted"}},
+        {"id": "yard.c", "label": "Yard Child", "severity": "low", "category": "restricted", "mask": {"kind": "redacted"}},
+        {"id": "pii", "label": "PII", "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}},
+        {"id": "pii.ssn", "label": "SSN", "severity": "low", "category": "restricted", "mask": {"kind": "redacted"}}
+    ]))?;
+    let types_json = json!([
+        {
+            "name": "vault.Safe",
+            "identity": [{"name": "pk", "properties": ["code"]}],
+            "properties": [
+                {"id": "code", "type": {"kind": "text"}},
+                {"id": "public", "type": {"kind": "text"}},
+                {"id": "yard_val", "type": {"kind": "text"}, "markings": ["yard"]},
+                {"id": "yard_child_val", "type": {"kind": "text"}, "markings": ["yard.c"]},
+                {"id": "pii_val", "type": {"kind": "text"}, "markings": ["pii"]},
+                {"id": "pii_ssn_val", "type": {"kind": "text"}, "markings": ["pii.ssn"]}
+            ]
+        },
+        {
+            "name": "vault.ChildBox",
+            "markings": ["yard.c"],
+            "identity": [{"name": "pk", "properties": ["code"]}],
+            "properties": [
+                {"id": "code", "type": {"kind": "text"}},
+                {"id": "amount", "type": {"kind": "integer"}}
+            ]
+        },
+        {
+            "name": "vault.SsnBox",
+            "markings": ["pii.ssn"],
+            "identity": [{"name": "pk", "properties": ["code"]}],
+            "properties": [
+                {"id": "code", "type": {"kind": "text"}},
+                {"id": "amount", "type": {"kind": "integer"}}
+            ]
+        },
+        {
+            "name": "vault.OpenBox",
+            "identity": [{"name": "pk", "properties": ["code"]}],
+            "properties": [
+                {"id": "code", "type": {"kind": "text"}},
+                {"id": "amount", "type": {"kind": "integer"}}
+            ]
+        }
+    ]);
+    let defs: Vec<ObjectTypeDef> = from_value(types_json)?;
+    let env = |id: &str, payload: Value| {
+        json!({
+            "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "vault",
+            "name": id, "version": "1.0.0", "lifecycle": "active",
+            "scope": {"orgId": "example", "environmentId": "dev"}, "dependencies": [],
+            "provenance": {"source": "system"}, "payload": payload
+        })
+    };
+    let mut artifacts = vec![env(
+        "vault.markings.entity",
+        json!({"entityVersion": "2.0", "markings": &markings}),
+    )];
+    for def in &defs {
+        artifacts.push(env(
+            &format!("{}.entity", def.name.as_str()),
+            json!({"entityVersion": "2.0", "objectType": def}),
+        ));
+    }
+    let canonical =
+        String::from_utf8(RuntimeValue::from_json(json!(artifacts))?.canonical_json()?)?;
+    let model = Model::from_definitions(&defs, &[])?;
+    let options = StoreOptions {
+        checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes([9_u8; 32])),
+        ..StoreOptions::default()
+    };
+    let mut store = HostStore::open(path, model.clone(), options)?;
+    store.bind("scope", SCOPE)?;
+    store.install_definitions(
+        model,
+        install_input(canonical, "sealed-reveals-ext".to_owned(), json!({}), 1),
+        Some(0),
+        SCOPE,
+    )?;
+    store.commit(&writes_batch(
+        SCOPE,
+        2,
+        vec![
+            put_row(
+                "vault.Safe",
+                "v1",
+                from_value(json!({
+                    "code": "v1", "public": "open", "yard_val": "y",
+                    "yard_child_val": "yc", "pii_val": "p", "pii_ssn_val": "ps"
+                }))?,
+            ),
+            put_row(
+                "vault.ChildBox",
+                "c1",
+                from_value(json!({"code": "c1", "amount": 10}))?,
+            ),
+            put_row(
+                "vault.SsnBox",
+                "s1",
+                from_value(json!({"code": "s1", "amount": 20}))?,
+            ),
+            put_row(
+                "vault.OpenBox",
+                "o1",
+                from_value(json!({"code": "o1", "amount": 30}))?,
+            ),
+        ],
+    ))?;
+    let zero = || std::time::Duration::ZERO;
+    let plan = |object_type: &str| norn_cell::TallyPlan {
+        object_type: object_type.to_owned(),
+        keys: BTreeSet::new(),
+        sums: BTreeMap::from([("amount".to_owned(), None)]),
+        marked: BTreeSet::from(["amount".to_owned()]),
+    };
+    let active = store.read().active_definitions_identity()?;
+    store.plan_tallies(
+        active.as_ref(),
+        vec![
+            plan("vault.ChildBox"),
+            plan("vault.SsnBox"),
+            plan("vault.OpenBox"),
+        ],
+    )?;
+    while matches!(
+        store.prove_next_records(3, &zero)?,
+        norn_cell::Portion::Counting | norn_cell::Portion::Last(norn_cell::ProofStep::Counted)
+    ) {}
+    Ok((SqliteCell::new(store, SCOPE, |_| ())?, markings))
+}
+
+#[test]
+fn sealed_authority_reveals_cannot_be_widened() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let (cell, markings) = sealed_hierarchy_cell(&dir.path().join("sealed.sqlite"))?;
+    let by_id: BTreeMap<&str, &norn_ir::MarkingIr> =
+        markings.iter().map(|m| (m.id.as_str(), m)).collect();
+    assert!(
+        ClassificationLabel::from_marking(by_id["yard.c"])
+            .flows_to(&ClassificationLabel::from_marking(by_id["yard"]))
+    );
+    assert!(
+        ClassificationLabel::from_marking(by_id["pii.ssn"])
+            .flows_to(&ClassificationLabel::from_marking(by_id["pii"]))
+    );
+    let owner = cell.owner();
+    let child_rec = owner
+        .read()
+        .object(norn_cell::MAIN_WORLD, "vault.ChildBox", "c1")?
+        .ok_or("child")?;
+    let ssn_rec = owner
+        .read()
+        .object(norn_cell::MAIN_WORLD, "vault.SsnBox", "s1")?
+        .ok_or("ssn")?;
+    let open_rec = owner
+        .read()
+        .object(norn_cell::MAIN_WORLD, "vault.OpenBox", "o1")?
+        .ok_or("open")?;
+    let boxes = [
+        ("vault.ChildBox", "c1", &child_rec, Some("yard.c")),
+        ("vault.SsnBox", "s1", &ssn_rec, Some("pii.ssn")),
+        ("vault.OpenBox", "o1", &open_rec, None),
+    ];
+    let sealed_sets: [&[&str]; 7] = [
+        &[],
+        &["yard"],
+        &["pii"],
+        &["yard", "pii"],
+        &["yard", "yard.c"],
+        &["pii", "pii.ssn"],
+        &["yard", "yard.c", "pii", "pii.ssn"],
+    ];
+    let passed_sets: [&[&str]; 6] = [
+        &[],
+        &["yard"],
+        &["yard.c"],
+        &["pii.ssn"],
+        &["yard.c", "pii.ssn"],
+        &["yard", "yard.c", "pii", "pii.ssn"],
+    ];
+    let plan = |object_type: &str| norn_cell::TallyPlan {
+        object_type: object_type.to_owned(),
+        keys: BTreeSet::new(),
+        sums: BTreeMap::from([("amount".to_owned(), None)]),
+        marked: BTreeSet::from(["amount".to_owned()]),
+    };
+    let cases = sealed_sets
+        .into_iter()
+        .flat_map(|sealed| passed_sets.into_iter().map(move |passed| (sealed, passed)));
+    check_oracle(cases, |(sealed, passed)| {
+        let clearance = sealed
+            .iter()
+            .map(|id| ClassificationLabel::from_marking(by_id[id]))
+            .fold(ClassificationLabel::default(), |all, one| all.join(&one));
+        let sealed_vec: Vec<String> = sealed.iter().map(|id| (*id).to_owned()).collect();
+        let passed_vec: Vec<String> = passed.iter().map(|id| (*id).to_owned()).collect();
+        let authority = owner.issue_caller_authority(AuthorityGrants {
+            principal: "reader".to_owned(),
+            clearance,
+            reveals: sealed_vec.clone(),
+            roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
+            declassifications: BTreeSet::new(),
+        });
+        assert_eq!(authority.reveals(), sealed_vec.as_slice());
+        let view = cell.store().read(&authority);
+        let safe = view.object("vault.Safe", "v1")?.ok_or("safe")?;
+        let shown: BTreeSet<&str> = safe.row().fields().keys().map(String::as_str).collect();
+        let mut want = BTreeSet::from(["code", "public"]);
+        for (field, mark, val) in [
+            ("yard_val", "yard", "y"),
+            ("yard_child_val", "yard.c", "yc"),
+            ("pii_val", "pii", "p"),
+            ("pii_ssn_val", "pii.ssn", "ps"),
+        ] {
+            if sealed.contains(&mark) {
+                want.insert(field);
+            }
+            let filter = BTreeMap::from([(field.to_owned(), RuntimeValue::from(val))]);
+            assert_eq!(
+                view.query("vault.Safe", &filter, None, 10)?.len(),
+                usize::from(sealed.contains(&mark))
+            );
+        }
+        assert_eq!(shown, want, "sealed={sealed:?}");
+        for &(ty, id, rec, req_mark) in &boxes {
+            let sealed_ok = req_mark.is_none_or(|m| sealed.contains(&m));
+            let conj_ok = req_mark.is_none_or(|m| sealed.contains(&m) && passed.contains(&m));
+            assert_eq!(view.object(ty, id)?.is_some(), sealed_ok);
+            assert_eq!(view.may_count(ty, id, 1)?, sealed_ok);
+            assert_eq!(view.list(ty, None, 10)?.len(), usize::from(sealed_ok));
+            let classified = owner.classified_for_read(&authority, &passed_vec, &[rec])?;
+            assert_eq!(
+                classified
+                    .first()
+                    .is_some_and(|item| item.markings.is_some()),
+                conj_ok
+            );
+            let total = owner.kept_total(&authority, &passed_vec, ty, |_, _| (true, true))?;
+            assert_eq!(
+                total,
+                norn_cell::disclosure::TotalState::Counted(norn_cell::disclosure::KeptTotal {
+                    listed: u64::from(conj_ok),
+                    held: 0,
+                    marked: conj_ok && req_mark.is_some(),
+                })
+            );
+            let tally = owner
+                .permitted_tally(&authority, &passed_vec, &plan(ty), |_, _| (true, true))?
+                .ok_or("tally")?;
+            assert_eq!(tally.rows().len(), usize::from(conj_ok));
         }
         Ok(())
     })
@@ -236,10 +496,10 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     assert!(cell.supports_v2_commit());
 
     let roles = BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]);
-    let grants = AuthorityGrants { principal: "cashier".into(), clearance: ClassificationLabel::default(), roles, declassifications: BTreeSet::new() };
+    let grants = AuthorityGrants { principal: "cashier".into(), clearance: ClassificationLabel::default(), reveals: Vec::new(), roles, declassifications: BTreeSet::new() };
     let cashier = cell.owner().issue_caller_authority(grants);
     let seen = |cell: &Cell| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let shown = cell.store().read(&cashier, &[]).object(SHIFT, "s1")?.ok_or("shift")?;
+        let shown = cell.store().read(&cashier).object(SHIFT, "s1")?.ok_or("shift")?;
         Ok(shown.row().fields().keys().cloned().collect())
     };
     let before = seen(&cell)?;

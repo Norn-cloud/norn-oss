@@ -34,10 +34,12 @@ fn issue_authority<E: SqlEngine>(
     principal: &str,
     role: DisclosureRole,
     clearance: ClassificationLabel,
+    reveals: Vec<String>,
 ) -> CallerAuthority {
     store.issue_caller_authority(AuthorityGrants {
         principal: principal.to_owned(),
         clearance,
+        reveals,
         roles: BTreeMap::from([(role, BTreeSet::from([scope_key.to_owned()]))]),
         declassifications: BTreeSet::new(),
     })
@@ -67,9 +69,16 @@ pub(crate) fn kept_total<E: SqlEngine>(
         return Err(crate::authz::read_denied());
     }
     let (clearance, reveals) = actor_clearance(host, actor, catalog, None);
-    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    let authority = issue_authority(
+        store,
+        &scope_key,
+        actor,
+        DisclosureRole::Read,
+        clearance,
+        reveals,
+    );
     store
-        .kept_total(&authority, &reveals, object_type, reads)
+        .kept_total(&authority, authority.reveals(), object_type, reads)
         .map_err(disclosure_refusal)
 }
 
@@ -87,9 +96,16 @@ pub(crate) fn permitted_tally<E: SqlEngine>(
         return Err(crate::authz::read_denied());
     }
     let (clearance, reveals) = actor_clearance(host, actor, catalog, granted);
-    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    let authority = issue_authority(
+        store,
+        &scope_key,
+        actor,
+        DisclosureRole::Read,
+        clearance,
+        reveals,
+    );
     store
-        .permitted_tally(&authority, &reveals, plan, reads)
+        .permitted_tally(&authority, authority.reveals(), plan, reads)
         .map_err(disclosure_refusal)
 }
 
@@ -111,9 +127,16 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
         return Ok(Vec::new());
     }
     let (clearance, reveals) = actor_clearance(host, actor, catalog, ceiling);
-    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    let authority = issue_authority(
+        store,
+        &scope_key,
+        actor,
+        DisclosureRole::Read,
+        clearance,
+        reveals,
+    );
     let checks = store
-        .classified_for_read(&authority, &reveals, records)
+        .classified_for_read(&authority, authority.reveals(), records)
         .map_err(disclosure_refusal)?;
     Ok(checks
         .into_iter()
@@ -144,6 +167,7 @@ pub(crate) fn search_changes<E: SqlEngine>(
         "norn.search-index",
         DisclosureRole::Read,
         ClassificationLabel::default(),
+        Vec::new(),
     );
     store
         .search_changes(

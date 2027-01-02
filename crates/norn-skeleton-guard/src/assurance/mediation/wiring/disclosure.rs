@@ -116,9 +116,16 @@ pub(super) fn keyed_occurrences(file: &syn::File) -> bool {
         return Ok(Vec::new());
     }
     let (clearance, reveals) = actor_clearance(host, actor, catalog, ceiling);
-    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    let authority = issue_authority(
+        store,
+        &scope_key,
+        actor,
+        DisclosureRole::Read,
+        clearance,
+        reveals,
+    );
     let checks = store
-        .classified_for_read(&authority, &reveals, records)
+        .classified_for_read(&authority, authority.reveals(), records)
         .map_err(disclosure_refusal)?;
         Ok(checks.into_iter().map(|check| {
             let record = check.record;
@@ -134,6 +141,264 @@ pub(super) fn keyed_occurrences(file: &syn::File) -> bool {
             }
         }).collect())
     }",
+    )
+}
+
+fn cell_read_sealed(file: &syn::File) -> bool {
+    let mut found = None;
+    for item in &file.items {
+        let syn::Item::Impl(item) = item else {
+            continue;
+        };
+        if item.trait_.is_some()
+            || !matches!(
+                item.self_ty.as_ref(),
+                syn::Type::Path(ty)
+                    if ty.qself.is_none()
+                        && ty.path.segments.last().is_some_and(|seg| seg.ident == "CellStore")
+            )
+        {
+            continue;
+        }
+        for member in &item.items {
+            if let syn::ImplItem::Fn(method) = member
+                && method.sig.ident == "read"
+            {
+                if found.is_some() {
+                    return false;
+                }
+                found = Some(method);
+            }
+        }
+    }
+    let Some(method) = found else {
+        return false;
+    };
+    let mut inputs = method.sig.inputs.iter();
+    let receiver_ok = matches!(
+        inputs.next(),
+        Some(syn::FnArg::Receiver(r)) if r.reference.is_some() && r.mutability.is_none()
+    );
+    let authority_ok = matches!(
+        inputs.next(),
+        Some(syn::FnArg::Typed(arg))
+            if matches!(arg.pat.as_ref(), syn::Pat::Ident(ident) if ident.ident == "authority")
+    );
+    receiver_ok
+        && authority_ok
+        && inputs.next().is_none()
+        && same_body(
+            file,
+            "read",
+            "{ GovernedReadView { store: self.0, authority, } }",
+        )
+}
+
+fn kept_total_projection(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "kept_total",
+        r#"{
+        authority
+            .check(self, DisclosureRole::Read)
+            .map_err(|DisclosureError::Unavailable| {
+                CellError::ComputeRefused("disclosure.unavailable")
+            })?;
+        self.conn.read_snapshot(|| {
+            let groups = match self.kept_groups(object_type)? {
+                KeptGroups::Ready(groups) => groups,
+                KeptGroups::Counting => return Ok(TotalState::Counting),
+                KeptGroups::NotKept => return Ok(TotalState::NotKept),
+            };
+            let reader = self.read();
+            let held = reader.quarantined_object_types(object_type)?;
+            let catalog = catalog(self, &reader)?;
+            let projection = Projection {
+                reader,
+                catalog,
+                authority,
+                reveals,
+                role: DisclosureRole::Read,
+            };
+            let mut decided = Vec::with_capacity(groups.len());
+            let mut marked = false;
+            for (group, records) in groups {
+                let (counted, values) = reads(&group.object_type, &group.scope);
+                let known = projection.permits_group(&group)?;
+                let held = held.contains(&group.object_type);
+                let (listed, held) = (known && counted && !held, known && values && held);
+                marked |= (listed || held) && !group.markings.is_empty();
+                decided.push((records, listed, held));
+            }
+            let total = |permitted: fn(&(u64, bool, bool)) -> bool| {
+                crate::kept_count::permitted_records(
+                    decided.iter().map(|group| (group.0, permitted(group))),
+                )
+            };
+            let totals = total(|group| group.1).zip(total(|group| group.2));
+            let Some((listed, held)) = totals else {
+                return Ok(TotalState::NotKept);
+            };
+            Ok(TotalState::Counted(KeptTotal {
+                listed,
+                held,
+                marked,
+            }))
+        })
+    }"#,
+    ) && same_body(
+        file,
+        "permits_group",
+        r"{
+        let record = ObjectRecord {
+            object_type: group.object_type.clone(),
+            id: String::new(),
+            scope: group.scope.clone(),
+            version: 0,
+            values: BTreeMap::new(),
+        };
+        let markings = self
+            .reader
+            .identity_properties(&group.object_type)?
+            .into_iter()
+            .map(|property| (property, Vec::new()))
+            .collect();
+        self.permits_identity(&ClassifiedRecord {
+            record: &record,
+            held: false,
+            markings: Some(markings),
+            occurrence: group.markings.clone(),
+        })
+    }",
+    )
+}
+
+fn governed_view_projection(file: &syn::File) -> bool {
+    cell_read_sealed(file)
+        && same_body(file, "reveals", "{ &self.grants.reveals }")
+        && same_body(
+            file,
+            "object",
+            r"{
+        self.authority.check(self.store, DisclosureRole::Read)?;
+        Ok(self.store.conn.read_snapshot(|| {
+            let reader = self.store.read();
+            let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
+                return Ok(None);
+            };
+            let cat = catalog(self.store, &reader)?;
+            let projection = Projection {
+                reader,
+                catalog: cat,
+                authority: self.authority,
+                role: DisclosureRole::Read,
+                reveals: &self.authority.grants.reveals,
+            };
+            let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
+            let [check] = checks.as_slice() else {
+                return Ok(None);
+            };
+            Ok(projection
+                .project_classified(check, &BTreeMap::new())?
+                .map(DisclosedObject))
+        })?)
+    }",
+        )
+        && same_body(
+            file,
+            "may_count",
+            r"{
+        self.authority.check(self.store, DisclosureRole::Read)?;
+        Ok(self.store.conn.read_snapshot(|| {
+            let reader = self.store.read();
+            let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
+                return Ok(false);
+            };
+            if row.version != version { return Ok(false); }
+            let cat = catalog(self.store, &reader)?;
+            let projection = Projection {
+                reader, catalog: cat, authority: self.authority, role: DisclosureRole::Read, reveals: &self.authority.grants.reveals,
+            };
+            let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
+            let [check] = checks.as_slice() else { return Ok(false); };
+            Ok(!check.held && projection.permits_identity(check)?)
+        })?)
+    }",
+        )
+        && same_body(
+            file,
+            "select",
+            r"{
+        self.authority.check(self.store, role)?;
+        Ok(self.store.conn.read_snapshot(|| {
+            let reader = self.store.read();
+            let cat = catalog(self.store, &reader)?;
+            Projection {
+                reader,
+                catalog: cat,
+                authority: self.authority,
+                role,
+                reveals: &self.authority.grants.reveals,
+            }
+            .project_page(object_type, filter, after, limit)
+        })?)
+    }",
+        )
+}
+
+fn tallied_projection(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "permitted_tally",
+        r#"{
+        authority
+            .check(self, DisclosureRole::Read)
+            .map_err(|DisclosureError::Unavailable| {
+                CellError::ComputeRefused("disclosure.unavailable")
+            })?;
+        self.conn.read_snapshot(|| {
+            let Some(kept) = self.kept_tally(plan)? else {
+                return Ok(None);
+            };
+            let reader = self.read();
+            let held = reader.quarantined_object_types(&plan.object_type)?;
+            let catalog = catalog(self, &reader)?;
+            let projection = Projection {
+                reader,
+                catalog,
+                authority,
+                reveals,
+                role: DisclosureRole::Read,
+            };
+            let (mut rows, mut lists) = (Vec::new(), Lists::new(plan));
+            for (group, buckets) in kept.groups() {
+                if reads(&group.object_type, &group.scope) != (true, true)
+                    || held.contains(&group.object_type)
+                    || !projection.permits_group(group)?
+                {
+                    continue;
+                }
+                let Some(buckets) = buckets else {
+                    return Ok(None);
+                };
+                let Some(shown) = buckets.copied_to(&mut lists)? else {
+                    return Ok(None);
+                };
+                rows.extend(shown.into_iter().map(|bucket| {
+                    let markings = ReadMarkings {
+                        fields: bucket.markings.clone(),
+                        deciding: group.markings.clone(),
+                    };
+                    (bucket.values.clone(), markings)
+                }));
+            }
+            Ok(Some(PermittedTally {
+                rows,
+                lists,
+                examined: kept.examined,
+            }))
+        })
+    }"#,
     )
 }
 
@@ -164,10 +429,11 @@ fn classified_projection(file: &syn::File) -> bool {
             }).collect::<Result<Vec<_>, CellError>>()
         })
     }"#,
-    ) && same_body(
-        file,
-        "deciding_markings",
-        r"{
+    ) && kept_total_projection(file)
+        && same_body(
+            file,
+            "deciding_markings",
+            r"{
         let rec = check.record;
         let Some(markings) = check.markings.as_ref() else { return Ok(None); };
         let mut deciding = check.occurrence.clone();
@@ -180,41 +446,24 @@ fn classified_projection(file: &syn::File) -> bool {
         }
         Ok(Some(deciding))
     }",
-    ) && same_body(
-        file,
-        "permitted_markings",
-        r"{
+        )
+        && same_body(
+            file,
+            "permitted_markings",
+            r"{
         if !self.authority.permits_scope(self.role, &check.record.scope) { return Ok(None); }
         Ok(self.deciding_markings(check)?
             .filter(|deciding| self.permits(deciding.iter().map(String::as_str))))
     }",
-    ) && same_body(
-        file,
-        "permits_identity",
-        "{ Ok(self.permitted_markings(check)?.is_some()) }",
-    ) && same_body(file, "by_field", "{ &self.fields }")
-        && same_body(file, "deciding", "{ &self.deciding }")
+        )
         && same_body(
             file,
-            "may_count",
-            r"{
-        self.authority.check(self.store, DisclosureRole::Read)?;
-        Ok(self.store.conn.read_snapshot(|| {
-            let reader = self.store.read();
-            let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
-                return Ok(false);
-            };
-            if row.version != version { return Ok(false); }
-            let cat = catalog(self.store, &reader)?;
-            let projection = Projection {
-                reader, catalog: cat, authority: self.authority, role: DisclosureRole::Read, reveals: self.reveals,
-            };
-            let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
-            let [check] = checks.as_slice() else { return Ok(false); };
-            Ok(!check.held && projection.permits_identity(check)?)
-        })?)
-    }",
+            "permits_identity",
+            "{ Ok(self.permitted_markings(check)?.is_some()) }",
         )
+        && same_body(file, "by_field", "{ &self.fields }")
+        && same_body(file, "deciding", "{ &self.deciding }")
+        && governed_view_projection(file)
         && projected_row(file)
 }
 
@@ -458,7 +707,9 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "withheld results must carry only identity while projected results bind identity, values and markings",
         );
     }
-    if !classified_projection(&parse(root, "crates/norn-cell/src/disclosure/mod.rs")?) {
+    if !classified_projection(&parse(root, "crates/norn-cell/src/disclosure/mod.rs")?)
+        || !tallied_projection(&parse(root, "crates/norn-cell/src/disclosure/tally.rs")?)
+    {
         fail(
             findings,
             "classified cell projection",
@@ -618,8 +869,16 @@ mod tests {
             ),
             ("actor, catalog, ceiling)", "actor, catalog, None)"),
             (
-                "classified_for_read(&authority, &reveals, records)",
-                "classified_for_read(&prior, &reveals, records)",
+                "classified_for_read(&authority, authority.reveals(), records)",
+                "classified_for_read(&prior, authority.reveals(), records)",
+            ),
+            (
+                "classified_for_read(&authority, authority.reveals(), records)",
+                "classified_for_read(&authority, &[], records)",
+            ),
+            (
+                "        clearance,\n        reveals,\n    );\n    let checks",
+                "        clearance,\n        Vec::new(),\n    );\n    let checks",
             ),
             ("version: record.version", "version: prior.version"),
             ("held: check.held", "held: false"),
@@ -705,6 +964,108 @@ mod tests {
             let mutant = source.replace(old, new);
             assert_ne!(source, mutant, "{old}");
             assert!(!matches(&mutant), "{old}");
+        }
+    }
+
+    #[test]
+    fn governed_cell_read_paths_seal_authority_and_reveals() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/disclosure/mod.rs");
+        let matches = |s: &str| super::classified_projection(&parsed(s));
+        assert!(matches(source));
+        let mutate_fn = |marker: &str, old: &str, new: &str| {
+            let start = source.find(marker).unwrap();
+            let (function, _) = source
+                .get(start..)
+                .unwrap()
+                .split_once("\n    }\n")
+                .unwrap();
+            let mutant = function.replacen(old, new, 1);
+            assert_ne!(function, mutant, "{marker}: {old}");
+            source.replacen(function, &mutant, 1)
+        };
+        for (marker, old, new) in [
+            (
+                "pub fn kept_total(",
+                "check(self, DisclosureRole::Read)",
+                "check(self, DisclosureRole::Declassify)",
+            ),
+            (
+                "pub fn kept_total(",
+                "authority,\n                reveals,",
+                "authority,\n                reveals: &[],",
+            ),
+            (
+                "pub fn kept_total(",
+                "projection.permits_group(&group)?",
+                "true",
+            ),
+            (
+                "pub fn classified_for_read<'r>(",
+                "authority,\n                reveals,",
+                "authority,\n                reveals: &[],",
+            ),
+            (
+                "pub fn reveals(&self) -> &[String]",
+                "&self.grants.reveals",
+                "&[]",
+            ),
+            (
+                "pub const fn read<'a>(&self, authority: &'a CallerAuthority)",
+                "authority: &'a CallerAuthority",
+                "authority: &'a CallerAuthority, _reveals: &'a [String]",
+            ),
+            (
+                "pub fn object(",
+                "self.authority.check(self.store, DisclosureRole::Read)?;",
+                "",
+            ),
+            (
+                "pub fn object(",
+                "reveals: &self.authority.grants.reveals,",
+                "reveals: &[],",
+            ),
+            (
+                "pub fn may_count(",
+                "reveals: &self.authority.grants.reveals,",
+                "reveals: &[],",
+            ),
+            ("fn select(", "self.authority.check(self.store, role)?;", ""),
+            (
+                "fn select(",
+                "reveals: &self.authority.grants.reveals,",
+                "reveals: &[],",
+            ),
+            (
+                "fn permits_group(",
+                "occurrence: group.markings.clone(),",
+                "occurrence: BTreeSet::new(),",
+            ),
+        ] {
+            let mutant = mutate_fn(marker, old, new);
+            assert_ne!(source, mutant, "{marker}: {old}");
+            assert!(!matches(&mutant), "{marker}: {old}");
+        }
+    }
+
+    #[test]
+    fn tallied_projection_forwards_authority_and_reveals() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/disclosure/tally.rs");
+        assert!(super::tallied_projection(&parsed(source)));
+        for (old, new) in [
+            (
+                "check(self, DisclosureRole::Read)",
+                "check(self, DisclosureRole::Declassify)",
+            ),
+            (
+                "authority,\n                reveals,",
+                "authority,\n                reveals: &[],",
+            ),
+            ("!projection.permits_group(group)?", "false"),
+            ("held.contains(&group.object_type)", "false"),
+        ] {
+            let mutant = source.replace(old, new);
+            assert_ne!(source, mutant, "{old}");
+            assert!(!super::tallied_projection(&parsed(&mutant)), "{old}");
         }
     }
 

@@ -48,6 +48,7 @@ disclosure_types! {
     }
     pub struct AuthorityGrants {
         pub principal: String, pub clearance: ClassificationLabel,
+        pub reveals: Vec<String>,
         pub roles: BTreeMap<DisclosureRole, BTreeSet<String>>,
         pub declassifications: BTreeSet<DeclassificationGrant>,
     }
@@ -68,7 +69,7 @@ disclosure_types! {
     pub enum TotalState { Counted(KeptTotal), Counting, NotKept }
     #[derive(Debug, Clone)]
     pub(crate) struct CachedCatalog { identity: Option<(u64, String)>, external_version: u64, catalog: Arc<MarkingCatalog> }
-    pub struct GovernedReadView<'a, E: SqlEngine = DefaultEngine> { store: &'a HostStore<E>, authority: &'a CallerAuthority, reveals: &'a [String] }
+    pub struct GovernedReadView<'a, E: SqlEngine = DefaultEngine> { store: &'a HostStore<E>, authority: &'a CallerAuthority }
     pub struct CellStore<'a, E: SqlEngine = DefaultEngine>(&'a HostStore<E>);
     struct Projection<'a, E: SqlEngine> { reader: HostReader<'a, E>, catalog: Arc<MarkingCatalog>, authority: &'a CallerAuthority, role: DisclosureRole, reveals: &'a [String] }
 }
@@ -195,6 +196,10 @@ impl<E: SqlEngine> HostStore<E> {
 }
 
 impl CallerAuthority {
+    #[must_use]
+    pub fn reveals(&self) -> &[String] {
+        &self.grants.reveals
+    }
     fn check<E: SqlEngine>(
         &self,
         store: &HostStore<E>,
@@ -313,18 +318,13 @@ fn catalog<E: SqlEngine>(
 
 impl<'store, E: SqlEngine> CellStore<'store, E> {
     #[must_use]
-    pub const fn read<'a>(
-        &self,
-        authority: &'a CallerAuthority,
-        reveals: &'a [String],
-    ) -> GovernedReadView<'a, E>
+    pub const fn read<'a>(&self, authority: &'a CallerAuthority) -> GovernedReadView<'a, E>
     where
         'store: 'a,
     {
         GovernedReadView {
             store: self.0,
             authority,
-            reveals,
         }
     }
 }
@@ -347,7 +347,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
                 catalog: cat,
                 authority: self.authority,
                 role: DisclosureRole::Read,
-                reveals: self.reveals,
+                reveals: &self.authority.grants.reveals,
             };
             let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
             let [check] = checks.as_slice() else {
@@ -380,7 +380,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
                 catalog: cat,
                 authority: self.authority,
                 role: DisclosureRole::Read,
-                reveals: self.reveals,
+                reveals: &self.authority.grants.reveals,
             };
             let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
             let [check] = checks.as_slice() else {
@@ -432,7 +432,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
                 catalog: cat,
                 authority: self.authority,
                 role,
-                reveals: self.reveals,
+                reveals: &self.authority.grants.reveals,
             }
             .project_page(object_type, filter, after, limit)
         })?)
@@ -479,6 +479,7 @@ impl<E: SqlEngine> Projection<'_, E> {
     fn permits<'b>(&self, ids: impl IntoIterator<Item = &'b str>) -> bool {
         ids.into_iter().all(|id| {
             id != "norn.unknown-lineage"
+                && crate::review_subjects::contains_exact(&self.authority.grants.reveals, id)
                 && crate::review_subjects::contains_exact(self.reveals, id)
                 && self
                     .catalog
@@ -623,6 +624,7 @@ mod tests {
         let authority = store.issue_caller_authority(AuthorityGrants {
             principal: "alice".to_owned(),
             clearance: ClassificationLabel::default(),
+            reveals: Vec::new(),
             roles: BTreeMap::from([(
                 DisclosureRole::Read,
                 BTreeSet::from(["org_demo/dev".to_owned()]),
@@ -762,6 +764,7 @@ mod tests {
                     .filter(|(id, _)| cleared.contains(id.as_str()))
                     .map(|(_, marking)| ClassificationLabel::from_marking(marking))
                     .fold(ClassificationLabel::default(), |all, one| all.join(&one)),
+                reveals: reveals.clone(),
                 roles: BTreeMap::from([(
                     DisclosureRole::Read,
                     BTreeSet::from(["org_demo/dev".to_owned()]),
@@ -819,6 +822,308 @@ mod tests {
                 }
             }
             Ok(())
+        })
+    }
+
+    fn hierarchy_markings() -> Result<Vec<MarkingIr>, serde_json::Error> {
+        serde_json::from_value(json!([
+            {"id": "yard", "label": "Yard", "severity": "high", "category": "untrusted", "mask": {"kind": "redacted"}},
+            {"id": "yard.c", "label": "Yard Child", "severity": "low", "category": "restricted", "mask": {"kind": "redacted"}},
+            {"id": "pii", "label": "PII", "severity": "high", "category": "restricted", "mask": {"kind": "redacted"}},
+            {"id": "pii.ssn", "label": "SSN", "severity": "low", "category": "restricted", "mask": {"kind": "redacted"}}
+        ]))
+    }
+
+    fn sealed_reveals_defs() -> Result<Vec<ObjectTypeDef>, serde_json::Error> {
+        serde_json::from_value(json!([
+            {
+                "name": "demo.Vault",
+                "identity": [{"name": "pk", "properties": ["code"]}],
+                "properties": [
+                    {"id": "code", "type": {"kind": "text"}},
+                    {"id": "public", "type": {"kind": "text"}},
+                    {"id": "yard_val", "type": {"kind": "text"}, "markings": ["yard"]},
+                    {"id": "yard_child_val", "type": {"kind": "text"}, "markings": ["yard.c"]},
+                    {"id": "pii_val", "type": {"kind": "text"}, "markings": ["pii"]},
+                    {"id": "pii_ssn_val", "type": {"kind": "text"}, "markings": ["pii.ssn"]}
+                ]
+            },
+            {
+                "name": "demo.ChildBox",
+                "markings": ["yard.c"],
+                "identity": [{"name": "pk", "properties": ["code"]}],
+                "properties": [
+                    {"id": "code", "type": {"kind": "text"}},
+                    {"id": "amount", "type": {"kind": "integer"}}
+                ]
+            },
+            {
+                "name": "demo.SsnBox",
+                "markings": ["pii.ssn"],
+                "identity": [{"name": "pk", "properties": ["code"]}],
+                "properties": [
+                    {"id": "code", "type": {"kind": "text"}},
+                    {"id": "amount", "type": {"kind": "integer"}}
+                ]
+            },
+            {
+                "name": "demo.OpenBox",
+                "identity": [{"name": "pk", "properties": ["code"]}],
+                "properties": [
+                    {"id": "code", "type": {"kind": "text"}},
+                    {"id": "amount", "type": {"kind": "integer"}}
+                ]
+            }
+        ]))
+    }
+
+    fn amount_tally_plan(object_type: &str) -> crate::TallyPlan {
+        crate::TallyPlan {
+            object_type: object_type.to_owned(),
+            keys: BTreeSet::new(),
+            sums: BTreeMap::from([("amount".to_owned(), None)]),
+            marked: BTreeSet::from(["amount".to_owned()]),
+        }
+    }
+
+    fn setup_sealed_reveals_store(
+        path: &std::path::Path,
+        scope: &str,
+        markings: &[MarkingIr],
+    ) -> Result<HostStore, Box<dyn std::error::Error>> {
+        let defs = sealed_reveals_defs()?;
+        let env = |id: &str, payload: serde_json::Value| {
+            json!({
+                "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "demo", "name": id,
+                "version": "1.0.0", "lifecycle": "active",
+                "scope": {"orgId": "org_demo", "environmentId": "dev"},
+                "dependencies": [], "provenance": {"source": "system"}, "payload": payload
+            })
+        };
+        let mut artifacts = vec![env(
+            "demo.markings.entity",
+            json!({"entityVersion": "2.0", "markings": markings}),
+        )];
+        for def in &defs {
+            artifacts.push(env(
+                &format!("{}.entity", def.name.as_str()),
+                json!({"entityVersion": "2.0", "objectType": def}),
+            ));
+        }
+        let canonical =
+            String::from_utf8(RuntimeValue::from_json(json!(artifacts))?.canonical_json()?)?;
+        let model = Model::from_definitions(&defs, &[])?;
+        let options = crate::StoreOptions {
+            checkpoint_key: Some(crate::CheckpointKey::from_bytes([9_u8; 32])),
+            ..crate::StoreOptions::default()
+        };
+        let mut store = HostStore::open(path, model.clone(), options)?;
+        store.bind("scope", scope)?;
+        let install = crate::InstalledDefinitionInput {
+            canonical_set: canonical,
+            registry: Vec::new(),
+            receipt_sha256: "sealed-reveals-1".to_owned(),
+            admission_receipt: None,
+            readmission: None,
+            diff: json!({}),
+            installed_at: 1,
+            layout: None,
+        };
+        store.install_definitions(model, install, Some(0), scope)?;
+        let put = |ty: &str, id: &str, raw: serde_json::Value| {
+            Ok::<_, serde_json::Error>(crate::FactWriteRow::Put {
+                object_type: ty.to_owned(),
+                key: id.to_owned(),
+                values: serde_json::from_value(raw)?,
+            })
+        };
+        let batch = crate::CommitBatch {
+            world: crate::MAIN_WORLD.to_owned(),
+            scope: scope.to_owned(),
+            logical_time: 2,
+            writes: vec![
+                put(
+                    "demo.Vault",
+                    "v1",
+                    json!({
+                        "code": "v1",
+                        "public": "open",
+                        "yard_val": "y",
+                        "yard_child_val": "yc",
+                        "pii_val": "p",
+                        "pii_ssn_val": "ps"
+                    }),
+                )?,
+                put("demo.ChildBox", "c1", json!({"code": "c1", "amount": 10}))?,
+                put("demo.SsnBox", "s1", json!({"code": "s1", "amount": 20}))?,
+                put("demo.OpenBox", "o1", json!({"code": "o1", "amount": 30}))?,
+            ],
+            ..crate::CommitBatch::default()
+        };
+        let committed = crate::test_door::TestCommit::commit(&mut store, &batch)?;
+        assert!(matches!(committed, crate::CommitOutcome::Committed(_)));
+        while matches!(store.count_next_records(3)?, Some(crate::ProofStep::More)) {}
+        let active = store.read().active_definitions_identity()?;
+        store.plan_tallies(
+            active.as_ref(),
+            vec![
+                amount_tally_plan("demo.ChildBox"),
+                amount_tally_plan("demo.SsnBox"),
+                amount_tally_plan("demo.OpenBox"),
+            ],
+        )?;
+        while store.fill_next_tallies()? {}
+        Ok(store)
+    }
+
+    fn assert_vault_disclosure(
+        view: &super::GovernedReadView<'_>,
+        sealed: &[&str],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let vault = view.object("demo.Vault", "v1")?.ok_or("vault visible")?;
+        let shown_fields: BTreeSet<&str> =
+            vault.row().fields().keys().map(String::as_str).collect();
+        let mut want_fields = BTreeSet::from(["code", "public"]);
+        for (field, mark, expected_val) in [
+            ("yard_val", "yard", "y"),
+            ("yard_child_val", "yard.c", "yc"),
+            ("pii_val", "pii", "p"),
+            ("pii_ssn_val", "pii.ssn", "ps"),
+        ] {
+            if sealed.contains(&mark) {
+                want_fields.insert(field);
+            }
+            let filter = BTreeMap::from([(
+                field.to_owned(),
+                RuntimeValue::String(expected_val.to_owned()),
+            )]);
+            let matched = view.query("demo.Vault", &filter, None, 10)?;
+            assert_eq!(matched.len(), usize::from(sealed.contains(&mark)));
+        }
+        assert_eq!(shown_fields, want_fields, "sealed={sealed:?}");
+        Ok(())
+    }
+
+    fn assert_box_disclosure(
+        store: &HostStore,
+        authority: &super::CallerAuthority,
+        sealed: &[&str],
+        passed: &[&str],
+        boxes: &[(&str, &str, &ObjectRecord, Option<&str>)],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let view = store.caller_store().read(authority);
+        let passed_vec: Vec<String> = passed.iter().map(|id| (*id).to_owned()).collect();
+        for &(ty, id, rec, req_mark) in boxes {
+            let sealed_ok = req_mark.is_none_or(|m| sealed.contains(&m));
+            let conj_ok = req_mark.is_none_or(|m| sealed.contains(&m) && passed.contains(&m));
+            assert_eq!(view.object(ty, id)?.is_some(), sealed_ok);
+            assert_eq!(view.may_count(ty, id, 1)?, sealed_ok);
+            assert_eq!(view.list(ty, None, 10)?.len(), usize::from(sealed_ok));
+
+            let classified = store.classified_for_read(authority, &passed_vec, &[rec])?;
+            assert_eq!(
+                classified
+                    .first()
+                    .is_some_and(|item| item.markings.is_some()),
+                conj_ok,
+                "classified ty={ty} sealed={sealed:?} passed={passed:?}"
+            );
+
+            let total = store.kept_total(authority, &passed_vec, ty, |_, _| (true, true))?;
+            assert_eq!(
+                total,
+                super::TotalState::Counted(super::KeptTotal {
+                    listed: u64::from(conj_ok),
+                    held: 0,
+                    marked: conj_ok && req_mark.is_some(),
+                }),
+                "kept_total ty={ty} sealed={sealed:?} passed={passed:?}"
+            );
+
+            let tally = store
+                .permitted_tally(authority, &passed_vec, &amount_tally_plan(ty), |_, _| {
+                    (true, true)
+                })?
+                .ok_or("tally ready")?;
+            assert_eq!(
+                tally.rows().len(),
+                usize::from(conj_ok),
+                "permitted_tally ty={ty} sealed={sealed:?} passed={passed:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sealed_reveals_block_child_escalation_and_narrow_host_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scope = "org_demo/dev";
+        let markings = hierarchy_markings()?;
+        let by_id: BTreeMap<&str, &MarkingIr> =
+            markings.iter().map(|m| (m.id.as_str(), m)).collect();
+        assert!(
+            ClassificationLabel::from_marking(by_id["yard.c"])
+                .flows_to(&ClassificationLabel::from_marking(by_id["yard"]))
+        );
+        assert!(
+            ClassificationLabel::from_marking(by_id["pii.ssn"])
+                .flows_to(&ClassificationLabel::from_marking(by_id["pii"]))
+        );
+        let dir = tempfile::tempdir()?;
+        let store = setup_sealed_reveals_store(&dir.path().join("cell.sqlite"), scope, &markings)?;
+        let child_rec = store
+            .read()
+            .object(crate::MAIN_WORLD, "demo.ChildBox", "c1")?
+            .ok_or("child row")?;
+        let ssn_rec = store
+            .read()
+            .object(crate::MAIN_WORLD, "demo.SsnBox", "s1")?
+            .ok_or("ssn row")?;
+        let open_rec = store
+            .read()
+            .object(crate::MAIN_WORLD, "demo.OpenBox", "o1")?
+            .ok_or("open row")?;
+        let boxes = [
+            ("demo.ChildBox", "c1", &child_rec, Some("yard.c")),
+            ("demo.SsnBox", "s1", &ssn_rec, Some("pii.ssn")),
+            ("demo.OpenBox", "o1", &open_rec, None),
+        ];
+        let sealed_sets: [&[&str]; 7] = [
+            &[],
+            &["yard"],
+            &["pii"],
+            &["yard", "pii"],
+            &["yard", "yard.c"],
+            &["pii", "pii.ssn"],
+            &["yard", "yard.c", "pii", "pii.ssn"],
+        ];
+        let passed_sets: [&[&str]; 6] = [
+            &[],
+            &["yard"],
+            &["yard.c"],
+            &["pii.ssn"],
+            &["yard.c", "pii.ssn"],
+            &["yard", "yard.c", "pii", "pii.ssn"],
+        ];
+        let cases = sealed_sets
+            .into_iter()
+            .flat_map(|sealed| passed_sets.into_iter().map(move |passed| (sealed, passed)));
+        check_oracle(cases, |(sealed, passed)| {
+            let clearance = sealed
+                .iter()
+                .map(|id| ClassificationLabel::from_marking(by_id[id]))
+                .fold(ClassificationLabel::default(), |all, one| all.join(&one));
+            let sealed_vec: Vec<String> = sealed.iter().map(|id| (*id).to_owned()).collect();
+            let authority = store.issue_caller_authority(AuthorityGrants {
+                principal: "reader".to_owned(),
+                clearance,
+                reveals: sealed_vec.clone(),
+                roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.to_owned()]))]),
+                declassifications: BTreeSet::new(),
+            });
+            assert_eq!(authority.reveals(), sealed_vec.as_slice());
+            assert_vault_disclosure(&store.caller_store().read(&authority), sealed)?;
+            assert_box_disclosure(&store, &authority, sealed, passed, &boxes)
         })
     }
 }

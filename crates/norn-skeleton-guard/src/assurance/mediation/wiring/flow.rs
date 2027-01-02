@@ -46,9 +46,38 @@ fn clearance(file: &syn::File) -> bool {
         return Err(crate::authz::read_denied());
     }
     let (clearance, reveals) = actor_clearance(host, actor, catalog, None);
-    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    let authority = issue_authority(
+        store,
+        &scope_key,
+        actor,
+        DisclosureRole::Read,
+        clearance,
+        reveals,
+    );
     store
-        .kept_total(&authority, &reveals, object_type, reads)
+        .kept_total(&authority, authority.reveals(), object_type, reads)
+        .map_err(disclosure_refusal)
+}",
+        )
+        && same_body(
+            file,
+            "permitted_tally",
+            "{
+    let scope_key = host.scope().key();
+    if actor.trim().is_empty() || scope_key.trim().is_empty() {
+        return Err(crate::authz::read_denied());
+    }
+    let (clearance, reveals) = actor_clearance(host, actor, catalog, granted);
+    let authority = issue_authority(
+        store,
+        &scope_key,
+        actor,
+        DisclosureRole::Read,
+        clearance,
+        reveals,
+    );
+    store
+        .permitted_tally(&authority, authority.reveals(), plan, reads)
         .map_err(disclosure_refusal)
 }",
         )
@@ -59,6 +88,7 @@ fn clearance(file: &syn::File) -> bool {
             store.issue_caller_authority(AuthorityGrants {
                 principal: principal.to_owned(),
                 clearance,
+                reveals,
                 roles: BTreeMap::from([(role, BTreeSet::from([scope_key.to_owned()]))]),
                 declassifications: BTreeSet::new(),
             })
@@ -80,6 +110,7 @@ fn cell_permission(file: &syn::File) -> bool {
         r#"{
         ids.into_iter().all(|id| {
             id != "norn.unknown-lineage"
+                && crate::review_subjects::contains_exact(&self.authority.grants.reveals, id)
                 && crate::review_subjects::contains_exact(self.reveals, id)
                 && self.catalog.get(&MarkingId(id.to_owned())).is_some_and(|marking| {
                     marking.id.as_str() == id
@@ -254,12 +285,45 @@ mod tests {
             "host.reveals(\"other\", id)",
             clearance,
         );
-        for name in ["kept_total", "disclosed_batch"] {
+        rejects(
+            source,
+            "drop reveals from issue_authority",
+            "        clearance,\n        reveals,\n        roles:",
+            "        clearance,\n        reveals: Vec::new(),\n        roles:",
+            clearance,
+        );
+        rejects(
+            source,
+            "ignore granted ceiling in permitted_tally",
+            "actor_clearance(host, actor, catalog, granted)",
+            "actor_clearance(host, actor, catalog, None)",
+            clearance,
+        );
+        for name in ["kept_total", "permitted_tally", "disclosed_batch"] {
             let start = source.find(&format!("fn {name}<")).unwrap();
             let (function, _) = source.get(start..).unwrap().split_once("\n}").unwrap();
-            let mutant =
-                function.replacen("DisclosureRole::Read,", "DisclosureRole::Declassify,", 1);
-            rejects(source, name, function, &mutant, clearance);
+            for (tag, old, new) in [
+                (
+                    "role",
+                    "DisclosureRole::Read,",
+                    "DisclosureRole::Declassify,",
+                ),
+                (
+                    "seal reveals",
+                    "        reveals,\n    );",
+                    "        Vec::new(),\n    );",
+                ),
+                ("forward reveals", "authority.reveals(),", "&[],"),
+            ] {
+                let mutant = function.replacen(old, new, 1);
+                rejects(
+                    source,
+                    &format!("{name}:{tag}"),
+                    function,
+                    &mutant,
+                    clearance,
+                );
+            }
         }
     }
 
@@ -283,7 +347,14 @@ mod tests {
         );
         rejects(
             source,
-            "drop exact grant check",
+            "drop sealed authority reveals check",
+            "crate::review_subjects::contains_exact(&self.authority.grants.reveals, id)",
+            "true",
+            cell_permission,
+        );
+        rejects(
+            source,
+            "drop narrowing reveals check",
             "crate::review_subjects::contains_exact(self.reveals, id)",
             "true",
             cell_permission,

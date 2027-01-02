@@ -260,6 +260,7 @@ fn reader(store: &HostStore, shown: [bool; 2]) -> Outcome<(CallerAuthority, Vec<
     let authority = store.issue_caller_authority(AuthorityGrants {
         principal: "reader".to_owned(),
         clearance,
+        reveals: reveals.clone(),
         roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
         declassifications: BTreeSet::new(),
     });
@@ -756,6 +757,7 @@ impl Desk {
         let authority = store.issue_caller_authority(AuthorityGrants {
             principal: "reader".to_owned(),
             clearance: ClassificationLabel::default(),
+            reveals: Vec::new(),
             roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
             declassifications: BTreeSet::new(),
         });
@@ -902,6 +904,7 @@ impl Desk {
                     store.issue_caller_authority(AuthorityGrants {
                         principal: "reader".to_owned(),
                         clearance: clearance.clone(),
+                        reveals: reveals.clone(),
                         roles: roles.clone(),
                         declassifications: BTreeSet::new(),
                     })
