@@ -1,0 +1,358 @@
+const UNFENCED_FREEZE: Bool;
+const WRITE_WHILE_FROZEN: Bool;
+const INSTALL_STALE: Bool;
+const INSTALL_AGAIN: Bool;
+const INSTALL_AFTER_ABORT: Bool;
+const INSTALL_UNAPPROVED: Bool;
+const KEEP_APPROVAL: Bool;
+const REFUSAL_REOPENS: Bool;
+const DISCARD_PENDING: Bool;
+
+type Decision =
+    | NoDecision
+    | Pending
+    | Committed
+    | Aborted
+
+type Fork =
+    | Open
+    | Frozen
+    | Promoted
+    | Destroyed
+
+struct State {
+    op: Int,
+    first: Decision,
+    second: Decision,
+    fork: Fork,
+    frozen_for: Int,
+    content: Int,
+    reviewed: Int,
+    round: Int,
+    approved: Bool,
+    seen: Int,
+    fresh: Bool,
+    installed: Int,
+    installs_first: Int,
+    installs_second: Int,
+    wrong: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            op: 0,
+            first: NoDecision,
+            second: NoDecision,
+            fork: Open,
+            frozen_for: 0,
+            content: 1,
+            reviewed: 0,
+            round: 0,
+            approved: false,
+            seen: 0,
+            fresh: false,
+            installed: 0,
+            installs_first: 0,
+            installs_second: 0,
+            wrong: false,
+        }
+    }
+
+    fn decision(self, op: Int) -> Decision {
+        if op == 1 { self.first } else if op == 2 { self.second } else { NoDecision }
+    }
+
+    fn decided(self, next: Decision) -> State {
+        Self {
+            ..self,
+            first: if self.op == 1 { next } else { self.first },
+            second: if self.op == 2 { next } else { self.second },
+        }
+    }
+
+    action propose(self) -> State {
+        require self.op < 2
+        && self.decision(self.op) != Pending
+        && self.decision(self.op) != Committed;
+        require self.fork != Destroyed;
+        let next = Self {
+            ..self,
+            op: self.op + 1,
+            reviewed: 0,
+            approved: false,
+            fresh: false,
+        };
+        next.decided(Pending)
+    }
+
+    fn freeze(self, op: Int) -> State {
+        Self {
+            ..self,
+            fork: Frozen,
+            frozen_for: op,
+        }
+    }
+
+    action freeze_first(self) -> State {
+        require self.op >= 1 && self.fork == Open;
+        require self.first == Pending || UNFENCED_FREEZE;
+        self.freeze(1)
+    }
+
+    action freeze_second(self) -> State {
+        require self.op >= 2 && self.fork == Open;
+        require self.second == Pending || UNFENCED_FREEZE;
+        self.freeze(2)
+    }
+
+    action fork_writes(self) -> State {
+        require self.content < 3;
+        require self.fork == Open || (WRITE_WHILE_FROZEN && self.fork == Frozen);
+        Self {
+            ..self,
+            content: self.content + 1,
+        }
+    }
+
+    action review(self) -> State {
+        require self.decision(self.op) == Pending
+        && self.fork == Frozen
+        && self.frozen_for == self.op;
+        require !self.fresh && self.round < 4;
+        Self {
+            ..self,
+            reviewed: self.content,
+            fresh: true,
+            round: self.round + 1,
+            approved: self.approved && KEEP_APPROVAL,
+        }
+    }
+
+    action approve(self) -> State {
+        require self.decision(self.op) == Pending
+        && self.reviewed > 0
+        && self.fresh
+        && !self.approved;
+        Self {
+            ..self,
+            approved: true,
+            seen: self.round,
+        }
+    }
+
+    action main_changes(self) -> State {
+        require self.fresh && self.decision(self.op) == Pending;
+        Self {
+            ..self,
+            fresh: false,
+        }
+    }
+
+    action install(self) -> State {
+        let decision = self.decision(self.op);
+        require self.installs_first + self.installs_second < 2;
+        require decision == Pending
+        || (INSTALL_AGAIN && decision == Committed)
+        || (INSTALL_AFTER_ABORT && decision == Aborted);
+        require self.reviewed > 0 && (self.approved || INSTALL_UNAPPROVED);
+        require self.fresh || INSTALL_STALE;
+        let next = self.decided(Committed);
+        Self {
+            ..next,
+            installed: self.reviewed,
+            installs_first:
+                if self.op == 1 { self.installs_first + 1 } else { self.installs_first },
+            installs_second:
+                if self.op == 2 { self.installs_second + 1 } else { self.installs_second },
+            wrong: self.wrong || !self.fresh || !self.approved || self.seen != self.round,
+        }
+    }
+
+    action abort(self) -> State {
+        require self.decision(self.op) == Pending;
+        self.decided(Aborted)
+    }
+
+    action fork_learns(self) -> State {
+        require self.fork == Frozen;
+        let decision = self.decision(self.frozen_for);
+        require decision == Committed
+        || decision == Aborted
+        || (REFUSAL_REOPENS && decision == Pending);
+        Self {
+            ..self,
+            fork: if decision == Committed { Promoted } else { Open },
+        }
+    }
+
+    action discard(self) -> State {
+        require self.fork != Destroyed && self.op > 0;
+        require self.decision(self.op) != Pending || DISCARD_PENDING;
+        require self.fork != Frozen || self.decision(self.frozen_for) != Committed;
+        Self {
+            ..self,
+            fork: Destroyed,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.propose(),
+            self.freeze_first(),
+            self.freeze_second(),
+            self.fork_writes(),
+            self.review(),
+            self.approve(),
+            self.main_changes(),
+            self.install(),
+            self.abort(),
+            self.fork_learns(),
+            self.discard(),
+        }
+    }
+
+    fn installs_are_reviewed_and_approved(self) -> Bool {
+        !self.wrong
+    }
+
+    fn each_operation_installs_once(self) -> Bool {
+        self.installs_first <= 1 && self.installs_second <= 1
+    }
+
+    fn only_committed_operations_install(self) -> Bool {
+        (self.installs_first > 0 ==> self.first == Committed)
+        && (self.installs_second > 0 ==> self.second == Committed)
+    }
+
+    fn promoted_means_installed(self) -> Bool {
+        self.fork == Promoted
+        ==> (self.decision(self.frozen_for) == Committed && self.installed == self.content)
+    }
+
+    fn a_frozen_review_describes_the_fork(self) -> Bool {
+        (self.decision(self.op) == Pending && self.reviewed > 0)
+        ==> (self.fork == Frozen && self.reviewed == self.content)
+    }
+
+    fn settled(d: Decision, next: Decision) -> Bool {
+        (d == Committed || d == Aborted) ==> next == d
+    }
+
+    fn decisions_are_final(self, next: State) -> Bool {
+        State::settled(self.first, next.first) && State::settled(self.second, next.second)
+    }
+
+    fn a_freeze_needs_an_open_operation(self, next: State) -> Bool {
+        (self.fork == Open && next.fork == Frozen) ==> self.decision(next.frozen_for) == Pending
+    }
+
+    fn promotes() -> Temporal {
+        possibly(fn(s: State) { s.fork == Promoted && s.op == 1 })
+    }
+
+    fn promotes_after_an_abort() -> Temporal {
+        possibly(fn(s: State) { s.fork == Promoted && s.first == Aborted && s.op == 2 })
+    }
+
+    fn every_freeze_ends() -> Temporal {
+        leads_to(fn(s: State) { s.fork == Frozen }, fn(s: State) { s.fork != Frozen })
+    }
+}
+
+model fork_promote {
+    const UNFENCED_FREEZE = false;
+    const WRITE_WHILE_FROZEN = false;
+    const INSTALL_STALE = false;
+    const INSTALL_AGAIN = false;
+    const INSTALL_AFTER_ABORT = false;
+    const INSTALL_UNAPPROVED = false;
+    const KEEP_APPROVAL = false;
+    const REFUSAL_REOPENS = false;
+    const DISCARD_PENDING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::installs_are_reviewed_and_approved,
+        State::each_operation_installs_once,
+        State::only_committed_operations_install,
+        State::promoted_means_installed,
+        State::a_frozen_review_describes_the_fork,
+    ];
+    step_properties = [
+        State::decisions_are_final,
+        State::a_freeze_needs_an_open_operation,
+    ];
+    deadlock = false;
+}
+
+model promote_paths {
+    ..fork_promote;
+    properties = [
+        State::promotes,
+        State::promotes_after_an_abort,
+    ];
+}
+
+model freeze_ends {
+    ..fork_promote;
+    fairness = [
+        strongly_fair(State::abort),
+        strongly_fair(State::fork_learns),
+    ];
+    properties = [State::every_freeze_ends];
+}
+
+model freeze_unfenced {
+    ..fork_promote;
+    const UNFENCED_FREEZE = true;
+    expect = step_property(State::a_freeze_needs_an_open_operation);
+}
+
+model writes_while_frozen {
+    ..fork_promote;
+    const WRITE_WHILE_FROZEN = true;
+    expect = invariant(State::a_frozen_review_describes_the_fork);
+}
+
+model stale_install {
+    ..fork_promote;
+    const INSTALL_STALE = true;
+    expect = invariant(State::installs_are_reviewed_and_approved);
+}
+
+model second_install {
+    ..fork_promote;
+    const INSTALL_AGAIN = true;
+    expect = invariant(State::each_operation_installs_once);
+}
+
+model install_after_abort {
+    ..fork_promote;
+    const INSTALL_AFTER_ABORT = true;
+    expect = step_property(State::decisions_are_final);
+}
+
+model unapproved_install {
+    ..fork_promote;
+    const INSTALL_UNAPPROVED = true;
+    expect = invariant(State::installs_are_reviewed_and_approved);
+}
+
+model approval_survives_a_new_review {
+    ..fork_promote;
+    const KEEP_APPROVAL = true;
+    expect = invariant(State::installs_are_reviewed_and_approved);
+}
+
+model refusal_reopens {
+    ..fork_promote;
+    const REFUSAL_REOPENS = true;
+    expect = invariant(State::a_frozen_review_describes_the_fork);
+}
+
+model discard_while_pending {
+    ..fork_promote;
+    const DISCARD_PENDING = true;
+    expect = invariant(State::a_frozen_review_describes_the_fork);
+}

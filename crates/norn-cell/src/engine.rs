@@ -277,6 +277,9 @@ pub trait SqlEngine {
         Ok(None)
     }
     fn shrink_memory(&self) {}
+    fn needs_approver(&self) -> bool {
+        false
+    }
     fn reader_source(&self) -> Option<ReaderSource> {
         None
     }
@@ -1234,6 +1237,7 @@ mod native {
         fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
             let _c = StatementCount::start(&self.conn, params);
             validate_bindings(sql, params)?;
+            crate::fork_reads::note(sql, params)?;
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
@@ -1249,6 +1253,7 @@ mod native {
         fn execute_ref(&self, sql: &str, params: &[SqlValueRef<'_>]) -> Result<(), CellError> {
             let _c = StatementCount::start_ref(&self.conn, params);
             validate_bindings_ref(sql, params)?;
+            crate::fork_reads::note_ref(sql, params)?;
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
@@ -1264,6 +1269,7 @@ mod native {
         fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
             let _c = StatementCount::start(&self.conn, params);
             validate_bindings(sql, params)?;
+            crate::fork_reads::note(sql, params)?;
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
@@ -1283,6 +1289,7 @@ mod native {
         ) -> Result<Vec<Vec<SqlValue>>, CellError> {
             let _c = StatementCount::start_ref(&self.conn, params);
             validate_bindings_ref(sql, params)?;
+            crate::fork_reads::note_ref(sql, params)?;
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();

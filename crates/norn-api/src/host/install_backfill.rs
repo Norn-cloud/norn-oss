@@ -71,6 +71,17 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
     if let Some(limit) = error.payload_limit() {
         return crate::cell_definitions::too_large(limit);
     }
+    if matches!(
+        error,
+        CellError::ComputeRefused(
+            norn_cell::promotion::NEEDS_APPROVAL
+                | norn_cell::promotion::NEEDS_FRESH_REVIEW
+                | norn_cell::promotion::CHANGE_CLOSED
+                | norn_cell::promotion::UNKNOWN_CHANGE
+        )
+    ) {
+        return crate::definition_changes::told(&error);
+    }
     if matches!(error, CellError::DefinitionSnapshotConflict) {
         return crate::cell_definitions::stale_snapshot();
     }

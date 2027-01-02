@@ -543,12 +543,25 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         expected: Option<u64>,
         snapshot: &crate::store::DefinitionSnapshot,
     ) -> Result<InstalledDefinitionSet, CellError> {
+        self.install_definitions_by(candidate, input, expected, (Some(snapshot), None))
+    }
+
+    #[doc = "`pub fn install_definitions_by(&mut self, candidate: Model, input: &InstalledDefinitionInput, expected: Option<u64>, (snapshot, by): (Option<&crate::store::DefinitionSnapshot>, Option<&crate::promotion::Installer>)) -> Result<InstalledDefinitionSet, CellError>`\n\n# Errors\n\n`Result<InstalledDefinitionSet, CellError>`"]
+    pub fn install_definitions_by(
+        &mut self,
+        candidate: Model,
+        input: &InstalledDefinitionInput,
+        expected: Option<u64>,
+        (snapshot, by): (
+            Option<&crate::store::DefinitionSnapshot>,
+            Option<&crate::promotion::Installer>,
+        ),
+    ) -> Result<InstalledDefinitionSet, CellError> {
         let installed = self.store.install_definitions_at(
             candidate,
             input,
-            expected,
+            (expected, snapshot, by),
             &self.scope,
-            Some(snapshot),
         )?;
         self.advance_to(LogicalTime::from_millis(installed.installed_at));
         Ok(installed)

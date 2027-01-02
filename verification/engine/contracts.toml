@@ -181,6 +181,10 @@ sources = [
     "crates/norn-api/src/auth_lease.rs",
     "crates/norn-api/src/authz.rs",
     "crates/norn-api/src/declared_reads.rs",
+    "crates/norn-api/src/definition_changes.rs",
+    "crates/norn-api/src/fork_access.rs",
+    "crates/norn-api/src/fork_gate.rs",
+    "crates/norn-api/src/fork_plan.rs",
     "crates/norn-api/src/goal_routes.rs",
     "crates/norn-api/src/host.rs",
     "crates/norn-api/src/host/sign_ins.rs",
@@ -208,9 +212,11 @@ sources = [
     "crates/norn-authz/src/pdp.rs",
     "crates/norn-authz/src/principal_inputs.rs",
     "crates/norn-authz/src/request.rs",
+    "crates/norn-cell-rivet/src/fork_entry.rs",
     "crates/norn-cell-wasm/src/query.rs",
     "crates/norn-cell/src/disclosure/mod.rs",
     "crates/norn-cell/src/disclosure/tally.rs",
+    "crates/norn-cell/src/fork_reads.rs",
     "crates/norn-checker/src/ifc/mod.rs",
     "crates/norn-checker/src/ifc/v2/lattice.rs",
     "crates/norn-checker/src/ifc/v2/row_projection.rs",
@@ -220,6 +226,7 @@ sources = [
 ]
 units = [
     "crates/norn-api/src/auth_lease_core.rs",
+    "crates/norn-api/src/fork_access_core.rs",
     "crates/norn-api/src/privacy/projection_core.rs",
     "crates/norn-api/src/privacy/read_binding.rs",
     "crates/norn-api/src/privacy/row_visibility.rs",
@@ -236,6 +243,9 @@ units = [
 gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
 
 [layers.authority.callers]
+"crates/norn-api/src/fork_access_core.rs#releases" = ["crates/norn-api/src/fork_gate.rs::both"]
+"crates/norn-api/src/fork_access_core.rs#sources_are_whole" = ["crates/norn-api/src/fork_gate.rs::certified"]
+"crates/norn-api/src/fork_access_core.rs#usable" = ["crates/norn-api/src/fork_gate.rs::uses"]
 "crates/norn-api/src/auth_lease_core.rs#ended_by" = ["crates/norn-api/src/host/sign_ins.rs::SignIns::end"]
 "crates/norn-api/src/auth_lease_core.rs#ends_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::ends_at_secs"]
 "crates/norn-api/src/auth_lease_core.rs#issued_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::signed"]
@@ -356,6 +366,7 @@ requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
 sources = [
     "crates/norn-cell-rivet/src/fork_host.rs",
+    "crates/norn-cell-rivet/src/fork_promotion.rs",
     "crates/norn-cell-rivet/src/fork_registry.rs",
     "crates/norn-cell-rivet/src/home.rs",
     "crates/norn-cell/src/added_fields.rs",
@@ -378,6 +389,8 @@ sources = [
     "crates/norn-cell/src/model.rs",
     "crates/norn-cell/src/observation_quality.rs",
     "crates/norn-cell/src/plain_rows.rs",
+    "crates/norn-cell/src/promotion.rs",
+    "crates/norn-cell/src/read/carried_markings.rs",
     "crates/norn-cell/src/read/holders.rs",
     "crates/norn-cell/src/read/late_markings.rs",
     "crates/norn-cell/src/read/ledger.rs",
@@ -396,6 +409,7 @@ sources = [
     "crates/norn-cell/src/store/marking_changes.rs",
     "crates/norn-cell/src/system.rs",
     "crates/norn-cell/src/transparency.rs",
+    "crates/norn-cell/src/type_heads.rs",
     "crates/norn-cell/src/write.rs",
 ]
 units = [
@@ -407,15 +421,24 @@ units = [
     "crates/norn-cell/src/engine/snapshot_core.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
+    "crates/norn-cell/src/promotion_core.rs",
     "crates/norn-cell/src/record_vouch.rs",
     "crates/norn-cell/src/review_subjects.rs",
     "crates/norn-cell/src/store/decision.rs",
+    "crates/norn-cell/src/type_head_core.rs",
     "spock:prove:tallies",
     "spock:traces",
 ]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, the content of the kept receipt peaks, and recovery correspondence"
 
 [layers.durable.callers]
+"crates/norn-cell/src/promotion_core.rs#approved" = ["crates/norn-cell/src/promotion.rs::HostStore::approve_change", "crates/norn-cell/src/promotion.rs::admit_install", "crates/norn-cell/src/promotion.rs::judged"]
+"crates/norn-cell/src/promotion_core.rs#gate" = ["crates/norn-cell/src/fork.rs::HostStore::settle_fork"]
+"crates/norn-cell/src/promotion_core.rs#may_follow" = ["crates/norn-cell/src/promotion.rs::keep"]
+"crates/norn-cell/src/promotion_core.rs#one_is_enough" = ["crates/norn-cell/src/promotion.rs::rule"]
+"crates/norn-cell/src/promotion_core.rs#outcome" = ["crates/norn-cell/src/promotion.rs::judged"]
+"crates/norn-cell/src/type_head_core.rs#covers" = ["crates/norn-cell/src/type_heads.rs::seen"]
+"crates/norn-cell/src/type_head_core.rs#next_gap" = ["crates/norn-cell/src/type_heads.rs::record"]
 "crates/norn-cell-rivet/src/fork_core.rs#advance" = ["crates/norn-cell-rivet/src/fork_registry.rs::next"]
 "crates/norn-cell-rivet/src/fork_core.rs#code" = ["crates/norn-cell-rivet/src/fork_registry.rs::write"]
 "crates/norn-cell-rivet/src/fork_core.rs#may_rest" = ["crates/norn-cell-rivet/src/fork_host.rs::RivetForkHost::sweep"]
@@ -1189,6 +1212,42 @@ unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "restore"
 guard = "crate::marking_evidence::same_migrated_column"
 
+[mediation."crates/norn-cell/src/promotion.rs::keep -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/promotion_core.rs"
+law = "fork-isolation"
+guard = "crate::promotion_core::may_follow"
+
+[mediation."crates/norn-cell/src/read/carried_markings.rs::HostReader::carried_markings -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "classification-version"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/type_heads.rs::HostReader::ever_saved -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/type_heads.rs::HostReader::last_written -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/type_heads.rs::record -> execute_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/type_head_core.rs"
+law = "acknowledged-durability"
+guard = "crate::type_head_core::next_gap"
+
+[mediation."crates/norn-cell/src/type_heads.rs::seen -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/type_head_core.rs"
+law = "acknowledged-durability"
+guard = "crate::type_head_core::covers"
+
 [mediation."crates/norn-cell/src/migration.rs::check_reintroduced_roots -> query_optional_ref"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
@@ -1547,7 +1606,7 @@ success = "Plan, provision, or atomically apply the selected definition revision
 forbid = "Cross-tenant visibility or a partially installed revision"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "durable"]
-entries = ["POST /v1/cell:provision CellAuthz Commits", "POST /v1/cell/definitions:plan CellAuthz Reads", "POST /v1/cell/definitions:apply CellAuthz Commits"]
+entries = ["POST /v1/cell:provision CellAuthz Commits", "POST /v1/cell/definitions:plan CellAuthz Reads", "POST /v1/cell/definitions:apply CellAuthz Commits", "POST /v1/cell/definitions:propose CellAuthz Commits", "POST /v1/cell/definitions:approve CellAuthz Commits", "POST /v1/cell/definitions:abort CellAuthz Commits", "POST /v1/cell/definitions:change CellAuthz Reads"]
 
 [features.ended-sign-ins]
 role = "Tenant administrator or owner"
@@ -1841,7 +1900,7 @@ success = "Provision a cell, read its definition catalog, plan a change or apply
 forbid = "Publishing a partial revision or crossing tenant scope"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "durable", "evolution"]
-entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog"]
+entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog", "sdk propose_cell_definitions", "sdk approve_cell_definitions", "sdk abort_cell_definitions", "sdk read_cell_definitions_change"]
 
 [features.client-object]
 role = "Scoped SDK object reader or administrator"

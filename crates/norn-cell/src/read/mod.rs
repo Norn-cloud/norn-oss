@@ -20,6 +20,7 @@ use crate::system::{
 };
 
 mod batch;
+mod carried_markings;
 mod holders;
 mod late_markings;
 mod ledger;
@@ -36,6 +37,7 @@ pub(crate) use batch::{
     EVIDENCE_ROW_BYTES, answered_prefix, batch_binding, bounded_binding, evidence_budget_binding,
     read_batched,
 };
+pub use carried_markings::CarriedMarkings;
 pub use holders::day_in;
 pub(crate) use late_markings::CurrentRecord;
 pub use ledger::{LedgerEntry, LedgerHead};

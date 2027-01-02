@@ -16,7 +16,8 @@ import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts
 import { rebaseDraft } from "./studio-rebase.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
-import { publicationFailure, recheckReview } from "./studio-release-refusal.ts"
+import { openApprovals, type ChangeRequest } from "./studio-approval.ts"
+import { DefinitionsNeedApproval, publicationFailure, recheckReview } from "./studio-release-refusal.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
@@ -68,6 +69,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const pending = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=0 ORDER BY revision DESC LIMIT 1")
   const saved = db.query<DraftRow,[string]>("SELECT base,stamp,content FROM draft WHERE actor=?")
   const previews = new Map<string,Preview>()
+  const approvals = openApprovals(db,()=>recover())
   const comparisons = new Map<string,{stamp:string;matches:RecordMatch[]}>()
   function recordMatches(actor:string,stamp:string) {
     const checked=comparisons.get(actor)
@@ -175,6 +177,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const save = db.transaction((editor: Editor, stamp: string, input: Blueprint | number | null) => {
     const current = assertCurrent(editor,stamp,input === null)
+    if (approvals.waiting()?.release?.author === editor.id) throw Error("Your release is waiting for approval. Withdraw it to change the draft.")
     if (typeof input === "number" && current.saved) throw Error("Discard or publish your draft before restoring a release.")
     const project = typeof input === "number" ? previous(input) : input
     if (project === null) db.query("DELETE FROM draft WHERE actor=?").run(editor.id)
@@ -229,7 +232,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   async function recover() {
     const row = pending.get()
-    if (!row && !live.revision) return
+    const held = row ? undefined : approvals.waiting()?.release
+    if (!row && !held && !live.revision) return
     const installed = await catalog()
     const matches = (value: LiveVersion) => installed.version === value.nativeVersion && installed.receiptSha256 === value.receipt
     const validate = (value: LiveVersion) => {
@@ -250,7 +254,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       if (live.revision) validate(live)
       else if (installed.version !== live.nativeVersion) throw Error("Check the installed cell before opening the interrupted release.")
       db.query("DELETE FROM release WHERE active=0 AND revision=?").run(row.revision)
-    } else validate(live)
+    } else if (held && held.revision===live.revision+1 && held.nativeVersion!==live.nativeVersion && matches(held)) {
+      validate(held)
+      commit(held,true)
+      approvals.drop()
+    } else if (live.revision) validate(live)
   }
   function compilation(project: Blueprint) {
     return compileProject(dir,target,project,people)
@@ -287,6 +295,14 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project),
     ].filter(group=>group.rows.length)
   }
+  function accessGroups(project:Blueprint) {
+    const assignments=objectGrants(project), before=objectGrants(live.blueprint)
+    return [
+      releaseGroup("Direct duty changes",directChanges(live.blueprint,project,people)),
+      releaseGroup("Access granted",different(project,people,assignments,before),"grant"),
+      releaseGroup("Access removed",different(live.blueprint,people,before,assignments),"remove"),
+    ].filter(group=>group.rows.length)
+  }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession) {
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
@@ -316,7 +332,6 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     assertCurrent(editor,stamp)
     const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages,{before:publishedReports,after:nextReports})
     const assignments = objectGrants(project)
-    const before = objectGrants(live.blueprint)
     const coverage = project.objects.flatMap(object => {
       const grants = assignments.filter(a => a.source === object.source)
       const missing = rolesOf(object).filter(r => !grants.some(g => g.role === r.key))
@@ -331,9 +346,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const groups = [
       ...draftGroups(editor.id,project),
       releaseGroup("Existing records in affected types",records,"caution"),
-      releaseGroup("Direct duty changes",directChanges(live.blueprint,project,people)),
-      releaseGroup("Access granted",different(project,people,assignments,before),"grant"),
-      releaseGroup("Access removed",different(live.blueprint,people,before,assignments),"remove"),
+      ...accessGroups(project),
       ...impactGroups(target,live,editor.id,plan,capabilities,evidence),
       releaseGroup("Advisories",[...coverage,...plan.diagnostics.map(advisorySummary)],"warning"),
     ].filter(group=>group.rows.length)
@@ -354,7 +367,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     previews.set(editor.id,reviewed)
     return reviewed
   }
-  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession) {
+  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession, request?:ChangeRequest) {
+    if (approvals.waiting()) throw Error("Another change is waiting for approval. Approve or withdraw it first.")
     if (!editor.publish || !digest || activeReview(editor.id,session.binding)?.digest !== digest)
       throw Error("Review this exact change before publishing it.")
     const { reviewed, compiled, project, nextReports } = await inspect(editor,stamp,native,session)
@@ -384,10 +398,20 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       } catch (error) {
         const failure = publicationFailure(previews,editor.id,error)
         await recover()
-        if (live.revision !== value.revision) throw failure
+        if (live.revision !== value.revision) {
+          if (!request || !(error instanceof DefinitionsNeedApproval)) throw failure
+          await approvals.propose({author:editor.id,body:{artifacts:JSON.parse(compiled.artifacts)},release:value},request)
+        }
       }
       return live
     } finally { busy = false }
+  }
+  async function publishApproved(request:ChangeRequest) {
+    if (busy || pending.get()) throw Error("Studio is finishing a release. Refresh before continuing.")
+    if (writes) throw Error("A record is being updated. Try again after it completes.")
+    busy = true
+    try { await approvals.finish(request) }
+    finally { busy = false }
   }
   function beginWrite() {
     if (busy || pending.get()) throw Error("Publication in progress")
@@ -396,7 +420,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return () => { writes--; previews.clear() }
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
-  return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
+  return { approvals, accessGroups, publishApproved, recordMatches, matchingRecords:matchingRecords.bind(null,target),
     active, roomsInstalled:()=>roomsInstalled, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,

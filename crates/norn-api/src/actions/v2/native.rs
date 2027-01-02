@@ -214,6 +214,29 @@ pub(crate) fn binding_types<E: SqlEngine>(
         .keyed())
 }
 
+pub(crate) fn called<E: SqlEngine>(
+    host: &DevHost<E>,
+    action_id: &str,
+) -> Result<Option<crate::actions::Called>, Refusal> {
+    let _epoch = host.definition_read()?;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    let cell = host.cell()?;
+    let retained = installed(&mut mount, &cell, None)?;
+    Ok(retained
+        .actions
+        .get(action_id)
+        .map(RetainedAction::root)
+        .transpose()?
+        .and_then(|action| {
+            let binding = crate::actions::timers::primary_binding(action)?;
+            Some(crate::actions::Called {
+                binding: binding.name,
+                object_type: binding.object_type.0,
+                posts_quantity: crate::actions::timers::posts_quantity(action),
+            })
+        }))
+}
+
 fn verified_subject<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
@@ -612,6 +635,52 @@ pub(super) fn authorizes<E: SqlEngine>(
         target_values: values.as_ref(),
     });
     Ok(verdict.is_ok())
+}
+
+pub(crate) fn allows_in_fork<E: SqlEngine>(
+    host: &DevHost<E>,
+    subject: &str,
+    msg: &ActionMsg,
+    target: &FactKey,
+) -> Result<bool, Refusal> {
+    let _epoch = host.definition_read()?;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    let cell = host.cell()?;
+    let retained = installed(&mut mount, &cell, None)?;
+    drop(mount);
+    retained.check_authority(host)?;
+    let Some(action) = retained.actions.get(&msg.action_id) else {
+        return Ok(true);
+    };
+    let action = action.root()?;
+    let known = cell
+        .owner()
+        .read()
+        .model()
+        .has_type(target.object_type.as_str());
+    let values = match (known, unless_failed(cell.load(target))?) {
+        (true, None) => return Ok(false),
+        (true, Some(state)) => state.values,
+        (false, _) => None,
+    };
+    let scope = call_scope(host);
+    let input = call_input(msg.ids.clone(), msg.input.clone());
+    let authority = KernelAuthorizer(
+        host.authorizer.as_ref(),
+        host.scope(),
+        Some(&retained.policy),
+        None,
+    );
+    let request = ActionAuthzRequest {
+        action,
+        scope: &scope,
+        actor: subject,
+        input: &input,
+        target,
+        target_values: values.as_ref(),
+    };
+    Ok(!authority.refuses_caller(&request)
+        && (values.is_none() || authority.authorize(&request).is_ok()))
 }
 
 fn receipt<E: SqlEngine>(

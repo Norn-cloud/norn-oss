@@ -276,7 +276,53 @@ their keeping time. It asks an unchanged cell again every ten minutes
 copies nobody asked for, and forks whose source cell was deleted, and leaves them
 in place. Keeping times are stored in the source, so a fork whose source is gone
 stays until you discard it.
-Nobody can read or write a hosted fork yet.
+### Work in a fork
+
+Send any request with the header `x-norn-world: WORLD` and your usual sign-in.
+The fork asks main about you on every request. You see and do only what both
+main's current rules and the fork's own rules allow, and nothing when main does
+not answer. Live updates are not available in a fork.
+
+To change definitions in a fork you need the right to change them in main, and
+full read access to every record type main has saved records of. A refusal can
+therefore show that a type you cannot read has had records. A type that
+exists only in the fork can be read by people with that same full access.
+
+An action that posts to a quantity ledger needs the same full read access in a
+fork, and so does reading what it writes.
+
+### Promote a fork's definitions
+
+Promotion copies definitions to main. Records stay in the fork.
+
+| Request | What it does |
+|---|---|
+| `POST /v1/cell/definitions:propose` with `{"operation", "world"}` | Holds the fork still, plans its changes against main and returns the `terms`. Send it again after main changes to get new terms. |
+| `POST /v1/cell/definitions:approve` with `{"operation", "terms"}` | Approves exactly those terms. |
+| `POST /v1/cell/definitions:apply` with `{"operation"}` | Installs the approved change. Asking again returns the same answer. |
+| `POST /v1/cell/definitions:abort` with `{"operation"}` | Withdraws the proposal. The fork can be changed again. |
+| `POST /v1/cell/definitions:change` with `{"operation"}` | Shows the proposal. It has no `terms` when it needs a new review. |
+
+`propose` also takes `artifacts` in place of `world`, for a change without a fork.
+
+Once a cell has seen two people who may change definitions, every change needs
+the approval of a second one. The approver cannot be the person who proposed it
+or anyone who changed the definitions in the fork, and must have been known to
+the cell before the proposal. This also applies to a direct `definitions:apply`.
+To let one person work alone, propose `{"operation", "onePersonIsEnough": true}`.
+That change always needs a second person's approval, so propose it once the cell
+has seen that person.
+
+If one of only two such people leaves, let another person who may change
+definitions send one signed-in request. Then abort the open proposal, if there is
+one, and propose the change under a new `operation`. That person can approve it.
+
+A change proposed with a service key that names no responsible person has no known
+author, so nobody can approve it.
+
+If main's definitions, the records the change depends on, the people it would
+shut out or the approval rule have changed since the review, `apply` writes nothing and answers
+`defs.needs_fresh_review`.
 
 ## RivetKit upgrades
 

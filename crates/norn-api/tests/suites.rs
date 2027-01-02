@@ -86,6 +86,8 @@ mod catalog_counts;
 mod connector_work;
 #[cfg(not(target_arch = "wasm32"))]
 mod earlier_reads;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod fork_access;
 mod host_perimeter;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod kept_reports;

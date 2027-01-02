@@ -28,6 +28,8 @@ const TABLE: &str = "_norn_saved_row";
 #[cfg(test)]
 pub(crate) const TABLE: &str = "_norn_saved_row";
 const KIND: &str = "_norn_saved_kind";
+pub(crate) const ANY_OF_KIND: &str =
+    r#"SELECT 1 FROM "_norn_saved_kind" WHERE "object_type"=?1 LIMIT 1"#;
 const ROOT: &str = "_norn_saved_root";
 const NAME: &str = "_norn_saved_name";
 const NAME_BYTES: usize = 16;
@@ -654,6 +656,12 @@ fn in_any_root() -> String {
 pub(crate) fn at_version_in_any_root() -> String {
     let (from, place) = (from_key(), in_any_root());
     format!(r#"SELECT {ROW} {from} WHERE {place} AND r."version"=?3"#)
+}
+
+pub(crate) fn current_commit() -> String {
+    format!(
+        r#"SELECT fv."commit_seq" FROM "{VERSIONS}" AS v JOIN "{TABLE}" AS fv ON fv."subject"=v."subject" AND fv."version"=v."version" WHERE v."world"=?1 AND v."root_type"=?2 AND v."id"=?3"#
+    )
 }
 
 pub(crate) fn of_commit() -> String {

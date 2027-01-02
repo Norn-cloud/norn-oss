@@ -10,12 +10,14 @@ use axum::response::{IntoResponse as _, Response};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use norn_api::runtime::{percent_decode_path, percent_decode_query};
 use norn_api::scope::CellScope;
-use rivetkit::client::{Client, GetOrCreateOptions};
+use rivetkit::client::{Client, GetOptions, GetOrCreateOptions};
 use serde_json::json;
 
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key, live_updates};
 use crate::agent_actor::AGENT_ACTOR;
 use crate::analytics_actor::ANALYTICS_ACTOR;
+use crate::fork_entry::{FORK_ACCESS, world_asked_for};
+use crate::home::FORK_SEGMENT;
 use crate::live_route::{Asked, Opening, asked, relay};
 use crate::search_actor::SEARCH_ACTOR;
 use crate::services::{ActorKind, StorageServices};
@@ -169,7 +171,8 @@ impl Router {
                     ("access-control-allow-origin", origin.to_owned()),
                     (
                         "access-control-allow-headers",
-                        "authorization, content-type, if-match, if-none-match".to_owned(),
+                        "authorization, content-type, if-match, if-none-match, x-norn-world"
+                            .to_owned(),
                     ),
                     ("access-control-expose-headers", "etag".to_owned()),
                     (
@@ -220,7 +223,7 @@ impl Router {
             };
             return Some(answer.into_response());
         }
-        if path == crate::access::ADMISSION || is_host_path(path) {
+        if [crate::access::ADMISSION, FORK_ACCESS].contains(&path) || is_host_path(path) {
             return unavailable();
         }
         None
@@ -245,6 +248,17 @@ impl Router {
         {
             return json_refusal(StatusCode::FORBIDDEN, "scope.denied", "access denied");
         }
+        let world = match world_asked_for(request.headers()) {
+            Ok(world) if world.is_none() || actor_name == CELL_ACTOR => world,
+            Ok(_elsewhere) => return no_fork_here(),
+            Err(_invalid) => {
+                return json_refusal(
+                    StatusCode::BAD_REQUEST,
+                    "request.invalid",
+                    "the fork's name is not valid",
+                );
+            }
+        };
         if actor_name != CELL_ACTOR
             && crate::access::authorize(&target, request.method(), request.uri(), request.headers())
                 .await
@@ -269,6 +283,7 @@ impl Router {
                         "open the WebSocket with the norn.live.v2 protocol",
                     );
                 }
+                Asked::Live(_) if world.is_some() => return no_fork_here(),
                 Asked::Live(opening) => {
                     let actor = (actor_name, actor_key);
                     return self.open_live(request, opening, actor, &scope).await;
@@ -302,7 +317,7 @@ impl Router {
         let headers = forward_headers(&parts.headers, &scope);
         let forwarded = with_query(path, &query);
         self.forward(
-            (actor_name, actor_key),
+            (actor_name, actor_key, world),
             &forwarded,
             parts.method,
             headers,
@@ -313,14 +328,23 @@ impl Router {
 
     async fn forward(
         &self,
-        (name, key): (&str, String),
+        (name, key, world): (&str, String, Option<String>),
         path: &str,
         method: Method,
         headers: HeaderMap,
         body: Option<Bytes>,
     ) -> Response {
-        let options = GetOrCreateOptions::default();
-        let Ok(handle) = self.client.get_or_create(name, vec![key], options) else {
+        let found = match world {
+            Some(world) => self.client.get(
+                name,
+                vec![key, FORK_SEGMENT.to_owned(), world],
+                GetOptions::default(),
+            ),
+            None => self
+                .client
+                .get_or_create(name, vec![key], GetOrCreateOptions::default()),
+        };
+        let Ok(handle) = found else {
             return actor_unavailable("the actor is unavailable");
         };
         let Ok(answered) = handle.fetch(path, method, headers, body).await else {
@@ -413,7 +437,12 @@ fn arrives_unchanged(path: &str) -> bool {
         && !steps_aside(path)
         && !steps_aside(&plain)
         && (plain == path
-            || (![crate::access::ADMISSION, crate::access::PROJECTIONS].contains(&plain.as_str())
+            || (![
+                crate::access::ADMISSION,
+                crate::access::PROJECTIONS,
+                FORK_ACCESS,
+            ]
+            .contains(&plain.as_str())
                 && ActorKind::for_path(&plain) == ActorKind::for_path(path)))
 }
 
@@ -552,6 +581,10 @@ pub(crate) fn scope_part(part: &str, max_len: usize) -> bool {
 
 fn actor_unavailable(message: &str) -> Response {
     json_refusal(StatusCode::SERVICE_UNAVAILABLE, "host.unavailable", message)
+}
+
+fn no_fork_here() -> Response {
+    json_refusal(StatusCode::FORBIDDEN, "fork.not_permitted", "access denied")
 }
 
 fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {

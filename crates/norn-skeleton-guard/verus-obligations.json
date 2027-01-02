@@ -11,6 +11,20 @@
     "stands": "r => ensures\n    r == (signed.window_spec().admits(now) && key_current(signed.pinned(), current)),",
     "window": "r => ensures\n    r is None <==> exp - iat > 300,\n    r matches Some(window) ==> forall|now: u64| #[trigger] window.admits(now) == usable(exp, iat, nbf, end, now),\n    r matches Some(window) ==> window.issued_spec() == iat,"
   },
+  "crates/norn-api/src/fork_access_core.rs": {
+    "@specification": "aef2cd68d95946f91f099a6cf02e66075a91dbcf614b87961f2c1206a79f0fbe",
+    "marks_node": "r => ensures r == marked_at(marks@, node)",
+    "proof:a_path_stays_marked": "proof fn a_path_stays_marked(\n        asked: Seq<usize>, edges: Seq<(usize, usize)>, marked: Seq<bool>, whole: Seq<bool>, path: Seq<usize>,\n    )\n        requires closes(asked, edges, marked, whole), walks(edges, path), asked.contains(path[0]),\n        ensures marked_at(marked, path.last()),\n        decreases path.len()",
+    "proof:a_whole_current_source_is_usable": "proof fn a_whole_current_source_is_usable(used: Use, cleared: bool, changed: bool)\n        ensures usable_spec(Source { sight: Sight::Whole, used, cleared, changed, behind: false }) is Usable,",
+    "proof:deleted_records_never_feed_a_joint_answer": "proof fn deleted_records_never_feed_a_joint_answer(source: Source)\n        requires source.behind, source.used is Together || source.changed,\n        ensures !(usable_spec(source) is Usable),",
+    "proof:every_feeding_type_is_whole": "proof fn every_feeding_type_is_whole(\n        asked: Seq<usize>, edges: Seq<(usize, usize)>, marked: Seq<bool>, whole: Seq<bool>,\n    )\n        requires closes(asked, edges, marked, whole),\n        ensures forall|node: usize| #[trigger] feeds(asked, edges, node) ==> marked_at(whole, node),",
+    "proof:hidden_changes_never_change_a_refusal": "proof fn hidden_changes_never_change_a_refusal(one: Source, other: Source)\n        requires\n            one.sight == other.sight, one.used == other.used, one.cleared == other.cleared,\n            one.changed == other.changed, !(one.sight is Whole),\n        ensures usable_spec(one) == usable_spec(other),",
+    "proof:neither_side_can_add_access": "proof fn neither_side_can_add_access(sides: Sides)\n        ensures releases_spec(sides) ==> sides.main && sides.candidate && sides.bound && !sides.uncovered,",
+    "proof:partial_sight_never_reads_together": "proof fn partial_sight_never_reads_together(source: Source)\n        requires !(source.sight is Whole), source.used is Together || source.changed || !source.cleared,\n        ensures usable_spec(source) is Refused,",
+    "releases": "r => ensures r == releases_spec(sides)",
+    "sources_are_whole": "r => ensures\n    r == closes(asked@, edges@, marked@, whole@),\n    r ==> forall|node: usize| #[trigger] feeds(asked@, edges@, node) ==> marked_at(whole@, node),",
+    "usable": "r => ensures r == usable_spec(source)"
+  },
   "crates/norn-api/src/live/budget_core.rs": {
     "@specification": "15cf9bd5821b49866b30314271cbadd8cdd553c40dfc67ac46df6995b8aea570",
     "Ledger::admit": "r => requires\n        old(self).adds_up(),\n    ensures\n        final(self).adds_up(),\n        forall|gone: Ticket| #[trigger] old(self).spent(gone) ==> final(self).spent(gone),\n        match r {\n            Some(ticket) => old(self).weighs(ticket) is None\n                && !old(self).spent(ticket)\n                && final(self).weighs(ticket) == Some(bytes)\n                && final(self).said() == old(self).said() + bytes\n                && forall|other: Ticket| other != ticket\n                    ==> #[trigger] final(self).weighs(other) == old(self).weighs(other),\n            None => old(self).said() + bytes > usize::MAX && *final(self) == *old(self),\n        },",
@@ -286,6 +300,22 @@
     "slot_count_after": "r => ensures\n    (r is Some) == (expected > 0 && recorded == expected && count >= 0\n        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),\n    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),",
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
   },
+  "crates/norn-cell/src/promotion_core.rs": {
+    "@specification": "8588bfcff8463d7dcf4f9c5aeef9de40fc1d7270ac0e6e97fb3dfb42588859de",
+    "approved": "r => ensures\n    r == approved_spec(proposed_under, now, holders, approver)",
+    "gate": "r => ensures r == gate_spec(same_operation, decision)",
+    "may_follow": "r => ensures r == may_follow_spec(held, next)",
+    "one_is_enough": "r => ensures r == alone(rule, holders)",
+    "outcome": "r => ensures r == outcome_spec(held, seen)",
+    "proof:a_changed_input_never_installs": "proof fn a_changed_input_never_installs(held: Decision, seen: Evidence)\n        requires !seen.inputs_hold || !seen.approved || !seen.same_change || !seen.descends,\n        ensures !(outcome_spec(held, seen) is Install),",
+    "proof:a_decision_is_final": "proof fn a_decision_is_final(held: Decision, events: Seq<Option<Evidence>>)\n        requires !(held is Pending),\n        ensures after(held, events) == held, installs(held, events) == 0,\n        decreases events.len()",
+    "proof:a_kept_decision_is_final": "proof fn a_kept_decision_is_final(held: Decision, next: Decision)\n        requires may_follow_spec(Some(held), next), !(held is Pending),\n        ensures next == held,",
+    "proof:a_second_person_ends_solo": "proof fn a_second_person_ends_solo(proposed_under: Rule, now: Rule, holders: u64)\n        requires\n            proposed_under is Second || now is Second\n                || (holders > 1 && (proposed_under is Solo || now is Solo)),\n        ensures !approved_spec(proposed_under, now, holders, None),",
+    "proof:an_operation_installs_at_most_once": "proof fn an_operation_installs_at_most_once(events: Seq<Option<Evidence>>)\n        ensures\n            installs(Decision::Pending, events) <= 1,\n            installs(Decision::Pending, events) == 1 <==> after(Decision::Pending, events) is Committed,\n        decreases events.len()",
+    "proof:both_ways_to_promote_exist": "proof fn both_ways_to_promote_exist(who: Approver)\n        requires independent(who),\n        ensures\n            approved_spec(Rule::Solo, Rule::Solo, 1, None),\n            approved_spec(Rule::Waived, Rule::Waived, 2, None),\n            approved_spec(Rule::Second, Rule::Second, 2, Some(who)),\n            outcome_spec(Decision::Pending, Evidence {\n                same_change: true, descends: true, inputs_hold: true, approved: true,\n            }) is Install,",
+    "proof:nobody_approves_their_own_change": "proof fn nobody_approves_their_own_change(\n        proposed_under: Rule, now: Rule, holders: u64, who: Approver,\n    )\n        requires\n            who.proposed || who.installed_here,\n            approved_spec(proposed_under, now, holders, Some(who)),\n        ensures alone(proposed_under, holders), alone(now, holders),",
+    "proof:silence_never_opens_a_frozen_fork": "proof fn silence_never_opens_a_frozen_fork(same_operation: bool)\n        ensures\n            gate_spec(same_operation, None) is Stay,\n            gate_spec(same_operation, Some(Decision::Pending)) is Stay,\n            gate_spec(false, Some(Decision::Aborted)) is Stay,"
+  },
   "crates/norn-cell/src/record_vouch.rs": {
     "@specification": "08bf1467aa2b7cd073cd2b85b901133381a7788fbd3bc4e7075531a05b3a8da5",
     "Vouched::admits": "r => ensures\n        r == admitted(self.vouches_for(), stored, live),",
@@ -354,6 +384,16 @@
     "seen_commit": "r => ensures\n    covers_own_commit(head, commits, r),",
     "spaced": "r => ensures\n    r >= wanted,\n    match last {\n        None => r == wanted,\n        Some(at) => {\n            &&& at as int + gap as int <= u64::MAX as int ==> r as int >= at as int + gap as int\n            &&& r == wanted || r as int <= at as int + gap as int\n        },\n    },",
     "stored_time": "r => ensures\n    r <= 9_007_199_254_740_991,\n    r <= now,\n    now <= 9_007_199_254_740_991 ==> r == now,"
+  },
+  "crates/norn-cell/src/type_head_core.rs": {
+    "@specification": "d1d50ba065a0368c7a9cd7c8209f19d04b8e2b64377d457b2665d75466637a80",
+    "covers": "r => ensures r == covers_spec(held, newest, since)",
+    "is_next": "r => ensures r == (before + 1 == after)",
+    "next_gap": "r => ensures r == gap_spec(held, commit)",
+    "proof:a_covered_type_missed_no_commit": "proof fn a_covered_type_missed_no_commit(\n        recorded: Set<int>, held: Option<(u64, u64)>, newest: u64, since: u64,\n    )\n        requires unbroken(recorded, held), covers_spec(held, newest, since),\n        ensures forall|commit: int| since < commit <= newest ==> recorded.contains(commit),",
+    "proof:a_full_run_is_covered": "proof fn a_full_run_is_covered(newest: u64, since: u64)\n        requires since < newest,\n        ensures covers_spec(Some((newest, (since + 1) as u64)), newest, since),",
+    "proof:an_unrecorded_commit_is_never_covered": "proof fn an_unrecorded_commit_is_never_covered(\n        recorded: Set<int>, held: Option<(u64, u64)>, newest: u64, since: u64, missed: u64,\n    )\n        requires\n            unbroken(recorded, held), since < missed <= newest, !recorded.contains(missed as int),\n        ensures !covers_spec(held, newest, since),",
+    "proof:recording_keeps_the_run": "proof fn recording_keeps_the_run(recorded: Set<int>, held: Option<(u64, u64)>, commit: u64)\n        requires unbroken(recorded, held),\n        ensures unbroken(recorded.insert(commit as int), Some((commit, gap_spec(held, commit)))),"
   },
   "crates/norn-cert/src/cert_core.rs": {
     "@specification": "62e8fb21e3ce81b10c49b297646ed109c8c2c07f0948bc6349a0640a69093a8f",

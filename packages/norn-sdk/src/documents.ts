@@ -25,8 +25,12 @@ const answer = [...question, ...historicalQuestion]
 const trace = [...historicalQuestion, "contributions.*.amounts", "contributions.*.values"]
 const exactPaths: Readonly<Record<string, readonly string[]>> = {
   "/v1/actions": ["items.*.inputSchema"],
+  "/v1/cell/definitions:abort": ["plan.diagnostics.*.witness"],
   "/v1/cell/definitions:apply": ["plan.diagnostics.*.witness"],
+  "/v1/cell/definitions:approve": ["plan.diagnostics.*.witness"],
+  "/v1/cell/definitions:change": ["plan.diagnostics.*.witness"],
   "/v1/cell/definitions:plan": ["diagnostics.*.witness"],
+  "/v1/cell/definitions:propose": ["plan.diagnostics.*.witness"],
   "/v1/decisions": ["items.*.call.input", "items.*.inputSchema"],
   "/v1/decisions:requested": ["items.*.call.input"],
   "/v1/definitions": [

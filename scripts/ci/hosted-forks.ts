@@ -1,4 +1,4 @@
-import { createPrivateKey, randomBytes, sign } from "node:crypto"
+import { createPrivateKey, generateKeyPairSync, randomBytes, sign } from "node:crypto"
 import { join, resolve } from "node:path"
 import {
   type AppError,
@@ -28,9 +28,13 @@ import {
 } from "./lib/runtime.ts"
 
 const ENGINE_SHA = "9bf4bbf2103451abc21985bc897e47c9145901b469034ecdd1332dd7ba7ab9cf"
-const FIXTURE = join(import.meta.dir, "../../crates/norn-cell-rivet/tests/fixtures/hosted_fork.json")
+const FIXTURE = join(import.meta.dir, "../../crates/norn-api/tests/fixtures/hosted_fork.json")
 const CELL = "org_demo/dev"
 const QUERY = "orgId=org_demo&environmentId=dev"
+const DEFINITIONS = "/v1/cell/definitions:"
+const SIGN_INS = "/v1/cell/sign-ins:"
+const ISSUER = "hosted-forks"
+const AUDIENCE = "norn-cell"
 
 const Actors = Schema.Struct({
   actors: Schema.Array(Schema.Struct({
@@ -60,6 +64,19 @@ const Order = Schema.Struct({
   values: Schema.Struct({ status: Schema.optional(Schema.String), note: Schema.optional(Schema.String) }),
 })
 const Refusal = Schema.Struct({ code: Schema.String })
+const Head = Schema.Struct({ seq: Schema.Finite, hash: Schema.String, commits: Schema.Finite })
+const Change = Schema.Struct({
+  operation: Schema.String,
+  decision: Schema.String,
+  rule: Schema.String,
+  approvedBy: Schema.NullOr(Schema.String),
+  terms: Schema.NullOr(Schema.Struct({
+    reviewedInputsDigest: Schema.String,
+    diffDigest: Schema.String,
+    expectedMainHead: Head,
+    frozenForkHead: Schema.NullOr(Head),
+  })),
+})
 const Stored = Schema.Struct({ rows: Schema.Array(Schema.Struct({ action: Schema.String })) })
 const Ledger = Schema.Struct({ rows: Schema.Array(Schema.Struct({ record: Schema.String })) })
 
@@ -75,6 +92,7 @@ interface Lab {
   readonly bin: string
   readonly engine: string
   readonly children: Set<Child>
+  readonly signIn: ReturnType<typeof issuer>
 }
 
 const refused = (message: string) => new ScriptError({ message })
@@ -150,11 +168,28 @@ function secrets() {
   }
 }
 
+function issuer() {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519")
+  const kid = "hosted-forks"
+  const keys = [{ ...publicKey.export({ format: "jwk" }), alg: "EdDSA", use: "sig", kid }]
+  const packed = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ keys }) })
+  const bearer = (who: string, role: string, held: string) => {
+    const iat = Math.floor(Date.now() / 1000)
+    const norn = { kind: "user", org: "org_demo", env: "dev", role, amr: "password", domainRoles: [held] }
+    const claims = { iss: ISSUER, aud: AUDIENCE, sub: who, iat, exp: iat + 240, norn }
+    const text = `${packed({ alg: "EdDSA", kid })}.${packed(claims)}`
+    return `Bearer ${text}.${sign(null, Buffer.from(text), privateKey).toString("base64url")}`
+  }
+  return { url: `http://127.0.0.1:${server.port}/keys`, bearer, close: () => server.stop(true) }
+}
+
 function desk(lab: Lab) {
   const port = 26_000 + Math.floor(Math.random() * 3000)
   const api = `http://127.0.0.1:${port}`
   const web = `http://127.0.0.1:${port + 1000}`
   const { admin, token, seed, signer } = secrets()
+  const { signIn } = lab
   const settings = join(lab.dir, "homes.json")
   const watching = join(lab.dir, "watching.json")
   const homesBin = join(lab.bin, "norn-homes")
@@ -197,7 +232,8 @@ function desk(lab: Lab) {
     RIVET_NAMESPACE: "default",
     NORN_HOME_DEPLOYMENT: "conformance",
     NORN_LISTEN: web.slice(7),
-    NORN_DEV_TOKEN: token,
+    NORN_JWKS_URL: signIn.url,
+    NORN_JWT_ISSUER: ISSUER,
     NORN_HOME_KEYS: key,
     NORN_HOME_ENFORCED: "true",
     _RIVET_TEST_INSPECTOR_TOKEN: token,
@@ -238,16 +274,28 @@ function desk(lab: Lab) {
       const copied = yield* rivet("POST", `/actors/${source}/fork`, { key })
       return (yield* shaped(Schema.decodeUnknownEffect(Copied)(copied.body))).actor.actor_id
     })
-  const person = {
-    authorization: `Bearer ${token}`,
+  const person = (who = "operator-1", role = "member", held = "clerk") => ({
+    authorization: signIn.bearer(who, role, held),
     "content-type": "application/json",
-    "x-norn-actor": "operator-1",
-    "x-norn-roles": "clerk,member,admin",
-  }
+  })
+  const roleFor = (path: string) => [DEFINITIONS, SIGN_INS].some(held => path.startsWith(held)) ? "admin" : "member"
   const main = (path: string, body?: unknown) =>
     call(web, `${path}?${QUERY}`, {
       method: body ? "POST" : "GET",
-      headers: person,
+      headers: person("operator-1", roleFor(path)),
+      body: body ? JSON.stringify(body) : null,
+    })
+  const as = (who: string, path: string, body: unknown) =>
+    call(web, `${path}?${QUERY}`, {
+      method: "POST", headers: person(who, roleFor(path)), body: JSON.stringify(body),
+    })
+  const within = (fork: string, path: string, body?: unknown, visiting = false) =>
+    call(web, `${path}?${QUERY}`, {
+      method: body ? "POST" : "GET",
+      headers: {
+        ...(visiting ? person("visitor-1", "viewer", "visitor") : person("operator-1", roleFor(path))),
+        "x-norn-world": fork,
+      },
       body: body ? JSON.stringify(body) : null,
     })
   const act = (action: string, order: string, input: unknown = {}) =>
@@ -310,7 +358,7 @@ function desk(lab: Lab) {
   const runnerBin = join(lab.bin, "norn-cell-rivet")
   return {
     web, person, settings, watching, homesBin, seed, signsAs, prepare, engineEnv, runnerEnv, ok, homes, told, toldFork, list,
-    rivet, actors, copy, main, act, order, inside, probe, wakes, handedWork, standsAs, requested,
+    rivet, actors, copy, main, as, within, act, order, inside, probe, wakes, handedWork, standsAs, requested,
     runner: (env: EnvMap) => start(lab, "runner", runnerBin, env),
     refusedRunner: (env: EnvMap) => bounded(runAsyncCapture([runnerBin], { env }), 10),
     passed: () => checks,
@@ -390,10 +438,8 @@ function forksOnce(d: Desk): Effect.Effect<Made, AppError> {
     const seen = yield* d.probe(actor)
     const atHead = seen.standing === "preview" && seen.commits === atFork
     yield* d.ok("the fork stands as a preview at main's head", atHead, seen)
-    const entered = yield* d.inside(actor, `/v1/objects/bench.Order/o1?${QUERY}`, {
-      headers: { ...d.person, "x-norn-cell": CELL },
-    })
-    yield* d.ok("nobody enters a fork yet", entered.status === 403, entered)
+    const stranger = yield* d.within(first, "/v1/objects/bench.Order/o1", undefined, true)
+    yield* d.ok("a person main refuses cannot enter the fork", stranger.status === 403, stranger)
     return { source, first, actor, atFork }
   })
 }
@@ -428,6 +474,134 @@ function forksMany(d: Desk) {
     }
     yield* d.ok("seven more forks are ready", many.every(fork => fork.stage === "ready"), many)
     return { many, times }
+  })
+}
+
+function worksInside(d: Desk, fork: string, other: string): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const path = "/v1/objects/bench.Order"
+    const seen = yield* d.within(fork, `${path}/o2`)
+    yield* d.ok("a person with access in main reads the fork", seen.status === 200, seen)
+    const saved = yield* d.within(fork, "/v2/actions/bench.open", {
+      ids: { order: "f1" }, input: { note: "only here" }, idempotencyKey: "open-f1",
+    })
+    yield* d.ok("they save an order in the fork", saved.status === 200, saved)
+    const kept = yield* d.within(fork, `${path}/f1`)
+    yield* d.ok("the fork shows the saved order", kept.status === 200, kept)
+    const listed = yield* d.within(fork, path)
+    const whole = listed.status === 200 && JSON.stringify(listed.body).includes("only here")
+    yield* d.ok("the fork lists it", whole, listed)
+    const home = [yield* d.main(`${path}/f1`), yield* d.within(other, `${path}/f1`)]
+    yield* d.ok("main and another fork do not have it", home.every(one => one.status !== 200), home)
+    const stranger = yield* d.within(fork, `${path}/f1`, undefined, true)
+    yield* d.ok("a person without access in main cannot read it", stranger.status === 403, stranger)
+    const nobody = world()
+    const unknown = yield* d.within(nobody, `${path}/o2`)
+    yield* d.ok("a fork nobody made cannot be entered", unknown.status >= 400, unknown)
+    const made = (yield* d.actors).some(actor => actor.key === keyOf(nobody))
+    yield* d.ok("asking for it makes no actor", !made)
+    const unclear = yield* d.within("main", `${path}/o2`)
+    yield* d.ok("an unclear fork name is refused", unclear.status === 400, unclear)
+    const asked = yield* d.within(fork, "/v2/cell/fork-access", {})
+    yield* d.ok("an outsider cannot ask main's own question", asked.status === 404, asked)
+  })
+}
+
+function opened(text: string): readonly unknown[] {
+  const Policy = Schema.Struct({ artifactId: Schema.Literal("bench.desk.policy") })
+  const wider = text.replaceAll('"roles":["clerk"]', '"roles":["clerk","visitor"]')
+    .replaceAll('"anyOf":["clerk"]', '"anyOf":["clerk","visitor"]')
+  const all = decodeJson(wider)
+  return Array.isArray(all) ? all.filter(one => Schema.is(Policy)(one)) : []
+}
+
+function approvesAgain(d: Desk, [fork = "", other = ""]: readonly string[], terms: unknown): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const approval = { operation: "promote-1", terms }
+    const ended = yield* d.main(`${SIGN_INS}end`, { person: "user:operator-2", reason: "lost laptop" })
+    yield* d.ok("main ends the approver's sign-ins", ended.status === 200, ended)
+    const inside = yield* call(d.web, `/v1/objects/bench.Order/o2?${QUERY}`, {
+      headers: { ...d.person("operator-2"), "x-norn-world": fork },
+    })
+    yield* d.ok("a sign-in ended in main opens no fork", inside.status === 401, inside)
+    const asked = yield* d.as("operator-2", `${DEFINITIONS}propose`, { operation: "ended", world: other })
+    yield* d.ok("an ended sign-in proposes nothing", asked.status === 401, asked)
+    const kept = yield* d.main(`${DEFINITIONS}change`, { operation: "ended" })
+    yield* d.ok("its proposal is not kept", kept.status === 409, kept)
+    const stale = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
+    yield* d.ok("an approval from an ended sign-in installs nothing", stale.status === 409, stale)
+    yield* Effect.sleep(32_000)
+    const again = yield* d.as("operator-2", `${DEFINITIONS}approve`, approval)
+    yield* d.ok("the approver signs in and approves again", again.status === 200, again)
+  })
+}
+
+function promotes(d: Desk, forks: readonly string[]): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const [fork = "", other = ""] = forks
+    const artifacts = opened(yield* readFileText(FIXTURE))
+    const planned = yield* d.within(fork, `${DEFINITIONS}plan`, { artifacts })
+    yield* d.ok("a change of definitions is planned in the fork", planned.status === 200, planned)
+    const { baseVersion } = yield* shaped(Schema.decodeUnknownEffect(Plan)(planned.body))
+    const tested = yield* d.within(fork, `${DEFINITIONS}apply`, { artifacts, expectedVersion: baseVersion })
+    yield* d.ok("changed definitions are installed in the fork", tested.status === 200, { planned, tested })
+    const held = yield* d.within(fork, "/v1/definitions")
+    const before = yield* d.main("/v1/definitions")
+    const apart = JSON.stringify(held.body) !== JSON.stringify(before.body)
+    yield* d.ok("main does not have them", apart, { held, before })
+
+    const visiting = yield* d.within(fork, "/v1/objects/bench.Order/o2", undefined, true)
+    yield* d.ok("wider rules in the fork do not open main's records", visiting.status === 403, visiting)
+
+    const known = yield* d.as("operator-2", `${DEFINITIONS}plan`, { artifacts })
+    yield* d.ok("a second person may change definitions", known.status === 200, known)
+    const alone = yield* d.main(`${DEFINITIONS}apply`, { artifacts, expectedVersion: baseVersion })
+    yield* d.ok("one person alone may no longer change main", alone.status === 409, alone)
+
+    const ask = { operation: "promote-1", world: fork }
+    const asked = yield* d.main(`${DEFINITIONS}propose`, ask)
+    yield* d.ok("a fork's definitions are proposed to main", asked.status === 200, asked)
+    const change = yield* shaped(Schema.decodeUnknownEffect(Change)(asked.body))
+    const again = yield* d.main(`${DEFINITIONS}propose`, ask)
+    const same = yield* shaped(Schema.decodeUnknownEffect(Change)(again.body))
+    yield* d.ok("proposing again keeps the same terms", JSON.stringify(same.terms) === JSON.stringify(change.terms), again)
+    const late = yield* d.within(fork, "/v2/actions/bench.open", {
+      ids: { order: "late" }, input: { note: "late" }, idempotencyKey: "open-late",
+    })
+    yield* d.ok("the fork takes no writes while main decides", late.status === 409, late)
+    const read = yield* d.within(fork, "/v1/objects/bench.Order/o2")
+    yield* d.ok("it can still be read", read.status === 200, read)
+
+    const early = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
+    yield* d.ok("nothing is installed without an approval", early.status === 409, early)
+    const own = yield* d.main(`${DEFINITIONS}approve`, { operation: "promote-1", terms: change.terms })
+    yield* d.ok("the proposer cannot approve", own.status === 409, own)
+    const wrong = { ...change.terms, diffDigest: "0".repeat(64) }
+    const other2 = yield* d.as("operator-2", `${DEFINITIONS}approve`, { operation: "promote-1", terms: wrong })
+    yield* d.ok("an approval of something else is refused", other2.status === 409, other2)
+    const yes = yield* d.as("operator-2", `${DEFINITIONS}approve`, { operation: "promote-1", terms: change.terms })
+    yield* d.ok("the second person approves", yes.status === 200, yes)
+    yield* approvesAgain(d, forks, change.terms)
+    const landed = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
+    yield* d.ok("the approved definitions are installed in main", landed.status === 200, landed)
+    const replayed = yield* d.main(`${DEFINITIONS}apply`, { operation: "promote-1" })
+    const exact = JSON.stringify(replayed) === JSON.stringify(landed)
+    yield* d.ok("asking again returns the same answer", exact, { landed, replayed })
+    const invited = yield* call(d.web, `/v1/objects/bench.Order/o2?${QUERY}`, {
+      headers: d.person("visitor-1", "viewer", "visitor"),
+    })
+    yield* d.ok("the promoted rule now holds in main", invited.status === 200, invited)
+    const order = yield* d.main("/v1/objects/bench.Order/f1")
+    yield* d.ok("no record of the fork came with them", order.status !== 200, order)
+
+    const behind = yield* d.main(`${DEFINITIONS}propose`, { operation: "promote-2", world: other })
+    yield* d.ok("a fork without changes has nothing to promote", behind.status === 409, behind)
+    const dropped = yield* d.main(`${DEFINITIONS}abort`, { operation: "promote-2" })
+    yield* d.ok("a proposal can be withdrawn", dropped.status === 200, dropped)
+    const free = yield* d.within(other, "/v2/actions/bench.open", {
+      ids: { order: "f2" }, input: { note: "f2" }, idempotencyKey: "open-f2",
+    })
+    yield* d.ok("its fork takes writes again", free.status === 200, free)
   })
 }
 
@@ -491,6 +665,8 @@ function discards(d: Desk, { source, first, actor }: Made): Effect.Effect<void, 
     const ended = yield* d.toldFork("discard", CELL, first)
     yield* d.ok("a fork can be discarded", ended.stage === "discarded", ended)
     yield* d.ok("its actor is gone", yield* gone(d, actor))
+    const closed = yield* d.within(first, "/v1/objects/bench.Order/o2")
+    yield* d.ok("a discarded fork cannot be entered", closed.status >= 400, closed)
     const again = yield* d.toldFork("discard", CELL, first)
     yield* d.ok("discarding again changes nothing", again.stage === "discarded")
     const back = yield* d.homes("fork", CELL, first, "operator-1")
@@ -612,6 +788,8 @@ function scenario(lab: Lab): Effect.Effect<void, AppError> {
     const made = yield* forksOnce(d)
     yield* setsStraysAside(d, made)
     const { many, times } = yield* forksMany(d)
+    yield* worksInside(d, many[1]?.world ?? "", many[2]?.world ?? "")
+    yield* promotes(d, [many[1]?.world ?? "", many[2]?.world ?? ""])
     yield* finishesCutOffForks(d, lab, made.source)
     yield* timersStayHome(d, made, due)
 
@@ -667,9 +845,12 @@ function runHostedForks(): Effect.Effect<void, AppError> {
     }
     yield* verifySha256(engine, ENGINE_SHA)
     yield* withTempDir("hosted-forks-", dir => {
-      const lab: Lab = { dir, bin: resolve(bin), engine: resolve(engine), children: new Set() }
+      const lab: Lab = {
+        dir, bin: resolve(bin), engine: resolve(engine), children: new Set(), signIn: issuer(),
+      }
       const stop = Effect.sync(() => {
         for (const child of lab.children) child.kill("SIGKILL")
+        void lab.signIn.close()
       }).pipe(Effect.andThen(Effect.sleep(300)))
       return scenario(lab).pipe(Effect.tapError(() => showLogs(dir)), Effect.ensuring(stop))
     })

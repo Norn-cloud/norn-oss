@@ -230,6 +230,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         let Some(shared) = self
             .shared_reads
             .filter(|_| world == MAIN_WORLD && self.pending_digests.is_none())
+            .filter(|_| !crate::fork_reads::active())
         else {
             return Ok(None);
         };

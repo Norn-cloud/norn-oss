@@ -381,7 +381,7 @@ fn a_checked_change_is_asked_again(name: &str, again: Again) -> Test {
     let actor = if again.allowed { &f.owner } else { &member };
     let told = with_actor(Some(actor), || {
         let (host, now) = (&f.cell.host, f.cell.clock_ms());
-        apply_definitions(host, &f.scope, Some(&actor.user_id), checked, now)
+        apply_definitions(host, &f.scope, Some(&actor.user_id), checked, (now, None))
     });
     let moved = match again.meanwhile {
         Meanwhile::Nothing => false,

@@ -278,6 +278,9 @@ impl<E: SqlEngine> DevHost<E> {
         &self,
         key: &[u8; 32],
     ) -> Result<Option<ViewResultRows>, Refusal> {
+        if norn_cell::fork_reads::active() {
+            return Ok(None);
+        }
         let mut cache = self.view_results.lock().map_err(Refusal::host)?;
         Ok(cache.get_lru(key))
     }
@@ -288,7 +291,7 @@ impl<E: SqlEngine> DevHost<E> {
         key: [u8; 32],
         rows: &[serde_json::Map<String, serde_json::Value>],
     ) -> Result<(), Refusal> {
-        if rows.len() > MAX_CACHED_VIEW_ROWS {
+        if rows.len() > MAX_CACHED_VIEW_ROWS || norn_cell::fork_reads::active() {
             return Ok(());
         }
         let bytes = estimate_rows_bytes(rows);

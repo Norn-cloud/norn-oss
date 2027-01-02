@@ -4,6 +4,7 @@ use norn_api::route_table::{RouteEffect, effect, installing};
 
 use crate::access::{ADMISSION, PROJECTIONS};
 use crate::alarm::Covered;
+use crate::fork_entry::FORK_ACCESS;
 
 pub(crate) struct Ready<'a>(&'a HttpRequest);
 
@@ -14,8 +15,10 @@ impl<'a> Ready<'a> {
 }
 
 pub(crate) fn may_save(method: &str, path: &str) -> bool {
-    !matches!((method, path), ("POST", PROJECTIONS) | ("GET", ADMISSION))
-        && effect(method, path) != Some(RouteEffect::Reads)
+    !matches!(
+        (method, path),
+        ("POST", PROJECTIONS | FORK_ACCESS) | ("GET", ADMISSION)
+    ) && effect(method, path) != Some(RouteEffect::Reads)
 }
 
 pub(crate) fn ready(
@@ -50,6 +53,7 @@ mod laws {
         });
         let others = [
             ("POST", PROJECTIONS, true),
+            ("POST", FORK_ACCESS, true),
             ("GET", ADMISSION, true),
             ("POST", "/v9/unknown", false),
             ("DELETE", PROJECTIONS, false),

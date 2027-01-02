@@ -25,6 +25,7 @@ impl Candidate {
             disclosure_catalog: self.disclosure_catalog.as_ref(),
             snapshot: None,
             members: Members::default(),
+            by: None,
         }
     }
 }
@@ -107,7 +108,7 @@ impl<'a> ScenarioBatch<'a> {
                 return Err(refusal);
             }
         };
-        let checked = prepare_change(host, active, &accepted, true, None, None)?;
+        let checked = prepare_change(host, active, &accepted, super::Mode::Plan, None, None)?;
         let mut change = checked.change();
         change.set_time(cell, &checked.active);
         let _installed =

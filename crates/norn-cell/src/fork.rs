@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
+use crate::promotion_core::{Decision, Gate};
 use crate::read::LedgerHead;
 use crate::store::{HostStore, MAIN_WORLD};
 use crate::system::META;
@@ -211,7 +212,70 @@ impl HostStore<crate::engine::NativeEngine> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[doc = "`pub struct Frozen`"]
+pub struct Frozen {
+    #[doc = "`pub operation: String`"]
+    pub operation: String,
+    #[doc = "`pub head: LedgerHead`"]
+    pub head: LedgerHead,
+}
+
 impl<E: SqlEngine> HostStore<E> {
+    #[doc = "`pub fn frozen(&self) -> Result<Option<Frozen>, CellError>`\n\n# Errors\n\n`Result<Option<Frozen>, CellError>`"]
+    pub fn frozen(&self) -> Result<Option<Frozen>, CellError> {
+        read_promoting_head(&self.conn)?
+            .map(|held| serde_json::from_str(&held).map_err(CellError::from))
+            .transpose()
+    }
+
+    #[doc = "`pub fn freeze_fork(&self, operation: &str) -> Result<Frozen, CellError>`\n\n# Errors\n\n`Result<Frozen, CellError>`"]
+    pub fn freeze_fork(&self, operation: &str) -> Result<Frozen, CellError> {
+        if self.fork.is_none() {
+            return Err(CellError::WorldSimulationForbidden);
+        }
+        self.write_tx(|| {
+            let frozen = Frozen {
+                operation: operation.to_owned(),
+                head: self.verified_head()?,
+            };
+            if self.frozen()?.is_some() {
+                return Err(CellError::WorldPerformForbidden);
+            }
+            crate::promotion::keep(
+                &self.conn,
+                (PROMOTING_KEY, &frozen),
+                (None, crate::promotion_core::Decision::Pending),
+            )?;
+            Ok(frozen)
+        })
+    }
+
+    #[doc = "`pub fn settle_fork(&self, operation: &str, decision: Option<Decision>) -> Result<ForkState, CellError>`\n\n# Errors\n\n`Result<ForkState, CellError>`"]
+    pub fn settle_fork(
+        &self,
+        operation: &str,
+        decision: Option<Decision>,
+    ) -> Result<ForkState, CellError> {
+        self.refuse_closed_fork()?;
+        self.conn
+            .transaction(|| {
+                crate::open_checkpoint::check_fence(&self.conn)?;
+                let same = self
+                    .frozen()?
+                    .is_some_and(|frozen| frozen.operation == operation);
+                let next = match crate::promotion_core::gate(same, decision) {
+                    Gate::Stay => return Ok(ForkState::Open),
+                    Gate::Reopen => ForkState::Open,
+                    Gate::Finish => ForkState::Promoted,
+                };
+                write_state(&self.conn, next)?;
+                Ok::<_, CellError>(next)
+            })
+            .inspect(|state| self.fork_state.set(Some(*state)))
+    }
+
     pub fn fork_pin_for(&self, world: &str, base: &LedgerHead) -> Result<ForkPin, CellError> {
         self.check_writable()?;
         self.scrub.borrow().refuse_fork()?;

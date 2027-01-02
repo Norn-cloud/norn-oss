@@ -82,6 +82,7 @@ impl RivetEngine {
     fn run(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         validate_bindings(sql, params)?;
         refuse_transaction_control(sql)?;
+        norn_cell::fork_reads::note(sql, params)?;
         self.revision.note(sql)?;
         let bindings = params.iter().map(encode).collect::<Vec<_>>();
         let active = self.active.borrow().clone();
@@ -178,9 +179,13 @@ impl SqlEngine for RivetEngine {
         self.run(sql, params)
     }
 
+    fn needs_approver(&self) -> bool {
+        true
+    }
     fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
         validate_bindings(sql, &[])?;
         refuse_transaction_control(sql)?;
+        norn_cell::fork_reads::note(sql, &[])?;
         self.revision.writing()?;
         let active = self.active.borrow().clone();
         match active {

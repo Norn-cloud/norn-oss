@@ -38,6 +38,7 @@ mod companion_core;
 pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
+pub mod fork_reads;
 pub mod function_receipt;
 mod history;
 pub mod history_selection;
@@ -65,6 +66,9 @@ mod outbox_generations;
 pub(crate) mod outbox_ledger;
 pub mod plain_rows;
 mod predicate_scan;
+#[doc = "`pub mod promotion`"]
+pub mod promotion;
+mod promotion_core;
 pub(crate) mod quantity;
 pub mod reactive;
 mod reactive_read;
@@ -117,6 +121,8 @@ mod suites;
 #[cfg(test)]
 mod test_door;
 pub mod transparency;
+mod type_head_core;
+pub mod type_heads;
 mod write;
 
 pub use definition_scope::{
@@ -141,7 +147,7 @@ pub use migration::v2_laws::{
 pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 pub use observation_quality::AuthoritativePage;
 pub use read::{
-    HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
+    CarriedMarkings, HostReader, LedgerEntry, LedgerHead, LinkRecord, ObjectRecord, PendingCommand,
     PendingObservation, PendingTimer, ReportedMarkings, RunRecord, day_in,
 };
 #[cfg(feature = "native")]

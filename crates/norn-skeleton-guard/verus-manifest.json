@@ -2,6 +2,7 @@
   "_comment": "Authoritative 1-to-1 manifest of all inline Verus proof modules verified by nightly (verus-proofs) and enforced by norn-skeleton-guard (verus-manifest).",
   "modules": [
     "crates/norn-api/src/auth_lease_core.rs",
+    "crates/norn-api/src/fork_access_core.rs",
     "crates/norn-api/src/live/budget_core.rs",
     "crates/norn-api/src/live/frames_core.rs",
     "crates/norn-api/src/pack_registry/eviction.rs",
@@ -25,6 +26,7 @@
     "crates/norn-cell/src/external_work_core.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
+    "crates/norn-cell/src/promotion_core.rs",
     "crates/norn-cell/src/record_vouch.rs",
     "crates/norn-cell/src/review_subjects.rs",
     "crates/norn-cell/src/search/bits_core.rs",
@@ -33,6 +35,7 @@
     "crates/norn-cell/src/sight_core.rs",
     "crates/norn-cell/src/store/decision.rs",
     "crates/norn-cell/src/timer_hold_core.rs",
+    "crates/norn-cell/src/type_head_core.rs",
     "crates/norn-cert/src/cert_core.rs",
     "crates/norn-checker/src/admitted_world_core.rs",
     "crates/norn-checker/src/decision/frontier_core.rs",

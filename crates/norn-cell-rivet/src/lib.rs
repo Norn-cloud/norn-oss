@@ -22,8 +22,10 @@ mod disclosure_reuse;
 pub mod engine;
 #[doc = "`pub mod fork_core`"]
 pub mod fork_core;
+mod fork_entry;
 #[doc = "`pub mod fork_host`"]
 pub mod fork_host;
+mod fork_promotion;
 #[doc = "`pub mod fork_registry`"]
 pub mod fork_registry;
 #[doc = "`pub mod home`"]

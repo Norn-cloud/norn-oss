@@ -3347,6 +3347,262 @@
       "after": "true"
     },
     {
+      "name": "listed-read-together",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "usable",
+      "before": "(Sight::Listed, Use::OneByOne)",
+      "after": "(Sight::Listed, _)"
+    },
+    {
+      "name": "uncleared-field-tested",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "usable",
+      "before": "if source.cleared && !source.changed",
+      "after": "if !source.changed"
+    },
+    {
+      "name": "fork-change-ignored",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "usable",
+      "before": "if source.cleared && !source.changed",
+      "after": "if source.cleared"
+    },
+    {
+      "name": "deleted-row-counted",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "usable",
+      "before": "(Sight::Whole, Use::Together) if source.behind => Verdict::Behind",
+      "after": "(Sight::Whole, Use::Together) if source.behind => Verdict::Usable"
+    },
+    {
+      "name": "deleted-source-copied",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "usable",
+      "before": "if source.behind && source.changed => Verdict::Behind",
+      "after": "if source.behind && source.changed => Verdict::Usable"
+    },
+    {
+      "name": "candidate-alone",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "releases",
+      "before": "!sides.uncovered && sides.main &&",
+      "after": "!sides.uncovered &&"
+    },
+    {
+      "name": "main-alone",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "releases",
+      "before": "sides.main && sides.candidate",
+      "after": "sides.main"
+    },
+    {
+      "name": "foreign-reply",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "releases",
+      "before": "sides.bound && ",
+      "after": ""
+    },
+    {
+      "name": "uncovered-read-released",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "releases",
+      "before": "!sides.uncovered && ",
+      "after": ""
+    },
+    {
+      "name": "asked-type-unmarked",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "sources_are_whole",
+      "before": "Some(node) if marks_node(marked, *node) => {}\n            _ => return false,",
+      "after": "Some(node) if marks_node(marked, *node) => {}\n            _ => return true,"
+    },
+    {
+      "name": "edge-skipped",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "sources_are_whole",
+      "before": "marks_node(marked, edge.1) => {}\n            _ => return false,",
+      "after": "marks_node(marked, edge.1) => {}\n            _ => return true,"
+    },
+    {
+      "name": "partial-source-accepted",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/fork_access_core.rs",
+      "function": "sources_are_whole",
+      "before": "!marks_node(whole, at) {\n            return false;",
+      "after": "!marks_node(whole, at) {\n            return true;"
+    },
+    {
+      "name": "own-approval",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "approved",
+      "before": "!who.proposed\n                && ",
+      "after": ""
+    },
+    {
+      "name": "installer-approves",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "approved",
+      "before": "!who.installed_here\n                && ",
+      "after": ""
+    },
+    {
+      "name": "late-approver",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "approved",
+      "before": "who.held_before\n                && ",
+      "after": ""
+    },
+    {
+      "name": "ended-approver",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "approved",
+      "before": "who.current\n                && ",
+      "after": ""
+    },
+    {
+      "name": "other-change-approved",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "approved",
+      "before": "who.current\n                && who.same_change",
+      "after": "who.current"
+    },
+    {
+      "name": "solo-with-two",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "one_is_enough",
+      "before": "holders <= 1",
+      "after": "holders <= 2"
+    },
+    {
+      "name": "solo-chosen-late",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "approved",
+      "before": "one_is_enough(proposed_under, holders) && ",
+      "after": ""
+    },
+    {
+      "name": "waived-late",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "approved",
+      "before": " && one_is_enough(now, holders)",
+      "after": ""
+    },
+    {
+      "name": "second-skipped",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "one_is_enough",
+      "before": "Rule::Second => false",
+      "after": "Rule::Second => holders <= 1"
+    },
+    {
+      "name": "stale-install",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "outcome",
+      "before": "if !seen.inputs_hold",
+      "after": "if false && !seen.inputs_hold"
+    },
+    {
+      "name": "install-after-abort",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "outcome",
+      "before": "Decision::Pending if seen.same_change && seen.descends",
+      "after": "_ if seen.same_change && seen.descends"
+    },
+    {
+      "name": "replay-other-change",
+      "law": "admission-soundness",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "outcome",
+      "before": "Decision::Committed if seen.same_change",
+      "after": "Decision::Committed if seen.descends"
+    },
+    {
+      "name": "silence-reopens",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "gate",
+      "before": "Some(Decision::Aborted) if same_operation",
+      "after": "Some(_) if same_operation"
+    },
+    {
+      "name": "older-operation-finishes",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "gate",
+      "before": "Some(Decision::Committed) if same_operation",
+      "after": "Some(Decision::Committed)"
+    },
+    {
+      "name": "decided-change-moves",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "may_follow",
+      "before": "Some(Decision::Aborted) => matches!(next, Decision::Aborted)",
+      "after": "Some(Decision::Aborted) => true"
+    },
+    {
+      "name": "installed-change-reopens",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/promotion_core.rs",
+      "function": "may_follow",
+      "before": "Some(Decision::Committed) => matches!(next, Decision::Committed)",
+      "after": "Some(Decision::Committed) => true"
+    },
+    {
+      "name": "gap-jumps",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/type_head_core.rs",
+      "function": "next_gap",
+      "before": "is_next(written, commit)",
+      "after": "written < commit"
+    },
+    {
+      "name": "gap-forgotten",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/type_head_core.rs",
+      "function": "covers",
+      "before": "written == newest && (gap <= since || is_next(since, gap))",
+      "after": "written == newest"
+    },
+    {
+      "name": "stale-head-covers",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/type_head_core.rs",
+      "function": "covers",
+      "before": "written == newest && ",
+      "after": "written <= newest && "
+    },
+    {
+      "name": "missing-head-covers",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/type_head_core.rs",
+      "function": "covers",
+      "before": "None => false",
+      "after": "None => true"
+    },
+    {
       "name": "accept-sign-in-before-issue",
       "law": "admission-soundness",
       "module": "crates/norn-api/src/auth_lease_core.rs",
