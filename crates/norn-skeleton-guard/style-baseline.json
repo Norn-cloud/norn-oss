@@ -432,8 +432,7 @@
       "only_a_scoped_read_of_the_views_own_source_matches"
     ],
     "crates/norn-api/src/view_routes/pages.rs": [
-      "aggregate_record_and_projected_byte_limits_are_inclusive",
-      "cache_window_and_scan_limit_count_examined_records_even_without_disclosed_rows"
+      "aggregate_record_and_projected_byte_limits_are_inclusive"
     ],
     "crates/norn-api/tests/active_person.rs": [
       "a_declaration_is_judged_alike_however_the_set_is_split",

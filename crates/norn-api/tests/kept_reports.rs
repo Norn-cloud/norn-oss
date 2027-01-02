@@ -4,7 +4,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use hegel::generators as gs;
-use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, LocalCellPacks};
+use norn_api::policy::LocalActor;
+use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{CellError, ProofStep, StoreOptions};
 use norn_ir::v2::ty::{CoreType, DecimalTy, widest_decimal};
@@ -23,6 +24,7 @@ pub(crate) const STATES: [&str; 3] = ["closed", "old", "open"];
 const REPORTS: [&str; 8] = [
     "grouped", "total", "teams", "means", "prices", "costs", "cheapest", "average",
 ];
+const LONG_REPORTS: [&str; 4] = ["shown", "grouped", "total", "teams"];
 pub(crate) const ROLES: [&str; 3] = ["clerk", "lead", "auditor"];
 pub(crate) const TOOL: &str = "shelf.Tool";
 
@@ -381,6 +383,60 @@ fn limited<E: SqlEngine>(runtime: CellRuntime<E>, _: Option<u32>) -> CellRuntime
     runtime
 }
 
+fn served<E: SqlEngine>(engine: E, limit: Option<u32>) -> Result<CellRuntime<E>, Failure> {
+    let packs = LocalCellPacks {
+        base_artifacts: &[],
+        app_artifacts: &[],
+    };
+    let runtime =
+        CellRuntime::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None)
+            .map_err(|error| format!("{error:?}"))?;
+    Ok(limited(runtime, limit))
+}
+
+fn clerk_reads(item: &Item, tools: Tools) -> bool {
+    item.marked != Marked::Record
+        && (!item.tool
+            || match tools {
+                Tools::Shown => true,
+                Tools::ShownByGrade => item.grade < 5,
+                Tools::Hidden | Tools::Private => false,
+            })
+}
+
+fn told_of_readable(
+    items: &[Item],
+    tools: Tools,
+    limit: Option<u32>,
+) -> Result<Vec<(u16, Value)>, Failure> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("readable.sqlite");
+    let shown: Vec<Item> = items
+        .iter()
+        .map(|item| Item {
+            marked: if clerk_reads(item, tools) {
+                item.marked
+            } else {
+                Marked::Missing
+            },
+            ..item.clone()
+        })
+        .collect();
+    store(&path, &shown, tools)?;
+    let engine = NativeEngine::open_unsynced(&path, StoreOptions::default())?;
+    let runtime = served(engine, limit)?;
+    Ok(REPORTS
+        .map(|report| {
+            told(
+                &runtime,
+                "clerk",
+                &format!("/v1/views/shelf.{report}"),
+                None,
+            )
+        })
+        .into())
+}
+
 fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("shelf.sqlite");
@@ -391,14 +447,7 @@ fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> 
         reads: Rc::clone(&reads),
         fails_at: Rc::clone(&fails_at),
     };
-    let packs = LocalCellPacks {
-        base_artifacts: &[],
-        app_artifacts: &[],
-    };
-    let runtime =
-        CellRuntime::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None)
-            .map_err(|error| format!("{error:?}"))?;
-    let runtime = limited(runtime, trouble.limit);
+    let runtime = served(engine, trouble.limit)?;
     let answers = || {
         let mut answers = Vec::new();
         for role in ROLES {
@@ -437,6 +486,12 @@ fn check(items: &[Item], tools: Tools, trouble: Trouble) -> Result<(), Failure> 
         })
     };
     let (scanned, opened) = (answers(), openings("before"));
+    let clerk = scanned
+        .iter()
+        .filter(|((role, ..), _)| *role == "clerk")
+        .map(|((.., answer), _)| answer.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(clerk, told_of_readable(items, tools, trouble.limit)?);
     let same = |filled: bool| {
         for ((answer, reads), (expected, scan)) in answers().into_iter().zip(&scanned) {
             assert_eq!(&answer, expected);
@@ -490,10 +545,17 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
         2 => Tools::Private,
         _ => Tools::ShownByGrade,
     };
+    let readable = items
+        .iter()
+        .filter(|item| clerk_reads(item, tools))
+        .count()
+        .saturating_add(1);
     let trouble = Trouble {
-        limit: tc
-            .draw(gs::booleans())
-            .then(|| tc.draw(crate::ints(1_u32, 14))),
+        limit: match tc.draw(crate::ints(0_u8, 2)) {
+            0 => None,
+            1 => Some(tc.draw(crate::ints(1_u32, 14))),
+            _ => u32::try_from(readable).ok(),
+        },
         fails_at: tc
             .draw(gs::booleans())
             .then(|| tc.draw(crate::ints(1_usize, 12))),
@@ -501,4 +563,99 @@ fn a_kept_report_tells_what_the_records_tell_and_reads_none(tc: hegel::TestCase)
     };
     let checked = check(&items, tools, trouble).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{tools:?} {trouble:?} {items:?}");
+}
+
+fn long_report(path: &Path, shown: usize, aside: usize) -> Result<(), Failure> {
+    store(path, &[], Tools::Hidden)?;
+    let row = |object_type: &str, id: &str, grade: usize| -> Result<_, Failure> {
+        let grade = i64::try_from(grade.rem_euclid(9))?;
+        let fields = [
+            ("label", chosen(&LABELS, grade.rem_euclid(3))),
+            ("grade", grade.into()),
+            ("cost", 1_i64.into()),
+            ("weight", "2.50".into()),
+        ];
+        Ok(put_row(object_type, id, fields))
+    };
+    let mut rows = Vec::new();
+    for place in 0..shown {
+        for beside in 0..aside {
+            rows.push(row(TOOL, &format!("r-{place:04}-{beside}"), place)?);
+        }
+        rows.push(row(ITEM, &format!("r-{place:04}-x"), place)?);
+    }
+    let batches = rows.chunks(256).map(|rows| (rows.to_vec(), false));
+    let last = (vec![row(ITEM, "s", 0)?], true);
+    for (tick, (rows, marked)) in (100_u64..).zip(batches.chain([last])) {
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
+        let mut batch = writes(demo_scope().key(), time, rows);
+        if marked {
+            batch.marking_reads = vec![FactExpectation {
+                key: FactKey::new(ITEM, "base"),
+                expected: FactVersion(1),
+            }];
+        }
+        drop(commit_owned(kept(path)?, &batch)?);
+    }
+    Ok(())
+}
+
+fn long_answers(path: &Path, limit: Option<u32>) -> Result<Vec<(u16, Value)>, Failure> {
+    let engine = NativeEngine::open_unsynced(path, StoreOptions::default())?;
+    let runtime = served(engine, limit)?;
+    let mut answers = Vec::new();
+    for role in ["clerk", "auditor"] {
+        let actor = LocalActor::new(format!("{role}@demo"), vec![role.to_owned()]);
+        for report in LONG_REPORTS {
+            for most in ["", "&limit=20000"] {
+                let request = HttpRequest {
+                    method: "GET".to_owned(),
+                    path: format!("/v1/views/shelf.{report}"),
+                    query: format!("orgId=org_demo&environmentId=dev{most}"),
+                    ..HttpRequest::default()
+                };
+                let answer = runtime.dispatch(&request, Some(&actor));
+                let mut told: Value = serde_json::from_str(&answer.body)?;
+                if let Some(fields) = told.as_object_mut() {
+                    fields.remove("snapshotVersion");
+                }
+                answers.push((answer.status, told));
+            }
+        }
+    }
+    Ok(answers)
+}
+
+fn compare_long_reports(shown: usize, aside: usize, less: usize) -> Result<(), Failure> {
+    let readable = shown.saturating_add(1);
+    let limit = match less {
+        0 => None,
+        1 => Some(u32::try_from(readable)?),
+        _ => Some(u32::try_from(shown)?),
+    };
+    let told = |aside: usize| -> Result<_, Failure> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("long.sqlite");
+        long_report(&path, shown, aside)?;
+        long_answers(&path, limit)
+    };
+    let long = told(aside)?;
+    assert_eq!(long, told(0)?);
+    if limit.is_none() || cfg!(feature = "scenario-harness") {
+        let expected = if less == 2 { 413 } else { 200 };
+        let clerk = long.iter().take(LONG_REPORTS.len().saturating_mul(2));
+        for (at, (status, told)) in clerk.step_by(2).enumerate() {
+            assert_eq!(*status, expected, "{:?} {told}", LONG_REPORTS.get(at));
+        }
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(6))]
+fn a_long_report_tells_what_its_readable_records_tell(tc: hegel::TestCase) {
+    let shown = tc.draw(crate::ints(150_usize, 560));
+    let aside = tc.draw(crate::ints(1_usize, 2));
+    let less = tc.draw(crate::ints(0_usize, 2));
+    let compared = compare_long_reports(shown, aside, less).map_err(|error| error.to_string());
+    assert_eq!(compared, Ok(()), "{shown} {aside} {less}");
 }

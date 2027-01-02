@@ -231,9 +231,6 @@ pub(super) fn same_as_full_scan<'a>(
                 told.push(tally);
             }
             for tally in &told {
-                if let Some(tally) = tally {
-                    assert_eq!(usize::try_from(tally.examined())?, rows.len());
-                }
                 match (tally, &scanned) {
                     (Some(tally), Some(scanned)) => same_totals(tally, scanned)?,
                     (Some(_), None) => return Err("a tally of values nobody can add".into()),
