@@ -621,17 +621,18 @@ impl Moving {
             self.same_rows((from, &sql), (&to, &sql))?;
         }
         self.compare_rest(from, &to)?;
+        match crate::quantity::clock_floor(&to) {
+            Ok(_) => {}
+            Err(CellError::Quantity(_)) => {
+                return Err(damaged("its clock does not match its newest commit"));
+            }
+            Err(error) => return Err(error),
+        }
         let receipts = crate::transparency::from_receipts(&to)?;
         if crate::transparency::kept(&to, receipts.len())? != Some(receipts) {
             return Err(stopped("the new file keeps another receipt tree"));
         }
-        match crate::quantity::clock_floor(&to) {
-            Ok(_) => Ok(()),
-            Err(CellError::Quantity(_)) => {
-                Err(damaged("its clock does not match its newest commit"))
-            }
-            Err(error) => Err(error),
-        }
+        Ok(())
     }
 
     fn compare_history(&self, from: &NativeEngine, to: &NativeEngine) -> Result<(), CellError> {

@@ -2436,12 +2436,10 @@ impl<E: SqlEngine> HostStore<E> {
                         ]))
                     }
                 };
-                let next_log = crate::transparency::with_receipt(
-                    &self.conn, &self.transparency.borrow(), receipt.body.commit_seq, &receipt.hash,
-                )?;
+                let kept_log = crate::transparency::with_receipt(&self.conn, receipt.body.commit_seq, &receipt.hash)?;
                 self.conn.execute_ref(
                     r#"UPDATE "_norn_clock" SET logical_time=?1,commit_seq=?2,receipt_hash=?3,peaks=?4 WHERE id=1"#,
-                    crate::engine::params_ref![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash, next_log.kept()],
+                    crate::engine::params_ref![to_i64(receipt.body.logical_time, "cell clock")?, to_i64(receipt.body.commit_seq, "clock commit")?, receipt.hash, kept_log.kept()],
                 )?;
                 let sight = self.record_sight(effective_batch, commit_seq)?;
                 let (export_head_hash, entry) = export_journal::record(
@@ -2458,6 +2456,12 @@ impl<E: SqlEngine> HostStore<E> {
                     self.tallied_after_write(&written, before)
                 }));
                 if let Some(key) = self.conn.checkpoint_key() {
+                    let mut next_log = self.transparency.borrow().clone();
+                    if next_log.len().checked_add(1) == Some(receipt.body.commit_seq) {
+                        next_log.push(&receipt.hash);
+                    } else {
+                        next_log = crate::transparency::load(&self.conn)?;
+                    }
                     let next_head = LedgerHead {
                         seq: next_ledger_seq,
                         hash: receipt.body.ledger_head.clone(),

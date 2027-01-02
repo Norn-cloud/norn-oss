@@ -84,8 +84,8 @@ fn check_proofs(id: &str) {
     for (key, damage) in [
         ("none", "x''"),
         ("short", "zeroblob(31)"),
-        ("other", "zeroblob(32)"),
         ("text", "'peaks'"),
+        ("other", "zeroblob(32)"),
     ] {
         let raw = rusqlite::Connection::open(&path).expect("raw");
         let sql = format!("UPDATE _norn_clock SET peaks = {damage}");
@@ -96,9 +96,11 @@ fn check_proofs(id: &str) {
         let now = store.transparency_checkpoint().expect("cp");
         let commits = now.num_leaves();
         let kept = crate::transparency::kept(&store.conn, commits).expect("peaks");
+        let right = kept.is_some_and(|kept| kept.root_digest() == now.as_bytes());
+        assert_eq!(right, key != "other", "{key}");
         assert_eq!(
-            kept.map(|kept| kept.root_digest().to_vec()),
-            Some(now.as_bytes().to_vec()),
+            store.checked_history().expect("history").is_some(),
+            right,
             "{key}"
         );
         let proof = store.transparency_consistency(new.num_leaves());

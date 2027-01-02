@@ -219,14 +219,12 @@ pub(crate) fn kept<E: SqlEngine>(
 
 pub(crate) fn with_receipt<E: SqlEngine>(
     conn: &E,
-    held: &ReceiptLog,
     commit_seq: u64,
     receipt_hash: &str,
 ) -> Result<ReceiptLog, CellError> {
-    let mut log = if held.len().checked_add(1) == Some(commit_seq) {
-        held.clone()
-    } else {
-        load(conn)?
+    let mut log = match kept(conn, commit_seq.saturating_sub(1))? {
+        Some(kept) => kept,
+        None => from_receipts(conn)?,
     };
     log.push(receipt_hash);
     Ok(log)
