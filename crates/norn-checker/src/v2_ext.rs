@@ -1,10 +1,11 @@
 mod action_report;
 pub use action_report::{ACTION_REPORT_FORMAT, MAX_DEFINITION_REQUEST_BYTES, action_report};
 mod action_timers;
+mod agg_rev;
 mod authority;
 mod confidential_outcome;
 
-pub(crate) const ACTION_KEYS: [&str; 22] = [
+pub(crate) const ACTION_KEYS: [&str; 23] = [
     "acceptReceipt",
     "access",
     "authority",
@@ -19,6 +20,7 @@ pub(crate) const ACTION_KEYS: [&str; 22] = [
     "ownedRows",
     "preconditions",
     "refusals",
+    "reverses",
     "review",
     "scope",
     "slice",
@@ -285,6 +287,7 @@ pub(crate) fn check_all_scoped(
     let mut out = check_scoped_declared(base, &declared, candidate_start, has_connector, views);
     out.extend(interfaces::check_declared(&declared, candidate_start));
     out.extend(link_fields::check_declared(&declared, candidate_start));
+    out.extend(agg_rev::check_declared(&declared, candidate_start));
     out
 }
 

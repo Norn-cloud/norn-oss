@@ -24,6 +24,8 @@ use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::{HostSnapshot, LabelRefusal};
 use vacant::Vacant;
 
+#[path = "v2_agg_rev.rs"]
+mod agg_rev;
 #[path = "v2_authority.rs"]
 mod authority;
 #[path = "v2_confidential.rs"]
@@ -801,6 +803,21 @@ where
             Some((((*object_type).clone(), write.property.clone()), label))
         })
         .collect();
+    for row in written.iter().copied() {
+        for agg in catalog.derived_aggregates_for_child(&row.key.object_type) {
+            let label = policy.label(labels, &agg.parent, agg.property.as_str());
+            sinks.insert((agg.parent.clone(), agg.property.clone()), label);
+        }
+        for spec in catalog.reversals_for_event(&row.key.object_type) {
+            if let Some(chain) = &spec.chain {
+                let label = policy.label(labels, &chain.parent, chain.revision_property.as_str());
+                sinks.insert(
+                    (chain.parent.clone(), chain.revision_property.clone()),
+                    label,
+                );
+            }
+        }
+    }
     super::series::summarize_v2_series(
         &allocations,
         |object_type, prop| policy.label(labels, object_type, prop),
@@ -1018,6 +1035,37 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
+        let mut extra_bounds: Vec<Bound> = Vec::new();
+        let mut touched_parents: BTreeSet<FactKey> = BTreeSet::new();
+        {
+            let mut stage_state = agg_rev::StageState {
+                pending: &mut pending,
+                written_props: &mut written_props,
+                fact_writes: &mut fact_writes,
+                link_writes: &mut link_writes,
+                extra_bounds: &mut extra_bounds,
+                touched_parents: &mut touched_parents,
+            };
+            agg_rev::stage_reversals(
+                &*host,
+                catalog,
+                policy,
+                decl.reverses.as_ref(),
+                &bound,
+                &log,
+                &mut stage_state,
+            )?;
+            agg_rev::stage_derived_aggregates(
+                &*host,
+                catalog,
+                policy,
+                &bound,
+                &log,
+                &mut stage_state,
+            )?;
+        }
+        let mut framed = framed;
+        framed.retain(|(key, _)| !touched_parents.contains(key));
         policy.check_fields(catalog, &pending, |key, id, value| {
             let unwritten = !owned.rows.iter().any(|row| row.key == *key)
                 && written_props
@@ -1069,6 +1117,7 @@ where
         }
         let mut laws = after.laws(&bound, &framed, now_ms)?;
         laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
+        laws.extend(after.laws(&extra_bounds, &rules::Framed::new(), now_ms)?);
         let admitted = plan(&laws, &snapshot, &summaries.main)?;
         for (key, values) in &after.pending {
             let carried = |row: &&Bound| row.key == *key && row.state.exists();

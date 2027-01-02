@@ -1,4 +1,6 @@
 mod acyclic;
+pub(crate) mod aggregate_core;
+pub(crate) mod aggregate_guard;
 mod canonical_key;
 #[cfg(test)]
 mod link_limit_tests;
@@ -7,6 +9,8 @@ pub(crate) mod ownership_core;
 mod ownership_guard;
 #[cfg(test)]
 mod ownership_tests;
+pub(crate) mod reversal_core;
+pub(crate) mod reversal_guard;
 
 pub use canonical_key::{CanonicalKey, KeyScope};
 
@@ -289,6 +293,8 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
         view: &V,
     ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
         ownership_guard::check(self.commit, *model, view, self.owned_rows.as_deref())?;
+        let _agg = aggregate_guard::check(self.commit, *model, view)?;
+        let _rev = reversal_guard::check(self.commit, *model, view)?;
         let versions = check_commit(self.commit, *model, view)?;
         Ok(Checked {
             commit: self.commit,

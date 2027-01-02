@@ -46,8 +46,12 @@ pub(super) fn inherit(
     let redeclared_status = decl.properties.contains_key(super::lifecycle::STATUS)
         || decl.links.contains_key(super::lifecycle::STATUS);
     for (id, inherited) in parent.properties {
-        match decl.properties.get(&id) {
-            Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {}
+        match decl.properties.get_mut(&id) {
+            Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {
+                if inherited.sealed_kernel {
+                    own.sealed_kernel = true;
+                }
+            }
             Some(_) => {
                 return Err(extends_error(
                     at,

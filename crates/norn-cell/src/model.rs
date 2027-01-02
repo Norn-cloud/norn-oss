@@ -357,11 +357,13 @@ struct AppliedMarkings {
     loose: Loose,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatedMarkings {
     carried: Arc<BTreeMap<String, CarriedMarkings>>,
     proven: Arc<BTreeMap<String, CarriedMarkings>>,
     interfaces: Arc<BTreeMap<String, BTreeSet<InterfaceName>>>,
+    derived_aggregates: Arc<[norn_ir::v2::DerivedAggregate]>,
+    reversals: Arc<[norn_ir::v2::ReversalSpec]>,
     as_saved: bool,
 }
 
@@ -377,10 +379,16 @@ impl StatedMarkings {
         let declared = norn_checker::marking_catalog_from_artifacts(artifacts)
             .into_keys()
             .collect();
+        let derived_aggregates = V2Policy::derived_aggregates_of(artifacts)
+            .map_err(CellError::DefinitionReceiptInvalid)?;
+        let reversals =
+            V2Policy::reversals_of(artifacts).map_err(CellError::DefinitionReceiptInvalid)?;
         Ok(Self {
             carried: Arc::new(contracts.carried_by_each()),
             proven: Arc::new(contracts.proven(&declared).carried_by_each()),
             interfaces: Arc::new(V2Policy::interfaces_of_each(artifacts).unwrap_or_default()),
+            derived_aggregates: Arc::from(derived_aggregates),
+            reversals: Arc::from(reversals),
             as_saved: false,
         })
     }
@@ -941,6 +949,8 @@ impl Model {
             .with_stated_interfaces(&self.inner.stated_markings.interfaces)
             .with_property_types(self.property_types())
             .with_settings(&self.inner.setting_artifacts)
+            .with_derived_aggregates(&self.inner.stated_markings.derived_aggregates)
+            .with_reversals(&self.inner.stated_markings.reversals)
             .with_definition_work(Arc::clone(&self.inner.definition_work))
     }
 

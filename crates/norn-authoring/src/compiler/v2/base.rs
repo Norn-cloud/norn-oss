@@ -73,6 +73,8 @@ impl BaseObjectSchema {
             naming_series: self.naming_series.clone(),
             owned_rows: self.owned_rows.clone(),
             distinct_from: Vec::new(),
+            derived_aggregates: Vec::new(),
+            reversal: None,
             inherited: InheritedMembers::default(),
         }
     }
@@ -266,6 +268,7 @@ fn parse_v2_extension_object(
                 LinkDecl {
                     target: ObjectTypeName(target.to_owned()),
                     cardinality,
+                    sealed_kernel: false,
                 },
             );
         }
@@ -357,6 +360,7 @@ fn parse_v2_properties(
                 ty,
                 markings,
                 prose: prop.get("prose").and_then(Value::as_bool).unwrap_or(false),
+                sealed_kernel: false,
             },
         );
     }
@@ -392,6 +396,7 @@ fn parse_entity_properties(
                 ty,
                 markings,
                 prose: false,
+                sealed_kernel: false,
             },
         );
     }
@@ -630,6 +635,7 @@ fn parse_entity_links(raw: Option<&Value>) -> BTreeMap<String, LinkDecl> {
             LinkDecl {
                 target: ObjectTypeName(target.to_owned()),
                 cardinality,
+                sealed_kernel: false,
             },
         );
     }

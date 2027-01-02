@@ -7,6 +7,7 @@ mod defs;
 mod dx;
 mod dx_abac;
 mod dx_action;
+mod dx_agg_rev;
 mod dx_catalog;
 mod dx_count;
 mod dx_effects;
@@ -502,6 +503,12 @@ impl Session {
             self.lifecycles = component.lifecycles;
             let before = diagnostics.len();
             for file in &mut component.files {
+                self.apply_parent_chains(&file.invariants, diagnostics);
+            }
+            for file in &mut component.files {
+                self.lower_aggregates(&file.scope, &file.invariants, diagnostics);
+            }
+            for file in &mut component.files {
                 self.lower_invariants(
                     &file.scope,
                     std::mem::take(&mut file.invariants),
@@ -532,6 +539,80 @@ impl Session {
         self.close_namespaces(diagnostics);
         self.close_domain_access(&failed_components, diagnostics);
         self.close_access(diagnostics);
+    }
+
+    fn apply_parent_chains(
+        &mut self,
+        tasks: &[PendingInvariants],
+        diagnostics: &mut Vec<ProfileDiagnostic>,
+    ) {
+        for task in tasks {
+            let Some(pending) = &task.deferred.parent_chain else {
+                continue;
+            };
+            let parent_name = &pending.parent.0;
+            if let Some(parent) = self.registry.objects.get_mut(parent_name) {
+                if let Err(err) = dx_agg_rev::apply_parent_chain(parent, pending) {
+                    diagnostics.push(err.into_diagnostic());
+                    continue;
+                }
+                let updated_links = parent.links.clone();
+                let updated_props = parent.properties.clone();
+                if let Some(Definition {
+                    payload: Payload::Object(decl),
+                    ..
+                }) = self.output.definitions.iter_mut().find(|def| {
+                    matches!(&def.payload, Payload::Object(obj) if obj.name.0 == *parent_name)
+                }) {
+                    decl.links = updated_links;
+                    decl.properties = updated_props;
+                }
+            } else {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-REVERSAL",
+                        format!(
+                            "latest_first reversal parent {} must be a Norn.object declared in this module",
+                            parent_name
+                        ),
+                        pending.node,
+                    )
+                    .into_diagnostic(),
+                );
+            }
+        }
+    }
+
+    fn lower_aggregates(
+        &mut self,
+        scope: &Scope,
+        tasks: &[PendingInvariants],
+        diagnostics: &mut Vec<ProfileDiagnostic>,
+    ) {
+        for task in tasks {
+            let mut lowered = Vec::new();
+            for pending in &task.deferred.aggregates {
+                match dx_agg_rev::lower_pending_aggregate(scope, &self.registry, pending) {
+                    Ok(agg) => lowered.push(agg),
+                    Err(err) => diagnostics.push(err.into_diagnostic()),
+                }
+            }
+            if lowered.is_empty() {
+                continue;
+            }
+            let type_name = &task.deferred.object_type.0;
+            if let Some(project) = self.registry.objects.get_mut(type_name) {
+                project.derived_aggregates.extend(lowered.clone());
+            }
+            if let Some(Definition {
+                payload: Payload::Object(decl),
+                ..
+            }) = self.output.definitions.iter_mut().find(
+                |def| matches!(&def.payload, Payload::Object(obj) if obj.name.0 == *type_name),
+            ) {
+                decl.derived_aggregates.extend(lowered);
+            }
+        }
     }
 
     fn lower_invariants(

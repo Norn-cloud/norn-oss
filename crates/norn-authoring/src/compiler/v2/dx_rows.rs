@@ -126,6 +126,7 @@ fn naming_series(
                     },
                     markings: Vec::new(),
                     prose: false,
+                    sealed_kernel: false,
                 },
             );
         }
@@ -195,6 +196,15 @@ fn owned_rows(
             ),
         ));
     }
+    if child.properties.values().any(|p| p.sealed_kernel) || child.reversal.is_some() {
+        return Err(rows_error(
+            prop,
+            format!(
+                "{} has kernel-maintained derived or reversal fields and cannot be managed via ownedRows",
+                child_type.0
+            ),
+        ));
+    }
     let link = LinkDecl {
         target: child_type.clone(),
         cardinality: LinkCardinality {
@@ -202,6 +212,7 @@ fn owned_rows(
             from: Multiplicity::One,
             required: false,
         },
+        sealed_kernel: false,
     };
     match decl.links.get(collection) {
         Some(own) if own.target == child_type && own.cardinality.to == Multiplicity::Many => {}

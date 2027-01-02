@@ -1,3 +1,4 @@
+pub mod aggregate;
 pub mod claims;
 pub mod closure;
 pub mod connector_function;
@@ -13,10 +14,13 @@ pub mod owa;
 pub mod presentation;
 pub mod proof;
 pub mod refusal;
+pub mod reversal;
 pub mod review;
 pub mod row;
 pub mod timer;
 pub mod ty;
 pub mod view;
 
+pub use aggregate::{DerivedAggregate, DerivedAggregateOp};
 pub use ingress::{ActionSpec, ActionSpecError, V2_EXTENSION_SLOT, V2ActionEnvelope};
+pub use reversal::{ActionReversal, ReversalChainSpec, ReversalOrder, ReversalSpec};

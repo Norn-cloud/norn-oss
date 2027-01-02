@@ -22,7 +22,7 @@ pub const EFFECTS_BALANCE_LAW_ID: &str = "core.ValuedEvent.effects_balance";
 pub const UNBALANCED_CODE: &str = "law.conservation.unbalanced";
 pub const KEY_ALIAS_CODE: &str = "law.conservation.key_alias";
 
-const ACTION_KEYS: [&str; 22] = [
+const ACTION_KEYS: [&str; 23] = [
     "acceptReceipt",
     "access",
     "authority",
@@ -37,6 +37,7 @@ const ACTION_KEYS: [&str; 22] = [
     "ownedRows",
     "preconditions",
     "refusals",
+    "reverses",
     "review",
     "scope",
     "slice",
@@ -47,13 +48,15 @@ const ACTION_KEYS: [&str; 22] = [
     "writes",
 ];
 
-const EXTENSION_KEYS: [&str; 8] = [
+const EXTENSION_KEYS: [&str; 10] = [
     "action",
     "commands",
+    "derivedAggregates",
     "makerChecker",
     "noOverlap",
     "quantityEffects",
     "refusals",
+    "reversal",
     "timers",
     "unique",
 ];

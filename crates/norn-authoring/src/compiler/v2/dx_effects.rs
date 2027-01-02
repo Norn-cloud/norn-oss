@@ -99,11 +99,17 @@ pub(super) fn transfers(
             &["ledger", "from", "to", "amount"],
         )?;
         let ledger = ledger(scope, registry, record.require("ledger")?)?;
-        let ty = registry
+        let prop = registry
             .local_object(&ledger.object_type.0)
             .and_then(|decl| decl.properties.get(&ledger.property.0))
-            .map(|prop| prop.ty.clone())
             .ok_or_else(|| transfer_error(item, "the ledger's balance property is not declared"))?;
+        if prop.sealed_kernel {
+            return Err(transfer_error(
+                item,
+                "a transfer cannot write a kernel-maintained derived or reversal property",
+            ));
+        }
+        let ty = prop.ty.clone();
         let mut side = |key: &str| -> Result<String, CompileError> {
             let side_node = record.require(key)?;
             let name = scope.string(side_node)?;
@@ -523,11 +529,21 @@ pub(super) fn receipt(
     }
     let decl = registry.local_object(&binding.object_type.0);
     let property = |name: &str, node: P<Node>, text: bool| -> Result<String, CompileError> {
-        let ty = decl
-            .and_then(|decl| decl.properties.get(name))
-            .map(|prop| &prop.ty);
+        let declared = decl.and_then(|decl| decl.properties.get(name));
         let plain = is_member_id(name) && !name.starts_with(RESERVED);
-        if plain && ty.is_some_and(|ty| !text || matches!(ty, CoreType::Text { .. })) {
+        if plain
+            && let Some(prop) = declared
+            && (!text || matches!(prop.ty, CoreType::Text { .. }))
+        {
+            if prop.sealed_kernel {
+                return Err(effect_error(
+                    node,
+                    format!(
+                        "{name:?} on {} is maintained by the kernel and cannot be written by acceptReceipt",
+                        binding.object_type.0
+                    ),
+                ));
+            }
             Ok(name.to_owned())
         } else {
             Err(effect_error(

@@ -261,6 +261,7 @@ fn edit(
         decision_basis: None,
         count_binding: None,
         authority: None,
+        reverses: None,
         prose: Some(PropertyId(field.to_owned())),
         input_schema: inputs,
         slice,

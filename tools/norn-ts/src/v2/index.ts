@@ -21,6 +21,7 @@ export type {
   ActionCtx,
   Actor,
   ActionDef,
+  ActionReversalSpec,
   Cardinality,
   Catalog,
   Command,
@@ -51,6 +52,7 @@ export type {
   ReviewSpec,
   RefuseIf,
   RefusalDef,
+  ReversalOption,
   RowWrites,
   ScopeDimension,
   SemVer,
@@ -62,7 +64,7 @@ export type {
   Transfer,
   WriteShape,
 } from "./define.ts"
-export type { AffineAction, DerivationBound, Expr, LawDefinition, Native, Operand, RuleDefinition, SliceEntry, TypeSpec, UnknownPolicy } from "./builders.ts"
+export type { AffineAction, DerivationBound, DerivedSpec, Expr, LawDefinition, Native, Operand, RuleDefinition, SliceEntry, TypeSpec, UnknownPolicy } from "./builders.ts"
 export type { FieldPresentation, Presentation, Tone } from "./presentation.ts"
 export type { GoalDef, GoalObjective } from "./goal.ts"
 export type { ConflictPolicy, RankedSources, Resolution, ResolutionPolicy, Review, SourceOrder, UnrankedSources } from "./resolve.ts"

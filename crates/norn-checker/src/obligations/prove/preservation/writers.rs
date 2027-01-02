@@ -7,13 +7,15 @@ use serde_json::Value as Json;
 
 use crate::v2_ext::{ACTION_KEYS, EXT, array, at, decode, payload_json};
 
-const EXTENSION_KEYS: [&str; 8] = [
+const EXTENSION_KEYS: [&str; 10] = [
     "action",
     "commands",
+    "derivedAggregates",
     "makerChecker",
     "noOverlap",
     "quantityEffects",
     "refusals",
+    "reversal",
     "timers",
     "unique",
 ];
