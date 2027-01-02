@@ -548,16 +548,12 @@ impl CellActor {
         let raw_path = req.uri().path().to_owned();
         let query = req.uri().query().unwrap_or_default().to_owned();
         let limit = norn_api::route_table::max_body_bytes(&method, &raw_path);
-        let reserve = req.body().len().max(1).min(limit);
-        let reserve = if req.headers().contains_key(http::header::CONTENT_ENCODING)
+        let encoded = req.headers().contains_key(http::header::CONTENT_ENCODING)
             && matches!(
                 raw_path.as_str(),
                 norn_api::cell_definitions::PLAN_PATH | norn_api::cell_definitions::APPLY_PATH
-            ) {
-            reserve.saturating_add(norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES)
-        } else {
-            reserve
-        };
+            );
+        let reserve = ingress_charge(req.body().len(), req.has_body_stream(), limit, encoded);
         let Some(ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
             return overloaded_response("runner ingress byte budget saturated").into();
         };
@@ -915,6 +911,36 @@ pub(crate) fn host_answer(answer: Option<&impl Serialize>) -> Result<Response> {
         Some(answer) => HttpResponse::json(200, crate::home::written(answer)?),
         None => HttpResponse::refusal(&norn_api::authz::read_denied()),
     }))
+}
+
+fn ingress_charge(buffered: usize, streamed: bool, limit: usize, encoded: bool) -> usize {
+    let wire = if streamed {
+        limit
+    } else {
+        buffered.max(1).min(limit)
+    };
+    if encoded {
+        wire.saturating_add(norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES)
+    } else {
+        wire
+    }
+}
+
+#[test]
+fn streamed_definitions_reserve_the_wire_limit_and_decoded_space() -> Result<()> {
+    use norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES as LIMIT;
+    crate::check_oracle([0, 1, 4096, LIMIT], |initial| {
+        assert_eq!(ingress_charge(initial, true, LIMIT, false), LIMIT);
+        assert_eq!(
+            ingress_charge(initial, true, LIMIT, true),
+            LIMIT.saturating_mul(2)
+        );
+        assert_eq!(
+            ingress_charge(initial, false, LIMIT, true),
+            LIMIT.saturating_add(initial.max(1))
+        );
+        Ok(())
+    })
 }
 
 async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {
