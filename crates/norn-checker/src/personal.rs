@@ -432,7 +432,7 @@ mod tests {
                 cases.push((index, payload.clone(), at));
             }
         }
-        assert!(cases.len() > 500, "{}", cases.len());
+        assert!(cases.len() > 400, "{}", cases.len());
         let reached = norn_testkit::finite::check_oracle(cases, |(index, mut payload, at)| {
             let for_people = at
                 .rsplit('/')

@@ -162,6 +162,7 @@ function opensMain(d: Desk): Effect.Effect<void, AppError> {
     yield* until("the certificate", Effect.map(d.told("sweep"), told => told.includes("certified: org_demo")))
     const artifacts = decodeJson(yield* readFileText(FIXTURE))
     const plan = yield* d.main("/v1/cell/definitions:plan", { artifacts })
+    yield* d.ok("a type with personal text can be planned", plan.status === 200, plan)
     const { baseVersion } = yield* shaped(Schema.decodeUnknownEffect(Plan)(plan.body))
     const applied = yield* d.main("/v1/cell/definitions:apply", { artifacts, expectedVersion: baseVersion })
     yield* d.ok("a type with personal text is installed", applied.status === 200, { plan, applied })
