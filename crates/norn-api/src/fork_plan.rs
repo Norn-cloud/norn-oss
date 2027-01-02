@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use norn_cell::{HostReader, engine::SqlEngine, fork_reads::EVERY_SOURCE};
+use norn_cell::{HostReader, HostStore, engine::SqlEngine, fork_reads::EVERY_SOURCE};
 use norn_ir::RuntimeObject;
 use norn_kernel::KernelRecordKind;
 use serde::Deserialize;
@@ -159,6 +159,7 @@ impl Mentions {
 enum Asks {
     Nothing,
     Every,
+    Definitions,
     Listed(String, Option<ObjectQueryParams>),
     One(String, String),
     Whole(BTreeSet<String>),
@@ -213,7 +214,7 @@ fn asks(request: &HttpRequest) -> Result<(ForkOperation, Asks), Refusal> {
         }
         ("POST", ["v1", "goals", goal, "evaluate"]) => read(Asks::Artifact(decoded(goal)?)),
         ("POST", ["v1", "cell", "definitions:plan" | "definitions:apply"]) => {
-            Ok((ForkOperation::Define, Asks::Every))
+            Ok((ForkOperation::Define, Asks::Definitions))
         }
         ("POST", ["v2", "actions", action, ..]) if segments.len() <= 4 => {
             let action_id = decoded(action)?;
@@ -267,6 +268,28 @@ fn lineage<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<Lineage, norn_cel
         edges,
         changed,
     })
+}
+
+fn still_open<E: SqlEngine>(store: &HostStore<E>, writes: bool) -> Result<(), Refusal> {
+    let closed = |code: &str, message: &str, explanation: &str| {
+        Refusal::new(http::StatusCode::CONFLICT, code, message, explanation)
+    };
+    let state = store.fork_state().map_err(Refusal::host)?;
+    if state.is_some_and(|state| !state.is_open()) {
+        return Err(closed(
+            "fork.closed",
+            "this copy is closed",
+            "its definitions were promoted, or it was discarded; make a new copy from the main workspace",
+        ));
+    }
+    if writes && store.frozen().map_err(Refusal::host)?.is_some() {
+        return Err(closed(
+            "fork.promoting",
+            "this copy takes no changes while the main workspace decides its promotion",
+            "apply or abort the promotion in the main workspace first",
+        ));
+    }
+    Ok(())
 }
 
 fn roots<E: SqlEngine>(
@@ -343,6 +366,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             let cell = self.host().cell()?;
             let reader = cell.owner().read();
             let pin = cell.owner().fork_pin().ok_or_else(not_permitted)?;
+            still_open(cell.owner(), operation != ForkOperation::Read)?;
             let model = reader.model();
             let types: BTreeSet<String> = model
                 .object_types()
@@ -350,7 +374,8 @@ impl<E: SqlEngine> CellRuntime<E> {
                 .collect();
             let (asked, named) = match &asks {
                 Asks::Nothing => (BTreeSet::new(), None),
-                Asks::Every => (
+                Asks::Every => (types.clone(), None),
+                Asks::Definitions => (
                     types
                         .iter()
                         .filter(|name| !crate::fork_access::is_own_record(name))
@@ -396,9 +421,12 @@ impl<E: SqlEngine> CellRuntime<E> {
                 tested(self.host(), object_type, &reached, query.as_ref())?
             }
             Asks::One(object_type, _) => tested(self.host(), object_type, &reached, None)?,
-            Asks::Nothing | Asks::Every | Asks::Whole(_) | Asks::Artifact(_) | Asks::Linked(_) => {
-                None
-            }
+            Asks::Nothing
+            | Asks::Every
+            | Asks::Definitions
+            | Asks::Whole(_)
+            | Asks::Artifact(_)
+            | Asks::Linked(_) => None,
         };
         let sources = reached
             .iter()

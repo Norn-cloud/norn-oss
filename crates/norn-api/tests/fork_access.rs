@@ -306,6 +306,14 @@ fn promoted(lands: bool) -> Result<(), Failure> {
         ),
     );
     let in_fork = |role: &str, request: &HttpRequest| through(&main, &fork, role, request);
+    let first = asked(
+        "POST",
+        "/v2/actions/bench.open",
+        "",
+        &json!({"ids": {"order": "f0"}, "input": {"note": "first"}, "idempotencyKey": "k0"}),
+    );
+    let (status, told) = in_fork("member+clerk", &first);
+    assert_eq!(status, 200, "{told}");
     let planning = asked("POST", plan, "", &json!({"artifacts": desk}));
     assert_eq!(in_fork("member+clerk", &planning).0, 403);
     let (status, planned) = in_fork("admin+clerk", &planning);
@@ -348,7 +356,7 @@ fn promoted(lands: bool) -> Result<(), Failure> {
             .map_err(|error| format!("{error:?}"))
     };
     let frozen = settle(None)?.ok_or("the fork was not held still")?;
-    assert_ne!(in_fork("admin+clerk", &save).0, 200);
+    assert_eq!(in_fork("admin+clerk", &save).0, 409);
     let reviewed = main.review_fork(&proposal, Some(&owner), "p1", &frozen);
     assert_eq!(reviewed.status, 200, "{}", reviewed.body);
     let path = if lands {
@@ -368,6 +376,6 @@ fn promoted(lands: bool) -> Result<(), Failure> {
     assert_eq!(status == 200, lands, "{told}");
     assert!(settle(Some("p1"))?.is_none());
     let (status, told) = in_fork("admin+clerk", &save);
-    assert_eq!(status, 200, "{told}");
+    assert_eq!(status, if lands { 409 } else { 200 }, "{told}");
     Ok(())
 }
