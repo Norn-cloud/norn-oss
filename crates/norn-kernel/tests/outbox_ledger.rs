@@ -158,9 +158,14 @@ fn external_step_is_allowed(cur: &OperationLedger, action: &OutboxRecord) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn ledger_transitions_preserve_prior_generations_and_fences() {
-    for queue in [Queue::Fifo, Queue::External] {
-        check_transitions(queue);
-    }
+    let op = op_key("transitions");
+    let queues = [Queue::Fifo, Queue::External].map(|queue| (queue, candidates(queue, op)));
+    norn_testkit::assert_hegel(800, |tc| {
+        let external = tc.draw(norn_testkit::hegel::generators::booleans());
+        let [fifo, outside] = &queues;
+        let (queue, candidates) = if external { outside } else { fifo };
+        check_transitions(*queue, op, candidates, &tc);
+    });
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn candidates(queue: Queue, op: OperationKey) -> Vec<OutboxRecord> {
@@ -261,36 +266,37 @@ fn step_is_sound(
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn check_transitions(queue: Queue) {
-    use norn_testkit::{assert_hegel, hegel::generators as gs};
-    let op = op_key("transitions");
-    let candidates = candidates(queue, op);
-    assert_hegel(400, |tc| {
-        let initial = req_on(queue, op, 0, 1, Dedup::None, 1);
-        let Ok(mut ledger) = OperationLedger::start(&initial) else {
-            unreachable!()
-        };
-        let mut history = vec![initial];
-        for choice in tc.draw(gs::vecs(gs::integers::<usize>()).min_size(8).max_size(16)) {
-            let mut steps = Vec::new();
-            for action in &candidates {
-                let mut next = ledger.clone();
-                if next.apply(action) == APPLIED {
-                    step_is_sound(queue, &ledger, action, &next);
-                    steps.push((*action, next));
-                } else {
-                    assert_eq!(next, ledger);
-                }
+fn check_transitions(
+    queue: Queue,
+    op: OperationKey,
+    candidates: &[OutboxRecord],
+    tc: &norn_testkit::hegel::TestCase,
+) {
+    use norn_testkit::hegel::generators as gs;
+    let initial = req_on(queue, op, 0, 1, Dedup::None, 1);
+    let Ok(mut ledger) = OperationLedger::start(&initial) else {
+        unreachable!()
+    };
+    let mut history = vec![initial];
+    for choice in tc.draw(gs::vecs(gs::integers::<usize>()).min_size(8).max_size(16)) {
+        let mut steps = Vec::new();
+        for action in candidates {
+            let mut next = ledger.clone();
+            if next.apply(action) == APPLIED {
+                step_is_sound(queue, &ledger, action, &next);
+                steps.push((*action, next));
+            } else {
+                assert_eq!(next, ledger);
             }
-            let Some((action, next)) = choice
-                .checked_rem(steps.len())
-                .map(|index| steps.swap_remove(index))
-            else {
-                break;
-            };
-            history.push(action);
-            ledger = next;
         }
-        assert_eq!(OperationLedger::replay(&history).as_ref(), Ok(&ledger));
-    });
+        let Some((action, next)) = choice
+            .checked_rem(steps.len())
+            .map(|index| steps.swap_remove(index))
+        else {
+            break;
+        };
+        history.push(action);
+        ledger = next;
+    }
+    assert_eq!(OperationLedger::replay(&history).as_ref(), Ok(&ledger));
 }

@@ -1,8 +1,9 @@
 use super::*;
 use norn_kernel::world::outbox_ledger::{CompensationStatus, GenerationRecord, OutcomeSource};
 use serde_json::{Value, json};
-#[path = "stream.rs"]
-mod spock;
+use std::io::{self, Write as _};
+
+type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 const FENCED_AT: u64 = 10;
 
@@ -38,11 +39,11 @@ fn entry(ledger: &OperationLedger, g: u64) -> Value {
     })
 }
 
-fn number(a: &Value, i: usize) -> spock::Result<u64> {
+fn number(a: &Value, i: usize) -> Outcome<u64> {
     Ok(a[i].as_u64().ok_or("number")?)
 }
 
-fn small(a: &Value, i: usize) -> spock::Result<u8> {
+fn small(a: &Value, i: usize) -> Outcome<u8> {
     Ok(u8::try_from(number(a, i)?)?)
 }
 
@@ -54,7 +55,7 @@ fn decided_at(a: &Value, i: usize) -> u64 {
     }
 }
 
-fn command(op: OperationKey, action: &str, a: &Value) -> spock::Result<OutboxRecord> {
+fn command(op: OperationKey, action: &str, a: &Value) -> Outcome<OutboxRecord> {
     let g = number(a, usize::from(matches!(action, "end" | "close_out")))?;
     let kind = match action {
         "request" => {
@@ -119,27 +120,37 @@ fn observed(ledger: &OperationLedger, answer: &str) -> Value {
 }
 
 #[test]
-fn trace_external_work() -> spock::Result {
+fn trace_external_work() -> Outcome<()> {
     let op = op_key("trace");
     let first = req_on(Queue::External, op, 0, 1, Dedup::OperationKeyIdempotent, 1);
     let mut ledger = OperationLedger::start(&first)?;
-    spock::record(|action, a| {
-        if action == "init" {
-            ledger = OperationLedger::start(&first)?;
-            return Ok(observed(&ledger, "Applied"));
-        }
-        let (action, kept) = action
+    norn_testkit::finite::check_oracle(io::stdin().lines(), |line| -> Outcome<()> {
+        let step: Value = serde_json::from_str(&line?)?;
+        let action = step["action"].as_str().ok_or("missing action")?;
+        let (action, tried) = action
             .strip_prefix("try:")
-            .map_or((action, None), |action| (action, Some(ledger.clone())));
-        let answer = match ledger.apply(&command(op, action, a)?) {
-            Ok(ApplyStatus::Applied) => "Applied",
-            Ok(ApplyStatus::IdempotentDuplicate) => "Repeated",
-            Err(_refusal) => "Refused",
+            .map_or((action, false), |action| (action, true));
+        let before = if action == "init" {
+            OperationLedger::start(&first)?
+        } else {
+            ledger.clone()
         };
-        let seen = observed(&ledger, answer);
-        if let Some(kept) = kept {
-            ledger = kept;
+        let mut next = before.clone();
+        let mut answer = "Applied";
+        if action != "init" {
+            let record = command(op, action, &step["args"])?;
+            answer = match next.apply(&record) {
+                Ok(ApplyStatus::Applied) => {
+                    step_is_sound(Queue::External, &before, &record, &next);
+                    "Applied"
+                }
+                Ok(ApplyStatus::IdempotentDuplicate) => "Repeated",
+                Err(_refusal) => "Refused",
+            };
+            assert!(answer == "Applied" || next == before);
         }
-        Ok(seen)
+        writeln!(io::stdout(), "\n{}", observed(&next, answer))?;
+        ledger = if tried { before } else { next };
+        Ok(())
     })
 }
