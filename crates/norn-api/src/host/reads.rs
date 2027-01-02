@@ -28,7 +28,7 @@ struct Connections<E: SqlEngine> {
 
 pub(crate) struct ReadPool<E: SqlEngine> {
     source: SnapshotSource,
-    most: usize,
+    pub(super) most: usize,
     connections: Mutex<Connections<E>>,
     freed: Condvar,
 }

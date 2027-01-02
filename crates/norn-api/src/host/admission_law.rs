@@ -232,8 +232,10 @@ const fn stands(ended: u64, issued: u64) -> bool {
 
 fn answers_after_an_end(folder: &Path, steps: &[(u8, usize, u64)]) -> Outcome<()> {
     let store = HostStore::open(&folder.join("cell.db"), model()?, StoreOptions::default())?;
-    let host = DevHost::from_store(store, demo_scope(), |command| command.payload.clone())
+    let mut host = DevHost::from_store(store, demo_scope(), |command| command.payload.clone())
         .map_err(|refusal| refusal.message)?;
+    let pool = host.readers.as_mut().and_then(Arc::get_mut);
+    pool.ok_or("the store has no readers of its own")?.most = 2;
     let asks = |reads: &super::Reads<'_, NativeEngine>, who: usize, issued: u64| {
         let person = PEOPLE.get(who).ok_or("nobody")?;
         let sign_in = SignedIn::new(Some(LocalActor::new(*person, Vec::new())), issued);
