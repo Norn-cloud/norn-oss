@@ -274,7 +274,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let limit = bound_at(&mut args, whole(most.get()));
         let mut ids = self.plain_ids(
             &format!(
-                "SELECT {id} FROM {table} WHERE {within}{between} AND {compared} = {equal} AND {id} NOT IN (SELECT value FROM json_each(?{set_aside})) ORDER BY {id} LIMIT ?{limit}"
+                "SELECT {id} FROM {table} WHERE {within}{between} AND CASE WHEN {id} NOT IN (SELECT value FROM json_each(?{set_aside})) THEN {compared} = {equal} END ORDER BY {id} LIMIT ?{limit}"
             ),
             &args,
         )?;

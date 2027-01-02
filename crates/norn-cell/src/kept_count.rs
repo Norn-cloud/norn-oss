@@ -72,7 +72,13 @@ enum Placed {
 #[derive(Debug, Clone, Default)]
 struct Walk {
     groups: Groups,
-    after: String,
+    after: Option<String>,
+}
+
+impl Walk {
+    fn passed(&self, id: &str) -> bool {
+        self.after.as_deref().is_some_and(|after| id <= after)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -131,7 +137,7 @@ pub(crate) enum KeptGroups {
 }
 
 enum Which<'a> {
-    After(&'a str, usize),
+    After(Option<&'a str>, usize),
     These(&'a BTreeSet<String>),
 }
 
@@ -203,16 +209,12 @@ impl Root {
     }
 
     fn covers(&self, id: &str) -> bool {
-        self.ready.is_some()
-            || self
-                .walk
-                .as_ref()
-                .is_some_and(|walk| id <= walk.after.as_str())
+        self.ready.is_some() || self.walk.as_ref().is_some_and(|walk| walk.passed(id))
     }
 
     fn write(&mut self, id: &str, before: Option<&RecordGroup>, after: Option<&RecordGroup>) {
         if let Some(walk) = &mut self.walk
-            && id <= walk.after.as_str()
+            && walk.passed(id)
             && !moved(&mut walk.groups, before, after)
         {
             self.walk = None;
@@ -323,7 +325,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         ]
         .map(|column| format!("o.{}", quote_identifier(column)));
         let (picked, chosen, limit) = match which {
-            Which::After(after, window) => (format!("{id} > ?3"), (*after).to_owned(), *window),
+            Which::After(after, window) => (
+                after.map_or_else(|| "?3 = ''".to_owned(), |_| format!("{id} > ?3")),
+                after.unwrap_or_default().to_owned(),
+                *window,
+            ),
             Which::These(ids) => (
                 format!("{id} IN (SELECT value FROM json_each(?3))"),
                 crate::read::batch_binding(ids)?,
@@ -858,24 +864,25 @@ impl<E: SqlEngine> HostStore<E> {
                 .unwrap_or_default();
             let mut walk = state.walk.take().unwrap_or_default();
             let window = reader.count_window(&name);
-            let found = match reader.record_groups(&name, &Which::After(&walk.after, window)) {
-                Ok(found) => found,
-                Err(error) => {
-                    self.report_ungrouped(&error);
-                    let given_up = Root {
-                        given_up: true,
-                        ..Root::default()
-                    };
-                    self.put_back(name, given_up);
-                    return Ok(Some(ProofStep::More));
-                }
-            };
+            let found =
+                match reader.record_groups(&name, &Which::After(walk.after.as_deref(), window)) {
+                    Ok(found) => found,
+                    Err(error) => {
+                        self.report_ungrouped(&error);
+                        let given_up = Root {
+                            given_up: true,
+                            ..Root::default()
+                        };
+                        self.put_back(name, given_up);
+                        return Ok(Some(ProofStep::More));
+                    }
+                };
             let ended = found.len() < window;
             for (id, group) in found {
                 if !moved(&mut walk.groups, None, group.as_ref()) {
                     return Err(CellError::OutOfRange("record count"));
                 }
-                walk.after = id;
+                walk.after = Some(id);
             }
             if ended {
                 let drifted = state

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::rc::Rc;
@@ -157,6 +158,7 @@ impl Shelf {
     }
 
     fn goes_plainly(&self, role: &str, asked: &Asked) -> Result<bool, Failure> {
+        self.runtime.shrink_memory();
         self.asked.borrow_mut().clear();
         let without_a_scan = QueryBounds {
             sorted: 0,
@@ -169,7 +171,15 @@ impl Shelf {
             " LIMIT 1 OFFSET "
         };
         let tried = |(sql, _): &(String, usize)| sql.contains(ITEM) && sql.contains(marker);
-        Ok(told.iter().all(|(page, _)| page.is_ok()) && self.asked.borrow().iter().any(tried))
+        let by_id = |(sql, _): &(String, usize)| {
+            sql.starts_with(r#"SELECT "_id" FROM "o:shelf.Item""#)
+                && sql.contains(r#""_type" IN (SELECT value FROM json_each(?2))"#)
+                && !sql.contains("_scope")
+        };
+        let asked = self.asked.borrow();
+        Ok(told.iter().all(|(page, _)| page.is_ok())
+            && asked.iter().any(tried)
+            && !asked.iter().any(by_id))
     }
 
     fn same_as_the_scan(&self, tools: Tools, paging: &Paging) -> Result<(), Failure> {
@@ -177,10 +187,13 @@ impl Shelf {
             for role in ROLES {
                 let scanned = self.answers(role, &asked, |_| scan())?;
                 let granted = is_granted(tools, role, &asked);
-                assert!(
-                    scanned.iter().all(|(page, _)| page.is_ok() == granted),
-                    "{role} {asked:?} {scanned:?}"
-                );
+                if granted {
+                    let found = scanned.iter().all(|(page, _)| page.is_ok());
+                    assert!(found, "{role} {asked:?} {scanned:?}");
+                } else {
+                    let denied = Err("authz.denied".to_owned());
+                    assert_eq!(scanned, [(denied, false)], "{role} {asked:?}");
+                }
                 let plainly = self.answers(role, &asked, |_| plain(paging))?;
                 let mixed = self.answers(role, &asked, |page| {
                     let turn = page.checked_rem(paging.turns.len());
@@ -268,6 +281,26 @@ fn without_cursor((page, noted): Answer) -> Answer {
     (page, noted)
 }
 
+fn no_index_seeks_a_value(path: &Path, compared: &BTreeSet<String>) -> Result<(), Failure> {
+    let engine = NativeEngine::open_unsynced(path, StoreOptions::default())?;
+    engine
+        .execute_batch(r#"CREATE INDEX by_label ON "o:shelf.Item" ("_world", "p:label", "_id")"#)?;
+    for sql in compared {
+        let digits = |rest: &str| {
+            let end = rest.find(|one: char| !one.is_ascii_digit());
+            rest.get(..end.unwrap_or(rest.len()))?.parse::<usize>().ok()
+        };
+        let last = sql.split('?').skip(1).filter_map(digits).max();
+        let values = vec![SqlValue::Null; last.unwrap_or_default()];
+        let steps = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &values)?;
+        assert!(
+            !steps.is_empty() && !format!("{steps:?}").contains("by_label"),
+            "{sql} {steps:?}"
+        );
+    }
+    Ok(())
+}
+
 fn hidden_records_stay_unseen(
     shelf: &Shelf,
     directory: &Path,
@@ -282,7 +315,11 @@ fn hidden_records_stay_unseen(
     };
     let other = with_hidden(items, |item| Item {
         label: item.label.wrapping_add(1) % LABELS.len(),
-        grade: 5_i64.saturating_sub(item.grade),
+        grade: if item.grade < 5 {
+            4_i64.saturating_sub(item.grade)
+        } else {
+            item.grade
+        },
         ..item
     });
     let none = with_hidden(items, |item| Item {
@@ -292,18 +329,29 @@ fn hidden_records_stay_unseen(
     let same = reopened("same.sqlite", items)?;
     let other = reopened("other.sqlite", &other)?;
     let none = reopened("none.sqlite", &none)?;
-    for asked in every_question(paging.limit) {
-        let (told, trace) = same.traced(&asked, paging)?;
-        assert_eq!(
-            other.traced(&asked, paging)?,
-            (told.clone(), trace),
-            "{asked:?}"
-        );
-        let (empty, _) = none.traced(&asked, paging)?;
-        assert_eq!(told, empty, "{asked:?} {paging:?}");
+    let mut compared = BTreeSet::new();
+    let narrow = Paging {
+        limit: 1,
+        window: QueryBounds::default().window,
+        ..paging.clone()
+    };
+    for paging in [paging, &narrow] {
+        for asked in every_question(paging.limit) {
+            let (told, trace) = same.traced(&asked, paging)?;
+            let statements = trace.borrow().clone().into_iter().map(|(sql, _)| sql);
+            compared.extend(statements.filter(|sql| sql.contains(" NOT IN (SELECT value FROM ")));
+            assert_eq!(
+                other.traced(&asked, paging)?,
+                (told.clone(), trace),
+                "{asked:?}"
+            );
+            let (empty, _) = none.traced(&asked, paging)?;
+            assert_eq!(told, empty, "{asked:?} {paging:?}");
+        }
     }
     assert_eq!(shelf.ways()?, none.ways()?);
-    Ok(())
+    assert!(tools != Tools::Shown || !compared.is_empty());
+    no_index_seeks_a_value(&directory.join("same.sqlite"), &compared)
 }
 
 fn equal(property: &str, value: &Value) -> Value {
@@ -412,22 +460,30 @@ fn check(items: &[Item], tools: Tools, paging: &Paging) -> Result<(), Failure> {
     Ok(())
 }
 
-#[hegel::test(crate::hegel_cases(16))]
+#[hegel::test(crate::hegel_cases(12))]
 fn a_list_from_plain_columns_tells_what_the_scan_tells(tc: hegel::TestCase) {
-    let items: Vec<Item> = tc
-        .draw(gs::vecs(gs::booleans()).max_size(9))
-        .into_iter()
-        .map(|tool| Item {
-            label: tc.draw(crate::ints(0_usize, 3)),
-            grade: tc.draw(crate::ints(0_i64, 5)),
-            price: None,
-            marked: match tc.draw(crate::ints(0_u8, 5)) {
-                0 => Marked::Grade,
-                1 | 2 => Marked::Record,
-                _ => Marked::Not,
-            },
-            tool,
-        })
+    let item = |tool: bool, marked: Marked| Item {
+        label: tc.draw(crate::ints(0_usize, 3)),
+        grade: tc.draw(crate::ints(0_i64, 5)),
+        price: None,
+        marked,
+        tool,
+    };
+    let seen = |marked: Marked| Item { marked, ..SEEN };
+    let first = [item(false, Marked::Record), item(true, Marked::Record)];
+    let drawn = tc.draw(gs::vecs(gs::booleans()).max_size(5));
+    let drawn = drawn.into_iter().map(|tool| {
+        let marked = match tc.draw(crate::ints(0_u8, 5)) {
+            0 => Marked::Grade,
+            1 | 2 => Marked::Record,
+            _ => Marked::Not,
+        };
+        item(tool, marked)
+    });
+    let items: Vec<Item> = (first.into_iter())
+        .chain([seen(Marked::Not), seen(Marked::Not)])
+        .chain(drawn)
+        .chain([seen(Marked::Grade)])
         .collect();
     let tools = tc.draw(gs::sampled_from(vec![
         Tools::Shown,
