@@ -59,7 +59,7 @@ pub(super) fn kernel_links<'a>(
     });
     let on_parent = catalog.reversals_for_parent(held).into_iter();
     let on_parent = on_parent.filter_map(|spec| Some(&spec.chain.as_ref()?.latest_link));
-    on_event.chain(on_parent).map(|link| link.as_str())
+    on_event.chain(on_parent).map(norn_ir::LinkId::as_str)
 }
 
 fn join_expr(parts: Vec<LabelExpr>) -> LabelExpr {
