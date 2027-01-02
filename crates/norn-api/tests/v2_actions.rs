@@ -1062,7 +1062,8 @@ mod confidential_outcome {
         let mut f = counting(true, true);
         let model = f.cell.owner().model().clone();
         assert_ne!(model.setting_artifacts().len(), 0);
-        let stripped = model.action_catalog().with_settings(&[]);
+        let no_settings = norn_kernel::GoverningArtifacts::default();
+        let stripped = model.action_catalog().with_settings(&no_settings);
         let refused = count_with_catalog(&mut f, Some("950.00"), &stripped).unwrap_err();
         assert_eq!(refused, "commit.classified_link_mutation");
         count_stage(&f, "counting");
@@ -1087,10 +1088,11 @@ mod confidential_outcome {
         let counted = format!("{}.{:02}", cents / 100, cents % 100);
         let mut f = counting(true, true);
         let model = f.cell.owner().model().clone();
+        let no_settings = norn_kernel::GoverningArtifacts::default();
         let catalog = if bound {
             model.action_catalog()
         } else {
-            model.action_catalog().with_settings(&[])
+            model.action_catalog().with_settings(&no_settings)
         };
         let done = count_with_catalog(&mut f, Some(&counted), &catalog);
         if bound {

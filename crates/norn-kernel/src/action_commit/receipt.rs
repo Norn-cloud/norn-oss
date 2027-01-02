@@ -6,6 +6,7 @@ use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactWrite, JsonObject, LinkReadExpectation,
     LinkWrite,
 };
+use crate::governing::GoverningArtifacts;
 
 use super::host_failure;
 use super::types::ActionRefusal;
@@ -148,19 +149,6 @@ pub struct ActionReferenceReads {
 }
 
 impl ActionReferenceReads {
-    pub(crate) fn governing_laws_digest<'a>(
-        laws: impl IntoIterator<Item = &'a norn_ir::ArtifactEnvelope>,
-    ) -> Option<String> {
-        let mut digests = Vec::new();
-        for artifact in laws {
-            let bytes = norn_ir::canonical::canonical_json_of(artifact).ok()?;
-            digests.push(norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes));
-        }
-        digests.sort();
-        let encoded = norn_ir::canonical::canonical_json_of(&digests).ok()?;
-        Some(norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&encoded))
-    }
-
     #[must_use]
     pub fn reference_reads(&self) -> &[FactExpectation] {
         &self.references
@@ -202,17 +190,12 @@ impl ActionReferenceReads {
     }
 
     #[must_use]
-    pub fn matches_governing_laws(&self, laws: &[norn_ir::ArtifactEnvelope]) -> bool {
-        self.matches_governing_laws_and_settings(laws, &[])
-    }
-
-    #[must_use]
     pub fn matches_governing_laws_and_settings(
         &self,
-        laws: &[norn_ir::ArtifactEnvelope],
-        settings: &[norn_ir::ArtifactEnvelope],
+        laws: &GoverningArtifacts,
+        settings: &GoverningArtifacts,
     ) -> bool {
-        Self::governing_laws_digest(laws.iter().chain(settings.iter()))
+        GoverningArtifacts::digest(Some(laws), Some(settings))
             .is_some_and(|digest| digest == self.laws_digest)
     }
 

@@ -10,6 +10,7 @@ use norn_ir::{
     ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceName, Invariant, Lifecycle, Link,
     MarkingId, MembershipRoot, ObjectTypeDef, Property, PropertyKind, PropertyTypeDef,
 };
+use norn_kernel::GoverningArtifacts;
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::action_commit::v2_row_laws::needs_only_the_record;
 use norn_projections::sqlite_ddl::{
@@ -673,8 +674,8 @@ struct ModelInner {
     ddl_hash: String,
     definitions_hash: String,
     hash_without_interface_lifecycles: Option<String>,
-    law_artifacts: Arc<[ArtifactEnvelope]>,
-    setting_artifacts: Arc<[ArtifactEnvelope]>,
+    law_artifacts: GoverningArtifacts,
+    setting_artifacts: GoverningArtifacts,
     membership: Option<MembershipRoot>,
     stated_markings: StatedMarkings,
     applied_markings: AppliedMarkings,
@@ -776,8 +777,6 @@ impl Model {
         if validate_identity {
             crate::identity::validate_model(&effective_objects, input.object_types)?;
         }
-        let (law_artifacts, setting_artifacts): (Arc<[ArtifactEnvelope]>, Arc<[ArtifactEnvelope]>) =
-            (Arc::from(law_artifacts), Arc::from(setting_artifacts));
         let definition_work = Arc::new(norn_kernel::DefinitionWork::default());
         let has_normalized_keys = effective_objects.values().any(|obj| {
             obj.keys
@@ -799,8 +798,8 @@ impl Model {
                 ddl_hash,
                 definitions_hash,
                 hash_without_interface_lifecycles,
-                law_artifacts,
-                setting_artifacts,
+                law_artifacts: law_artifacts.into(),
+                setting_artifacts: setting_artifacts.into(),
                 membership: membership.cloned(),
                 stated_markings: stated_markings.clone(),
                 applied_markings,
@@ -977,8 +976,8 @@ impl Model {
     model_getters! {
         schema -> &SqliteSchema : schema;
         ddl_sql -> &str : ddl_sql;
-        law_artifacts -> &[ArtifactEnvelope] : law_artifacts;
-        setting_artifacts -> &[ArtifactEnvelope] : setting_artifacts;
+        law_artifacts -> &GoverningArtifacts : law_artifacts;
+        setting_artifacts -> &GoverningArtifacts : setting_artifacts;
         ddl_hash -> &str : ddl_hash;
         model_hash -> &str : definitions_hash;
         stated_markings -> &StatedMarkings : stated_markings;
@@ -1086,12 +1085,12 @@ impl Model {
         if self.inner.law_artifacts.is_empty() && !expected.is_empty() {
             return Err(CellError::LegacyLawSnapshot);
         }
-        if self.law_artifacts() != expected {
+        if **self.law_artifacts() != expected {
             return Err(CellError::DefinitionReceiptInvalid(
                 "retained governing laws differ from the installed artifact set".to_owned(),
             ));
         }
-        if self.setting_artifacts() != canonical_setting_artifacts(artifacts)? {
+        if **self.setting_artifacts() != canonical_setting_artifacts(artifacts)? {
             return Err(CellError::DefinitionReceiptInvalid(
                 "retained setting artifacts differ from the installed artifact set".to_owned(),
             ));

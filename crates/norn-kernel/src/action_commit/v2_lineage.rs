@@ -10,6 +10,7 @@ use norn_ir::v2::ty::CoreType;
 
 use crate::cell_host::{CellCommit, FactExpectation, FactKey, FactVersion, LinkReadExpectation};
 use crate::decision_commit::TypeCatalog;
+use crate::governing::GoverningArtifacts;
 
 use super::super::receipt::{ActionReferenceReads, ActionWriteLineage};
 use super::super::types::ACTION_CALL_TYPE;
@@ -392,12 +393,7 @@ pub(super) fn proof<E, C, I>(
             key: write.key.clone(),
             expected: write.expected,
         });
-    let laws_digest = ActionReferenceReads::governing_laws_digest(
-        catalog
-            .law_artifacts
-            .iter()
-            .chain(catalog.setting_artifacts.iter()),
-    )?;
+    let laws_digest = GoverningArtifacts::digest(catalog.law_artifacts, catalog.setting_artifacts)?;
     let mut references: Vec<_> = commit.reads.iter().cloned().chain(written).collect();
     if !counted.whole.iter().all(|read| references.contains(read)) {
         return None;

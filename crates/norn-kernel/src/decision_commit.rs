@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::cell_host::{CommitError, Consumed, FactKey, FactVersion, JsonObject};
 use crate::commit::{ChangeRules, ChangeRulesUnavailable};
 use crate::effect::{Command, Effect, Timer};
+use crate::governing::GoverningArtifacts;
 use crate::observations::{LogicalTime, World};
 
 pub(crate) fn widen_effect<C: From<JsonObject>, T: From<JsonObject>>(
@@ -46,8 +47,8 @@ use object_index::ObjectTypeIndex;
 
 #[derive(Debug, Clone, Default)]
 pub struct TypeCatalog<'a> {
-    pub(crate) law_artifacts: &'a [norn_ir::ArtifactEnvelope],
-    pub(crate) setting_artifacts: &'a [norn_ir::ArtifactEnvelope],
+    pub(crate) law_artifacts: Option<&'a GoverningArtifacts>,
+    pub(crate) setting_artifacts: Option<&'a GoverningArtifacts>,
     types: ObjectTypeIndex<'a>,
     interfaces: BTreeMap<&'a str, &'a InterfaceDef>,
     stated_interfaces: Option<&'a BTreeMap<String, BTreeSet<InterfaceName>>>,
@@ -79,8 +80,8 @@ impl<'a> TypeCatalog<'a> {
                     .map(|object_type| (object_type.name.as_str(), object_type))
                     .collect(),
             ),
-            law_artifacts: &[],
-            setting_artifacts: &[],
+            law_artifacts: None,
+            setting_artifacts: None,
             interfaces: BTreeMap::new(),
             stated_interfaces: None,
             extensions: Vec::new(),
@@ -109,14 +110,14 @@ impl<'a> TypeCatalog<'a> {
     }
 
     #[must_use]
-    pub fn with_governing_laws(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
-        self.law_artifacts = artifacts;
+    pub const fn with_governing_laws(mut self, artifacts: &'a GoverningArtifacts) -> Self {
+        self.law_artifacts = Some(artifacts);
         self
     }
 
     #[must_use]
-    pub fn with_settings(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
-        self.setting_artifacts = artifacts;
+    pub const fn with_settings(mut self, artifacts: &'a GoverningArtifacts) -> Self {
+        self.setting_artifacts = Some(artifacts);
         self
     }
 

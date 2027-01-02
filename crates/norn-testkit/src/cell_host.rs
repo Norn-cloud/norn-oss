@@ -19,11 +19,11 @@ use norn_kernel::cell_host::{
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Command, CommandId, CommitError, CommitModel, CommitReceipt,
     CommitVersions, CommitView, Consumed, DueTimer, Effect, FactExpectation, FactKey, FactMutation,
-    FactState, FactVersion, FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LedgerSeq,
-    LinkKey, LinkMutation, LinkReadTarget, LinkState, LinkWrite, LogicalTime, ObservationId,
-    Observed, OwnedRowsCommitProof, Performed, PredicateActionRead, PredicateObject,
-    PredicateQuery, PredicateReadMember, Proposed, Provenance, Timer, TimerId, TypeCatalog,
-    WrittenLinkVersion, WrittenVersion,
+    FactState, FactVersion, FactWrite, FreshnessPolicy, Generation, GoverningArtifacts,
+    IdempotencyKey, LedgerSeq, LinkKey, LinkMutation, LinkReadTarget, LinkState, LinkWrite,
+    LogicalTime, ObservationId, Observed, OwnedRowsCommitProof, Performed, PredicateActionRead,
+    PredicateObject, PredicateQuery, PredicateReadMember, Proposed, Provenance, Timer, TimerId,
+    TypeCatalog, WrittenLinkVersion, WrittenVersion,
 };
 
 use crate::runner::{
@@ -92,7 +92,7 @@ struct CellCore<E, C, I> {
     types: Vec<ObjectTypeDef>,
     interfaces: Vec<InterfaceDef>,
     property_types: Vec<PropertyTypeDef>,
-    law_artifacts: Vec<ArtifactEnvelope>,
+    law_artifacts: GoverningArtifacts,
     facts: BTreeMap<FactKey, FactState>,
     concrete: BTreeMap<FactKey, ObjectTypeName>,
     last_concrete: BTreeMap<FactKey, ObjectTypeName>,
@@ -114,7 +114,7 @@ impl<E, C, I> Default for CellCore<E, C, I> {
             types: Vec::new(),
             interfaces: Vec::new(),
             property_types: Vec::new(),
-            law_artifacts: Vec::new(),
+            law_artifacts: GoverningArtifacts::default(),
             facts: BTreeMap::new(),
             concrete: BTreeMap::new(),
             last_concrete: BTreeMap::new(),
@@ -411,7 +411,7 @@ impl<E, C, I> MemoryCell<E, C, I> {
     }
     #[must_use]
     pub fn with_governing_laws(mut self, artifacts: Vec<ArtifactEnvelope>) -> Self {
-        self.core.law_artifacts = artifacts;
+        self.core.law_artifacts = artifacts.into();
         self
     }
     #[must_use]
