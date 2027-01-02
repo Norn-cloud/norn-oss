@@ -133,6 +133,15 @@ impl Watch {
     }
 }
 
+#[doc = "`pub fn saw_every_source()`"]
+pub fn saw_every_source() {
+    WATCH.with_borrow_mut(|watch| {
+        if let Some(watch) = watch.as_mut() {
+            watch.saw_root(EVERY_SOURCE);
+        }
+    });
+}
+
 fn note_texts<'t>(sql: &str, texts: impl Iterator<Item = &'t str>) -> Result<(), CellError> {
     WATCH.with_borrow_mut(|watch| {
         let Some(watch) = watch.as_mut() else {

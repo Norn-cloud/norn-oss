@@ -13,6 +13,10 @@ const $ApplyOutcome = Schema.Literals(["installed", "unchanged"])
 const $ApprovalRuleKind = Schema.Literals(["approvals"])
 const $ApprovalRulePlan = Schema.Struct({ kind: $ApprovalRuleKind, onePersonIsEnough: Schema.Boolean })
 const $CellHead = Schema.Struct({ commits: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), hash: Schema.String, seq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+const $ClockAdvance = Schema.Struct({ toMs: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))) })
+const $NotRun = Schema.Literals(["notPermitted", "postsToLedger", "refused"])
+const $TimerNotRun = Schema.Struct({ action: Schema.String, dueMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), why: $NotRun })
+const $ClockAdvanced = Schema.Struct({ done: Schema.Boolean, nextDueMs: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), notRun: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), nowMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), ran: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), timersNotRun: Schema.optionalKey(Schema.NullOr(Schema.mutable(Schema.Array($TimerNotRun)))) })
 const $DayChanges = Schema.Struct({ changedProperties: Schema.mutable(Schema.Array(Schema.String)), day: Schema.String, withheldProperties: Schema.mutable(Schema.Array(Schema.String)) })
 const $PlannedArtifact = Schema.Struct({ artifactId: Schema.String, fromVersion: Schema.optionalKey(Schema.NullOr(Schema.String)), kind: Schema.String, toVersion: Schema.String })
 const $RefusalSpan = Schema.Struct({ pointer: Schema.String })
@@ -39,6 +43,8 @@ const $DefinitionsOperation = Schema.Struct({ operation: Schema.String })
 const $DefinitionsApplyRequest = Schema.Union([$DefinitionsChangeRequest, $DefinitionsOperation])
 const $DefinitionsApproval = Schema.Struct({ operation: Schema.String, terms: $ReviewedTerms })
 const $DefinitionsProposal = Schema.Struct({ approvedLawChanges: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))), artifacts: Schema.optionalKey(Schema.mutable(Schema.Array($NornArtifactEnvelope))), onePersonIsEnough: Schema.optionalKey(Schema.NullOr(Schema.Boolean)), operation: Schema.String, world: Schema.optionalKey(Schema.NullOr(Schema.String)) })
+const $DefinitionsRebase = Schema.Struct({ approvedLawChanges: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))), from: Schema.String })
+const $DefinitionsRebased = Schema.Struct({ from: Schema.String, fromHead: $CellHead, installed: $DefinitionsInstalled })
 const $ReportedRule = Schema.Struct({ sourceFields: Schema.mutable(Schema.Array(Schema.String)), transform: Schema.String })
 const $NornIrSourceRecordRef = Schema.Struct({ record: Schema.String, system: Schema.String })
 const $ReportedSource = Schema.Struct({ fields: Schema.Record(Schema.String, $ReportedRule), mappingVersion: Schema.String, sourceRecordRef: $NornIrSourceRecordRef, sourceVersion: Schema.String })
@@ -90,12 +96,14 @@ const $ProvisionRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array
 const $TimedAction = Schema.Struct({ action: Schema.String, note: Schema.optionalKey(Schema.NullOr(Schema.String)), oldest: Schema.String, overdue: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), refused: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $TimedActions = Schema.Struct({ actions: Schema.mutable(Schema.Array($TimedAction)), partial: Schema.Boolean })
 const $get_activity$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, objectType: Schema.optionalKey(Schema.String), id: Schema.optionalKey(Schema.String), actor: Schema.optionalKey(Schema.String), actionId: Schema.optionalKey(Schema.String), from: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), to: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))), cursor: Schema.optionalKey(Schema.String) })
+const $advance_fork_clock$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $abort_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $apply_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $approve_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $read_cell_definitions_change$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $propose_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $rebase_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_overdue_timers$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_definitions_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
@@ -132,6 +140,8 @@ export const schemas = {
   CellHead: $CellHead,
   ChangeAction: $ChangeAction,
   ChangeKind: $ChangeKind,
+  ClockAdvance: $ClockAdvance,
+  ClockAdvanced: $ClockAdvanced,
   DayChanges: $DayChanges,
   DefinitionsApplied: $DefinitionsApplied,
   DefinitionsApplyAnswer: $DefinitionsApplyAnswer,
@@ -144,6 +154,8 @@ export const schemas = {
   DefinitionsOperation: $DefinitionsOperation,
   DefinitionsPlan: $DefinitionsPlan,
   DefinitionsProposal: $DefinitionsProposal,
+  DefinitionsRebase: $DefinitionsRebase,
+  DefinitionsRebased: $DefinitionsRebased,
   FieldChange: $FieldChange,
   FieldChanges: $FieldChanges,
   LayoutSidecar: $LayoutSidecar,
@@ -194,6 +206,7 @@ export const schemas = {
   NornViewToReveal: $NornViewToReveal,
   NornViewsRevealReceipt: $NornViewsRevealReceipt,
   NornViewsRevealRequest: $NornViewsRevealRequest,
+  NotRun: $NotRun,
   ObjectLineage: $ObjectLineage,
   PlannedArtifact: $PlannedArtifact,
   ProvisionOutcome: $ProvisionOutcome,
@@ -210,6 +223,7 @@ export const schemas = {
   ReviewedTerms: $ReviewedTerms,
   TimedAction: $TimedAction,
   TimedActions: $TimedActions,
+  TimerNotRun: $TimerNotRun,
 }
 
 export interface paths {
@@ -218,6 +232,17 @@ export interface paths {
     get: operations["get_activity"]
     put?: never
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/cell/clock:advance": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["advance_fork_clock"]
     delete?: never
     options?: never
     head?: never
@@ -284,6 +309,17 @@ export interface paths {
     get?: never
     put?: never
     post: operations["propose_cell_definitions"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/cell/definitions:rebase": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["rebase_cell_definitions"]
     delete?: never
     options?: never
     head?: never
@@ -457,6 +493,8 @@ export interface components {
     CellHead: typeof $CellHead.Type
     ChangeAction: typeof $ChangeAction.Type
     ChangeKind: typeof $ChangeKind.Type
+    ClockAdvance: typeof $ClockAdvance.Type
+    ClockAdvanced: typeof $ClockAdvanced.Type
     DayChanges: typeof $DayChanges.Type
     DefinitionsApplied: typeof $DefinitionsApplied.Type
     DefinitionsApplyAnswer: typeof $DefinitionsApplyAnswer.Type
@@ -469,6 +507,8 @@ export interface components {
     DefinitionsOperation: typeof $DefinitionsOperation.Type
     DefinitionsPlan: typeof $DefinitionsPlan.Type
     DefinitionsProposal: typeof $DefinitionsProposal.Type
+    DefinitionsRebase: typeof $DefinitionsRebase.Type
+    DefinitionsRebased: typeof $DefinitionsRebased.Type
     FieldChange: typeof $FieldChange.Type
     FieldChanges: typeof $FieldChanges.Type
     LayoutSidecar: typeof $LayoutSidecar.Type
@@ -519,6 +559,7 @@ export interface components {
     NornViewToReveal: typeof $NornViewToReveal.Type
     NornViewsRevealReceipt: typeof $NornViewsRevealReceipt.Type
     NornViewsRevealRequest: typeof $NornViewsRevealRequest.Type
+    NotRun: typeof $NotRun.Type
     ObjectLineage: typeof $ObjectLineage.Type
     PlannedArtifact: typeof $PlannedArtifact.Type
     ProvisionOutcome: typeof $ProvisionOutcome.Type
@@ -535,6 +576,7 @@ export interface components {
     ReviewedTerms: typeof $ReviewedTerms.Type
     TimedAction: typeof $TimedAction.Type
     TimedActions: typeof $TimedActions.Type
+    TimerNotRun: typeof $TimerNotRun.Type
   }
   responses: never
   parameters: never
@@ -559,6 +601,24 @@ export interface operations {
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  advance_fork_clock: {
+    parameters: {
+      query: typeof $advance_fork_clock$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $ClockAdvance.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $ClockAdvanced.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
@@ -664,6 +724,24 @@ export interface operations {
     requestBody: { content: { "application/json": typeof $DefinitionsProposal.Type } }
     responses: {
       200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $DefinitionsChangeState.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  rebase_cell_definitions: {
+    parameters: {
+      query: typeof $rebase_cell_definitions$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $DefinitionsRebase.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $DefinitionsRebased.Type } }
       400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }

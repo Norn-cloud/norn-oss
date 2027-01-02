@@ -224,9 +224,15 @@ fn asks(request: &HttpRequest) -> Result<(ForkOperation, Asks), Refusal> {
             read(Asks::Artifact(decoded(view)?))
         }
         ("POST", ["v1", "goals", goal, "evaluate"]) => read(Asks::Artifact(decoded(goal)?)),
-        ("POST", ["v1", "cell", "definitions:plan" | "definitions:apply"]) => {
-            Ok((ForkOperation::Define, Asks::Definitions))
-        }
+        (
+            "POST",
+            [
+                "v1",
+                "cell",
+                "definitions:plan" | "definitions:apply" | "definitions:rebase" | "clock:advance",
+            ]
+            | ["_norn", "rebase-source"],
+        ) => Ok((ForkOperation::Define, Asks::Definitions)),
         ("POST", ["v2", "actions", action, ..]) if segments.len() <= 4 => {
             let action_id = decoded(action)?;
             let body: ActionBody = serde_json::from_str(&request.body)
@@ -385,7 +391,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let (mut operation, asks) = asks(request)?;
         still_open(
             self.host().cell()?.owner(),
-            operation != ForkOperation::Read,
+            operation != ForkOperation::Read && request.path != crate::fork_rebase::SOURCE_PATH,
         )?;
         let mut needs_every = operation == ForkOperation::Define;
         if let ForkOperation::Act {
@@ -536,6 +542,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         question: &ForkQuestion,
         answer: ForkAnswer,
     ) -> Result<HttpResponse, Refusal> {
+        self.entered(request, actor, (question, answer), || {
+            self.dispatch(request, actor)
+        })
+    }
+
+    pub(crate) fn entered<T>(
+        &self,
+        request: &HttpRequest,
+        actor: Option<&LocalActor>,
+        (question, answer): (&ForkQuestion, ForkAnswer),
+        work: impl FnOnce() -> T,
+    ) -> Result<T, Refusal> {
         let person = actor
             .filter(|actor| actor.is_valid())
             .ok_or_else(not_permitted)?;
@@ -556,12 +574,11 @@ impl<E: SqlEngine> CellRuntime<E> {
             let names = reader.type_names().map_err(Refusal::host)?;
             (Arc::new(names.without(&own_records(&plan))), planned)
         };
-        let (response, watched) = norn_cell::fork_reads::watching(names, planned, || {
-            with_view(view, || self.dispatch(request, actor))
-        });
+        let (done, watched) =
+            norn_cell::fork_reads::watching(names, planned, || with_view(view, work));
         if watched.uncovered {
             return Err(not_permitted());
         }
-        Ok(response)
+        Ok(done)
     }
 }

@@ -88,6 +88,7 @@ mod connector_work;
 mod earlier_reads;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod fork_access;
+mod fork_time;
 mod host_perimeter;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod kept_reports;

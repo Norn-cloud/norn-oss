@@ -183,8 +183,10 @@ sources = [
     "crates/norn-api/src/declared_reads.rs",
     "crates/norn-api/src/definition_changes.rs",
     "crates/norn-api/src/fork_access.rs",
+    "crates/norn-api/src/fork_clock.rs",
     "crates/norn-api/src/fork_gate.rs",
     "crates/norn-api/src/fork_plan.rs",
+    "crates/norn-api/src/fork_rebase.rs",
     "crates/norn-api/src/goal_routes.rs",
     "crates/norn-api/src/host.rs",
     "crates/norn-api/src/host/sign_ins.rs",
@@ -377,6 +379,8 @@ sources = [
     "crates/norn-cell/src/engine_release.rs",
     "crates/norn-cell/src/flow_run.rs",
     "crates/norn-cell/src/fork.rs",
+    "crates/norn-cell/src/fork_clock.rs",
+    "crates/norn-cell/src/fork_rebase.rs",
     "crates/norn-cell/src/history.rs",
     "crates/norn-cell/src/host.rs",
     "crates/norn-cell/src/host/helpers.rs",
@@ -419,6 +423,8 @@ units = [
     "crates/norn-cell/src/companion_core.rs",
     "crates/norn-cell/src/count_groups.rs",
     "crates/norn-cell/src/engine/snapshot_core.rs",
+    "crates/norn-cell/src/fork_clock_core.rs",
+    "crates/norn-cell/src/fork_rebase_core.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
     "crates/norn-cell/src/promotion_core.rs",
@@ -429,9 +435,13 @@ units = [
     "spock:prove:tallies",
     "spock:traces",
 ]
-gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, the content of the kept receipt peaks, and recovery correspondence"
+gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions, every step of the offline conversion between layouts except the number it stamps, the content of the kept receipt peaks, the order and one-time choice of timers in a fork beyond its bounded model, the stored set of authors a rebase carries, and recovery correspondence"
 
 [layers.durable.callers]
+"crates/norn-cell/src/fork_clock_core.rs#aim" = ["crates/norn-cell/src/fork_clock.rs::HostStore::aim_clock"]
+"crates/norn-cell/src/fork_clock_core.rs#reached" = ["crates/norn-cell/src/fork_clock.rs::HostReader::untried_timer", "crates/norn-cell/src/fork_clock.rs::HostStore::kept_clock", "crates/norn-cell/src/fork_clock.rs::HostStore::open_clock", "crates/norn-cell/src/fork_clock.rs::HostStore::pass_timer", "crates/norn-cell/src/fork_clock.rs::HostStore::reach_target"]
+"crates/norn-cell/src/fork_clock_core.rs#tries_again" = ["crates/norn-cell/src/fork_clock.rs::forget_tried"]
+"crates/norn-cell/src/fork_rebase_core.rs#step" = ["crates/norn-cell/src/fork_rebase.rs::HostStore::rebased_from", "crates/norn-cell/src/fork_rebase.rs::admit_rebase"]
 "crates/norn-cell/src/promotion_core.rs#approved" = ["crates/norn-cell/src/promotion.rs::HostStore::approve_change", "crates/norn-cell/src/promotion.rs::admit_install", "crates/norn-cell/src/promotion.rs::judged"]
 "crates/norn-cell/src/promotion_core.rs#gate" = ["crates/norn-cell/src/fork.rs::HostStore::settle_fork"]
 "crates/norn-cell/src/promotion_core.rs#may_follow" = ["crates/norn-cell/src/promotion.rs::keep"]
@@ -1212,6 +1222,18 @@ unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "restore"
 guard = "crate::marking_evidence::same_migrated_column"
 
+[mediation."crates/norn-cell/src/fork_clock.rs::HostReader::untried_timer -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/fork_clock_core.rs"
+law = "fork-isolation"
+guard = "crate::fork_clock_core::reached"
+
+[mediation."crates/norn-cell/src/fork_clock.rs::forget_tried -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/fork_clock_core.rs"
+law = "fork-isolation"
+guard = "crate::fork_clock_core::tries_again"
+
 [mediation."crates/norn-cell/src/promotion.rs::keep -> execute"]
 layer = "durable"
 unit = "crates/norn-cell/src/promotion_core.rs"
@@ -1606,7 +1628,7 @@ success = "Plan, provision, or atomically apply the selected definition revision
 forbid = "Cross-tenant visibility or a partially installed revision"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "durable"]
-entries = ["POST /v1/cell:provision CellAuthz Commits", "POST /v1/cell/definitions:plan CellAuthz Reads", "POST /v1/cell/definitions:apply CellAuthz Commits", "POST /v1/cell/definitions:propose CellAuthz Commits", "POST /v1/cell/definitions:approve CellAuthz Commits", "POST /v1/cell/definitions:abort CellAuthz Commits", "POST /v1/cell/definitions:change CellAuthz Reads"]
+entries = ["POST /v1/cell:provision CellAuthz Commits", "POST /v1/cell/definitions:plan CellAuthz Reads", "POST /v1/cell/definitions:apply CellAuthz Commits", "POST /v1/cell/definitions:propose CellAuthz Commits", "POST /v1/cell/definitions:approve CellAuthz Commits", "POST /v1/cell/definitions:abort CellAuthz Commits", "POST /v1/cell/definitions:change CellAuthz Reads", "POST /v1/cell/definitions:rebase CellAuthz Commits", "POST /v1/cell/clock:advance CellAuthz Commits"]
 
 [features.ended-sign-ins]
 role = "Tenant administrator or owner"
@@ -1900,7 +1922,7 @@ success = "Provision a cell, read its definition catalog, plan a change or apply
 forbid = "Publishing a partial revision or crossing tenant scope"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "durable", "evolution"]
-entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog", "sdk propose_cell_definitions", "sdk approve_cell_definitions", "sdk abort_cell_definitions", "sdk read_cell_definitions_change"]
+entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog", "sdk propose_cell_definitions", "sdk approve_cell_definitions", "sdk abort_cell_definitions", "sdk read_cell_definitions_change", "sdk rebase_cell_definitions", "sdk advance_fork_clock"]
 
 [features.client-object]
 role = "Scoped SDK object reader or administrator"

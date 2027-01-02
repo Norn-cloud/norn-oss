@@ -20,10 +20,11 @@ use norn_kernel::{
     DecisionTurn, DueTimer, FactKey, LedgerSeq, LogicalTime, RefusalCategory, Timer, World,
     commit_action, resolve_next_local_day_start_millis,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::authz::{AccessRequest, KernelAuthorizer, Operation};
+use crate::fork_gate::PreviewExecution;
 use crate::host::{ActionCell, DevHost, Reads};
 use crate::kernel_set::retained_artifacts;
 use crate::principal::TIMER_KEY_PREFIX;
@@ -60,7 +61,41 @@ type Retained = Result<Arc<RetainedActions>, Refusal>;
 
 enum Firing {
     Delivered,
+    Refused,
     Held { first: bool, refusal: Refusal },
+    PostsToLedger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Live,
+    Preview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[doc = "`pub enum NotRun`"]
+pub enum NotRun {
+    #[doc = "`NotPermitted`"]
+    NotPermitted,
+    #[doc = "`PostsToLedger`"]
+    PostsToLedger,
+    #[doc = "`Refused`"]
+    Refused,
+}
+
+pub(crate) struct Passed {
+    pub(crate) action: String,
+    pub(crate) due: u64,
+    pub(crate) why: NotRun,
+}
+
+pub(crate) struct Moved {
+    pub(crate) now: u64,
+    pub(crate) done: bool,
+    pub(crate) ran: usize,
+    pub(crate) passed: Vec<Passed>,
+    pub(crate) next: Option<u64>,
 }
 
 enum Unfired {
@@ -430,24 +465,17 @@ fn fire<E: SqlEngine>(
     work: &mut DueWork,
 ) -> Result<(), Refusal> {
     let timer_id = &pending.timer.timer_id;
-    let action = || {
-        pending
-            .timer
-            .timer
-            .pointer("/payload/action")
-            .and_then(RuntimeValue::as_str)
-            .unwrap_or("unknown")
-            .to_owned()
-    };
+    let action = || timed_action(pending).to_owned();
     let head = head(cell)?;
     let refusal = match decode_due_timer(pending)
-        .and_then(|due| deliver(host, cell, (&due, retained), (effective, head)))
+        .and_then(|due| deliver(host, cell, (&due, retained), (effective, head), Turn::Live))
     {
-        Ok(Firing::Delivered) => {
+        Ok(Firing::Delivered | Firing::Refused) => {
             work.timers = work.timers.saturating_add(1);
             work.committed = true;
             return Ok(());
         }
+        Ok(Firing::PostsToLedger) => return Ok(()),
         Ok(Firing::Held { first, refusal }) => {
             if first {
                 work.committed = true;
@@ -482,6 +510,100 @@ fn fire<E: SqlEngine>(
     Ok(())
 }
 
+fn timed_action(pending: &norn_cell::PendingTimer) -> &str {
+    pending
+        .timer
+        .timer
+        .pointer("/payload/action")
+        .and_then(RuntimeValue::as_str)
+        .unwrap_or("unknown")
+}
+
+pub(crate) fn standing<E: SqlEngine>(preview: &PreviewExecution<'_, E>) -> Result<Moved, Refusal> {
+    let cell = preview.host().cell()?;
+    let told = |error: &norn_cell::CellError| crate::fork_clock::told(error);
+    let (now, done) = cell.owner().clock().map_err(|error| told(&error))?;
+    let next = cell.owner().next_timer_after(now);
+    Ok(Moved {
+        now,
+        done,
+        ran: 0,
+        passed: Vec::new(),
+        next: next.map_err(|error| told(&error))?,
+    })
+}
+
+pub(crate) fn run_until<E: SqlEngine>(
+    preview: &PreviewExecution<'_, E>,
+    to: u64,
+) -> Result<Moved, Refusal> {
+    let host = preview.host();
+    let _epoch = host.definition_read()?;
+    let (mut cell, retained) = with_retained(host)?;
+    let told = |error: &norn_cell::CellError| crate::fork_clock::told(error);
+    let from = cell.owner().aim_clock(to).map_err(|error| told(&error))?;
+    cell.advance_to(LogicalTime::from_millis(from));
+    let (mut ran, mut passed) = (0_usize, Vec::new());
+    while let Some((pending, at)) = cell
+        .owner()
+        .next_untried_timer(to)
+        .map_err(|error| told(&error))?
+    {
+        if ran.saturating_add(passed.len()) == MAX_DUE_PER_TURN {
+            return Ok(Moved {
+                now: cell.now().as_millis(),
+                done: false,
+                ran,
+                passed,
+                next: Some(pending.timer.due),
+            });
+        }
+        cell.advance_to(LogicalTime::from_millis(at));
+        let (now, head) = (cell.now(), head(&cell)?);
+        let fired = decode_due_timer(&pending).and_then(|due| {
+            preview.firing(timed_action(&pending), |host| {
+                deliver(
+                    host,
+                    &mut cell,
+                    (&due, &retained),
+                    (now, head),
+                    Turn::Preview,
+                )
+            })
+        });
+        let why = match fired {
+            Ok(Firing::Delivered) => {
+                ran = ran.saturating_add(1);
+                continue;
+            }
+            Ok(Firing::Held { .. }) => NotRun::NotPermitted,
+            Ok(Firing::PostsToLedger) => NotRun::PostsToLedger,
+            Ok(Firing::Refused) | Err(_) => NotRun::Refused,
+        };
+        cell.owner()
+            .pass_timer(&pending, at)
+            .map_err(|error| told(&error))?;
+        passed.push(Passed {
+            action: timed_action(&pending).to_owned(),
+            due: pending.timer.due,
+            why,
+        });
+    }
+    let now = cell.owner().reach_target().map_err(|error| told(&error))?;
+    cell.advance_to(LogicalTime::from_millis(now));
+    let next = cell
+        .owner()
+        .next_timer_after(now)
+        .map_err(|error| told(&error))?;
+    Ok(Moved {
+        now,
+        done: true,
+        ran,
+        passed,
+        next,
+    })
+}
+
 const fn is_technical(refusal: &Refusal) -> bool {
     refusal.status >= StatusCode::INTERNAL_SERVER_ERROR.as_u16()
 }
@@ -495,6 +617,7 @@ fn deliver<E: SqlEngine>(
     cell: &mut ActionCell<E>,
     (due, retained): (&DueTimer<RuntimeObject>, &Retained),
     (now, head): (LogicalTime, u64),
+    turn: Turn,
 ) -> Result<Firing, Refusal> {
     if now < due.timer.due {
         return Err(Refusal::host("action timer delivered before deadline"));
@@ -509,6 +632,7 @@ fn deliver<E: SqlEngine>(
             (&delivery, retained),
             due,
             (now, head),
+            turn,
         ));
         Ok(())
     })?;
@@ -737,11 +861,12 @@ fn dispatch<E: SqlEngine>(
     (delivery, retained): (&Delivery<'_>, &RetainedActions),
     due: &DueTimer<RuntimeObject>,
     (now, head): (LogicalTime, u64),
+    turn: Turn,
 ) -> Result<Firing, Refusal> {
     retained.check_installed(cell)?;
     retained.check_authority(host)?;
     let orphaned = |cell: &mut ActionCell<E>| {
-        consume_orphaned_timer(cell, retained, delivery, due).map(|()| Firing::Delivered)
+        consume_orphaned_timer(cell, retained, delivery, due).map(|()| Firing::Refused)
     };
     let Some(source) = retained.actions.get(delivery.source) else {
         return orphaned(cell);
@@ -753,9 +878,12 @@ fn dispatch<E: SqlEngine>(
         return orphaned(cell);
     };
     let action = target.root()?;
+    if turn == Turn::Preview && posts_quantity(action) {
+        return Ok(Firing::PostsToLedger);
+    }
     if review_mapped(action) {
         return consume_terminal_timer(cell, retained, delivery, due, "timer.review_target")
-            .map(|()| Firing::Delivered);
+            .map(|()| Firing::Refused);
     }
     let Some(contract) = v2_contract(action) else {
         return orphaned(cell);
@@ -785,15 +913,17 @@ fn dispatch<E: SqlEngine>(
             (action, &contract, &kernel_call),
         )
     };
-    let Err(unfired) = fired else {
-        return Ok(Firing::Delivered);
+    let unfired = match fired {
+        Ok(fired) => return Ok(fired),
+        Err(unfired) => unfired,
     };
     if bound_record_is_gone(cell, action, &contract, delivery)? {
         return consume_terminal_timer(cell, retained, delivery, due, "timer.instance_missing")
-            .map(|()| Firing::Delivered);
+            .map(|()| Firing::Refused);
     }
     let first = match unfired {
         Unfired::Unavailable(refusal) => return Err(*refusal),
+        Unfired::NotPermitted if turn == Turn::Preview => false,
         Unfired::NotPermitted => hold_timer(
             cell,
             retained,
@@ -990,7 +1120,7 @@ fn commit_timer_delivery<E: SqlEngine>(
     (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
     retained: &RetainedActions,
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
-) -> Result<(), Unfired> {
+) -> Result<Firing, Unfired> {
     let model = cell.owner().model().clone();
     let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
@@ -1012,11 +1142,11 @@ fn commit_timer_delivery<E: SqlEngine>(
         {
             return cell
                 .commit_timer_refusal(due, head, delivery.action, code)
-                .map(|_receipt| ())
+                .map(|_receipt| Firing::Refused)
                 .map_err(|error| Refusal::from_commit_host_error(&error).into());
         }
         match commit_action(cell, &catalog, kernel_call, &authority) {
-            Ok(ActionOutcome::Committed { .. }) => Ok(()),
+            Ok(ActionOutcome::Committed { .. }) => Ok(Firing::Delivered),
             Ok(ActionOutcome::Replayed { .. }) => {
                 Err(Refusal::host("timer call key already committed").into())
             }
@@ -1025,7 +1155,7 @@ fn commit_timer_delivery<E: SqlEngine>(
                 refusal,
             }) if is_terminal_timer_refusal(&refusal) => cell
                 .commit_timer_refusal(due, head, delivery.action, &refusal.code)
-                .map(|_receipt| ())
+                .map(|_receipt| Firing::Refused)
                 .map_err(|error| Refusal::from_commit_host_error(&error).into()),
             Err(ActionRefusal::Decision(
                 refusal @ (DecisionRefusal::ImmutableObject { .. }
@@ -1033,7 +1163,7 @@ fn commit_timer_delivery<E: SqlEngine>(
                 | DecisionRefusal::CreateOnlyField { .. }),
             )) => cell
                 .commit_timer_refusal(due, head, delivery.action, refusal.code())
-                .map(|_receipt| ())
+                .map(|_receipt| Firing::Refused)
                 .map_err(|error| Refusal::from_commit_host_error(&error).into()),
             Err(error) => Err(unfired(error)),
         }

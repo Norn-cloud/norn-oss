@@ -37,8 +37,14 @@ pub use companion::CompanionKey;
 mod companion_core;
 pub mod flow_run;
 pub mod fork;
+#[doc = "`pub mod fork_clock`"]
+pub mod fork_clock;
+mod fork_clock_core;
 pub mod fork_evidence;
 pub mod fork_reads;
+#[doc = "`pub mod fork_rebase`"]
+pub mod fork_rebase;
+mod fork_rebase_core;
 pub mod function_receipt;
 mod history;
 pub mod history_selection;

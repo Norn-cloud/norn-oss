@@ -3443,6 +3443,86 @@
       "after": "!marks_node(whole, at) {\n            return true;"
     },
     {
+      "name": "fork-time-goes-back",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_clock_core.rs",
+      "function": "aim",
+      "before": "if to < now",
+      "after": "if false && to < now"
+    },
+    {
+      "name": "open-advance-shortened",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_clock_core.rs",
+      "function": "aim",
+      "before": "Some(target) if to < target => Aim::Open",
+      "after": "Some(target) if to < target => Aim::Toward"
+    },
+    {
+      "name": "fork-time-without-a-limit",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_clock_core.rs",
+      "function": "aim",
+      "before": "if to > limit",
+      "after": "if false && to > limit"
+    },
+    {
+      "name": "late-timer-turns-time-back",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_clock_core.rs",
+      "function": "reached",
+      "before": "if due > now { due } else { now }",
+      "after": "due"
+    },
+    {
+      "name": "refused-timer-tried-again",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_clock_core.rs",
+      "function": "tries_again",
+      "before": "Some(target) => target != to",
+      "after": "Some(_) => true"
+    },
+    {
+      "name": "fork-moves-onto-itself",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_rebase_core.rs",
+      "function": "step",
+      "before": "!facts.from_itself\n                && ",
+      "after": ""
+    },
+    {
+      "name": "fork-of-another-main",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_rebase_core.rs",
+      "function": "step",
+      "before": "facts.holds_old_base\n                && ",
+      "after": ""
+    },
+    {
+      "name": "changed-fork-overwritten",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_rebase_core.rs",
+      "function": "step",
+      "before": "facts.untouched\n                && ",
+      "after": ""
+    },
+    {
+      "name": "fork-moves-to-an-older-main",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_rebase_core.rs",
+      "function": "step",
+      "before": "facts.untouched\n                && facts.old_base <= facts.new_base",
+      "after": "facts.untouched"
+    },
+    {
+      "name": "fork-moves-twice",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/fork_rebase_core.rs",
+      "function": "step",
+      "before": "(Some(false), _) | (None, None) => Step::Refused",
+      "after": "(Some(false), _) => Step::Install,\n        (None, None) => Step::Refused"
+    },
+    {
       "name": "own-approval",
       "law": "admission-soundness",
       "module": "crates/norn-cell/src/promotion_core.rs",

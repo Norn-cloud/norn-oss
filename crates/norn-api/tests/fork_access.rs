@@ -16,16 +16,16 @@ use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::later_markings::installed_as_given;
 use crate::query_support::governed::commit_owned;
 
-const WORLD: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const WORLD: &str = "0123456789abcdef0123456789abcdef";
 const LIST: &str = "/v1/objects/treasury.Vault";
-const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
+pub(crate) const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
 static NOTHING: Value = Value::Null;
 
-fn part<'v>(value: &'v Value, path: &str) -> &'v Value {
+pub(crate) fn part<'v>(value: &'v Value, path: &str) -> &'v Value {
     value.pointer(path).unwrap_or(&NOTHING)
 }
 
-fn put(value: &mut Value, path: &str, next: Value) -> Result<(), Failure> {
+pub(crate) fn put(value: &mut Value, path: &str, next: Value) -> Result<(), Failure> {
     let (holder, name) = path.rsplit_once('/').ok_or("no path")?;
     match value
         .pointer_mut(holder)
@@ -42,7 +42,7 @@ fn put(value: &mut Value, path: &str, next: Value) -> Result<(), Failure> {
     Ok(())
 }
 
-fn nth(documents: &mut [Value], index: usize) -> Result<&mut Value, Failure> {
+pub(crate) fn nth(documents: &mut [Value], index: usize) -> Result<&mut Value, Failure> {
     Ok(documents.get_mut(index).ok_or("no such document")?)
 }
 
@@ -88,7 +88,7 @@ fn changed(stored: &Path, tick: u64, rows: Vec<FactWriteRow>) -> Result<(), Fail
     Ok(())
 }
 
-fn asked(method: &str, path: &str, query: &str, body: &Value) -> HttpRequest {
+pub(crate) fn asked(method: &str, path: &str, query: &str, body: &Value) -> HttpRequest {
     HttpRequest {
         method: method.to_owned(),
         path: path.to_owned(),
@@ -102,9 +102,25 @@ fn asked(method: &str, path: &str, query: &str, body: &Value) -> HttpRequest {
     }
 }
 
-type Cell = CellRuntime<NativeEngine>;
+pub(crate) type Cell = CellRuntime<NativeEngine>;
 
-fn through(main: &Cell, fork: &Cell, role: &str, request: &HttpRequest) -> (u16, Value) {
+pub(crate) fn through(main: &Cell, fork: &Cell, role: &str, request: &HttpRequest) -> (u16, Value) {
+    entered(main, fork, role, request, |person, question, answer| {
+        Ok(fork.dispatch_in_fork(request, Some(person), question, answer))
+    })
+}
+
+pub(crate) fn entered(
+    main: &Cell,
+    fork: &Cell,
+    role: &str,
+    request: &HttpRequest,
+    enter: impl FnOnce(
+        &LocalActor,
+        &ForkQuestion,
+        ForkAnswer,
+    ) -> Result<norn_api::HttpResponse, norn_api::refusal::Refusal>,
+) -> (u16, Value) {
     let roles = role.split('+').map(str::to_owned).collect();
     let person = LocalActor::new(format!("{role}@demo"), roles);
     let answered = fork.ask_for_fork(request, "nonce").and_then(|question| {
@@ -114,15 +130,17 @@ fn through(main: &Cell, fork: &Cell, role: &str, request: &HttpRequest) -> (u16,
                 .map_err(norn_api::refusal::Refusal::host)?;
         let answer: ForkAnswer =
             serde_json::from_str(&text).map_err(norn_api::refusal::Refusal::host)?;
-        Ok(fork.dispatch_in_fork(request, Some(&person), &question, answer))
+        enter(&person, &question, answer)
     });
-    match answered {
-        Ok(response) => (
-            response.status,
-            serde_json::from_str(&response.body).unwrap_or(Value::String(response.body)),
-        ),
-        Err(refusal) => (refusal.status, json!(format!("{refusal:?}"))),
-    }
+    let response = match answered {
+        Ok(response) => response,
+        Err(refusal) => norn_api::HttpResponse::refusal(&refusal),
+    };
+    let told = serde_json::from_str(&response.body);
+    (
+        response.status,
+        told.unwrap_or(Value::String(response.body)),
+    )
 }
 
 fn requests() -> Vec<HttpRequest> {
@@ -169,9 +187,13 @@ fn admitted(stage: u8, role: &str) -> bool {
 }
 
 fn forked(stored: &Path, copied: &Path) -> Result<(), Failure> {
+    forked_as(stored, copied, WORLD)
+}
+
+pub(crate) fn forked_as(stored: &Path, copied: &Path, world: &str) -> Result<(), Failure> {
     kept(stored)?.backup_to_file(copied)?;
     let engine = NativeEngine::open_unsynced(copied, StoreOptions::default())?;
-    let _pin = norn_cell::fork::adopt_hosted_fork(&engine, WORLD)?;
+    let _pin = norn_cell::fork::adopt_hosted_fork(&engine, world)?;
     Ok(())
 }
 
@@ -220,7 +242,7 @@ fn a_person_works_in_a_fork_as_in_main_and_main_keeps_its_own() -> Result<(), Fa
     Ok(())
 }
 
-fn named(order: &Value, name: &str) -> Result<Value, Failure> {
+pub(crate) fn named(order: &Value, name: &str) -> Result<Value, Failure> {
     let entity = order
         .to_string()
         .replace("bench.Order", &format!("bench.{name}"));
@@ -230,7 +252,7 @@ fn named(order: &Value, name: &str) -> Result<Value, Failure> {
     ))?)
 }
 
-fn with_hidden(installed: &mut Vec<Value>) -> Result<(), Failure> {
+pub(crate) fn with_hidden(installed: &mut Vec<Value>) -> Result<(), Failure> {
     let hidden = named(nth(installed, 0)?, "Hidden")?;
     installed.push(hidden);
     let desk = installed

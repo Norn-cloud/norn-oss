@@ -9,6 +9,7 @@ import { projectOf } from "../scripts/studio-ontology.ts"
 import { makeDesign, type Editor } from "../scripts/studio-project.ts"
 import { DefinitionsBusy, cellRefusal } from "../scripts/studio-release-refusal.ts"
 import type { ChangeRequest, ChangeState } from "../scripts/studio-approval.ts"
+import { moveFork, type ForkRequest } from "../scripts/studio-fork.ts"
 import { studioEditor } from "../scripts/studio-editor.ts"
 import { openStudioStore } from "../scripts/studio-store.ts"
 
@@ -156,3 +157,21 @@ test("a release that needs a second person waits, and goes live only with the ap
     for (const ending of ["approved", "withdrawn", "reviewed again", "published elsewhere"] as const) await waitsForSomeoneElse(title, ending)
   }), { runs: 1, seed: "release waits for approval" }),
 ), 120_000)
+
+test("moving a fork's time goes on until the fork is done and tells why each timer did not run", () => Effect.runPromise(
+  checkProperty("fork time", literals([1, 2, 5]), rounds => Effect.promise(async () => {
+    const world = "0123456789abcdef0123456789abcdef"
+    const whys = ["notPermitted", "postsToLedger", "refused"]
+    let asked = 0
+    const request: ForkRequest = async (fork, step, body) => {
+      assert.deepEqual([fork, step, body], [world, "clock:advance", { toMs: 60_000 }])
+      asked++
+      return { nowMs: 60_000, done: asked === rounds, ran: 2, notRun: 1, timersNotRun: [{ action: "a", dueMs: 1, why: whys[asked % 3] }] }
+    }
+    const lines = await moveFork(request, world, 60_000)
+    assert.equal(asked, rounds)
+    assert.deepEqual(lines.slice(0, 2), ["Its time is 1970-01-01 00:01 UTC.", `${rounds * 2} timers ran.`])
+    assert.equal(lines.length, 2 + rounds)
+    assert.equal(new Set(lines.slice(2)).size, Math.min(rounds, 3))
+  }), { runs: 3, seed: "fork time" }),
+))

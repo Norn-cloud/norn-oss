@@ -33,6 +33,7 @@ const CELL = "org_demo/dev"
 const QUERY = "orgId=org_demo&environmentId=dev"
 const DEFINITIONS = "/v1/cell/definitions:"
 const SIGN_INS = "/v1/cell/sign-ins:"
+const CLOCK = "/v1/cell/clock:advance"
 const ISSUER = "hosted-forks"
 const AUDIENCE = "norn-cell"
 
@@ -77,6 +78,7 @@ const Change = Schema.Struct({
     frozenForkHead: Schema.NullOr(Head),
   })),
 })
+const Clock = Schema.Struct({ nowMs: Schema.Finite, done: Schema.Boolean, ran: Schema.Finite, notRun: Schema.Finite })
 const Stored = Schema.Struct({ rows: Schema.Array(Schema.Struct({ action: Schema.String })) })
 const Ledger = Schema.Struct({ rows: Schema.Array(Schema.Struct({ record: Schema.String })) })
 
@@ -99,6 +101,7 @@ const refused = (message: string) => new ScriptError({ message })
 const shaped = <A, E>(decoded: Effect.Effect<A, E>): Effect.Effect<A, ScriptError> =>
   Effect.mapError(decoded, cause => refused(String(cause)))
 const world = () => randomBytes(16).toString("hex")
+const codeOf = (answer: Answer) => Schema.is(Refusal)(answer.body) ? answer.body.code : ""
 const MAIN = "org_demo\\/dev"
 const keyOf = (fork: string) => `${MAIN}/fork/${fork}`
 const median = (values: readonly number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0
@@ -278,7 +281,7 @@ function desk(lab: Lab) {
     authorization: signIn.bearer(who, role, held),
     "content-type": "application/json",
   })
-  const roleFor = (path: string) => [DEFINITIONS, SIGN_INS].some(held => path.startsWith(held)) ? "admin" : "member"
+  const roleFor = (path: string) => [DEFINITIONS, SIGN_INS, CLOCK].some(held => path.startsWith(held)) ? "admin" : "member"
   const main = (path: string, body?: unknown) =>
     call(web, `${path}?${QUERY}`, {
       method: body ? "POST" : "GET",
@@ -289,11 +292,11 @@ function desk(lab: Lab) {
     call(web, `${path}?${QUERY}`, {
       method: "POST", headers: person(who, roleFor(path)), body: JSON.stringify(body),
     })
-  const within = (fork: string, path: string, body?: unknown, visiting = false) =>
+  const within = (fork: string, path: string, body?: unknown, visiting = false, who = "operator-1") =>
     call(web, `${path}?${QUERY}`, {
       method: body ? "POST" : "GET",
       headers: {
-        ...(visiting ? person("visitor-1", "viewer", "visitor") : person("operator-1", roleFor(path))),
+        ...(visiting ? person("visitor-1", "viewer", "visitor") : person(who, roleFor(path))),
         "x-norn-world": fork,
       },
       body: body ? JSON.stringify(body) : null,
@@ -515,6 +518,105 @@ function opened(text: string): readonly unknown[] {
   return Array.isArray(all) ? all.filter(one => Schema.is(Policy)(one)) : []
 }
 
+const clockOf = (d: Desk, fork: string, toMs?: number) =>
+  Effect.gen(function* () {
+    const told = yield* d.within(fork, CLOCK, toMs === undefined ? {} : { toMs })
+    if (told.status !== 200) return yield* Effect.fail(refused(JSON.stringify(told)))
+    return yield* shaped(Schema.decodeUnknownEffect(Clock)(told.body))
+  })
+
+const statusIn = (d: Desk, fork: string, name: string) =>
+  Effect.gen(function* () {
+    const seen = yield* d.within(fork, `/v1/objects/bench.Order/${name}`)
+    return (yield* shaped(Schema.decodeUnknownEffect(Order)(seen.body))).values.status
+  })
+
+function movesTime(d: Desk, fork: string, actor: string): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const begun = yield* clockOf(d, fork)
+    yield* Effect.sleep(1500)
+    const later = yield* clockOf(d, fork)
+    yield* d.ok("a fork's time stands still by itself", later.nowMs === begun.nowMs && later.done, { begun, later })
+    const waiting = yield* d.within(fork, "/v2/actions/bench.wait", {
+      ids: { order: "o2" }, input: {}, idempotencyKey: "wait-fork-o2",
+    })
+    yield* d.ok("a timer is set in the fork", waiting.status === 200, waiting)
+    const half = yield* clockOf(d, fork, begun.nowMs + 10_000)
+    const early = yield* statusIn(d, fork, "o2")
+    yield* d.ok("it does not run before it is due", half.done && early !== "expired", { half, early })
+    const target = begun.nowMs + 86_400_000
+    const end = yield* until("the fork's next day", Effect.map(clockOf(d, fork, target), seen => seen.done && seen))
+    const after = yield* statusIn(d, fork, "o2")
+    yield* d.ok("a fork moved a day ahead runs it", end.nowMs === target && after === "expired", { end, after })
+    const back = yield* d.within(fork, CLOCK, { toMs: begun.nowMs })
+    yield* d.ok("a fork's time never goes back", back.status === 409, back)
+    const home = yield* d.order("o2")
+    yield* d.ok("main's record is as it was", home.status !== "expired", home)
+    const held = yield* d.wakes(actor)
+    yield* d.ok("a fork whose time moved holds no wake", held === 0, held)
+    const mine = yield* d.main(CLOCK, { toMs: target })
+    yield* d.ok("main's own time cannot be moved", mine.status === 409, mine)
+    const stranger = yield* d.within(fork, CLOCK, {}, true)
+    yield* d.ok("a person main refuses cannot read a fork's time", stranger.status === 403, stranger)
+    return target
+  })
+}
+
+function rebases(d: Desk, old: string): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const artifacts = opened(yield* readFileText(FIXTURE))
+    const plan = { artifacts }
+    for (const who of ["operator-2", "operator-3"]) {
+      const known = yield* d.as(who, `${DEFINITIONS}plan`, plan)
+      yield* d.ok(`${who} is known to main`, known.status === 200, known)
+    }
+    const planned = yield* d.within(old, `${DEFINITIONS}plan`, plan, false, "operator-2")
+    const { baseVersion } = yield* shaped(Schema.decodeUnknownEffect(Plan)(planned.body))
+    const change = { artifacts, expectedVersion: baseVersion }
+    const tested = yield* d.within(old, `${DEFINITIONS}apply`, change, false, "operator-2")
+    yield* d.ok("operator-2 changes definitions in a fork", tested.status === 200, tested)
+    const only = yield* d.within(old, "/v2/actions/bench.open", {
+      ids: { order: "old-only" }, input: { note: "old" }, idempotencyKey: "open-old-only",
+    })
+    yield* d.ok("the old fork has a record of its own", only.status === 200, only)
+    const moved = yield* d.act("open", "o3", { note: "o3" })
+    yield* d.ok("main moves on", moved.status === 200, moved)
+
+    const next = world()
+    yield* d.toldFork("fork", CELL, next, "operator-1")
+    const ask = { from: old }
+    const itself = yield* d.within(next, `${DEFINITIONS}rebase`, { from: next })
+    yield* d.ok("a fork takes nothing from itself", codeOf(itself) === "fork.not_rebased", itself)
+    const [taken, crossed] = yield* Effect.all([
+      d.within(next, `${DEFINITIONS}rebase`, ask),
+      d.within(old, `${DEFINITIONS}rebase`, { from: next }),
+    ], { concurrency: 2 })
+    yield* d.ok("a newer fork takes over the tested definitions", taken.status === 200, taken)
+    yield* d.ok("two forks that ask each other at once both answer", codeOf(crossed) === "fork.not_rebased", crossed)
+    const fresh = yield* d.within(next, "/v1/objects/bench.Order/o3")
+    yield* d.ok("the newer fork has main's newer record", fresh.status === 200, fresh)
+    const stayed = yield* d.within(next, "/v1/objects/bench.Order/old-only")
+    yield* d.ok("the old fork's own record stays behind", stayed.status === 404, stayed)
+    yield* d.toldFork("discard", CELL, old)
+    const again = yield* d.within(next, `${DEFINITIONS}rebase`, ask)
+    yield* d.ok("asking again after the old fork is gone returns the same answer",
+      JSON.stringify(again) === JSON.stringify(taken), { taken, again })
+    const another = yield* d.within(next, `${DEFINITIONS}rebase`, { from: world() })
+    yield* d.ok("a fork takes definitions over once", codeOf(another) === "fork.rebased_from_another", another)
+
+    const asked = yield* d.main(`${DEFINITIONS}propose`, { operation: "rebased-1", world: next })
+    yield* d.ok("the newer fork's definitions are proposed to main", asked.status === 200, asked)
+    const { terms } = yield* shaped(Schema.decodeUnknownEffect(Change)(asked.body))
+    const approval = { operation: "rebased-1", terms }
+    const own = yield* d.as("operator-2", `${DEFINITIONS}approve`, approval)
+    yield* d.ok("their author in the old fork cannot approve them", own.status === 409, own)
+    const yes = yield* d.as("operator-3", `${DEFINITIONS}approve`, approval)
+    yield* d.ok("a third person can", yes.status === 200, yes)
+    const dropped = yield* d.main(`${DEFINITIONS}abort`, { operation: "rebased-1" })
+    yield* d.ok("the proposal is withdrawn", dropped.status === 200, dropped)
+  })
+}
+
 function approvesAgain(d: Desk, [fork = "", other = ""]: readonly string[], terms: unknown): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const approval = { operation: "promote-1", terms }
@@ -620,7 +722,7 @@ function finishesCutOffForks(d: Desk, lab: Lab, source: string): Effect.Effect<v
     yield* Effect.sleep(300)
     yield* d.told("sweep")
     const listed = yield* d.list
-    const half = listed.filter(fork => fork.stage !== "ready")
+    const half = listed.filter(fork => !["ready", "discarded"].includes(fork.stage))
     yield* d.ok("forks cut off half way are finished by the sweep", half.length === 0, half)
     const recorded = broken.filter(name => listed.some(fork => fork.world === name)).length
     yield* writeLine(`cut-off forks that main had recorded: ${recorded} of ${broken.length}`)
@@ -789,6 +891,9 @@ function scenario(lab: Lab): Effect.Effect<void, AppError> {
     yield* setsStraysAside(d, made)
     const { many, times } = yield* forksMany(d)
     yield* worksInside(d, many[1]?.world ?? "", many[2]?.world ?? "")
+    const ahead = many[4]?.world ?? ""
+    const target = yield* movesTime(d, ahead, many[4]?.forkActorId ?? "")
+    yield* rebases(d, many[3]?.world ?? "")
     yield* promotes(d, [many[1]?.world ?? "", many[2]?.world ?? ""])
     yield* finishesCutOffForks(d, lab, made.source)
     yield* timersStayHome(d, made, due)
@@ -798,6 +903,8 @@ function scenario(lab: Lab): Effect.Effect<void, AppError> {
     yield* d.ok("a fork survives a killed runner unchanged", back.commits === made.atFork, back)
     const kept = yield* until("main after a crash", d.order("o2"), 60)
     yield* d.ok("main survives a killed runner", kept.note === "o2", kept)
+    const clock = yield* until("the moved fork after a crash", clockOf(d, ahead), 60)
+    yield* d.ok("a fork keeps its time across a crash", clock.nowMs === target && clock.done, clock)
     yield* discards(d, made)
 
     running = yield* restarts(d, running, { ...env, NORN_HOME_ENFORCED: "false" })

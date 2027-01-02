@@ -2210,7 +2210,7 @@ impl<E: SqlEngine> HostStore<E> {
                         &self.conn,
                         &HostReader::new(&self.conn, &self.model),
                         install,
-                        self.fork.is_some(),
+                        self.fork.as_ref(),
                     )?
                 } else {
                     Cow::Borrowed(&install.input.diff)

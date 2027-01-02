@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::promotion::{
-    CHANGE_CLOSED, Change, Decision, Findings, Installer, NEEDS_APPROVAL, NEEDS_FRESH_REVIEW,
-    NOT_INDEPENDENT, Review, Rule, Subject, Terms, UNKNOWN_CHANGE,
+    CHANGE_CLOSED, Change, Decision, Findings, Installer, Landed, NEEDS_APPROVAL,
+    NEEDS_FRESH_REVIEW, NOT_INDEPENDENT, Review, Rule, Subject, Terms, UNKNOWN_CHANGE,
 };
 use norn_cell::store::DefinitionSnapshot;
 use norn_cell::{CellError, HostReader, LedgerHead};
@@ -17,7 +17,9 @@ use utoipa::ToSchema;
 use crate::{
     HttpRequest, HttpResponse,
     authz::{AccessRequest, Operation, read_denied},
-    cell_definitions::{DefinitionsApplied, DefinitionsPlan, Mode, busy, review_definitions},
+    cell_definitions::{
+        DefinitionsApplied, DefinitionsPlan, InstallFor, Mode, busy, review_definitions,
+    },
     fork_plan::Mentions,
     kernel_set,
     policy::{LocalActor, with_actor},
@@ -208,6 +210,16 @@ impl utoipa::PartialSchema for DefinitionsApplyRequest {
 
 impl ToSchema for DefinitionsApplyRequest {}
 
+impl From<Landed> for DefinitionsInstalled {
+    fn from(landed: Landed) -> Self {
+        Self {
+            definitions_version: landed.definitions_version,
+            commit_seq: landed.commit_seq,
+            receipt_sha256: landed.receipt_sha256,
+        }
+    }
+}
+
 impl From<&LedgerHead> for CellHead {
     fn from(head: &LedgerHead) -> Self {
         Self {
@@ -270,11 +282,7 @@ fn state_of(change: &Change, plan: Option<Value>) -> DefinitionsChangeState {
         terms: review.map(|review| review.terms().into()),
         changed_by: review.map_or_else(BTreeSet::new, |review| review.installers.clone()),
         plan,
-        installed: change.landed.as_ref().map(|landed| DefinitionsInstalled {
-            definitions_version: landed.definitions_version,
-            commit_seq: landed.commit_seq,
-            receipt_sha256: landed.receipt_sha256.clone(),
-        }),
+        installed: change.landed.clone().map(DefinitionsInstalled::from),
     }
 }
 
@@ -389,7 +397,7 @@ fn by_id(set: &[ArtifactEnvelope]) -> BTreeMap<&str, &ArtifactEnvelope> {
         .collect()
 }
 
-fn set_at<E: SqlEngine>(
+pub(crate) fn set_at<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     active: u64,
     base: &LedgerHead,
@@ -408,7 +416,7 @@ fn set_at<E: SqlEngine>(
     Err(crate::fork_gate::not_permitted())
 }
 
-fn promoted(
+pub(crate) fn promoted(
     base: &[ArtifactEnvelope],
     fork: &[ArtifactEnvelope],
     main: &[ArtifactEnvelope],
@@ -848,7 +856,12 @@ impl<E: SqlEngine> CellRuntime<E> {
                 }
                 let body = body.to_string();
                 let _applied = self
-                    .install_for(by, scope, Some(actor), (&body, Some(operation)))
+                    .install_for(
+                        by,
+                        scope,
+                        Some(actor),
+                        (&body, InstallFor::Change(operation)),
+                    )
                     .map_err(|refusal| {
                         if refusal.code == "defs.stale" {
                             told(&CellError::ComputeRefused(NEEDS_FRESH_REVIEW))
@@ -863,6 +876,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                     operation: Some(operation.to_owned()),
                     approver_has_access: self.host().approver_has_access(&cell, operation)?,
                     impact: String::new(),
+                    rebase: None,
                 };
                 let _decided = cell
                     .owner()
@@ -1004,7 +1018,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 }
 
-fn scope_of(request: &HttpRequest) -> ScopeQuery {
+pub(crate) fn scope_of(request: &HttpRequest) -> ScopeQuery {
     let params = crate::runtime::parse_query(&request.query);
     ScopeQuery {
         org_id: params.get("orgId").cloned(),

@@ -195,6 +195,124 @@
       },
       "x-norn-commits": []
     },
+    "/v1/cell/clock:advance": {
+      "post": {
+        "tags": [
+          "crate::fork_clock"
+        ],
+        "operationId": "advance_fork_clock",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClockAdvance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The fork's time now. Repeat the same request until done is true. Without toMs nothing moves.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClockAdvanced"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, with the same document whatever the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: this cell is not a fork, or the fork's time cannot move there.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): the main cell cannot confirm access right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
     "/v1/cell/definitions:abort": {
       "post": {
         "tags": [
@@ -904,6 +1022,124 @@
           },
           "503": {
             "description": "The request was refused (retryable): a change is still being checked, or the fork cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/cell/definitions:rebase": {
+      "post": {
+        "tags": [
+          "crate::fork_rebase"
+        ],
+        "operationId": "rebase_cell_definitions",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefinitionsRebase"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The definitions another fork changed, installed in this fork. The same request gives the same answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionsRebased"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, with the same document whatever the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: main changed the same definitions (`fork.conflict`), or this fork is not a new fork of main.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): the other fork cannot be reached.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2881,6 +3117,73 @@
           "changed"
         ]
       },
+      "ClockAdvance": {
+        "type": "object",
+        "description": "`pub struct ClockAdvance`",
+        "properties": {
+          "toMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`pub to_ms: Option<u64>`",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClockAdvanced": {
+        "type": "object",
+        "description": "`pub struct ClockAdvanced`",
+        "required": [
+          "nowMs",
+          "done",
+          "ran",
+          "notRun"
+        ],
+        "properties": {
+          "done": {
+            "type": "boolean",
+            "description": "`pub done: bool`"
+          },
+          "nextDueMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`pub next_due_ms: Option<u64>`",
+            "minimum": 0
+          },
+          "notRun": {
+            "type": "integer",
+            "description": "`pub not_run: usize`",
+            "minimum": 0
+          },
+          "nowMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`pub now_ms: u64`",
+            "minimum": 0
+          },
+          "ran": {
+            "type": "integer",
+            "description": "`pub ran: usize`",
+            "minimum": 0
+          },
+          "timersNotRun": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TimerNotRun"
+            },
+            "description": "`pub timers_not_run: Option<Vec<TimerNotRun>>`"
+          }
+        }
+      },
       "DayChanges": {
         "type": "object",
         "required": [
@@ -3314,6 +3617,50 @@
           }
         },
         "additionalProperties": false
+      },
+      "DefinitionsRebase": {
+        "type": "object",
+        "description": "`pub struct DefinitionsRebase`",
+        "required": [
+          "from"
+        ],
+        "properties": {
+          "approvedLawChanges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`pub approved_law_changes: BTreeSet<String>`"
+          },
+          "from": {
+            "type": "string",
+            "description": "`pub from: String`"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DefinitionsRebased": {
+        "type": "object",
+        "description": "`pub struct DefinitionsRebased`",
+        "required": [
+          "from",
+          "fromHead",
+          "installed"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "`pub from: String`"
+          },
+          "fromHead": {
+            "$ref": "#/components/schemas/CellHead",
+            "description": "`pub from_head: CellHead`"
+          },
+          "installed": {
+            "$ref": "#/components/schemas/DefinitionsInstalled",
+            "description": "`pub installed: DefinitionsInstalled`"
+          }
+        }
       },
       "FieldChange": {
         "type": "object",
@@ -4933,6 +5280,15 @@
         },
         "additionalProperties": false
       },
+      "NotRun": {
+        "type": "string",
+        "description": "`pub enum NotRun`",
+        "enum": [
+          "notPermitted",
+          "postsToLedger",
+          "refused"
+        ]
+      },
       "ObjectLineage": {
         "type": "object",
         "required": [
@@ -5419,6 +5775,31 @@
           "partial": {
             "type": "boolean",
             "description": "True when more timed actions were overdue than one answer looks at. Only the oldest 1,000 were looked at."
+          }
+        }
+      },
+      "TimerNotRun": {
+        "type": "object",
+        "description": "`pub struct TimerNotRun`",
+        "required": [
+          "action",
+          "dueMs",
+          "why"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`pub action: String`"
+          },
+          "dueMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`pub due_ms: u64`",
+            "minimum": 0
+          },
+          "why": {
+            "$ref": "#/components/schemas/NotRun",
+            "description": "`pub why: NotRun`"
           }
         }
       }

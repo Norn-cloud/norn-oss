@@ -1131,6 +1131,29 @@ pub(crate) fn check_change<E: SqlEngine>(
     Ok(CheckedChange { candidate, guard })
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum InstallFor<'a> {
+    Itself,
+    Change(&'a str),
+    Rebase(&'a norn_cell::fork_rebase::Rebase),
+}
+
+impl<'a> InstallFor<'a> {
+    const fn change(self) -> Option<&'a str> {
+        match self {
+            Self::Change(operation) => Some(operation),
+            Self::Itself | Self::Rebase(_) => None,
+        }
+    }
+
+    const fn rebase(self) -> Option<&'a norn_cell::fork_rebase::Rebase> {
+        match self {
+            Self::Rebase(rebase) => Some(rebase),
+            Self::Itself | Self::Change(_) => None,
+        }
+    }
+}
+
 #[doc = " `POST /v1/cell/definitions:apply`: install the submission over the active"]
 #[doc = " definitions as the next version, compare-and-set on `expectedVersion`."]
 #[doc = ""]
@@ -1143,7 +1166,7 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
     scope: &ScopeQuery,
     actor: Option<&str>,
     checked: CheckedChange,
-    (now_ms, operation): (u64, Option<&str>),
+    (now_ms, asked_for): (u64, InstallFor<'_>),
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
     let CheckedChange { candidate, guard } = checked;
@@ -1169,9 +1192,10 @@ pub(crate) fn apply_definitions<E: SqlEngine>(
                 || subject.to_owned(),
                 |actor| crate::definition_changes::person(&actor),
             ),
-            operation: operation.map(str::to_owned),
+            operation: asked_for.change().map(str::to_owned),
             approver_has_access: false,
             impact,
+            rebase: asked_for.rebase().cloned(),
         }),
     };
     let installed = change

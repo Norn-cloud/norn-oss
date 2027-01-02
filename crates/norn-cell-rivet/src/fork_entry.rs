@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use norn_api::fork_access::{ForkAnswer, ForkQuestion};
+use norn_api::fork_rebase::{REBASE_PATH, SOURCE_PATH};
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, HttpResponse};
 use rivetkit::client::GetOptions;
+use rivetkit::client::handle::ActorHandle;
 use rivetkit::{Ctx, Request, Response};
+use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
 
 use crate::actor::{
@@ -158,6 +162,40 @@ impl CellActor {
         into_rivet_response(answered.unwrap_or_else(|refused| *refused))
     }
 
+    async fn admit(
+        &self,
+        ctx: &Ctx<Self>,
+        request: &HttpRequest,
+        scope: &CellScope,
+        now: u64,
+    ) -> Result<(ForkQuestion, ForkAnswer), Box<HttpResponse>> {
+        let refused = |refusal: Refusal| Box::new(HttpResponse::refusal(&refusal));
+        let gone = |_gone| Box::new(unavailable_response("cell worker unavailable"));
+        let asked = self.entry.asked.fetch_add(1, Ordering::Relaxed);
+        let nonce = format!("{}/{now}/{asked}", ctx.actor_id());
+        let home = scope.clone();
+        let held = self
+            .cell
+            .call(move |slot| runtime_on_slot(slot, home, now)?.frozen_for())
+            .await
+            .map_err(gone)?
+            .map_err(refused)?;
+        if held.is_some() {
+            self.settle_alone(ctx, held)
+                .await
+                .map_err(|_error| Box::new(unavailable_response(UNCONFIRMED)))?;
+        }
+        let (home, sent) = (scope.clone(), request.clone());
+        let question = self
+            .cell
+            .call(move |slot| runtime_on_slot(slot, home, now)?.ask_for_fork(&sent, &nonce))
+            .await
+            .map_err(gone)?
+            .map_err(refused)?;
+        let answer = ask_main(ctx, scope, request, &question).await?;
+        Ok((question, answer))
+    }
+
     async fn enter_fork(
         &self,
         ctx: &Ctx<Self>,
@@ -180,29 +218,35 @@ impl CellActor {
             .cell
             .enter(Some(&person))
             .ok_or_else(|| Box::new(unavailable_response("too many requests are waiting")))?;
-        let _alone = self.entry.alone().await;
-        let asked = self.entry.asked.fetch_add(1, Ordering::Relaxed);
-        let nonce = format!("{}/{now}/{asked}", ctx.actor_id());
-        let home = scope.clone();
-        let held = self
-            .cell
-            .call(move |slot| runtime_on_slot(slot, home, now)?.frozen_for())
-            .await
-            .map_err(gone)?
-            .map_err(refused)?;
-        if held.is_some() {
-            self.settle_alone(ctx, held)
+        let mut alone = self.entry.alone().await;
+        let (mut question, mut answer) = self.admit(ctx, &request, &scope, now).await?;
+        let rebases = request.method == "POST" && request.path == REBASE_PATH;
+        let mut source = None;
+        if rebases {
+            let (home, sent, asking) = (scope.clone(), request.clone(), Arc::clone(&person));
+            let (asked, told) = (question.clone(), answer.clone());
+            let from = self
+                .cell
+                .call(move |slot| {
+                    runtime_on_slot(slot, home, now)?.fork_to_rebase(
+                        &sent,
+                        Some(&asking),
+                        &asked,
+                        told,
+                    )
+                })
                 .await
-                .map_err(|_error| Box::new(unavailable_response(UNCONFIRMED)))?;
+                .map_err(gone)?
+                .map_err(refused)?;
+            if let Some(from) = from {
+                drop(alone);
+                source = self.seek_source(ctx, &scope, &request, from).await?;
+                alone = self.entry.alone().await;
+                (question, answer) = self.admit(ctx, &request, &scope, now).await?;
+            }
         }
-        let (home, sent) = (scope.clone(), request.clone());
-        let question = self
-            .cell
-            .call(move |slot| runtime_on_slot(slot, home, now)?.ask_for_fork(&sent, &nonce))
-            .await
-            .map_err(gone)?
-            .map_err(refused)?;
-        let answer = ask_main(ctx, &scope, &request, &question).await?;
+        let _held_until_answered = alone;
+        let tells = request.method == "POST" && request.path == SOURCE_PATH;
         let announced = norn_api::route_table::installing(&request.method, &request.path)
             .map(|_installs| self.cell.announce());
         self.cell
@@ -210,6 +254,15 @@ impl CellActor {
                 announced,
                 place.until_served(move |slot: &mut crate::thread::Slot| {
                     match runtime_on_slot(slot, scope, now) {
+                        Ok(runtime) if rebases => runtime.rebase_in_fork(
+                            &request,
+                            Some(&person),
+                            (&question, answer),
+                            source.as_ref(),
+                        ),
+                        Ok(runtime) if tells => {
+                            runtime.tell_rebase_source(&request, Some(&person), (&question, answer))
+                        }
                         Ok(runtime) => {
                             runtime.dispatch_in_fork(&request, Some(&person), &question, answer)
                         }
@@ -233,22 +286,38 @@ async fn ask_main(
     let main = client
         .get(CELL_ACTOR, vec![cell_key(scope)], GetOptions::default())
         .map_err(|_error| unanswered())?;
+    let sent = (FORK_ACCESS, serde_json::json!(question).to_string());
+    ask_as(
+        &main,
+        scope,
+        request,
+        (Some(ctx.actor_id()), sent),
+        &unanswered,
+    )
+    .await
+}
+
+pub(crate) async fn ask_as<T: DeserializeOwned>(
+    cell: &ActorHandle,
+    scope: &CellScope,
+    request: &HttpRequest,
+    (fork, (path, body)): (Option<&str>, (&str, String)),
+    unanswered: &(impl Fn() -> Box<HttpResponse> + Sync),
+) -> Result<T, Box<HttpResponse>> {
     let mut headers = signed_in(&request.headers);
     headers.insert("content-type", HeaderValue::from_static("application/json"));
-    for (name, value) in [
-        (CELL_HEADER, crate::router::cell_name(scope)),
-        (FORK_HEADER, ctx.actor_id().to_owned()),
-    ] {
+    let named = Some((CELL_HEADER, crate::router::cell_name(scope)));
+    let asking = fork.map(|fork| (FORK_HEADER, fork.to_owned()));
+    for (name, value) in named.into_iter().chain(asking) {
         let value = HeaderValue::from_str(&value).map_err(|_error| unanswered())?;
         headers.insert(HeaderName::from_static(name), value);
     }
-    let body = serde_json::json!(question).to_string();
     let path = format!(
-        "{FORK_ACCESS}?orgId={}&environmentId={}",
+        "{path}?orgId={}&environmentId={}",
         scope.org_id, scope.environment_id
     );
     let asked = async {
-        let response = main
+        let response = cell
             .fetch(&path, Method::POST, headers, Some(body.into()))
             .await
             .ok()?;

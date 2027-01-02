@@ -16,8 +16,12 @@ pub mod definition_changes;
 pub mod explore;
 pub mod fork_access;
 mod fork_access_core;
+#[doc = "`pub mod fork_clock`"]
+pub mod fork_clock;
 mod fork_gate;
 mod fork_plan;
+#[doc = "`pub mod fork_rebase`"]
+pub mod fork_rebase;
 pub mod goal_routes;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]

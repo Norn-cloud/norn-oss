@@ -143,7 +143,8 @@ impl Kept for Slot {
         let Some(runtime) = self.runtime.as_ref() else {
             return Turned::Closed;
         };
-        let now = runtime.advance_clock_to(crate::actor::now_ms());
+        let now = crate::actor::now_ms();
+        let _advanced = runtime.advance_clock_to(now);
         let Ok(step) = runtime.prove_next_records(waited, now) else {
             return Turned::Failed;
         };

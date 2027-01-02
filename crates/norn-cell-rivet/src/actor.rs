@@ -544,6 +544,15 @@ impl CellActor {
                 })
                 .into();
         }
+        if req.uri().path() == norn_api::fork_rebase::SOURCE_PATH {
+            return self
+                .find_source(ctx, main, &mut req)
+                .await
+                .unwrap_or_else(|error| {
+                    unavailable_rivet(&format!("the cell cannot reach that fork: {error:#}"))
+                })
+                .into();
+        }
         self.serve_http(ctx, main, req).await
     }
 

@@ -159,6 +159,20 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "POST",
+        template: "/v1/cell/definitions:rebase",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/cell/clock:advance",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
         template: "/v1/cell/sign-ins:end",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
@@ -494,7 +508,12 @@ impl Installing {
 
 #[must_use]
 pub fn installing(method: &str, path: &str) -> Option<Installing> {
-    (method == "POST" && path == "/v1/cell/definitions:apply").then_some(Installing(()))
+    (method == "POST"
+        && matches!(
+            path,
+            "/v1/cell/definitions:apply" | "/v1/cell/definitions:rebase"
+        ))
+    .then_some(Installing(()))
 }
 
 #[must_use]
