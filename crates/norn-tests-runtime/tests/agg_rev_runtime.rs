@@ -169,7 +169,7 @@ export const Posting = Norn.object(app, {
     }),
   },
   links: {
-    bucket: T.link(Bucket, "one", { required: true }),
+    bucket: T.link(Bucket, "one"),
   },
 })
 export const open_bucket = Norn.action(app, {
@@ -247,7 +247,7 @@ export const Posting = Norn.object(app, {
     }),
   },
   links: {
-    bucket: T.link(Bucket, "one", { required: true }),
+    bucket: T.link(Bucket, "one"),
   },
 })
 export const open_bucket = Norn.action(app, {
@@ -312,13 +312,15 @@ fn run_runtime_case(case: u8) -> Result<(), String> {
         artifacts,
     };
 
-    let open_res = map_err(h.run_action(
-        "vault.open_bucket.action",
-        "open-1",
-        &ids(&[("bucket", "b1")]),
-        &json!({ "currency": "USD" }),
-    )?)?;
-    assert!(matches!(open_res, ActionOutcome::Committed { .. }));
+    if case != 2 {
+        let open_res = map_err(h.run_action(
+            "vault.open_bucket.action",
+            "open-1",
+            &ids(&[("bucket", "b1")]),
+            &json!({ "currency": "USD" }),
+        )?)?;
+        assert!(matches!(open_res, ActionOutcome::Committed { .. }));
+    }
 
     if case == 0 {
         let p1 = map_err(h.run_action(

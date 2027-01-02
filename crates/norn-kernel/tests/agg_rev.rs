@@ -594,7 +594,7 @@ fn run_aggregate_tamper_case(case: u8) -> Res<Result<(), CommitError<Infallible>
             links: vec![remove_link(c0, "bucket", parent_key("p0"), l0_ver)],
             ..CellCommit::empty()
         }),
-        _ => cell.commit(CellCommit {
+        5 => cell.commit(CellCommit {
             writes: vec![
                 FactWrite {
                     key: c0,
@@ -617,13 +617,20 @@ fn run_aggregate_tamper_case(case: u8) -> Res<Result<(), CommitError<Infallible>
             ],
             ..CellCommit::empty()
         }),
+        _ => cell.commit(CellCommit {
+            links: vec![
+                remove_link(c0.clone(), "bucket", parent_key("p0"), l0_ver),
+                add_link(c0, "bucket", parent_key("p1")),
+            ],
+            ..CellCommit::empty()
+        }),
     };
     Ok(tampered.map(|_| ()))
 }
 
 #[test]
 fn aggregate_guard_refuses_every_tampering_mode() {
-    check_property([0_u8, 1, 2, 3, 4, 5], |case| {
+    check_property([0_u8, 1, 2, 3, 4, 5, 6], |case| {
         let tampered = run_aggregate_tamper_case(case);
         assert!(
             matches!(

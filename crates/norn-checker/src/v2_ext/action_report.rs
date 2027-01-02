@@ -518,9 +518,7 @@ fn collect_entity_metadata(artifacts: &[&ArtifactEnvelope]) -> (EntityLinks, BTr
         }
         collected.sort();
         collected.dedup();
-        if !collected.is_empty() {
-            resolved_links.insert(ty.clone(), collected);
-        }
+        resolved_links.insert(ty.clone(), collected);
     }
     for (ty, links) in out {
         resolved_links.entry(ty).or_insert(links);

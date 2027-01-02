@@ -270,6 +270,9 @@ fn read_type_matches_property(
     prop: &Property,
     prop_types: &BTreeMap<String, PropertyTypeDef>,
 ) -> bool {
+    if prop.computed.is_some() {
+        return false;
+    }
     let Some(resolved) = resolve_property_type(prop, prop_types) else {
         return false;
     };
@@ -280,19 +283,69 @@ fn read_type_matches_property(
     };
     match (&resolved.terminal, inner) {
         (PropertyType::Boolean {}, CoreType::Bool)
-        | (PropertyType::Integer { .. }, CoreType::Int(_))
-        | (PropertyType::Text { .. }, CoreType::Text { .. } | CoreType::Currency)
         | (PropertyType::Date {}, CoreType::Date)
         | (PropertyType::Timestamp { .. }, CoreType::Instant)
         | (PropertyType::Duration {}, CoreType::Duration)
         | (PropertyType::Record { .. }, CoreType::Record { .. })
         | (PropertyType::JsonExt { .. }, CoreType::JsonExt | CoreType::List { .. }) => true,
+        (PropertyType::Integer { .. }, CoreType::Int(range)) => {
+            let min_ok = prop
+                .constraints
+                .min
+                .as_ref()
+                .and_then(|v| v.as_str().parse::<i64>().ok())
+                .is_some_and(|lo| range.lo <= lo);
+            let max_ok = prop
+                .constraints
+                .max
+                .as_ref()
+                .and_then(|v| v.as_str().parse::<i64>().ok())
+                .is_some_and(|hi| range.hi >= hi);
+            let unbounded_ok = (prop.constraints.min.is_none() && range.lo == i64::MIN) || min_ok;
+            let unbounded_hi_ok =
+                (prop.constraints.max.is_none() && range.hi == i64::MAX) || max_ok;
+            unbounded_ok && unbounded_hi_ok
+        }
+        (PropertyType::Text { .. }, CoreType::Text { max_bytes }) => {
+            prop.constraints
+                .max_length
+                .is_some_and(|max_len| u64::from(*max_bytes) >= max_len.0.saturating_mul(4))
+                || (prop.constraints.max_length.is_none() && *max_bytes == u32::MAX)
+        }
+        (PropertyType::Text { .. }, CoreType::Currency) => true,
         (
             PropertyType::Decimal {
                 scale, unit: None, ..
             },
             CoreType::Decimal(dec),
-        ) => u64::from(dec.scale) == scale.0,
+        ) => {
+            if u64::from(dec.scale) != scale.0 {
+                return false;
+            }
+            let min_ok = prop
+                .constraints
+                .min
+                .as_ref()
+                .and_then(|v| norn_core::Dec::parse(v.as_str()))
+                .zip(norn_core::Dec::parse(dec.lo.as_str()))
+                .is_some_and(|(prop_min, read_lo)| {
+                    norn_core::persisted::rescale(prop_min, dec.scale)
+                        .zip(norn_core::persisted::rescale(read_lo, dec.scale))
+                        .is_some_and(|(pm, rl)| rl.mantissa() <= pm.mantissa())
+                });
+            let max_ok = prop
+                .constraints
+                .max
+                .as_ref()
+                .and_then(|v| norn_core::Dec::parse(v.as_str()))
+                .zip(norn_core::Dec::parse(dec.hi.as_str()))
+                .is_some_and(|(prop_max, read_hi)| {
+                    norn_core::persisted::rescale(prop_max, dec.scale)
+                        .zip(norn_core::persisted::rescale(read_hi, dec.scale))
+                        .is_some_and(|(pm, rh)| rh.mantissa() >= pm.mantissa())
+                });
+            min_ok && max_ok
+        }
         (
             PropertyType::Decimal {
                 scale,
@@ -300,7 +353,34 @@ fn read_type_matches_property(
                 ..
             },
             CoreType::Quantity(qty),
-        ) => u64::from(qty.amount.scale) == scale.0,
+        ) => {
+            if u64::from(qty.amount.scale) != scale.0 {
+                return false;
+            }
+            let min_ok = prop
+                .constraints
+                .min
+                .as_ref()
+                .and_then(|v| norn_core::Dec::parse(v.as_str()))
+                .zip(norn_core::Dec::parse(qty.amount.lo.as_str()))
+                .is_some_and(|(prop_min, read_lo)| {
+                    norn_core::persisted::rescale(prop_min, qty.amount.scale)
+                        .zip(norn_core::persisted::rescale(read_lo, qty.amount.scale))
+                        .is_some_and(|(pm, rl)| rl.mantissa() <= pm.mantissa())
+                });
+            let max_ok = prop
+                .constraints
+                .max
+                .as_ref()
+                .and_then(|v| norn_core::Dec::parse(v.as_str()))
+                .zip(norn_core::Dec::parse(qty.amount.hi.as_str()))
+                .is_some_and(|(prop_max, read_hi)| {
+                    norn_core::persisted::rescale(prop_max, qty.amount.scale)
+                        .zip(norn_core::persisted::rescale(read_hi, qty.amount.scale))
+                        .is_some_and(|(pm, rh)| rh.mantissa() >= pm.mantissa())
+                });
+            min_ok && max_ok
+        }
         (PropertyType::Enum { values }, CoreType::Enum { values: read_vals }) => {
             values.iter().all(|v| read_vals.contains(&v.value))
         }
@@ -598,6 +678,7 @@ pub(super) fn check_declared(
             .insert(agg.parent.clone());
     }
 
+    let mut revision_fields: BTreeSet<(ObjectTypeName, String)> = BTreeSet::new();
     for (_, spec) in &all_revs {
         sealed_fields.insert((
             spec.event.clone(),
@@ -619,6 +700,7 @@ pub(super) fn check_declared(
                 chain.revision_property.as_str().to_owned(),
             ));
             for d in descendants(&chain.parent, &objects) {
+                revision_fields.insert((d.clone(), chain.revision_property.as_str().to_owned()));
                 kernel_active_types.insert(d);
             }
         }
@@ -691,6 +773,25 @@ pub(super) fn check_declared(
                 format!("{path}/property"),
                 codes::CORE_ADMIT,
                 "derived aggregate property cannot also be a computed property".to_owned(),
+            ));
+            continue;
+        }
+        if parent_descs
+            .iter()
+            .any(|d| revision_fields.contains(&(d.clone(), agg.property.as_str().to_owned())))
+            || ancestry(&agg.parent, &objects).iter().any(|def| {
+                revision_fields.contains(&(def.name.clone(), agg.property.as_str().to_owned()))
+            })
+        {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/property"),
+                codes::CORE_ADMIT,
+                format!(
+                    "derived aggregate target property `{}` on {} cannot also serve as a reversal chain revision property",
+                    agg.property.as_str(),
+                    agg.parent.as_str()
+                ),
             ));
             continue;
         }
@@ -799,6 +900,18 @@ pub(super) fn check_declared(
                         ),
                     )),
                     Some(child_prop) => {
+                        if child_prop.computed.is_some() {
+                            out.push(diag(
+                                report_artifact,
+                                format!("{path}/op/field"),
+                                codes::CORE_ADMIT,
+                                format!(
+                                    "derivedSum field `{}` on {} cannot be a computed property",
+                                    field.as_str(),
+                                    agg.from.as_str()
+                                ),
+                            ));
+                        }
                         required_markings.extend(lineage_property_markings(
                             &agg.from,
                             field.as_str(),
@@ -1120,7 +1233,11 @@ pub(super) fn check_declared(
         let ext = at(payload, EXT);
         if let Some(rows_map) = at(ext, "/object/ownedRows").as_object() {
             for (coll, row_spec) in rows_map {
-                let Some(child_name) = row_spec.get("child").and_then(Value::as_str) else {
+                let Some(child_name) = row_spec
+                    .get("childType")
+                    .or_else(|| row_spec.get("child"))
+                    .and_then(Value::as_str)
+                else {
                     continue;
                 };
                 let child_ty = ObjectTypeName(child_name.to_owned());

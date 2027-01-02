@@ -295,7 +295,7 @@ pub(super) fn parse_object_reversal(
     decl: &mut ObjectDecl,
     node: P<Node>,
 ) -> Result<Option<PendingParentChain>, CompileError> {
-    let raw = Scope::unwrap(node);
+    let raw = scope.deref(node);
     let (order, parent_link) = if raw.kind() == Kind::TrueKeyword {
         (ReversalOrder::Any, None)
     } else if raw.kind() == Kind::FalseKeyword {

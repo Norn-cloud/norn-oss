@@ -1853,7 +1853,7 @@ export const Posting = Norn.object(app, {
     }),
   },
   links: {
-    bucket: T.link(Bucket, "one", { required: true }),
+    bucket: T.link(Bucket, "one"),
   },
 })
 export const post = Norn.action(app, {
@@ -1990,7 +1990,7 @@ export const Parent = Norn.object(app, {
 export const Child = Norn.object(app, {
   name: "Child",
   implements: ["core.Entity"],
-  links: { parent: T.link(Parent, "one", { required: true }) },
+  links: { parent: T.link(Parent, "one") },
 })
 export const tamper = Norn.action(app, {
   id: "tamper",
@@ -2042,7 +2042,7 @@ export const Child = Norn.object(app, {
   name: "Child",
   implements: ["core.Entity"],
   properties: { qty: T.int({ lo: 0, hi: 10 }) },
-  links: { parent: T.link(Parent, "one", { required: true }) },
+  links: { parent: T.link(Parent, "one") },
 })
 export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             assert!(matches!(
@@ -2061,7 +2061,7 @@ export const Parent = Norn.object(app, {
 export const Child = Norn.object(app, {
   name: "Child",
   implements: ["core.Entity"],
-  links: { parent: T.link(Parent, "one", { required: true }) },
+  links: { parent: T.link(Parent, "one") },
 })
 export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
             assert!(matches!(

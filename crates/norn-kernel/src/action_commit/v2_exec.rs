@@ -844,7 +844,7 @@ where
         &constrained,
     )?;
     owned.summarize(policy, &mut summaries.main, &mut sinks, labels);
-    agg_rev::summarize_kernel_writes(
+    let kernel_targets = agg_rev::summarize_kernel_writes(
         &kernel_effects,
         policy,
         labels,
@@ -1001,6 +1001,13 @@ where
                 grouped.push((row.key.clone(), vec![row]));
             }
         }
+        agg_rev::seed_produced_kernel_fields(
+            catalog,
+            decl.reverses.as_ref(),
+            &bound,
+            &mut pending,
+            &mut written_props,
+        )?;
         for (key, rows) in grouped {
             let Some(first) = rows.first().copied() else {
                 continue;
@@ -1261,6 +1268,7 @@ where
         .map(|row| row.key.clone())
         .collect();
     targets.extend(series_targets);
+    targets.extend(kernel_targets);
     let proof = if commit.consumes.is_some() {
         None
     } else {

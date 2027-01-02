@@ -113,6 +113,8 @@ export interface ActionReversalSpec<Pi = unknown, Pr = unknown> {
   readonly produced: BindingName<Pr>
 }
 
+declare const revBrand: unique symbol
+
 /** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `conceptId`, `catalog`, `presentation`, `reversible`. */
 export interface ObjectDef<
   Type extends string = string,
@@ -120,6 +122,7 @@ export interface ObjectDef<
   Links extends LinkSpecs = LinkSpecs,
   State extends string = string,
   Rows extends Collections = Collections,
+  Rev extends boolean = boolean,
 > {
   readonly kind: "object"
   readonly objectType: Type
@@ -137,7 +140,11 @@ export interface ObjectDef<
   readonly namingSeries: NamingSeries | null
   readonly ownedRows: Rows
   readonly reversible?: ReversalOption
+  readonly [revBrand]?: Rev
 }
+
+type IsReversible<R> = [R] extends [false | undefined] ? false : true
+type BaseRev<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, string, Collections, infer Rev> ? Rev : false
 
 type BaseRows<B> = Bound<B> extends ObjectDef ? Bound<B>["ownedRows"] : NoSpecs
 type BaseProps<B> = Bound<B> extends ObjectDef<string, infer Props> ? Props : NoSpecs
@@ -163,10 +170,12 @@ type FieldView<S> =
 
 export type ObjectView<D> = ReadFields<Bound<D>>
 type ReadFields<D> =
-  D extends ObjectDef<string, infer Props, infer Links, infer State>
+  D extends ObjectDef<string, infer Props, infer Links, infer State, Collections, infer Rev>
     ? { readonly [K in keyof Props]: FieldView<Props[K]> } & { readonly [K in keyof Links]: FieldView<Links[K]> } & ([State] extends [never]
           ? unknown
-          : { readonly status: Native<State> })
+          : { readonly status: Native<State> }) & ([Rev] extends [true]
+          ? { readonly reversed: Native<boolean>; readonly is_reversal: Native<boolean> }
+          : unknown)
     : Readonly<Record<string, Expr<never>>>
 
 declare const directInput: unique symbol
@@ -585,6 +594,7 @@ export const Define = {
     const Base extends ObjectRef | null = null,
     const State extends string = BaseState<Base>,
     const Rows extends Collections = NoSpecs,
+    const Rev extends ReversalOption | undefined = undefined,
   >(
     domain: DomainDef<NS>,
     spec: Presentation<
@@ -604,16 +614,16 @@ export const Define = {
       readonly catalog?: Catalog<NoInfer<Merged<BaseProps<Base>, Props>>>
       readonly namingSeries?: NamingSeries
       readonly ownedRows?: Rows
-      readonly reversible?: ReversalOption
+      readonly reversible?: Rev
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
       readonly invariants?: Readonly<
         Record<
           string,
-          Invariant<ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State>>>
+          Invariant<ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>, [Rev] extends [undefined] ? BaseRev<Base> : IsReversible<Rev>>>>
         >
       >
     },
-  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>> => {
+  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State, Merged<BaseRows<Base>, Rows>, [Rev] extends [undefined] ? BaseRev<Base> : IsReversible<Rev>> => {
     const { ref, base } = inheritance(spec)
     return {
       kind: "object",

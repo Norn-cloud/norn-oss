@@ -30,7 +30,7 @@ fn agg_refusal<X>(code: &str, message: &str) -> Refused<X> {
 
 pub(super) struct KernelEffects {
     pub(super) active: bool,
-    pub(super) write_sites: BTreeMap<(ObjectTypeName, PropertyId), Vec<LabelExpr>>,
+    pub(super) write_sites: BTreeMap<(FactKey, PropertyId), Vec<LabelExpr>>,
     pub(super) decision_reads: Vec<LabelExpr>,
     pub(super) governed_bindings: BTreeSet<String>,
 }
@@ -141,10 +141,35 @@ pub(super) fn register_kernel_writes(
                     path: liveness_path(&row.name),
                 });
             }
-            let event_expr = join_expr(parts);
-            effects.decision_reads.push(event_expr.clone());
+            let event_expr = join_expr(parts.clone());
             let is_target = reverses.is_some_and(|r| r.target == row.name);
             let is_produced = row.mode == BindingMode::Produce;
+            let mut decision_static = policy.object_label(labels, &row.key.object_type);
+            if is_target {
+                for spec in &event_revs {
+                    let rev_lbl = policy.label(
+                        labels,
+                        &row.key.object_type,
+                        spec.reversed_property.as_str(),
+                    );
+                    let is_rev_lbl = policy.label(
+                        labels,
+                        &row.key.object_type,
+                        spec.is_reversal_property.as_str(),
+                    );
+                    decision_static = labels.join(&decision_static, &rev_lbl);
+                    decision_static = labels.join(&decision_static, &is_rev_lbl);
+                }
+            }
+            let mut decision_parts = vec![LabelExpr::Static {
+                label: decision_static,
+            }];
+            if row.state.exists() {
+                decision_parts.push(LabelExpr::RowMarkings {
+                    path: liveness_path(&row.name),
+                });
+            }
+            effects.decision_reads.push(join_expr(decision_parts));
             for spec in event_revs {
                 if is_target || is_produced {
                     for prop in [&spec.reversed_property, &spec.is_reversal_property] {
@@ -158,7 +183,7 @@ pub(super) fn register_kernel_writes(
                         );
                         effects
                             .write_sites
-                            .entry((row.key.object_type.clone(), prop.clone()))
+                            .entry((row.key.clone(), prop.clone()))
                             .or_default()
                             .push(event_expr.clone());
                     }
@@ -199,7 +224,7 @@ pub(super) fn register_kernel_writes(
                 );
                 let slot = effects
                     .write_sites
-                    .entry((row.key.object_type.clone(), agg.property.clone()))
+                    .entry((row.key.clone(), agg.property.clone()))
                     .or_default();
                 if let Some(items) = contribs {
                     slot.extend(items.iter().cloned());
@@ -241,7 +266,7 @@ pub(super) fn register_kernel_writes(
                 );
                 let slot = effects
                     .write_sites
-                    .entry((row.key.object_type.clone(), chain.revision_property.clone()))
+                    .entry((row.key.clone(), chain.revision_property.clone()))
                     .or_default();
                 if let Some(items) = contribs {
                     slot.extend(items.iter().cloned());
@@ -260,7 +285,7 @@ pub(super) fn summarize_kernel_writes(
     labels: &LabelCatalog,
     summary: &mut IfcSummary,
     sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
-) {
+) -> Vec<FactKey> {
     let guard = ValueId::from_raw(0);
     for label in &effects.decision_reads {
         summary.implicit_reads.push(ImplicitRead {
@@ -268,16 +293,75 @@ pub(super) fn summarize_kernel_writes(
             label: label.clone(),
         });
     }
-    for ((object_type, property), parts) in &effects.write_sites {
-        let sink = policy.label(labels, object_type, property.as_str());
-        sinks.insert((object_type.clone(), property.clone()), sink);
+    let mut targets = Vec::with_capacity(effects.write_sites.len());
+    for ((key, property), parts) in &effects.write_sites {
+        let sink = policy.label(labels, &key.object_type, property.as_str());
+        sinks.insert((key.object_type.clone(), property.clone()), sink);
         summary.writes.push(WriteSite {
-            object_type: object_type.clone(),
+            object_type: key.object_type.clone(),
             property: property.clone(),
             value: guard,
             label: join_expr(parts.clone()),
         });
+        targets.push(key.clone());
     }
+    targets
+}
+
+pub(super) fn seed_produced_kernel_fields<X>(
+    catalog: &TypeCatalog<'_>,
+    reverses: Option<&ActionReversal>,
+    bound: &[Bound],
+    pending: &mut BTreeMap<FactKey, JsonObject>,
+    written_props: &mut BTreeMap<FactKey, BTreeSet<String>>,
+) -> Result<(), Refused<X>> {
+    if catalog.derived_aggregates().is_empty() && catalog.reversals().is_empty() {
+        return Ok(());
+    }
+    let rev_produced = reverses.map(|r| r.produced.as_str());
+    for row in bound.iter().filter(|b| b.mode == BindingMode::Produce) {
+        let Some(vals) = pending.get_mut(&row.key) else {
+            continue;
+        };
+        let props = written_props.entry(row.key.clone()).or_default();
+        for agg in catalog.derived_aggregates_for_parent(&row.key.object_type) {
+            if !vals.contains_key(agg.property.as_str()) {
+                let shape = numeric_shape(catalog, &agg.parent, agg.property.as_str()).ok_or_else(
+                    || {
+                        agg_refusal(
+                            "core.aggregate",
+                            "derived aggregate property is not numeric",
+                        )
+                    },
+                )?;
+                let zero = encode_scaled_int(shape, 0)
+                    .map_err(|msg| agg_refusal("core.aggregate", &msg))?;
+                vals.insert(agg.property.as_str().to_owned(), zero);
+                props.insert(agg.property.as_str().to_owned());
+            }
+        }
+        for spec in catalog.reversals_for_parent(&row.key.object_type) {
+            if let Some(chain) = &spec.chain
+                && !vals.contains_key(chain.revision_property.as_str())
+            {
+                vals.insert(
+                    chain.revision_property.as_str().to_owned(),
+                    RuntimeValue::from(0_i64),
+                );
+                props.insert(chain.revision_property.as_str().to_owned());
+            }
+        }
+        for spec in catalog.reversals_for_event(&row.key.object_type) {
+            let is_rev = rev_produced == Some(row.name.as_str());
+            vals.entry(spec.reversed_property.as_str().to_owned())
+                .or_insert(RuntimeValue::Bool(false));
+            vals.entry(spec.is_reversal_property.as_str().to_owned())
+                .or_insert(RuntimeValue::Bool(is_rev));
+            props.insert(spec.reversed_property.as_str().to_owned());
+            props.insert(spec.is_reversal_property.as_str().to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn upsert_fact_write<X>(
@@ -345,13 +429,13 @@ fn pending_link_target(
     added
 }
 
-fn ensure_bound_row<'b, X>(
+fn ensure_bound_row<X>(
     model: CommitModel<'_, '_>,
     key: &FactKey,
-    bound: &'b [Bound],
+    bound: &[Bound],
     pending: &mut BTreeMap<FactKey, JsonObject>,
     fact_writes: &mut Vec<FactWrite>,
-) -> Result<(&'b Bound, FactVersion), Refused<X>> {
+) -> Result<(FactKey, FactVersion), Refused<X>> {
     let canon = model.canonical_key(key);
     let row = bound
         .iter()
@@ -371,20 +455,35 @@ fn ensure_bound_row<'b, X>(
             "referenced parent record does not exist",
         ));
     }
-    let version = if let Some(existing) = fact_writes
+    if let Some(existing) = fact_writes
         .iter()
         .find(|w| model.canonical_key(&w.key) == canon)
     {
-        existing.expected
-    } else {
+        let existing_key = existing.key.clone();
+        let expected = existing.expected;
+        pending
+            .entry(existing_key.clone())
+            .or_insert_with(|| row.state.carried().cloned().unwrap_or_default());
+        return Ok((existing_key, expected));
+    }
+    if let Some(existing_key) = pending
+        .keys()
+        .find(|k| model.canonical_key(k) == canon)
+        .cloned()
+    {
         let values = pending
-            .entry(row.key.clone())
-            .or_insert_with(|| row.state.carried().cloned().unwrap_or_default())
-            .clone();
-        upsert_fact_write(model, fact_writes, &row.key, row.state.version, values)?;
-        row.state.version
-    };
-    Ok((row, version))
+            .get(&existing_key)
+            .cloned()
+            .unwrap_or_else(|| row.state.carried().cloned().unwrap_or_default());
+        upsert_fact_write(model, fact_writes, &existing_key, row.state.version, values)?;
+        return Ok((existing_key, row.state.version));
+    }
+    let values = pending
+        .entry(row.key.clone())
+        .or_insert_with(|| row.state.carried().cloned().unwrap_or_default())
+        .clone();
+    upsert_fact_write(model, fact_writes, &row.key, row.state.version, values)?;
+    Ok((row.key.clone(), row.state.version))
 }
 
 fn read_single_pre_link<H: CellHost + ?Sized>(
@@ -542,9 +641,8 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                 ));
             }
 
-            let (target_bound, target_ver) =
+            let (target_fk, target_ver) =
                 ensure_bound_row(model, &target.key, bound, pending, fact_writes)?;
-            let target_fk = target_bound.key.clone();
             if let Some(t_vals) = pending.get_mut(&target_fk) {
                 t_vals.insert(
                     spec.reversed_property.as_str().to_owned(),
@@ -620,9 +718,8 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                         "reversal target has no parent link for latest_first chain",
                     ));
                 };
-                let (parent_bound, parent_ver) =
+                let (parent_fk, parent_ver) =
                     ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
-                let parent_fk = parent_bound.key.clone();
 
                 if let Some(written_parent) = pending_link_target(
                     link_writes,
@@ -749,12 +846,11 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                         "latest_first event must link to its parent on creation",
                     ));
                 };
-                let (parent_bound, parent_ver) =
+                let (parent_fk, parent_ver) =
                     ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
-                let parent_fk = parent_bound.key.clone();
                 let parent_canon = model.canonical_key(&parent_fk);
                 let head_key = (parent_canon, chain.latest_link.as_str().to_owned());
-                let parent_is_new = parent_bound.mode == BindingMode::Produce;
+                let parent_is_new = parent_ver == FactVersion::ABSENT;
                 let cur_head = if let Some(cached) = current_chain_head.get(&head_key) {
                     cached.clone()
                 } else if parent_is_new {
@@ -919,13 +1015,29 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
         }
     }
 
-    let mut touched_children: BTreeMap<CanonicalKey, FactKey> = BTreeMap::new();
+    let mut touched_children: BTreeMap<CanonicalKey, (FactKey, ObjectTypeName)> = BTreeMap::new();
+    let resolve_concrete =
+        |key: &FactKey, existed: bool| -> Result<ObjectTypeName, Refused<H::Error>> {
+            if existed {
+                let canon = model.canonical_key(key);
+                if let Some(bounded) = host
+                    .load_bounded(canon.as_fact_key(), u64::MAX)
+                    .map_err(super::super::host_failure)?
+                    && let Some(concrete) = bounded.concrete_type
+                {
+                    return Ok(concrete);
+                }
+            }
+            Ok(key.object_type.clone())
+        };
     for write in fact_writes.iter() {
-        if !catalog
-            .derived_aggregates_for_child(&write.key.object_type)
-            .is_empty()
-        {
-            touched_children.insert(model.canonical_key(&write.key), write.key.clone());
+        let existed = write.expected != FactVersion::ABSENT;
+        let concrete = resolve_concrete(&write.key, existed)?;
+        if !catalog.derived_aggregates_for_child(&concrete).is_empty() {
+            touched_children.insert(
+                model.canonical_key(&write.key),
+                (write.key.clone(), concrete),
+            );
         }
     }
     for link in link_writes.iter() {
@@ -933,18 +1045,19 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
         if touched_children.contains_key(&src_canon) {
             continue;
         }
+        let concrete = resolve_concrete(&link.key.source, true)?;
         let relevant = catalog
-            .derived_aggregates_for_child(&link.key.source.object_type)
+            .derived_aggregates_for_child(&concrete)
             .into_iter()
             .any(|agg| agg.via.as_str() == link.key.link);
         if relevant {
-            touched_children.insert(src_canon, link.key.source.clone());
+            touched_children.insert(src_canon, (link.key.source.clone(), concrete));
         }
     }
 
     let mut deltas: BTreeMap<(CanonicalKey, ObjectTypeName, String), (FactKey, i128)> =
         BTreeMap::new();
-    for (child_canon, child_key) in touched_children {
+    for (child_canon, (child_key, child_concrete)) in touched_children {
         let write = fact_writes
             .iter()
             .find(|w| model.canonical_key(&w.key) == child_canon);
@@ -972,16 +1085,25 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
             None
         };
         let post_row = if exists_after {
-            pending
+            let raw = pending
                 .iter()
                 .find(|(k, _)| model.canonical_key(k) == child_canon)
                 .map(|(_, v)| v.clone())
-                .or_else(|| pre_row.clone())
+                .or_else(|| pre_row.clone());
+            match raw {
+                Some(vals) => {
+                    let (normalized, _) = catalog
+                        .normalized_object_values(&child_concrete, &vals)
+                        .map_err(|err| agg_refusal("core.aggregate", &err.to_string()))?;
+                    Some(normalized)
+                }
+                None => None,
+            }
         } else {
             None
         };
 
-        for agg in catalog.derived_aggregates_for_child(&child_key.object_type) {
+        for agg in catalog.derived_aggregates_for_child(&child_concrete) {
             let before_parent = if existed_before {
                 read_single_pre_link(host, policy, &child_key, agg.via.as_str(), log)?
             } else {
@@ -1066,9 +1188,8 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
         if delta == 0 {
             continue;
         }
-        let (parent_bound, parent_ver) =
+        let (parent_fk, parent_ver) =
             ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
-        let parent_fk = parent_bound.key.clone();
         let shape = numeric_shape(catalog, &agg_parent, &prop_name).ok_or_else(|| {
             agg_refusal(
                 "core.aggregate",
