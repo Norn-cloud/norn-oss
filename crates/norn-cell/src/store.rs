@@ -2338,6 +2338,10 @@ impl<E: SqlEngine> HostStore<E> {
                 let mut writer = Writer::new(&self.conn, saving_model, permit)
                     .with_verified_receipts(&tx_verified_receipts)
                     .with_joined_markings(&joined_markings);
+                #[cfg(test)]
+                if crate::test_door::earlier_queues() {
+                    writer.serves_outside = false;
+                }
                 let effective_batch = writer.batch();
                 if let CommitOrigin::Retained(record) = origin {
                     writer.recorded = Some(&record.receipt.body.written);
