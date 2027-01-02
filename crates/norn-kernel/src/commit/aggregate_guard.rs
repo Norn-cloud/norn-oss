@@ -15,6 +15,7 @@ use crate::cell_host::{
 use crate::commit::{CanonicalKey, CommitModel, CommitView, aggregate_core};
 use crate::decision_commit::TypeCatalog;
 
+#[derive(Debug)]
 pub(crate) struct AggregateClosed<'tx> {
     _commit: PhantomData<&'tx ()>,
 }
@@ -70,8 +71,8 @@ pub(crate) fn extract_scaled_int(
             .map(i128::from)
             .ok_or_else(|| "integer property value out of range".to_owned()),
         (NumericShape::Decimal { scale }, RuntimeValue::Number(num)) => {
-            let num_scale =
-                u8::try_from(num.scale()).map_err(|_| "decimal scale out of range".to_owned())?;
+            let num_scale = u8::try_from(num.scale())
+                .map_err(|_err| "decimal scale out of range".to_owned())?;
             let dec = Dec::new(num.mantissa(), num_scale)
                 .ok_or_else(|| "decimal value out of core range".to_owned())?;
             norn_core::persisted::rescale(dec, scale)
@@ -93,7 +94,7 @@ pub(crate) fn encode_scaled_int(shape: NumericShape, value: i128) -> Result<Runt
     match shape {
         NumericShape::Int => {
             let n = i64::try_from(value)
-                .map_err(|_| "derived integer aggregate overflow".to_owned())?;
+                .map_err(|_err| "derived integer aggregate overflow".to_owned())?;
             Ok(RuntimeValue::from(n))
         }
         NumericShape::Decimal { scale } => {
@@ -190,6 +191,9 @@ pub(crate) fn eval_local_bool(program: &CoreProgram, row: &RuntimeObject) -> Res
     };
     let admitted = admit_core(program.clone(), &env)
         .map_err(|err| format!("derived aggregate predicate invalid: {err}"))?;
+    if !admitted.settings().is_empty() {
+        return Err("derived aggregate predicate cannot read settings".to_owned());
+    }
     let mut reads = Vec::with_capacity(read_types.len());
     for (path, ty) in &read_types {
         let raw = row
@@ -296,19 +300,20 @@ fn agg_id_map(aggregates: &[DerivedAggregate]) -> BTreeMap<(ObjectTypeName, Stri
     map
 }
 
+type PendingLinksMap =
+    BTreeMap<(CanonicalKey, String), (BTreeSet<CanonicalKey>, BTreeSet<CanonicalKey>)>;
+type LinkPair = (Option<CanonicalKey>, Option<CanonicalKey>);
+
 fn resolve_via_parents<V: CommitView + ?Sized>(
     model: CommitModel<'_, '_>,
     view: &V,
     child_key: &FactKey,
     child_canon: &CanonicalKey,
-    existed_before: bool,
-    exists_after: bool,
+    presence: (bool, bool),
     via: &str,
-    pending_links: &BTreeMap<
-        (CanonicalKey, String),
-        (BTreeSet<CanonicalKey>, BTreeSet<CanonicalKey>),
-    >,
-) -> Result<(Option<CanonicalKey>, Option<CanonicalKey>), CommitError<V::Error>> {
+    pending_links: &PendingLinksMap,
+) -> Result<LinkPair, CommitError<V::Error>> {
+    let (existed_before, exists_after) = presence;
     let mut pre_targets = BTreeSet::new();
     if existed_before {
         let Some(targets) = view
@@ -484,6 +489,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 parent_updates.push(aggregate_core::ParentAggregateUpdate {
                     parent_id,
                     agg_id,
+                    is_count: matches!(agg.op, DerivedAggregateOp::Count {}),
                     existed_before,
                     exists_after,
                     before_value,
@@ -608,8 +614,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 view,
                 &child_key,
                 &child_canon,
-                existed_before && pre_matches,
-                exists_after && post_matches,
+                (existed_before && pre_matches, exists_after && post_matches),
                 agg.via.as_str(),
                 &pending_links,
             )?;
@@ -655,6 +660,10 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
             aggregate_core::AggregateViolation::DeltaMismatch { parent_id, .. } => (
                 interner.key_of(parent_id),
                 "derived aggregate value does not match child deltas".to_owned(),
+            ),
+            aggregate_core::AggregateViolation::NegativeCount { parent_id, .. } => (
+                interner.key_of(parent_id),
+                "derived count aggregate cannot be negative".to_owned(),
             ),
             aggregate_core::AggregateViolation::MissingParentUpdate { parent_id, .. } => (
                 interner.key_of(parent_id),

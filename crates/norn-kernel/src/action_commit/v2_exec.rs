@@ -702,12 +702,24 @@ where
             });
     }
     admitted_clauses.register_receipt_writes(&mut action_writes);
+    agg_rev::check_catalog_consistency(catalog, policy)?;
+    let mut kernel_effects = agg_rev::register_kernel_writes(
+        catalog,
+        decl.reverses.as_ref(),
+        &bound,
+        &[],
+        &mut action_writes,
+    );
     let links = shape(raw, &bound, policy)?;
     let flow = (&action_writes, &links);
     let link_sources = admitted_clauses.link_sources();
     let governed: Vec<_> = bound
         .iter()
-        .filter(|row| writes_fact(row) || BTreeSet::contains(&link_sources, row.name.as_str()))
+        .filter(|row| {
+            writes_fact(row)
+                || BTreeSet::contains(&link_sources, row.name.as_str())
+                || kernel_effects.governed_bindings.contains(row.name.as_str())
+        })
         .collect();
     let (governing, framed, compared) = produced.governing_paths(&governed, flow)?;
     let mut snapshot = Snapshot::default();
@@ -753,14 +765,34 @@ where
     }) {
         return Err(invalid("$owned_rows"));
     }
+    if !owned.rows.is_empty() {
+        let owned_effects = agg_rev::register_kernel_writes(
+            catalog,
+            decl.reverses.as_ref(),
+            &bound,
+            &owned.rows,
+            &mut action_writes,
+        );
+        kernel_effects.active |= owned_effects.active;
+        kernel_effects.write_sites.extend(owned_effects.write_sites);
+        kernel_effects
+            .governed_bindings
+            .extend(owned_effects.governed_bindings);
+        kernel_effects
+            .contributing_bindings
+            .extend(owned_effects.contributing_bindings);
+    }
     if decl
         .decision_basis
         .is_some_and(norn_ir::v2::decision::DecisionBasis::is_count)
-        && !owned.rows.is_empty()
+        && (!owned.rows.is_empty() || kernel_effects.active)
     {
         return Err(denied(String::new()));
     }
     if let Some(l_out) = outcome_label {
+        if kernel_effects.active {
+            return Err(denied(String::new()));
+        }
         confidential::check_runtime_effects(
             (decl, raw),
             clauses,
@@ -803,21 +835,6 @@ where
             Some((((*object_type).clone(), write.property.clone()), label))
         })
         .collect();
-    for row in written.iter().copied() {
-        for agg in catalog.derived_aggregates_for_child(&row.key.object_type) {
-            let label = policy.label(labels, &agg.parent, agg.property.as_str());
-            sinks.insert((agg.parent.clone(), agg.property.clone()), label);
-        }
-        for spec in catalog.reversals_for_event(&row.key.object_type) {
-            if let Some(chain) = &spec.chain {
-                let label = policy.label(labels, &chain.parent, chain.revision_property.as_str());
-                sinks.insert(
-                    (chain.parent.clone(), chain.revision_property.clone()),
-                    label,
-                );
-            }
-        }
-    }
     super::series::summarize_v2_series(
         &allocations,
         |object_type, prop| policy.label(labels, object_type, prop),
@@ -836,6 +853,13 @@ where
         &constrained,
     )?;
     owned.summarize(policy, &mut summaries.main, &mut sinks, labels);
+    agg_rev::summarize_kernel_writes(
+        &kernel_effects,
+        policy,
+        labels,
+        &mut summaries.main,
+        &mut sinks,
+    );
     if let Some(admission) = review {
         admission.attach(&mut snapshot, &mut summaries.main, labels)?;
     }
@@ -1035,7 +1059,6 @@ where
             &mut pending,
             (&mut fact_writes, &mut events, &mut link_writes),
         )?;
-        let mut extra_bounds: Vec<Bound> = Vec::new();
         let mut touched_parents: BTreeSet<FactKey> = BTreeSet::new();
         {
             let mut stage_state = agg_rev::StageState {
@@ -1043,7 +1066,6 @@ where
                 written_props: &mut written_props,
                 fact_writes: &mut fact_writes,
                 link_writes: &mut link_writes,
-                extra_bounds: &mut extra_bounds,
                 touched_parents: &mut touched_parents,
             };
             agg_rev::stage_reversals(
@@ -1063,6 +1085,14 @@ where
                 &log,
                 &mut stage_state,
             )?;
+        }
+        for parent_key in &touched_parents {
+            if let Some(after_vals) = pending.get(parent_key) {
+                for row in bound.iter().filter(|b| b.key == *parent_key) {
+                    gate.judged(row);
+                    gate.check(&row.name, &row.key, Some(after_vals))?;
+                }
+            }
         }
         let mut framed = framed;
         framed.retain(|(key, _)| !touched_parents.contains(key));
@@ -1117,7 +1147,6 @@ where
         }
         let mut laws = after.laws(&bound, &framed, now_ms)?;
         laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
-        laws.extend(after.laws(&extra_bounds, &rules::Framed::new(), now_ms)?);
         let admitted = plan(&laws, &snapshot, &summaries.main)?;
         for (key, values) in &after.pending {
             let carried = |row: &&Bound| row.key == *key && row.state.exists();

@@ -4,6 +4,7 @@
 pub(crate) struct ParentAggregateUpdate {
     pub(crate) parent_id: u64,
     pub(crate) agg_id: u64,
+    pub(crate) is_count: bool,
     pub(crate) existed_before: bool,
     pub(crate) exists_after: bool,
     pub(crate) before_value: i128,
@@ -25,6 +26,7 @@ pub(crate) enum AggregateViolation {
     DuplicateParentUpdate { index: usize },
     MissingParentUpdate { parent_id: u64, agg_id: u64 },
     DeltaMismatch { parent_id: u64, agg_id: u64 },
+    NegativeCount { parent_id: u64, agg_id: u64 },
     Overflow { parent_id: u64, agg_id: u64 },
     InvalidChildContribution { index: usize },
 }
@@ -115,6 +117,12 @@ pub(crate) fn check_aggregate_deltas(
                     agg_id: u.agg_id,
                 });
             }
+            if u.is_count && u.after_value < 0_i128 {
+                return Err(AggregateViolation::NegativeCount {
+                    parent_id: u.parent_id,
+                    agg_id: u.agg_id,
+                });
+            }
         } else if u.existed_before && u.exists_after {
             let expected =
                 u.before_value
@@ -125,6 +133,12 @@ pub(crate) fn check_aggregate_deltas(
                     })?;
             if u.after_value != expected {
                 return Err(AggregateViolation::DeltaMismatch {
+                    parent_id: u.parent_id,
+                    agg_id: u.agg_id,
+                });
+            }
+            if u.is_count && u.after_value < 0_i128 {
+                return Err(AggregateViolation::NegativeCount {
                     parent_id: u.parent_id,
                     agg_id: u.agg_id,
                 });

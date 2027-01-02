@@ -112,7 +112,7 @@ export const T = {
     readonly from: From
     readonly via: string
     readonly field: string
-    readonly type?: TypeSpec<V, Unit>
+    readonly type: TypeSpec<V, Unit>
     readonly where?: (row: ObjectView<From>) => Operand<boolean>
     readonly negateWhen?: (row: ObjectView<From>) => Operand<boolean>
   }): DerivedSpec<V, Unit> => mint<DerivedSpec<V, Unit>>(type("derivedSum", spec)),

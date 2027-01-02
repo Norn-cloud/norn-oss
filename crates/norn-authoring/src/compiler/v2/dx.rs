@@ -479,10 +479,6 @@ fn object(
         inherited: InheritedMembers::default(),
     };
     let aggregates = members(scope, registry, &mut decl, &record)?;
-    let parent_chain = match record.get("reversible") {
-        Some(node) => super::dx_agg_rev::parse_object_reversal(scope, &mut decl, node)?,
-        None => None,
-    };
     let rows = parent
         .as_ref()
         .map(|parent| (parent.naming_series.clone(), parent.owned_rows.clone()));
@@ -493,7 +489,23 @@ fn object(
             InvariantSource::Base(object.name.clone())
         }
     });
+    let ancestor_has_reversal = parent
+        .as_ref()
+        .is_some_and(|p| super::dx_agg_rev::has_reversal_in_lineage(registry, &p.name));
     super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
+    let parent_chain = match record.get("reversible") {
+        Some(node) => {
+            if ancestor_has_reversal {
+                return Err(CompileError::new(
+                    "NORN-V2-REVERSAL",
+                    "an ancestor already declares reversible; a subtype inherits it",
+                    node,
+                ));
+            }
+            super::dx_agg_rev::parse_object_reversal(scope, &mut decl, node)?
+        }
+        None => None,
+    };
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
     if let Some(node) = record.get("catalog") {
@@ -706,7 +718,6 @@ fn property(
     }
     if let Some((derived_prop, pending)) = super::dx_agg_rev::parse_derived_property(
         scope,
-        registry,
         &decl.name,
         member,
         ty_node,

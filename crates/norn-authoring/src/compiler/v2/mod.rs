@@ -551,23 +551,7 @@ impl Session {
                 continue;
             };
             let parent_name = &pending.parent.0;
-            if let Some(parent) = self.registry.objects.get_mut(parent_name) {
-                if let Err(err) = dx_agg_rev::apply_parent_chain(parent, pending) {
-                    diagnostics.push(err.into_diagnostic());
-                    continue;
-                }
-                let updated_links = parent.links.clone();
-                let updated_props = parent.properties.clone();
-                if let Some(Definition {
-                    payload: Payload::Object(decl),
-                    ..
-                }) = self.output.definitions.iter_mut().find(|def| {
-                    matches!(&def.payload, Payload::Object(obj) if obj.name.0 == *parent_name)
-                }) {
-                    decl.links = updated_links;
-                    decl.properties = updated_props;
-                }
-            } else {
+            if !self.registry.objects.contains_key(parent_name) {
                 diagnostics.push(
                     CompileError::new(
                         "NORN-V2-REVERSAL",
@@ -579,6 +563,48 @@ impl Session {
                     )
                     .into_diagnostic(),
                 );
+                continue;
+            }
+            let targets: Vec<String> = self
+                .registry
+                .objects
+                .keys()
+                .filter(|name| {
+                    dx_agg_rev::is_subtype_of(
+                        &self.registry,
+                        &norn_ir::ObjectTypeName((*name).clone()),
+                        &pending.parent,
+                    )
+                })
+                .cloned()
+                .collect();
+            for target_name in targets {
+                if let Some(obj) = self.registry.objects.get_mut(&target_name) {
+                    if let Err(err) = dx_agg_rev::apply_parent_chain(obj, pending) {
+                        diagnostics.push(err.into_diagnostic());
+                        continue;
+                    }
+                    let is_subtype = target_name != *parent_name;
+                    if is_subtype {
+                        obj.inherited.links.insert(pending.latest_link.clone());
+                        obj.inherited
+                            .properties
+                            .insert(pending.revision_property.clone());
+                    }
+                    let updated_links = obj.links.clone();
+                    let updated_props = obj.properties.clone();
+                    let updated_inherited = obj.inherited.clone();
+                    if let Some(Definition {
+                        payload: Payload::Object(decl),
+                        ..
+                    }) = self.output.definitions.iter_mut().find(
+                        |def| matches!(&def.payload, Payload::Object(o) if o.name.0 == target_name),
+                    ) {
+                        decl.links = updated_links;
+                        decl.properties = updated_props;
+                        decl.inherited = updated_inherited;
+                    }
+                }
             }
         }
     }

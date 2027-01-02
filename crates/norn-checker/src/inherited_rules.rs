@@ -66,6 +66,7 @@ pub struct RuleContracts {
     implements: BTreeMap<ObjectTypeName, Vec<InterfaceName>>,
     interfaces: BTreeMap<InterfaceName, InterfaceDef>,
     links: BTreeMap<ObjectTypeName, Option<StatedLinks>>,
+    sealed_links: BTreeSet<(ObjectTypeName, String)>,
     repeated: BTreeMap<String, Vec<UnreadRule>>,
     unread: BTreeMap<String, Vec<UnreadRule>>,
 }
@@ -285,6 +286,18 @@ impl RuleContracts {
                 let interfaces = member(declared, "implements").cloned();
                 stated.extend(interfaces.map(|value| (name.clone(), value)));
             }
+            if let Some(rev) = member(form, "reversal")
+                && let Ok(spec) = rev.decode::<norn_ir::v2::ReversalSpec>()
+            {
+                self.sealed_links
+                    .insert((spec.event.clone(), spec.link.as_str().to_owned()));
+                if let Some(chain) = spec.chain {
+                    self.sealed_links
+                        .insert((spec.event, chain.previous_link.as_str().to_owned()));
+                    self.sealed_links
+                        .insert((chain.parent, chain.latest_link.as_str().to_owned()));
+                }
+            }
         }
         let links = member(object, "links").map_or_else(|| Some(Vec::new()), stated_links);
         let held = self
@@ -380,6 +393,7 @@ impl RuleContracts {
             found.extend(
                 links
                     .iter()
+                    .filter(|(link, _)| !self.sealed_links.contains(&(owner.clone(), link.clone())))
                     .map(|(link, target)| (link.as_str(), target.as_str())),
             );
         }

@@ -275,6 +275,7 @@ pub(crate) fn check_all_scoped(
             &candidate_payloads,
             base,
         ));
+        out.extend(agg_rev::check_with_candidates(&candidate_payloads, base));
         return out;
     }
     let mut declared: Vec<(&ArtifactEnvelope, Value)> =

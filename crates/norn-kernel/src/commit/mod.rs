@@ -260,6 +260,8 @@ pub struct Authorized<'c, E, C, T> {
 pub struct Checked<'c, E, C, T> {
     commit: &'c CellCommit<E, C, T>,
     versions: CommitVersions,
+    _agg: aggregate_guard::AggregateClosed<'c>,
+    _rev: reversal_guard::ReversalClosed<'c>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,12 +295,14 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
         view: &V,
     ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
         ownership_guard::check(self.commit, *model, view, self.owned_rows.as_deref())?;
+        let versions = check_commit(self.commit, *model, view)?;
         let _agg = aggregate_guard::check(self.commit, *model, view)?;
         let _rev = reversal_guard::check(self.commit, *model, view)?;
-        let versions = check_commit(self.commit, *model, view)?;
         Ok(Checked {
             commit: self.commit,
             versions,
+            _agg,
+            _rev,
         })
     }
 }

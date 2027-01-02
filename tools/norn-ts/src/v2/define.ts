@@ -29,6 +29,7 @@ export interface LinkSpec<Target, C extends Cardinality = Cardinality> {
 }
 
 type ValueOf<S> = S extends TypeSpec<infer V> ? V : never
+type RawSpec<S> = S extends Marked<infer Inner> ? RawSpec<Inner> : S
 type Unwrapped<S> = S extends Marked<infer Inner>
   ? Unwrapped<Inner>
   : ValueOf<S>
@@ -91,7 +92,7 @@ export interface Lifecycle<State extends string> {
 type CatalogValue<V> = V extends Decimal ? DecimalString : V extends CalendarDate ? IsoDate : V extends Currency<infer C> ? C : V
 type CatalogRow<Props> = {
   readonly key: string
-  readonly fields: { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: CatalogValue<Unmarked<Props[K]>> }
+  readonly fields: { readonly [K in keyof Props as RawSpec<Props[K]> extends LinkSpec<unknown> | DerivedSpec<unknown> ? never : K]?: CatalogValue<Unmarked<Props[K]>> }
 }
 
 /** Required fields: `tier`, `action`, `rows`. */
@@ -183,7 +184,7 @@ type ProducedLink<D, Name extends string = ObjectName<Bound<D>>> = [Name] extend
   ? never
   : ProducedHandle<Name>
 type Writable<Props> = {
-  readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> | DerivedSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
+  readonly [K in keyof Props as RawSpec<Props[K]> extends LinkSpec<unknown> | DerivedSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
 type Relinkable<Links> = {
   readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
@@ -394,7 +395,7 @@ type GeneratedKeys<Row> =
 type RowInput<Row> = Row extends OwnedRows<infer Child>
   ? {
       readonly [K in Exclude<keyof Child["properties"], GeneratedKeys<Row>> as
-        Child["properties"][K] extends LinkSpec<unknown> ? never : K]: Unmarked<Child["properties"][K]>
+        RawSpec<Child["properties"][K]> extends LinkSpec<unknown> | DerivedSpec<unknown> ? never : K]: Unmarked<Child["properties"][K]>
     }
   : never
 type CollectionFields<R, W> = {
@@ -667,7 +668,6 @@ export const Define = {
       readonly timers?: ReadonlyArray<Timer<NoInfer<Pi & Pr>>>
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: Rows
-      readonly reversible?: ReversalOption
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
       readonly decisionBasis?: NoInfer<DecisionBasis<C, Pi, Pr>>
       readonly authority?: NoInfer<BindingName<C & Pi>>

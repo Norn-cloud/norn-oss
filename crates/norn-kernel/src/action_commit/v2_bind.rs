@@ -1109,9 +1109,23 @@ pub(super) fn produced_links<H: CellHost + ?Sized>(
     policy: &V2Policy,
     bound: &[Bound],
 ) -> Result<Vec<LinkWrite>, Refused<H::Error>> {
+    let is_sealed_link = |owner: &str, link: &str| {
+        policy.reversals.iter().any(|spec| {
+            (spec.event.as_str() == owner
+                && (spec.link.as_str() == link
+                    || spec
+                        .chain
+                        .as_ref()
+                        .is_some_and(|chain| chain.previous_link.as_str() == link)))
+                || spec.chain.as_ref().is_some_and(|chain| {
+                    chain.parent.as_str() == owner && chain.latest_link.as_str() == link
+                })
+        })
+    };
     let links_of = |owner: &str| {
         let stated = policy.links.iter();
-        let own = stated.filter(|((of, _), _)| of.as_str() == owner);
+        let own =
+            stated.filter(|((of, link), _)| of.as_str() == owner && !is_sealed_link(owner, link));
         own.map(|((_, link), target)| (link.as_str(), target.as_str()))
             .collect()
     };

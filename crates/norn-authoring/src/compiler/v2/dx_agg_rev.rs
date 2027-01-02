@@ -98,7 +98,6 @@ pub(super) fn resolve_pending_ref(
 
 pub(super) fn parse_derived_property(
     scope: &Scope,
-    registry: &Registry,
     parent: &ObjectTypeName,
     member: &str,
     ty_node: P<Node>,
@@ -159,7 +158,7 @@ pub(super) fn parse_derived_property(
     let record = scope.record(
         *spec_node,
         &["from", "via", "field", "type", "where", "negateWhen"],
-        &["from", "via", "field"],
+        &["from", "via", "field", "type"],
     )?;
     let from = parse_pending_ref(scope, record.require("from")?)?;
     let via = scope.string(record.require("via")?)?;
@@ -170,42 +169,19 @@ pub(super) fn parse_derived_property(
     if !is_member_id(field) {
         return Err(name_error(record.require("field")?, field));
     }
-    let (contract, ty) = match record.get("type") {
-        Some(node) => {
-            let (contract, ty, prose) = super::types::property_type(scope, node)?;
-            if prose || !matches!(ty, CoreType::Int(_) | CoreType::Decimal(_)) {
-                return Err(agg_error(
-                    node,
-                    "derivedSum type must be T.int(...) or T.decimal(...)",
-                ));
-            }
-            (contract, ty)
-        }
-        None => {
-            let resolved = resolve_pending_ref(registry, &from, call).map_err(|_| {
-                agg_error(
-                    call,
-                    "derivedSum over a forward-referenced child must specify an explicit `type`",
-                )
-            })?;
-            let child = registry.local_object(&resolved.0).ok_or_else(|| {
-                agg_error(
-                    call,
-                    "derivedSum over a forward-referenced child must specify an explicit `type`",
-                )
-            })?;
-            let src = child.properties.get(field).ok_or_else(|| {
-                agg_error(call, format!("{} has no property {field:?}", resolved.0))
-            })?;
-            if !matches!(src.ty, CoreType::Int(_) | CoreType::Decimal(_)) {
-                return Err(agg_error(
-                    call,
-                    format!("{}.{field} is not an int or decimal property", resolved.0),
-                ));
-            }
-            (src.contract.clone(), src.ty.clone())
-        }
-    };
+    let type_node = record.require("type")?;
+    let (contract, ty, prose) = super::types::property_type(scope, type_node)?;
+    if prose
+        || !matches!(
+            ty,
+            CoreType::Int(_) | CoreType::Decimal(_) | CoreType::Quantity(_)
+        )
+    {
+        return Err(agg_error(
+            type_node,
+            "derivedSum type must be T.int(...) or T.decimal(...)",
+        ));
+    }
     let prop = PropertyDecl {
         contract,
         ty,
@@ -598,11 +574,13 @@ pub(super) fn lower_pending_aggregate(
             format!("{} has no link {:?}", from.0, pending.via),
         ));
     };
-    if link.cardinality.to != Multiplicity::One || link.target != pending.parent {
+    if link.cardinality.to != Multiplicity::One
+        || !is_subtype_of(registry, &link.target, &pending.parent)
+    {
         return Err(agg_error(
             pending.node,
             format!(
-                "link {:?} on {} must target {} with cardinality one or optional",
+                "link {:?} on {} must target {} (or a subtype) with cardinality one or optional",
                 pending.via, from.0, pending.parent.0
             ),
         ));
@@ -638,6 +616,9 @@ pub(super) fn lower_pending_aggregate(
             let kind_matches = match (&parent_prop.ty, &child_prop.ty) {
                 (CoreType::Int(_), CoreType::Int(_)) => true,
                 (CoreType::Decimal(p), CoreType::Decimal(c)) => p.scale == c.scale,
+                (CoreType::Quantity(p), CoreType::Quantity(c)) => {
+                    p.amount.scale == c.amount.scale && p.unit == c.unit
+                }
                 _ => false,
             };
             if !kind_matches {
@@ -675,6 +656,51 @@ pub(super) fn lower_pending_aggregate(
     })
 }
 
+pub(super) fn reversal_in_lineage<'a>(
+    registry: &'a Registry,
+    object_type: &ObjectTypeName,
+) -> Option<&'a ReversalSpec> {
+    let mut seen = BTreeSet::new();
+    let mut cur = Some(object_type.0.as_str());
+    while let Some(name) = cur {
+        if !seen.insert(name.to_owned()) {
+            break;
+        }
+        let decl = registry.local_or_base_object(name)?;
+        if let Some(rev) = &decl.reversal {
+            return Some(rev);
+        }
+        cur = decl.extends.as_ref().map(|e| e.0.as_str());
+    }
+    None
+}
+
+pub(super) fn has_reversal_in_lineage(registry: &Registry, object_type: &ObjectTypeName) -> bool {
+    reversal_in_lineage(registry, object_type).is_some()
+}
+
+pub(super) fn is_subtype_of(
+    registry: &Registry,
+    concrete: &ObjectTypeName,
+    expected: &ObjectTypeName,
+) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut cur = Some(concrete.0.as_str());
+    while let Some(name) = cur {
+        if name == expected.0 {
+            return true;
+        }
+        if !seen.insert(name.to_owned()) {
+            break;
+        }
+        let Some(decl) = registry.local_or_base_object(name) else {
+            break;
+        };
+        cur = decl.extends.as_ref().map(|e| e.0.as_str());
+    }
+    false
+}
+
 pub(super) fn parse_action_reverses(
     scope: &Scope,
     registry: &Registry,
@@ -707,8 +733,7 @@ pub(super) fn parse_action_reverses(
             format!("reverses.produced {produced:?} must name a produced binding"),
         ));
     };
-    let target_obj = registry.local_or_base_object(&target_binding.object_type.0);
-    if target_obj.is_none_or(|o| o.reversal.is_none()) {
+    let Some(rev_spec) = reversal_in_lineage(registry, &target_binding.object_type) else {
         return Err(rev_error(
             target_node,
             format!(
@@ -716,13 +741,13 @@ pub(super) fn parse_action_reverses(
                 target_binding.object_type.0
             ),
         ));
-    }
-    if target_binding.object_type != produced_binding.object_type {
+    };
+    if !is_subtype_of(registry, &produced_binding.object_type, &rev_spec.event) {
         return Err(rev_error(
             produced_node,
             format!(
                 "reverses.produced must be a {}, matching reverses.target",
-                target_binding.object_type.0
+                rev_spec.event.0
             ),
         ));
     }

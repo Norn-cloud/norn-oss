@@ -9,6 +9,7 @@ use crate::cell_host::{
 };
 use crate::commit::{CanonicalKey, CommitModel, CommitView, reversal_core};
 
+#[derive(Debug)]
 pub(crate) struct ReversalClosed<'tx> {
     _commit: PhantomData<&'tx ()>,
 }
@@ -63,19 +64,20 @@ fn read_i64(row: &RuntimeObject, property: &str) -> Result<i64, String> {
     }
 }
 
+type PendingLinksMap =
+    BTreeMap<(CanonicalKey, String), (BTreeSet<CanonicalKey>, BTreeSet<CanonicalKey>)>;
+type LinkPair = (Option<CanonicalKey>, Option<CanonicalKey>);
+
 fn resolve_single_link<V: CommitView + ?Sized>(
     model: CommitModel<'_, '_>,
     view: &V,
     source_key: &FactKey,
     source_canon: &CanonicalKey,
-    existed_before: bool,
-    exists_after: bool,
+    presence: (bool, bool),
     link: &str,
-    pending_links: &BTreeMap<
-        (CanonicalKey, String),
-        (BTreeSet<CanonicalKey>, BTreeSet<CanonicalKey>),
-    >,
-) -> Result<(Option<CanonicalKey>, Option<CanonicalKey>), CommitError<V::Error>> {
+    pending_links: &PendingLinksMap,
+) -> Result<LinkPair, CommitError<V::Error>> {
+    let (existed_before, exists_after) = presence;
     let mut pre_targets = BTreeSet::new();
     if existed_before {
         let Some(targets) = view
@@ -380,8 +382,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 view,
                 &event_key,
                 &event_canon,
-                existed_before,
-                exists_after,
+                (existed_before, exists_after),
                 spec.link.as_str(),
                 &pending_links,
             )?;
@@ -399,8 +400,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                         view,
                         &event_key,
                         &event_canon,
-                        existed_before,
-                        exists_after,
+                        (existed_before, exists_after),
                         chain.parent_link.as_str(),
                         &pending_links,
                     )?;
@@ -409,8 +409,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                         view,
                         &event_key,
                         &event_canon,
-                        existed_before,
-                        exists_after,
+                        (existed_before, exists_after),
                         chain.previous_link.as_str(),
                         &pending_links,
                     )?;
@@ -438,7 +437,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 let target_version = view.version(target_fk).map_err(CommitError::Host)?;
                 if target_version == FactVersion::ABSENT {
                     return Err(CommitError::ReversalViolation {
-                        key: event_key.clone(),
+                        key: event_key,
                         reason: "reversal target does not exist before commit".to_owned(),
                     });
                 }
@@ -478,6 +477,16 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 (false, false, 0, 0)
             };
 
+            let payload_changed = match (&pre_row, &post_row) {
+                (Some(pre), Some(post)) => {
+                    let keys: BTreeSet<&String> = pre.keys().chain(post.keys()).collect();
+                    keys.into_iter().any(|k| {
+                        k.as_str() != spec.reversed_property.as_str() && pre.get(k) != post.get(k)
+                    })
+                }
+                _ => false,
+            };
+
             event_ops.push(reversal_core::EventReversalOp {
                 event_id,
                 spec_id,
@@ -488,6 +497,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 after_reversed,
                 before_is_reversal,
                 after_is_reversal,
+                payload_changed,
                 before_reverses_target,
                 after_reverses_target,
                 before_parent,
@@ -578,8 +588,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 view,
                 &parent_key,
                 &parent_canon,
-                existed_before,
-                exists_after,
+                (existed_before, exists_after),
                 chain.latest_link.as_str(),
                 &pending_links,
             )?;
@@ -644,6 +653,7 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
             | reversal_core::ReversalViolation::CreatedAlreadyReversed { event_id, .. }
             | reversal_core::ReversalViolation::InvalidTarget { event_id, .. }
             | reversal_core::ReversalViolation::FlagTampered { event_id, .. }
+            | reversal_core::ReversalViolation::PayloadFrozen { event_id, .. }
             | reversal_core::ReversalViolation::LinkTampered { event_id, .. }
             | reversal_core::ReversalViolation::ChainLinkTampered { event_id, .. }
             | reversal_core::ReversalViolation::Unreversed { event_id, .. }

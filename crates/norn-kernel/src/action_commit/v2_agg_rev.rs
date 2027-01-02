@@ -1,8 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_checker::v2_ext::law_flow::{Writes, Written};
 use norn_ir::v2::claims::BindingMode;
-use norn_ir::v2::{ActionReversal, DerivedAggregate, ReversalOrder, ReversalSpec};
-use norn_ir::{ObjectTypeName, RuntimeValue};
+use norn_ir::v2::idx::{Idx, ValueId};
+use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
+use norn_ir::v2::{ActionReversal, ReversalOrder};
+use norn_ir::{ObjectTypeName, PropertyId, RuntimeValue};
 
 use crate::cell_host::{
     CellHost, FactKey, FactMutation, FactVersion, FactWrite, JsonObject, LinkKey, LinkMutation,
@@ -15,22 +19,223 @@ use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::TypeCatalog;
 use crate::refusal::RefusalCategory;
 
-use super::bind::{Linked, read_target};
+use super::bind::{Linked, link_holder, read_target};
 use super::rules::{LinkLog, V2Policy};
-use super::stored::Stored;
-use super::{Bound, Refused, typed};
+use super::{Bound, Refused, liveness_path, typed};
 
 fn agg_refusal<X>(code: &str, message: &str) -> Refused<X> {
     typed(code, RefusalCategory::Precondition, message)
 }
 
-fn upsert_fact_write(
+pub(super) struct KernelEffects {
+    pub(super) active: bool,
+    pub(super) write_sites: BTreeSet<(ObjectTypeName, PropertyId)>,
+    pub(super) governed_bindings: BTreeSet<String>,
+    pub(super) contributing_bindings: Vec<(String, ObjectTypeName, bool)>,
+}
+
+pub(super) fn check_catalog_consistency<X>(
+    catalog: &TypeCatalog<'_>,
+    policy: &V2Policy,
+) -> Result<(), Refused<X>> {
+    if catalog.derived_aggregates() != policy.derived_aggregates.as_slice()
+        || catalog.reversals() != policy.reversals.as_slice()
+    {
+        return Err(agg_refusal(
+            "core.model_mismatch",
+            "installed catalog aggregate or reversal contracts do not match policy",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn register_kernel_writes(
+    catalog: &TypeCatalog<'_>,
+    reverses: Option<&ActionReversal>,
+    bound: &[Bound],
+    owned_rows: &[Bound],
+    action_writes: &mut Writes,
+) -> KernelEffects {
+    let mut effects = KernelEffects {
+        active: false,
+        write_sites: BTreeSet::new(),
+        governed_bindings: BTreeSet::new(),
+        contributing_bindings: Vec::new(),
+    };
+    if catalog.derived_aggregates().is_empty() && catalog.reversals().is_empty() {
+        return effects;
+    }
+
+    let mut touched_agg_parents: BTreeSet<(ObjectTypeName, PropertyId)> = BTreeSet::new();
+    let mut touched_rev_parents: BTreeSet<(ObjectTypeName, PropertyId)> = BTreeSet::new();
+
+    for row in bound.iter().chain(owned_rows.iter()) {
+        let child_aggs = catalog.derived_aggregates_for_child(&row.key.object_type);
+        if !child_aggs.is_empty() {
+            effects.active = true;
+            effects.contributing_bindings.push((
+                row.name.clone(),
+                row.key.object_type.clone(),
+                row.state.exists(),
+            ));
+            for agg in child_aggs {
+                touched_agg_parents.insert((agg.parent.clone(), agg.property.clone()));
+            }
+        }
+        let event_revs = catalog.reversals_for_event(&row.key.object_type);
+        if !event_revs.is_empty() {
+            effects.active = true;
+            effects.contributing_bindings.push((
+                row.name.clone(),
+                row.key.object_type.clone(),
+                row.state.exists(),
+            ));
+            let is_target = reverses.is_some_and(|r| r.target == row.name);
+            let is_produced = row.mode == BindingMode::Produce;
+            for spec in event_revs {
+                if is_target || is_produced {
+                    for prop in [&spec.reversed_property, &spec.is_reversal_property] {
+                        action_writes.insert(
+                            (row.name.clone(), prop.as_str().to_owned()),
+                            Written {
+                                label: LabelSet::default(),
+                                program: None,
+                                output: None,
+                            },
+                        );
+                        effects
+                            .write_sites
+                            .insert((row.key.object_type.clone(), prop.clone()));
+                    }
+                    effects.governed_bindings.insert(row.name.clone());
+                    if let Some(chain) = &spec.chain {
+                        touched_rev_parents
+                            .insert((chain.parent.clone(), chain.revision_property.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    for row in bound {
+        let parent_aggs = catalog.derived_aggregates_for_parent(&row.key.object_type);
+        for agg in parent_aggs {
+            let needs_write = row.mode == BindingMode::Produce
+                || touched_agg_parents.contains(&(agg.parent.clone(), agg.property.clone()));
+            if needs_write {
+                effects.active = true;
+                action_writes.insert(
+                    (row.name.clone(), agg.property.as_str().to_owned()),
+                    Written {
+                        label: LabelSet::default(),
+                        program: None,
+                        output: None,
+                    },
+                );
+                effects
+                    .write_sites
+                    .insert((row.key.object_type.clone(), agg.property.clone()));
+                effects.governed_bindings.insert(row.name.clone());
+            }
+        }
+        let parent_revs = catalog.reversals_for_parent(&row.key.object_type);
+        for spec in parent_revs {
+            let Some(chain) = &spec.chain else {
+                continue;
+            };
+            let needs_write = row.mode == BindingMode::Produce
+                || touched_rev_parents
+                    .contains(&(chain.parent.clone(), chain.revision_property.clone()));
+            if needs_write {
+                effects.active = true;
+                action_writes.insert(
+                    (
+                        row.name.clone(),
+                        chain.revision_property.as_str().to_owned(),
+                    ),
+                    Written {
+                        label: LabelSet::default(),
+                        program: None,
+                        output: None,
+                    },
+                );
+                effects
+                    .write_sites
+                    .insert((row.key.object_type.clone(), chain.revision_property.clone()));
+                effects.governed_bindings.insert(row.name.clone());
+            }
+        }
+    }
+
+    effects
+}
+
+pub(super) fn summarize_kernel_writes(
+    effects: &KernelEffects,
+    policy: &V2Policy,
+    labels: &LabelCatalog,
+    summary: &mut IfcSummary,
+    sinks: &mut BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
+) {
+    if effects.write_sites.is_empty() {
+        return;
+    }
+    let mut parts = Vec::new();
+    for (name, ty, exists) in &effects.contributing_bindings {
+        let mut static_label = policy.object_label(labels, ty);
+        for (obj, prop) in policy.properties.keys() {
+            if obj == ty {
+                let prop_label = policy.label(labels, obj, prop);
+                static_label = labels.join(&static_label, &prop_label);
+            }
+        }
+        parts.push(LabelExpr::Static {
+            label: static_label,
+        });
+        if *exists {
+            parts.push(LabelExpr::RowMarkings {
+                path: liveness_path(name),
+            });
+        }
+    }
+    let write_label = if parts.is_empty() {
+        LabelExpr::Static {
+            label: LabelSet::default(),
+        }
+    } else {
+        LabelExpr::Join { parts }
+    };
+    let guard = ValueId::from_raw(0);
+    for (object_type, property) in &effects.write_sites {
+        let sink = policy.label(labels, object_type, property.as_str());
+        sinks.insert((object_type.clone(), property.clone()), sink);
+        summary.writes.push(WriteSite {
+            object_type: object_type.clone(),
+            property: property.clone(),
+            value: guard,
+            label: write_label.clone(),
+        });
+    }
+}
+
+fn upsert_fact_write<X>(
+    model: CommitModel<'_, '_>,
     fact_writes: &mut Vec<FactWrite>,
     key: &FactKey,
     expected: FactVersion,
     values: JsonObject,
-) {
-    if let Some(existing) = fact_writes.iter_mut().find(|w| w.key == *key) {
+) -> Result<(), Refused<X>> {
+    let canon = model.canonical_key(key);
+    if let Some(existing) = fact_writes
+        .iter_mut()
+        .find(|w| model.canonical_key(&w.key) == canon)
+    {
+        if matches!(existing.mutation, FactMutation::Delete) {
+            return Err(agg_refusal(
+                "core.deleted_parent",
+                &format!("cannot update deleted record {key}"),
+            ));
+        }
         existing.mutation = FactMutation::Put { values };
     } else {
         fact_writes.push(FactWrite {
@@ -39,10 +244,18 @@ fn upsert_fact_write(
             mutation: FactMutation::Put { values },
         });
     }
+    Ok(())
 }
 
-fn remove_link_writes_for(link_writes: &mut Vec<LinkWrite>, source: &FactKey, link: &str) {
-    link_writes.retain(|w| !(w.key.source == *source && w.key.link == link));
+fn remove_link_writes_for(
+    model: CommitModel<'_, '_>,
+    link_writes: &mut Vec<LinkWrite>,
+    source: &FactKey,
+    link: &str,
+) {
+    let src_canon = model.canonical_key(source);
+    link_writes
+        .retain(|w| !(model.canonical_key(&w.key.source) == src_canon && w.key.link == link));
 }
 
 fn pending_link_target(
@@ -70,62 +283,61 @@ fn pending_link_target(
     added
 }
 
-fn ensure_loaded_row<H: CellHost + ?Sized>(
-    host: &H,
+fn ensure_bound_row<'b, X>(
+    model: CommitModel<'_, '_>,
     key: &FactKey,
-    bound: &[Bound],
+    bound: &'b [Bound],
     pending: &mut BTreeMap<FactKey, JsonObject>,
-    extra_bounds: &mut Vec<Bound>,
     fact_writes: &mut Vec<FactWrite>,
-) -> Result<FactVersion, Refused<H::Error>> {
-    if let Some(existing) = fact_writes.iter().find(|w| w.key == *key) {
-        return Ok(existing.expected);
-    }
-    if let Some(row) = bound.iter().find(|b| b.key == *key) {
-        if !row.state.exists() {
-            return Err(agg_refusal(
-                "core.missing_parent",
-                &format!("referenced record {key} does not exist"),
-            ));
-        }
-        let values = pending
-            .entry(key.clone())
-            .or_insert_with(|| row.state.carried().cloned().unwrap_or_default())
-            .clone();
-        upsert_fact_write(fact_writes, key, row.state.version, values);
-        return Ok(row.state.version);
-    }
-    if let Some(row) = extra_bounds.iter().find(|b| b.key == *key) {
-        return Ok(row.state.version);
-    }
-    let state = host.load(key).map_err(super::super::host_failure)?;
-    if !state.exists() {
+) -> Result<(&'b Bound, FactVersion), Refused<X>> {
+    let canon = model.canonical_key(key);
+    let row = bound
+        .iter()
+        .find(|b| model.canonical_key(&b.key) == canon)
+        .ok_or_else(|| {
+            agg_refusal(
+                "core.parent_not_bound",
+                &format!(
+                    "action must pin or produce parent {key} to update its derived or chain fields"
+                ),
+            )
+        })?;
+    if row.mode != BindingMode::Produce && !row.state.exists() {
         return Err(agg_refusal(
             "core.missing_parent",
-            &format!("referenced record {key} does not exist"),
+            &format!("referenced record {} does not exist", row.key),
         ));
     }
-    let version = state.version;
-    let values = state.values.clone().unwrap_or_default();
-    let idx = extra_bounds.len();
-    extra_bounds.push(Bound {
-        name: format!("__kernel_{idx}"),
-        mode: BindingMode::Pin,
-        key: key.clone(),
-        state: Stored::from(state),
-    });
-    pending.insert(key.clone(), values.clone());
-    upsert_fact_write(fact_writes, key, version, values);
-    Ok(version)
+    let version = if let Some(existing) = fact_writes
+        .iter()
+        .find(|w| model.canonical_key(&w.key) == canon)
+    {
+        existing.expected
+    } else {
+        let values = pending
+            .entry(row.key.clone())
+            .or_insert_with(|| row.state.carried().cloned().unwrap_or_default())
+            .clone();
+        upsert_fact_write(model, fact_writes, &row.key, row.state.version, values)?;
+        row.state.version
+    };
+    Ok((row, version))
 }
 
 fn read_single_pre_link<H: CellHost + ?Sized>(
     host: &H,
+    policy: &V2Policy,
     source: &FactKey,
     link: &str,
     log: &LinkLog,
 ) -> Result<Option<FactKey>, Refused<H::Error>> {
-    match read_target(host, source, link, log)? {
+    let Some(holder) = link_holder(host, policy, source, link)? else {
+        return Err(agg_refusal(
+            "core.read",
+            &format!("cannot resolve link holder for `{link}` on {source}"),
+        ));
+    };
+    match read_target(host, &holder, link, log)? {
         Linked::To(target) => Ok(Some(target)),
         Linked::Empty => Ok(None),
         Linked::Unknown => Err(agg_refusal(
@@ -135,14 +347,28 @@ fn read_single_pre_link<H: CellHost + ?Sized>(
     }
 }
 
-fn read_bool_field(values: &JsonObject, property: &str) -> bool {
-    matches!(values.get(property), Some(RuntimeValue::Bool(true)))
+fn read_bool_field<X>(values: &JsonObject, property: &str) -> Result<bool, Refused<X>> {
+    match values.get(property) {
+        Some(RuntimeValue::Bool(flag)) => Ok(*flag),
+        _ => Err(agg_refusal(
+            "core.reversal",
+            &format!("malformed or missing boolean reversal field `{property}`"),
+        )),
+    }
 }
 
-fn read_rev_field(values: &JsonObject, property: &str) -> i64 {
+fn read_rev_field<X>(values: &JsonObject, property: &str) -> Result<i64, Refused<X>> {
     match values.get(property) {
-        Some(RuntimeValue::Number(num)) => num.to_i64().unwrap_or(0),
-        _ => 0,
+        Some(RuntimeValue::Number(num)) => num.to_i64().ok_or_else(|| {
+            agg_refusal(
+                "core.reversal",
+                &format!("revision field `{property}` out of i64 range"),
+            )
+        }),
+        _ => Err(agg_refusal(
+            "core.reversal",
+            &format!("malformed or missing integer revision field `{property}`"),
+        )),
     }
 }
 
@@ -151,7 +377,6 @@ pub(super) struct StageState<'a> {
     pub(super) written_props: &'a mut BTreeMap<FactKey, BTreeSet<String>>,
     pub(super) fact_writes: &'a mut Vec<FactWrite>,
     pub(super) link_writes: &'a mut Vec<LinkWrite>,
-    pub(super) extra_bounds: &'a mut Vec<Bound>,
     pub(super) touched_parents: &'a mut BTreeSet<FactKey>,
 }
 
@@ -164,47 +389,21 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
     log: &LinkLog,
     state: &mut StageState<'_>,
 ) -> Result<(), Refused<H::Error>> {
+    let all_specs = catalog.reversals();
+    if all_specs.is_empty() {
+        return Ok(());
+    }
     let StageState {
         pending,
         written_props,
         fact_writes,
         link_writes,
-        extra_bounds,
         touched_parents,
     } = state;
-    let all_specs = if !catalog.reversals().is_empty() {
-        catalog.reversals()
-    } else {
-        policy.reversals.as_slice()
-    };
-    if all_specs.is_empty() {
-        return Ok(());
-    }
     let model = CommitModel::new(catalog);
 
-    let specs_for_event = |ty: &ObjectTypeName| -> Vec<&ReversalSpec> {
-        let lineage: BTreeSet<&ObjectTypeName> =
-            catalog.ancestry(ty).into_iter().map(|d| &d.name).collect();
-        all_specs
-            .iter()
-            .filter(|s| &s.event == ty || lineage.contains(&s.event))
-            .collect()
-    };
-    let specs_for_parent = |ty: &ObjectTypeName| -> Vec<&ReversalSpec> {
-        let lineage: BTreeSet<&ObjectTypeName> =
-            catalog.ancestry(ty).into_iter().map(|d| &d.name).collect();
-        all_specs
-            .iter()
-            .filter(|s| {
-                s.chain
-                    .as_ref()
-                    .is_some_and(|c| &c.parent == ty || lineage.contains(&c.parent))
-            })
-            .collect()
-    };
-
     for row in bound.iter().filter(|b| b.mode == BindingMode::Produce) {
-        for spec in specs_for_parent(&row.key.object_type) {
+        for spec in catalog.reversals_for_parent(&row.key.object_type) {
             if let Some(chain) = &spec.chain
                 && let Some(values) = pending.get_mut(&row.key)
             {
@@ -217,7 +416,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                     .or_default()
                     .insert(chain.revision_property.as_str().to_owned());
                 let updated = values.clone();
-                upsert_fact_write(fact_writes, &row.key, FactVersion::ABSENT, updated);
+                upsert_fact_write(model, fact_writes, &row.key, FactVersion::ABSENT, updated)?;
             }
         }
     }
@@ -247,7 +446,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                 )
             })?;
         reversal_produced_names.insert(produced.name.as_str());
-        let specs = specs_for_event(&target.key.object_type);
+        let specs = catalog.reversals_for_event(&target.key.object_type);
         if specs.is_empty() {
             return Err(agg_refusal(
                 "core.not_reversible",
@@ -259,33 +458,34 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
             .carried()
             .ok_or_else(|| agg_refusal("core.reversal_target", "reversal target does not exist"))?;
         for spec in specs {
-            if read_bool_field(target_pre, spec.reversed_property.as_str()) {
+            if read_bool_field(target_pre, spec.reversed_property.as_str())? {
                 return Err(agg_refusal(
                     "core.already_reversed",
                     "event has already been reversed",
                 ));
             }
-            if read_bool_field(target_pre, spec.is_reversal_property.as_str()) {
+            if read_bool_field(target_pre, spec.is_reversal_property.as_str())? {
                 return Err(agg_refusal(
                     "core.reversing_a_reversal",
                     "a reversal event cannot itself be reversed",
                 ));
             }
 
-            let target_ver =
-                ensure_loaded_row(host, &target.key, bound, pending, extra_bounds, fact_writes)?;
-            if let Some(t_vals) = pending.get_mut(&target.key) {
+            let (target_bound, target_ver) =
+                ensure_bound_row(model, &target.key, bound, pending, fact_writes)?;
+            let target_fk = target_bound.key.clone();
+            if let Some(t_vals) = pending.get_mut(&target_fk) {
                 t_vals.insert(
                     spec.reversed_property.as_str().to_owned(),
                     RuntimeValue::Bool(true),
                 );
                 written_props
-                    .entry(target.key.clone())
+                    .entry(target_fk.clone())
                     .or_default()
                     .insert(spec.reversed_property.as_str().to_owned());
                 let cloned = t_vals.clone();
-                upsert_fact_write(fact_writes, &target.key, target_ver, cloned);
-                touched_parents.insert(target.key.clone());
+                upsert_fact_write(model, fact_writes, &target_fk, target_ver, cloned)?;
+                touched_parents.insert(target_fk.clone());
             }
 
             if let Some(p_vals) = pending.get_mut(&produced.key) {
@@ -301,13 +501,25 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                 props.insert(spec.is_reversal_property.as_str().to_owned());
                 props.insert(spec.reversed_property.as_str().to_owned());
                 let cloned = p_vals.clone();
-                upsert_fact_write(fact_writes, &produced.key, FactVersion::ABSENT, cloned);
+                upsert_fact_write(
+                    model,
+                    fact_writes,
+                    &produced.key,
+                    FactVersion::ABSENT,
+                    cloned,
+                )?;
             }
 
-            remove_link_writes_for(link_writes, &produced.key, spec.link.as_str());
+            remove_link_writes_for(model, link_writes, &produced.key, spec.link.as_str());
+            let rev_link_key =
+                LinkKey::new(produced.key.clone(), spec.link.as_str(), target_fk.clone());
+            let rev_link_expected = host
+                .load_link(&rev_link_key)
+                .map_err(super::super::host_failure)?
+                .version;
             link_writes.push(LinkWrite {
-                key: LinkKey::new(produced.key.clone(), spec.link.as_str(), target.key.clone()),
-                expected: FactVersion::ABSENT,
+                key: rev_link_key,
+                expected: rev_link_expected,
                 mutation: LinkMutation::Add {
                     values: JsonObject::new(),
                 },
@@ -316,49 +528,79 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
             if spec.order == ReversalOrder::LatestFirst
                 && let Some(chain) = &spec.chain
             {
-                let Some(parent_key) =
-                    read_single_pre_link(host, &target.key, chain.parent_link.as_str(), log)?
+                remove_link_writes_for(
+                    model,
+                    link_writes,
+                    &produced.key,
+                    chain.previous_link.as_str(),
+                );
+                let Some(parent_key) = read_single_pre_link(
+                    host,
+                    policy,
+                    &target_fk,
+                    chain.parent_link.as_str(),
+                    log,
+                )?
                 else {
                     return Err(agg_refusal(
                         "core.reversal_parent",
                         "reversal target has no parent link for latest_first chain",
                     ));
                 };
+                let (parent_bound, parent_ver) =
+                    ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
+                let parent_fk = parent_bound.key.clone();
+
                 if let Some(written_parent) = pending_link_target(
                     link_writes,
                     model,
                     &produced.key,
                     chain.parent_link.as_str(),
                 ) {
-                    if model.canonical_key(&written_parent) != model.canonical_key(&parent_key) {
+                    if model.canonical_key(&written_parent) != model.canonical_key(&parent_fk) {
                         return Err(agg_refusal(
                             "core.reversal_parent_mismatch",
                             "reversal event parent does not match target parent",
                         ));
                     }
                 } else {
+                    let parent_link_key = LinkKey::new(
+                        produced.key.clone(),
+                        chain.parent_link.as_str(),
+                        parent_fk.clone(),
+                    );
+                    let parent_link_expected = host
+                        .load_link(&parent_link_key)
+                        .map_err(super::super::host_failure)?
+                        .version;
                     link_writes.push(LinkWrite {
-                        key: LinkKey::new(
-                            produced.key.clone(),
-                            chain.parent_link.as_str(),
-                            parent_key.clone(),
-                        ),
-                        expected: FactVersion::ABSENT,
+                        key: parent_link_key,
+                        expected: parent_link_expected,
                         mutation: LinkMutation::Add {
                             values: JsonObject::new(),
                         },
                     });
                 }
 
-                let target_prev =
-                    read_single_pre_link(host, &target.key, chain.previous_link.as_str(), log)?;
-                let parent_canon = model.canonical_key(&parent_key);
-                let head_key = (parent_canon.clone(), chain.latest_link.as_str().to_owned());
+                let target_prev = read_single_pre_link(
+                    host,
+                    policy,
+                    &target_fk,
+                    chain.previous_link.as_str(),
+                    log,
+                )?;
+                let parent_canon = model.canonical_key(&parent_fk);
+                let head_key = (parent_canon, chain.latest_link.as_str().to_owned());
                 let cur_head = if let Some(cached) = current_chain_head.get(&head_key) {
                     cached.clone()
                 } else {
-                    let loaded =
-                        read_single_pre_link(host, &parent_key, chain.latest_link.as_str(), log)?;
+                    let loaded = read_single_pre_link(
+                        host,
+                        policy,
+                        &parent_fk,
+                        chain.latest_link.as_str(),
+                        log,
+                    )?;
                     pre_existing_chain_head.insert(head_key.clone(), loaded.clone());
                     loaded
                 };
@@ -368,23 +610,15 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                         "latest_first reversal target is not the current chain head",
                     ));
                 };
-                if model.canonical_key(&head_fk) != model.canonical_key(&target.key) {
+                if model.canonical_key(&head_fk) != model.canonical_key(&target_fk) {
                     return Err(agg_refusal(
                         "core.not_latest_head",
                         "latest_first reversal must target the latest unreversed event",
                     ));
                 }
 
-                let parent_ver = ensure_loaded_row(
-                    host,
-                    &parent_key,
-                    bound,
-                    pending,
-                    extra_bounds,
-                    fact_writes,
-                )?;
-                if let Some(par_vals) = pending.get_mut(&parent_key) {
-                    let cur_rev = read_rev_field(par_vals, chain.revision_property.as_str());
+                if let Some(par_vals) = pending.get_mut(&parent_fk) {
+                    let cur_rev = read_rev_field(par_vals, chain.revision_property.as_str())?;
                     let next_rev = cur_rev.checked_add(1).ok_or_else(|| {
                         agg_refusal("core.out_of_range", "reversal chain revision overflow")
                     })?;
@@ -393,12 +627,12 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                         RuntimeValue::from(next_rev),
                     );
                     written_props
-                        .entry(parent_key.clone())
+                        .entry(parent_fk.clone())
                         .or_default()
                         .insert(chain.revision_property.as_str().to_owned());
                     let cloned = par_vals.clone();
-                    upsert_fact_write(fact_writes, &parent_key, parent_ver, cloned);
-                    touched_parents.insert(parent_key.clone());
+                    upsert_fact_write(model, fact_writes, &parent_fk, parent_ver, cloned)?;
+                    touched_parents.insert(parent_fk);
                 }
                 current_chain_head.insert(head_key, target_prev);
             }
@@ -408,11 +642,12 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
     for row in bound.iter().filter(|b| {
         b.mode == BindingMode::Produce && !reversal_produced_names.contains(b.name.as_str())
     }) {
-        let specs = specs_for_event(&row.key.object_type);
+        let specs = catalog.reversals_for_event(&row.key.object_type);
         if specs.is_empty() {
             continue;
         }
         for spec in specs {
+            remove_link_writes_for(model, link_writes, &row.key, spec.link.as_str());
             if let Some(e_vals) = pending.get_mut(&row.key) {
                 e_vals.insert(
                     spec.is_reversal_property.as_str().to_owned(),
@@ -426,7 +661,7 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                 props.insert(spec.is_reversal_property.as_str().to_owned());
                 props.insert(spec.reversed_property.as_str().to_owned());
                 let cloned = e_vals.clone();
-                upsert_fact_write(fact_writes, &row.key, FactVersion::ABSENT, cloned);
+                upsert_fact_write(model, fact_writes, &row.key, FactVersion::ABSENT, cloned)?;
             }
 
             if spec.order == ReversalOrder::LatestFirst
@@ -440,44 +675,48 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                         "latest_first event must link to its parent on creation",
                     ));
                 };
-                let parent_canon = model.canonical_key(&parent_key);
-                let head_key = (parent_canon.clone(), chain.latest_link.as_str().to_owned());
-                let parent_is_new = fact_writes
-                    .iter()
-                    .any(|w| w.key == parent_key && w.expected == FactVersion::ABSENT);
+                let (parent_bound, parent_ver) =
+                    ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
+                let parent_fk = parent_bound.key.clone();
+                let parent_canon = model.canonical_key(&parent_fk);
+                let head_key = (parent_canon, chain.latest_link.as_str().to_owned());
+                let parent_is_new = parent_bound.mode == BindingMode::Produce;
                 let cur_head = if let Some(cached) = current_chain_head.get(&head_key) {
                     cached.clone()
                 } else if parent_is_new {
                     pre_existing_chain_head.insert(head_key.clone(), None);
                     None
                 } else {
-                    let loaded =
-                        read_single_pre_link(host, &parent_key, chain.latest_link.as_str(), log)?;
+                    let loaded = read_single_pre_link(
+                        host,
+                        policy,
+                        &parent_fk,
+                        chain.latest_link.as_str(),
+                        log,
+                    )?;
                     pre_existing_chain_head.insert(head_key.clone(), loaded.clone());
                     loaded
                 };
 
-                remove_link_writes_for(link_writes, &row.key, chain.previous_link.as_str());
+                remove_link_writes_for(model, link_writes, &row.key, chain.previous_link.as_str());
                 if let Some(prev_fk) = cur_head {
+                    let prev_link_key =
+                        LinkKey::new(row.key.clone(), chain.previous_link.as_str(), prev_fk);
+                    let prev_expected = host
+                        .load_link(&prev_link_key)
+                        .map_err(super::super::host_failure)?
+                        .version;
                     link_writes.push(LinkWrite {
-                        key: LinkKey::new(row.key.clone(), chain.previous_link.as_str(), prev_fk),
-                        expected: FactVersion::ABSENT,
+                        key: prev_link_key,
+                        expected: prev_expected,
                         mutation: LinkMutation::Add {
                             values: JsonObject::new(),
                         },
                     });
                 }
 
-                let parent_ver = ensure_loaded_row(
-                    host,
-                    &parent_key,
-                    bound,
-                    pending,
-                    extra_bounds,
-                    fact_writes,
-                )?;
-                if let Some(par_vals) = pending.get_mut(&parent_key) {
-                    let cur_rev = read_rev_field(par_vals, chain.revision_property.as_str());
+                if let Some(par_vals) = pending.get_mut(&parent_fk) {
+                    let cur_rev = read_rev_field(par_vals, chain.revision_property.as_str())?;
                     let next_rev = cur_rev.checked_add(1).ok_or_else(|| {
                         agg_refusal("core.out_of_range", "reversal chain revision overflow")
                     })?;
@@ -486,12 +725,12 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                         RuntimeValue::from(next_rev),
                     );
                     written_props
-                        .entry(parent_key.clone())
+                        .entry(parent_fk.clone())
                         .or_default()
                         .insert(chain.revision_property.as_str().to_owned());
                     let cloned = par_vals.clone();
-                    upsert_fact_write(fact_writes, &parent_key, parent_ver, cloned);
-                    touched_parents.insert(parent_key.clone());
+                    upsert_fact_write(model, fact_writes, &parent_fk, parent_ver, cloned)?;
+                    touched_parents.insert(parent_fk);
                 }
                 current_chain_head.insert(head_key, Some(row.key.clone()));
             }
@@ -503,11 +742,11 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
             .get(&(parent_canon.clone(), latest_link.clone()))
             .cloned()
             .flatten();
-        let parent_fk = fact_writes
+        let parent_fk = bound
             .iter()
-            .find(|w| model.canonical_key(&w.key) == parent_canon)
-            .map_or_else(|| parent_canon.as_fact_key().clone(), |w| w.key.clone());
-        remove_link_writes_for(link_writes, &parent_fk, &latest_link);
+            .find(|b| model.canonical_key(&b.key) == parent_canon)
+            .map_or_else(|| parent_canon.as_fact_key().clone(), |b| b.key.clone());
+        remove_link_writes_for(model, link_writes, &parent_fk, &latest_link);
         if let Some(old_fk) = &pre_head
             && final_head
                 .as_ref()
@@ -529,9 +768,14 @@ pub(super) fn stage_reversals<H: CellHost + ?Sized>(
                 .as_ref()
                 .is_none_or(|old_fk| model.canonical_key(old_fk) != model.canonical_key(&new_fk))
         {
+            let link_key = LinkKey::new(parent_fk, latest_link, new_fk);
+            let expected = host
+                .load_link(&link_key)
+                .map_err(super::super::host_failure)?
+                .version;
             link_writes.push(LinkWrite {
-                key: LinkKey::new(parent_fk, latest_link, new_fk),
-                expected: FactVersion::ABSENT,
+                key: link_key,
+                expected,
                 mutation: LinkMutation::Add {
                     values: JsonObject::new(),
                 },
@@ -550,40 +794,17 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
     log: &LinkLog,
     state: &mut StageState<'_>,
 ) -> Result<(), Refused<H::Error>> {
+    if catalog.derived_aggregates().is_empty() {
+        return Ok(());
+    }
     let StageState {
         pending,
         written_props,
         fact_writes,
         link_writes,
-        extra_bounds,
         touched_parents,
     } = state;
-    let all_aggs = if !catalog.derived_aggregates().is_empty() {
-        catalog.derived_aggregates()
-    } else {
-        policy.derived_aggregates.as_slice()
-    };
-    if all_aggs.is_empty() {
-        return Ok(());
-    }
     let model = CommitModel::new(catalog);
-
-    let aggs_for_parent = |ty: &ObjectTypeName| -> Vec<&DerivedAggregate> {
-        let lineage: BTreeSet<&ObjectTypeName> =
-            catalog.ancestry(ty).into_iter().map(|d| &d.name).collect();
-        all_aggs
-            .iter()
-            .filter(|a| &a.parent == ty || lineage.contains(&a.parent))
-            .collect()
-    };
-    let aggs_for_child = |ty: &ObjectTypeName| -> Vec<&DerivedAggregate> {
-        let lineage: BTreeSet<&ObjectTypeName> =
-            catalog.ancestry(ty).into_iter().map(|d| &d.name).collect();
-        all_aggs
-            .iter()
-            .filter(|a| &a.from == ty || lineage.contains(&a.from))
-            .collect()
-    };
 
     let new_parents: Vec<FactKey> = fact_writes
         .iter()
@@ -593,7 +814,7 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
         .map(|w| w.key.clone())
         .collect();
     for parent_key in new_parents {
-        let aggs = aggs_for_parent(&parent_key.object_type);
+        let aggs = catalog.derived_aggregates_for_parent(&parent_key.object_type);
         if aggs.is_empty() {
             continue;
         }
@@ -616,13 +837,16 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
                     .insert(agg.property.as_str().to_owned());
             }
             let cloned = vals.clone();
-            upsert_fact_write(fact_writes, &parent_key, FactVersion::ABSENT, cloned);
+            upsert_fact_write(model, fact_writes, &parent_key, FactVersion::ABSENT, cloned)?;
         }
     }
 
     let mut touched_children: BTreeMap<CanonicalKey, FactKey> = BTreeMap::new();
     for write in fact_writes.iter() {
-        if !aggs_for_child(&write.key.object_type).is_empty() {
+        if !catalog
+            .derived_aggregates_for_child(&write.key.object_type)
+            .is_empty()
+        {
             touched_children.insert(model.canonical_key(&write.key), write.key.clone());
         }
     }
@@ -631,7 +855,8 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
         if touched_children.contains_key(&src_canon) {
             continue;
         }
-        let relevant = aggs_for_child(&link.key.source.object_type)
+        let relevant = catalog
+            .derived_aggregates_for_child(&link.key.source.object_type)
             .into_iter()
             .any(|agg| agg.via.as_str() == link.key.link);
         if relevant {
@@ -639,7 +864,8 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
         }
     }
 
-    let mut deltas: BTreeMap<(FactKey, ObjectTypeName, String), i128> = BTreeMap::new();
+    let mut deltas: BTreeMap<(CanonicalKey, ObjectTypeName, String), (FactKey, i128)> =
+        BTreeMap::new();
     for (child_canon, child_key) in touched_children {
         let write = fact_writes
             .iter()
@@ -656,7 +882,6 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
         let pre_row = if existed_before {
             if let Some(row) = bound
                 .iter()
-                .chain(extra_bounds.iter())
                 .find(|b| model.canonical_key(&b.key) == child_canon)
             {
                 row.state.carried().cloned()
@@ -669,14 +894,18 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
             None
         };
         let post_row = if exists_after {
-            pending.get(&child_key).cloned().or_else(|| pre_row.clone())
+            pending
+                .iter()
+                .find(|(k, _)| model.canonical_key(k) == child_canon)
+                .map(|(_, v)| v.clone())
+                .or_else(|| pre_row.clone())
         } else {
             None
         };
 
-        for agg in aggs_for_child(&child_key.object_type) {
+        for agg in catalog.derived_aggregates_for_child(&child_key.object_type) {
             let before_parent = if existed_before {
-                read_single_pre_link(host, &child_key, agg.via.as_str(), log)?
+                read_single_pre_link(host, policy, &child_key, agg.via.as_str(), log)?
             } else {
                 None
             };
@@ -725,39 +954,50 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
             if let Some(bp) = before_parent
                 && before_val != 0
             {
+                let bp_canon = model.canonical_key(&bp);
                 let entry = deltas
-                    .entry((bp, agg.parent.clone(), agg.property.as_str().to_owned()))
-                    .or_insert(0);
-                *entry = entry.checked_sub(before_val).ok_or_else(|| {
+                    .entry((
+                        bp_canon,
+                        agg.parent.clone(),
+                        agg.property.as_str().to_owned(),
+                    ))
+                    .or_insert_with(|| (bp, 0));
+                entry.1 = entry.1.checked_sub(before_val).ok_or_else(|| {
                     agg_refusal("core.out_of_range", "derived aggregate overflow")
                 })?;
             }
             if let Some(ap) = after_parent
                 && after_val != 0
             {
+                let ap_canon = model.canonical_key(&ap);
                 let entry = deltas
-                    .entry((ap, agg.parent.clone(), agg.property.as_str().to_owned()))
-                    .or_insert(0);
-                *entry = entry.checked_add(after_val).ok_or_else(|| {
+                    .entry((
+                        ap_canon,
+                        agg.parent.clone(),
+                        agg.property.as_str().to_owned(),
+                    ))
+                    .or_insert_with(|| (ap, 0));
+                entry.1 = entry.1.checked_add(after_val).ok_or_else(|| {
                     agg_refusal("core.out_of_range", "derived aggregate overflow")
                 })?;
             }
         }
     }
 
-    for ((parent_key, agg_parent, prop_name), delta) in deltas {
+    for ((_, agg_parent, prop_name), (parent_key, delta)) in deltas {
         if delta == 0 {
             continue;
         }
-        let parent_ver =
-            ensure_loaded_row(host, &parent_key, bound, pending, extra_bounds, fact_writes)?;
+        let (parent_bound, parent_ver) =
+            ensure_bound_row(model, &parent_key, bound, pending, fact_writes)?;
+        let parent_fk = parent_bound.key.clone();
         let shape = numeric_shape(catalog, &agg_parent, &prop_name).ok_or_else(|| {
             agg_refusal(
                 "core.aggregate",
                 "derived aggregate property is not numeric",
             )
         })?;
-        if let Some(vals) = pending.get_mut(&parent_key) {
+        if let Some(vals) = pending.get_mut(&parent_fk) {
             let cur = extract_scaled_int(shape, vals.get(&prop_name))
                 .map_err(|msg| agg_refusal("core.aggregate", &msg))?;
             let next = cur
@@ -767,12 +1007,12 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
                 .map_err(|msg| agg_refusal("core.out_of_range", &msg))?;
             vals.insert(prop_name.clone(), encoded);
             written_props
-                .entry(parent_key.clone())
+                .entry(parent_fk.clone())
                 .or_default()
                 .insert(prop_name);
             let cloned = vals.clone();
-            upsert_fact_write(fact_writes, &parent_key, parent_ver, cloned);
-            touched_parents.insert(parent_key);
+            upsert_fact_write(model, fact_writes, &parent_fk, parent_ver, cloned)?;
+            touched_parents.insert(parent_fk);
         }
     }
 

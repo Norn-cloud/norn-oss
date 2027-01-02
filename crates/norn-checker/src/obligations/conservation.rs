@@ -184,6 +184,7 @@ struct Assembly<'a> {
     event_types: BTreeSet<String>,
     event_links: BTreeMap<String, (String, String)>,
     balance_laws: Vec<(String, String)>,
+    has_implicit_writers: bool,
 }
 
 fn rescale(value: i128, from: u8, to: u8) -> Option<i128> {
@@ -802,6 +803,7 @@ fn build_assembly<'a>(
     let mut object_names = BTreeSet::new();
     let mut links_by_type: BTreeMap<String, LinkList> = BTreeMap::new();
     let mut balance_laws = Vec::new();
+    let mut implicit_writer_types = BTreeSet::new();
 
     for (artifact, payload) in &items {
         if artifact.kind() == ArtifactKind::Law && is_effects_balance_law(payload) {
@@ -811,6 +813,17 @@ fn build_assembly<'a>(
             ));
         }
         if artifact.kind() == ArtifactKind::Entity {
+            let ext = at(payload, EXT);
+            if !at(ext, "/derivedAggregates").is_null() || !at(ext, "/reversal").is_null() {
+                if let Some(name) = at(payload, "/objectType/name").as_str() {
+                    implicit_writer_types.insert(name.to_owned());
+                }
+                if let Some(rev) = ext.get("reversal")
+                    && let Some(parent) = at(rev, "/chain/parent").as_str()
+                {
+                    implicit_writer_types.insert(parent.to_owned());
+                }
+            }
             collect_entity_metadata(
                 payload,
                 &mut all_parents,
@@ -850,6 +863,16 @@ fn build_assembly<'a>(
         }
     }
 
+    let has_implicit_writers = !implicit_writer_types.is_empty()
+        && implicit_writer_types.iter().any(|ty| {
+            effect_types.contains(ty)
+                || event_types.contains(ty)
+                || effect_types
+                    .iter()
+                    .chain(event_types.iter())
+                    .any(|et| reaches(&all_parents, et, ty) || reaches(&all_parents, ty, et))
+        });
+
     Assembly {
         items,
         object_extends,
@@ -858,6 +881,7 @@ fn build_assembly<'a>(
         event_types,
         event_links,
         balance_laws,
+        has_implicit_writers,
     }
 }
 
@@ -882,6 +906,7 @@ fn check_action_surface(payload: &Json, action: &Json) -> bool {
         || !array(at(action, "/transfers")).is_empty()
         || !array(at(action, "/commands")).is_empty()
         || !at(action, "/acceptReceipt").is_null()
+        || !at(action, "/reverses").is_null()
     {
         return false;
     }
@@ -1446,7 +1471,10 @@ pub(crate) fn inspect_assembly(
     assembly_digest: &str,
 ) -> (ConservationOutcome, Vec<ConservationFinding>) {
     let assembly = build_assembly(artifacts, base);
-    if assembly.effect_types.is_empty() || assembly.balance_laws.is_empty() {
+    if assembly.effect_types.is_empty()
+        || assembly.balance_laws.is_empty()
+        || assembly.has_implicit_writers
+    {
         return (ConservationOutcome::Unknown, Vec::new());
     }
 

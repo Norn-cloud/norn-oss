@@ -162,6 +162,15 @@ fn types(pool: &Pool<'_>, owner: &str) -> Option<Types> {
         if mentions(parents, owner) || (name == owner && !parents.is_null()) {
             return None;
         }
+        let ext = at(payload, EXT);
+        if name == owner
+            && (!at(ext, "/derivedAggregates").is_null() || !at(ext, "/reversal").is_null())
+        {
+            return None;
+        }
+        if at(ext, "/reversal/chain/parent").as_str() == Some(owner) {
+            return None;
+        }
         let lifecycles = match object.get("lifecycles") {
             None => Vec::new(),
             Some(declared) => serde_json::from_value(declared.clone()).ok()?,
@@ -311,6 +320,7 @@ impl Action {
         if !local
             || !within(at(payload, EXT), &EXTENSION_KEYS)
             || !within(action, &ACTION_KEYS)
+            || !at(action, "/reverses").is_null()
             || mentions(at(action, "/ownedRows"), owner)
             || at(action, "/acceptReceipt/binding")
                 .as_str()

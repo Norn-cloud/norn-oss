@@ -11,6 +11,7 @@ pub(crate) struct EventReversalOp {
     pub(crate) after_reversed: bool,
     pub(crate) before_is_reversal: bool,
     pub(crate) after_is_reversal: bool,
+    pub(crate) payload_changed: bool,
     pub(crate) before_reverses_target: u64,
     pub(crate) after_reverses_target: u64,
     pub(crate) before_parent: u64,
@@ -48,6 +49,7 @@ pub(crate) enum ReversalViolation {
     TargetNotMarkedReversed { target_id: u64, spec_id: u64 },
     MissingReversalEvent { target_id: u64, spec_id: u64 },
     FlagTampered { event_id: u64, spec_id: u64 },
+    PayloadFrozen { event_id: u64, spec_id: u64 },
     LinkTampered { event_id: u64, spec_id: u64 },
     ChainLinkTampered { event_id: u64, spec_id: u64 },
     Unreversed { event_id: u64, spec_id: u64 },
@@ -389,6 +391,14 @@ pub(crate) fn check_reversal_transitions(
             }
             if op.before_reversed && !op.after_reversed {
                 return Err(ReversalViolation::Unreversed {
+                    event_id: op.event_id,
+                    spec_id: op.spec_id,
+                });
+            }
+            if (op.before_reversed || op.before_is_reversal || op.after_reversed)
+                && op.payload_changed
+            {
+                return Err(ReversalViolation::PayloadFrozen {
                     event_id: op.event_id,
                     spec_id: op.spec_id,
                 });

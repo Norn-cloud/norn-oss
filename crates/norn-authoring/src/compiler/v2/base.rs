@@ -50,6 +50,10 @@ pub struct BaseObjectSchema {
     pub owned_rows: BTreeMap<String, OwnedRowsDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invariants: Vec<RulePayloadV3>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversal: Option<norn_ir::v2::ReversalSpec>,
 }
 
 impl BaseObjectSchema {
@@ -73,8 +77,8 @@ impl BaseObjectSchema {
             naming_series: self.naming_series.clone(),
             owned_rows: self.owned_rows.clone(),
             distinct_from: Vec::new(),
-            derived_aggregates: Vec::new(),
-            reversal: None,
+            derived_aggregates: self.derived_aggregates.clone(),
+            reversal: self.reversal.clone(),
             inherited: InheritedMembers::default(),
         }
     }
@@ -95,6 +99,27 @@ pub fn base_objects_from_envelopes(
         };
         if let Some(schema) = parse_base_object(payload, &catalog) {
             raw.insert(schema.name.clone(), schema);
+        }
+    }
+    let parent_chains: Vec<(ObjectTypeName, String, String)> = raw
+        .values()
+        .filter_map(|s| s.reversal.as_ref().and_then(|r| r.chain.as_ref()))
+        .map(|c| {
+            (
+                c.parent.clone(),
+                c.latest_link.as_str().to_owned(),
+                c.revision_property.as_str().to_owned(),
+            )
+        })
+        .collect();
+    for (parent, latest_link, rev_prop) in parent_chains {
+        if let Some(schema) = raw.get_mut(&parent) {
+            if let Some(link) = schema.links.get_mut(&latest_link) {
+                link.sealed_kernel = true;
+            }
+            if let Some(prop) = schema.properties.get_mut(&rev_prop) {
+                prop.sealed_kernel = true;
+            }
         }
     }
     resolve_inheritance(&raw)
@@ -156,10 +181,17 @@ fn parse_base_object(
         .into_iter()
         .map(|invariant| invariant.rule)
         .collect();
-    let v2_obj = payload
+    let ext = payload
         .get("extensions")
-        .and_then(|ext| ext.get(EXTENSION_KEY))
-        .and_then(|ext| ext.get("object"));
+        .and_then(|ext| ext.get(EXTENSION_KEY));
+    let derived_aggregates: Vec<norn_ir::v2::DerivedAggregate> = ext
+        .and_then(|e| e.get("derivedAggregates"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let reversal: Option<norn_ir::v2::ReversalSpec> = ext
+        .and_then(|e| e.get("reversal"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let v2_obj = ext.and_then(|ext| ext.get("object"));
     if let Some(v2) = v2_obj {
         if v2.get("invariants").is_some() {
             return None;
@@ -188,6 +220,9 @@ fn parse_base_object(
                 extend_markings(&mut field.markings, resolved.markings);
             }
         }
+        mark_sealed_members(&mut schema, &derived_aggregates, reversal.as_ref());
+        schema.derived_aggregates = derived_aggregates;
+        schema.reversal = reversal;
         return Some(schema);
     }
     let name = ObjectTypeName(obj.get("name")?.as_str()?.to_owned());
@@ -211,7 +246,7 @@ fn parse_base_object(
     let links = parse_entity_links(obj.get("links"));
     let lifecycle = parse_entity_lifecycle(obj.get("lifecycles"));
     let unique = parse_entity_unique(obj.get("identity"));
-    Some(BaseObjectSchema {
+    let mut schema = BaseObjectSchema {
         concept_id,
         name,
         extends,
@@ -225,7 +260,43 @@ fn parse_base_object(
         naming_series: None,
         owned_rows: BTreeMap::new(),
         invariants,
-    })
+        derived_aggregates: Vec::new(),
+        reversal: None,
+    };
+    mark_sealed_members(&mut schema, &derived_aggregates, reversal.as_ref());
+    schema.derived_aggregates = derived_aggregates;
+    schema.reversal = reversal;
+    Some(schema)
+}
+
+fn mark_sealed_members(
+    schema: &mut BaseObjectSchema,
+    derived_aggregates: &[norn_ir::v2::DerivedAggregate],
+    reversal: Option<&norn_ir::v2::ReversalSpec>,
+) {
+    for agg in derived_aggregates {
+        if let Some(prop) = schema.properties.get_mut(agg.property.as_str()) {
+            prop.sealed_kernel = true;
+        }
+    }
+    if let Some(spec) = reversal {
+        for prop_id in [
+            spec.reversed_property.as_str(),
+            spec.is_reversal_property.as_str(),
+        ] {
+            if let Some(prop) = schema.properties.get_mut(prop_id) {
+                prop.sealed_kernel = true;
+            }
+        }
+        if let Some(link) = schema.links.get_mut(spec.link.as_str()) {
+            link.sealed_kernel = true;
+        }
+        if let Some(chain) = &spec.chain
+            && let Some(link) = schema.links.get_mut(chain.previous_link.as_str())
+        {
+            link.sealed_kernel = true;
+        }
+    }
 }
 
 fn parse_v2_extension_object(
@@ -320,6 +391,8 @@ fn parse_v2_extension_object(
         naming_series,
         owned_rows,
         invariants,
+        derived_aggregates: Vec::new(),
+        reversal: None,
     })
 }
 
@@ -777,12 +850,17 @@ fn resolve_one(
                 contract.additivity = prop.contract.additivity;
             }
             extend_markings(&mut inherited.markings, prop.markings);
+            inherited.sealed_kernel |= prop.sealed_kernel;
         } else {
             schema.properties.insert(id, prop);
         }
     }
     for (id, link) in parent.links {
-        schema.links.entry(id).or_insert(link);
+        if let Some(existing) = schema.links.get_mut(&id) {
+            existing.sealed_kernel |= link.sealed_kernel;
+        } else {
+            schema.links.insert(id, link);
+        }
     }
     let mut seen_impl: BTreeSet<_> = schema.implements.iter().cloned().collect();
     for iface in parent.implements {

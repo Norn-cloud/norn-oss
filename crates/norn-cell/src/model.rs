@@ -136,6 +136,8 @@ model_dto! {
         #[serde(skip_serializing_if = "Vec::is_empty")] law_artifacts: Vec<ArtifactEnvelope>,
         #[serde(skip_serializing_if = "Vec::is_empty")] setting_artifacts: Vec<ArtifactEnvelope>,
         #[serde(skip_serializing_if = "Option::is_none")] membership: Option<&'a MembershipRoot>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] derived_aggregates: Vec<norn_ir::v2::DerivedAggregate>,
+        #[serde(skip_serializing_if = "Vec::is_empty")] reversals: Vec<norn_ir::v2::ReversalSpec>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -752,6 +754,8 @@ impl Model {
             law_artifacts: law_artifacts.clone(),
             setting_artifacts: setting_artifacts.clone(),
             membership,
+            derived_aggregates: stated_markings.derived_aggregates.to_vec(),
+            reversals: stated_markings.reversals.to_vec(),
         })?;
         let MarkedObjects {
             objects: effective_objects,
@@ -974,6 +978,14 @@ impl Model {
     #[must_use]
     pub fn has_type(&self, object_type: &str) -> bool {
         self.inner.types.contains_key(object_type)
+    }
+    #[must_use]
+    pub fn derived_aggregates(&self) -> &[norn_ir::v2::DerivedAggregate] {
+        &self.inner.stated_markings.derived_aggregates
+    }
+    #[must_use]
+    pub fn reversals(&self) -> &[norn_ir::v2::ReversalSpec] {
+        &self.inner.stated_markings.reversals
     }
     pub fn object_types(&self) -> impl Iterator<Item = &ObjectTypeDef> {
         self.inner.types.values()

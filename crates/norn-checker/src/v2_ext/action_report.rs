@@ -437,9 +437,19 @@ fn collect_entity_metadata(artifacts: &[&ArtifactEnvelope]) -> (EntityLinks, BTr
     let mut direct_series: BTreeSet<String> = BTreeSet::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     let mut all_types: BTreeSet<String> = BTreeSet::new();
+    let mut sealed_links: BTreeSet<(String, String)> = BTreeSet::new();
     for artifact in artifacts {
         if artifact.kind() != ArtifactKind::Entity {
             continue;
+        }
+        if let Some(rev) = at(&super::payload_json(artifact), EXT).get("reversal")
+            && let Ok(spec) = serde_json::from_value::<norn_ir::v2::ReversalSpec>(rev.clone())
+        {
+            sealed_links.insert((spec.event.0.clone(), spec.link.0));
+            if let Some(chain) = spec.chain {
+                sealed_links.insert((spec.event.0, chain.previous_link.0));
+                sealed_links.insert((chain.parent.0, chain.latest_link.0));
+            }
         }
         let Ok(root) = artifact.payload.to_json_value().decode::<EntityRoot>() else {
             continue;
@@ -497,7 +507,9 @@ fn collect_entity_metadata(artifacts: &[&ArtifactEnvelope]) -> (EntityLinks, BTr
             }
             if let Some(links) = out.get(name) {
                 for (link_id, target) in links {
-                    if seen_link_ids.insert(link_id.clone()) {
+                    if !sealed_links.contains(&(name.to_owned(), link_id.clone()))
+                        && seen_link_ids.insert(link_id.clone())
+                    {
                         collected.push((link_id.clone(), target.clone()));
                     }
                 }
