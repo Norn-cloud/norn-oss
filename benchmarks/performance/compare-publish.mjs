@@ -1,0 +1,186 @@
+import { Database } from "bun:sqlite"
+import { strict as assert } from "node:assert"
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { resolve } from "node:path"
+import { gzipSync, inflateRawSync } from "node:zlib"
+import { randomBytes, createHash } from "node:crypto"
+
+const exe = resolve(process.argv[2])
+const scratch = mkdtempSync(resolve(tmpdir(), "norn-meter-"))
+const scope = ["--org", "org_demo", "--env", "dev"]
+const query = "?orgId=org_demo&environmentId=dev"
+const now = () => performance.now()
+const bytes = (path) => statSync(path, { throwIfNoEntry: false })?.size ?? 0
+const hash = (data) => createHash("sha256").update(data).digest("hex")
+const round = (value) => Math.round(value * 1000) / 1000
+function summary(samples) {
+  const values = [...samples].sort((a, b) => a - b)
+  const q = (p) => round(values[Math.ceil(values.length * p) - 1])
+  return {
+    n: values.length,
+    p50: q(0.5),
+    max: q(1),
+    ...(values.length >= 100 ? { p95: q(0.95), p99: q(0.99) } : {}),
+    samples: samples.map(round),
+  }
+}
+const PUBLICATIONS = 10
+const SETTLE_MS = 10000
+const PEAK_SAMPLE_MS = 5
+const company = `import { Norn, T } from "@norn/authoring/v2"
+export const depot = Norn.domain({ namespace:"depot", version:"1.0.0", scope:["org","environment"], access:"depot.floor" })
+${Array.from(
+  { length: 16 },
+  (_, i) => `export const Bin${i} = Norn.object(depot, { name:"Bin${i}", implements:["inventory.Location"], properties:{ label${i}:T.text({maxBytes:64}), on_hand:T.int({lo:0,hi:1000000}), reserved:T.int({lo:0,hi:1000000}), level${i}:T.int({lo:0,hi:1000000}), blocked:T.bool() }, invariants:{ reserved_within_on_hand:(bin)=>bin.reserved <= bin.on_hand } })
+export const receive${i} = Norn.action(depot, { id:"receive${i}", produces:{bin:Bin${i}}, input:{qty:T.int({lo:1,hi:1000})}, decide:(ctx)=>({write:{bin:{label${i}:"new",on_hand:ctx.input.qty,reserved:0,level${i}:ctx.input.qty,blocked:false}}}) })
+export const count${i} = Norn.action(depot, { id:"count${i}", pins:{bin:Bin${i}}, input:{qty:T.int({lo:1,hi:1000})}, decide:(ctx)=>({write:{bin:{on_hand:ctx.input.qty,reserved:0}}}) })
+`,
+).join("")}export const floor = Norn.access(depot, { id:"floor", roles:["clerk"] })
+`
+function resident(pid) {
+  const status = readFileSync(`/proc/${pid}/status`, "utf8")
+  const kib = (k) => Number(status.match(new RegExp(`^${k}:\\s+(\\d+) kB`, "m"))[1])
+  return { rssKiB: kib("VmRSS"), privateKiB: kib("RssAnon") }
+}
+async function publishing() {
+  const secret = randomBytes(32).toString("hex")
+  const home = mkdtempSync(resolve(scratch, "publish-"))
+  const token = home + "/token",
+    source = home + "/depot.ts",
+    compiled = home + "/depot.json"
+  writeFileSync(token, secret, { mode: 0o600 })
+  writeFileSync(source, company)
+  const compile = Bun.spawnSync([exe, "compile", source, ...scope, "--no-cache", "--out", compiled], {
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30000,
+  })
+  assert.equal(compile.exitCode, 0, (compile.stdout.toString() + compile.stderr.toString()).slice(-500))
+  const artifacts = JSON.parse(readFileSync(compiled, "utf8"))
+  const edited = artifacts.find((artifact) => artifact.payload.objectType)
+  assert.ok(edited)
+  const args = ["serve", ...scope, "--base", "foundation", "--source", source, "--data-dir", home]
+  const child = Bun.spawn([exe, ...args, "--token-file", token, "--bind", "127.0.0.1:0", "--no-cache"], {
+    stdout: "ignore",
+    stderr: "pipe",
+  })
+  const stop = setTimeout(() => child.kill(9), 180000)
+  let watch
+  try {
+    let banner = "",
+      base
+    const reader = child.stderr.getReader()
+    while (!base) {
+      const { done, value } = await reader.read()
+      if (done) throw new Error("No listener: " + banner.slice(-650))
+      banner += new TextDecoder().decode(value)
+      base = banner.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
+    }
+    const drain = (async () => {
+      while (!(await reader.read()).done) {}
+    })()
+    const wire = []
+    const delta = process.argv[3] === "delta"
+    let basis
+    const send = async (path, body) => {
+      const plan = path.endsWith(":plan")
+      const apply = path.endsWith(":apply")
+      const headers = {}
+      const full = Buffer.from(JSON.stringify(body))
+      let payload = full
+      if (delta && plan) headers["x-norn-plan-cache"] = "norn-delta-v1"
+      if (delta && (plan || apply) && basis) {
+        const size = Math.min(basis.length, full.length)
+        let prefix = apply ? basis.length - 1 : 0
+        let suffix = 0
+        if (plan) {
+          while (prefix + 8192 <= size && basis.subarray(prefix, prefix + 8192).equals(full.subarray(prefix, prefix + 8192))) prefix += 8192
+          while (prefix + suffix + 8192 <= size && basis.subarray(basis.length - suffix - 8192, basis.length - suffix).equals(full.subarray(full.length - suffix - 8192, full.length - suffix))) suffix += 8192
+        }
+        const change = Buffer.from(JSON.stringify({
+          base: hash(basis), target: hash(full), bytes: full.length, prefix, suffix,
+          replacement: full.subarray(prefix, full.length - suffix).toString("base64url"),
+        }))
+        if (change.length < full.length) {
+          payload = change
+          headers["content-encoding"] = "norn-delta-v1"
+        }
+      }
+      if (plan || apply) wire.push([full.length, payload.length])
+      const response = await fetch(base + path + query, {
+        headers: {
+          "x-norn-dev-token": secret,
+          "x-norn-actor": "owner-1",
+          "x-norn-roles": "member,owner,clerk",
+          "content-type": "application/json",
+          ...headers,
+        },
+        method: "POST",
+        body: payload,
+        signal: AbortSignal.timeout(60000),
+      })
+      const data = await response.text()
+      assert.equal(response.status, 200, path + " " + data.slice(0, 320))
+      if (delta && plan) {
+        assert.equal(response.headers.get("x-norn-plan-sha256"), hash(full))
+        basis = full
+      }
+      return JSON.parse(data)
+    }
+    const idle = resident(child.pid)
+    let peakPrivateKiB = idle.privateKiB,
+      peakSamples = 0
+    watch = setInterval(() => {
+      peakPrivateKiB = Math.max(peakPrivateKiB, resident(child.pid).privateKiB)
+      peakSamples++
+    }, PEAK_SAMPLE_MS)
+    const times = []
+    for (let i = 0; i < PUBLICATIONS; i++) {
+      edited.payload.objectType.description = "Revision " + i
+      const start = now()
+      const plan = await send("/v1/cell/definitions:plan", { artifacts })
+      const applied = await send("/v1/cell/definitions:apply", {
+        artifacts,
+        expectedVersion: plan.baseVersion,
+      })
+      times.push(now() - start)
+      assert.equal(applied.outcome, "installed")
+      const written = await send("/v2/actions/depot.receive0", {
+        ids: { bin: "b" + i },
+        input: { qty: i + 1 },
+        idempotencyKey: "receive-" + i,
+      })
+      assert.equal(written.ok, true)
+    }
+    clearInterval(watch)
+    assert.ok(peakSamples >= PUBLICATIONS * 10, "only " + peakSamples + " memory samples while publishing")
+    await Bun.sleep(SETTLE_MS)
+    const { privateKiB: settledPrivateKiB, rssKiB: settledRssKiB } = resident(child.pid)
+    child.kill("SIGTERM")
+    assert.equal(await child.exited, 0)
+    await drain
+    return {
+      wire,
+      publications: PUBLICATIONS,
+      artifacts: artifacts.length,
+      modelSha256: hash(company),
+      idlePrivateKiB: idle.privateKiB,
+      peakPrivateKiB,
+      peakSamples,
+      settledPrivateKiB,
+      settledRssKiB,
+      publishMs: summary(times),
+    }
+  } finally {
+    clearInterval(watch)
+    if (child.exitCode === null && !child.signalCode) child.kill(9)
+    await child.exited
+    clearTimeout(stop)
+  }
+}
+try {
+  console.log(JSON.stringify({ mode: process.argv[3], bytes: bytes(exe), publish: await publishing() }))
+} finally {
+  rmSync(scratch, { recursive: true, force: true })
+}

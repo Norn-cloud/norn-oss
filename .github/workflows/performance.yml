@@ -56,6 +56,28 @@ jobs:
           cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime \
             --example core_measure --example checker_measure --example cell_measure \
             --example totals_measure
+      - name: Measure the release and the same ten publications in each mode
+        if: always() && github.event_name == 'workflow_dispatch' && hashFiles('target/release/norn') != ''
+        run: |
+          set -euo pipefail
+          mkdir samples
+          stat -c %s target/release/norn | tee samples/bytes
+          lscpu > samples/cpu
+          git rev-parse HEAD > samples/experiment
+          git rev-parse HEAD^{tree} > samples/tree
+          curl --silent --show-error --fail --location --retry 2 -o base.tar.gz https://github.com/Norn-cloud/norn-oss/releases/download/cli-7bdcc8b9b946b2c807b5be866ef33cd0bc238c2b/norn-linux-x86_64.tar.gz
+          echo '63ce4a7430d3b3a4af188b64b5bba5d9d1410cd2f28fdd1d84e54ae5071c59a0  base.tar.gz' | sha256sum --check
+          tar -xzf base.tar.gz norn commit.txt
+          cat commit.txt > samples/base
+          bun benchmarks/performance/compare-publish.mjs ./norn base | tee samples/base.json
+          bun benchmarks/performance/compare-publish.mjs target/release/norn full | tee samples/full.json
+          bun benchmarks/performance/compare-publish.mjs target/release/norn delta | tee samples/delta.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && github.event_name == 'workflow_dispatch'
+        with:
+          name: release-comparison
+          path: samples/
+          retention-days: 3
       - name: Sample the disposable cell
         run: |
           bin=target/release/norn
