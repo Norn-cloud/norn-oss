@@ -1708,10 +1708,6 @@ impl<E: SqlEngine> HostStore<E> {
         self.conn.refuse_writes(refuse);
     }
 
-    pub fn keep_one_view(&self, keep: bool) {
-        self.conn.keep_one_view(keep);
-    }
-
     #[must_use]
     pub fn read(&self) -> HostReader<'_, E> {
         self.served_reader()

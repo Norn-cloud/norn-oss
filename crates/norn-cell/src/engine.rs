@@ -273,7 +273,6 @@ pub trait SqlEngine {
     }
     fn read_isolation(&self) -> ReadIsolation;
     fn refuse_writes(&self, refuse: bool);
-    fn keep_one_view(&self, _keep: bool) {}
     fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         Ok(None)
     }
@@ -400,9 +399,6 @@ macro_rules! forward_sql_read_isolation {
         }
         fn refuse_writes(&self, refuse: bool) {
             self.$field.refuse_writes(refuse);
-        }
-        fn keep_one_view(&self, keep: bool) {
-            self.$field.keep_one_view(keep);
         }
         fn read_snapshot<T>(
             &self,
@@ -562,9 +558,6 @@ mod native {
         journal_mode: Cell<Option<&'static str>>,
         reading: Cell<Option<ReadNumber>>,
         refusing: Cell<bool>,
-        may_view: Cell<bool>,
-        one_view: Cell<bool>,
-        viewing: Cell<bool>,
         checkpoint_key: Option<crate::open_checkpoint::CheckpointKey>,
         payload_limit: crate::PayloadLimit,
         state: Arc<StoreState>,
@@ -663,9 +656,6 @@ mod native {
                 journal_mode: Cell::new(None),
                 reading: Cell::new(None),
                 refusing: Cell::new(false),
-                may_view: Cell::new(false),
-                one_view: Cell::new(false),
-                viewing: Cell::new(false),
                 checkpoint_key: None,
                 payload_limit: crate::PayloadLimit::default(),
                 state,
@@ -696,7 +686,6 @@ mod native {
             &self,
             run: impl FnOnce() -> Result<T, CellError>,
         ) -> Result<T, CellError> {
-            self.look_away();
             if !self.conn.is_autocommit() {
                 return run();
             }
@@ -713,41 +702,6 @@ mod native {
             reader::rows_changed(&self.conn, self.rebuilt.replace(false), before)
         }
 
-        fn look(&self) -> Result<(), CellError> {
-            if !self.one_view.get() || !self.conn.is_autocommit() {
-                return Ok(());
-            }
-            let opened = self.state.opened();
-            let user_sql = self.user_sql.swap(false, Ordering::Relaxed);
-            let begun = reader::begin(&self.conn, &self.state, &self.viewing);
-            self.user_sql.store(user_sql, Ordering::Relaxed);
-            if let Err(error) = begun {
-                self.look_away();
-                return Err(error);
-            }
-            self.reading.set(Some(ReadNumber {
-                opened,
-                looked: None,
-            }));
-            Ok(())
-        }
-
-        fn look_away(&self) {
-            if self.viewing.replace(false) {
-                self.reading.set(None);
-                let _ended = reader::end(&self.conn, true);
-            }
-        }
-
-        fn may_look(&self, statement: &rusqlite::Statement<'_>) -> Result<(), CellError> {
-            self.may_run(statement)?;
-            if statement.readonly() {
-                return self.look();
-            }
-            self.look_away();
-            Ok(())
-        }
-
         fn held_number(&self) -> Result<Option<(u64, u64)>, CellError> {
             let held = self.held.get();
             let lost = match held {
@@ -761,7 +715,6 @@ mod native {
         }
 
         fn notice_outside_writes(&self) -> Result<(i64, u64), CellError> {
-            self.look()?;
             let reading = self.reading.get();
             if let Some(ReadNumber {
                 opened,
@@ -800,7 +753,6 @@ mod native {
         }
 
         fn backup_into(&self, dst: &mut Connection, label: &str) -> Result<(), CellError> {
-            self.look_away();
             if !self.conn.is_autocommit() {
                 return Err(CellError::Engine(format!(
                     "{label} copies committed state; a transaction is open"
@@ -869,7 +821,6 @@ mod native {
         }
 
         fn run_wal_checkpoint(&self, pragma: &str) -> Result<WalCheckpoint, CellError> {
-            self.look_away();
             if !self.conn.is_autocommit() {
                 return Err(CellError::Engine(
                     "a WAL checkpoint needs committed state; a transaction is open".to_owned(),
@@ -895,9 +846,7 @@ mod native {
         pub fn open_in_memory() -> Result<Self, CellError> {
             let conn = Connection::open_in_memory()?;
             conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY")?;
-            let engine = Self::configured(conn)?;
-            engine.may_view.set(true);
-            Ok(engine)
+            Self::configured(conn)
         }
 
         #[must_use]
@@ -1105,10 +1054,6 @@ mod native {
         fn refuse_writes(&self, refuse: bool) {
             self.refusing.set(refuse);
         }
-        fn keep_one_view(&self, keep: bool) {
-            self.look_away();
-            self.one_view.set(keep && self.may_view.get());
-        }
         fn checkpoint_key(&self) -> Option<crate::open_checkpoint::CheckpointKey> {
             self.checkpoint_key
         }
@@ -1140,7 +1085,6 @@ mod native {
             Ok(engine)
         }
         fn begin_snapshot(&self, longest: Duration) -> Result<(), CellError> {
-            self.keep_one_view(false);
             if !self.end_snapshot() {
                 return Err(super::state::snapshot_unavailable());
             }
@@ -1177,7 +1121,6 @@ mod native {
             f: impl FnOnce() -> Result<T, CellError>,
         ) -> Result<T, CellError> {
             let _still_open = self.held_number()?;
-            self.look()?;
             if !self.conn.is_autocommit() {
                 return f();
             }
@@ -1201,7 +1144,6 @@ mod native {
                     self.conn
                         .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))?;
                 self.write_ahead.set(applied.eq_ignore_ascii_case("wal"));
-                self.may_view.set(self.write_ahead.get());
             }
             Ok(())
         }
@@ -1229,7 +1171,6 @@ mod native {
             Ok(Some((self.state.changes(), opened)))
         }
         fn shrink_memory(&self) {
-            self.look_away();
             if self.conn.is_autocommit() {
                 let _shrunk = self.conn.execute_batch("PRAGMA shrink_memory");
             }
@@ -1294,7 +1235,7 @@ mod native {
             let mut stmt = self.conn.prepare_cached(sql)?;
             #[cfg(feature = "fault-injection")]
             told_apart(sql, &stmt)?;
-            self.may_look(&stmt)?;
+            self.may_run(&stmt)?;
             let width = stmt.column_count();
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut result = Vec::new();
@@ -1332,7 +1273,7 @@ mod native {
             let mut stmt = self.conn.prepare_cached(sql)?;
             #[cfg(feature = "fault-injection")]
             told_apart(sql, &stmt)?;
-            self.may_look(&stmt)?;
+            self.may_run(&stmt)?;
             let width = stmt.column_count();
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut result = Vec::new();
@@ -1377,7 +1318,6 @@ mod native {
             &self,
             f: impl FnOnce() -> Result<T, X>,
         ) -> Result<T, X> {
-            self.look_away();
             if !self.conn.is_autocommit() {
                 return Err(CellError::Engine("nested transaction refused".to_owned()).into());
             }

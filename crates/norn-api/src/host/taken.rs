@@ -20,7 +20,6 @@ impl<'a, E: SqlEngine> CellGuard<'a, E> {
             .as_ref()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
         cell.owner().refuse_writes(door.reads());
-        cell.owner().keep_one_view(true);
         Ok(Self { held, door })
     }
 }
@@ -29,7 +28,6 @@ impl<E: SqlEngine> Drop for CellGuard<'_, E> {
     fn drop(&mut self) {
         if let Some(cell) = self.held.as_ref() {
             self.door.follow(cell);
-            cell.owner().keep_one_view(false);
         }
     }
 }
