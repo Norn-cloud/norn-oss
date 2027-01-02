@@ -249,19 +249,26 @@ impl<E: SqlEngine> HostReader<'_, E> {
             }
             let id = quote_identifier(ID_COLUMN);
             if owner != object_type {
-                args.push(SqlValue::from(self.kinds_of(object_type)?));
-                let root = self.model().tables(owner)?;
-                let root = root
-                    .first()
-                    .ok_or(CellError::OutOfRange("governed key root"))?;
+                let root =
+                    crate::history_selection::storage_root(owner, self.model().chain(owner)?)
+                        .ok_or(CellError::OutOfRange("governed key root"))?;
+                let root = self.model().table(root)?;
+                let mut kinds = Vec::new();
+                for kind in self.model().object_types() {
+                    let kind = kind.name.as_str();
+                    if self.model().is_a(kind, object_type) {
+                        args.push(SqlValue::from(kind));
+                        kinds.push(format!("?{}", args.len()));
+                    }
+                }
                 let _own = write!(
                     sql,
-                    " AND EXISTS (SELECT 1 FROM {} AS kind WHERE kind.{}=?2 AND kind.{id}={}.{id} AND kind.{} IN (SELECT value FROM json_each(?{})))",
+                    " AND EXISTS (SELECT 1 FROM {} AS kind WHERE kind.{}=?2 AND kind.{id}={}.{id} AND kind.{} IN ({}))",
                     quote_identifier(&root.table),
                     quote_identifier(WORLD_COLUMN),
                     quote_identifier(name),
                     quote_identifier(TYPE_COLUMN),
-                    args.len(),
+                    kinds.join(", "),
                 );
             }
             if let Some(after) = after {

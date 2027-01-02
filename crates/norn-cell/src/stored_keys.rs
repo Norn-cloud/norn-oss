@@ -91,7 +91,7 @@ impl Unique {
             .map(|key| format!("{key} IS NOT NULL"))
             .collect();
         let shared = format!(
-            "SELECT 1 FROM (SELECT {} FROM {from}) WHERE {} GROUP BY {} HAVING COUNT(*) > 1 LIMIT 1",
+            "SELECT COUNT(*) FROM (SELECT {} FROM {from}) WHERE {} GROUP BY {} HAVING COUNT(*) > 1 LIMIT 1",
             named.join(", "),
             filled.join(" AND "),
             keys.join(", "),
@@ -107,7 +107,10 @@ impl Unique {
     }
 
     fn is_shared<E: SqlEngine>(&self, engine: &E) -> Result<bool, CellError> {
-        Ok(!engine.query(&self.shared, params![])?.is_empty())
+        let found = engine.query(&self.shared, params![])?;
+        Ok(found.first().is_some_and(|row| {
+            matches!(row.as_slice(), [SqlValue::Integer(count)] if crate::stored_keys_core::is_shared(*count))
+        }))
     }
 
     fn told(&self) -> String {
@@ -243,23 +246,32 @@ struct Stored {
     sql: String,
 }
 
-fn stored<E: SqlEngine>(engine: &E) -> Result<Vec<Stored>, CellError> {
-    engine
-        .query(
-            "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND (tbl_name GLOB 'o:*' OR tbl_name GLOB 'l:*')",
-            params![],
-        )?
-        .into_iter()
-        .map(|row| {
-            let row = SqlRow(row);
-            Ok(Stored {
-                table: row.get::<String>(0)? == "table",
-                name: row.get(1)?,
-                owner: row.get(2)?,
-                sql: row.get(3)?,
-            })
+const STORED: &str = "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND (tbl_name GLOB 'o:*' OR tbl_name GLOB 'l:*')";
+
+impl Stored {
+    fn read(row: Vec<SqlValue>) -> Result<Self, CellError> {
+        let row = SqlRow(row);
+        Ok(Self {
+            table: row.get::<String>(0)? == "table",
+            name: row.get(1)?,
+            owner: row.get(2)?,
+            sql: row.get(3)?,
         })
-        .collect()
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Standing {
+    stated: bool,
+    derived: bool,
+    trusted: bool,
+}
+
+fn change<E: SqlEngine>(engine: &E, statement: &str, part: Standing) -> Result<(), CellError> {
+    if crate::stored_keys_core::stands(part.stated, part.derived, part.trusted) {
+        return Ok(());
+    }
+    engine.execute_batch(statement)
 }
 
 fn as_stored(statement: &str) -> String {
@@ -276,7 +288,14 @@ fn settled<E: SqlEngine>(engine: &E) -> Result<Option<Settled>, CellError> {
         .transpose()
 }
 
-fn record<E: SqlEngine>(engine: &E, state: &Settled) -> Result<(), CellError> {
+fn record<E: SqlEngine>(
+    engine: &E,
+    before: Option<&Settled>,
+    state: &Settled,
+) -> Result<(), CellError> {
+    if crate::stored_keys_core::stands(before == Some(state), false, true) {
+        return Ok(());
+    }
     engine.execute(
         &format!(
             "INSERT INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2) ON CONFLICT (\"key\") DO UPDATE SET \"value\" = excluded.\"value\""
@@ -324,35 +343,26 @@ fn shared<E: SqlEngine>(
     Ok(held)
 }
 
-fn drop_stale<'a, E: SqlEngine>(
+fn drop_stale<E: SqlEngine>(
     engine: &E,
-    found: &'a [Stored],
-    keep: impl Fn(&Stored) -> bool,
-) -> Result<BTreeSet<&'a str>, CellError> {
-    let keyed = |part: &Stored| part.name.contains(KEY_PART);
-    let (tables, indexes): (Vec<&Stored>, Vec<&Stored>) = found
-        .iter()
-        .filter(|part| {
-            let ours =
-                !part.table && (part.sql.starts_with(UNIQUE) || part.owner.starts_with("l:"));
-            ours || keyed(part)
-        })
-        .partition(|part| part.table);
-    let mut standing = BTreeSet::new();
-    for part in tables {
-        if keep(part) {
-            standing.insert(part.name.as_str());
-        } else {
-            engine.execute_batch(&format!("DROP TABLE {}", quote_identifier(&part.name)))?;
+    found: &[Stored],
+    stands: impl Fn(&Stored) -> Standing,
+) -> Result<(), CellError> {
+    for table in [true, false] {
+        for part in found.iter().filter(|part| part.table == table) {
+            let unique = part.sql.starts_with(UNIQUE) || part.owner.starts_with("l:");
+            if part.name.contains(KEY_PART) || (!table && unique) {
+                let name = quote_identifier(&part.name);
+                let statement = if table {
+                    format!("DROP TABLE {name}")
+                } else {
+                    format!("DROP INDEX IF EXISTS {name}")
+                };
+                change(engine, &statement, stands(part))?;
+            }
         }
     }
-    for part in indexes.into_iter().filter(|part| !keep(part)) {
-        engine.execute_batch(&format!(
-            "DROP INDEX IF EXISTS {}",
-            quote_identifier(&part.name)
-        ))?;
-    }
-    Ok(standing)
+    Ok(())
 }
 
 pub(crate) fn settle<E: SqlEngine>(
@@ -377,14 +387,16 @@ pub(crate) fn settle<E: SqlEngine>(
         .statements()
         .partition(|text| text.starts_with("CREATE TABLE ") && !creates(text, &keyed));
     for statement in tables {
-        engine.execute_batch(statement)?;
+        change(engine, statement, Standing::default())?;
     }
     let active = active_definition_version(engine)?;
     let before = settled(engine)?;
-    let trusted = before
-        .as_ref()
-        .is_some_and(|state| state.ddl_hash == previous.ddl_hash() && state.version == active);
-    let found = stored(engine)?;
+    let trusted = before.as_ref().is_some_and(|state| {
+        let same = state.ddl_hash == previous.ddl_hash();
+        crate::stored_keys_core::stands(state.version == active, true, same)
+    });
+    let found = engine.query(STORED, params![])?.into_iter();
+    let found = found.map(Stored::read).collect::<Result<Vec<_>, _>>()?;
     let present: BTreeSet<&str> = found.iter().map(|part| part.sql.as_str()).collect();
     let held = match repeats {
         Repeats::Refused => {
@@ -414,31 +426,34 @@ pub(crate) fn settle<E: SqlEngine>(
         })
         .collect();
     let kept: BTreeSet<String> = wanted.iter().map(|text| as_stored(text)).collect();
-    let standing = drop_stale(engine, &found, |part| {
-        kept.contains(&part.sql) && (trusted || !part.table)
-    })?;
+    let stands = |part: &Stored| Standing {
+        stated: kept.contains(&part.sql),
+        derived: part.table,
+        trusted,
+    };
+    drop_stale(engine, &found, stands)?;
     for statement in &wanted {
-        engine.execute_batch(statement)?;
+        change(engine, statement, Standing::default())?;
     }
-    for (owner, key) in key_tables(model).filter(|(_, key)| !standing.contains(key.table.as_str()))
-    {
+    for (owner, key) in key_tables(model) {
         let rows = KeyRows::new(model, owner, true)?;
-        engine.execute_batch(&format!(
+        let fill = format!(
             "{} {} WHERE {}",
             insert_prefix(key),
             rows.physical_key(key)?,
             rows.filled(key)
-        ))?;
+        );
+        let part = found
+            .iter()
+            .find(|part| part.table && part.name == key.table);
+        change(engine, &fill, part.map(stands).unwrap_or_default())?;
     }
     let state = Settled {
         version: installing.or(active),
         ddl_hash: model.ddl_hash().to_owned(),
         held,
     };
-    if before.as_ref() != Some(&state) {
-        record(engine, &state)?;
-    }
-    Ok(())
+    record(engine, before.as_ref(), &state)
 }
 
 impl<E: SqlEngine> HostStore<E> {
@@ -548,7 +563,10 @@ pub(crate) fn sharing<E: SqlEngine>(
                 .iter()
                 .map(|part| SqlValue::from(part.as_str()))
                 .collect();
-            if let Some(seen) = engine.query(&unique.place, &asked)?.pop() {
+            if let Some(seen) = engine.query(&unique.place, &asked)?.pop()
+                && let Some(SqlValue::Integer(count)) = seen.last()
+                && crate::stored_keys_core::is_shared(*count)
+            {
                 found.insert((unique.index.clone(), row.clone()), seen);
             }
         }
@@ -557,13 +575,14 @@ pub(crate) fn sharing<E: SqlEngine>(
 }
 
 fn stays_shared(before: Option<&Vec<SqlValue>>, now: &[SqlValue]) -> bool {
-    match (before.and_then(|row| row.split_last()), now.split_last()) {
-        (_, Some((SqlValue::Integer(..=1), _))) => true,
-        (Some((SqlValue::Integer(was), old)), Some((SqlValue::Integer(is), new))) => {
-            old == new && is <= was
-        }
-        _ => false,
-    }
+    let Some((SqlValue::Integer(count), values)) = now.split_last() else {
+        return false;
+    };
+    let was = match before.and_then(|row| row.split_last()) {
+        Some((SqlValue::Integer(was), old)) if old == values => Some(*was),
+        Some(_) | None => None,
+    };
+    crate::stored_keys_core::admits(was, *count)
 }
 
 pub(crate) fn refuse_new_sharing<E: SqlEngine>(

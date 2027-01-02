@@ -2435,6 +2435,46 @@
       "after": "true"
     },
     {
+      "name": "call-one-record-shared",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/stored_keys_core.rs",
+      "function": "is_shared",
+      "before": "count > 1",
+      "after": "count > 0"
+    },
+    {
+      "name": "let-sharing-grow",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/stored_keys_core.rs",
+      "function": "admits",
+      "before": "now <= count",
+      "after": "now >= count"
+    },
+    {
+      "name": "accept-a-new-sharing",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/stored_keys_core.rs",
+      "function": "admits",
+      "before": "None => false",
+      "after": "None => true"
+    },
+    {
+      "name": "trust-a-stale-key-table",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/stored_keys_core.rs",
+      "function": "stands",
+      "before": "!derived || trusted",
+      "after": "derived || trusted"
+    },
+    {
+      "name": "keep-an-unstated-rule",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/stored_keys_core.rs",
+      "function": "stands",
+      "before": "stated && ",
+      "after": "stated || "
+    },
+    {
       "name": "accept-a-moved-snapshot",
       "law": "information-flow",
       "module": "crates/norn-cell/src/engine/snapshot_core.rs",

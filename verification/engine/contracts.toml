@@ -381,6 +381,7 @@ sources = [
     "crates/norn-cell/src/store/held_records.rs",
     "crates/norn-cell/src/store/held_texts.rs",
     "crates/norn-cell/src/store/marking_changes.rs",
+    "crates/norn-cell/src/stored_keys.rs",
     "crates/norn-cell/src/system.rs",
     "crates/norn-cell/src/transparency.rs",
     "crates/norn-cell/src/write.rs",
@@ -397,6 +398,7 @@ units = [
     "crates/norn-cell/src/record_vouch.rs",
     "crates/norn-cell/src/review_subjects.rs",
     "crates/norn-cell/src/store/decision.rs",
+    "crates/norn-cell/src/stored_keys_core.rs",
     "spock:prove:tallies",
     "spock:traces",
 ]
@@ -440,6 +442,9 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 "crates/norn-cell/src/review_subjects.rs#model_is_a" = ["crates/norn-cell/src/model.rs::Model::is_a"]
 "crates/norn-cell/src/store/decision.rs#fresh" = ["crates/norn-cell/src/host.rs::VerifiedSubmission::validate"]
 "crates/norn-cell/src/store/decision.rs#replay" = ["crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
+"crates/norn-cell/src/stored_keys_core.rs#admits" = ["crates/norn-cell/src/stored_keys.rs::stays_shared"]
+"crates/norn-cell/src/stored_keys_core.rs#is_shared" = ["crates/norn-cell/src/stored_keys.rs::Unique::is_shared", "crates/norn-cell/src/stored_keys.rs::sharing"]
+"crates/norn-cell/src/stored_keys_core.rs#stands" = ["crates/norn-cell/src/stored_keys.rs::change", "crates/norn-cell/src/stored_keys.rs::record", "crates/norn-cell/src/stored_keys.rs::settle"]
 
 [layers.external]
 requires = ["durable"]
@@ -1279,6 +1284,42 @@ layer = "durable"
 unit = "crates/norn-cell/src/review_subjects.rs"
 law = "migration"
 guard = "crate::review_subjects::model_is_a"
+
+[mediation."crates/norn-cell/src/flow_run.rs::HostReader::governed_objects_by_text_key -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "classification-version"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/stored_keys.rs::Unique::is_shared -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/stored_keys_core.rs"
+law = "migration"
+guard = "crate::stored_keys_core::is_shared"
+
+[mediation."crates/norn-cell/src/stored_keys.rs::change -> execute_batch"]
+layer = "durable"
+unit = "crates/norn-cell/src/stored_keys_core.rs"
+law = "migration"
+guard = "crate::stored_keys_core::stands"
+
+[mediation."crates/norn-cell/src/stored_keys.rs::record -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/stored_keys_core.rs"
+law = "migration"
+guard = "crate::stored_keys_core::stands"
+
+[mediation."crates/norn-cell/src/stored_keys.rs::settle -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/stored_keys_core.rs"
+law = "migration"
+guard = "crate::stored_keys_core::stands"
+
+[mediation."crates/norn-cell/src/stored_keys.rs::sharing -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/stored_keys_core.rs"
+law = "strict-serializability"
+guard = "crate::stored_keys_core::is_shared"
 
 [mediation."crates/norn-cell/src/system.rs::check_marking_slot_schema -> query"]
 layer = "durable"

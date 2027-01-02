@@ -331,6 +331,13 @@
     "fresh": "result => ensures\n    result == route::<u8, ()>(None, Seq::empty(), expected as nat, current as nat),",
     "replay": "result => ensures\n    forall |expected: nat, current: nat|\n        #[trigger] route(Some((recorded@, receipt)), incoming@, expected, current) == result,"
   },
+  "crates/norn-cell/src/stored_keys_core.rs": {
+    "@specification": "1fdd058a86c48b97793f3c053506b3add8615d063a00c1a64d333f738770d064",
+    "admits": "r => ensures\n    r == admitted(was, now),",
+    "is_shared": "r => ensures\n    r == (count > 1),",
+    "proof:admitted_saves_never_share_more": "proof fn admitted_saves_never_share_more(first: i64, saves: Seq<i64>)\n        requires admitted_run(first, saves),\n        ensures current(first, saves) <= 1 || current(first, saves) <= first,\n        decreases saves.len(),",
+    "stands": "r => ensures\n    r == (stated && (derived ==> trusted)),"
+  },
   "crates/norn-cell/src/timer_hold_core.rs": {
     "@specification": "2519b4c4642d94a79b6bcf80a7b98112fd02dc0cb59f730580e614ffd3072fcb",
     "may_track": "r => ensures\n    r == (adds ==> action && !quantity),",
