@@ -10,6 +10,7 @@ use norn_cell::{
     ActionSight, HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine,
 };
 use norn_cell_wasm::{ActionMsg, call_input};
+use norn_ir::Keyed as _;
 use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
     ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, ActionRefusal,
@@ -210,7 +211,7 @@ pub(crate) fn binding_types<E: SqlEngine>(
         .into_iter()
         .flat_map(|contract| contract.bindings)
         .map(|binding| (binding.name, binding.object_type.0))
-        .collect())
+        .keyed())
 }
 
 fn verified_subject<E: SqlEngine>(

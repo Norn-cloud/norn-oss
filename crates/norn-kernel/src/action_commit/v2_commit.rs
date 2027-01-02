@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeValue;
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::claims::{ClaimDelta, ClaimRefusal};
@@ -403,7 +404,7 @@ fn reason(
     let values = values
         .into_iter()
         .map(|(key, value)| (key.to_owned(), RuntimeValue::String(value)))
-        .collect();
+        .keyed();
     RefusalReason {
         law: law.to_owned(),
         subject: subject.into(),

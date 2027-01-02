@@ -7,6 +7,7 @@ use norn_checker::property_codec::{self, PropertyCodecError};
 use norn_checker::{
     ComputedInputs, EffectiveKind, EffectiveObjectType, EffectiveProperty, effective_object_types,
 };
+use norn_ir::Keyed as _;
 use norn_ir::{
     DataQualityOutcome, InterfaceDef, InterfaceName, InvariantId, InvariantOwner, JsonValue,
     ObjectTypeDef, ObjectTypeExtension, ObjectTypeName, PropertyId, PropertyKind, PropertyTypeDef,
@@ -79,7 +80,7 @@ impl<'a> TypeCatalog<'a> {
                 types
                     .into_iter()
                     .map(|object_type| (object_type.name.as_str(), object_type))
-                    .collect(),
+                    .keyed(),
             ),
             law_artifacts: &[],
             setting_artifacts: &[],

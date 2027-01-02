@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use norn_ir::Keyed as _;
 use norn_ir::ObjectTypeName;
 use norn_ir::entitlement::Entitlement;
 
@@ -77,7 +78,7 @@ impl EntitlementCatalog {
                 action_ids.insert("norn.read".to_owned());
                 (object_type.clone(), action_ids.into_iter().collect())
             })
-            .collect();
+            .keyed();
         Self { resource_actions }
     }
 }

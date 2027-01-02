@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::v2::core::ReadPath;
 pub(crate) use norn_ir::v2::refusal::SEEN_CHANGED;
 
@@ -70,11 +71,11 @@ impl Counted {
                             let value = row.state.decides(property)?;
                             Some((property.clone(), value.clone()))
                         })
-                        .collect()
+                        .keyed()
                 });
                 (row.name.clone(), values)
             })
-            .collect()
+            .keyed()
     }
 }
 

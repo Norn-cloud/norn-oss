@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::EffectiveProperty;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::Value;
+use norn_ir::Keyed as _;
 use norn_ir::quantity_ledger::QuantityRequest;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::ReadPath;
@@ -351,11 +352,11 @@ impl Owned {
                 .iter()
                 .filter(|row| row.state.exists())
                 .map(|row| (row.name.as_str(), &row.key))
-                .collect(),
+                .keyed(),
             types: every
                 .iter()
                 .map(|row| (row.name.as_str(), &row.key.object_type))
-                .collect(),
+                .keyed(),
             pending: BTreeMap::new(),
             links: &[],
             log: view.log,

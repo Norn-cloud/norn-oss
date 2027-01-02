@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Dec;
+use norn_ir::Keyed as _;
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::LabelSet;
@@ -136,11 +137,11 @@ impl Bindings {
         let produced: BTreeMap<String, bool> = bindings
             .iter()
             .map(|binding| (binding.name.to_owned(), binding.produced))
-            .collect();
+            .keyed();
         let groups: BTreeMap<String, String> = bindings
             .iter()
             .map(|binding| (binding.name.to_owned(), binding.group.to_owned()))
-            .collect();
+            .keyed();
         let aliases = |a: &str, b: &str| {
             a == b
                 || (produced.get(a) == Some(&false)

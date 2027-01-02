@@ -12,6 +12,7 @@ use norn_checker::judged_fields::JudgedFields;
 use norn_checker::v2_ext::coverage::{Sources, sources};
 use norn_checker::v2_ext::law_flow::{self, Bindings, Writes};
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
+use norn_ir::Keyed as _;
 use norn_ir::access::{
     AccessCondition, decode_policy_declassify_rules, decode_policy_reveal_rules,
 };
@@ -975,7 +976,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 }
                 crate::cell_host::LinkMutation::Remove => None,
             })
-            .collect();
+            .keyed();
         let pending_remove: BTreeSet<(&FactKey, &String)> = self
             .links
             .iter()
@@ -1423,7 +1424,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         .markings
         .iter()
         .map(|marking| (marking.id.as_str(), marking))
-        .collect();
+        .keyed();
     let declassify: BTreeMap<String, LabelSet> = writes
         .iter()
         .chain(guards.iter().flat_map(|(_, rule, payload)| {
@@ -1437,7 +1438,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
             })
         })
         .map(|rule| (rule.clone(), LabelSet::default()))
-        .collect();
+        .keyed();
     let audit = DeclassifyGuard {
         ledger_category: (call.action.ledgered == ActionLedgerEffect::AppendEvent)
             .then_some(call.action.action_id.as_str()),
@@ -1452,7 +1453,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
             .reads
             .keys()
             .filter_map(|path| Some((path.clone(), view.path_label(catalog, path)?)))
-            .collect();
+            .keyed();
         let result = [rule.facts.admitted().program().body.result];
         let flows = ActionFlows {
             preconditions: if precondition { &result } else { &[] },

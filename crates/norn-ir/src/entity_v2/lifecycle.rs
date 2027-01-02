@@ -11,6 +11,7 @@ use super::lifecycle_meet::{
 };
 use super::object::{MEMBER_ID_PATTERN, ObjectTypeDef, PropertyId};
 use super::property::PropertyTypeDef;
+use crate::keyed::Keyed as _;
 use crate::v2::core::{CoreProgram, ReadPath};
 
 #[doc = " Id of a [`Transition`], unique within its lifecycle. Same grammar as a"]
@@ -376,7 +377,7 @@ pub fn effective_lifecycles_with_interfaces<'a>(
     machines
         .into_iter()
         .filter_map(|(property, lifecycle)| lifecycle.map(|lc| (property, lc)))
-        .collect()
+        .keyed()
 }
 
 fn visible_enum_states(

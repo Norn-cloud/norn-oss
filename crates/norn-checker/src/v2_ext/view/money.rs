@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::metric::DimensionPath;
 use norn_ir::v2::core::{BinOp, Literal, Op, RulePayloadV3};
 use norn_ir::v2::view::{AggFn, ViewIrV2, ViewPath, ViewValue, average_type};
@@ -26,7 +27,7 @@ fn fixed_currencies(view: &ViewIrV2) -> BTreeMap<ViewPath, BTreeSet<&str>> {
         .lets
         .iter()
         .map(|binding| (binding.id, &binding.op))
-        .collect();
+        .keyed();
     let mut required = BTreeSet::from([body.result]);
     for binding in body.lets.iter().rev() {
         if !required.remove(&binding.id) {
@@ -74,7 +75,7 @@ fn collect_filter_equalities(
         .lets
         .iter()
         .map(|binding| (binding.id, &binding.op))
-        .collect();
+        .keyed();
     let mut required = BTreeSet::from([body.result]);
     for binding in body.lets.iter().rev() {
         if !required.remove(&binding.id) {

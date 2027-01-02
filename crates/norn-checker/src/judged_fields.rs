@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::access::AccessCondition;
 use norn_ir::v2::review::ReviewMapping;
 use norn_ir::{AccessIr, ArtifactEnvelope, ArtifactKind, ArtifactPayload, JsonValue};
@@ -133,7 +134,7 @@ impl JudgedFields {
         let bound: BTreeMap<_, _> = bindings
             .iter()
             .filter_map(|held| text(held, "name").zip(text(held, "objectType")))
-            .collect();
+            .keyed();
         self.unread |= bound.len() != bindings.len();
         let rules: [(&str, Fields); 2] = [("unique", unique), ("noOverlap", apart)];
         for (rule, fields) in rules {

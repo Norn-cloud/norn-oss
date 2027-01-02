@@ -40,6 +40,7 @@ mod i18n_core;
 pub mod identifier_limits;
 mod integer_text;
 pub mod jdm;
+mod keyed;
 pub mod labels;
 pub mod labels_core;
 pub mod limit_profile;
@@ -130,6 +131,7 @@ pub use fact_change::{
 pub use i18n::{
     LocaleText, WidgetMessage, WidgetMessageText, WidgetText, message_id as widget_message_id,
 };
+pub use keyed::Keyed;
 pub use labels::{
     GlossaryLock, GlossaryMode, LabelCatalogRoot, LabelEntry, LabelReview, LabelTarget, PluralForms,
 };

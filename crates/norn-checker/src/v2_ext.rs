@@ -61,6 +61,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{CoreEnv, ErrorCode};
+use norn_ir::Keyed as _;
 use norn_ir::access::{
     AccessCondition, AccessRule, decode_policy_declassify_rules, decode_policy_reveal_rules,
 };
@@ -435,7 +436,7 @@ impl GovernedLaw {
             .slice
             .iter()
             .map(|entry| (entry.name.clone(), entry.object_type.as_str().to_owned()))
-            .collect();
+            .keyed();
         if let Some(on) = slice_aliases.get_mut(&trigger) {
             object_type.clone_into(on);
         }
@@ -725,7 +726,7 @@ impl World {
         let carried = objects
             .keys()
             .map(|name| (name.clone(), contracts.carried_by(name)))
-            .collect();
+            .keyed();
         let compared = compared_types(declared, &contracts, objects.keys());
         Self {
             catalog,
@@ -825,7 +826,7 @@ impl World {
                 let name = at(binding, "/name").as_str()?;
                 Some((name, at(binding, "/objectType").as_str()?))
             })
-            .collect();
+            .keyed();
         let changed: Vec<(&str, &str)> = writes
             .keys()
             .filter_map(|(binding, property)| {
@@ -1407,7 +1408,7 @@ impl World {
                     .unwrap_or_else(|| self.every.clone());
                 (path, label)
             })
-            .collect()
+            .keyed()
     }
 }
 
@@ -1532,7 +1533,7 @@ fn aliases(action: &Value) -> BTreeMap<String, String> {
                 at(entry, "/objectType").as_str()?.to_owned(),
             ))
         })
-        .collect()
+        .keyed()
 }
 
 fn approved(core: &CoreProgram, grants: &Grants) -> BTreeMap<String, LabelSet> {
@@ -1543,7 +1544,7 @@ fn approved(core: &CoreProgram, grants: &Grants) -> BTreeMap<String, LabelSet> {
                 .is_some_and(|(marking, _)| granted(grants, marking))
         })
         .map(|rule| (rule, LabelSet::default()))
-        .collect()
+        .keyed()
 }
 
 fn grants(rules: &[AccessRule]) -> Grants {
@@ -1734,7 +1735,7 @@ pub(crate) fn env(slice: &[norn_ir::SliceDeclaration]) -> CoreEnv {
 
 fn snapshot_env(names: impl Iterator<Item = String>) -> CoreEnv {
     CoreEnv {
-        aliases: names.map(|name| (name, ReadSource::Snapshot)).collect(),
+        aliases: names.map(|name| (name, ReadSource::Snapshot)).keyed(),
         budget: norn_core::fuel::V2_RULE_FUEL,
     }
 }

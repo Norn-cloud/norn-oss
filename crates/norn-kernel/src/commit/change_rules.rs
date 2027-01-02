@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::{EffectiveObjectType, EffectiveProperty};
+use norn_ir::Keyed as _;
 use norn_ir::{Lifecycle, ObjectTypeName, PropertyId};
 
 #[derive(Debug, Clone, Default)]
@@ -43,7 +44,7 @@ impl ChangeRules {
                 .lifecycles
                 .iter()
                 .map(|held| (held.lifecycle.property.clone(), held.lifecycle.clone()))
-                .collect(),
+                .keyed(),
         })
     }
 

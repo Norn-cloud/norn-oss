@@ -5,6 +5,7 @@ use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::DeclassifyGuard;
 use norn_checker::v2_ext::law_flow::{Writes, Written};
 use norn_core::{AdmittedCore, CoreEnv, Date, SettingVersion, Settings, Value, utc_day};
+use norn_ir::Keyed as _;
 use norn_ir::quantity_ledger::{
     LedgerParameterValue, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
 };
@@ -577,7 +578,7 @@ impl Admitted<'_> {
                 .reads
                 .keys()
                 .filter_map(|path| Some((path.clone(), view.path_label(catalog, path)?)))
-                .collect();
+                .keyed();
             let result = [rule.facts.admitted().program().body.result];
             let flows = ActionFlows {
                 preconditions: &result,

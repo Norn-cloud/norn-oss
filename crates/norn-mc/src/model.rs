@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use norn_core::{AdmittedCore, CheckError, CoreEnv, admit_core};
+use norn_ir::Keyed as _;
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::v2::core::{CoreProgram, ReadPath, ReadSource};
 use norn_ir::{
@@ -150,7 +151,7 @@ impl McProgram {
             aliases: aliases
                 .iter()
                 .map(|alias| ((*alias).to_owned(), ReadSource::Snapshot))
-                .collect(),
+                .keyed(),
             budget: CORE_FUEL,
         };
         let core = admit_core(program, &env).map_err(McError::Admission)?;

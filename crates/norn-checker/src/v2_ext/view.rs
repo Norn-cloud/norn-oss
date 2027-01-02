@@ -4,6 +4,7 @@ pub(super) use money::measures_in;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
@@ -304,7 +305,7 @@ impl World {
             .slice
             .iter()
             .map(|entry| (entry.name.clone(), ctx.view.from.0.clone()))
-            .collect();
+            .keyed();
         let env = norn_core::CoreEnv {
             budget: norn_core::fuel::V2_VIEW_FUEL,
             ..super::snapshot_env(aliases.keys().cloned())

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::EffectiveCatalog;
 use norn_checker::entity_scopes::{ScopedView, check_entity_reference_scopes_all};
+use norn_ir::Keyed as _;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, EntityRoot, ObjectTypeDef, ObjectTypeName, Property,
     PropertyConstraints, PropertyId, PropertyType, ResourceStatus, ScopeRef,
@@ -630,11 +631,11 @@ pub(crate) fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Resul
         .object_types()
         .filter(|d| !system.contains(d))
         .map(|d| (d.name.0.clone(), d.clone()))
-        .collect();
+        .keyed();
     let model_ifaces: BTreeMap<_, _> = model
         .interfaces()
         .map(|d| (d.name.0.clone(), d.clone()))
-        .collect();
+        .keyed();
     let expected_aggs =
         norn_kernel::action_commit::v2_exec::V2Policy::derived_aggregates_of(artifacts)
             .map_err(CellError::DefinitionReceiptInvalid)?;

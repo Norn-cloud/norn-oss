@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use norn_ir::Keyed as _;
 use norn_ir::{ActionEffectProgram, ActionRoot, ConsumptionMode, Lifecycle};
 
 use super::super::{
@@ -36,7 +37,7 @@ pub(super) fn build_approval_graph(
         .transitions
         .iter()
         .map(|t| (t.id.as_str(), t.id.as_str()))
-        .collect();
+        .keyed();
     let mut actions_per_tr: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for act in &set.actions {
         for tr_id in action_transitions_on(set, act, object_type, lc_prop) {
@@ -232,7 +233,7 @@ pub(super) fn approval_is_single_use(
         .transitions
         .iter()
         .map(|t| (t.id.as_str(), t))
-        .collect();
+        .keyed();
     let states_with_outgoing: BTreeSet<&str> = app_lc
         .transitions
         .iter()

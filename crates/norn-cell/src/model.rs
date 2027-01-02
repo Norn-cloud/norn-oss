@@ -6,6 +6,7 @@ use norn_checker::{
     ComputedInputs, EffectiveLink, EffectiveObjectType, EntityContext, EntityModel,
     effective_object_types, effective_object_types_as_saved,
 };
+use norn_ir::Keyed as _;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceName, Invariant, Lifecycle, Link,
     MarkingId, MembershipRoot, ObjectTypeDef, Property, PropertyKind, PropertyTypeDef,
@@ -632,7 +633,7 @@ fn definition_hashes<'a>(
             .iter()
             .filter(|d| hashed(d))
             .map(|d| (d.name.as_str(), d))
-            .collect();
+            .keyed();
         definitions.interfaces = (!hashed.is_empty()).then_some(hashed);
         hash_json(&definitions)
     };
@@ -766,12 +767,12 @@ impl Model {
         let ddl_hash = hash_json(&ddl_sql)?;
         let (definitions_hash, hash_without_interface_lifecycles) = definition_hashes(
             ReplayDefinitions {
-                object_types: types.iter().map(|(n, d)| (n.as_str(), d)).collect(),
+                object_types: types.iter().map(|(n, d)| (n.as_str(), d)).keyed(),
                 property_types: input
                     .property_types
                     .iter()
                     .map(|d| (d.name.as_str(), d))
-                    .collect(),
+                    .keyed(),
                 interfaces: None,
                 binding_indexes: binding_indexes.clone(),
                 law_artifacts: law_artifacts.clone(),
@@ -1055,10 +1056,8 @@ impl Model {
         if extensions.is_empty() {
             return Ok(());
         }
-        let mut targets: BTreeMap<_, _> = objects
-            .into_iter()
-            .map(|ty| (ty.name.clone(), ty))
-            .collect();
+        let mut targets: BTreeMap<_, _> =
+            objects.into_iter().map(|ty| (ty.name.clone(), ty)).keyed();
         for ext in extensions {
             let Some(target) = targets.get_mut(&ext.target) else {
                 return Err(CellError::DefinitionReceiptInvalid(format!(
@@ -1242,7 +1241,7 @@ impl Model {
                 .effective_property_markings(name)?
                 .into_iter()
                 .map(|(property, ids)| (property, ids.into_iter().collect()))
-                .collect::<BTreeMap<String, BTreeSet<String>>>();
+                .keyed();
             self.close_computed_markings(name, &mut markings)?;
             if markings
                 .iter()

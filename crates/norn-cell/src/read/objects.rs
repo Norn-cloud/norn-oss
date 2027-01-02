@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::RuntimeValue as Value;
 use norn_projections::ValueEncoding;
 use norn_projections::sqlite_ddl::{
@@ -352,7 +353,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                     .effective_property_markings(object_type)?
                     .into_keys()
                     .map(|p| (p, Vec::new()))
-                    .collect();
+                    .keyed();
                 return Ok(Some((SlotMarkings::new(empty), BTreeSet::new())));
             }
             let [header] = headers.as_slice() else {
@@ -443,7 +444,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .model
             .effective_property_markings(requested.object_type)?;
         let mut result: EffectiveMarkings =
-            declared.keys().cloned().map(|p| (p, Vec::new())).collect();
+            declared.keys().cloned().map(|p| (p, Vec::new())).keyed();
         let mut occ = BTreeSet::new();
         let mut seen = BTreeSet::new();
         for row in rows {

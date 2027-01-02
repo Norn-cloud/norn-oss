@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt;
 
 use norn_canonical::{CanonicalJsonError, HashProfile, JsonValue};
@@ -6,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::RuntimeValue;
+use crate::keyed::Keyed as _;
 
 pub const NORN_LIMITS_PROFILE_ID: &str = "norn.limits";
 
@@ -667,6 +667,6 @@ fn object<const N: usize>(entries: [(&str, JsonValue); N]) -> JsonValue {
         entries
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value))
-            .collect::<BTreeMap<_, _>>(),
+            .keyed(),
     )
 }

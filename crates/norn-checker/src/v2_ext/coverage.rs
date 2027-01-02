@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::v2::closure::Watermark;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::Value;
@@ -96,7 +97,7 @@ pub(super) fn check(
                 .slice
                 .iter()
                 .map(|s| (s.name.as_str(), s.object_type.as_str()))
-                .collect();
+                .keyed();
             let mut types: BTreeSet<_> = aliases.values().copied().collect();
             rule.program.each_op(&mut |op| {
                 let (super::Op::Read { path } | super::Op::Exists { path }) = op else {

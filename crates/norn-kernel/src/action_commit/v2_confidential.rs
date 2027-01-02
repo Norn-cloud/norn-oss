@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::Keyed as _;
 use norn_ir::posting::AccountingError;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta};
 use norn_ir::v2::closure::UnknownPolicy;
@@ -699,7 +700,7 @@ fn filtered_lineage(
     summary: &IfcSummary,
     written_keys: &BTreeSet<&FactKey>,
 ) -> (IfcSummary, Vec<FactKey>) {
-    let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
+    let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).keyed();
     let mut writes = Vec::new();
     let mut targets = Vec::new();
     for (decl_write, site) in decl.writes.iter().zip(&summary.writes) {

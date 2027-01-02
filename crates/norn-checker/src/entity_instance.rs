@@ -6,6 +6,7 @@ pub const IDENTITY_REUSE_MESSAGE: &str =
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::Keyed as _;
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, DefaultValue, InterfaceName, JsonValue, KeyName, KeySpec,
     LinkCardinality, LinkId, NamingSeriesIR, Normalization, ObjectTypeDef, ObjectTypeName,
@@ -750,7 +751,7 @@ impl EffectiveProperty {
                             );
                         (name.clone(), canonical)
                     })
-                    .collect(),
+                    .keyed(),
             );
         }
         let EffectiveKind::Base(PropertyType::Timestamp { .. }) = &self.kind else {
@@ -919,7 +920,7 @@ impl EffectiveProperty {
                     };
                     Ok((name.clone(), value))
                 })
-                .collect::<Result<_, _>>()
+                .try_keyed()
                 .map(RuntimeValue::Object),
             _ => RuntimeValue::from_ir(literal),
         }

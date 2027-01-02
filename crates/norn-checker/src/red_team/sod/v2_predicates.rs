@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv};
+use norn_ir::Keyed as _;
 use norn_ir::v2::core::{BinOp, Let, Literal, Op, ReadPath, ReadSource, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
@@ -46,7 +47,7 @@ pub(super) fn v2_refuses_binding_field_ne(
             .lets
             .iter()
             .map(|entry| (entry.id, entry))
-            .collect();
+            .keyed();
         if refuses_on_field_ne(
             &lets,
             rule.program.body.result,
@@ -89,7 +90,7 @@ pub(super) fn v2_required_enum_states(
             .lets
             .iter()
             .map(|entry| (entry.id, entry))
-            .collect();
+            .keyed();
         if let Some(states) = admitted_enum_states(
             &lets,
             rule.program.body.result,
@@ -155,7 +156,7 @@ pub(super) fn is_strictly_incrementing_int_write(
         .lets
         .iter()
         .map(|entry| (entry.id, entry))
-        .collect();
+        .keyed();
     let Some(res) = lets.get(&rule.program.body.result).copied() else {
         return false;
     };
