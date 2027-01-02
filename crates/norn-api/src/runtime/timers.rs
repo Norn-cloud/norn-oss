@@ -79,16 +79,14 @@ pub fn get_overdue_timers<E: SqlEngine>(
     if !host.audits(actor) {
         return Err(read_denied());
     }
+    drop(ChangeReader::open(&reads, actor, access)?);
     if !any_overdue(&reads, now_ms)? {
-        let _readable = ChangeReader::open(&reads, actor, access)?;
         return Ok(TimedActions {
             actions: Vec::new(),
             partial: false,
         });
     }
-    drop(reads);
-    let reads = host.reads();
-    reads.definition_read()?;
+    reads.release_store();
     let retained = retained_actions(host)?;
     let mut reader = ChangeReader::open(&reads, actor, access)?;
     let (timers, partial) = overdue(&reads, retained, now_ms, LOOKED_AT)?;

@@ -332,11 +332,13 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
                 Some((Classes::kept(row), bytes))
             })
             .collect();
-        self.keep(world, (shared, stamp), |shared, dropped| {
-            for class in kept {
-                shared.keep_class(class, dropped);
-            }
-        })?;
+        if !kept.is_empty() {
+            self.keep(world, (shared, stamp), |shared, dropped| {
+                for class in kept {
+                    shared.keep_class(class, dropped);
+                }
+            })?;
+        }
         let mut fresh = fresh.into_iter();
         known
             .into_iter()

@@ -791,22 +791,41 @@ fn lists_beside_a_save(lists: usize) -> Checked {
     issue_as_clerk(&runtime, "seen")?;
     let ask = |path: &str| asked(&runtime, path, Some(&auditor));
     let during_a_save = |path: &'static str, waiting: usize| -> Outcome<_> {
-        let saving = runtime.host().cell().map_err(refused)?;
-        let told = std::thread::scope(|scope| {
+        let host = runtime.host();
+        let saving = host.cell().map_err(refused)?;
+        let started = std::sync::Barrier::new(waiting + 1);
+        std::thread::scope(|scope| {
             let (tell, told) = std::sync::mpsc::channel();
-            let ask = &ask;
-            for _ in 0..waiting {
-                scope.spawn(move || ask(TIMERS));
-            }
-            if waiting > 0 {
-                std::thread::sleep(Duration::from_millis(500));
+            let (ask, started) = (&ask, &started);
+            let lists: Vec<_> = (0..waiting)
+                .map(|_| {
+                    scope.spawn(move || {
+                        started.wait();
+                        ask(TIMERS)
+                    })
+                })
+                .collect();
+            started.wait();
+            let since = Instant::now();
+            let at_rest = || host.waiting.load(Ordering::Acquire) > 0 && host.reads_at_rest();
+            let mut rested = waiting == 0;
+            while !rested && since.elapsed() < LONGEST {
+                std::thread::sleep(Duration::from_millis(5));
+                rested = at_rest();
             }
             scope.spawn(move || tell.send(ask(path)));
             let answer = told.recv_timeout(LONGEST);
             drop(saving);
-            answer
-        });
-        Ok(told?)
+            assert!(rested, "a list waits for a save with a read connection");
+            for list in lists {
+                let late = list.join().unwrap();
+                assert!(
+                    late.0 == 200 && late.1.contains("passes.expire"),
+                    "{late:?}"
+                );
+            }
+            Ok(answer?)
+        })
     };
     let quiet = during_a_save(TIMERS, 0)?;
     assert_eq!(quiet.0, 200, "{}", quiet.1);

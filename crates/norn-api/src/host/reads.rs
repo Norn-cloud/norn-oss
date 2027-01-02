@@ -225,6 +225,14 @@ impl<E: SqlEngine> DevHost<E> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn reads_at_rest(&self) -> bool {
+        self.readers.as_ref().is_some_and(|pool| {
+            let held = pool.connections();
+            held.queue.is_empty() && held.idle.len() == held.open
+        })
+    }
+
     pub fn close_idle_reads(&self) {
         if let Some(pool) = &self.readers {
             pool.close_idle(false);
@@ -239,6 +247,10 @@ impl<E: SqlEngine> Reads<'_, E> {
             *epoch = Some(self.host.definition_read()?);
         }
         Ok(())
+    }
+
+    pub(crate) fn release_store(&self) {
+        drop(self.lease.take());
     }
 
     fn before_lease(&self) -> Result<(), Refusal> {
