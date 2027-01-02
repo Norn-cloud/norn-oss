@@ -9,7 +9,7 @@ use norn_cell::{
 use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue, provenance::FactRef};
 use norn_kernel::action_commit::v2_exec::{
     V2Policy,
-    review::{Accepted, Finding, accept_stored, propose_stored},
+    review::{Accepted, Finding, Stopped, accept_stored, propose_stored},
 };
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionReadAuthzRequest,
@@ -225,7 +225,7 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
     )?;
     assert!(matches!(
         propose_stored(&mut cell, &catalog, &template, &auth, &pin),
-        Err(Finding::StaleEvidence)
+        Err(Stopped::Found(Finding::StaleEvidence))
     ));
     pin.version = 2;
     let proposal = propose_stored(&mut cell, &catalog, &template, &auth, &pin)
@@ -244,7 +244,7 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
             &pin,
             accepted("wrong")
         ),
-        Err(Finding::StaleEvidence)
+        Err(Stopped::Found(Finding::StaleEvidence))
     ));
     assert_eq!(before, cell.load(&key)?);
     cell.with_definitions_version(1, |cell| {
@@ -268,7 +268,7 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
             &pin,
             accepted(&token)
         ),
-        Err(Finding::Replay)
+        Err(Stopped::Found(Finding::Replay))
     ));
     let replay = propose_stored(&mut reopened, &catalog, &template, &auth, &pin)
         .map_err(|e| format!("{e:?}"))?;
@@ -302,7 +302,7 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
             &pin,
             accepted(&token)
         ),
-        Err(Finding::Replay)
+        Err(Stopped::Found(Finding::Replay))
     ));
     assert_eq!(after, reopened.load(&key)?);
     Ok(())

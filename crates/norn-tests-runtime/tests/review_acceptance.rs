@@ -2,7 +2,7 @@ use norn_cell::{InstalledDefinitionInput, Model, StoreOptions};
 use norn_ir::{RuntimeObject, RuntimeValue, provenance::FactRef};
 use norn_kernel::action_commit::v2_exec::{
     V2Policy,
-    review::{Finding, accept_stored, propose_current},
+    review::{Finding, Stopped, accept_stored, propose_current},
 };
 use norn_kernel::{
     CellCommit, CellHost, FactKey, FactMutation, FactVersion, FactWrite, LinkKey, LinkMutation,
@@ -165,7 +165,7 @@ fn an_acceptance_holds_exactly_while_what_it_shows_is_unchanged() -> ResultOf<()
                 accepted(&code),
             ) {
                 Ok(_) => true,
-                Err(Finding::StaleEvidence) => false,
+                Err(Stopped::Found(Finding::StaleEvidence)) => false,
                 Err(finding) => return Err(format!("{finding:?}").into()),
             };
             let unchanged = (

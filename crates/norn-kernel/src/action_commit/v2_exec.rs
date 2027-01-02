@@ -886,7 +886,10 @@ where
         let mut marked = BTreeSet::new();
         for (write, rule) in decl.writes.iter().zip(writes) {
             let field = (write.binding.clone(), write.property.as_str().to_owned());
-            if view.reads_unmarked(labels, rule, &at) {
+            if view
+                .reads_unmarked(labels, rule, &at)
+                .map_err(super::host_failure)?
+            {
                 unmarked.insert(field);
             } else {
                 marked.insert(field);
