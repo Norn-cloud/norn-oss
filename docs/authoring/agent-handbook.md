@@ -237,6 +237,7 @@ A caller needs one record whose `subject` is their id (`user:ada`), whose `statu
 - Once a record was saved, a new declaration needs a keeper as well, even if it names another type. A start that would leave none is refused: start with the installed definitions, or first save a record that the new ones name as a keeper.
 - Plan and install a declaration at a quiet time. Other requests can wait longer the more members and saved action calls the workspace has. Try it on a copy of a backup first.
 - The cell needs a release that reads storage version 19 from then on. An older release refuses the cell and its later backups. Make a backup right before you install the first declaration.
+- To sign one person out everywhere in a workspace, an administrator or owner sends `POST /v1/cell/sign-ins:end` with `{"person": "user:ada", "reason": "left the company"}`. Their live connections close, and every sign-in issued up to 30 seconds later is refused. The same goes for services that act for them, such as their API keys. A later sign-in works again, so end their access record too if they should stay out.
 - If nobody can get in, start the server with `--emergency-access user:ada --emergency-operator NAME --emergency-reason TEXT`. It lets one person in for eight hours and records who, by whom and why.
 
 ### Installed report pages

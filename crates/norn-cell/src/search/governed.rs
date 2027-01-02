@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::Arc;
 
+use super::analyzer::extract_trigrams;
 use super::doc_bits::{CorpusStats, DocBits};
 use super::manifest::SearchManifest;
 use super::packed::Keyed;
@@ -9,8 +10,8 @@ use super::packed_writer::filter_key;
 use super::ranking::{LoadedList, RankSegment, RankTerm, rank};
 use super::revision_core::LiveDocRef;
 use super::scoring::{
-    AuthorizedCorpus, canonical_query_terms, extract_snippet, extract_trigrams, rrf_fuse,
-    score_vectors_exact, trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
+    AuthorizedCorpus, canonical_query_terms, extract_snippet, rrf_fuse, score_vectors_exact,
+    trigram_candidates, validate_and_prepare_vector, verify_trigram_matches,
 };
 use super::segment::{
     DocMetaBlock, DocMetaEntry, FilterColBlock, StoredDocFields, StoredVectorEntry, VectorBlock,

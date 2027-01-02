@@ -9,6 +9,7 @@ pub(crate) mod scenario;
 #[cfg(all(test, feature = "native"))]
 mod set_limit;
 mod shown;
+mod sign_ins;
 mod startup;
 pub mod timers;
 
@@ -751,6 +752,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.host.open_for((person, operator, reason))
     }
 
+    pub fn end_sign_ins(
+        &self,
+        person: &str,
+        (operator, reason): (&str, &str),
+        at_secs: u64,
+    ) -> Result<norn_cell::SignInsEnded, Refusal> {
+        self.host.end_sign_ins((person, operator, reason), at_secs)
+    }
+
     pub fn admission(&self, actor: Option<&LocalActor>) -> Result<HttpResponse, Refusal> {
         let actor = actor
             .filter(|actor| actor.verified && actor.is_valid())
@@ -763,6 +773,15 @@ impl<E: SqlEngine> CellRuntime<E> {
             HttpResponse::json(200, "{}".to_owned()),
             authority,
         ))
+    }
+
+    pub fn search_changes(
+        &self,
+        followed: Option<&norn_cell::search::Followed>,
+    ) -> Result<norn_cell::search::SearchChanges, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let cell = self.host.cell()?;
+        crate::privacy::cell_disclosure::search_changes(cell.owner(), &self.scope().key(), followed)
     }
 
     pub fn project_batch(
@@ -1245,6 +1264,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == crate::object_routes::activity::ACTIVITY_PATH {
             return self.dispatch_activity(req, scope, params, actor);
+        }
+        if path == sign_ins::END_SIGN_INS_PATH {
+            return self.dispatch_end_sign_ins(req, scope, params, actor);
         }
         if path == timers::TIMERS_PATH {
             return self.dispatch_timers(req, scope, params, actor);

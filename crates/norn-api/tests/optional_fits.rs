@@ -4,7 +4,7 @@ use norn_ir::ArtifactEnvelope;
 use norn_kernel::{CellCommit, CellHost as _};
 use serde_json::{Value, json};
 
-use super::decided::{extended, text_write};
+use super::decided::{extended, moving, state_write};
 use super::presence::{Written, definitions};
 use super::{
     Asked, BTreeMap, CASE, End, FORM, FactKey, Failure, Held, LogicalTime, MARKING, UNCLEARED,
@@ -176,6 +176,9 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
         small["payload"]["objectType"]["properties"] = json!([kept]);
         documents.push(small);
     }
+    if part == Part::Status {
+        moving(&mut documents)?;
+    }
     if part == Part::Judged {
         let policy = found(&mut documents, "yard.desk.policy", "/payload/rules/1/allOf")?;
         policy.as_array_mut().ok_or("no conditions")?.push(json!({
@@ -189,18 +192,12 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
 
 fn asking(part: Part, marked: bool, alone: bool) -> Result<Vec<Value>, Failure> {
     let mut documents = types(part, marked)?;
-    if part == Part::Status {
-        found(&mut documents, CASE_ENTITY, "/payload/objectType")?["lifecycles"] = json!([{
-            "property": "label", "initial": ["held"], "terminal": ["sent"],
-            "transitions": [{"id": "send", "from": ["held"], "to": "sent"}]
-        }]);
-    }
     let instant = json!({"kind": "instant"});
     let ty = optional(&whole(1000));
     let narrow = optional(&whole(500));
     let form = found(&mut documents, LOOK, FORM)?;
     if part == Part::Status {
-        text_write(&mut form["action"], "label", "held")?;
+        state_write(&mut form["action"])?;
         return Ok(documents);
     }
     if part == Part::Guard {

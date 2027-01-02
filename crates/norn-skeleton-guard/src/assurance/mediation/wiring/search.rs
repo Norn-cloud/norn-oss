@@ -2277,6 +2277,7 @@ fn asks_the_shared_engine(file: &syn::File) -> bool {
         visibility: &VisibilitySet,
         query: &SearchQuery,
     ) -> Result<SearchResponse, SearchError> {
+        manifest.check_analyzer()?;
         let snapshot = SearchSnapshot::open(self, manifest).await?;
         let readable = snapshot.readable(visibility);
         let (response, skipped) = snapshot.answer(self, &readable, query).await?;

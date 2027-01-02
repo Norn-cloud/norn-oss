@@ -9,6 +9,7 @@ const AUTHORITY: &str = "crates/norn-api/src/runtime/disclosure.rs";
 const CACHE: &str = "crates/norn-cell-rivet/src/disclosure_cache.rs";
 const ACCESS: &str = "crates/norn-cell-rivet/src/access.rs";
 const ACTOR: &str = "crates/norn-cell-rivet/src/search_actor.rs";
+const FOLLOW: &str = "crates/norn-cell-rivet/src/search_follow.rs";
 const FIELDS: &str = "crates/norn-cell/src/search/types.rs";
 
 fn exact(file: &syn::File, name: &'static str, template: &str) -> bool {
@@ -338,6 +339,9 @@ fn binds_admission_answer(file: &syn::File) -> bool {
     if status == StatusCode::OK {
         return Admission::Open(SearchPass { authority });
     }
+    if status == StatusCode::UNAUTHORIZED {
+        return Admission::SignedOut;
+    }
     if status != StatusCode::FORBIDDEN {
         return Admission::Unanswered;
     }
@@ -364,16 +368,17 @@ fn binds_kept_disclosures(file: &syn::File) -> bool {
         let mut all = VisibilitySet::empty();
         let mut restricted = BTreeMap::new();
         for disclosure in readable.into_values() {
-            if !disclosure.restricted.is_empty() {
+            let hidden = disclosure.hidden(docs);
+            if !hidden.is_empty() {
                 restricted.insert(
                     (
                         disclosure.row.object_type.clone(),
                         disclosure.row.id.clone(),
                     ),
-                    disclosure.restricted.clone(),
+                    hidden.clone(),
                 );
             }
-            disclosure.bind(docs, &mut all);
+            disclosure.bind(docs, &hidden, &mut all);
         }
         let all = Arc::new(all);
         let whole = if restricted.is_empty() {
@@ -700,9 +705,25 @@ fn binds_exact_document_location(file: &syn::File) -> bool {
             self.version,
             indexed,
             values,
-            &self.restricted,
+            hidden,
         );
     }",
+    ) && same_method(
+        file,
+        "impl SearchDisclosure {
+    fn hidden(&self, docs: &BTreeMap<(usize, u32), StoredDocFields>) -> BTreeSet<String> {
+        docs.get(&self.location)
+            .into_iter()
+            .flat_map(|indexed| {
+                indexed
+                    .text_fields
+                    .keys()
+                    .chain(indexed.filter_fields.keys())
+            })
+            .filter(|field| self.restricted.contains(*field))
+            .cloned()
+            .collect()
+    }}",
     )
 }
 
@@ -877,6 +898,14 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
                 && ends_with(
                     block,
                     r#"{
+        let manifest = &loaded.manifest;
+        manifest.check_analyzer()?;
+        whole(manifest)?;
+        if manifest.world != norn_cell::MAIN_WORLD {
+            return Err(SearchError::InvalidSegment(
+                "unsupported search world".to_owned(),
+            ));
+        }
         let stamp = pass
             .stamp(&self.scope, &loaded.sha256)
             .ok_or_else(|| SearchError::InvalidManifest("unreadable manifest digest".to_owned()))?;
@@ -926,6 +955,62 @@ fn binds_disclosed_locations(file: &syn::File) -> bool {
         )
 }
 
+fn binds_followed_changes(file: &syn::File) -> bool {
+    imports_only(file, "Standing", &[&["crate", "home"]])
+        && same_method(
+            file,
+            r#"impl Handler<ReadSearchChanges> for CellActor {
+    async fn handle(
+        self: Arc<Self>,
+        ctx: Ctx<Self>,
+        action: ReadSearchChanges,
+    ) -> Result<SearchChanges> {
+        let standing = self.standing().await;
+        let Standing::Main(main) = standing.as_ref() else {
+            anyhow::bail!("the cell does not answer as main");
+        };
+        self.search_changes(&ctx, main, action.followed).await
+    }}"#,
+        )
+}
+
+fn binds_pass_after_following(file: &syn::File) -> bool {
+    owned_body(
+        file,
+        "impl Actor for SearchActor {
+    async fn on_fetch_response(
+        self: Arc<Self>,
+        _ctx: Ctx<Self>,
+        mut req: Request,
+    ) -> Result<ActorHttpResponse> {}
+}",
+    )
+    .is_some_and(|block| {
+        ends_with(
+            block,
+            r#"{
+        if let Err(behind) = self.turns.caught_up(&self.service).await {
+            let (code, message) = match behind {
+                Behind::StillCatchingUp => ("search.catching_up", CATCHING_UP),
+                Behind::Failed => (
+                    "search.index_unavailable",
+                    "the search index can't be brought up to date; an operator finds the reason in the log",
+                ),
+            };
+            return Ok(json_refusal_rivet_response(503, code, message).into());
+        }
+        let pass = match crate::access::search_pass(&self.service.scope, req.headers()).await {
+            Ok(pass) => pass,
+            Err(refused) => return Ok((*refused).into()),
+        };
+        let answer = self.service.handle_http(req, pass).await;
+        self.turns.merge_later(&self.service);
+        Ok(answer.into())
+    }"#,
+        )
+    })
+}
+
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     if !binds_projection_batch(&parse(root, RUNTIME)?) {
         fail(
@@ -951,6 +1036,20 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             findings,
             "actor kept disclosures",
             "keep only facts that hold for every query, and read them only under the same known authority",
+        );
+    }
+    if !binds_followed_changes(&parse(root, FOLLOW)?) {
+        fail(
+            findings,
+            "cell search changes",
+            "hand changes to the search index only while the cell stands as main",
+        );
+    }
+    if !binds_pass_after_following(&parse(root, ACTOR)?) {
+        fail(
+            findings,
+            "actor search admission",
+            "read the caller's authority after the index has caught up, and answer under that authority",
         );
     }
     if !binds_disclosed_record(&parse(root, ACCESS)?) {
@@ -982,8 +1081,9 @@ mod tests {
     use super::super::parsed;
     use super::{
         binds_admission, binds_admission_answer, binds_authority_digest, binds_disclosed_locations,
-        binds_disclosed_record, binds_fields, binds_kept_disclosures, binds_kept_size,
-        binds_projection_batch, binds_projection_request, binds_reuse,
+        binds_disclosed_record, binds_fields, binds_followed_changes, binds_kept_disclosures,
+        binds_kept_size, binds_pass_after_following, binds_projection_batch,
+        binds_projection_request, binds_reuse,
     };
 
     fn rejects(source: &str, check: fn(&syn::File) -> bool, changes: &[(&str, &str)]) {
@@ -1118,13 +1218,13 @@ mod tests {
                     "return Arc::clone(&self.whole)",
                     "return Arc::clone(&self.all)",
                 ),
-                ("disclosure.bind(docs, &mut all);", ""),
+                ("disclosure.bind(docs, &hidden, &mut all);", ""),
                 (
                     "        Arc::clone(&self.whole)\n    }\n\n    pub(crate) fn visible",
                     "        Arc::clone(&self.all)\n    }\n\n    pub(crate) fn visible",
                 ),
                 ("whole.revoke_doc(ty, id);", ""),
-                ("!disclosure.restricted.is_empty()", "false"),
+                ("!hidden.is_empty()", "false"),
                 ("authority: self.authority,", "authority: None,"),
                 ("digest_of(manifest_sha256)?", "digest_of(other)?"),
                 ("named.next().is_none()", "true"),
@@ -1154,6 +1254,10 @@ mod tests {
                     "headers.clone();\n    let Ok(response)",
                 ),
                 ("status == StatusCode::OK", "true"),
+                (
+                    "return Admission::SignedOut;",
+                    "return Admission::Open(SearchPass { authority });",
+                ),
             ],
         );
         let source =
@@ -1168,6 +1272,47 @@ mod tests {
                 ("bytes > self.max_bytes", "false"),
                 ("bytes.saturating_add(ENTRY_BYTES)", "bytes"),
                 ("total > self.max_bytes", "false"),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_index_follows_only_main_and_answers_under_the_latest_admission() {
+        rejects(
+            include_str!("../../../../../../crates/norn-cell-rivet/src/search_follow.rs"),
+            binds_followed_changes,
+            &[
+                (
+                    "Standing::Main(main) = standing",
+                    "Standing::Preview(main) = standing",
+                ),
+                (
+                    "anyhow::bail!(\"the cell does not answer as main\");",
+                    "return Ok(SearchChanges::default());",
+                ),
+                (
+                    "&ctx, main, action.followed",
+                    "&ctx, other, action.followed",
+                ),
+                ("use crate::home::Standing;", "use crate::other::Standing;"),
+            ],
+        );
+        rejects(
+            include_str!("../../../../../../crates/norn-cell-rivet/src/search_actor.rs"),
+            binds_pass_after_following,
+            &[
+                (
+                    "self.turns.caught_up(&self.service).await",
+                    "Ok::<(), Behind>(())",
+                ),
+                (
+                    "crate::access::search_pass(&self.service.scope, req.headers()).await",
+                    "Ok(pass)",
+                ),
+                (
+                    "Err(refused) => return Ok((*refused).into()),\n        };\n        let answer",
+                    "Err(_) => pass,\n        };\n        let answer",
+                ),
             ],
         );
     }
@@ -1239,7 +1384,12 @@ mod tests {
                 ("now != before", "false"),
                 ("(None, _) => known = false", "(None, _) => {}"),
                 ("agreed.filter(|_| known)", "agreed"),
-                ("&self.restricted,", "&BTreeSet::new(),"),
+                ("self.restricted.contains(*field)", "false"),
+                (
+                    ".chain(indexed.filter_fields.keys())",
+                    ".chain(std::iter::empty())",
+                ),
+                ("            hidden,\n", "            &BTreeSet::new(),\n"),
             ],
         );
     }
@@ -1369,6 +1519,8 @@ mod tests {
                 ("impl SearchActorService {", "struct Other; impl Other {"),
                 (".saturating_add(records.size())", ""),
                 ("self.disclosures.get(stamp)", "self.disclosures.get(other)"),
+                ("        manifest.check_analyzer()?;\n", ""),
+                ("        whole(manifest)?;\n", ""),
                 (
                     "SealedSegment, SearchSnapshot, SegmentHost};",
                     "SealedSegment, Loose as SearchSnapshot, SegmentHost};",

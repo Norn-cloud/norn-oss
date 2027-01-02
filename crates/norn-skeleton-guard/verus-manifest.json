@@ -1,10 +1,15 @@
 {
   "_comment": "Authoritative 1-to-1 manifest of all inline Verus proof modules verified by nightly (verus-proofs) and enforced by norn-skeleton-guard (verus-manifest).",
   "modules": [
+    "crates/norn-api/src/auth_lease_core.rs",
+    "crates/norn-api/src/live/budget_core.rs",
+    "crates/norn-api/src/live/frames_core.rs",
     "crates/norn-api/src/pack_registry/eviction.rs",
     "crates/norn-api/src/privacy/projection_core.rs",
     "crates/norn-api/src/privacy/read_binding.rs",
     "crates/norn-api/src/privacy/row_visibility.rs",
+    "crates/norn-api/src/wire_order_core.rs",
+    "crates/norn-api/src/ws_frame_core.rs",
     "crates/norn-authz/src/permission_core.rs",
     "crates/norn-authz/src/scope_core.rs",
     "crates/norn-cell-rivet/src/blob_upload_core.rs",
@@ -55,6 +60,7 @@
     "crates/norn-kernel/src/action_commit/v2_claims_core.rs",
     "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs",
     "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
+    "crates/norn-kernel/src/commit/change_core.rs",
     "crates/norn-kernel/src/commit/overlay_core.rs",
     "crates/norn-kernel/src/commit/ownership_core.rs",
     "crates/norn-kernel/src/commit_versions.rs",

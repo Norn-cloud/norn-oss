@@ -778,10 +778,30 @@ impl<'a, 'r> State<'a, 'r> {
                 if check_interfaces && !object.interfaces.is_empty() {
                     self.check_interface_contracts(idx, &object, &properties, &links);
                 }
+                if check_interfaces {
+                    self.check_lifecycle_states(idx, &object);
+                }
                 out.insert(idx, (object, links));
             }
         }
         out
+    }
+
+    fn check_lifecycle_states(&mut self, idx: usize, object: &EffectiveObjectType) {
+        for property in &object.unresolved_lifecycles {
+            self.out.push(error(
+                crate::lifecycles::codes::PROPERTY_NOT_ENUM,
+                format!(
+                    "the states of '{}' on '{}' cannot be resolved: declare it as an enum that rules write, on the type and on every interface that states its lifecycle, and give inherited lifecycles a common initial state",
+                    property.as_str(),
+                    object.name.as_str()
+                ),
+                span_at(
+                    &pointer(self.roots.object_types, &idx.to_string()),
+                    &["name"],
+                ),
+            ));
+        }
     }
 
     fn marking_contracts(&self) -> MarkingContracts {
@@ -855,7 +875,13 @@ impl<'a, 'r> State<'a, 'r> {
                 }
             }
         }
-        let (properties, referenced) = self.effective_properties(&props_by_id, &carried);
+        let (mut properties, referenced) = self.effective_properties(&props_by_id, &carried);
+        let create_only = self.create_only_properties(&lineage_defs);
+        for property in &mut properties {
+            if create_only.contains(&property.id) {
+                property.restrict_to_creation();
+            }
+        }
         let keys: Vec<EffectiveKey> = lineage_defs
             .iter()
             .flat_map(|o| o.identity.iter().map(|k| EffectiveKey::new(&o.name, k)))
@@ -867,22 +893,7 @@ impl<'a, 'r> State<'a, 'r> {
             .filter(|c| seen_col.insert(c.id.as_str().to_owned()))
             .cloned()
             .collect();
-        let mut seen_lc = BTreeSet::new();
-        let mut lifecycles = Vec::new();
-        for owner in &lineage_defs {
-            for lc in &owner.lifecycles {
-                if seen_lc.insert(lc.property.as_str()) {
-                    let states = props_by_id
-                        .get(&lc.property)
-                        .and_then(|p| self.enum_values(&p.property_type))
-                        .unwrap_or_default();
-                    lifecycles.push(EffectiveLifecycle {
-                        states,
-                        lifecycle: lc.clone(),
-                    });
-                }
-            }
-        }
+        let (lifecycles, unresolved_lifecycles) = self.lifecycles_of(&def.name, &props_by_id);
         let has_links = lineage_defs.iter().any(|o| !o.links.is_empty())
             || lineage.iter().any(|n| {
                 self.extensions
@@ -903,8 +914,68 @@ impl<'a, 'r> State<'a, 'r> {
                 has_iface_invariants || lineage_defs.iter().any(|o| !o.invariants.is_empty()),
             ),
             lifecycles,
+            unresolved_lifecycles,
+            append_only: lineage_defs.iter().any(|owner| owner.immutable),
         };
         (object, props_by_id)
+    }
+
+    fn create_only_properties(&self, lineage: &[&'a ObjectTypeDef]) -> BTreeSet<&'a PropertyId> {
+        let extended = lineage
+            .iter()
+            .filter_map(|owner| self.extensions.get(&owner.name))
+            .flatten()
+            .flat_map(|extension| &extension.properties);
+        lineage
+            .iter()
+            .flat_map(|owner| &owner.properties)
+            .chain(extended)
+            .filter(|property| property.immutable_after_create.is_create_only())
+            .map(|property| &property.id)
+            .collect()
+    }
+
+    fn lifecycles_of(
+        &self,
+        name: &ObjectTypeName,
+        properties: &Properties<'a>,
+    ) -> (Vec<EffectiveLifecycle>, BTreeSet<PropertyId>) {
+        let lookup = |name: &str| {
+            self.types
+                .get(&ObjectTypeName(name.to_owned()))
+                .map(|entry| entry.def)
+        };
+        let interfaces = |name: &str| {
+            self.interfaces
+                .get(&InterfaceName(name.to_owned()))
+                .map(|entry| entry.def)
+        };
+        let extensions: Vec<&ObjectTypeExtension> =
+            self.extensions.values().flatten().copied().collect();
+        let resolved = norn_ir::effective_lifecycles_with_interfaces(
+            &lookup,
+            &interfaces,
+            self.context.catalog,
+            &extensions,
+            name.as_str(),
+        );
+        let mut unresolved = norn_ir::declared_lifecycle_properties_with_interfaces(
+            &lookup,
+            &interfaces,
+            name.as_str(),
+        );
+        unresolved.retain(|property| !resolved.contains_key(property));
+        let lifecycles = resolved
+            .into_values()
+            .map(|lifecycle| EffectiveLifecycle {
+                states: properties
+                    .get(&lifecycle.property)
+                    .and_then(|property| self.enum_values(&property.property_type))
+                    .unwrap_or_default(),
+                lifecycle,
+            })
+            .collect();
+        (lifecycles, unresolved)
     }
 
     fn effective_properties(

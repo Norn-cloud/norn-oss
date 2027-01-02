@@ -22,6 +22,7 @@ use super::super::types::{
     CONFIDENTIAL_REFUSED_EFFECT,
 };
 use super::super::v2_commit::V2Admitted;
+use super::change::{STORE_REFUSED, is_change_code, is_store_change, rules_of, store_refusal};
 use super::effects::Clauses;
 use super::lineage;
 use super::resolve::{Caller, PendingRepeat, VacantSlot, after_refused_refusal};
@@ -34,8 +35,6 @@ pub(super) enum OutcomeClearance {
     Cleared,
     Uncleared,
 }
-
-const STORE_REFUSED: &str = "commit.refused";
 
 #[derive(Clone, Copy)]
 pub(super) struct Opening<'a> {
@@ -187,7 +186,7 @@ fn has_owned_rows_decl(raw: &JsonValue) -> bool {
 pub(super) fn check_runtime_effects<X>(
     (decl, raw): (&ActionDecl, &JsonValue),
     clauses: &Clauses,
-    policy: &V2Policy,
+    (catalog, policy): (&TypeCatalog<'_>, &V2Policy),
     labels: &LabelCatalog,
     l_out: &LabelSet,
     (has_series, types, owned_rows): (bool, &BTreeMap<&str, &ObjectTypeName>, &[Bound]),
@@ -231,12 +230,9 @@ pub(super) fn check_runtime_effects<X>(
         if !labels.flows_to(l_out, &sink) {
             return deny("confidentialOutcome cannot write a property below outcome markings");
         }
-        let is_lifecycle = policy
-            .lifecycles
-            .get(*ty)
-            .into_iter()
-            .flatten()
-            .any(|lc| lc.property == write.property.as_str());
+        let is_lifecycle = rules_of(catalog, ty)?
+            .lifecycle(write.property.as_str())
+            .is_some();
         if is_lifecycle && !row_covers(ty) {
             return deny("confidentialOutcome cannot transition lifecycle on an unmarked object");
         }
@@ -289,6 +285,18 @@ pub(super) fn check_alias_write_conflicts<X>(
     Ok(())
 }
 
+fn recorded_refusal<X>(code: &str, refusals: &[RefusalDecl]) -> Refused<X> {
+    let decl = refusals.iter().find(|refusal| refusal.code == code);
+    let category = decl.map_or(RefusalCategory::Precondition, |refusal| refusal.category);
+    let authored = decl.and_then(|refusal| refusal.message.as_deref());
+    let refusal = Refusal::new(code, category, "the recorded confidential call was refused")
+        .with_authored_message(authored);
+    ActionRefusal::V2Domain {
+        category,
+        refusal: Box::new(refusal),
+    }
+}
+
 fn replay_for_caller<X>(
     outcome: ActionOutcome,
     clearance: OutcomeClearance,
@@ -310,22 +318,7 @@ fn replay_for_caller<X>(
                 reason: "the recorded confidential call was refused".to_owned(),
             }),
             "object.not_found" => Err(ActionRefusal::TargetNotFound),
-            other => {
-                let decl = refusals.iter().find(|refusal| refusal.code == other);
-                let category =
-                    decl.map_or(RefusalCategory::Precondition, |refusal| refusal.category);
-                let authored = decl.and_then(|refusal| refusal.message.as_deref());
-                let refusal = Refusal::new(
-                    other,
-                    category,
-                    "the recorded confidential call was refused",
-                )
-                .with_authored_message(authored);
-                Err(ActionRefusal::V2Domain {
-                    category,
-                    refusal: Box::new(refusal),
-                })
-            }
+            other => Err(recorded_refusal(other, refusals)),
         };
     }
     Ok(outcome)
@@ -378,7 +371,12 @@ pub(super) fn confidential_refusal_code<X>(error: &Refused<X>) -> Option<&str> {
         ActionRefusal::TargetNotFound => Some("object.not_found"),
         ActionRefusal::V2Refused { .. } => Some("v2.refused"),
         ActionRefusal::InvalidInput { .. } => Some("action.invalid_input"),
-        ActionRefusal::Decision(DecisionRefusal::InvalidOutput { .. }) => Some(STORE_REFUSED),
+        ActionRefusal::Decision(
+            DecisionRefusal::InvalidOutput { .. }
+            | DecisionRefusal::ImmutableObject { .. }
+            | DecisionRefusal::ImmutableStateWrite { .. }
+            | DecisionRefusal::CreateOnlyField { .. },
+        ) => Some(STORE_REFUSED),
         ActionRefusal::MissingScope { .. }
         | ActionRefusal::UnsupportedEffect { .. }
         | ActionRefusal::SliceObjectMissing { .. }
@@ -387,7 +385,31 @@ pub(super) fn confidential_refusal_code<X>(error: &Refused<X>) -> Option<&str> {
         | ActionRefusal::ApprovedIntentChanged
         | ActionRefusal::IdempotencyConflict { .. }
         | ActionRefusal::ReceiptRefused { .. }
-        | ActionRefusal::Decision(_) => None,
+        | ActionRefusal::Decision(
+            DecisionRefusal::IdentityReuse
+            | DecisionRefusal::ClassifiedLinkMutation
+            | DecisionRefusal::IdentityCollision { .. }
+            | DecisionRefusal::AtomicBoundary { .. }
+            | DecisionRefusal::AtomicDeliveryBoundary { .. }
+            | DecisionRefusal::ReadOnlyWorld
+            | DecisionRefusal::PerformOutsideMain { .. }
+            | DecisionRefusal::EnvelopeExceeded { .. }
+            | DecisionRefusal::IdentifierTooLong { .. }
+            | DecisionRefusal::TurnEnvelopeExceeded { .. }
+            | DecisionRefusal::UnknownType { .. }
+            | DecisionRefusal::ObjectMissing { .. }
+            | DecisionRefusal::ObjectExists { .. }
+            | DecisionRefusal::LifecyclePropertySet { .. }
+            | DecisionRefusal::Stale { .. }
+            | DecisionRefusal::Conflict { .. }
+            | DecisionRefusal::NotPending { .. }
+            | DecisionRefusal::AccountingPosting { .. }
+            | DecisionRefusal::InvariantViolation { .. }
+            | DecisionRefusal::InvariantBudgetExceeded { .. }
+            | DecisionRefusal::TraversalLimitExceeded { .. }
+            | DecisionRefusal::Overflow
+            | DecisionRefusal::Host(_),
+        ) => None,
     }
 }
 
@@ -446,6 +468,8 @@ fn refuses_for_good<H: CellHost + ?Sized>(host: &H, error: &CommitError<H::Error
         | CommitError::ClassifiedLinkMutation
         | CommitError::IdentityCollision { .. }
         | CommitError::ImmutableObject { .. }
+        | CommitError::ImmutableStateWrite { .. }
+        | CommitError::CreateOnlyField { .. }
         | CommitError::AtomicBoundary { .. }
         | CommitError::AtomicDeliveryBoundary { .. }
         | CommitError::OwnedRowsProtected { .. }
@@ -485,7 +509,7 @@ where
     H::Input: From<JsonObject>,
 {
     let for_good = refuses_for_good(&*at.0, &error);
-    let error = ActionRefusal::Decision(DecisionRefusal::from_commit(error));
+    let error = store_refusal(error);
     if !for_good {
         return Err(error);
     }
@@ -523,7 +547,11 @@ where
         }
         Settled::Committed(_) => {
             caller.opening.authorizer.tells_refused_outcome();
-            Err(error)
+            if is_change_code(code) || is_store_change(&error) {
+                Err(recorded_refusal(code, caller.refusals))
+            } else {
+                Err(error)
+            }
         }
     }
 }

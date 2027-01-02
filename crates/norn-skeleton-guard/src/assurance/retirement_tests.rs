@@ -591,7 +591,7 @@ fn the_snapshots_shrink_only_with_a_record() -> Result<(), String> {
 
 #[test]
 fn an_actor_trait_keeps_its_name() -> Result<(), String> {
-    for name in ["Actor", "Handler"] {
+    for (name, used) in [("Actor", "Actor"), ("Handler", "Handler<Wake>")] {
         for (import, accepted) in [
             (format!("use rivetkit::{name};"), true),
             (format!("use rivetkit::{name} as _;"), true),
@@ -610,7 +610,7 @@ fn an_actor_trait_keeps_its_name() -> Result<(), String> {
             let found = surfaces::actor_file("actors", &file, &mut Inventory::default());
             assert_eq!(found.is_ok(), accepted, "{import}");
         }
-        let inner = format!("mod inner {{ impl {name} for Moved {{ fn create() {{}} }} }}");
+        let inner = format!("mod inner {{ impl {used} for Moved {{ fn create() {{}} }} }}");
         let file = syn::parse_file(&inner).map_err(|error| error.to_string())?;
         let mut inventory = Inventory::default();
         surfaces::actor_file("actors", &file, &mut inventory)?;

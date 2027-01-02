@@ -610,6 +610,31 @@ impl MarkedObjects {
     }
 }
 
+fn definition_hashes<'a>(
+    mut definitions: ReplayDefinitions<'a>,
+    interfaces: &'a [InterfaceDef],
+) -> Result<(String, Option<String>), CellError> {
+    let inherits = interfaces.iter().any(|d| !d.extends.is_empty());
+    let mut hash_over = |hashed: &dyn Fn(&InterfaceDef) -> bool| {
+        let hashed: BTreeMap<_, _> = interfaces
+            .iter()
+            .filter(|d| hashed(d))
+            .map(|d| (d.name.as_str(), d))
+            .collect();
+        definitions.interfaces = (!hashed.is_empty()).then_some(hashed);
+        hash_json(&definitions)
+    };
+    let current = hash_over(&|d| inherits || !d.invariants.is_empty() || !d.lifecycles.is_empty())?;
+    let differs = !inherits
+        && interfaces
+            .iter()
+            .any(|d| d.invariants.is_empty() && !d.lifecycles.is_empty());
+    let without_lifecycles = differs
+        .then(|| hash_over(&|d| !d.invariants.is_empty()))
+        .transpose()?;
+    Ok((current, without_lifecycles))
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct CompiledSource(Arc<str>);
 
@@ -647,6 +672,7 @@ struct ModelInner {
     ddl_sql: String,
     ddl_hash: String,
     definitions_hash: String,
+    hash_without_interface_lifecycles: Option<String>,
     law_artifacts: Arc<[ArtifactEnvelope]>,
     setting_artifacts: Arc<[ArtifactEnvelope]>,
     membership: Option<MembershipRoot>,
@@ -726,25 +752,22 @@ impl Model {
         append_binding_indexes(&mut logical, &chains, &binding_indexes)?;
         let ddl_sql = logical.to_sql();
         let ddl_hash = hash_json(&ddl_sql)?;
-        let has_iface_inherit = interfaces.iter().any(|d| !d.extends.is_empty());
-        let inv_ifaces: BTreeMap<_, _> = interfaces
-            .iter()
-            .filter(|d| has_iface_inherit || !d.invariants.is_empty())
-            .map(|d| (d.name.as_str(), d))
-            .collect();
-        let definitions_hash = hash_json(&ReplayDefinitions {
-            object_types: types.iter().map(|(n, d)| (n.as_str(), d)).collect(),
-            property_types: input
-                .property_types
-                .iter()
-                .map(|d| (d.name.as_str(), d))
-                .collect(),
-            interfaces: (!inv_ifaces.is_empty()).then_some(inv_ifaces),
-            binding_indexes: binding_indexes.clone(),
-            law_artifacts: law_artifacts.clone(),
-            setting_artifacts: setting_artifacts.clone(),
-            membership,
-        })?;
+        let (definitions_hash, hash_without_interface_lifecycles) = definition_hashes(
+            ReplayDefinitions {
+                object_types: types.iter().map(|(n, d)| (n.as_str(), d)).collect(),
+                property_types: input
+                    .property_types
+                    .iter()
+                    .map(|d| (d.name.as_str(), d))
+                    .collect(),
+                interfaces: None,
+                binding_indexes: binding_indexes.clone(),
+                law_artifacts: law_artifacts.clone(),
+                setting_artifacts: setting_artifacts.clone(),
+                membership,
+            },
+            interfaces,
+        )?;
         let MarkedObjects {
             objects: effective_objects,
             links: effective_links,
@@ -775,6 +798,7 @@ impl Model {
                 ddl_sql,
                 ddl_hash,
                 definitions_hash,
+                hash_without_interface_lifecycles,
                 law_artifacts,
                 setting_artifacts,
                 membership: membership.cloned(),
@@ -1162,7 +1186,8 @@ impl Model {
             &self.definitions_snapshot(),
             &StatedMarkings::as_saved(),
             false,
-        )?;
+        )?
+        .recorded_as(self.model_hash())?;
         Ok(self.inner.as_saved.get_or_init(|| model))
     }
 
@@ -1322,8 +1347,27 @@ impl Model {
 
     pub(crate) fn from_initial_snapshot(
         snapshot: &ModelDefinitionSnapshot,
+        recorded: &str,
     ) -> Result<Self, CellError> {
-        Self::build_snapshot(snapshot, &StatedMarkings::default(), false)
+        Self::build_snapshot(snapshot, &StatedMarkings::default(), false)?.recorded_as(recorded)
+    }
+
+    pub(crate) fn hash_without_interface_lifecycles(&self) -> Option<&str> {
+        self.inner.hash_without_interface_lifecycles.as_deref()
+    }
+
+    pub fn recorded_as(self, recorded: &str) -> Result<Self, CellError> {
+        if self.model_hash() == recorded
+            || self.hash_without_interface_lifecycles() != Some(recorded)
+        {
+            return Ok(self);
+        }
+        let mut model =
+            Self::build_snapshot(&self.definitions_snapshot(), self.stated_markings(), false)?;
+        if let Some(inner) = Arc::get_mut(&mut model.inner) {
+            recorded.clone_into(&mut inner.definitions_hash);
+        }
+        Ok(model)
     }
 
     pub(crate) fn from_retained_install(
@@ -1336,7 +1380,8 @@ impl Model {
             ));
         }
         let stated = StatedMarkings::of_installed(&install.installed)?;
-        Self::build_snapshot(&install.model, &stated, false)
+        Self::build_snapshot(&install.model, &stated, false)?
+            .recorded_as(&install.installed.model_hash)
     }
 
     pub(crate) fn marked_as_installed(
@@ -1345,7 +1390,10 @@ impl Model {
     ) -> Result<Option<Self>, CellError> {
         let stated = StatedMarkings::of_installed(active)?;
         (self.inner.stated_markings != stated)
-            .then(|| Self::build_snapshot(&self.definitions_snapshot(), &stated, false))
+            .then(|| {
+                Self::build_snapshot(&self.definitions_snapshot(), &stated, false)?
+                    .recorded_as(self.model_hash())
+            })
             .transpose()
     }
 
@@ -1450,17 +1498,13 @@ impl Model {
         object_type: &str,
         property: &str,
     ) -> Result<Option<&Lifecycle>, CellError> {
-        for name in self.chain(object_type)?.iter().rev() {
-            if let Some(l) = self
-                .def(name)?
-                .lifecycles
-                .iter()
-                .find(|l| l.property.as_str() == property)
-            {
-                return Ok(Some(l));
-            }
-        }
-        Ok(None)
+        self.def(object_type)?;
+        let object = self.inner.effective_objects.get(object_type);
+        Ok(object
+            .into_iter()
+            .flat_map(|object| &object.lifecycles)
+            .map(|held| &held.lifecycle)
+            .find(|lifecycle| lifecycle.property.as_str() == property))
     }
 
     pub(crate) fn canonicalize_object_value(

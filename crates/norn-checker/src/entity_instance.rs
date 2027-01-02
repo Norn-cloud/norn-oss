@@ -46,6 +46,8 @@ pub struct EffectiveObjectType {
     pub markings: Vec<norn_ir::MarkingId>,
     pub referenced_property_types: BTreeSet<PropertyTypeName>,
     pub lifecycles: Vec<EffectiveLifecycle>,
+    pub unresolved_lifecycles: BTreeSet<PropertyId>,
+    pub append_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +147,12 @@ impl EffectiveObjectType {
                 })
                 .collect(),
             lifecycles: Vec::new(),
+            unresolved_lifecycles: def
+                .lifecycles
+                .iter()
+                .map(|lifecycle| lifecycle.property.clone())
+                .collect(),
+            append_only: def.immutable,
         })
     }
 
@@ -220,6 +228,10 @@ pub struct EffectiveProperty {
 }
 
 impl EffectiveProperty {
+    pub(crate) const fn restrict_to_creation(&mut self) {
+        self.post_create = PostCreateMutability::Immutable;
+    }
+
     pub(crate) fn set_computed_inputs(&mut self, value: ComputedInputs) {
         if let PropertyKind::Computed { inputs } = &mut self.property_kind {
             *inputs = value;

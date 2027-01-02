@@ -13,7 +13,7 @@ use crate::decision_commit::TypeCatalog;
 
 use super::super::receipt::{ActionReferenceReads, ActionWriteLineage};
 use super::super::types::ACTION_CALL_TYPE;
-use super::super::v2_labels::Traced;
+use super::super::v2_labels::{Traced, WHOLE_ROW};
 use super::Bound;
 use super::rules::{LinkLog, Rule, Snapshot, V2Policy};
 
@@ -67,7 +67,7 @@ fn operands(
     let mut by_row: BTreeMap<(FactKey, FactVersion), BTreeSet<String>> = BTreeMap::new();
     for path in found
         .into_iter()
-        .filter(|path| !path.property.as_str().is_empty())
+        .filter(|path| !matches!(path.property.as_str(), "" | WHOLE_ROW))
     {
         if let Some((key, version)) = rows.get(path) {
             by_row
