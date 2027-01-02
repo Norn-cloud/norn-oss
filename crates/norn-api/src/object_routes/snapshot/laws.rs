@@ -54,12 +54,6 @@ enum Between {
     Written,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Start {
-    Here,
-    Told,
-}
-
 #[hegel::test(crate::hegel_cases(100))]
 fn a_change_without_a_commit_ends_a_hosted_read_and_nothing_else_does(tc: TestCase) {
     let native = NativeEngine::open_in_memory().expect("open");
@@ -90,20 +84,15 @@ fn a_change_without_a_commit_ends_a_hosted_read_and_nothing_else_does(tc: TestCa
             ])
         };
         let (between, during) = (tc.draw(anything()), tc.draw(anything()));
-        let from = tc.draw(gs::sampled_from(vec![Start::Here, Start::Told]));
-        if from == Start::Told {
-            start = start.map(|start| Version::told_by(start.told()));
-        }
         happens(&engine, between);
         states.truncate(1);
         let last = states.pop();
         let answer = read(&mut start, &mut states, during);
-        let moved = between == Between::Written && from == Start::Here;
-        let ends = moved || during == Between::Written;
+        let ends = [between, during].contains(&Between::Written);
         assert_eq!(
             answer.err().map(|refusal| refusal.code),
             ends.then(|| snapshot_moved().code),
-            "{between:?} {during:?} {from:?}"
+            "{between:?} {during:?}"
         );
         assert_eq!(
             states.first() != last.as_ref(),

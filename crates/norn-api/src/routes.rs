@@ -213,15 +213,16 @@ pub fn object_counts<E: SqlEngine>(
     access: &dyn ObjectAccess,
     bound: usize,
 ) -> BTreeMap<String, NornQueryTotal> {
-    let types: Vec<String> = match host.cell() {
-        Ok(cell) => cell
-            .owner()
-            .read()
+    let reads = host.reads();
+    let types = reads.with_store(|store| {
+        Ok(store
             .model()
             .object_types()
             .map(|object| object.name.as_str().to_owned())
-            .collect(),
-        Err(_unavailable) => return BTreeMap::new(),
+            .collect::<Vec<_>>())
+    });
+    let Ok(types) = types else {
+        return BTreeMap::new();
     };
     let first_page = ObjectQueryParams {
         limit: Some("1".into()),
@@ -232,7 +233,7 @@ pub fn object_counts<E: SqlEngine>(
         .into_iter()
         .filter_map(|object_type| {
             let page = get_object_query_within(
-                host,
+                &reads,
                 (scope, actor),
                 &object_type,
                 &first_page,

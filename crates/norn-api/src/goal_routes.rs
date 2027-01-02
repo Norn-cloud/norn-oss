@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::host::DevHost;
+use crate::host::{DevHost, Reads};
 use crate::object_routes::{ObjectAccess, snapshot_moved};
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
@@ -71,7 +71,7 @@ fn refused(reason: &str) -> Refusal {
 }
 
 fn read<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     caller: (&ScopeQuery, Option<&str>),
     goal: &GoalIr,
     view_id: &str,
@@ -107,7 +107,7 @@ fn read<E: SqlEngine>(
 }
 
 fn read_all<'a, E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     caller: (&ScopeQuery, Option<&str>),
     goal: &'a GoalIr,
     access: &dyn ObjectAccess,
@@ -154,7 +154,8 @@ fn measured<'a>(
         (status = 413, description = "An objective view exceeds the scan bound.", body = Refusal),
         (status = 422, description = "An objective view refused the read, or the score exceeds the exact range (`goal.refused`).", body = Refusal),
         (status = 500, description = "Host failure.", body = Refusal),
-        (status = 501, description = "Views are unavailable on this host.", body = Refusal)
+        (status = 501, description = "Views are unavailable on this host.", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn evaluate_goal<E: SqlEngine>(
@@ -170,9 +171,10 @@ pub fn evaluate_goal<E: SqlEngine>(
     let request: NornGoalRequest = serde_json::from_str(body)
         .map_err(|_error| Refusal::invalid("expected {weights: {objective: whole number}}"))?;
     let actor = caller.1.ok_or_else(withheld)?;
-    let index = host.view_index()?.ok_or_else(withheld)?;
+    let reads = host.reads();
+    let index = reads.view_index()?.ok_or_else(withheld)?;
     let goal = index.goal(goal_id).ok_or_else(withheld)?;
-    let answers = read_all(host, caller, goal, access)?;
+    let answers = read_all(&reads, caller, goal, access)?;
     let weights = goal
         .weights(&request.weights)
         .map_err(|reason| Refusal::invalid(reason.as_str()))?;

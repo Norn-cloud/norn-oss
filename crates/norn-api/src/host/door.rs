@@ -124,50 +124,56 @@ enum Lookup<'a> {
 pub(super) struct Door {
     id: u64,
     clock: Arc<ManualClock>,
+    reached: Arc<AtomicU64>,
     saved: Mutex<Option<(StoreState, LogicalTime)>>,
     emergency: OnceLock<EmergencyAccess>,
     pub(super) sign_ins: SignIns,
 }
 
 impl Door {
-    pub(super) fn new(clock: Arc<ManualClock>) -> Self {
+    pub(super) fn new(clock: Arc<ManualClock>, reached: Arc<AtomicU64>) -> Self {
         Self {
             id: NEXT_DOOR.fetch_add(1, Ordering::Relaxed),
             clock,
+            reached,
             saved: Mutex::new(None),
             emergency: OnceLock::new(),
             sign_ins: SignIns::default(),
         }
     }
 
-    pub(super) fn admit<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
-        self.admit_at(cell, || StoreState::now(&cell.owner().read()))
+    pub(super) fn with_clock(&self, clock: Arc<ManualClock>) -> Self {
+        Self::new(clock, Arc::clone(&self.reached))
+    }
+
+    pub(super) fn admit<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
+        self.admit_at(store, || StoreState::now(&store.read()))
     }
 
     pub(super) fn admit_at<E: SqlEngine>(
         &self,
-        cell: &ActionCell<E>,
+        store: &HostStore<E>,
         state: impl FnOnce() -> Result<StoreState, Refusal>,
     ) -> Result<(), Refusal> {
-        self.sign_ins.admit(cell)?;
-        let Some(root) = cell.owner().model().membership() else {
+        self.sign_ins.admit(store)?;
+        let Some(root) = store.model().membership() else {
             return Ok(());
         };
         if !policy::has_person() {
             return Ok(());
         }
-        let reader = cell.owner().read();
+        let reader = store.read();
         let state = state()?;
         self.keep_up(&reader, state)?;
         if self.emergency.get().is_some()
-            && policy::person_to_admit(None).is_some_and(|caller| self.is_let_in(cell, &caller))
+            && policy::person_to_admit(None).is_some_and(|caller| self.is_let_in(&caller))
         {
             return Ok(());
         }
         let admission = Admission {
             door: self.id,
             state,
-            day: self.today(cell, root)?,
+            day: self.today(root)?,
         };
         let Some(caller) = policy::person_to_admit(Some(&admission)) else {
             return Ok(());
@@ -181,23 +187,23 @@ impl Door {
 
     pub(super) fn standing<E: SqlEngine>(
         &self,
-        cell: &ActionCell<E>,
+        store: &HostStore<E>,
         caller: &LocalActor,
     ) -> Result<Standing, Refusal> {
-        let Some(root) = cell.owner().model().membership() else {
+        let Some(root) = store.model().membership() else {
             return Ok(Standing::Open);
         };
-        if self.is_let_in(cell, caller) {
+        if self.is_let_in(caller) {
             return Ok(Standing::Emergency);
         }
-        self.today(cell, root).map(Standing::Member)
+        self.today(root).map(Standing::Member)
     }
 
-    pub(super) fn admit_request<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<(), Refusal> {
-        if cell.owner().model().membership().is_some() && !policy::has_person() {
+    pub(super) fn admit_request<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
+        if store.model().membership().is_some() && !policy::has_person() {
             return Err(no_active_access());
         }
-        self.admit(cell)
+        self.admit(store)
     }
 
     pub(super) fn members_needed<E: SqlEngine>(
@@ -226,11 +232,10 @@ impl Door {
     }
 
     fn may_change<E: SqlEngine>(&self, cell: &ActionCell<E>, root: &MembershipRoot) -> bool {
-        let (Some(caller), Ok(day)) = (policy::person_to_admit(None), self.today(cell, root))
-        else {
+        let (Some(caller), Ok(day)) = (policy::person_to_admit(None), self.today(root)) else {
             return false;
         };
-        if self.is_let_in(cell, &caller) {
+        if self.is_let_in(&caller) {
             return true;
         }
         let (reader, object_type) = (cell.owner().read(), root.object_type.as_str());
@@ -266,34 +271,24 @@ impl Door {
             ));
         };
         if installed == Some(root) || policy::is_starting() {
-            return keeper_stays(
-                &cell.owner().read(),
-                members,
-                root,
-                &self.today(cell, root)?,
-            );
+            return keeper_stays(&cell.owner().read(), members, root, &self.today(root)?);
         }
         let Some(caller) = policy::person_to_admit(None).filter(|_caller| policy::has_person())
         else {
             return if installed.is_some() {
                 Err(no_active_access())
             } else {
-                keeper_stays(
-                    &cell.owner().read(),
-                    members,
-                    root,
-                    &self.today(cell, root)?,
-                )
+                keeper_stays(&cell.owner().read(), members, root, &self.today(root)?)
             };
         };
         if let Some(held) = installed
-            && !self.is_let_in(cell, &caller)
+            && !self.is_let_in(&caller)
             && !is_keeper(
                 &cell.owner().read(),
                 members,
                 held,
                 &caller,
-                &self.today(cell, held)?,
+                &self.today(held)?,
             )?
         {
             return Err(Refusal::new(
@@ -303,7 +298,7 @@ impl Door {
                 "the installed membership declaration names no record of this caller as a keeper that is in force today without an end date",
             ));
         }
-        let day = self.today(cell, root)?;
+        let day = self.today(root)?;
         let reader = cell.owner().read();
         if reads_withheld(host, &reader, members, (root, &caller.user_id))? {
             return Err(Refusal::new(
@@ -335,9 +330,8 @@ impl Door {
             return Ok(Losing::default());
         };
         let (reader, installed) = (cell.owner().read(), cell.owner().model().membership());
-        let let_in = |root: &MembershipRoot| {
-            admitted(&reader, &saved.members, root, &self.today(cell, root)?)
-        };
+        let let_in =
+            |root: &MembershipRoot| admitted(&reader, &saved.members, root, &self.today(root)?);
         let before = installed.map(let_in).transpose()?;
         let after = let_in(next)?;
         let owners_stay = !has_records(&reader, next.object_type.as_str())?;
@@ -377,7 +371,7 @@ impl Door {
         if self.emergency.get().is_some() {
             return Err(Refusal::invalid("this start already lets one person in"));
         }
-        let from = self.now(cell);
+        let from = self.now();
         cell.advance_to(LogicalTime::from_millis(from));
         let entry = EmergencyAccess {
             person: person.to_owned(),
@@ -392,11 +386,11 @@ impl Door {
         Ok(self.emergency.get_or_init(|| entry).clone())
     }
 
-    fn is_let_in<E: SqlEngine>(&self, cell: &ActionCell<E>, caller: &LocalActor) -> bool {
+    fn is_let_in(&self, caller: &LocalActor) -> bool {
         self.emergency.get().is_some_and(|entry| {
             caller.actor_kind == ActorKind::User
                 && caller.user_id == entry.person
-                && self.now(cell) < entry.until
+                && self.now() < entry.until
         })
     }
 
@@ -427,16 +421,13 @@ impl Door {
         Ok(())
     }
 
-    fn now<E: SqlEngine>(&self, cell: &ActionCell<E>) -> u64 {
-        self.clock.not_before(cell.now()).as_millis()
+    fn now(&self) -> u64 {
+        let reached = LogicalTime::from_millis(self.reached.load(Ordering::SeqCst));
+        self.clock.not_before(reached).as_millis()
     }
 
-    fn today<E: SqlEngine>(
-        &self,
-        cell: &ActionCell<E>,
-        root: &MembershipRoot,
-    ) -> Result<String, Refusal> {
-        day_in(self.now(cell), &root.timezone).map_err(Refusal::host)
+    fn today(&self, root: &MembershipRoot) -> Result<String, Refusal> {
+        day_in(self.now(), &root.timezone).map_err(Refusal::host)
     }
 }
 

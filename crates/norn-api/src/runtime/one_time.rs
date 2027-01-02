@@ -3,7 +3,7 @@ use std::path::Path;
 
 use hegel::generators as gs;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{HostStore, StoreOptions, day_in};
+use norn_cell::{HostStore, JournalMode, StoreOptions, day_in};
 use norn_ir::RuntimeObject;
 use norn_kernel::{CellCommit, CellHost as _, FactKey, FactMutation, FactWrite, LogicalTime};
 use serde_json::{Value, json};
@@ -57,12 +57,17 @@ fn put(
         .map_err(|error| format!("{error:?}"))
 }
 
-fn relabel(runtime: &Workspace, stored: &Path, step: Step, label: usize) -> Result<(), Failure> {
+fn relabel(
+    runtime: &Workspace,
+    (stored, options): (&Path, StoreOptions),
+    step: Step,
+    label: usize,
+) -> Result<(), Failure> {
     let at = runtime.clock.present();
     let text = format!("label-{label}");
     let fields = [("label", text.as_str())];
     if matches!(step, Step::SavedElsewhere) {
-        let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
+        let engine = NativeEngine::open_unsynced(stored, options)?;
         let active = HostStore::read_active_definitions(&engine)?.ok_or("no definitions")?;
         let retained = crate::kernel_set::retained_artifacts(&active.canonical_set)?;
         let model = crate::kernel_set::serving_model_installed(&retained, &active.model_hash)?;
@@ -78,7 +83,7 @@ fn relabel(runtime: &Workspace, stored: &Path, step: Step, label: usize) -> Resu
     Ok(put(&mut cell, at, (CARD, "c1"), &fields)?)
 }
 
-fn opened(stored: &Path) -> Result<Workspace, Failure> {
+fn opened(stored: &Path, options: StoreOptions) -> Result<Workspace, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("../../tests/fixtures/members.json"))?;
     documents.push(json!({
@@ -101,7 +106,7 @@ fn opened(stored: &Path) -> Result<Workspace, Failure> {
         app_artifacts: &app_artifacts,
         ..LocalCellPacks::default()
     };
-    let engine = NativeEngine::open_unsynced(stored, StoreOptions::default())?;
+    let engine = NativeEngine::open_unsynced(stored, options)?;
     let runtime =
         Workspace::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None)
             .map_err(|error| error.explanation)?;
@@ -151,10 +156,14 @@ fn label_seen(runtime: &Workspace, name: &str, path: &str) -> Result<Option<usiz
         .ok_or_else(|| format!("{} {}", answer.status, answer.body))
 }
 
-fn read_while_others_save(steps: &[Step], path: &str) -> Result<(), Failure> {
+fn read_while_others_save(
+    steps: &[Step],
+    path: &str,
+    options: StoreOptions,
+) -> Result<(), Failure> {
     let directory = tempfile::tempdir()?;
     let stored = directory.path().join("sample.sqlite");
-    let runtime = opened(&stored)?;
+    let runtime = opened(&stored, options)?;
     let one_time = runtime.clock.hold();
     let (mut passed, mut moved, mut label) = (false, false, 0_usize);
     for step in steps {
@@ -168,7 +177,8 @@ fn read_while_others_save(steps: &[Step], path: &str) -> Result<(), Failure> {
                 label = label.saturating_add(usize::from(saves));
                 let done = std::thread::scope(|threads| {
                     let change = || {
-                        relabel(&runtime, &stored, *step, label).map_err(|error| error.to_string())
+                        relabel(&runtime, (&stored, options), *step, label)
+                            .map_err(|error| error.to_string())
                     };
                     threads.spawn(change).join()
                 });
@@ -176,7 +186,7 @@ fn read_while_others_save(steps: &[Step], path: &str) -> Result<(), Failure> {
                 moved = moved || (saves && passed);
             }
             Step::SavedByTheRead => {
-                let told = relabel(&runtime, &stored, *step, label.saturating_add(1));
+                let told = relabel(&runtime, (&stored, options), *step, label.saturating_add(1));
                 let told = told.map_err(|error| error.to_string());
                 assert!(
                     matches!(&told, Err(why) if why.contains("a read may not save")),
@@ -204,7 +214,12 @@ fn read_while_others_save(steps: &[Step], path: &str) -> Result<(), Failure> {
         (passed, passed),
         "{steps:?} {path}"
     );
-    relabel(&runtime, &stored, Step::Saved, label.saturating_add(1))?;
+    relabel(
+        &runtime,
+        (&stored, options),
+        Step::Saved,
+        label.saturating_add(1),
+    )?;
     Ok(())
 }
 
@@ -231,6 +246,15 @@ fn nothing_saved_after_access_ended_is_read_with_the_time_before(tc: hegel::Test
     if tc.draw(gs::booleans()) {
         steps.extend([Step::DayPasses, tc.draw(moves()), Step::Read]);
     }
-    let told = read_while_others_save(&steps, path).map_err(|error| error.to_string());
-    assert_eq!(told, Ok(()), "{steps:?} {path}");
+    let beside = tc.draw(gs::booleans());
+    let options = StoreOptions {
+        journal_mode: if beside {
+            JournalMode::Wal
+        } else {
+            JournalMode::Delete
+        },
+        ..StoreOptions::default()
+    };
+    let told = read_while_others_save(&steps, path, options).map_err(|error| error.to_string());
+    assert_eq!(told, Ok(()), "{steps:?} {path} {beside}");
 }

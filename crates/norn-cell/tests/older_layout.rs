@@ -291,7 +291,7 @@ fn stamped(engine: &NativeEngine, storage: u32) -> Outcome<()> {
 }
 
 fn with_the_log(desk: &mut Desk, storage: u32) -> Outcome<Charges> {
-    drop(desk.store.take());
+    desk.close();
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let versions = engine.query(
         r#"SELECT "charge" FROM "_norn_saved_row" ORDER BY "row""#,
@@ -316,7 +316,7 @@ fn as_before(desk: &mut Desk, storage: u32, whole: u64) -> Outcome<Charges> {
     if LAYOUTS_WITH_THE_LOG.contains(&storage) {
         return with_the_log(desk, storage);
     }
-    drop(desk.store.take());
+    desk.close();
     let model = model(desk.edition)?;
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let reader = HostReader::new(&engine, &model);
@@ -474,7 +474,7 @@ fn a_moved_store_answers_as_before(tc: &TestCase, only: Option<ConversionStep>) 
     assert_ne!(sights, Vec::new());
     let mut expected = answers(&mut desk)?;
     let expected_tables = tables(&mut desk)?;
-    drop(desk.store.take());
+    desk.close();
     let history = proven(&desk.path)?;
     let storage = if draw(tc, 0..3_u8) > 0 {
         draw(tc, LAYOUTS_WITH_THE_LOG)

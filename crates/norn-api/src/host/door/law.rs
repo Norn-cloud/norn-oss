@@ -48,14 +48,14 @@ fn the_clock_follows_the_workspace_and_a_read_keeps_its_time(tc: TestCase) {
             Moves::Workspace => {
                 let moved = host.cell().map(|mut cell| {
                     cell.advance_to(at);
-                    host.door.now(&cell)
+                    host.door.now()
                 });
                 assert_eq!(moved.ok(), Some(wanted), "{to}");
             }
             Moves::Observed => assert!(host.observing_raw(|cell| cell.advance_to(at)).is_ok()),
         }
         assert_eq!(clock.present().as_millis(), time, "{moves:?} {to}");
-        let today = host.cell().map(|cell| host.door.now(&cell));
+        let today = host.cell().map(|_cell| host.door.now());
         assert_eq!(today.ok(), Some(wanted), "{moves:?} {to}");
         assert_eq!(clock.now().as_millis(), wanted, "{moves:?} {to}");
     }

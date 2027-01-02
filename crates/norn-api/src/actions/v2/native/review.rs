@@ -263,7 +263,7 @@ fn review<E: SqlEngine>(
     }
     access.within_snapshot();
     let retained = super::installed(&mut mount, &cell, Some(request.definitions_version))?;
-    let key = mount.receipt_handle_key().map_err(Refusal::host)?;
+    let key = crate::actions::v2::receipt_key(host)?;
     drop(mount);
     retained.check_authority(host)?;
     host.authorizer.authorize(&AccessRequest {
@@ -273,7 +273,7 @@ fn review<E: SqlEngine>(
     })?;
     let artifact = retained.actions.get(action_id).ok_or_else(not_found)?;
     let action = artifact.root()?;
-    let seal = ShownSeal::new(&key, SealPurpose::ApprovalShown).map_err(Refusal::host)?;
+    let seal = ShownSeal::new(key, SealPurpose::ApprovalShown).map_err(Refusal::host)?;
     let place = format!(
         "{}\0{MAIN_WORLD}\0{action_id}\0{}",
         host.scope().key(),

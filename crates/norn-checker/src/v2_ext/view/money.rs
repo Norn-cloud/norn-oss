@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::metric::DimensionPath;
-use norn_ir::v2::core::{BinOp, Literal, Op};
+use norn_ir::v2::core::{BinOp, Literal, Op, RulePayloadV3};
 use norn_ir::v2::view::{AggFn, ViewIrV2, ViewPath, ViewValue, average_type};
 use norn_ir::{LinkId, Multiplicity, PropertyAdditivity, PropertyId, PropertyType, SliceKey};
 
@@ -10,8 +10,8 @@ use crate::entity_instance::{EffectiveCatalog, EffectiveKind, EffectiveProperty}
 use crate::metric_interchange::{codes as metric, currency_source};
 use norn_ir::v2::ty::CoreType;
 
-fn fixed_currencies(view: &ViewIrV2) -> BTreeMap<&PropertyId, BTreeSet<&str>> {
-    let mut fixed: BTreeMap<&PropertyId, BTreeSet<&str>> = BTreeMap::new();
+fn fixed_currencies(view: &ViewIrV2) -> BTreeMap<ViewPath, BTreeSet<&str>> {
+    let mut fixed: BTreeMap<ViewPath, BTreeSet<&str>> = BTreeMap::new();
     let Some(filter) = &view.filter else {
         return fixed;
     };
@@ -41,13 +41,16 @@ fn fixed_currencies(view: &ViewIrV2) -> BTreeMap<&PropertyId, BTreeSet<&str>> {
             for (field, constant) in [(lhs, rhs), (rhs, lhs)] {
                 if let Some(Op::Read { path }) = ops.get(field).copied()
                     && path.alias == row.name
-                    && path.hops.is_empty()
                     && let Some(Op::Const {
                         value: Literal::Text(code) | Literal::Enum(code),
                     }) = ops.get(constant).copied()
                     && norn_ir::is_currency_code(code)
                 {
-                    fixed.entry(&path.property).or_default().insert(code);
+                    let vp = ViewPath {
+                        hops: path.hops.clone(),
+                        property: path.property.clone(),
+                    };
+                    fixed.entry(vp).or_default().insert(code);
                 }
             }
         }
@@ -55,8 +58,84 @@ fn fixed_currencies(view: &ViewIrV2) -> BTreeMap<&PropertyId, BTreeSet<&str>> {
     fixed
 }
 
+fn collect_filter_equalities(
+    rule: &RulePayloadV3,
+    object_type: &norn_ir::ObjectTypeName,
+    edges: &mut BTreeMap<ViewPath, BTreeSet<ViewPath>>,
+) {
+    let [row] = rule.slice.as_slice() else {
+        return;
+    };
+    if row.object_type != *object_type || row.optional || row.key != SliceKey::TriggerObject {
+        return;
+    }
+    let body = &rule.program.body;
+    let ops: BTreeMap<_, _> = body
+        .lets
+        .iter()
+        .map(|binding| (binding.id, &binding.op))
+        .collect();
+    let mut required = BTreeSet::from([body.result]);
+    for binding in body.lets.iter().rev() {
+        if !required.remove(&binding.id) {
+            continue;
+        }
+        let Op::Bin { fun, lhs, rhs } = &binding.op else {
+            continue;
+        };
+        if *fun == BinOp::And {
+            required.extend([*lhs, *rhs]);
+        } else if *fun == BinOp::Eq
+            && let (Some(Op::Read { path: left }), Some(Op::Read { path: right })) =
+                (ops.get(lhs).copied(), ops.get(rhs).copied())
+            && left.alias == row.name
+            && right.alias == row.name
+        {
+            let a = ViewPath {
+                hops: left.hops.clone(),
+                property: left.property.clone(),
+            };
+            let b = ViewPath {
+                hops: right.hops.clone(),
+                property: right.property.clone(),
+            };
+            if a != b {
+                edges.entry(a.clone()).or_default().insert(b.clone());
+                edges.entry(b).or_default().insert(a);
+            }
+        }
+    }
+}
+
+fn path_equivalences(view: &ViewIrV2) -> BTreeMap<ViewPath, BTreeSet<ViewPath>> {
+    let mut edges = BTreeMap::new();
+    if let Some(filter) = &view.filter {
+        collect_filter_equalities(filter, &view.from, &mut edges);
+    }
+    edges
+}
+
+fn equivalent_paths(
+    edges: &BTreeMap<ViewPath, BTreeSet<ViewPath>>,
+    start: &ViewPath,
+) -> Vec<ViewPath> {
+    let mut seen = BTreeSet::from([start.clone()]);
+    let mut queue = std::collections::VecDeque::from([start.clone()]);
+    while let Some(cur) = queue.pop_front() {
+        if let Some(neighbors) = edges.get(&cur) {
+            for next in neighbors {
+                if seen.insert(next.clone()) {
+                    queue.push_back(next.clone());
+                }
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
 struct Labels<'a> {
-    fixed_currencies: BTreeMap<&'a PropertyId, BTreeSet<&'a str>>,
+    fixed_currencies: BTreeMap<ViewPath, BTreeSet<&'a str>>,
+    equivalences: BTreeMap<ViewPath, BTreeSet<ViewPath>>,
     grouped: BTreeSet<&'a PropertyId>,
     aggregate: bool,
     visible: BTreeSet<&'a ViewPath>,
@@ -90,6 +169,7 @@ impl<'a> Labels<'a> {
         }
         Self {
             fixed_currencies: fixed_currencies(view),
+            equivalences: path_equivalences(view),
             grouped: view.group_by.iter().collect(),
             aggregate: !view.group_by.is_empty()
                 || view
@@ -110,6 +190,21 @@ impl<'a> Labels<'a> {
                 self.title != Some(name)
                     && (!self.summary.contains(name) || self.visible_summary.contains(path))
             })
+    }
+
+    fn covers_currency(&self, column: Option<&str>, path: &ViewPath) -> bool {
+        equivalent_paths(&self.equivalences, path).iter().any(|eq| {
+            self.fixed_currencies
+                .get(eq)
+                .is_some_and(|codes| codes.len() == 1)
+                || self.includes(column, eq)
+        })
+    }
+
+    fn includes_or_equiv(&self, column: Option<&str>, path: &ViewPath) -> bool {
+        equivalent_paths(&self.equivalences, path)
+            .iter()
+            .any(|eq| self.includes(column, eq))
     }
 }
 
@@ -246,7 +341,10 @@ pub(in crate::v2_ext) fn measures_in(
         PropertyType::Decimal {
             currency_source: Some(source),
             ..
-        } => measured_currency(catalog, view, source, unit),
+        } => {
+            let full = source.prefixed(measure.hops);
+            measured_currency(catalog, view, &full, unit)
+        }
         PropertyType::Decimal {
             per_unit: Some(_), ..
         }
@@ -277,10 +375,17 @@ fn measured_currency(
     {
         return only.value == unit;
     }
-    source.links.is_empty()
-        && fixed_currencies(view)
-            .get(&source.property)
+    let vp = ViewPath {
+        hops: source.links.clone(),
+        property: source.property.clone(),
+    };
+    let fixed = fixed_currencies(view);
+    let edges = path_equivalences(view);
+    equivalent_paths(&edges, &vp).iter().any(|eq| {
+        fixed
+            .get(eq)
             .is_some_and(|codes| codes.len() == 1 && codes.contains(unit))
+    })
 }
 
 pub(super) fn check(
@@ -343,10 +448,8 @@ pub(super) fn check(
             continue;
         };
         check_dimensions(
-            site,
-            &at,
-            view,
-            catalog,
+            (site, &at),
+            (view, catalog),
             Some(&column.name),
             &measure,
             &keys,
@@ -357,10 +460,8 @@ pub(super) fn check(
             && let Some(measure) = Measure::resolve(catalog, root, &[], id)
         {
             check_dimensions(
-                site,
-                &format!("{pointer}/groupBy/{index}"),
-                view,
-                catalog,
+                (site, &format!("{pointer}/groupBy/{index}")),
+                (view, catalog),
                 None,
                 &measure,
                 &keys,
@@ -400,10 +501,8 @@ fn check_aggregate(
 }
 
 fn check_dimensions<'a>(
-    site: &mut Site<'_>,
-    at: &str,
-    view: &'a ViewIrV2,
-    catalog: &EffectiveCatalog,
+    (site, at): (&mut Site<'_>, &str),
+    (view, catalog): (&'a ViewIrV2, &EffectiveCatalog),
     column: Option<&str>,
     measure: &Measure<'_>,
     keys: &std::cell::OnceCell<Labels<'a>>,
@@ -414,7 +513,7 @@ fn check_dimensions<'a>(
     let id = measure.field.id.as_str();
     let owner = measure.owner;
     if unit_source.iter().any(|key| {
-        !keys.get_or_init(|| Labels::new(view)).includes(
+        !keys.get_or_init(|| Labels::new(view)).includes_or_equiv(
             column,
             &ViewPath {
                 hops: measure.hops.to_vec(),
@@ -451,14 +550,186 @@ fn check_dimensions<'a>(
     }
     let labels = keys.get_or_init(|| Labels::new(view));
     let full = path.prefixed(measure.hops);
-    if full.links.is_empty() && labels.fixed_currencies.contains_key(&full.property) {
-        return;
-    }
     let key = ViewPath {
         hops: full.links,
         property: full.property,
     };
-    if !labels.includes(column, &key) {
+    if !labels.covers_currency(column, &key) {
         site.push(metric::CURRENCY_SOURCE_MISMATCH, at, format!("{}: display the currency of {owner}.{id} and group by it when aggregating, or use one fixed currency", view.view_id));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn linked_fixed_currency_and_path_equality_cover_currency_source() {
+    use serde_json::json;
+
+    let inv_path = ViewPath {
+        hops: vec![LinkId("folder".to_owned())],
+        property: PropertyId("currency".to_owned()),
+    };
+    let own_path = ViewPath {
+        hops: Vec::new(),
+        property: PropertyId("currency".to_owned()),
+    };
+    let eq_filter: RulePayloadV3 = serde_json::from_value(json!({
+        "ruleId": "demo.totals.eq_ccy",
+        "ruleVersion": "3",
+        "params": {},
+        "output": {"kind": "bool"},
+        "slice": [{"name": "row", "objectType": "demo.Row", "key": "triggerObject"}],
+        "program": {
+            "params": [],
+            "body": {
+                "lets": [
+                    {"id": 0, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "row", "property": "currency"}}},
+                    {"id": 1, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "row", "hops": ["folder"], "property": "currency"}}},
+                    {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1}}
+                ],
+                "result": 2
+            }
+        }
+    }))
+    .unwrap();
+    let fixed_filter: RulePayloadV3 = serde_json::from_value(json!({
+        "ruleId": "demo.totals.where",
+        "ruleVersion": "3",
+        "params": {},
+        "output": {"kind": "bool"},
+        "slice": [{"name": "row", "objectType": "demo.Row", "key": "triggerObject"}],
+        "program": {
+            "params": [],
+            "body": {
+                "lets": [
+                    {"id": 0, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "row", "hops": ["folder"], "property": "currency"}}},
+                    {"id": 1, "ty": {"kind": "currency"}, "op": {"kind": "const", "value": {"kind": "text", "value": "USD"}}},
+                    {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1}}
+                ],
+                "result": 2
+            }
+        }
+    }))
+    .unwrap();
+
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3], |case| {
+        let mut view: ViewIrV2 = serde_json::from_value(json!({
+            "viewId": "demo.totals",
+            "from": "demo.Row",
+            "groupBy": if case >= 2 { json!(["currency"]) } else { json!([]) },
+            "select": [
+                {"name": "currency", "ty": {"kind": "currency"}, "value": {"kind": "field", "path": {"hops": [], "property": "currency"}}},
+                {"name": "total", "ty": {"kind": "int", "lo": 0, "hi": 1000}, "value": {"kind": "aggregate", "fun": "sum", "path": {"hops": [], "property": "amount"}}}
+            ],
+            "defaultLimit": 50,
+            "maxLimit": 100
+        }))
+        .unwrap();
+        if case == 1 {
+            view.filter = Some(fixed_filter.clone());
+        } else if case == 2 {
+            view.filter = Some(eq_filter.clone());
+        }
+        let labels = Labels::new(&view);
+        match case {
+            0 | 3 => assert!(!labels.covers_currency(Some("total"), &inv_path)),
+            1 => assert!(labels.covers_currency(Some("total"), &inv_path)),
+            _ => {
+                assert!(labels.covers_currency(Some("total"), &inv_path));
+                assert!(labels.covers_currency(Some("total"), &own_path));
+            }
+        }
+    });
+
+    let folder_env: norn_ir::ArtifactEnvelope = serde_json::from_value(json!({
+        "irVersion": "0.1",
+        "artifactId": "demo.Folder.entity",
+        "kind": "entity",
+        "namespace": "demo",
+        "name": "Folder",
+        "version": "1.0.0",
+        "lifecycle": "draft",
+        "scope": {},
+        "dependencies": [],
+        "provenance": {"source": "authoring_sdk"},
+        "payload": {
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "demo.Folder",
+                "properties": [
+                    {"id": "currency", "type": {"kind": "enum", "values": [{"value": "USD"}, {"value": "EUR"}]}},
+                    {"id": "amount", "type": {"kind": "decimal", "scale": 2, "currencySource": {"links": [], "property": "currency"}}}
+                ]
+            }
+        }
+    }))
+    .unwrap();
+    let row_env: norn_ir::ArtifactEnvelope = serde_json::from_value(json!({
+        "irVersion": "0.1",
+        "artifactId": "demo.Row.entity",
+        "kind": "entity",
+        "namespace": "demo",
+        "name": "Row",
+        "version": "1.0.0",
+        "lifecycle": "draft",
+        "scope": {},
+        "dependencies": [],
+        "provenance": {"source": "authoring_sdk"},
+        "payload": {
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "demo.Row",
+                "properties": [
+                    {"id": "currency", "type": {"kind": "enum", "values": [{"value": "USD"}, {"value": "EUR"}]}}
+                ],
+                "links": [
+                    {"id": "folder", "target": "demo.Folder", "cardinality": {"to": "one", "from": "many", "required": true}}
+                ]
+            }
+        }
+    }))
+    .unwrap();
+    let artifacts = [folder_env, row_env];
+    let scoped =
+        crate::entity_scopes::ScopedView::of(&artifacts[1], &artifacts, &[], &BTreeSet::new());
+    let catalog = scoped.catalog();
+    let root_filter: RulePayloadV3 = serde_json::from_value(json!({
+        "ruleId": "demo.root_usd.where",
+        "ruleVersion": "3",
+        "params": {},
+        "output": {"kind": "bool"},
+        "slice": [{"name": "row", "objectType": "demo.Row", "key": "triggerObject"}],
+        "program": {
+            "params": [],
+            "body": {
+                "lets": [
+                    {"id": 0, "ty": {"kind": "currency"}, "op": {"kind": "read", "path": {"alias": "row", "property": "currency"}}},
+                    {"id": 1, "ty": {"kind": "currency"}, "op": {"kind": "const", "value": {"kind": "text", "value": "USD"}}},
+                    {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1}}
+                ],
+                "result": 2
+            }
+        }
+    }))
+    .unwrap();
+    let linked_amount = ViewPath {
+        hops: vec![LinkId("folder".to_owned())],
+        property: PropertyId("amount".to_owned()),
+    };
+    norn_testkit::finite::check_property([false, true], |uses_linked_filter| {
+        let view: ViewIrV2 = serde_json::from_value(json!({
+            "viewId": "demo.linked_measure",
+            "from": "demo.Row",
+            "filter": if uses_linked_filter { json!(fixed_filter) } else { json!(root_filter) },
+            "select": [
+                {"name": "amt", "ty": {"kind": "decimal", "scale": 2, "lo": "0.00", "hi": "100.00"}, "value": {"kind": "field", "path": {"hops": ["folder"], "property": "amount"}}}
+            ],
+            "defaultLimit": 50,
+            "maxLimit": 100
+        }))
+        .unwrap();
+        assert_eq!(
+            measures_in(catalog, &view, &linked_amount, "USD"),
+            uses_linked_filter
+        );
+    });
 }

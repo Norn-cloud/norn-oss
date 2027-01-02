@@ -2419,6 +2419,94 @@
       "after": "kept.commit.checked_add(2)"
     },
     {
+      "name": "show-totals-of-another-opening",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "shown_now",
+      "before": "shown.opened == now.opened",
+      "after": "true"
+    },
+    {
+      "name": "show-totals-of-another-state",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/count_groups.rs",
+      "function": "shown_now",
+      "before": "counted_now(shown.counted, now.counted)",
+      "after": "true"
+    },
+    {
+      "name": "accept-a-moved-snapshot",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "settled_changes",
+      "before": "before == after",
+      "after": "true"
+    },
+    {
+      "name": "refuse-every-snapshot",
+      "law": "progress",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "settled_changes",
+      "before": "before == after",
+      "after": "false"
+    },
+    {
+      "name": "miss-an-outside-change",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "changed_outside",
+      "before": "version != now",
+      "after": "false"
+    },
+    {
+      "name": "take-an-own-save-for-an-outside-change",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "changed_outside",
+      "before": "at == changes",
+      "after": "true"
+    },
+    {
+      "name": "miss-changed-rows",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "changed_rows",
+      "before": "rebuilt ||",
+      "after": "rebuilt &&"
+    },
+    {
+      "name": "read-on-a-writing-connection",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "may_read",
+      "before": "read_only &&",
+      "after": "true &&"
+    },
+    {
+      "name": "read-inside-a-transaction",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "may_read",
+      "before": "!in_transaction",
+      "after": "true"
+    },
+    {
+      "name": "end-a-running-save",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "ends_snapshot",
+      "before": "began &&",
+      "after": "true &&"
+    },
+    {
+      "name": "accept-an-opening-number-too-large",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/engine/snapshot_core.rs",
+      "function": "opening_number",
+      "before": "drawn <= 9_007_199_254_740_991",
+      "after": "true"
+    },
+    {
       "name": "accept-another-version",
       "law": "information-flow",
       "module": "crates/norn-cell/src/marking_evidence.rs",
