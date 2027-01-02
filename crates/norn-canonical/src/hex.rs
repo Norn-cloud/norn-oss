@@ -1,3 +1,5 @@
+const HEX_DIGITS: [u8; 16] = *b"0123456789abcdef";
+
 #[must_use]
 pub fn encode(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len().saturating_mul(2));
@@ -6,9 +8,26 @@ pub fn encode(bytes: &[u8]) -> String {
 }
 
 pub fn append(text: &mut String, bytes: &[u8]) {
-    for &byte in bytes {
-        text.push(digit(byte >> 4));
-        text.push(digit(byte & 0x0f));
+    text.reserve(bytes.len().saturating_mul(2));
+    let mut buf = [0_u8; 64];
+    for chunk in bytes.chunks(32) {
+        let out_len = chunk.len().saturating_mul(2);
+        if let Some(dst) = buf.get_mut(..out_len) {
+            let (pairs, _) = dst.as_chunks_mut::<2>();
+            for ([hi, lo], &byte) in pairs.iter_mut().zip(chunk) {
+                *hi = HEX_DIGITS
+                    .get(usize::from(byte >> 4))
+                    .copied()
+                    .unwrap_or(b'0');
+                *lo = HEX_DIGITS
+                    .get(usize::from(byte & 0x0f))
+                    .copied()
+                    .unwrap_or(b'0');
+            }
+            if let Ok(part) = std::str::from_utf8(dst) {
+                text.push_str(part);
+            }
+        }
     }
 }
 
@@ -23,14 +42,6 @@ pub fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {
         *byte = (nibble(high)? << 4) | nibble(low)?;
     }
     Some(bytes)
-}
-
-fn digit(value: u8) -> char {
-    if value < 10 {
-        char::from(b'0'.saturating_add(value))
-    } else {
-        char::from(b'a'.saturating_add(value.saturating_sub(10)))
-    }
 }
 
 fn nibble(digit: u8) -> Option<u8> {

@@ -15,6 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 
 mod byte_len;
 mod direct;
+mod fast;
 pub mod hex;
 pub mod number;
 mod pretty;
@@ -193,13 +194,22 @@ impl HashProfile {
     }
 
     pub fn digest_json(self, input: impl AsRef<[u8]>) -> Result<[u8; 32], CanonicalJsonError> {
+        let bytes = input.as_ref();
         match self {
             Self::Legacy0 => {
-                let bytes = legacy_canonicalize_json(input.as_ref())?;
-                Ok(self.digest_canonical_bytes(bytes.as_slice()))
+                let canonical = legacy_canonicalize_json(bytes)?;
+                Ok(self.digest_canonical_bytes(canonical.as_slice()))
             }
             Self::Norn1 => {
-                let value = parse(input.as_ref())?;
+                if fast::is_canonical_norn1(bytes) {
+                    return Ok(self.digest_canonical_bytes(bytes));
+                }
+                let mut sink = Sha256Sink::new(self.domain_tag());
+                if fast::try_canonicalize_borrowed(bytes, &mut sink) {
+                    counters::bump(counters::Counter::Hashes);
+                    return Ok(sink.finish());
+                }
+                let value = parse(bytes)?;
                 let mut sink = Sha256Sink::new(self.domain_tag());
                 let mut number_bytes = 0;
                 write_value(&value, &mut sink, 0, false, &mut number_bytes)?;
@@ -458,6 +468,13 @@ pub fn serialize_json(value: &JsonValue) -> Result<Vec<u8>, CanonicalJsonError> 
 
 pub fn canonicalize_json(input: impl AsRef<[u8]>) -> Result<Vec<u8>, CanonicalJsonError> {
     let input = input.as_ref();
+    if fast::is_canonical_norn1(input) {
+        return Ok(input.to_vec());
+    }
+    let mut output = String::with_capacity(input.len());
+    if fast::try_canonicalize_borrowed(input, &mut output) {
+        return Ok(output.into_bytes());
+    }
     let value = parse(input)?;
     let mut output = String::with_capacity(input.len());
     let mut number_bytes = 0;
@@ -632,20 +649,6 @@ impl<'a> Parser<'a> {
                 offset: self.position,
             });
         }
-        if self.starts_with(b"NaN")
-            || self.starts_with(b"+NaN")
-            || self.starts_with(b"-NaN")
-            || self.starts_with(b"Infinity")
-            || self.starts_with(b"-Infinity")
-            || self.starts_with(b"+Infinity")
-        {
-            let start = self.position;
-            let value = self.take_token();
-            return Err(CanonicalJsonError::NonFiniteNumber {
-                value,
-                offset: start,
-            });
-        }
 
         match self.peek() {
             Some(b'n') => {
@@ -663,7 +666,42 @@ impl<'a> Parser<'a> {
             Some(b'"') => self.parse_string().map(JsonValue::String),
             Some(b'[') => self.parse_array(depth),
             Some(b'{') => self.parse_object(depth),
-            Some(b'-' | b'0'..=b'9') => self.parse_number().map(JsonValue::Number),
+            Some(b'-') => {
+                if self.starts_with(b"-NaN") || self.starts_with(b"-Infinity") {
+                    let start = self.position;
+                    let value = self.take_token();
+                    return Err(CanonicalJsonError::NonFiniteNumber {
+                        value,
+                        offset: start,
+                    });
+                }
+                self.parse_number().map(JsonValue::Number)
+            }
+            Some(b'0'..=b'9') => self.parse_number().map(JsonValue::Number),
+            Some(b'N') if self.starts_with(b"NaN") => {
+                let start = self.position;
+                let value = self.take_token();
+                Err(CanonicalJsonError::NonFiniteNumber {
+                    value,
+                    offset: start,
+                })
+            }
+            Some(b'I') if self.starts_with(b"Infinity") => {
+                let start = self.position;
+                let value = self.take_token();
+                Err(CanonicalJsonError::NonFiniteNumber {
+                    value,
+                    offset: start,
+                })
+            }
+            Some(b'+') if self.starts_with(b"+NaN") || self.starts_with(b"+Infinity") => {
+                let start = self.position;
+                let value = self.take_token();
+                Err(CanonicalJsonError::NonFiniteNumber {
+                    value,
+                    offset: start,
+                })
+            }
             Some(_) | None => Err(self.invalid("expected a JSON value")),
         }
     }
@@ -746,6 +784,17 @@ impl<'a> Parser<'a> {
     fn parse_string(&mut self) -> Result<String, CanonicalJsonError> {
         self.expect_byte(b'"')?;
         let start = self.position;
+        if let Some(rest) = self.input.get(start..) {
+            self.position = start.wrapping_add(plain_ascii_prefix_len(rest));
+            if self.peek() == Some(b'"') {
+                let slice = self
+                    .text
+                    .get(start..self.position)
+                    .ok_or_else(|| self.invalid("string slice overflow"))?;
+                self.position = self.position.wrapping_add(1);
+                return Ok(slice.to_owned());
+            }
+        }
         while self
             .peek()
             .is_some_and(|byte| byte >= 0x20 && byte != b'"' && byte != b'\\')
@@ -792,6 +841,9 @@ impl<'a> Parser<'a> {
                 }
                 Some(_) => {
                     let run_start = self.position;
+                    if let Some(rest) = self.input.get(self.position..) {
+                        self.position = self.position.wrapping_add(plain_ascii_prefix_len(rest));
+                    }
                     while self
                         .peek()
                         .is_some_and(|byte| byte >= 0x20 && byte != b'"' && byte != b'\\')
@@ -885,15 +937,20 @@ impl<'a> Parser<'a> {
 
     fn parse_number(&mut self) -> Result<String, CanonicalJsonError> {
         let start = self.position;
-        if self.peek() == Some(b'-') {
+        let negative = self.peek() == Some(b'-');
+        if negative {
             self.expect_byte(b'-')?;
         }
+        let mut canonical = true;
 
         match self.peek() {
             Some(b'0') => {
                 self.expect_byte(b'0')?;
                 if self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
                     return Err(self.invalid("leading zero in number"));
+                }
+                if negative {
+                    canonical = false;
                 }
             }
             Some(b'1'..=b'9') => self.consume_digits(),
@@ -906,9 +963,16 @@ impl<'a> Parser<'a> {
                 return Err(self.invalid("number fraction requires a digit"));
             }
             self.consume_digits();
+            let last = self
+                .input
+                .get(self.position.wrapping_sub(1))
+                .copied()
+                .unwrap_or(0);
+            canonical = matches!(last, b'1'..=b'9');
         }
 
         if self.peek().is_some_and(|byte| byte == b'e' || byte == b'E') {
+            canonical = false;
             self.bump()?;
             if self.peek().is_some_and(|byte| byte == b'+' || byte == b'-') {
                 self.bump()?;
@@ -925,18 +989,27 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| self.invalid("number range overflow"))?;
         if self.mode == ParseMode::RawTokens {
             Ok(raw.to_owned())
+        } else if canonical {
+            charge_number_bytes(raw, start, raw.len(), &mut self.number_bytes)?;
+            Ok(raw.to_owned())
         } else {
-            normalize_number(raw, start, &mut self.number_bytes)
+            normalize_number_slow(raw, start, &mut self.number_bytes)
         }
     }
 
+    #[inline]
     fn consume_digits(&mut self) {
-        while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
-            self.position = self.position.saturating_add(1);
+        if let Some(rest) = self.input.get(self.position..) {
+            let count = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            self.position = self.position.wrapping_add(count);
         }
     }
 
     fn consume_literal(&mut self, literal: &[u8]) -> Result<(), CanonicalJsonError> {
+        if self.starts_with(literal) {
+            self.position = self.position.wrapping_add(literal.len());
+            return Ok(());
+        }
         for expected in literal {
             if self.bump()? != *expected {
                 return Err(self.invalid("invalid JSON literal"));
@@ -945,12 +1018,17 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    #[inline]
     fn skip_whitespace(&mut self) {
-        while self
-            .peek()
-            .is_some_and(|byte| matches!(byte, b' ' | b'\n' | b'\r' | b'\t'))
-        {
-            self.position = self.position.saturating_add(1);
+        if !matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            return;
+        }
+        if let Some(rest) = self.input.get(self.position..) {
+            let count = rest
+                .iter()
+                .take_while(|&&byte| matches!(byte, b' ' | b'\n' | b'\r' | b'\t'))
+                .count();
+            self.position = self.position.wrapping_add(count);
         }
     }
 
@@ -1060,7 +1138,7 @@ pub fn nfkc(value: &str) -> String {
     value.nfkc().collect()
 }
 
-fn hex_value(value: u8) -> Option<u8> {
+pub(crate) fn hex_value(value: u8) -> Option<u8> {
     match value {
         b'0'..=b'9' => value.checked_sub(b'0'),
         b'a'..=b'f' => value
@@ -1209,19 +1287,7 @@ pub(crate) fn normalize_number_cow<'a>(
     normalize_number_slow(raw, offset, budget).map(std::borrow::Cow::Owned)
 }
 
-fn normalize_number(
-    raw: &str,
-    offset: usize,
-    budget: &mut usize,
-) -> Result<String, CanonicalJsonError> {
-    if is_canonical_number(raw) {
-        charge_number_bytes(raw, offset, raw.len(), budget)?;
-        return Ok(raw.to_owned());
-    }
-    normalize_number_slow(raw, offset, budget)
-}
-
-fn normalize_number_slow(
+pub(crate) fn normalize_number_slow(
     raw: &str,
     offset: usize,
     budget: &mut usize,
@@ -1497,16 +1563,82 @@ fn write_object<S: CanonicalSink>(
     Ok(())
 }
 
+#[inline]
+const fn has_special_or_non_ascii(word: u64) -> bool {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let non_ascii = word & HI;
+    let ctrl = word.wrapping_sub(0x2020_2020_2020_2020) & HI;
+    let quote = word ^ 0x2222_2222_2222_2222;
+    let has_quote = quote.wrapping_sub(LO) & !quote & HI;
+    let slash = word ^ 0x5c5c_5c5c_5c5c_5c5c;
+    let has_slash = slash.wrapping_sub(LO) & !slash & HI;
+    (non_ascii | ctrl | has_quote | has_slash) != 0
+}
+
+#[inline]
+const fn is_plain_ascii_byte(byte: u8) -> bool {
+    byte >= 0x20 && byte < 0x80 && byte != b'"' && byte != b'\\'
+}
+
+#[inline]
+pub(crate) fn plain_ascii_prefix_len(bytes: &[u8]) -> usize {
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    let mut offset = 0_usize;
+    for chunk in chunks {
+        if has_special_or_non_ascii(u64::from_ne_bytes(*chunk)) {
+            for &byte in chunk {
+                if !is_plain_ascii_byte(byte) {
+                    return offset;
+                }
+                offset = offset.wrapping_add(1);
+            }
+            return offset;
+        }
+        offset = offset.wrapping_add(8);
+    }
+    for &byte in tail {
+        if !is_plain_ascii_byte(byte) {
+            return offset;
+        }
+        offset = offset.wrapping_add(1);
+    }
+    offset
+}
+
 pub(crate) fn write_string<S: CanonicalSink>(value: &str, output: &mut S) {
+    let bytes = value.as_bytes();
+    let plain = plain_ascii_prefix_len(bytes);
+    if plain == bytes.len() {
+        output.push_char('"');
+        output.push_str(value);
+        output.push_char('"');
+        return;
+    }
+    if bytes.get(plain..).is_none_or(<[u8]>::is_ascii) {
+        write_string_raw_from(value, plain, output);
+        return;
+    }
     let normalized = nfc_borrowed(value);
     write_string_raw(&normalized, output);
 }
 
 pub(crate) fn write_string_raw<S: CanonicalSink>(value: &str, output: &mut S) {
+    let bytes = value.as_bytes();
+    let plain = plain_ascii_prefix_len(bytes);
+    if plain == bytes.len() {
+        output.push_char('"');
+        output.push_str(value);
+        output.push_char('"');
+        return;
+    }
+    write_string_raw_from(value, plain, output);
+}
+
+fn write_string_raw_from<S: CanonicalSink>(value: &str, mut idx: usize, output: &mut S) {
     output.push_char('"');
     let bytes = value.as_bytes();
     let mut start = 0_usize;
-    let mut idx = 0_usize;
     while let Some(&byte) = bytes.get(idx) {
         if byte == b'"' || byte == b'\\' || byte < 0x20 {
             if idx > start
@@ -1515,10 +1647,13 @@ pub(crate) fn write_string_raw<S: CanonicalSink>(value: &str, output: &mut S) {
                 output.push_str(plain);
             }
             write_escaped(char::from(byte), output);
-            idx = idx.saturating_add(1);
+            idx = idx.wrapping_add(1);
             start = idx;
+            if let Some(rest) = bytes.get(idx..) {
+                idx = idx.wrapping_add(plain_ascii_prefix_len(rest));
+            }
         } else {
-            idx = idx.saturating_add(1);
+            idx = idx.wrapping_add(1);
         }
     }
     if start < bytes.len()
@@ -1692,6 +1827,7 @@ mod direct_equivalence {
     use serde::Serialize;
     use serde::ser::SerializeMap as _;
     use serde_json::Value;
+    use sha2::Digest as _;
 
     use super::{canonical_json_of, canonical_json_of_text, direct, domain_hash_hex};
 
@@ -1916,6 +2052,400 @@ mod direct_equivalence {
             assert_eq!(output, write_string_by_character(&value));
         })
         .settings(norn_testkit::hegel_settings(2_000))
+        .run();
+    }
+
+    fn reference_canonicalize(input: &[u8]) -> Result<Vec<u8>, super::CanonicalJsonError> {
+        let value = super::parse(input)?;
+        let mut output = String::with_capacity(input.len());
+        let mut number_bytes = 0;
+        super::write_value(&value, &mut output, 0, false, &mut number_bytes)?;
+        Ok(output.into_bytes())
+    }
+
+    fn reference_digest(input: &[u8]) -> Result<[u8; 32], super::CanonicalJsonError> {
+        let bytes = reference_canonicalize(input)?;
+        let mut hasher = super::Sha256::new();
+        hasher.update(super::NORN1_DOMAIN_TAG);
+        hasher.update(bytes.as_slice());
+        Ok(hasher.finalize().into())
+    }
+
+    fn assert_fast_matches_reference(input: &[u8]) {
+        let ref_canon = reference_canonicalize(input);
+        let ref_digest = reference_digest(input);
+        if super::fast::is_canonical_norn1(input) {
+            assert_eq!(ref_canon.as_deref(), Ok(input));
+        }
+        let actual_canon = super::canonicalize_json(input);
+        assert_eq!(actual_canon, ref_canon);
+        let _before = super::counters::take();
+        let actual_digest = super::HashProfile::Norn1.digest_json(input);
+        let delta = super::counters::take();
+        assert_eq!(actual_digest, ref_digest);
+        let expected_hashes = u64::from(super::counters::ENABLED && ref_digest.is_ok());
+        assert_eq!(delta.hashes, expected_hashes);
+        let actual_hash = super::HashProfile::Norn1.hash_json(input);
+        assert_eq!(
+            actual_hash,
+            ref_digest
+                .as_ref()
+                .map(|digest| super::hex::encode(digest))
+                .map_err(Clone::clone)
+        );
+        if let Ok(canon) = ref_canon {
+            assert_eq!(super::canonicalize_json(&canon), Ok(canon.clone()));
+            assert_eq!(super::HashProfile::Norn1.digest_json(&canon), ref_digest);
+        }
+    }
+
+    #[derive(Serialize)]
+    struct SortedFields {
+        alpha: u8,
+        beta: i16,
+        delta: i32,
+        epsilon: u32,
+        gamma: i64,
+        iota: u128,
+        kappa: i128,
+        lambda: f64,
+        mu: f32,
+        nu: String,
+        omega: BTreeMap<String, String>,
+        zeta: u64,
+    }
+
+    #[derive(Serialize)]
+    struct UnsortedFields {
+        zeta: u64,
+        nested_sorted: SortedFields,
+        beta: i128,
+        alpha: i8,
+        gamma: u16,
+        map: BTreeMap<String, SortedFields>,
+        arr: Vec<u128>,
+        variant: TaggedVariant,
+    }
+
+    #[derive(Serialize)]
+    enum TaggedVariant {
+        Empty {},
+        Unsorted { z_key: i64, a_key: String },
+        Sorted { a_key: u64, b_key: bool },
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mutated_json_sample(tc: &hegel::TestCase) -> Vec<u8> {
+        let value = tc.draw(json_values());
+        let Ok(base) = super::canonical_json_of(&value) else {
+            return b"null".to_vec();
+        };
+        let ws = tc.draw(gs::sampled_from(&["", " ", "\n", "\r\n", "\t  "]));
+        match tc.draw(gs::integers::<u8>().max_value(13)) {
+            0 => base,
+            1 => format!("{ws}{}{ws}", String::from_utf8_lossy(&base)).into_bytes(),
+            2 => serde_json::to_vec_pretty(&value).unwrap_or(base),
+            3 => {
+                let k1 = tc.draw(strings());
+                let k2 = tc.draw(strings());
+                let v1 = serde_json::to_string(&value).unwrap_or_else(|_| "0".to_owned());
+                format!("{{{ws}{k2:?}:{ws}{v1},{ws}{k1:?}:{ws}1{ws}}}").into_bytes()
+            }
+            4 => {
+                let k = tc.draw(strings());
+                format!("{{{k:?}:1,{k:?}:2}}").into_bytes()
+            }
+            5 => {
+                let prefix = tc.draw(gs::text().alphabet("ab").max_size(3));
+                format!("{{\"{prefix}\u{e9}\":1,\"{prefix}e\\u0301\":2}}").into_bytes()
+            }
+            6 => {
+                let raw_nfd = "e\u{0301}";
+                format!("{{\"{raw_nfd}\":\"a\\/{raw_nfd}\\u0041\\u000A\\u000B\\uD83D\\uDE00\"}}")
+                    .into_bytes()
+            }
+            7 => tc
+                .draw(gs::sampled_from(&[
+                    "-0",
+                    "-0.0",
+                    "0.0",
+                    "0.10",
+                    "1.00",
+                    "1e0",
+                    "1e+5",
+                    "-2.50E-3",
+                    "01",
+                    "1.",
+                    "NaN",
+                    "+NaN",
+                    "-NaN",
+                    "Infinity",
+                    "-Infinity",
+                    "+Infinity",
+                    "\"\\uD800\"",
+                    "\"\\uDC00\"",
+                    "\"\\uD800\\u0041\"",
+                    "\"unterminated",
+                    "[1,2,]",
+                    "{\"a\":1,}",
+                    "tru",
+                    "truX",
+                    "{}x",
+                    "0 1",
+                ]))
+                .as_bytes()
+                .to_vec(),
+            8 => {
+                let ctrl = tc.draw(gs::integers::<u8>().max_value(0x1f));
+                let mut raw = vec![b'"', b'a', ctrl, b'b', b'"'];
+                if tc.draw(gs::booleans()) {
+                    raw = format!("\"\\u00{ctrl:02x}\"").into_bytes();
+                }
+                raw
+            }
+            9 => {
+                let mut raw = base;
+                raw.push(0xff);
+                raw
+            }
+            10 => vec![b'"', 0xc3, 0x28, b'"'],
+            11 => format!(
+                "{{\"b\\nc\":1,\"b c\":2,\"a\":{}}}",
+                String::from_utf8_lossy(&base)
+            )
+            .into_bytes(),
+            12 => format!(
+                "{{\"a\":\"{}\",\"b\":\"hello\\nworld\\t\\\"\\\\\\u0000\\u000b\\u001f\"}}",
+                tc.draw(strings())
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+            )
+            .into_bytes(),
+            _ => {
+                let mut raw = base;
+                raw.extend_from_slice(b" trailing");
+                raw
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn fast_paths_match_reference_on_canonical_and_non_canonical_json() {
+        Hegel::new(|tc| {
+            let sample = mutated_json_sample(&tc);
+            assert_fast_matches_reference(&sample);
+        })
+        .settings(norn_testkit::hegel_settings(1_000))
+        .run();
+    }
+
+    #[test]
+    fn fast_paths_preserve_depth_number_size_and_control_boundaries() {
+        crate::check_property(
+            0..=super::MAX_JSON_NESTING_DEPTH.saturating_add(2),
+            |depth| {
+                let arr_zero = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+                assert_fast_matches_reference(arr_zero.as_bytes());
+                let arr_empty = format!("{}[]{}", "[".repeat(depth), "]".repeat(depth));
+                assert_fast_matches_reference(arr_empty.as_bytes());
+                let obj_zero = format!("{}0{}", "{\"a\":".repeat(depth), "}".repeat(depth));
+                assert_fast_matches_reference(obj_zero.as_bytes());
+                let obj_empty = format!("{}{{}}{}", "{\"a\":".repeat(depth), "}".repeat(depth));
+                assert_fast_matches_reference(obj_empty.as_bytes());
+            },
+        );
+        crate::check_property(0_u8..=0x1f, |ctrl| {
+            let canonical_esc = match ctrl {
+                0x08 => "\\b".to_owned(),
+                0x09 => "\\t".to_owned(),
+                0x0a => "\\n".to_owned(),
+                0x0c => "\\f".to_owned(),
+                0x0d => "\\r".to_owned(),
+                other => format!("\\u00{other:02x}"),
+            };
+            let canonical_doc = format!("{{\"k\":\"a{canonical_esc}b\"}}");
+            assert!(super::fast::is_canonical_norn1(canonical_doc.as_bytes()));
+            assert_fast_matches_reference(canonical_doc.as_bytes());
+            let upper_esc = format!("{{\"k\":\"\\u00{ctrl:02X}\"}}");
+            assert_fast_matches_reference(upper_esc.as_bytes());
+            let raw_doc = [b'"', ctrl, b'"'];
+            assert_fast_matches_reference(&raw_doc);
+            let escaped_key = format!("{{\"{canonical_esc}\":1,\" \":2}}");
+            assert_fast_matches_reference(escaped_key.as_bytes());
+        });
+        crate::check_property(
+            super::MAX_CANONICAL_NUMBER_BYTES.saturating_sub(1)
+                ..=super::MAX_CANONICAL_NUMBER_BYTES.saturating_add(1),
+            |digits| {
+                let mut num = String::with_capacity(digits);
+                num.push('1');
+                for _ in 1..digits {
+                    num.push('0');
+                }
+                assert_fast_matches_reference(num.as_bytes());
+                let exp = format!("1e{}", digits.saturating_sub(1));
+                let amplified = format!("[{exp},{exp},{exp},{exp},{exp}]");
+                assert_fast_matches_reference(amplified.as_bytes());
+            },
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn draw_sorted_fields(tc: &hegel::TestCase) -> SortedFields {
+        let mut omega = BTreeMap::new();
+        for _ in 0..tc.draw(gs::integers::<u8>().max_value(3)) {
+            omega.insert(tc.draw(strings()), tc.draw(strings()));
+        }
+        SortedFields {
+            alpha: tc.draw(gs::integers::<u8>()),
+            beta: tc.draw(gs::integers::<i16>()),
+            delta: tc.draw(gs::integers::<i32>()),
+            epsilon: tc.draw(gs::integers::<u32>()),
+            gamma: tc.draw(gs::integers::<i64>()),
+            iota: tc.draw(gs::integers::<u128>()),
+            kappa: tc.draw(gs::integers::<i128>()),
+            lambda: f64::from_bits(tc.draw(gs::integers::<u64>())),
+            mu: f32::from_bits(tc.draw(gs::integers::<u32>())),
+            nu: tc.draw(strings()),
+            omega,
+            zeta: tc.draw(gs::integers::<u64>()),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_integer_boundaries() {
+        let unsigned_edges: [u128; 16] = [
+            0,
+            1,
+            9,
+            10,
+            99,
+            100,
+            999,
+            9_999,
+            10_000,
+            u128::from(u64::MAX),
+            u128::from(u64::MAX).wrapping_add(1),
+            9_999_999_999_999_999_999,
+            10_000_000_000_000_000_000,
+            10_000_000_000_000_000_001,
+            100_000_000_000_000_000_000_000_000_000_000_000_000,
+            u128::MAX,
+        ];
+        let signed_edges: [i128; 10] = [
+            i128::MIN,
+            i128::MIN.wrapping_add(1),
+            i128::from(i64::MIN),
+            -10_000,
+            -100,
+            -10,
+            -1,
+            0,
+            i128::from(i64::MAX),
+            i128::MAX,
+        ];
+        for v in unsigned_edges {
+            let mut buf = [0_u8; 40];
+            assert_eq!(direct::format_u128(v, &mut buf), v.to_string());
+        }
+        for v in signed_edges {
+            let mut buf = [0_u8; 40];
+            assert_eq!(direct::format_i128(v, &mut buf), v.to_string());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn direct_streaming_integers_hex_and_nested_maps_agree_with_reference() {
+        check_integer_boundaries();
+        Hegel::new(|tc| {
+            let unsigned_small = tc.draw(gs::integers::<u64>());
+            let signed_small = tc.draw(gs::integers::<i64>());
+            let unsigned_wide = tc.draw(gs::integers::<u128>());
+            let signed_wide = tc.draw(gs::integers::<i128>());
+            let mut b20 = [0_u8; 20];
+            assert_eq!(
+                direct::format_u64(unsigned_small, &mut b20),
+                unsigned_small.to_string()
+            );
+            assert_eq!(
+                direct::format_i64(signed_small, &mut b20),
+                signed_small.to_string()
+            );
+            let mut b40 = [0_u8; 40];
+            assert_eq!(
+                direct::format_u128(unsigned_wide, &mut b40),
+                unsigned_wide.to_string()
+            );
+            assert_eq!(
+                direct::format_i128(signed_wide, &mut b40),
+                signed_wide.to_string()
+            );
+
+            let raw_bytes = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(96));
+            let hex_actual = super::hex::encode(&raw_bytes);
+            let mut hex_expected = String::with_capacity(raw_bytes.len().saturating_mul(2));
+            for byte in &raw_bytes {
+                std::fmt::Write::write_fmt(&mut hex_expected, format_args!("{byte:02x}")).unwrap();
+            }
+            assert_eq!(hex_actual, hex_expected);
+
+            let sorted = draw_sorted_fields(&tc);
+            assert!(agrees(&sorted));
+            let mut map = BTreeMap::new();
+            for _ in 0..tc.draw(gs::integers::<u8>().max_value(2)) {
+                map.insert(tc.draw(strings()), draw_sorted_fields(&tc));
+            }
+            let variant = match tc.draw(gs::integers::<u8>().max_value(2)) {
+                0 => TaggedVariant::Empty {},
+                1 => TaggedVariant::Unsorted {
+                    z_key: signed_small,
+                    a_key: tc.draw(strings()),
+                },
+                _ => TaggedVariant::Sorted {
+                    a_key: unsigned_small,
+                    b_key: tc.draw(gs::booleans()),
+                },
+            };
+            let unsorted = UnsortedFields {
+                zeta: unsigned_small,
+                nested_sorted: sorted,
+                beta: signed_wide,
+                alpha: tc.draw(gs::integers::<i8>()),
+                gamma: tc.draw(gs::integers::<u16>()),
+                map,
+                arr: vec![0, unsigned_wide, u128::MAX],
+                variant,
+            };
+            assert!(agrees(&unsorted));
+            let text_bytes = canonical_json_of_text(&unsorted);
+            let _before = super::counters::take();
+            let d1 = super::digest_of(super::HashProfile::Norn1, &unsorted);
+            let c1 = super::counters::take();
+            assert_eq!(c1.hashes, u64::from(super::counters::ENABLED && d1.is_ok()));
+            let expected_d1 = text_bytes.as_ref().map(|bytes| {
+                let mut h = super::Sha256::new();
+                h.update(super::NORN1_DOMAIN_TAG);
+                h.update(bytes.as_slice());
+                let out: [u8; 32] = h.finalize().into();
+                out
+            });
+            assert_eq!(d1.as_ref().ok(), expected_d1.ok().as_ref());
+            let _before = super::counters::take();
+            let d2 = super::domain_digest_of(b"test.domain\0", &unsorted);
+            let c2 = super::counters::take();
+            assert_eq!(c2.hashes, u64::from(super::counters::ENABLED && d2.is_ok()));
+            let expected_d2 = text_bytes.as_ref().map(|bytes| {
+                let mut h = super::Sha256::new();
+                h.update(b"test.domain\0");
+                h.update(bytes.as_slice());
+                let out: [u8; 32] = h.finalize().into();
+                out
+            });
+            assert_eq!(d2.as_ref().ok(), expected_d2.ok().as_ref());
+        })
+        .settings(norn_testkit::hegel_settings(512))
         .run();
     }
 }

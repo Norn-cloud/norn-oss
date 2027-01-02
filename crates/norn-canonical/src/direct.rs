@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde::ser::{self, Impossible};
 use sha2::{Digest, Sha256};
 
-use crate::byte_len::CanonicalSink;
+use crate::byte_len::{ByteCounter, CanonicalSink};
 use crate::{
     JsonValue, charge_number_bytes, is_canonical_number, is_nfc, nfc_borrowed,
     normalize_number_cow, parse_json_tokens, write_string, write_string_raw,
@@ -14,72 +14,164 @@ pub(crate) const RAW_VALUE: &str = "$serde_json::private::RawValue";
 
 const MAX_DEPTH: usize = 64;
 
-pub(crate) fn format_u128(mut value: u128, buf: &mut [u8; 40]) -> &str {
-    let mut pos = buf.len();
-    if value == 0 {
-        pos = pos.saturating_sub(1);
-        if let Some(slot) = buf.get_mut(pos) {
-            *slot = b'0';
+const TEN_E19: u128 = 10_000_000_000_000_000_000;
+
+const SMALL_INTS: &str = "\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+#[inline]
+fn small_u64_str(value: u64) -> Option<&'static str> {
+    if value < 10 {
+        let idx = usize::try_from(value).ok()?.wrapping_mul(2).wrapping_add(1);
+        SMALL_INTS.get(idx..idx.wrapping_add(1))
+    } else if value < 100 {
+        let idx = usize::try_from(value).ok()?.wrapping_mul(2);
+        SMALL_INTS.get(idx..idx.wrapping_add(2))
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn write_u64_digits(mut value: u64, buf: &mut [u8], mut pos: usize) -> usize {
+    let lut = SMALL_INTS.as_bytes();
+    while value >= 10_000 {
+        let q = value.checked_div(10_000).unwrap_or(0);
+        let rem = value.wrapping_sub(q.wrapping_mul(10_000));
+        value = q;
+        let hi = rem.checked_div(100).unwrap_or(0);
+        let lo = rem.wrapping_sub(hi.wrapping_mul(100));
+        let lo_idx = usize::try_from(lo).unwrap_or(0).wrapping_mul(2);
+        let hi_idx = usize::try_from(hi).unwrap_or(0).wrapping_mul(2);
+        pos = pos.saturating_sub(4);
+        if let (Some([d0, d1, d2, d3]), Some([h0, h1]), Some([l0, l1])) = (
+            buf.get_mut(pos..pos.wrapping_add(4)),
+            lut.get(hi_idx..hi_idx.wrapping_add(2)),
+            lut.get(lo_idx..lo_idx.wrapping_add(2)),
+        ) {
+            *d0 = *h0;
+            *d1 = *h1;
+            *d2 = *l0;
+            *d3 = *l1;
+        }
+    }
+    if value >= 100 {
+        let q = value.checked_div(100).unwrap_or(0);
+        let lo = value.wrapping_sub(q.wrapping_mul(100));
+        value = q;
+        let lo_idx = usize::try_from(lo).unwrap_or(0).wrapping_mul(2);
+        pos = pos.saturating_sub(2);
+        if let (Some([d0, d1]), Some([l0, l1])) = (
+            buf.get_mut(pos..pos.wrapping_add(2)),
+            lut.get(lo_idx..lo_idx.wrapping_add(2)),
+        ) {
+            *d0 = *l0;
+            *d1 = *l1;
+        }
+    }
+    if value >= 10 {
+        let idx = usize::try_from(value).unwrap_or(0).wrapping_mul(2);
+        pos = pos.saturating_sub(2);
+        if let (Some([d0, d1]), Some([l0, l1])) = (
+            buf.get_mut(pos..pos.wrapping_add(2)),
+            lut.get(idx..idx.wrapping_add(2)),
+        ) {
+            *d0 = *l0;
+            *d1 = *l1;
         }
     } else {
-        while value > u128::from(u64::MAX) {
-            let rem = value.checked_rem(10).unwrap_or(0);
-            value = value.checked_div(10).unwrap_or(0);
-            pos = pos.saturating_sub(1);
-            if let Some(slot) = buf.get_mut(pos) {
-                *slot = b'0'.saturating_add(u8::try_from(rem).unwrap_or(0));
-            }
+        pos = pos.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(pos) {
+            *slot = b'0'.wrapping_add(u8::try_from(value).unwrap_or(0));
         }
-        if let Ok(mut small) = u64::try_from(value) {
-            while small > 0 {
-                let rem = small.checked_rem(10).unwrap_or(0);
-                small = small.checked_div(10).unwrap_or(0);
-                pos = pos.saturating_sub(1);
-                if let Some(slot) = buf.get_mut(pos) {
-                    *slot = b'0'.saturating_add(u8::try_from(rem).unwrap_or(0));
-                }
-            }
+    }
+    pos
+}
+
+#[inline]
+fn write_u64_padded_19(value: u64, buf: &mut [u8], end: usize) -> usize {
+    let target = end.saturating_sub(19);
+    let mut pos = write_u64_digits(value, buf, end);
+    if pos > target
+        && let Some(pad) = buf.get_mut(target..pos)
+    {
+        pad.fill(b'0');
+        pos = target;
+    }
+    pos
+}
+
+#[inline]
+fn write_u128_digits(mut value: u128, buf: &mut [u8], mut pos: usize) -> usize {
+    if value > u128::from(u64::MAX) {
+        let q = value.checked_div(TEN_E19).unwrap_or(0);
+        let rem = value.wrapping_sub(q.wrapping_mul(TEN_E19));
+        pos = write_u64_padded_19(u64::try_from(rem).unwrap_or(0), buf, pos);
+        value = q;
+        if value > u128::from(u64::MAX) {
+            let q2 = value.checked_div(TEN_E19).unwrap_or(0);
+            let rem2 = value.wrapping_sub(q2.wrapping_mul(TEN_E19));
+            pos = write_u64_padded_19(u64::try_from(rem2).unwrap_or(0), buf, pos);
+            value = q2;
         }
+    }
+    write_u64_digits(u64::try_from(value).unwrap_or(0), buf, pos)
+}
+
+#[inline]
+pub(crate) fn format_u64(value: u64, buf: &mut [u8; 20]) -> &str {
+    if let Some(small) = small_u64_str(value) {
+        return small;
+    }
+    let end = buf.len();
+    let pos = write_u64_digits(value, buf, end);
+    buf.get(pos..)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .unwrap_or("0")
+}
+
+#[inline]
+pub(crate) fn format_i64(value: i64, buf: &mut [u8; 20]) -> &str {
+    if value >= 0 {
+        return format_u64(value.unsigned_abs(), buf);
+    }
+    let end = buf.len();
+    let mut pos = write_u64_digits(value.unsigned_abs(), buf, end);
+    pos = pos.saturating_sub(1);
+    if let Some(slot) = buf.get_mut(pos) {
+        *slot = b'-';
     }
     buf.get(pos..)
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .unwrap_or("0")
 }
 
+pub(crate) fn format_u128(value: u128, buf: &mut [u8; 40]) -> &str {
+    if let Ok(small) = u64::try_from(value)
+        && let Some(text) = small_u64_str(small)
+    {
+        return text;
+    }
+    let end = buf.len();
+    let pos = write_u128_digits(value, buf, end);
+    buf.get(pos..)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .unwrap_or("0")
+}
+
 pub(crate) fn format_i128(value: i128, buf: &mut [u8; 40]) -> &str {
-    let negative = value < 0;
-    let mut mag = value.unsigned_abs();
-    let mut pos = buf.len();
-    if mag == 0 {
-        pos = pos.saturating_sub(1);
-        if let Some(slot) = buf.get_mut(pos) {
-            *slot = b'0';
-        }
-    } else {
-        while mag > u128::from(u64::MAX) {
-            let rem = mag.checked_rem(10).unwrap_or(0);
-            mag = mag.checked_div(10).unwrap_or(0);
-            pos = pos.saturating_sub(1);
-            if let Some(slot) = buf.get_mut(pos) {
-                *slot = b'0'.saturating_add(u8::try_from(rem).unwrap_or(0));
-            }
-        }
-        if let Ok(mut small) = u64::try_from(mag) {
-            while small > 0 {
-                let rem = small.checked_rem(10).unwrap_or(0);
-                small = small.checked_div(10).unwrap_or(0);
-                pos = pos.saturating_sub(1);
-                if let Some(slot) = buf.get_mut(pos) {
-                    *slot = b'0'.saturating_add(u8::try_from(rem).unwrap_or(0));
-                }
-            }
-        }
-        if negative {
-            pos = pos.saturating_sub(1);
-            if let Some(slot) = buf.get_mut(pos) {
-                *slot = b'-';
-            }
-        }
+    if value >= 0 {
+        return format_u128(value.unsigned_abs(), buf);
+    }
+    let end = buf.len();
+    let mut pos = write_u128_digits(value.unsigned_abs(), buf, end);
+    pos = pos.saturating_sub(1);
+    if let Some(slot) = buf.get_mut(pos) {
+        *slot = b'-';
     }
     buf.get(pos..)
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
@@ -121,7 +213,7 @@ impl Sha256Sink {
             return;
         }
         if bytes.len() <= self.buf.len().saturating_sub(self.len) {
-            let end = self.len.saturating_add(bytes.len());
+            let end = self.len.wrapping_add(bytes.len());
             if let Some(dst) = self.buf.get_mut(self.len..end) {
                 dst.copy_from_slice(bytes);
                 self.len = end;
@@ -147,6 +239,18 @@ impl Sha256Sink {
 impl CanonicalSink for Sha256Sink {
     #[inline]
     fn push_char(&mut self, ch: char) {
+        if let Ok(byte) = u8::try_from(u32::from(ch))
+            && byte < 0x80
+        {
+            if self.len == self.buf.len() {
+                self.flush();
+            }
+            if let Some(slot) = self.buf.get_mut(self.len) {
+                *slot = byte;
+                self.len = self.len.wrapping_add(1);
+            }
+            return;
+        }
         let mut encoded = [0_u8; 4];
         self.push_bytes(ch.encode_utf8(&mut encoded).as_bytes());
     }
@@ -168,6 +272,34 @@ impl CanonicalSink for Sha256Sink {
         self.push_bytes(&escaped);
     }
 }
+
+pub(crate) trait DirectSink: CanonicalSink {
+    #[inline]
+    fn as_string_mut(&mut self) -> Option<&mut String> {
+        None
+    }
+
+    #[inline]
+    fn is_order_invariant(&self) -> bool {
+        false
+    }
+}
+
+impl DirectSink for String {
+    #[inline]
+    fn as_string_mut(&mut self) -> Option<&mut String> {
+        Some(self)
+    }
+}
+
+impl DirectSink for ByteCounter {
+    #[inline]
+    fn is_order_invariant(&self) -> bool {
+        true
+    }
+}
+
+impl DirectSink for Sha256Sink {}
 
 #[derive(Debug)]
 pub(crate) struct Declined;
@@ -217,8 +349,10 @@ impl StreamState {
     }
 
     fn push_buf(&mut self, mut buf: String) {
-        buf.clear();
-        self.buf_pool.push(buf);
+        if buf.capacity() > 0 {
+            buf.clear();
+            self.buf_pool.push(buf);
+        }
     }
 
     fn pop_entries(&mut self, hint: usize) -> Vec<BufferedEntry> {
@@ -231,15 +365,14 @@ impl StreamState {
     }
 
     fn push_entries(&mut self, mut entries: Vec<BufferedEntry>) {
-        entries.clear();
-        self.entry_pool.push(entries);
+        if entries.capacity() > 0 {
+            entries.clear();
+            self.entry_pool.push(entries);
+        }
     }
 }
 
-pub(crate) fn stream_into<S: CanonicalSink, T: Serialize + ?Sized>(
-    value: &T,
-    sink: &mut S,
-) -> bool {
+pub(crate) fn stream_into<S: DirectSink, T: Serialize + ?Sized>(value: &T, sink: &mut S) -> bool {
     let mut state = StreamState::default();
     value
         .serialize(StreamingSerializer {
@@ -258,26 +391,113 @@ pub(crate) fn stream_to_vec<T: Serialize + ?Sized>(value: &T) -> Option<Vec<u8>>
     }
 }
 
-struct StreamingSerializer<'a, S: CanonicalSink> {
+struct StreamingSerializer<'a, S: DirectSink> {
     sink: &'a mut S,
     state: &'a mut StreamState,
 }
 
-impl<S: CanonicalSink> StreamingSerializer<'_, S> {
-    fn write_float<F: Serialize>(self, value: &F) -> Result<()> {
-        let text = serde_json::to_string(value).map_err(|_error| Declined)?;
+impl<'a, S: DirectSink> StreamingSerializer<'a, S> {
+    fn write_float_str(self, is_finite: bool, value: &(impl Serialize + ?Sized)) -> Result<()> {
+        if !is_finite {
+            self.sink.push_str("null");
+            return Ok(());
+        }
+        let mut buf = [0_u8; 32];
+        let mut cursor = std::io::Cursor::new(buf.as_mut_slice());
+        crate::meter_json_verbatim(&mut cursor, value).map_err(|_error| Declined)?;
+        let len = usize::try_from(cursor.position()).map_err(|_error| Declined)?;
+        let text = buf
+            .get(..len)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or(Declined)?;
         if text == "null" {
             self.sink.push_str("null");
         } else {
-            let normalized = normalize_number_cow(&text, 0, &mut self.state.number_bytes)
+            let normalized = normalize_number_cow(text, 0, &mut self.state.number_bytes)
                 .map_err(|_error| Declined)?;
             self.sink.push_str(&normalized);
         }
         Ok(())
     }
+
+    fn open_map(
+        self,
+        variant: Option<&'static str>,
+        len: Option<usize>,
+    ) -> Result<StreamMap<'a, S>> {
+        let step = if variant.is_some() { 2_usize } else { 1_usize };
+        let prev_depth = self.state.depth;
+        let next_depth = prev_depth.checked_add(step).ok_or(Declined)?;
+        if next_depth > MAX_DEPTH {
+            return Err(Declined);
+        }
+        self.state.depth = next_depth;
+        let entries = self.state.pop_entries(len.unwrap_or(0));
+        let (mode, val_buf) = if self.sink.is_order_invariant() {
+            write_object_open(self.sink, variant);
+            (
+                MapMode::OrderInvariant {
+                    strictly_sorted: true,
+                    has_variant: variant.is_some(),
+                },
+                String::new(),
+            )
+        } else if let Some(out) = self.sink.as_string_mut() {
+            write_object_open(out, variant);
+            (
+                MapMode::InPlace {
+                    obj_open_len: out.len(),
+                    in_order: true,
+                    has_variant: variant.is_some(),
+                },
+                String::new(),
+            )
+        } else {
+            let mut val_buf = self.state.pop_buf();
+            write_object_open(&mut val_buf, variant);
+            (
+                MapMode::Buffered {
+                    obj_open_len: val_buf.len(),
+                    in_order: true,
+                    has_variant: variant.is_some(),
+                },
+                val_buf,
+            )
+        };
+        Ok(StreamMap {
+            sink: self.sink,
+            state: self.state,
+            key_buf: String::new(),
+            val_buf,
+            entries,
+            pending_key: None,
+            mode,
+            prev_depth,
+        })
+    }
 }
 
-impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
+#[inline]
+fn write_object_open<S: CanonicalSink>(sink: &mut S, variant: Option<&'static str>) {
+    if let Some(name) = variant {
+        sink.push_char('{');
+        write_string(name, sink);
+        sink.push_str(":{");
+    } else {
+        sink.push_char('{');
+    }
+}
+
+#[inline]
+fn write_object_close<S: CanonicalSink>(sink: &mut S, has_variant: bool) {
+    if has_variant {
+        sink.push_str("}}");
+    } else {
+        sink.push_char('}');
+    }
+}
+
+impl<'a, S: DirectSink> ser::Serializer for StreamingSerializer<'a, S> {
     type Ok = ();
     type Error = Declined;
     type SerializeSeq = StreamSeq<'a, S>;
@@ -294,19 +514,27 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
     }
 
     fn serialize_i8(self, value: i8) -> Result<()> {
-        self.serialize_i128(i128::from(value))
+        self.serialize_i64(i64::from(value))
     }
 
     fn serialize_i16(self, value: i16) -> Result<()> {
-        self.serialize_i128(i128::from(value))
+        self.serialize_i64(i64::from(value))
     }
 
     fn serialize_i32(self, value: i32) -> Result<()> {
-        self.serialize_i128(i128::from(value))
+        self.serialize_i64(i64::from(value))
     }
 
     fn serialize_i64(self, value: i64) -> Result<()> {
-        self.serialize_i128(i128::from(value))
+        if value >= 0
+            && let Some(small) = small_u64_str(value.unsigned_abs())
+        {
+            self.sink.push_str(small);
+            return Ok(());
+        }
+        let mut buf = [0_u8; 20];
+        self.sink.push_str(format_i64(value, &mut buf));
+        Ok(())
     }
 
     fn serialize_i128(self, value: i128) -> Result<()> {
@@ -316,19 +544,25 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
     }
 
     fn serialize_u8(self, value: u8) -> Result<()> {
-        self.serialize_u128(u128::from(value))
+        self.serialize_u64(u64::from(value))
     }
 
     fn serialize_u16(self, value: u16) -> Result<()> {
-        self.serialize_u128(u128::from(value))
+        self.serialize_u64(u64::from(value))
     }
 
     fn serialize_u32(self, value: u32) -> Result<()> {
-        self.serialize_u128(u128::from(value))
+        self.serialize_u64(u64::from(value))
     }
 
     fn serialize_u64(self, value: u64) -> Result<()> {
-        self.serialize_u128(u128::from(value))
+        if let Some(small) = small_u64_str(value) {
+            self.sink.push_str(small);
+            return Ok(());
+        }
+        let mut buf = [0_u8; 20];
+        self.sink.push_str(format_u64(value, &mut buf));
+        Ok(())
     }
 
     fn serialize_u128(self, value: u128) -> Result<()> {
@@ -338,11 +572,11 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
     }
 
     fn serialize_f32(self, value: f32) -> Result<()> {
-        self.write_float(&value)
+        self.write_float_str(value.is_finite(), &value)
     }
 
     fn serialize_f64(self, value: f64) -> Result<()> {
-        self.write_float(&value)
+        self.write_float_str(value.is_finite(), &value)
     }
 
     fn serialize_char(self, value: char) -> Result<()> {
@@ -477,24 +711,7 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
     }
 
     fn serialize_map(self, len: Option<usize>) -> Result<StreamMap<'a, S>> {
-        let prev_depth = self.state.depth;
-        let next_depth = prev_depth.checked_add(1).ok_or(Declined)?;
-        if next_depth > MAX_DEPTH {
-            return Err(Declined);
-        }
-        self.state.depth = next_depth;
-        let buf = self.state.pop_buf();
-        let entries = self.state.pop_entries(len.unwrap_or(0));
-        Ok(StreamMap {
-            sink: self.sink,
-            state: self.state,
-            buf,
-            entries,
-            pending_key: None,
-            variant: None,
-            raw: StreamRaw::No,
-            prev_depth,
-        })
+        self.open_map(None, len)
     }
 
     fn serialize_struct(self, name: &'static str, len: usize) -> Result<StreamMap<'a, S>> {
@@ -502,18 +719,18 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
             return Ok(StreamMap {
                 sink: self.sink,
                 state: self.state,
-                buf: String::new(),
+                key_buf: String::new(),
+                val_buf: String::new(),
                 entries: Vec::new(),
                 pending_key: None,
-                variant: None,
-                raw: StreamRaw::Pending,
+                mode: MapMode::RawPending,
                 prev_depth: 0,
             });
         }
         if name.starts_with("$serde_json::") {
             return Err(Declined);
         }
-        self.serialize_map(Some(len))
+        self.open_map(None, Some(len))
     }
 
     fn serialize_struct_variant(
@@ -523,28 +740,11 @@ impl<'a, S: CanonicalSink> ser::Serializer for StreamingSerializer<'a, S> {
         variant: &'static str,
         len: usize,
     ) -> Result<StreamMap<'a, S>> {
-        let prev_depth = self.state.depth;
-        let next_depth = prev_depth.checked_add(2).ok_or(Declined)?;
-        if next_depth > MAX_DEPTH {
-            return Err(Declined);
-        }
-        self.state.depth = next_depth;
-        let buf = self.state.pop_buf();
-        let entries = self.state.pop_entries(len);
-        Ok(StreamMap {
-            sink: self.sink,
-            state: self.state,
-            buf,
-            entries,
-            pending_key: None,
-            variant: Some(variant),
-            raw: StreamRaw::No,
-            prev_depth,
-        })
+        self.open_map(Some(variant), Some(len))
     }
 }
 
-struct StreamSeq<'a, S: CanonicalSink> {
+struct StreamSeq<'a, S: DirectSink> {
     sink: &'a mut S,
     state: &'a mut StreamState,
     first: bool,
@@ -552,7 +752,7 @@ struct StreamSeq<'a, S: CanonicalSink> {
     prev_depth: usize,
 }
 
-impl<S: CanonicalSink> StreamSeq<'_, S> {
+impl<S: DirectSink> StreamSeq<'_, S> {
     fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
         if !self.first {
             self.sink.push_char(',');
@@ -573,7 +773,7 @@ impl<S: CanonicalSink> StreamSeq<'_, S> {
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeSeq for StreamSeq<'_, S> {
+impl<S: DirectSink> ser::SerializeSeq for StreamSeq<'_, S> {
     type Ok = ();
     type Error = Declined;
 
@@ -587,7 +787,7 @@ impl<S: CanonicalSink> ser::SerializeSeq for StreamSeq<'_, S> {
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeTuple for StreamSeq<'_, S> {
+impl<S: DirectSink> ser::SerializeTuple for StreamSeq<'_, S> {
     type Ok = ();
     type Error = Declined;
 
@@ -601,7 +801,7 @@ impl<S: CanonicalSink> ser::SerializeTuple for StreamSeq<'_, S> {
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeTupleStruct for StreamSeq<'_, S> {
+impl<S: DirectSink> ser::SerializeTupleStruct for StreamSeq<'_, S> {
     type Ok = ();
     type Error = Declined;
 
@@ -615,7 +815,7 @@ impl<S: CanonicalSink> ser::SerializeTupleStruct for StreamSeq<'_, S> {
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeTupleVariant for StreamSeq<'_, S> {
+impl<S: DirectSink> ser::SerializeTupleVariant for StreamSeq<'_, S> {
     type Ok = ();
     type Error = Declined;
 
@@ -629,20 +829,33 @@ impl<S: CanonicalSink> ser::SerializeTupleVariant for StreamSeq<'_, S> {
     }
 }
 
-enum StreamRaw {
-    No,
-    Pending,
-    Written,
+enum MapMode {
+    RawPending,
+    RawWritten,
+    OrderInvariant {
+        strictly_sorted: bool,
+        has_variant: bool,
+    },
+    InPlace {
+        obj_open_len: usize,
+        in_order: bool,
+        has_variant: bool,
+    },
+    Buffered {
+        obj_open_len: usize,
+        in_order: bool,
+        has_variant: bool,
+    },
 }
 
-struct StreamMap<'a, S: CanonicalSink> {
+struct StreamMap<'a, S: DirectSink> {
     sink: &'a mut S,
     state: &'a mut StreamState,
-    buf: String,
+    key_buf: String,
+    val_buf: String,
     entries: Vec<BufferedEntry>,
     pending_key: Option<KeyRepr>,
-    variant: Option<&'static str>,
-    raw: StreamRaw,
+    mode: MapMode,
     prev_depth: usize,
 }
 
@@ -663,66 +876,203 @@ fn push_key_str(buf: &mut String, text: &str) -> KeyRepr {
 }
 
 #[inline]
-fn push_static_key(buf: &mut String, key: &'static str) -> KeyRepr {
+fn push_static_key(buf: &mut String, state: &mut StreamState, key: &'static str) -> KeyRepr {
     if is_nfc(key) {
         KeyRepr::Static(key)
     } else {
+        if buf.capacity() == 0 {
+            *buf = state.pop_buf();
+        }
         push_key_str(buf, key)
     }
 }
 
-impl<S: CanonicalSink> StreamMap<'_, S> {
+#[inline]
+fn sort_and_check_unique(entries: &mut [BufferedEntry], key_buf: &str) -> Result<()> {
+    entries.sort_unstable_by(|left, right| {
+        key_slice(key_buf, left.key).cmp(key_slice(key_buf, right.key))
+    });
+    if entries
+        .windows(2)
+        .any(|pair| matches!(pair, [left, right] if key_slice(key_buf, left.key) == key_slice(key_buf, right.key)))
+    {
+        return Err(Declined);
+    }
+    Ok(())
+}
+
+impl<S: DirectSink> StreamMap<'_, S> {
+    fn write_entry<T: Serialize + ?Sized>(&mut self, key: KeyRepr, value: &T) -> Result<()> {
+        let is_first = self.entries.is_empty();
+        match &mut self.mode {
+            MapMode::RawPending | MapMode::RawWritten => Err(Declined),
+            MapMode::OrderInvariant {
+                strictly_sorted, ..
+            } => {
+                if *strictly_sorted
+                    && let Some(prev) = self.entries.last()
+                    && key_slice(&self.key_buf, prev.key) >= key_slice(&self.key_buf, key)
+                {
+                    *strictly_sorted = false;
+                }
+                if !is_first {
+                    self.sink.push_char(',');
+                }
+                write_string_raw(key_slice(&self.key_buf, key), self.sink);
+                self.sink.push_char(':');
+                value.serialize(StreamingSerializer {
+                    sink: self.sink,
+                    state: self.state,
+                })?;
+                self.entries.push(BufferedEntry {
+                    key,
+                    val_start: 0,
+                    val_end: 0,
+                });
+                Ok(())
+            }
+            MapMode::InPlace { in_order, .. } => {
+                let Some(out) = self.sink.as_string_mut() else {
+                    return Err(Declined);
+                };
+                if *in_order
+                    && let Some(prev) = self.entries.last()
+                    && key_slice(&self.key_buf, prev.key) >= key_slice(&self.key_buf, key)
+                {
+                    *in_order = false;
+                }
+                if *in_order {
+                    if !is_first {
+                        out.push(',');
+                    }
+                    write_string_raw(key_slice(&self.key_buf, key), out);
+                    out.push(':');
+                }
+                let val_start = out.len();
+                value.serialize(StreamingSerializer {
+                    sink: out,
+                    state: self.state,
+                })?;
+                let val_end = out.len();
+                self.entries.push(BufferedEntry {
+                    key,
+                    val_start,
+                    val_end,
+                });
+                Ok(())
+            }
+            MapMode::Buffered { in_order, .. } => {
+                if *in_order
+                    && let Some(prev) = self.entries.last()
+                    && key_slice(&self.key_buf, prev.key) >= key_slice(&self.key_buf, key)
+                {
+                    *in_order = false;
+                }
+                if *in_order {
+                    if !is_first {
+                        self.val_buf.push(',');
+                    }
+                    write_string_raw(key_slice(&self.key_buf, key), &mut self.val_buf);
+                    self.val_buf.push(':');
+                }
+                let val_start = self.val_buf.len();
+                value.serialize(StreamingSerializer {
+                    sink: &mut self.val_buf,
+                    state: self.state,
+                })?;
+                let val_end = self.val_buf.len();
+                self.entries.push(BufferedEntry {
+                    key,
+                    val_start,
+                    val_end,
+                });
+                Ok(())
+            }
+        }
+    }
+
     fn finish(mut self) -> Result<()> {
-        if !matches!(self.raw, StreamRaw::No) || self.pending_key.is_some() {
+        if self.pending_key.is_some() {
             return Err(Declined);
         }
-        let buf_str = self.buf.as_str();
-        let strictly_sorted = self.entries.windows(2).all(|pair| {
-            matches!(pair, [left, right] if key_slice(buf_str, left.key) < key_slice(buf_str, right.key))
-        });
-        if !strictly_sorted {
-            let buf_ref = self.buf.as_str();
-            self.entries.sort_unstable_by(|left, right| {
-                key_slice(buf_ref, left.key).cmp(key_slice(buf_ref, right.key))
-            });
-            let buf_ref = self.buf.as_str();
-            if self.entries.windows(2).any(|pair| {
-                matches!(pair, [left, right] if key_slice(buf_ref, left.key) == key_slice(buf_ref, right.key))
-            }) {
-                return Err(Declined);
+        match self.mode {
+            MapMode::RawPending | MapMode::RawWritten => return Err(Declined),
+            MapMode::OrderInvariant {
+                strictly_sorted,
+                has_variant,
+            } => {
+                if !strictly_sorted {
+                    sort_and_check_unique(&mut self.entries, &self.key_buf)?;
+                }
+                write_object_close(self.sink, has_variant);
+            }
+            MapMode::InPlace {
+                obj_open_len,
+                in_order,
+                has_variant,
+            } => {
+                let Some(out) = self.sink.as_string_mut() else {
+                    return Err(Declined);
+                };
+                if !in_order {
+                    sort_and_check_unique(&mut self.entries, &self.key_buf)?;
+                    let mut scratch = self.state.pop_buf();
+                    if let Some(tail) = out.get(obj_open_len..) {
+                        scratch.push_str(tail);
+                    }
+                    out.truncate(obj_open_len);
+                    for (idx, entry) in self.entries.iter().enumerate() {
+                        if idx != 0 {
+                            out.push(',');
+                        }
+                        write_string_raw(key_slice(&self.key_buf, entry.key), out);
+                        out.push(':');
+                        let rel_start = entry.val_start.saturating_sub(obj_open_len);
+                        let rel_end = entry.val_end.saturating_sub(obj_open_len);
+                        if let Some(val) = scratch.get(rel_start..rel_end) {
+                            out.push_str(val);
+                        }
+                    }
+                    self.state.push_buf(scratch);
+                }
+                write_object_close(out, has_variant);
+            }
+            MapMode::Buffered {
+                obj_open_len,
+                in_order,
+                has_variant,
+            } => {
+                if in_order {
+                    write_object_close(&mut self.val_buf, has_variant);
+                    self.sink.push_str(&self.val_buf);
+                } else {
+                    sort_and_check_unique(&mut self.entries, &self.key_buf)?;
+                    if let Some(prefix) = self.val_buf.get(..obj_open_len) {
+                        self.sink.push_str(prefix);
+                    }
+                    for (idx, entry) in self.entries.iter().enumerate() {
+                        if idx != 0 {
+                            self.sink.push_char(',');
+                        }
+                        write_string_raw(key_slice(&self.key_buf, entry.key), self.sink);
+                        self.sink.push_char(':');
+                        if let Some(val) = self.val_buf.get(entry.val_start..entry.val_end) {
+                            self.sink.push_str(val);
+                        }
+                    }
+                    write_object_close(self.sink, has_variant);
+                }
             }
         }
-
-        if let Some(variant) = self.variant {
-            self.sink.push_char('{');
-            write_string(variant, self.sink);
-            self.sink.push_char(':');
-        }
-        self.sink.push_char('{');
-        let buf_ref = self.buf.as_str();
-        for (idx, entry) in self.entries.iter().enumerate() {
-            if idx != 0 {
-                self.sink.push_char(',');
-            }
-            write_string_raw(key_slice(buf_ref, entry.key), self.sink);
-            self.sink.push_char(':');
-            if let Some(val) = buf_ref.get(entry.val_start..entry.val_end) {
-                self.sink.push_str(val);
-            }
-        }
-        self.sink.push_char('}');
-        if self.variant.is_some() {
-            self.sink.push_char('}');
-        }
-
         self.state.depth = self.prev_depth;
-        self.state.push_buf(self.buf);
+        self.state.push_buf(self.key_buf);
+        self.state.push_buf(self.val_buf);
         self.state.push_entries(self.entries);
         Ok(())
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeMap for StreamMap<'_, S> {
+impl<S: DirectSink> ser::SerializeMap for StreamMap<'_, S> {
     type Ok = ();
     type Error = Declined;
 
@@ -730,25 +1080,19 @@ impl<S: CanonicalSink> ser::SerializeMap for StreamMap<'_, S> {
         if self.pending_key.is_some() {
             return Err(Declined);
         }
-        let repr = key.serialize(StreamKeySerializer { buf: &mut self.buf })?;
+        if self.key_buf.capacity() == 0 {
+            self.key_buf = self.state.pop_buf();
+        }
+        let repr = key.serialize(StreamKeySerializer {
+            buf: &mut self.key_buf,
+        })?;
         self.pending_key = Some(repr);
         Ok(())
     }
 
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
         let key = self.pending_key.take().ok_or(Declined)?;
-        let val_start = self.buf.len();
-        value.serialize(StreamingSerializer {
-            sink: &mut self.buf,
-            state: self.state,
-        })?;
-        let val_end = self.buf.len();
-        self.entries.push(BufferedEntry {
-            key,
-            val_start,
-            val_end,
-        });
-        Ok(())
+        self.write_entry(key, value)
     }
 
     fn end(self) -> Result<()> {
@@ -756,7 +1100,7 @@ impl<S: CanonicalSink> ser::SerializeMap for StreamMap<'_, S> {
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeStruct for StreamMap<'_, S> {
+impl<S: DirectSink> ser::SerializeStruct for StreamMap<'_, S> {
     type Ok = ();
     type Error = Declined;
 
@@ -765,42 +1109,33 @@ impl<S: CanonicalSink> ser::SerializeStruct for StreamMap<'_, S> {
         key: &'static str,
         value: &T,
     ) -> Result<()> {
-        if !matches!(self.raw, StreamRaw::No) {
-            if key != RAW_VALUE || !matches!(self.raw, StreamRaw::Pending) {
+        if matches!(self.mode, MapMode::RawPending | MapMode::RawWritten) {
+            if key != RAW_VALUE || !matches!(self.mode, MapMode::RawPending) {
                 return Err(Declined);
             }
             value.serialize(RawValueSerializer {
                 sink: self.sink,
                 state: self.state,
             })?;
-            self.raw = StreamRaw::Written;
+            self.mode = MapMode::RawWritten;
             return Ok(());
         }
-        let key_repr = push_static_key(&mut self.buf, key);
-        let val_start = self.buf.len();
-        value.serialize(StreamingSerializer {
-            sink: &mut self.buf,
-            state: self.state,
-        })?;
-        let val_end = self.buf.len();
-        self.entries.push(BufferedEntry {
-            key: key_repr,
-            val_start,
-            val_end,
-        });
-        Ok(())
+        let key_repr = push_static_key(&mut self.key_buf, self.state, key);
+        self.write_entry(key_repr, value)
     }
 
     fn end(self) -> Result<()> {
-        match self.raw {
-            StreamRaw::Written => Ok(()),
-            StreamRaw::Pending => Err(Declined),
-            StreamRaw::No => self.finish(),
+        match self.mode {
+            MapMode::RawWritten => Ok(()),
+            MapMode::RawPending => Err(Declined),
+            MapMode::OrderInvariant { .. } | MapMode::InPlace { .. } | MapMode::Buffered { .. } => {
+                self.finish()
+            }
         }
     }
 }
 
-impl<S: CanonicalSink> ser::SerializeStructVariant for StreamMap<'_, S> {
+impl<S: DirectSink> ser::SerializeStructVariant for StreamMap<'_, S> {
     type Ok = ();
     type Error = Declined;
 
@@ -809,19 +1144,8 @@ impl<S: CanonicalSink> ser::SerializeStructVariant for StreamMap<'_, S> {
         key: &'static str,
         value: &T,
     ) -> Result<()> {
-        let key_repr = push_static_key(&mut self.buf, key);
-        let val_start = self.buf.len();
-        value.serialize(StreamingSerializer {
-            sink: &mut self.buf,
-            state: self.state,
-        })?;
-        let val_end = self.buf.len();
-        self.entries.push(BufferedEntry {
-            key: key_repr,
-            val_start,
-            val_end,
-        });
-        Ok(())
+        let key_repr = push_static_key(&mut self.key_buf, self.state, key);
+        self.write_entry(key_repr, value)
     }
 
     fn end(self) -> Result<()> {
@@ -1011,7 +1335,11 @@ impl ser::Serializer for StreamKeySerializer<'_> {
         _index: u32,
         variant: &'static str,
     ) -> Result<KeyRepr> {
-        Ok(push_static_key(self.buf, variant))
+        if is_nfc(variant) {
+            Ok(KeyRepr::Static(variant))
+        } else {
+            Ok(push_key_str(self.buf, variant))
+        }
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
