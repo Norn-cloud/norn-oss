@@ -854,6 +854,71 @@ export const void_invoice = Norn.action(d, {
 export const desk = Norn.access(d, { id: "desk", roles: ["clerk"] })
 `,
       },
+      {
+        name: "aggregate_keyword_collision_properties",
+        norn: `domain agg_kw version 1.0.0
+  scoped_by org, environment
+  access agg_kw.ops
+
+object Bucket [core.Process]
+  cnt_row as derived_count Entry via bucket
+    | where row.row
+  cnt_self as derived_count Entry via bucket
+    | where row.self
+  cnt_none as derived_count Entry via bucket
+    | where row.none
+  sum_true as derived_sum Entry.amount via bucket as -1000.00 to 1000.00
+    | where row.true
+    | negate_when row.false
+
+object Entry [core.Process]
+  row as Bool
+  self as Bool
+  none as Bool
+  true as Bool
+  false as Bool
+  amount as 0.01 to 100.00
+  link bucket to Bucket (one)
+
+permissions ops
+  role admin
+    | can run all
+`,
+        ts: `import { Norn, T } from "@norn/authoring/v2"
+export const d = Norn.domain({ namespace: "agg_kw", version: "1.0.0", scope: ["org", "environment"], access: "agg_kw.ops" })
+export const Bucket = Norn.object(d, {
+  name: "Bucket",
+  implements: ["core.Process"],
+  properties: {
+    cnt_row: T.derivedCount({ from: "agg_kw.Entry", via: "bucket", where: (row) => row.row }),
+    cnt_self: T.derivedCount({ from: "agg_kw.Entry", via: "bucket", where: (row) => row.self }),
+    cnt_none: T.derivedCount({ from: "agg_kw.Entry", via: "bucket", where: (row) => row.none }),
+    sum_true: T.derivedSum({
+      from: "agg_kw.Entry",
+      via: "bucket",
+      field: "amount",
+      type: T.decimal({ scale: 2, lo: "-1000.00", hi: "1000.00" }),
+      where: (row) => row.true,
+      negateWhen: (row) => row.false,
+    }),
+  },
+})
+export const Entry = Norn.object(d, {
+  name: "Entry",
+  implements: ["core.Process"],
+  properties: {
+    row: T.bool(),
+    self: T.bool(),
+    none: T.bool(),
+    true: T.bool(),
+    false: T.bool(),
+    amount: T.decimal({ scale: 2, lo: "0.01", hi: "100.00" }),
+  },
+  links: { bucket: T.link(Bucket, "one") },
+})
+export const ops = Norn.access(d, { id: "ops", roles: ["admin"] })
+`,
+      },
     ]
 
     return Effect.runPromise(

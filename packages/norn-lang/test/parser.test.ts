@@ -1938,4 +1938,659 @@ view ok_lim
       ),
     )
   })
+
+  test("v1.1 hardening regressions enforce identifier qualification, is-some/exists bijection, exact policy matching, snapshot write completeness, and lifecycle order", () => {
+    const basePolicy = {
+      artifactId: "d.desk.policy",
+      kind: "policy",
+      payload: {
+        extensions: {
+          "norn.v2/1.0.0": {
+            declared: true,
+            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+            access: { policyId: "d.desk", roles: ["clerk"], version: "1.0.0" },
+          },
+        },
+      },
+    }
+
+    const itemEntity = {
+      artifactId: "d.Item.entity",
+      kind: "entity",
+      payload: {
+        extensions: {
+          "norn.v2/1.0.0": {
+            object: {
+              name: "d.Item",
+              properties: { note: { type: { kind: "option", inner: { kind: "text", maxBytes: 16 } } } },
+            },
+          },
+        },
+      },
+    }
+
+    const actSave = {
+      artifactId: "d.save.action",
+      kind: "action",
+      payload: {
+        extensions: {
+          "norn.v2/1.0.0": {
+            action: {
+              access: "d.desk",
+              contract: {
+                actionId: "d.save",
+                bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }],
+              },
+              writes: [],
+            },
+          },
+        },
+      },
+    }
+
+    const validFullPolicy = (overrides: Record<string, unknown> = {}) => ({
+      artifactId: "d.desk.policy",
+      kind: "policy",
+      payload: {
+        accessVersion: "0.1",
+        policyId: "d.desk",
+        rules: [
+          {
+            ruleId: "save",
+            actions: ["d.save"],
+            resourceType: "d.Item",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }],
+          },
+          {
+            ruleId: "read_Item",
+            actions: ["norn.read"],
+            resourceType: "d.Item",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }],
+          },
+          {
+            ruleId: "reveal_clerk",
+            actions: ["norn.reveal"],
+            resourceType: "norn.Marking",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }, { marking: { anyOf: ["d.pii"] } }],
+          },
+          {
+            ruleId: "declassify_clerk",
+            actions: ["norn.declassify"],
+            resourceType: "norn.Marking",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["clerk"] } }, { marking: { anyOf: ["d.pii"] } }],
+          },
+        ],
+        extensions: {
+          "norn.v2/1.0.0": {
+            declared: true,
+            domain: { namespace: "d", version: "1.0.0", scope: ["org"], access: "d.desk" },
+            access: {
+              policyId: "d.desk",
+              roles: ["clerk"],
+              reveal: { clerk: ["d.pii"] },
+              declassify: { clerk: ["d.pii"] },
+              version: "1.0.0",
+            },
+          },
+        },
+        ...overrides,
+      },
+    })
+
+    const snapProduct = {
+      artifactId: "d.Product.entity",
+      kind: "entity",
+      payload: {
+        extensions: {
+          "norn.v2/1.0.0": {
+            object: {
+              name: "d.Product",
+              properties: { price: { type: { kind: "int", lo: 0, hi: 100 } } },
+            },
+          },
+        },
+      },
+    }
+
+    const snapLine = {
+      artifactId: "d.Line.entity",
+      kind: "entity",
+      payload: {
+        extensions: {
+          "norn.v2/1.0.0": {
+            object: {
+              name: "d.Line",
+              properties: {
+                unit_price: {
+                  type: { kind: "int", lo: 0, hi: 100 },
+                  createOnly: true,
+                  snapshot: { hops: ["product"], property: "price" },
+                },
+              },
+              links: {
+                product: { target: "d.Product", cardinality: { from: "many", to: "one", required: true } },
+              },
+            },
+          },
+        },
+      },
+    }
+
+    const synthSnapWrite = {
+      binding: "line",
+      objectType: "d.Line",
+      property: "unit_price",
+      rule: {
+        program: {
+          params: [],
+          body: {
+            lets: [{ id: 0, op: { kind: "read", path: { alias: "product", property: "price" } } }],
+            result: 0,
+          },
+        },
+      },
+    }
+
+    const checks: readonly (() => void)[] = [
+      () => {
+        const printed = printIrToNorn([
+          basePolicy,
+          {
+            artifactId: "d.Row.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Row",
+                    properties: {
+                      row: { type: { kind: "bool" } },
+                      self: { type: { kind: "bool" } },
+                      none: { type: { kind: "bool" } },
+                      true: { type: { kind: "bool" } },
+                      false: { type: { kind: "bool" } },
+                    },
+                    links: {
+                      bucket: { target: "d.Bucket", cardinality: { from: "many", to: "one", required: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          {
+            artifactId: "d.Bucket.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Bucket",
+                    properties: {
+                      c_row: { type: { kind: "int", lo: 0, hi: 1000000 } },
+                      c_self: { type: { kind: "int", lo: 0, hi: 1000000 } },
+                      c_none: { type: { kind: "int", lo: 0, hi: 1000000 } },
+                      c_true: { type: { kind: "int", lo: 0, hi: 1000000 } },
+                      c_false: { type: { kind: "int", lo: 0, hi: 1000000 } },
+                    },
+                  },
+                  derivedAggregates: [
+                    {
+                      parent: "d.Bucket",
+                      property: "c_row",
+                      from: "d.Row",
+                      via: "bucket",
+                      op: { kind: "count" },
+                      filter: { params: [], body: { lets: [{ id: 0, op: { kind: "read", path: { alias: "row", property: "row" } } }], result: 0 } },
+                    },
+                    {
+                      parent: "d.Bucket",
+                      property: "c_self",
+                      from: "d.Row",
+                      via: "bucket",
+                      op: { kind: "count" },
+                      filter: { params: [], body: { lets: [{ id: 0, op: { kind: "read", path: { alias: "row", property: "self" } } }], result: 0 } },
+                    },
+                    {
+                      parent: "d.Bucket",
+                      property: "c_none",
+                      from: "d.Row",
+                      via: "bucket",
+                      op: { kind: "count" },
+                      filter: { params: [], body: { lets: [{ id: 0, op: { kind: "read", path: { alias: "row", property: "none" } } }], result: 0 } },
+                    },
+                    {
+                      parent: "d.Bucket",
+                      property: "c_true",
+                      from: "d.Row",
+                      via: "bucket",
+                      op: { kind: "count" },
+                      filter: { params: [], body: { lets: [{ id: 0, op: { kind: "read", path: { alias: "row", property: "true" } } }], result: 0 } },
+                    },
+                    {
+                      parent: "d.Bucket",
+                      property: "c_false",
+                      from: "d.Row",
+                      via: "bucket",
+                      op: { kind: "count" },
+                      filter: { params: [], body: { lets: [{ id: 0, op: { kind: "read", path: { alias: "row", property: "false" } } }], result: 0 } },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ])
+        expect(printed).toContain("| where row.row")
+        expect(printed).toContain("| where row.self")
+        expect(printed).toContain("| where row.none")
+        expect(printed).toContain("| where row.true")
+        expect(printed).toContain("| where row.false")
+      },
+      ...(["none", "true", "false"] as const).map((kwProp) => () => {
+        expect(() =>
+          printIrToNorn([
+            basePolicy,
+            {
+              artifactId: "d.Row.entity",
+              kind: "entity",
+              payload: {
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    object: { name: "d.Row", properties: { [kwProp]: { type: { kind: "bool" } } } },
+                    views: [
+                      {
+                        viewId: "d.v",
+                        from: "d.Row",
+                        filter: {
+                          program: {
+                            params: [],
+                            body: {
+                              lets: [{ id: 0, op: { kind: "read", path: { alias: "r", property: kwProp } } }],
+                              result: 0,
+                            },
+                          },
+                        },
+                        select: [{ name: "ok", value: { kind: "aggregate", fun: "count" } }],
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/collides with a literal or keyword/)
+      }),
+      () => {
+        expect(() =>
+          printIrToNorn([
+            basePolicy,
+            itemEntity,
+            {
+              artifactId: "d.check_act.action",
+              kind: "action",
+              payload: {
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    action: {
+                      contract: { actionId: "d.check_act", bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }] },
+                      preconditions: [
+                        {
+                          refusal: "d.missing",
+                          rule: {
+                            program: {
+                              params: [],
+                              body: {
+                                lets: [
+                                  { id: 0, op: { kind: "read", path: { alias: "item", property: "note" } } },
+                                  { id: 1, op: { kind: "un", fun: "is-some", arg: 0 } },
+                                ],
+                                result: 1,
+                              },
+                            },
+                          },
+                        },
+                      ],
+                      writes: [],
+                    },
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/cannot print IR is-some over field path without rewriting to exists/)
+      },
+      () => {
+        expect(() =>
+          printIrToNorn([
+            basePolicy,
+            itemEntity,
+            {
+              artifactId: "d.Wrap.entity",
+              kind: "entity",
+              payload: {
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    object: {
+                      name: "d.Wrap",
+                      properties: {},
+                      links: { item: { target: "d.Item", cardinality: { from: "many", to: "one", required: false } } },
+                    },
+                    laws: [
+                      {
+                        ruleId: "d.l1",
+                        objectType: "d.Wrap",
+                        program: {
+                          params: [],
+                          body: {
+                            lets: [
+                              { id: 0, op: { kind: "read", path: { alias: "self", hops: ["item"], property: "note" } } },
+                              { id: 1, op: { kind: "un", fun: "is-some", arg: 0 } },
+                            ],
+                            result: 1,
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/cannot print IR is-some over field path without rewriting to exists/)
+      },
+      () => {
+        const printed = printIrToNorn([
+          basePolicy,
+          {
+            artifactId: "d.Item.entity",
+            kind: "entity",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  object: {
+                    name: "d.Item",
+                    properties: { note: { type: { kind: "option", inner: { kind: "text", maxBytes: 16 } } } },
+                  },
+                  laws: [
+                    {
+                      ruleId: "d.has_note",
+                      objectType: "d.Item",
+                      program: {
+                        params: [],
+                        body: {
+                          lets: [
+                            { id: 0, op: { kind: "read", path: { alias: "self", property: "note" } } },
+                            { id: 1, op: { kind: "un", fun: "is-some", arg: 0 } },
+                          ],
+                          result: 1,
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          {
+            artifactId: "d.check_param.action",
+            kind: "action",
+            payload: {
+              extensions: {
+                "norn.v2/1.0.0": {
+                  action: {
+                    contract: { actionId: "d.check_param", bindings: [{ mode: "pin", name: "item", objectType: "d.Item" }] },
+                    inputSchema: { note: { kind: "option", inner: { kind: "text", maxBytes: 16 } } },
+                    preconditions: [
+                      {
+                        refusal: "d.bad",
+                        rule: {
+                          program: {
+                            params: ["note"],
+                            body: {
+                              lets: [
+                                { id: 0, op: { kind: "param", param: 0, name: "note" } },
+                                { id: 1, op: { kind: "un", fun: "is-some", arg: 0 } },
+                                { id: 2, op: { kind: "un", fun: "not", arg: 1 } },
+                              ],
+                              result: 2,
+                            },
+                          },
+                        },
+                      },
+                    ],
+                    writes: [],
+                  },
+                },
+              },
+            },
+          },
+        ])
+        expect(printed).toContain("self.note is present")
+        expect(printed).toContain("input.note is present else bad")
+      },
+      () => {
+        const printed = printIrToNorn([validFullPolicy(), itemEntity, actSave])
+        expect(printed).toContain("permissions desk")
+        expect(printed).toContain("| can reveal d.pii")
+        expect(printed).toContain("| can declassify d.pii")
+      },
+      () => {
+        expect(() => printIrToNorn([validFullPolicy({ extraKey: true }), itemEntity, actSave])).toThrow(
+          /unsupported field 'extraKey'/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const exts = { ...(pol.payload.extensions as Record<string, unknown>), "other.ext/1": {} }
+        expect(() => printIrToNorn([validFullPolicy({ extensions: exts }), itemEntity, actSave])).toThrow(
+          /unsupported extension namespace 'other\.ext\/1'/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const rules = [...(pol.payload.rules as Record<string, unknown>[])]
+        rules[0] = { ...rules[0], effect: "deny" }
+        expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
+          /unsupported field 'effect'/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const rules = [...(pol.payload.rules as Record<string, unknown>[])]
+        rules[0] = { ...rules[0], scope: { dimensions: ["org", "environment"], extra: true } }
+        expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
+          /unsupported field 'extra'/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const rules = [...(pol.payload.rules as Record<string, unknown>[])]
+        rules[0] = { ...rules[0], allOf: [{ role: { anyOf: ["clerk"] } }, { actor: { eq: "alice" } }] }
+        expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
+          /extra conditions/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const rules = (pol.payload.rules as Record<string, unknown>[]).filter((r) => r["ruleId"] !== "read_Item")
+        expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
+          /does not exactly match rules reproduced from X\.access/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const rules = [
+          ...(pol.payload.rules as Record<string, unknown>[]),
+          {
+            ruleId: "extra_save",
+            actions: ["d.save"],
+            resourceType: "d.Item",
+            scope: { dimensions: ["org", "environment"] },
+            allOf: [{ role: { anyOf: ["auditor"] } }],
+          },
+        ]
+        expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
+          /does not exactly match rules reproduced from X\.access/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const rules = [...(pol.payload.rules as Record<string, unknown>[])]
+        rules[0] = { ...rules[0], resourceType: "d.Other" }
+        expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
+          /does not exactly match rules reproduced from X\.access/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const rules = [...(pol.payload.rules as Record<string, unknown>[])]
+        rules[1] = { ...rules[1], allOf: [{ role: { anyOf: ["clerk", "auditor"] } }] }
+        expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
+          /does not exactly match rules reproduced from X\.access/,
+        )
+      },
+      () => {
+        const pol = validFullPolicy()
+        const rules = [...(pol.payload.rules as Record<string, unknown>[])]
+        rules[0] = { ...rules[0], scope: { dimensions: ["org"] } }
+        expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
+          /does not exactly match rules reproduced from X\.access/,
+        )
+      },
+      () => {
+        expect(() =>
+          printIrToNorn([
+            basePolicy,
+            snapProduct,
+            snapLine,
+            {
+              artifactId: "d.make_missing.action",
+              kind: "action",
+              payload: {
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    action: {
+                      contract: {
+                        actionId: "d.make_missing",
+                        bindings: [
+                          { mode: "pin", name: "product", objectType: "d.Product" },
+                          { mode: "produce", name: "line", objectType: "d.Line" },
+                        ],
+                      },
+                      linkWrites: [
+                        { alias: "line", objectType: "d.Line", link: "product", targetType: "d.Product", targetBinding: "product" },
+                      ],
+                      writes: [],
+                    },
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/missing expected synthesized snapshot write for 'line\.unit_price'/)
+      },
+      () => {
+        expect(() =>
+          printIrToNorn([
+            basePolicy,
+            snapProduct,
+            snapLine,
+            {
+              artifactId: "d.make_dup.action",
+              kind: "action",
+              payload: {
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    action: {
+                      contract: {
+                        actionId: "d.make_dup",
+                        bindings: [
+                          { mode: "pin", name: "product", objectType: "d.Product" },
+                          { mode: "produce", name: "line", objectType: "d.Line" },
+                        ],
+                      },
+                      linkWrites: [
+                        { alias: "line", objectType: "d.Line", link: "product", targetType: "d.Product", targetBinding: "product" },
+                      ],
+                      writes: [synthSnapWrite, synthSnapWrite],
+                    },
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/duplicate synthesized snapshot write for 'line\.unit_price'/)
+      },
+      () => {
+        expect(() =>
+          printIrToNorn([
+            basePolicy,
+            {
+              artifactId: "d.Ticket.entity",
+              kind: "entity",
+              payload: {
+                objectType: {
+                  lifecycles: [{ states: ["z", "b", "y"], initial: "b", immutable: ["y"] }],
+                },
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    object: {
+                      name: "d.Ticket",
+                      properties: {},
+                      lifecycle: { states: ["z", "b", "y"], initial: "b", immutable: ["y"] },
+                    },
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/cannot be represented without altering state order/)
+      },
+      () => {
+        expect(() =>
+          printIrToNorn([
+            basePolicy,
+            {
+              artifactId: "d.Ticket.entity",
+              kind: "entity",
+              payload: {
+                objectType: {
+                  lifecycles: [
+                    {
+                      states: ["open", "orphan", "done"],
+                      initial: "open",
+                      immutable: [],
+                      transitions: [{ id: "close", from: ["open"], to: "done" }],
+                    },
+                  ],
+                },
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    object: {
+                      name: "d.Ticket",
+                      properties: {},
+                      lifecycle: { states: ["open", "orphan", "done"], initial: "open" },
+                    },
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/cannot be represented without altering state order/)
+      },
+    ]
+
+    return Effect.runPromise(
+      checkProperty(
+        "v1.1 hardening regressions fail closed across identifier collisions, is-some/exists, policies, snapshots, and lifecycles",
+        checks,
+        (run) => Effect.sync(() => run()),
+      ),
+    )
+  })
 })

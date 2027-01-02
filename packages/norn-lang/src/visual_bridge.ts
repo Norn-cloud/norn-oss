@@ -39,7 +39,14 @@ import type {
 } from "./ast.ts"
 import { emitTs, type EmittedTs } from "./emit_ts.ts"
 import { formatAst } from "./fmt.ts"
-import { canonicalJson, hasLossyJsonNumber, sha256Hex } from "./hash.ts"
+import {
+  canonicalJson,
+  definitionHashesFromJson,
+  extractEnvelopeScope,
+  hasLossyJsonNumber,
+  semanticSetHashFromJson,
+  sha256Hex,
+} from "./hash.ts"
 import { lexWithMeta, RESERVED_EXPR_WORDS } from "./lexer.ts"
 import { parseNorn } from "./parser.ts"
 import { printIrToNorn } from "./print_ir.ts"
@@ -1158,6 +1165,34 @@ function astToVisualDocument(ast: NornFile, gen: OpaqueIdGenerator, previous?: V
   return { rootNodeId, file: ast.file, domain, declarations }
 }
 
+function normalizeTypeNode(ty: TypeNode): TypeNode {
+  if (ty.kind === "text") {
+    if (ty.nonBlank === true) return ty
+    const { nonBlank: _nb, ...rest } = ty
+    return rest
+  }
+  if (ty.kind === "option") {
+    return { ...ty, inner: normalizeTypeNode(ty.inner) }
+  }
+  if (ty.kind === "derivedSum") {
+    return { ...ty, sumType: normalizeTypeNode(ty.sumType) }
+  }
+  return ty
+}
+
+function normalizeTypeRecord(raw: unknown): unknown {
+  if (!isPlainRecord(raw)) return raw
+  const out = cloneSafe(raw) as Record<string, unknown>
+  if (out["kind"] === "text" && out["nonBlank"] !== true) {
+    delete out["nonBlank"]
+  } else if (out["kind"] === "option" && isPlainRecord(out["inner"])) {
+    out["inner"] = normalizeTypeRecord(out["inner"])
+  } else if (out["kind"] === "derivedSum" && isPlainRecord(out["sumType"])) {
+    out["sumType"] = normalizeTypeRecord(out["sumType"])
+  }
+  return out
+}
+
 export function visualDocumentToAst(doc: VisualDocument): NornFile {
   const domain: DomainNode = {
     kind: "domain",
@@ -1186,7 +1221,11 @@ export function visualDocumentToAst(doc: VisualDocument): NornFile {
           ...(decl.immutable === true ? { immutable: true } : {}),
           ...(decl.reversible !== undefined ? { reversible: decl.reversible } : {}),
           markings: [...decl.markings],
-          properties: decl.properties.map(({ nodeId: _id, ...rest }) => rest),
+          properties: decl.properties.map(({ nodeId: _id, createOnly, ...rest }) => ({
+            ...rest,
+            ty: normalizeTypeNode(rest.ty),
+            ...(createOnly === true ? { createOnly: true } : {}),
+          })),
           links: decl.links.map(({ nodeId: _id, ...rest }) => rest),
           ownedRows: decl.ownedRows.map(({ nodeId: _id, ...rest }) => rest),
           unique: decl.unique.map((u) => [...u.fields]),
@@ -1843,6 +1882,10 @@ function validateTypeNode(
       }
       const sumErr = validateTypeNode(raw["sumType"], depth + 1, { allowPropertyOnly: false, allowNonBlank: false })
       if (sumErr !== null) return sumErr
+      const sumKind = isPlainRecord(raw["sumType"]) ? raw["sumType"]["kind"] : undefined
+      if (sumKind !== "int" && sumKind !== "namedInt" && sumKind !== "decimal" && sumKind !== "namedDecimal") {
+        return `derivedSum sumType must be a non-optional numeric type ('int', 'namedInt', 'decimal', or 'namedDecimal'), got '${String(sumKind)}'`
+      }
       if (raw["where"] !== undefined) {
         const whereErr = validateExprNode(raw["where"], depth + 1)
         if (whereErr !== null) return whereErr
@@ -2604,6 +2647,12 @@ function withFreshIds<T extends Record<string, unknown>>(raw: T, gen: OpaqueIdGe
       isPlainRecord(t) ? { ...t, span: t["span"] ?? ZERO_SPAN } : t,
     )
   }
+  if (base["immutable"] === false) {
+    delete base["immutable"]
+  }
+  if (base["createOnly"] === false) {
+    delete base["createOnly"]
+  }
   if (isPlainRecord(base["reversible"])) {
     base["reversible"] = { ...base["reversible"], span: base["reversible"]["span"] ?? ZERO_SPAN }
   }
@@ -2612,7 +2661,8 @@ function withFreshIds<T extends Record<string, unknown>>(raw: T, gen: OpaqueIdGe
   }
   for (const astKey of ["ty", "condition", "body", "value", "amount", "only", "expr"] as const) {
     if (isPlainRecord(base[astKey])) {
-      base[astKey] = attachAstSpansDeep(base[astKey])
+      const attached = attachAstSpansDeep(base[astKey])
+      base[astKey] = astKey === "ty" ? normalizeTypeRecord(attached) : attached
     }
   }
   if (
@@ -2963,11 +3013,31 @@ function updateRecordField<T extends Record<string, unknown>>(
   if (valueErr !== null) {
     return { ok: false, error: valueErr }
   }
+  if (nodeKind === "property" && fieldPath === "ty" && typeof value === "string") {
+    const existingTy = isPlainRecord(node["ty"]) ? node["ty"] : undefined
+    if (
+      existingTy !== undefined &&
+      ((existingTy["kind"] === "derivedCount" &&
+        (existingTy["hi"] !== undefined || existingTy["where"] !== undefined)) ||
+        (existingTy["kind"] === "derivedSum" &&
+          (existingTy["where"] !== undefined || existingTy["negateWhen"] !== undefined)))
+    ) {
+      return {
+        ok: false,
+        error: "cannot edit derived property with rails via single-line snippet; update structured ty object instead",
+      }
+    }
+  }
   const next = cloneSafe(node) as Record<string, unknown>
-  if (value === undefined || value === null) {
+  if (
+    value === undefined ||
+    value === null ||
+    ((fieldPath === "createOnly" && nodeKind === "property") || (fieldPath === "immutable" && nodeKind === "object")) &&
+      value === false
+  ) {
     delete next[fieldPath]
   } else if (fieldPath === "ty" && typeof value === "string") {
-    next[fieldPath] = parseSnippetType(value, nodeKind === "property")
+    next[fieldPath] = normalizeTypeRecord(parseSnippetType(value, nodeKind === "property"))
   } else if (fieldPath === "reversible" || fieldPath === "reverses") {
     next[fieldPath] = { ...(cloneSafe(value) as Record<string, unknown>), span: ZERO_SPAN }
   } else if (
@@ -2990,7 +3060,8 @@ function updateRecordField<T extends Record<string, unknown>>(
     fieldPath === "only" ||
     fieldPath === "expr"
   ) {
-    next[fieldPath] = attachAstSpansDeep(cloneSafe(value))
+    const attached = attachAstSpansDeep(cloneSafe(value))
+    next[fieldPath] = fieldPath === "ty" ? normalizeTypeRecord(attached) : attached
   } else {
     next[fieldPath] = cloneSafe(value)
   }
@@ -3882,6 +3953,33 @@ export class VisualBuilderSession {
             )
           }
           const printed = printIrToNorn(compiled.artifacts)
+          const uniformScope = extractEnvelopeScope(compiled.artifacts)
+          const verifyOpts: RunOptions = {
+            ...this.runOptions,
+            ...(runOverrides?.org !== undefined ? { org: runOverrides.org } : {}),
+            ...(runOverrides?.env !== undefined ? { env: runOverrides.env } : {}),
+            ...(uniformScope.org !== undefined ? { org: uniformScope.org } : {}),
+            ...(uniformScope.env !== undefined ? { env: uniformScope.env } : {}),
+          }
+          const recompiled = await compileNorn(printed, { ...verifyOpts, file: this.draft.file })
+          const expectedSem = semanticSetHashFromJson(compiled.rawArtifactsJson)
+          const actualSem = semanticSetHashFromJson(recompiled.rawArtifactsJson)
+          const expectedDefs = definitionHashesFromJson(compiled.rawArtifactsJson)
+          const actualDefs = definitionHashesFromJson(recompiled.rawArtifactsJson)
+          let defsMatch = expectedDefs.size === actualDefs.size
+          if (defsMatch) {
+            for (const [k, v] of expectedDefs.entries()) {
+              if (actualDefs.get(k) !== v) {
+                defsMatch = false
+                break
+              }
+            }
+          }
+          if (expectedSem !== actualSem || !defsMatch) {
+            throw new Error(
+              `TS reverse-import semantic hash mismatch (${expectedSem} vs ${actualSem}); refusing drifted .norn`,
+            )
+          }
           const ast = parseNorn(printed, this.draft.file)
           const nextDraft = normalizeDocument(astToVisualDocument(ast, this.idGen, this.draft))
           const synced = this.syncDraftOutputs(nextDraft)

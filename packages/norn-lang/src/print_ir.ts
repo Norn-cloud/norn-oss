@@ -599,9 +599,42 @@ function binOpFromIr(fun: string): "and" | "or" | "==" | "!=" | "<" | "<=" | ">"
   }
 }
 
+const SUPPORTED_POLICY_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
+  "accessVersion",
+  "policyId",
+  "rules",
+  "extensions",
+])
+
+const SUPPORTED_POLICY_PAYLOAD_EXT_KEYS: ReadonlySet<string> = new Set([
+  "norn.v2/1.0.0",
+])
+
+const SUPPORTED_POLICY_RULE_KEYS: ReadonlySet<string> = new Set([
+  "ruleId",
+  "actions",
+  "resourceType",
+  "scope",
+  "allOf",
+])
+
+const SUPPORTED_POLICY_SCOPE_KEYS: ReadonlySet<string> = new Set([
+  "dimensions",
+])
+
+const BARE_LITERAL_OR_ALIAS_WORDS: ReadonlySet<string> = new Set([
+  "row",
+  "self",
+  "none",
+  "true",
+  "false",
+])
+
 interface DecodedSlot {
   readonly expr: ExprNode
   readonly isEnumConst: boolean
+  readonly isReadField?: boolean
+  readonly readHopsCount?: number
 }
 
 function decodeConst(val: unknown): DecodedSlot {
@@ -630,7 +663,13 @@ function buildReadExpr(
       throw new Error(`cannot print IR view filter with non-canonical alias '${alias}'`)
     }
     const segs = [...hops, prop]
-    let expr: ExprNode = { kind: "ident", name: segs[0]!, span: ZERO_SPAN }
+    const head = segs[0]!
+    if (head === "none" || head === "true" || head === "false" || RESERVED_EXPR_WORDS.has(head)) {
+      throw new Error(
+        `cannot print IR view filter with bare property '${head}' that collides with a literal or keyword`,
+      )
+    }
+    let expr: ExprNode = { kind: "ident", name: head, span: ZERO_SPAN }
     for (let i = 1; i < segs.length; i++) {
       expr = { kind: "field", object: expr, property: segs[i]!, span: ZERO_SPAN }
     }
@@ -640,7 +679,7 @@ function buildReadExpr(
     if (hops.length > 0) {
       throw new Error("cannot print IR derived aggregate predicate with link hops")
     }
-    if (alias === "row") {
+    if (alias === "row" && !BARE_LITERAL_OR_ALIAS_WORDS.has(prop) && !RESERVED_EXPR_WORDS.has(prop)) {
       return { kind: "ident", name: prop, span: ZERO_SPAN }
     }
     return {
@@ -702,7 +741,12 @@ function decodeCoreProgram(
       if (mode === "view" && referencedViewHops !== undefined && hops.length > 0) {
         referencedViewHops.add(hops.join("."))
       }
-      values.set(id, { expr: buildReadExpr(alias, hops, prop, mode), isEnumConst: false })
+      values.set(id, {
+        expr: buildReadExpr(alias, hops, prop, mode),
+        isEnumConst: false,
+        isReadField: true,
+        readHopsCount: hops.length,
+      })
     } else if (kind === "param") {
       const idx = asNum(op["param"])
       const rawName = asStr(op["name"]) ?? (idx !== undefined ? programParams[idx] : undefined) ?? ""
@@ -781,6 +825,12 @@ function decodeCoreProgram(
         }
         values.set(id, { expr: { kind: "unary", op: "neg", arg, span: ZERO_SPAN }, isEnumConst: false })
       } else if (fun === "is-some") {
+        if (
+          argSlot.isReadField === true &&
+          (mode === "action" || (mode === "law" && (argSlot.readHopsCount ?? 0) >= 1))
+        ) {
+          throw new Error("cannot print IR is-some over field path without rewriting to exists")
+        }
         values.set(id, { expr: { kind: "isPresent", target: arg, present: true, span: ZERO_SPAN }, isEnumConst: false })
       } else if (fun === "len" || fun === "trim" || fun === "abs") {
         values.set(id, { expr: { kind: "call", name: fun, args: [arg], span: ZERO_SPAN }, isEnumConst: false })
@@ -1068,17 +1118,92 @@ function isExactSynthesizedSnapshotWrite(
   return asStr(val?.["kind"]) === "none"
 }
 
+interface IndexedActionInfo {
+  readonly actionId: string
+  readonly access: string
+  readonly global: boolean
+  readonly primaryResourceType?: string
+  readonly touchedTypes: readonly string[]
+}
+
+function namespaceOfFqn(fqn: string): string {
+  const idx = fqn.lastIndexOf(".")
+  return idx >= 0 ? fqn.slice(0, idx) : fqn
+}
+
+function expectedPolicyDimensions(domainScope: readonly string[]): readonly string[] {
+  const ordered: readonly (readonly [string, string])[] = [
+    ["org", "org"],
+    ["tenant", "tenant"],
+    ["workspace", "workspace"],
+    ["environment", "environment"],
+    ["business_unit", "businessUnit"],
+  ]
+  const present = new Set<string>(["org", "environment", ...domainScope])
+  const out: string[] = []
+  for (const [key, dim] of ordered) {
+    if (present.has(key)) out.push(dim)
+  }
+  return out
+}
+
+function canonicalRuleSignature(rule: {
+  readonly ruleId: string
+  readonly actions: readonly string[]
+  readonly resourceType: string
+  readonly dimensions: readonly string[]
+  readonly roles: readonly string[]
+  readonly markings?: readonly string[]
+}): string {
+  return JSON.stringify({
+    ruleId: rule.ruleId,
+    actions: rule.actions,
+    resourceType: rule.resourceType,
+    dimensions: rule.dimensions,
+    roles: rule.roles,
+    ...(rule.markings !== undefined ? { markings: rule.markings } : {}),
+  })
+}
+
 function verifyPolicyPayloadRules(
   artifactId: string,
   policyId: string,
   payload: JsonObj | undefined,
   acc: JsonObj | undefined,
   declared: boolean,
+  domainScope: readonly string[],
   objectByFqn: ReadonlyMap<string, IndexedObjectInfo>,
-  actionAccessById: ReadonlyMap<string, string>,
+  actionsById: ReadonlyMap<string, IndexedActionInfo>,
   timerTargets: ReadonlySet<string>,
 ): void {
-  const rules = asArr(payload?.["rules"])
+  if (payload !== undefined) {
+    assertSupportedKeys(payload, SUPPORTED_POLICY_PAYLOAD_KEYS, `policy payload ${artifactId}`)
+    if (payload["extensions"] !== undefined) {
+      const payloadExts = asObj(payload["extensions"])
+      if (payloadExts === undefined) {
+        throw new Error(`cannot print IR policy '${artifactId}': payload.extensions must be an object`)
+      }
+      assertSupportedKeys(payloadExts, SUPPORTED_POLICY_PAYLOAD_EXT_KEYS, `policy payload.extensions ${artifactId}`)
+    }
+    if (payload["accessVersion"] !== undefined && payload["accessVersion"] !== "0.1") {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': unsupported accessVersion '${String(payload["accessVersion"])}'`,
+      )
+    }
+    const payloadPolicyId = asStr(payload["policyId"])
+    if (payloadPolicyId !== undefined && acc !== undefined && payloadPolicyId !== asStr(acc["policyId"])) {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': payload.policyId '${payloadPolicyId}' disagrees with X.access.policyId`,
+      )
+    }
+  }
+  if (payload === undefined || payload["rules"] === undefined) {
+    return
+  }
+  if (!Array.isArray(payload["rules"])) {
+    throw new Error(`cannot print IR policy '${artifactId}': payload.rules must be an array`)
+  }
+  const rules = payload["rules"] as readonly unknown[]
   if (!declared || acc === undefined) {
     if (rules.length > 0) {
       throw new Error(
@@ -1088,41 +1213,33 @@ function verifyPolicyPayloadRules(
     return
   }
 
-  const wildcardRoles = new Set<string>(asArr(acc["roles"]).map((r) => String(r)))
+  const wildcardRoles = asArr(acc["roles"]).map((r) => String(r))
   const grantsObj = asObj(acc["grants"]) ?? {}
   const revealObj = asObj(acc["reveal"]) ?? {}
   const declassifyObj = asObj(acc["declassify"]) ?? {}
+  const expectedDims = expectedPolicyDimensions(domainScope)
 
-  const grantedRolesByAction = new Map<string, Set<string>>()
-  for (const [role, acts] of Object.entries(grantsObj)) {
-    for (const a of asArr(acts).map((x) => String(x))) {
-      let set = grantedRolesByAction.get(a)
-      if (set === undefined) {
-        set = new Set<string>()
-        grantedRolesByAction.set(a, set)
-      }
-      set.add(role)
-    }
+  const readSingleKeyArray = (obj: JsonObj, outerKey: string, innerKey: string): readonly string[] | null => {
+    const keys = Object.keys(obj)
+    if (keys.length !== 1 || keys[0] !== outerKey) return null
+    const inner = asObj(obj[outerKey])
+    if (inner === undefined) return null
+    const iKeys = Object.keys(inner)
+    if (iKeys.length !== 1 || iKeys[0] !== innerKey) return null
+    if (!Array.isArray(inner[innerKey])) return null
+    return (inner[innerKey] as readonly unknown[]).map((x) => String(x))
   }
 
-  const readSingleRoleCondition = (allOfRaw: unknown): readonly string[] | null => {
-    const allOf = asArr(allOfRaw)
-    if (allOf.length !== 1) return null
-    const cond = asObj(allOf[0])
-    if (cond === undefined) return null
-    const keys = Object.keys(cond)
-    if (keys.length !== 1 || keys[0] !== "role") return null
-    const roleCond = asObj(cond["role"])
-    if (roleCond === undefined) return null
-    const rKeys = Object.keys(roleCond)
-    if (rKeys.length !== 1 || rKeys[0] !== "anyOf") return null
-    return asArr(roleCond["anyOf"]).map((x) => String(x))
-  }
-
+  const actualSigs: string[] = []
   for (const ruleRaw of rules) {
     const rule = asObj(ruleRaw)
     if (rule === undefined) {
       throw new Error(`cannot print IR policy '${artifactId}': invalid rule entry in payload.rules`)
+    }
+    assertSupportedKeys(rule, SUPPORTED_POLICY_RULE_KEYS, `policy rule ${artifactId}`)
+    const ruleId = asStr(rule["ruleId"])
+    if (ruleId === undefined) {
+      throw new Error(`cannot print IR policy '${artifactId}': rule missing ruleId`)
     }
     const resourceType = asStr(rule["resourceType"]) ?? ""
     if (resourceType === "norn.Connector") {
@@ -1130,7 +1247,10 @@ function verifyPolicyPayloadRules(
         `cannot print IR policy '${artifactId}': connector-duty rule targeting 'norn.Connector' is unsupported without semantic loss`,
       )
     }
-    const ruleActions = asArr(rule["actions"]).map((x) => String(x))
+    if (!Array.isArray(rule["actions"])) {
+      throw new Error(`cannot print IR policy '${artifactId}': rule '${ruleId}' missing actions array`)
+    }
+    const ruleActions = (rule["actions"] as readonly unknown[]).map((x) => String(x))
     for (const a of ruleActions) {
       if (a.startsWith("norn.serve:") || a.startsWith("norn.settle:")) {
         throw new Error(
@@ -1140,77 +1260,209 @@ function verifyPolicyPayloadRules(
     }
     if (ruleActions.length !== 1) {
       throw new Error(
-        `cannot print IR policy '${artifactId}': rule '${String(rule["ruleId"] ?? "")}' has unsupported multi-action list`,
+        `cannot print IR policy '${artifactId}': rule '${ruleId}' has unsupported multi-action list`,
       )
     }
     const actName = ruleActions[0]!
-    if (actName === "norn.read") {
-      const roles = readSingleRoleCondition(rule["allOf"])
-      if (roles === null || !objectByFqn.has(resourceType)) {
-        throw new Error(
-          `cannot print IR policy '${artifactId}': read rule '${String(rule["ruleId"] ?? "")}' would not be reproduced from X.access`,
-        )
-      }
-      continue
-    }
-    if (actName === "norn.reveal" || actName === "norn.declassify") {
-      const allOf = asArr(rule["allOf"])
-      if (resourceType !== "norn.Marking" || allOf.length !== 2) {
-        throw new Error(
-          `cannot print IR policy '${artifactId}': marking rule '${String(rule["ruleId"] ?? "")}' has unsupported shape`,
-        )
-      }
-      const roleCond = asObj(asObj(allOf[0])?.["role"])
-      const markCond = asObj(asObj(allOf[1])?.["marking"])
-      const roles = asArr(roleCond?.["anyOf"]).map((x) => String(x))
-      const markings = asArr(markCond?.["anyOf"]).map((x) => String(x))
-      if (roles.length !== 1) {
-        throw new Error(
-          `cannot print IR policy '${artifactId}': marking rule '${String(rule["ruleId"] ?? "")}' must target a single role`,
-        )
-      }
-      const role = roles[0]!
-      const mapObj = actName === "norn.reveal" ? revealObj : declassifyObj
-      const expectedMarkings = asArr(mapObj[role]).map((x) => String(x))
-      if (!sameStringArray(markings, expectedMarkings)) {
-        throw new Error(
-          `cannot print IR policy '${artifactId}': marking rule '${String(rule["ruleId"] ?? "")}' does not match X.access`,
-        )
-      }
-      continue
-    }
-    if (actName.startsWith("norn.")) {
+    if (
+      actName.startsWith("norn.") &&
+      actName !== "norn.read" &&
+      actName !== "norn.reveal" &&
+      actName !== "norn.declassify"
+    ) {
       throw new Error(
         `cannot print IR policy '${artifactId}': unsupported system policy action '${actName}' would be silently dropped`,
       )
     }
-    const roles = readSingleRoleCondition(rule["allOf"])
-    if (roles === null) {
-      throw new Error(
-        `cannot print IR policy '${artifactId}': rule '${String(rule["ruleId"] ?? "")}' contains extra conditions that X.access cannot reproduce`,
-      )
-    }
-    const actionAccess = actionAccessById.get(actName)
-    if (actionAccess === undefined) {
+    if (!actName.startsWith("norn.") && !actionsById.has(actName)) {
       throw new Error(
         `cannot print IR policy '${artifactId}': payload rule references undeclared action '${actName}' that would be silently dropped`,
       )
     }
-    const allowedRoles = new Set<string>()
-    if (actionAccess === policyId) {
-      for (const r of wildcardRoles) allowedRoles.add(r)
-      if (timerTargets.has(actName)) allowedRoles.add("norn.timer")
+    const scopeObj = asObj(rule["scope"])
+    if (scopeObj === undefined) {
+      throw new Error(`cannot print IR policy '${artifactId}': rule '${ruleId}' missing scope object`)
     }
-    for (const r of grantedRolesByAction.get(actName) ?? []) {
-      allowedRoles.add(r)
+    assertSupportedKeys(scopeObj, SUPPORTED_POLICY_SCOPE_KEYS, `policy rule scope ${artifactId}.${ruleId}`)
+    if (!Array.isArray(scopeObj["dimensions"])) {
+      throw new Error(`cannot print IR policy '${artifactId}': rule '${ruleId}' missing scope.dimensions array`)
     }
-    for (const r of roles) {
-      if (!allowedRoles.has(r)) {
+    const dims = (scopeObj["dimensions"] as readonly unknown[]).map((x) => String(x))
+    if (!Array.isArray(rule["allOf"])) {
+      throw new Error(`cannot print IR policy '${artifactId}': rule '${ruleId}' missing allOf array`)
+    }
+    const allOf = rule["allOf"] as readonly unknown[]
+    if (actName === "norn.reveal" || actName === "norn.declassify") {
+      if (resourceType !== "norn.Marking" || allOf.length !== 2) {
         throw new Error(
-          `cannot print IR policy '${artifactId}': payload rule grants role '${r}' on '${actName}' not present in X.access`,
+          `cannot print IR policy '${artifactId}': marking rule '${ruleId}' has unsupported shape`,
         )
       }
+      const c0 = asObj(allOf[0])
+      const c1 = asObj(allOf[1])
+      const roles = c0 !== undefined ? readSingleKeyArray(c0, "role", "anyOf") : null
+      const markings = c1 !== undefined ? readSingleKeyArray(c1, "marking", "anyOf") : null
+      if (roles === null || markings === null || roles.length !== 1) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': marking rule '${ruleId}' contains unsupported conditions`,
+        )
+      }
+      actualSigs.push(
+        canonicalRuleSignature({
+          ruleId,
+          actions: ruleActions,
+          resourceType,
+          dimensions: dims,
+          roles,
+          markings,
+        }),
+      )
+    } else {
+      if (allOf.length !== 1) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': rule '${ruleId}' contains extra conditions that X.access cannot reproduce`,
+        )
+      }
+      const c0 = asObj(allOf[0])
+      const roles = c0 !== undefined ? readSingleKeyArray(c0, "role", "anyOf") : null
+      if (roles === null) {
+        throw new Error(
+          `cannot print IR policy '${artifactId}': rule '${ruleId}' contains unsupported conditions`,
+        )
+      }
+      actualSigs.push(
+        canonicalRuleSignature({
+          ruleId,
+          actions: ruleActions,
+          resourceType,
+          dimensions: dims,
+          roles,
+        }),
+      )
     }
+  }
+
+  const expectedSigs: string[] = []
+  const grantedByAction = new Map<string, Set<string>>()
+  for (const actInfo of actionsById.values()) {
+    if (actInfo.access === policyId) {
+      let set = grantedByAction.get(actInfo.actionId)
+      if (set === undefined) {
+        set = new Set<string>()
+        grantedByAction.set(actInfo.actionId, set)
+      }
+      if (!actInfo.global) {
+        for (const r of wildcardRoles) set.add(r)
+        if (timerTargets.has(actInfo.actionId)) set.add("norn.timer")
+      }
+    }
+  }
+  for (const [role, acts] of Object.entries(grantsObj)) {
+    for (const actId of asArr(acts).map((x) => String(x))) {
+      let set = grantedByAction.get(actId)
+      if (set === undefined) {
+        set = new Set<string>()
+        grantedByAction.set(actId, set)
+      }
+      set.add(role)
+    }
+  }
+  for (const actId of [...grantedByAction.keys()].sort()) {
+    const roles = grantedByAction.get(actId)!
+    if (roles.size === 0) continue
+    const actInfo = actionsById.get(actId)
+    if (actInfo === undefined) {
+      throw new Error(
+        `cannot print IR policy '${artifactId}': X.access grants undeclared action '${actId}'`,
+      )
+    }
+    if (actInfo.primaryResourceType === undefined) continue
+    expectedSigs.push(
+      canonicalRuleSignature({
+        ruleId: localNameOf(actId),
+        actions: [actId],
+        resourceType: actInfo.primaryResourceType,
+        dimensions: expectedDims,
+        roles: [...roles].sort(),
+      }),
+    )
+  }
+
+  const policyNs = namespaceOfFqn(policyId)
+  const baseReadRoles = new Set<string>(wildcardRoles)
+  for (const [role, markings] of Object.entries(revealObj)) {
+    if (asArr(markings).length > 0) baseReadRoles.add(role)
+  }
+  const readRolesByObj = new Map<string, Set<string>>()
+  for (const objFqn of objectByFqn.keys()) {
+    if (namespaceOfFqn(objFqn) === policyNs) {
+      readRolesByObj.set(objFqn, new Set<string>(baseReadRoles))
+    }
+  }
+  for (const [role, acts] of Object.entries(grantsObj)) {
+    for (const actId of asArr(acts).map((x) => String(x))) {
+      const actInfo = actionsById.get(actId)
+      if (actInfo === undefined) continue
+      for (const ty of actInfo.touchedTypes) {
+        const set = readRolesByObj.get(ty)
+        if (set !== undefined) set.add(role)
+      }
+    }
+  }
+  for (const actInfo of actionsById.values()) {
+    if (actInfo.access === policyId && timerTargets.has(actInfo.actionId)) {
+      for (const ty of actInfo.touchedTypes) {
+        const set = readRolesByObj.get(ty)
+        if (set !== undefined) set.add("norn.timer")
+      }
+    }
+  }
+  for (const [objFqn, readers] of readRolesByObj.entries()) {
+    if (readers.size === 0) continue
+    expectedSigs.push(
+      canonicalRuleSignature({
+        ruleId: `read_${localNameOf(objFqn)}`,
+        actions: ["norn.read"],
+        resourceType: objFqn,
+        dimensions: expectedDims,
+        roles: [...readers].sort(),
+      }),
+    )
+  }
+
+  for (const role of Object.keys(revealObj).sort()) {
+    const markings = asArr(revealObj[role]).map((x) => String(x))
+    expectedSigs.push(
+      canonicalRuleSignature({
+        ruleId: `reveal_${role}`,
+        actions: ["norn.reveal"],
+        resourceType: "norn.Marking",
+        dimensions: expectedDims,
+        roles: [role],
+        markings,
+      }),
+    )
+  }
+  for (const role of Object.keys(declassifyObj).sort()) {
+    const markings = asArr(declassifyObj[role]).map((x) => String(x))
+    expectedSigs.push(
+      canonicalRuleSignature({
+        ruleId: `declassify_${role}`,
+        actions: ["norn.declassify"],
+        resourceType: "norn.Marking",
+        dimensions: expectedDims,
+        roles: [role],
+        markings,
+      }),
+    )
+  }
+
+  const sortedActual = [...actualSigs].sort()
+  const sortedExpected = [...expectedSigs].sort()
+  if (!sameStringArray(sortedActual, sortedExpected)) {
+    throw new Error(
+      `cannot print IR policy '${artifactId}': payload.rules does not exactly match rules reproduced from X.access (actual=${sortedActual.length}, expected=${sortedExpected.length})`,
+    )
   }
 }
 
@@ -1277,7 +1529,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
   const linksByObjectFqn = new Map<string, ReadonlyMap<string, string>>()
   const objectByFqn = new Map<string, IndexedObjectInfo>()
   const expectedParentChainsByFqn = new Map<string, ExpectedParentChain[]>()
-  const actionAccessById = new Map<string, string>()
+  const actionsById = new Map<string, IndexedActionInfo>()
   const timerTargets = new Set<string>()
 
   for (const env of envelopes) {
@@ -1286,10 +1538,40 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
     const ext = v2Ext(env)
     if (kind === "action" && ext !== undefined) {
       const act = asObj(ext["action"])
-      const actId = asStr(asObj(act?.["contract"])?.["actionId"])
+      const contract = asObj(act?.["contract"])
+      const actId = asStr(contract?.["actionId"])
       const actAcc = asStr(act?.["access"])
       if (actId !== undefined && actAcc !== undefined) {
-        actionAccessById.set(actId, actAcc)
+        const rawBindings = asArr(contract?.["bindings"]).map((b) => asObj(b)).filter((b): b is JsonObj => b !== undefined)
+        const primaryModeOrder = ["consume", "pin", "produce"] as const
+        let primaryResourceType: string | undefined
+        for (const mode of primaryModeOrder) {
+          const match = rawBindings.find((b) => asStr(b["mode"]) === mode)
+          const ot = asStr(match?.["objectType"])
+          if (ot !== undefined) {
+            primaryResourceType = ot
+            break
+          }
+        }
+        const touchedTypes: string[] = []
+        for (const b of rawBindings) {
+          const ot = asStr(b["objectType"])
+          if (ot !== undefined) touchedTypes.push(ot)
+        }
+        const ownedRaw = act?.["ownedRows"]
+        if (Array.isArray(ownedRaw)) {
+          for (const oRaw of ownedRaw) {
+            const ct = asStr(asObj(oRaw)?.["childType"])
+            if (ct !== undefined) touchedTypes.push(ct)
+          }
+        }
+        actionsById.set(actId, {
+          actionId: actId,
+          access: actAcc,
+          global: asBool(contract?.["global"]) === true,
+          ...(primaryResourceType !== undefined ? { primaryResourceType } : {}),
+          touchedTypes,
+        })
       }
       for (const tmRaw of asArr(act?.["timers"])) {
         const tAct = asStr(asObj(tmRaw)?.["action"])
@@ -1447,8 +1729,9 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         payload,
         accObj,
         declaredFlag,
+        domain.scope,
         objectByFqn,
-        actionAccessById,
+        actionsById,
         timerTargets,
       )
     } else if (kind === "action") {
@@ -1490,8 +1773,25 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           if (ra !== rb) return ra - rb
           return (stateRank.get(a.from) ?? 999) - (stateRank.get(b.from) ?? 999)
         })
+        const initialState = validateIdent(asStr(lcObj["initial"]) ?? "", "lifecycle initial", true)
+        const derivedStateOrder: string[] = [initialState]
+        const pushState = (s: string): void => {
+          if (!derivedStateOrder.includes(s)) derivedStateOrder.push(s)
+        }
+        for (const tr of trs) {
+          pushState(tr.from)
+          pushState(tr.to)
+        }
+        for (const s of states) {
+          pushState(s)
+        }
+        if (!sameStringArray(states, derivedStateOrder)) {
+          throw new Error(
+            `cannot print IR object '${fqn}': lifecycle.states order [${states.join(", ")}] cannot be represented without altering state order (reparsed order would be [${derivedStateOrder.join(", ")}])`,
+          )
+        }
         lifecycle = {
-          initial: validateIdent(asStr(lcObj["initial"]) ?? "", "lifecycle initial", true),
+          initial: initialState,
           states,
           ...(lcImmutable.length > 0 ? { immutable: lcImmutable } : {}),
           transitions: trs,
@@ -2224,6 +2524,20 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         }
       }
 
+      const expectedSnapshotWrites = new Set<string>()
+      for (const [bName, rawMode] of bindingRawMode.entries()) {
+        if (rawMode !== "produce") continue
+        const bFqn = bindingFqn.get(bName)
+        const objInfo = bFqn !== undefined ? objectByFqn.get(bFqn) : undefined
+        if (objInfo === undefined) continue
+        for (const [pName, pInfo] of Object.entries(objInfo.properties)) {
+          if (pInfo["snapshot"] !== undefined) {
+            expectedSnapshotWrites.add(`${bName}.${pName}`)
+          }
+        }
+      }
+      const seenSnapshotWrites = new Set<string>()
+
       const sets: WriteNode[] = []
       for (const wRaw of asArr(act["writes"])) {
         const w = asObj(wRaw)
@@ -2241,6 +2555,12 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
               `cannot print IR action '${actionId}': write to snapshot property '${binding}.${property}' is only valid on produced bindings`,
             )
           }
+          const snapKey = `${binding}.${property}`
+          if (seenSnapshotWrites.has(snapKey)) {
+            throw new Error(
+              `cannot print IR action '${actionId}': duplicate synthesized snapshot write for '${snapKey}'`,
+            )
+          }
           const snapPath = parseLinkFieldPath(propInfo["snapshot"], `snapshot ${targetObjFqn}.${property}`)
           if (
             !isExactSynthesizedSnapshotWrite(
@@ -2255,6 +2575,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
               `cannot print IR action '${actionId}': write to snapshot property '${binding}.${property}' does not match synthesized snapshot capture`,
             )
           }
+          seenSnapshotWrites.add(snapKey)
           continue
         }
         sets.push({
@@ -2263,6 +2584,14 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           value: decodeRuleExpr(rule, "action"),
           span: ZERO_SPAN,
         })
+      }
+
+      for (const expectedKey of expectedSnapshotWrites) {
+        if (!seenSnapshotWrites.has(expectedKey)) {
+          throw new Error(
+            `cannot print IR action '${actionId}': missing expected synthesized snapshot write for '${expectedKey}'`,
+          )
+        }
       }
 
       for (const lwRaw of asArr(act["linkWrites"])) {
