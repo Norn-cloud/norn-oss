@@ -3139,6 +3139,614 @@
       "after": "true"
     },
     {
+      "name": "accept-sign-in-before-issue",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "let start = match nbf {\n        Some(nbf) if nbf > iat => nbf,\n        Some(_) | None => iat,",
+      "after": "let start = match nbf {\n        Some(nbf) => nbf,\n        None => iat,"
+    },
+    {
+      "name": "accept-sign-in-at-expiry",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "holds",
+      "before": "now < window.until",
+      "after": "now <= window.until"
+    },
+    {
+      "name": "accept-sign-in-before-start",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "Some(nbf) if nbf > iat => nbf,\n        Some(_)",
+      "after": "Some(_)"
+    },
+    {
+      "name": "extend-strict-sign-in",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "End::AtExpiry => exp,",
+      "after": "End::AtExpiry => exp.saturating_add(30),"
+    },
+    {
+      "name": "accept-long-sign-in",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "saturating_sub(iat) > 300",
+      "after": "saturating_sub(iat) > 3000"
+    },
+    {
+      "name": "accept-replaced-signing-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "\n                && key.pin.high == signed.pin.high\n                && key.pin.low == signed.pin.low",
+      "after": ""
+    },
+    {
+      "name": "accept-stale-signing-keys",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "\n                && key.age_ms < 300_000",
+      "after": ""
+    },
+    {
+      "name": "accept-missing-signing-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "None => false,",
+      "after": "None => holds(signed.window, now),"
+    },
+    {
+      "name": "accept-ended-sign-in",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "holds(signed.window, now)\n                && ",
+      "after": ""
+    },
+    {
+      "name": "open-ended-sign-in",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "sign",
+      "before": "if holds(window, now) {",
+      "after": "if now >= window.from {"
+    },
+    {
+      "name": "accept-half-matching-signing-key",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "stands",
+      "before": "\n                && key.pin.low == signed.pin.low",
+      "after": ""
+    },
+    {
+      "name": "report-late-sign-in-end",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ends_at",
+      "before": "    signed.window.until",
+      "after": "    signed.window.until.saturating_add(30)"
+    },
+    {
+      "name": "end-sign-ins-without-clock-leeway",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ended_by",
+      "before": "at.saturating_add(30);\n",
+      "after": "at;\n"
+    },
+    {
+      "name": "forget-earlier-end-of-sign-ins",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ended_by",
+      "before": "if previous > ended { previous } else { ended }",
+      "after": "ended"
+    },
+    {
+      "name": "wrap-end-of-sign-ins",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ended_by",
+      "before": "let ended = at.saturating_add(30);",
+      "after": "let ended = at.wrapping_add(30);"
+    },
+    {
+      "name": "end-sign-ins-forever",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "ended_by",
+      "before": "if previous > ended { previous } else { ended }",
+      "after": "if previous > ended { previous } else { u64::MAX }"
+    },
+    {
+      "name": "outlive-end-in-same-second",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "outlives",
+      "before": "-> bool {\n    issued > epoch",
+      "after": "-> bool {\n    issued >= epoch"
+    },
+    {
+      "name": "remember-expiry-as-issue",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "        issued: iat,",
+      "after": "        issued: exp,"
+    },
+    {
+      "name": "remember-start-as-issue",
+      "law": "admission-soundness",
+      "module": "crates/norn-api/src/auth_lease_core.rs",
+      "function": "window",
+      "before": "        issued: iat,",
+      "after": "        issued: start,"
+    },
+    {
+      "name": "swap-stored-length",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "let head = Some([0, low, high, not_low, not_high]);",
+      "after": "let head = Some([0, high, low, not_low, not_high]);"
+    },
+    {
+      "name": "end-stream-at-stored-head",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "let head = Some([0, low, high, not_low, not_high]);",
+      "after": "let head = Some([1, low, high, not_low, not_high]);"
+    },
+    {
+      "name": "mark-stored-head-compressed",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "let head = Some([0, low, high, not_low, not_high]);",
+      "after": "let head = Some([2, low, high, not_low, not_high]);"
+    },
+    {
+      "name": "wrong-stored-complement",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "65_535_u32.checked_sub(len)",
+      "after": "65_536_u32.checked_sub(len)"
+    },
+    {
+      "name": "refuse-stored-head",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "stored_head",
+      "before": "let head = Some([0, low, high, not_low, not_high]);",
+      "after": "let head = if len == 0 { Some([0u8, low, high, not_low, not_high]) } else { None };"
+    },
+    {
+      "name": "compress-marked-text",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "if marked || head.saturating_add(tail) < 256 {",
+      "after": "if head.saturating_add(tail) < 256 {"
+    },
+    {
+      "name": "compress-large-marked-text",
+      "law": "information-flow",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "if marked || head.saturating_add(tail) < 256 {",
+      "after": "if (marked && tail < 1_024) || head.saturating_add(tail) < 256 {"
+    },
+    {
+      "name": "split-oversized-head",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "} else if tail < 1_024 || head > 65_535 {",
+      "after": "} else if tail < 1_024 {"
+    },
+    {
+      "name": "compress-per-reader",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "} else if tail < 1_024 || head > 65_535 {",
+      "after": "} else if tail < 1_024_000 || head > 65_535 {"
+    },
+    {
+      "name": "never-compress-text",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/live/frames_core.rs",
+      "function": "packing",
+      "before": "if marked || head.saturating_add(tail) < 256 {",
+      "after": "if marked || head.saturating_add(tail) < 2_560_000 {"
+    },
+    {
+      "name": "admit-reused-without-counting",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "admit",
+      "before": "                *slot = taken;\n                self.used = used;",
+      "after": "                *slot = taken;"
+    },
+    {
+      "name": "admit-past-the-largest-total",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "admit",
+      "before": "self.used.checked_add(bytes)?;\n        if let Some(place)",
+      "after": "self.used.saturating_add(bytes);\n        if let Some(place)"
+    },
+    {
+      "name": "admit-new-without-counting",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "admit",
+      "before": "        self.slots.push(slot);\n        self.used = used;",
+      "after": "        self.slots.push(slot);"
+    },
+    {
+      "name": "reweigh-old-ticket",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "reweigh",
+      "before": "if !held.taken || held.turn != ticket.turn {\n            return None;\n        }\n        let before = held.bytes;\n        let changed",
+      "after": "if !held.taken {\n            return None;\n        }\n        let before = held.bytes;\n        let changed"
+    },
+    {
+      "name": "reweigh-without-releasing",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "reweigh",
+      "before": "self.used.checked_sub(before)?.checked_add(bytes)?",
+      "after": "self.used.checked_add(bytes)?"
+    },
+    {
+      "name": "reweigh-total-only",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "reweigh",
+      "before": "*slot = changed;",
+      "after": ""
+    },
+    {
+      "name": "forget-twice",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "forget",
+      "before": "            taken: false,",
+      "after": "            taken: true,"
+    },
+    {
+      "name": "forget-old-ticket",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "forget",
+      "before": "if !held.taken || held.turn != ticket.turn {\n            return None;\n        }\n        let before = held.bytes;\n        let next",
+      "after": "if !held.taken {\n            return None;\n        }\n        let before = held.bytes;\n        let next"
+    },
+    {
+      "name": "reuse-forgotten-ticket",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "forget",
+      "before": "ticket.turn.checked_add(1)",
+      "after": "Some(ticket.turn)"
+    },
+    {
+      "name": "forget-without-releasing",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "forget",
+      "before": "        *slot = emptied;\n        self.used = used;",
+      "after": "        *slot = emptied;"
+    },
+    {
+      "name": "accept-unmasked-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "(*second >= 128) != masked || (control && short > 125)",
+      "after": "masked && false || (control && short > 125)"
+    },
+    {
+      "name": "accept-reserved-frame-bits",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "flags % 8 != 0 || (opcode > 2",
+      "after": "(opcode > 2"
+    },
+    {
+      "name": "accept-unknown-opcode",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "|| opcode > 10 || (control && flags < 8)",
+      "after": "|| (control && flags < 8)"
+    },
+    {
+      "name": "accept-split-control-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "|| (control && flags < 8) {",
+      "after": "{"
+    },
+    {
+      "name": "accept-long-control-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "|| (control && short > 125) {",
+      "after": "{"
+    },
+    {
+      "name": "accept-padded-frame-length",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "(digits == 2 && length < 126)\n        || (digits == 8",
+      "after": "(digits == 8"
+    },
+    {
+      "name": "accept-oversized-frame-length",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "        || (digits == 8 && length >= 0x8000_0000_0000_0000)\n",
+      "after": ""
+    },
+    {
+      "name": "ask-too-few-head-bytes",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "return HeadRead::Need(size);\n    }\n    let key",
+      "after": "return HeadRead::Need(stated);\n    }\n    let key"
+    },
+    {
+      "name": "shift-frame-key",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "bytes.get(stated),\n            bytes.get(stated.saturating_add(1)),",
+      "after": "bytes.get(stated.saturating_add(1)),\n            bytes.get(stated),"
+    },
+    {
+      "name": "lose-final-bit",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "fin: flags >= 8,",
+      "after": "fin: true,"
+    },
+    {
+      "name": "swap-read-length",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "number(bytes, 2, digits)",
+      "after": "number(bytes, 3, 1).saturating_mul(256).saturating_add(number(bytes, 2, 1))"
+    },
+    {
+      "name": "swap-written-length",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "write_head",
+      "before": "bytes: [first, 126, two, one,",
+      "after": "bytes: [first, 126, one, two,"
+    },
+    {
+      "name": "truncate-written-length",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "write_head",
+      "before": "} else if length < 65_536 {",
+      "after": "} else if length <= 65_536 {"
+    },
+    {
+      "name": "cut-written-head",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "write_head",
+      "before": "            size: 10,\n",
+      "after": "            size: 9,\n"
+    },
+    {
+      "name": "write-split-control-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "write_head",
+      "before": "(control && (!fin || length > 125))",
+      "after": "(control && length > 125)"
+    },
+    {
+      "name": "refuse-long-frames",
+      "law": "feature-completeness",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "write_head",
+      "before": "    Some(written)",
+      "after": "    if length > 9 { None } else { Some(written) }"
+    },
+    {
+      "name": "gather-past-limit",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "gathered",
+      "before": "if total <= limit { Some(total) } else { None }",
+      "after": "Some(total)"
+    },
+    {
+      "name": "forget-earlier-fragments",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "gathered",
+      "before": "if total <= limit { Some(total) } else { None }",
+      "after": "if total <= limit { usize::try_from(more).ok() } else { None }"
+    },
+    {
+      "name": "answer-again-before-the-request-arrives",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "last: true }) if status >= 200 => Place::Over",
+      "after": "last: _ }) if status >= 200 => Place::Over"
+    },
+    {
+      "name": "owe-an-answer-twice",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "} else {\n                Place::Waiting",
+      "after": "} else {\n                Place::Owing { asks_upgrade: false }"
+    },
+    {
+      "name": "keep-writing-after-the-last-answer",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "if last {\n                Place::Over",
+      "after": "if last {\n                Place::Waiting"
+    },
+    {
+      "name": "answer-with-an-upgrade-status",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "Act::Answered { status, last }) if status >= 200",
+      "after": "Act::Answered { status, last }) if status >= 100"
+    },
+    {
+      "name": "upgrade-without-being-asked",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "(Place::Owing { asks_upgrade: true }, Act::Upgraded)",
+      "after": "(Place::Owing { .. }, Act::Upgraded)"
+    },
+    {
+      "name": "pretend-an-upgrade-was-asked",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "=> Place::Owing { asks_upgrade }",
+      "after": "=> Place::Owing { asks_upgrade: true }"
+    },
+    {
+      "name": "write-a-frame-inside-a-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "if midway {\n                Place::Midway",
+      "after": "if midway {\n                Place::Live { forwards: true }"
+    },
+    {
+      "name": "write-after-a-closing-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": " | (Place::Live { .. }, Act::Framed { opcode: 8 }) => {",
+      "after": " => {"
+    },
+    {
+      "name": "write-own-data-between-forwarded-data",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "if opcode > 8 || !forwards",
+      "after": "if opcode > 0 || !forwards"
+    },
+    {
+      "name": "forget-that-data-was-forwarded",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "Place::Live { forwards: true }",
+      "after": "Place::Live { forwards: false }"
+    },
+    {
+      "name": "turn-away-after-an-answer",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "(Place::New, Act::TurnedAway)",
+      "after": "(Place::New | Place::Waiting, Act::TurnedAway)"
+    },
+    {
+      "name": "read-a-request-after-an-upgrade",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "step",
+      "before": "(Place::New | Place::Waiting, Act::Began)",
+      "after": "(Place::New | Place::Waiting | Place::Live { .. }, Act::Began)"
+    },
+    {
+      "name": "close-inside-a-frame",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "between_frames",
+      "before": "matches!(phase.place, Place::Live { .. })",
+      "after": "matches!(phase.place, Place::Live { .. } | Place::Midway)"
+    },
+    {
+      "name": "accept-any-reply-to-an-upgrade",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "suits",
+      "before": "step(owing, reply).is_some()",
+      "after": "asks_upgrade || step(owing, reply).is_some()"
+    },
+    {
+      "name": "start-as-if-already-answered",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "opened",
+      "before": "place: Place::New",
+      "after": "place: Place::Waiting"
+    },
+    {
+      "name": "start-as-if-already-forwarding",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/wire_order_core.rs",
+      "function": "upgraded",
+      "before": "place: Place::Live { forwards: false }",
+      "after": "place: Place::Live { forwards: true }"
+    },
+    {
+      "name": "weigh-old-ticket",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "weighed",
+      "before": "slot.taken && slot.turn == ticket.turn",
+      "after": "slot.taken"
+    },
+    {
+      "name": "weigh-returned-ticket",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/live/budget_core.rs",
+      "function": "weighed",
+      "before": "slot.taken && slot.turn == ticket.turn",
+      "after": "slot.turn == ticket.turn"
+    },
+    {
+      "name": "ask-past-a-whole-head",
+      "law": "execution-refinement",
+      "module": "crates/norn-api/src/ws_frame_core.rs",
+      "function": "read_head",
+      "before": "if bytes.len() < size {\n        return HeadRead::Need(size);",
+      "after": "if bytes.len() <= size {\n        return HeadRead::Need(size.saturating_add(1));"
+    },
+    {
       "name": "agg-drop-before-subtraction",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/aggregate_core.rs",

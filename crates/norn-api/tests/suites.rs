@@ -91,6 +91,12 @@ mod kept_reports;
 mod later_markings;
 #[cfg(not(target_arch = "wasm32"))]
 mod live_batches;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod live_budget;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod live_frames;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod live_room;
 mod live_updates;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod marked_decisions;
@@ -111,9 +117,13 @@ mod retired_drive_store;
 mod reveal_expected_version;
 #[cfg(not(target_arch = "wasm32"))]
 mod saved_text_answers;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod socket_host;
 #[cfg(not(target_arch = "wasm32"))]
 mod store_answers;
 #[cfg(not(target_arch = "wasm32"))]
 mod v2_actions;
 #[cfg(not(target_arch = "wasm32"))]
 mod woken_stores;
+#[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+mod ws_relay;

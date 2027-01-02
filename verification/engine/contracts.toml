@@ -178,10 +178,13 @@ requires = ["execution"]
 laws = ["identity-binding", "default-denial", "purpose-limitation", "revocation", "implicit-flows", "explicit-declassification", "relational-ifc"]
 sources = [
     "crates/norn-api/src/actions/timers.rs",
+    "crates/norn-api/src/auth_lease.rs",
     "crates/norn-api/src/authz.rs",
     "crates/norn-api/src/declared_reads.rs",
     "crates/norn-api/src/goal_routes.rs",
     "crates/norn-api/src/host.rs",
+    "crates/norn-api/src/host/sign_ins.rs",
+    "crates/norn-api/src/live/room.rs",
     "crates/norn-api/src/object_routes.rs",
     "crates/norn-api/src/object_routes/indexed_grid.rs",
     "crates/norn-api/src/pack_registry.rs",
@@ -192,7 +195,9 @@ sources = [
     "crates/norn-api/src/privacy/disclosure.rs",
     "crates/norn-api/src/refusal_disclosure.rs",
     "crates/norn-api/src/runtime.rs",
+    "crates/norn-api/src/runtime/sign_ins.rs",
     "crates/norn-api/src/scope.rs",
+    "crates/norn-api/src/signed_in.rs",
     "crates/norn-api/src/view_routes.rs",
     "crates/norn-api/src/view_routes/kept.rs",
     "crates/norn-api/src/view_routes/pages.rs",
@@ -212,6 +217,7 @@ sources = [
     "crates/norn-kernel/src/action_commit/v2_sources.rs",
 ]
 units = [
+    "crates/norn-api/src/auth_lease_core.rs",
     "crates/norn-api/src/privacy/projection_core.rs",
     "crates/norn-api/src/privacy/read_binding.rs",
     "crates/norn-api/src/privacy/row_visibility.rs",
@@ -228,6 +234,13 @@ units = [
 gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
 
 [layers.authority.callers]
+"crates/norn-api/src/auth_lease_core.rs#ended_by" = ["crates/norn-api/src/host/sign_ins.rs::SignIns::end"]
+"crates/norn-api/src/auth_lease_core.rs#ends_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::ends_at_secs"]
+"crates/norn-api/src/auth_lease_core.rs#issued_at" = ["crates/norn-api/src/auth_lease.rs::AuthLease::signed"]
+"crates/norn-api/src/auth_lease_core.rs#outlives" = ["crates/norn-api/src/signed_in.rs::SignedIn::outlives"]
+"crates/norn-api/src/auth_lease_core.rs#sign" = ["crates/norn-api/src/principal.rs::TokenVerifier::verify"]
+"crates/norn-api/src/auth_lease_core.rs#stands" = ["crates/norn-api/src/auth_lease.rs::Evidence::stands", "crates/norn-api/src/live/room.rs::LiveRoom::deliver"]
+"crates/norn-api/src/auth_lease_core.rs#window" = ["crates/norn-api/src/principal.rs::TokenVerifier::verify"]
 "crates/norn-api/src/privacy/projection_core.rs#project_fields" = ["crates/norn-api/src/privacy.rs::project"]
 "crates/norn-api/src/privacy/projection_core.rs#reveal_permitted" = ["crates/norn-api/src/privacy.rs::reveal"]
 "crates/norn-api/src/privacy/read_binding.rs#mapped_read_matches" = ["crates/norn-api/src/object_routes.rs::mapped"]
@@ -530,8 +543,18 @@ requires = ["authority"]
 laws = ["protocol-fidelity", "complete-mediation", "scoped-discovery", "reconnect", "response-redaction", "diagnostic-redaction", "client-correspondence"]
 sources = [
     "crates/norn-api/src/http_server.rs",
+    "crates/norn-api/src/http_wire.rs",
+    "crates/norn-api/src/live/budget.rs",
+    "crates/norn-api/src/live/outbox.rs",
+    "crates/norn-api/src/live/pack.rs",
+    "crates/norn-api/src/live/room.rs",
+    "crates/norn-api/src/live/text.rs",
     "crates/norn-api/src/mcp.rs",
     "crates/norn-api/src/route_table.rs",
+    "crates/norn-api/src/socket_host.rs",
+    "crates/norn-api/src/wire.rs",
+    "crates/norn-api/src/ws_frame.rs",
+    "crates/norn-api/src/ws_relay.rs",
     "crates/norn-cell-rivet/src/actor.rs",
     "crates/norn-cell-rivet/src/agent_actor.rs",
     "crates/norn-cell-rivet/src/alarm.rs",
@@ -554,15 +577,35 @@ sources = [
     "tools/norn-ts/src/client/index.ts",
 ]
 units = [
+    "crates/norn-api/src/live/budget_core.rs",
+    "crates/norn-api/src/live/frames_core.rs",
+    "crates/norn-api/src/wire_order_core.rs",
+    "crates/norn-api/src/ws_frame_core.rs",
     "crates/norn-cell-rivet/src/ignored_rule.rs",
     "crates/norn-cell-rivet/src/live_delivery.rs",
 ]
 gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
 
 [layers.delivery.callers]
-"crates/norn-cell-rivet/src/live_delivery.rs#failure" = ["crates/norn-cell-rivet/src/live.rs::follow"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::admit" = ["crates/norn-api/src/live/budget.rs::HeldBudget::admit", "crates/norn-api/src/live/budget.rs::HeldBudget::admit_changes"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::forget" = ["crates/norn-api/src/live/budget.rs::HeldBudget::forget", "crates/norn-api/src/live/budget.rs::Walk::lets_go", "crates/norn-api/src/live/budget.rs::Shelf::drop"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::new" = ["crates/norn-api/src/live/budget.rs::HeldBudget::new"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::reweigh" = ["crates/norn-api/src/live/budget.rs::HeldBudget::reweigh"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::weighed" = ["crates/norn-api/src/live/budget.rs::Queues::sweep", "crates/norn-api/src/live/budget.rs::HeldBudget::let_go"]
+"crates/norn-api/src/live/budget_core.rs#Ledger::used" = ["crates/norn-api/src/live/budget.rs::HeldBudget::bytes_used", "crates/norn-api/src/live/budget.rs::HeldBudget::begins_walk", "crates/norn-api/src/live/budget.rs::HeldBudget::next", "crates/norn-api/src/live/budget.rs::Walk::drop"]
+"crates/norn-api/src/live/frames_core.rs#packing" = ["crates/norn-api/src/live/pack.rs::Text::packing", "crates/norn-api/src/live/pack.rs::Shared::most_packed"]
+"crates/norn-api/src/live/frames_core.rs#stored_head" = ["crates/norn-api/src/live/pack.rs::split"]
+"crates/norn-api/src/wire_order_core.rs#between_frames" = ["crates/norn-api/src/wire.rs::Wire::is_between_frames"]
+"crates/norn-api/src/wire_order_core.rs#opened" = ["crates/norn-api/src/wire.rs::Wire::opened"]
+"crates/norn-api/src/wire_order_core.rs#step" = ["crates/norn-api/src/wire.rs::Pen::heard", "crates/norn-api/src/wire.rs::Pen::turn_away", "crates/norn-api/src/wire.rs::Pen::answer", "crates/norn-api/src/wire.rs::Pen::upgrade", "crates/norn-api/src/wire.rs::Pen::frame", "crates/norn-api/src/wire.rs::Pen::whole", "crates/norn-api/src/wire.rs::Pen::forward"]
+"crates/norn-api/src/wire_order_core.rs#suits" = ["crates/norn-api/src/socket_host.rs::Job::answer"]
+"crates/norn-api/src/wire_order_core.rs#upgraded" = ["crates/norn-api/src/wire.rs::Wire::upgraded"]
+"crates/norn-api/src/ws_frame_core.rs#gathered" = ["crates/norn-api/src/ws_frame.rs::Gathering::admit"]
+"crates/norn-api/src/ws_frame_core.rs#read_head" = ["crates/norn-api/src/ws_frame.rs::FrameReader::read"]
+"crates/norn-api/src/ws_frame_core.rs#write_head" = ["crates/norn-api/src/ws_frame.rs::whole_frame", "crates/norn-api/src/wire.rs::Pen::frame"]
+"crates/norn-cell-rivet/src/live_delivery.rs#failure" = ["crates/norn-cell-rivet/src/live.rs::follow", "crates/norn-cell-rivet/src/live.rs::Outlet::close"]
 "crates/norn-cell-rivet/src/live_delivery.rs#names_one_cell" = ["crates/norn-cell-rivet/src/live_route.rs::relay", "crates/norn-cell-rivet/src/agent_actor.rs::AgentActor::save", "crates/norn-cell-rivet/src/actor.rs::actor_key_matches_scope", "crates/norn-cell-rivet/src/readiness.rs::Readiness::on_fetch_response"]
-"crates/norn-cell-rivet/src/live_delivery.rs#passes" = ["crates/norn-cell-rivet/src/live_route.rs::pass", "crates/norn-cell-rivet/src/agent_actor.rs::answer"]
+"crates/norn-cell-rivet/src/live_delivery.rs#passes" = ["crates/norn-cell-rivet/src/live.rs::listen", "crates/norn-cell-rivet/src/live_route.rs::pass", "crates/norn-cell-rivet/src/agent_actor.rs::answer"]
 "crates/norn-cell-rivet/src/live_delivery.rs#same_cell" = ["crates/norn-cell-rivet/src/live.rs::serve", "crates/norn-cell-rivet/src/agent_actor.rs::AgentActor::load", "crates/norn-cell-rivet/src/agent_actor.rs::Ledger::encode"]
 "crates/norn-cell-rivet/src/live_delivery.rs#same_reader" = ["crates/norn-cell-rivet/src/live.rs::Outlet::deliver", "crates/norn-cell-rivet/src/live.rs::Follower::take_turn"]
 "crates/norn-cell-rivet/src/ignored_rule.rs#at_open" = ["crates/norn-cell-rivet/src/actor.rs::dispatch_on_slot", "crates/norn-cell-rivet/src/alarm.rs::watch", "crates/norn-cell-rivet/src/thread.rs::CellThread::call", "crates/norn-cell-rivet/src/thread.rs::Slot::tell", "crates/norn-cell-rivet/src/readiness.rs::Probe::refresh"]
@@ -743,11 +786,71 @@ unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "diagnostic-redaction"
 guard = "crate::live_delivery::failure"
 
+[mediation."crates/norn-cell-rivet/src/live.rs::Outlet@norn_api::live::Outlet::close -> tracing::error!"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "diagnostic-redaction"
+guard = "crate::live_delivery::failure"
+
 [mediation."crates/norn-cell-rivet/src/live.rs::serve -> subscribe"]
 layer = "delivery"
 unit = "crates/norn-cell-rivet/src/live_delivery.rs"
 law = "reconnect"
 guard = "crate::live_delivery::same_cell"
+
+[mediation."crates/norn-api/src/wire.rs::Pen::turn_away -> crate::socket_io::write_all"]
+layer = "delivery"
+unit = "crates/norn-api/src/wire_order_core.rs"
+law = "protocol-fidelity"
+guard = "crate::wire_order_core::step"
+
+[mediation."crates/norn-api/src/wire.rs::Pen::answer -> crate::socket_io::write_all"]
+layer = "delivery"
+unit = "crates/norn-api/src/wire_order_core.rs"
+law = "protocol-fidelity"
+guard = "crate::wire_order_core::step"
+
+[mediation."crates/norn-api/src/wire.rs::Pen::upgrade -> crate::socket_io::write_all"]
+layer = "delivery"
+unit = "crates/norn-api/src/wire_order_core.rs"
+law = "protocol-fidelity"
+guard = "crate::wire_order_core::step"
+
+[mediation."crates/norn-api/src/wire.rs::Pen::frame -> crate::socket_io::write_all"]
+layer = "delivery"
+unit = "crates/norn-api/src/wire_order_core.rs"
+law = "protocol-fidelity"
+guard = "crate::wire_order_core::step"
+
+[mediation."crates/norn-api/src/wire.rs::Pen::whole -> crate::socket_io::write_all"]
+layer = "delivery"
+unit = "crates/norn-api/src/wire_order_core.rs"
+law = "protocol-fidelity"
+guard = "crate::wire_order_core::step"
+
+[mediation."crates/norn-api/src/wire.rs::Pen::forward -> crate::socket_io::write_all"]
+layer = "delivery"
+unit = "crates/norn-api/src/wire_order_core.rs"
+law = "protocol-fidelity"
+guard = "crate::wire_order_core::step"
+
+[mediation."crates/norn-api/src/socket_host.rs::Job::answer -> send"]
+layer = "delivery"
+unit = "crates/norn-api/src/wire_order_core.rs"
+law = "protocol-fidelity"
+guard = "crate::wire_order_core::suits"
+
+[mediation."crates/norn-cell-rivet/src/live.rs::listen -> send"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "protocol-fidelity"
+guard = "crate::live_delivery::passes"
+
+[mediation."crates/norn-api/src/live/room.rs::LiveRoom::deliver -> send"]
+layer = "authority"
+unit = "crates/norn-api/src/auth_lease_core.rs"
+law = "revocation"
+guard = "crate::auth_lease_core::stands"
 
 [mediation."crates/norn-cell-rivet/src/live_route.rs::pass -> send"]
 layer = "delivery"
@@ -1330,6 +1433,15 @@ forbid = "Cross-tenant visibility or a partially installed revision"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "durable"]
 entries = ["POST /v1/cell:provision CellAuthz Commits", "POST /v1/cell/definitions:plan CellAuthz Reads", "POST /v1/cell/definitions:apply CellAuthz Commits"]
+
+[features.ended-sign-ins]
+role = "Tenant administrator or owner"
+when = "The body names one person and a reason, and the caller's own sign-in still counts"
+success = "Record who ended that person's sign-ins, when and why, close their live connections and those of services acting for them, and refuse every later request and save under a sign-in of theirs issued by then"
+forbid = "Ending the sign-ins of someone who was neither named nor acts for the one named, accepting a name that is not a full id, shortening an earlier end, or reporting success before the end is recorded"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable"]
+entries = ["POST /v1/cell/sign-ins:end CellAuthz Commits"]
 
 [features.definition-catalog]
 role = "Authorized tenant administrator or definition consumer"

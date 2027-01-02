@@ -1,0 +1,106 @@
+const WRITER_TRUSTS_ROOM: Bool;
+const RENEWAL_KEEPS_FRAMES: Bool;
+const CLOSE_KEEPS_FRAMES: Bool;
+const ROOM_SKIPS_LEASE: Bool;
+
+type Kind = | Empty | Data | Notice
+struct Frame { kind: Kind, authority: Int }
+struct State {
+    first: Frame, second: Frame, flight: Frame,
+    authority: Int, stands: Bool, closed: Bool,
+    computed: Int, wrote: Bool, dropped: Bool,
+}
+fn none() -> Frame { Frame { kind: Empty, authority: 0 } }
+fn kept(frame: Frame, authority: Int) -> Frame {
+    if RENEWAL_KEEPS_FRAMES { frame }
+    else if frame.kind == Notice { Frame { ..frame, authority: authority } }
+    else { none() }
+}
+impl State {
+    action init() -> State {
+        State { first: none(), second: none(), flight: none(), authority: 1, stands: true,
+            closed: false, computed: 0, wrote: false, dropped: false }
+    }
+    action compute(self) -> State {
+        require !self.closed && self.computed == 0 && (self.stands || ROOM_SKIPS_LEASE);
+        Self { ..self, computed: self.authority }
+    }
+    action hand_over(self, kind: Kind) -> State {
+        require self.computed != 0 && kind != Empty && !self.closed && self.second.kind == Empty;
+        require self.stands || ROOM_SKIPS_LEASE;
+        let frame = Frame { kind: kind, authority: self.computed };
+        let next = Self { ..self, computed: 0 };
+        if self.first.kind == Empty { Self { ..next, first: frame } } else { Self { ..next, second: frame } }
+    }
+    action lose_access(self) -> State {
+        require self.stands;
+        Self { ..self, stands: false }
+    }
+    action renew(self) -> State {
+        require !self.closed && self.stands && self.authority < 3 && self.computed == 0;
+        let authority = self.authority + 1;
+        let first = kept(self.first, authority);
+        let second = kept(self.second, authority);
+        let moved = first.kind == Empty;
+        Self { ..self, authority: authority,
+            first: if moved { second } else { first },
+            second: if moved { none() } else { second },
+            dropped: self.dropped || (self.first.kind == Data && !RENEWAL_KEEPS_FRAMES) }
+    }
+    action close(self) -> State {
+        require !self.closed;
+        if CLOSE_KEEPS_FRAMES { Self { ..self, closed: true } }
+        else { Self { ..self, closed: true, computed: 0, first: none(), second: none() } }
+    }
+    action take(self) -> State {
+        require self.first.kind != Empty && self.flight.kind == Empty;
+        if self.stands || WRITER_TRUSTS_ROOM {
+            Self { ..self, flight: self.first, first: self.second, second: none() }
+        } else {
+            Self { ..self, closed: true, computed: 0, first: none(), second: none() }
+        }
+    }
+    action written(self) -> State {
+        require self.flight.kind != Empty;
+        Self { ..self, flight: none(), wrote: true }
+    }
+    action next(self) -> State {
+        any {
+            self.compute(), any kind: Kind { self.hand_over(kind) }, self.lose_access(),
+            self.renew(), self.close(), self.take(), self.written()
+        }
+    }
+    fn current_only(self) -> Bool {
+        (self.first.kind != Empty ==> self.first.authority == self.authority) &&
+            (self.second.kind != Empty ==> self.second.authority == self.authority)
+    }
+    fn silent_once_closed(self) -> Bool {
+        self.closed ==> (self.first.kind == Empty && self.second.kind == Empty)
+    }
+    fn sends_only_while_allowed(self, n: State) -> Bool {
+        (self.flight.kind == Empty && n.flight.kind != Empty) ==>
+            (self.stands && n.flight.authority == self.authority)
+    }
+    fn queues_only_while_allowed(self, n: State) -> Bool {
+        (n.first.kind != Empty && self.first.kind == Empty) ==> self.stands
+    }
+    fn delivers() -> Temporal { possibly(fn(s: State) { s.wrote && s.authority == 3 && s.flight.kind == Data }) }
+    fn renews_with_waiting_data() -> Temporal { possibly(fn(s: State) { s.dropped && s.first.kind == Notice }) }
+    fn refuses() -> Temporal { possibly(fn(s: State) { s.closed && !s.stands && s.wrote }) }
+}
+model live_room {
+    const WRITER_TRUSTS_ROOM = false;
+    const RENEWAL_KEEPS_FRAMES = false;
+    const CLOSE_KEEPS_FRAMES = false;
+    const ROOM_SKIPS_LEASE = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::current_only, State::silent_once_closed];
+    step_properties = [State::sends_only_while_allowed, State::queues_only_while_allowed];
+    deadlock = false;
+}
+model live_room_paths { ..live_room; properties = [State::delivers, State::renews_with_waiting_data, State::refuses]; }
+model writer_trusts_room { ..live_room; const WRITER_TRUSTS_ROOM = true; expect = step_property(State::sends_only_while_allowed); }
+model renewal_keeps_frames { ..live_room; const RENEWAL_KEEPS_FRAMES = true; expect = invariant(State::current_only); }
+model close_keeps_frames { ..live_room; const CLOSE_KEEPS_FRAMES = true; expect = invariant(State::silent_once_closed); }
+model room_skips_lease { ..live_room; const ROOM_SKIPS_LEASE = true; expect = step_property(State::queues_only_while_allowed); }
