@@ -2446,6 +2446,42 @@
               "after": "in self.far_starts(turn, changes, read)?.into_iter().take(0) {"
             }
           ]
+        },
+        "publish-other-actor": {
+          "suite": "tenant_open",
+          "test": "restored_requests_obey_the_same_admission_and_install_rules",
+          "failure": "other caller read plan",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/runtime/delta.rs",
+              "before": "plan.actor.as_deref() != actor || plan.digest != change.base",
+              "after": "plan.digest != change.base"
+            }
+          ]
+        },
+        "publish-ignore-target": {
+          "suite": "tenant_open",
+          "test": "restored_requests_obey_the_same_admission_and_install_rules",
+          "failure": "accepted wrong target",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/runtime/delta.rs",
+              "before": "|| sha256_hex(&source) != self.target",
+              "after": ""
+            }
+          ]
+        },
+        "publish-unbounded-result": {
+          "suite": "tenant_open",
+          "test": "restored_requests_obey_the_same_admission_and_install_rules",
+          "failure": "oversized result",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/runtime/delta.rs",
+              "before": "crate::cell_definitions::check_body_size(change.bytes)?;",
+              "after": ""
+            }
+          ]
         }
       },
       "probes": {

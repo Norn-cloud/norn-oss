@@ -549,7 +549,16 @@ impl CellActor {
         let query = req.uri().query().unwrap_or_default().to_owned();
         let limit = norn_api::route_table::max_body_bytes(&method, &raw_path);
         let reserve = req.body().len().max(1).min(limit);
-        let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
+        let reserve = if req.headers().contains_key(http::header::CONTENT_ENCODING)
+            && matches!(
+                raw_path.as_str(),
+                norn_api::cell_definitions::PLAN_PATH | norn_api::cell_definitions::APPLY_PATH
+            ) {
+            reserve.saturating_add(norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES)
+        } else {
+            reserve
+        };
+        let Some(ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
             return overloaded_response("runner ingress byte budget saturated").into();
         };
         if let Some(refused) = collect_body(&mut req, limit).await {
@@ -606,6 +615,7 @@ impl CellActor {
         let save = self.cell.call_as(
             announced,
             place.until_served(move |slot: &mut crate::thread::Slot| {
+                let _ingress_permit = ingress_permit;
                 dispatch_on_slot(
                     slot,
                     (scope, failed_wakes),

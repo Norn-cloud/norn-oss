@@ -1,6 +1,7 @@
 mod activity;
 #[cfg(all(test, feature = "native"))]
 mod changes;
+pub mod delta;
 mod disclosure;
 mod external_work;
 #[cfg(all(test, feature = "native"))]
@@ -165,6 +166,7 @@ pub struct CellRuntime<E: SqlEngine> {
     policy: PolicyEngine,
     trusted_base: Option<TrustedBase>,
     changes: ChangeLock,
+    plans: delta::Plans,
     definitions_epoch: RwLock<()>,
     installs: std::sync::atomic::AtomicU64,
     marked_parts: Option<(Option<u64>, Vec<String>)>,
@@ -474,6 +476,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             policy,
             trusted_base: None,
             changes: ChangeLock::default(),
+            plans: delta::Plans::default(),
             definitions_epoch: RwLock::new(()),
             installs: std::sync::atomic::AtomicU64::default(),
             marked_parts: None,
@@ -651,6 +654,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     pub fn shrink_memory(&self) {
+        self.plans.clear();
         self.host.shrink_memory();
     }
 
@@ -684,7 +688,8 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
         body: &str,
     ) -> Result<DefinitionsPlan, Refusal> {
-        self.plan_within(PLAN_WAIT, scope, actor, body)
+        self.plan_within(PLAN_WAIT, scope, actor, delta::Upload::Plain(body))
+            .map(|(plan, _)| plan)
     }
 
     fn plan_within(
@@ -692,15 +697,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         limit: Duration,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
-        body: &str,
-    ) -> Result<DefinitionsPlan, Refusal> {
+        upload: delta::Upload<'_>,
+    ) -> Result<(DefinitionsPlan, Option<String>), Refusal> {
         self.may_change_definitions(scope, actor)?;
         let turn = self.changes.within(limit).ok_or_else(busy)?;
-        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
-        with_actor(actor, || {
-            plan_definitions(&self.host, scope, actor_id, body, self.clock_ms(), &turn)
-        })
+        let body = self.plans.open(upload, actor_id)?;
+        let epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let plan = with_actor(actor, || {
+            plan_definitions(&self.host, scope, actor_id, &body, self.clock_ms(), &turn)
+        })?;
+        drop(epoch);
+        Ok((plan, self.plans.keep(upload, &body, actor_id)))
     }
 
     pub fn apply_definitions(
@@ -709,7 +717,12 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
         body: &str,
     ) -> Result<DefinitionsApplied, Refusal> {
-        self.install(&Installing::without_a_request(), scope, actor, body)
+        self.install(
+            &Installing::without_a_request(),
+            scope,
+            actor,
+            delta::Upload::Plain(body),
+        )
     }
 
     fn install(
@@ -717,15 +730,17 @@ impl<E: SqlEngine> CellRuntime<E> {
         _by: &Installing,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
-        body: &str,
+        upload: delta::Upload<'_>,
     ) -> Result<DefinitionsApplied, Refusal> {
         self.may_change_definitions(scope, actor)?;
         let turn = self.definition_turn()?;
         let actor_id = actor.map(|a| a.user_id.as_str());
+        let body = self.plans.open(upload, actor_id)?;
         let checking = self.definitions_epoch.read().map_err(Refusal::host)?;
         let checked = with_actor(actor, || {
-            check_change(&self.host, scope, actor_id, body, self.clock_ms(), &turn)
+            check_change(&self.host, scope, actor_id, &body, self.clock_ms(), &turn)
         })?;
+        drop(body);
         drop(checking);
         let ahead = checked.compiled();
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
@@ -1196,14 +1211,25 @@ impl<E: SqlEngine> CellRuntime<E> {
         let path = req.path.as_str();
         if path == PLAN_PATH {
             return if method == "POST" {
-                encode_json_result(self.plan_definitions(scope, actor, &req.body))
+                match self.plan_within(PLAN_WAIT, scope, actor, delta::Upload::Request(req)) {
+                    Ok((plan, digest)) => {
+                        let mut response = encode_json_result(Ok(plan));
+                        if let Some(digest) = digest {
+                            response.headers.push((delta::DIGEST.to_owned(), digest));
+                        }
+                        response
+                    }
+                    Err(error) => HttpResponse::refusal(&error),
+                }
             } else {
                 HttpResponse::method_not_allowed("POST")
             };
         }
         if path == APPLY_PATH {
             return match installing(method, path) {
-                Some(by) => encode_json_result(self.install(&by, scope, actor, &req.body)),
+                Some(by) => {
+                    encode_json_result(self.install(&by, scope, actor, delta::Upload::Request(req)))
+                }
                 None => HttpResponse::method_not_allowed("POST"),
             };
         }

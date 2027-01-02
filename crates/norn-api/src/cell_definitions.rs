@@ -64,10 +64,11 @@ fn submitted_artifacts_schema() -> utoipa::openapi::schema::Array {
 #[doc = " `POST /v1/cell/definitions:plan` and `:apply`."]
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DefinitionsChangeRequest {
+pub struct DefinitionsChangeRequest<'a> {
     #[doc = " The artifacts to add or replace."]
     #[schema(schema_with = submitted_artifacts_schema)]
-    pub artifacts: Vec<Box<RawValue>>,
+    #[serde(borrow)]
+    pub artifacts: Vec<&'a RawValue>,
     #[doc = " The active definitions version the change was planned against."]
     #[doc = " Required by apply; a plan reports the version it planned against."]
     #[serde(default)]
@@ -280,8 +281,8 @@ fn planned(artifact: &ArtifactEnvelope, from: Option<&ArtifactEnvelope>) -> Plan
     }
 }
 
-fn check_body_size(body: &str) -> Result<(), Refusal> {
-    if body.len() > crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES {
+pub(crate) fn check_body_size(bytes: usize) -> Result<(), Refusal> {
+    if bytes > crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES {
         return Err(Refusal::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request.too_large",
@@ -292,13 +293,13 @@ fn check_body_size(body: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn submission(
+fn submission<'a>(
     scope: &crate::scope::CellScope,
-    body: &str,
-) -> Result<(DefinitionsChangeRequest, Submission), Refusal> {
-    check_body_size(body)?;
+    body: &'a str,
+) -> Result<(DefinitionsChangeRequest<'a>, Submission), Refusal> {
+    check_body_size(body.len())?;
     kernel_set::reject_lossy_ir_numbers(body).map_err(Refusal::invalid)?;
-    let request: DefinitionsChangeRequest = serde_json::from_str(body).map_err(|error| {
+    let request: DefinitionsChangeRequest<'_> = serde_json::from_str(body).map_err(|error| {
         Refusal::invalid(format!(
             "the request body is not a definitions change: {error}"
         ))
@@ -1458,11 +1459,11 @@ mod tests {
     #[test]
     fn definitions_change_body_bound_includes_the_limit_only() {
         let at_limit = "x".repeat(DEFINITION_CHANGE_MAX_BODY_BYTES);
-        assert!(check_body_size(&at_limit).is_ok());
+        assert!(check_body_size(at_limit.len()).is_ok());
 
         let over_limit = "x".repeat(DEFINITION_CHANGE_MAX_BODY_BYTES + 1);
         assert_eq!(
-            check_body_size(&over_limit)
+            check_body_size(over_limit.len())
                 .err()
                 .map(|refusal| refusal.status),
             Some(StatusCode::PAYLOAD_TOO_LARGE.as_u16())

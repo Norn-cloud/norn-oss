@@ -42,7 +42,7 @@ pub(crate) struct Submission {
 impl Submission {
     pub(crate) fn read(
         scope: &CellScope,
-        sources: &[Box<RawValue>],
+        sources: &[impl std::ops::Deref<Target = RawValue>],
         refused: fn(Vec<RefusalDiagnostic>) -> Refusal,
     ) -> Result<Self, Refusal> {
         Ok(Self {

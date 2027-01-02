@@ -245,7 +245,7 @@ pub(crate) fn provisioning_refusal(error: CellError) -> Refusal {
 
 pub(crate) fn tenant_artifacts(
     cell: &CellScope,
-    sources: &[Box<RawValue>],
+    sources: &[impl std::ops::Deref<Target = RawValue>],
     refused: fn(Vec<RefusalDiagnostic>) -> Refusal,
 ) -> Result<Vec<ArtifactEnvelope>, Refusal> {
     let mut reserved = Vec::new();

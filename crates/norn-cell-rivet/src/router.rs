@@ -468,6 +468,7 @@ fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
             text,
             "authorization"
                 | "content-type"
+                | "content-encoding"
                 | "if-match"
                 | "if-none-match"
                 | "x-norn-dev-token"
@@ -566,4 +567,35 @@ pub fn app(router: Arc<Router>) -> axum::Router {
             |State(router): State<Arc<Router>>, req: Request| async move { router.serve(req).await },
         ))
         .with_state(router)
+}
+
+#[test]
+fn the_cell_receives_the_plan_offer_and_coding_and_returns_its_digest() -> anyhow::Result<()> {
+    use norn_api::runtime::delta::{CODING, DIGEST, OFFER};
+    let scope = CellScope {
+        org_id: "org_demo".into(),
+        environment_id: "dev".into(),
+    };
+    crate::check_oracle(
+        [(true, false), (true, true), (false, true)],
+        |(offer, encoded)| {
+            let mut request = HeaderMap::new();
+            if offer {
+                request.insert(OFFER, HeaderValue::from_static(CODING));
+            }
+            if encoded {
+                request.insert("content-encoding", HeaderValue::from_static(CODING));
+            }
+            let sent = forward_headers(&request, &scope);
+            for (name, value) in &request {
+                assert_eq!(sent.get(name), Some(value));
+            }
+            let mut response = HeaderMap::new();
+            if offer {
+                response.insert(DIGEST, HeaderValue::from_static("digest"));
+            }
+            assert_eq!(response_headers(&response), response);
+            Ok(())
+        },
+    )
 }
