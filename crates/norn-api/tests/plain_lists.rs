@@ -240,6 +240,7 @@ impl Shelf {
     fn traced(&self, asked: &Asked, paging: &Paging) -> Result<(Vec<Answer>, Trace), Failure> {
         self.asked.borrow_mut().clear();
         let told = self.answers("clerk", asked, |_| plain(paging))?;
+        let told = told.into_iter().map(without_cursor).collect();
         let trace = Rc::new(RefCell::new(self.asked.take()));
         Ok((told, trace))
     }
@@ -298,9 +299,7 @@ fn hidden_records_stay_unseen(
             (told.clone(), trace),
             "{asked:?}"
         );
-        let told = told.into_iter().map(without_cursor).collect::<Vec<_>>();
         let (empty, _) = none.traced(&asked, paging)?;
-        let empty = empty.into_iter().map(without_cursor).collect::<Vec<_>>();
         assert_eq!(told, empty, "{asked:?} {paging:?}");
     }
     assert_eq!(shelf.ways()?, none.ways()?);
