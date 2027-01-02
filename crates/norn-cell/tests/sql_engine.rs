@@ -345,11 +345,11 @@ fn a_kept_view_stays_the_same_until_it_ends_or_this_connection_saves(tc: TestCas
     let path = folder.path().join("cell.sqlite");
     let engine = NativeEngine::open(&path, norn_cell::StoreOptions::default()).expect("open");
     engine.admitted().expect("write-ahead log");
-    let other = NativeEngine::open(&path, norn_cell::StoreOptions::default()).expect("other");
-    other.admitted().expect("write-ahead log");
     engine
         .execute_batch("CREATE TABLE item (id INTEGER PRIMARY KEY)")
         .expect("schema");
+    let other = NativeEngine::open(&path, norn_cell::StoreOptions::default()).expect("other");
+    other.admitted().expect("write-ahead log");
     let (mut saved, mut seen, mut kept) = (BTreeSet::new(), None::<BTreeSet<i64>>, false);
     let mut numbers = Vec::new();
     let all = "SELECT id FROM item ORDER BY id";
