@@ -2935,6 +2935,38 @@ permissions desk
             },
           ]),
         ).toThrow(/does not match declared link target/)
+        expect(() =>
+          printIrToNorn([
+            makeBasePolicy(["d.Item"]),
+            {
+              artifactId: "d.Item.entity",
+              kind: "entity",
+              payload: {
+                objectType: {
+                  name: "d.Item",
+                  links: [{ id: "item", target: "d.Wrong" }],
+                },
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    object: {
+                      name: "d.Item",
+                      properties: { a: { type: { kind: "bool" } } },
+                      links: { item: { target: "d.Other", cardinality: { from: "many", to: "one", required: true } } },
+                    },
+                    views: [
+                      {
+                        viewId: "d.conflict_join_target",
+                        from: "d.Item",
+                        joins: [{ hops: ["item"], target: "d.Wrong" }],
+                        select: [{ name: "price", value: { kind: "field", path: { hops: ["item"], property: "price" } } }],
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/conflicting link targets for 'item'/)
       },
     ]
 

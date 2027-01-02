@@ -1647,6 +1647,12 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
         const lId = asStr(l?.["id"])
         const lTarget = asStr(l?.["target"])
         if (lId !== undefined && lTarget !== undefined) {
+          const prev = linkMap.get(lId)
+          if (prev !== undefined && prev !== lTarget) {
+            throw new Error(
+              `cannot print IR object '${objName}': conflicting link targets for '${lId}' ('${prev}' vs '${lTarget}')`,
+            )
+          }
           linkMap.set(lId, lTarget)
         }
       }
@@ -1654,7 +1660,13 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
       if (extLinksObj !== undefined) {
         for (const [lId, lRaw] of Object.entries(extLinksObj)) {
           const lTarget = asStr(asObj(lRaw)?.["target"])
-          if (lTarget !== undefined && !linkMap.has(lId)) {
+          if (lTarget !== undefined) {
+            const prev = linkMap.get(lId)
+            if (prev !== undefined && prev !== lTarget) {
+              throw new Error(
+                `cannot print IR object '${objName}': conflicting link targets for '${lId}' ('${prev}' vs '${lTarget}')`,
+              )
+            }
             linkMap.set(lId, lTarget)
           }
         }

@@ -332,7 +332,9 @@ function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
           code: "NORN-LANG-AMBIGUOUS-NONE",
           severity: "error",
           message:
-            "bare 'none' conflicts with object property 'none'; qualify the property or rename it",
+            ctx.mode === "law"
+              ? "bare 'none' conflicts with object property 'none'; qualify as 'self.none' or rename the property"
+              : "bare 'none' conflicts with object property 'none'; rename the property",
           span: expr.span,
         })
         return "undefined"
