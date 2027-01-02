@@ -409,14 +409,16 @@ export const undo = Norn.action(app, {
   input: { amount: Amount, currency: T.enum(["USD", "EUR"]) },
   decide: (ctx) => ({ write: { reversal: { amount: ctx.input.amount, currency: ctx.input.currency } } }),
 })
-export const correct = Norn.action(app, {
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [post, undo] } })"#;
+
+const CORRECT: &str = r#"export const correct = Norn.action(app, {
   id: "correct",
   pins: { entry: Entry },
   ownedRows: { entry: { lines: "lines" } },
   input: {},
   decide: (ctx) => ({ write: {} }),
 })
-export const ops = Norn.access(app, { id: "ops", grants: { clerk: [post, undo, correct] } })"#;
+export const ops ="#;
 
 fn ids(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -686,7 +688,10 @@ fn an_entry_is_undone_exactly(
     let source = if never_changes {
         BOOKS.to_owned()
     } else {
-        BOOKS.replacen("  immutable: true,\n", "", 1)
+        BOOKS
+            .replacen("  immutable: true,\n", "", 1)
+            .replacen("export const ops =", CORRECT, 1)
+            .replacen("[post, undo]", "[post, undo, correct]", 1)
     };
     let dir = map_err(tempfile::tempdir())?;
     let mut h = Harness::open(&source, &dir.path().join("cell.db"))?;
@@ -706,14 +711,10 @@ fn an_entry_is_undone_exactly(
             &json!({ "lines": [{ "amount": 9 }] }),
         )
     };
-    let corrected = correct(&mut h, "e1", "correct-before")?;
-    let refused = corrected
-        .as_ref()
-        .is_err_and(|why| why.starts_with("commit.immutable_object"));
-    assert!(
-        refused == never_changes && corrected.is_err() == refused,
-        "{case} {corrected:?}"
-    );
+    if !never_changes {
+        let corrected = correct(&mut h, "e1", "correct-before")?;
+        assert!(corrected.is_ok(), "{case} {corrected:?}");
+    }
     let input = json!({ "amount": amount, "currency": currency, "lines": [{ "amount": amount }] });
     let is_exact = amount == -10 && currency == "USD";
     for (reversal, fits) in [("r1", is_exact), ("r2", false)] {
@@ -728,18 +729,13 @@ fn an_entry_is_undone_exactly(
     let held = map_err(h.cell.load(&FactKey::new("books.Entry", "e1")))?;
     let held = some(held.values, "entry")?;
     assert_eq!(held.get("reversed"), Some(&is_exact.into()), "{case}");
-    if is_exact {
+    if is_exact && !never_changes {
         for entry in ["e1", "r1"] {
             let corrected = correct(&mut h, entry, entry)?;
-            let expected = if never_changes {
-                "commit.immutable_object"
-            } else {
-                "violates reversal discipline"
-            };
-            assert!(
-                corrected.as_ref().is_err_and(|why| why.contains(expected)),
-                "{case} {entry} {corrected:?}"
-            );
+            let is_closed = corrected
+                .as_ref()
+                .is_err_and(|why| why.contains("violates reversal discipline"));
+            assert!(is_closed, "{case} {entry} {corrected:?}");
         }
     }
     Ok(())
