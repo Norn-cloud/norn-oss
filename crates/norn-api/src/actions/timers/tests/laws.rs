@@ -786,7 +786,7 @@ fn lists_beside_a_save(lists: usize) -> Checked {
     const TIMERS: &str = "/v1/cell/timers";
     const RECORD: &str = "/v1/objects/passes.DayPass/seen";
     let (_dir, runtime) = runtime(&audited_documents()?)?;
-    let roles = ["member", "owner", "records_auditor"].map(str::to_owned);
+    let roles = ["clerk", "records_auditor"].map(str::to_owned);
     let auditor = LocalActor::new("casey", roles.to_vec());
     issue_as_clerk(&runtime, "seen")?;
     let ask = |path: &str| asked(&runtime, path, Some(&auditor));
@@ -815,7 +815,11 @@ fn lists_beside_a_save(lists: usize) -> Checked {
     assert_eq!(record.0, 200, "{}", record.1);
     let _now = runtime.advance_clock_to(FIRST_DUE + 1);
     assert_eq!(during_a_save(RECORD, lists)?, record);
-    assert_eq!(ask(TIMERS).0, 200);
+    let late = ask(TIMERS);
+    assert!(
+        late.0 == 200 && late.1.contains("passes.expire"),
+        "{late:?}"
+    );
     Ok(())
 }
 
