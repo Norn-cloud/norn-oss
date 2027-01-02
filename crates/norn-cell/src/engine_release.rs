@@ -22,7 +22,8 @@ pub const OPENED_REPORTS_VERSION: u32 = 17;
 pub const RESULT_SOURCES_VERSION: u32 = 18;
 pub const MEMBERSHIP_VERSION: u32 = 19;
 pub const KEPT_VALUES_VERSION: u32 = 20;
-pub const RECORD_VERSIONS: [(u32, &str); 6] = [
+pub const EXTERNAL_WORK_VERSION: u32 = 23;
+pub const RECORD_VERSIONS: [(u32, &str); 7] = [
     (
         JOINED_MARKINGS_VERSION,
         "the commit joins installed markings to records",
@@ -46,6 +47,10 @@ pub const RECORD_VERSIONS: [(u32, &str); 6] = [
     (
         KEPT_VALUES_VERSION,
         "the commit keeps saved values that today's definitions would not accept",
+    ),
+    (
+        EXTERNAL_WORK_VERSION,
+        "the commit queues, claims, reports or settles work for an external service",
     ),
 ];
 pub const WRITER: &str = match option_env!("NORN_RELEASE") {

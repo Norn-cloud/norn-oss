@@ -28,6 +28,7 @@ pub mod engine_release;
 pub mod error;
 pub mod export;
 mod export_journal;
+pub mod external_work;
 pub mod federation;
 #[cfg(feature = "native")]
 pub use companion::CompanionKey;

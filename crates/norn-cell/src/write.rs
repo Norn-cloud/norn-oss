@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{FactChange, RuntimeValue as Value};
+use norn_kernel::world::outbox::Queue;
 use norn_kernel::{EffectiveValuesError, TypeCatalog};
 use norn_projections::PropertyColumn;
 use norn_projections::sqlite_ddl::{
@@ -136,6 +137,8 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     pub(crate) link_order_needed: bool,
     keeps: Option<crate::store::KeptValues>,
     pub(crate) keeps_values: bool,
+    pub(crate) serves_outside: bool,
+    pub(crate) external_work: bool,
 }
 
 type KnownSnapshot = (
@@ -167,6 +170,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             link_order_needed: false,
             keeps,
             keeps_values: false,
+            serves_outside: true,
+            external_work: false,
         }
     }
 
@@ -644,22 +649,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             Consumption::Result {
                 command_id,
                 generation,
-            } => {
-                crate::outbox_ledger::record_consumed(
-                    self.conn,
-                    command_id,
-                    *generation,
-                    self.commit_seq,
-                )?;
-                let g = to_i64(*generation, "generation")?;
-                self.conn.execute(
-                    &format!(
-                        "UPDATE \"{OUTBOX}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2"
-                    ),
-                    params![seq, command_id],
-                )?;
-                self.conn.execute(&format!("UPDATE \"{RUN}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2 AND \"generation\"=?3 AND \"consumed_commit_seq\" IS NULL"), params![seq, command_id, g])
-            }
+            } => self.consume_result(command_id, *generation),
             Consumption::Observation { observation_id } => self.conn.execute(
                 &format!(
                     "UPDATE \"{INBOX}\" SET \"consumed_commit_seq\"=?1 WHERE \"observation_id\"=?2"
@@ -667,6 +657,20 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 params![seq, observation_id],
             ),
         }
+    }
+
+    pub(crate) fn consume_result(
+        &self,
+        command_id: &str,
+        generation: u64,
+    ) -> Result<(), CellError> {
+        crate::outbox_ledger::record_consumed(self.conn, command_id, generation, self.commit_seq)?;
+        let (seq, g) = (self.commit_seq_sql()?, to_i64(generation, "generation")?);
+        self.conn.execute(
+            &format!("UPDATE \"{OUTBOX}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2"),
+            params![seq, command_id],
+        )?;
+        self.conn.execute(&format!("UPDATE \"{RUN}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2 AND \"generation\"=?3 AND \"consumed_commit_seq\" IS NULL"), params![seq, command_id, g])
     }
 
     fn write_with_effective(
@@ -2168,7 +2172,14 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     pub(crate) fn apply_effects(&mut self) -> Result<(), CellError> {
         for effect in &self.batch.effects {
             match effect {
-                EffectRow::Enqueue { command } => self.enqueue(command)?,
+                EffectRow::Enqueue { command } => {
+                    self.external_work |= self.queue_of(command) == Queue::External;
+                    self.enqueue(command)?;
+                }
+                EffectRow::External { change } => {
+                    self.external_work = true;
+                    self.apply_external(change)?;
+                }
                 EffectRow::ClaimPerform {
                     command_id,
                     generation,
@@ -2213,14 +2224,26 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(())
     }
 
-    fn enqueue(&self, cmd: &OutboxCommand) -> Result<(), CellError> {
+    fn queue_of(&self, command: &OutboxCommand) -> Queue {
+        if self.serves_outside && crate::external_work::is_external(&command.command) {
+            Queue::External
+        } else {
+            crate::read::classify(&command.command)
+        }
+    }
+
+    pub(crate) fn enqueue(&self, cmd: &OutboxCommand) -> Result<(), CellError> {
         let (commit_seq, gen_sql) = (
             self.commit_seq_sql()?,
             to_i64(cmd.generation, "generation")?,
         );
         let deadline = cmd.deadline.map(|d| to_i64(d, "deadline")).transpose()?;
         let serialized = canonical_json(&cmd.command)?;
-        let queue = crate::read::classify(&cmd.command);
+        let queue = self.queue_of(cmd);
+        let stored_queue = match queue {
+            Queue::Fifo => Queue::Fifo,
+            Queue::Parked | Queue::External => Queue::Parked,
+        };
         let pos =
             match crate::outbox_ledger::record_enqueue(self.conn, cmd, queue, self.commit_seq)? {
                 crate::outbox_ledger::EnqueueAction::Noop => return Ok(()),
@@ -2243,14 +2266,18 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         if let Some(p) = pos {
             self.conn.execute(
                 &format!("INSERT INTO \"{OUTBOX}\" (\"command_id\",\"position\",\"generation\",\"commit_seq\",\"idempotency_key\",\"deadline\",\"command\",\"result\",\"consumed_commit_seq\",\"queue\") VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,NULL,?8)"),
-                params![cmd.command_id, p, gen_sql, commit_seq, cmd.idempotency_key, deadline, serialized, queue.as_str()],
-            )
+                params![cmd.command_id, p, gen_sql, commit_seq, cmd.idempotency_key, deadline, serialized, stored_queue.as_str()],
+            )?;
         } else {
             self.conn.execute(
                 &format!("UPDATE \"{OUTBOX}\" SET \"generation\"=?1,\"commit_seq\"=?2,\"idempotency_key\"=?3,\"deadline\"=?4,\"command\"=?5,\"result\"=NULL WHERE \"command_id\"=?6"),
                 params![gen_sql, commit_seq, cmd.idempotency_key, deadline, serialized, cmd.command_id],
-            )
+            )?;
         }
+        if queue == Queue::External {
+            self.track_external(cmd, pos)?;
+        }
+        Ok(())
     }
 
     fn schedule(&self, timer: &TimerEntry) -> Result<(), CellError> {

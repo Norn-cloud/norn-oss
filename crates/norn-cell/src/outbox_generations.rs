@@ -80,6 +80,7 @@ impl EffectRow {
             Self::Schedule { timer } => Some(&timer.timer_id),
             Self::CancelTimer { timer_id } => Some(timer_id),
             Self::Enqueue { .. }
+            | Self::External { .. }
             | Self::ClaimPerform { .. }
             | Self::ReconcileOutbox { .. }
             | Self::RecordCompensation { .. }
@@ -107,7 +108,7 @@ fn check_outcome_matches(
     Ok(())
 }
 
-fn write_result_and_run<E: SqlEngine>(
+pub(crate) fn write_result_and_run<E: SqlEngine>(
     conn: &E,
     command_id: &str,
     generation: u64,
@@ -577,7 +578,7 @@ mod tests {
     fn make_command(command_id: &str, generation: u64, queue: Queue) -> OutboxCommand {
         let function = match queue {
             Queue::Fifo => "pay.charge",
-            Queue::Parked => "norn.decision",
+            Queue::Parked | Queue::External => "norn.decision",
         };
         OutboxCommand {
             enqueue_position: None,

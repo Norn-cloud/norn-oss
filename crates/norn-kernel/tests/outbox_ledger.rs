@@ -2,9 +2,10 @@ use norn_ir::cell_id::CellId;
 use norn_kernel::CommandId;
 use norn_kernel::world::outbox::{OperationKey, Queue};
 use norn_kernel::world::outbox_ledger::{
-    ApplyStatus, DispatchProof, OperationLedger, OutboxDigest, OutboxLedgerRefusal as Refusal,
-    OutboxRecord, OutboxRecordKind as Kind, OutcomeEvidence, ProviderDedupContract as Dedup,
-    ReconciliationDecision as Decision, ReissueAuthorization,
+    ApplyStatus, ClaimClosure, DispatchProof, GenerationLifecycle as Stage, OperationLedger,
+    OutboxDigest, OutboxLedgerRefusal as Refusal, OutboxRecord, OutboxRecordKind as Kind,
+    OutcomeEvidence, ProviderDedupContract as Dedup, ReconciliationDecision as Decision,
+    ReissueAuthorization,
 };
 #[allow(clippy::unwrap_used, reason = "constant valid test fixture key")]
 fn op_key(name: &str) -> OperationKey {
@@ -26,9 +27,20 @@ const fn rec(operation: OperationKey, generation: u64, kind: Kind) -> OutboxReco
         kind,
     }
 }
+#[cfg(kernel_trace)]
 const fn req(op: OperationKey, g: u64, p: u8, dedup: Dedup, seq: u64) -> OutboxRecord {
+    req_on(Queue::Fifo, op, g, p, dedup, seq)
+}
+const fn req_on(
+    queue: Queue,
+    op: OperationKey,
+    g: u64,
+    p: u8,
+    dedup: Dedup,
+    seq: u64,
+) -> OutboxRecord {
     let kind = Kind::Requested {
-        queue: Queue::Fifo,
+        queue,
         payload_digest: digest(p),
         dedup_contract: dedup,
         commit_seq: seq,
@@ -68,16 +80,66 @@ const fn confirm(ok: bool, byte: u8) -> Decision {
         outcome_digest: digest(byte),
     }
 }
+const CLOSE: Kind = Kind::ClaimClosed {
+    reason: ClaimClosure::Expired,
+    commit_seq: 22,
+};
+fn external_step_is_allowed(cur: &OperationLedger, action: &OutboxRecord) {
+    let active = cur.active();
+    let fenced = cur.fence().is_some_and(|f| active.generation <= f);
+    let ended = fenced || active.is_outcome_unknown();
+    let on_active = action.generation == active.generation;
+    match action.kind {
+        Kind::Requested { payload_digest, .. } => {
+            assert_eq!(
+                cur.authorized_reissue(),
+                Some(ReissueAuthorization {
+                    from_generation: active.generation,
+                    next_generation: action.generation,
+                })
+            );
+            assert_eq!(payload_digest, active.payload_digest);
+            assert!(ended && active.outcome().is_none());
+        }
+        Kind::Dispatched { .. } => {
+            assert!(!fenced && active.lifecycle == Stage::Requested);
+            assert_eq!(cur.prior_confirmed_successes(), Vec::<u64>::new());
+        }
+        Kind::Outcome { .. } | Kind::ClaimClosed { .. } => {
+            assert!(on_active && !fenced && matches!(active.lifecycle, Stage::Dispatched { .. }));
+        }
+        Kind::CrashObserved => unreachable!(),
+        Kind::Reconciliation {
+            decision: Decision::NotDispatched,
+            ..
+        } => {
+            assert!(on_active && !fenced && active.lifecycle == Stage::Requested);
+            assert!(
+                cur.prior_generations()
+                    .values()
+                    .all(|prior| prior.dispatch().is_none() || prior.outcome().is_some())
+            );
+        }
+        Kind::Reconciliation { .. } => assert!(!on_active || ended),
+        Kind::RestoreFenced { .. } | Kind::Compensation { .. } | Kind::Consumed { .. } => {}
+    }
+}
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn ledger_transitions_preserve_prior_generations_and_fences() {
+    for queue in [Queue::Fifo, Queue::External] {
+        check_transitions(queue);
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn check_transitions(queue: Queue) {
     use norn_testkit::hegel::{Hegel, generators as gs};
     let op = op_key("transitions");
     let mut candidates = Vec::new();
     for g in 0..=2_u64 {
         for p in [1, 2] {
             for d in [Dedup::None, Dedup::OperationKeyIdempotent] {
-                candidates.push(req(op, g, p, d, 10));
+                candidates.push(req_on(queue, op, g, p, d, 10));
             }
         }
         let seq = g.saturating_add(100);
@@ -85,6 +147,8 @@ fn ledger_transitions_preserve_prior_generations_and_fences() {
         let mut kinds = vec![
             dispatch(seq),
             Kind::CrashObserved,
+            CLOSE,
+            reconcile(Decision::NotDispatched, 37),
             Kind::RestoreFenced { commit_seq: 25 },
             reconcile(Decision::RequireCompensation, 36),
             Kind::Consumed { commit_seq: 50 },
@@ -101,8 +165,8 @@ fn ledger_transitions_preserve_prior_generations_and_fences() {
         }
         candidates.extend(kinds.into_iter().map(|kind| rec(op, g, kind)));
     }
-    Hegel::new(|tc| {
-        let initial = req(op, 0, 1, Dedup::None, 1);
+    Hegel::new(move |tc| {
+        let initial = req_on(queue, op, 0, 1, Dedup::None, 1);
         let mut ledger = OperationLedger::start(&initial).unwrap();
         let mut history = vec![initial];
         let indexes = tc.draw(
@@ -121,6 +185,10 @@ fn ledger_transitions_preserve_prior_generations_and_fences() {
                 continue;
             }
             assert!(next.active_generation() >= cur.active_generation());
+            assert!(!cur.is_terminal() || action.generation < cur.active_generation());
+            if queue == Queue::External {
+                external_step_is_allowed(cur, &action);
+            }
             for g in 0..=2 {
                 if let Some(old) = cur.generation(g) {
                     let new = next.generation(g).unwrap_or_else(|| unreachable!());
