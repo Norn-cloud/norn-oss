@@ -571,6 +571,9 @@ impl<'a> Core<'a> {
             }
             ("addDays", [date, days]) => self.add_days(*date, *days, call, depth),
             ("daysBetween", [from, to]) => self.days_between(*from, *to, call, depth),
+            ("intervalsOverlap", [a_start, a_end, b_start, b_end]) => {
+                self.intervals_overlap(*a_start, *a_end, *b_start, *b_end, call, depth)
+            }
             ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
             ("listConcat", [lhs, rhs]) => self.list_concat(*lhs, *rhs, call, depth),
             ("at" | "hasKey" | "lookup" | "distinctCount", _) => {
@@ -710,6 +713,44 @@ impl<'a> Core<'a> {
             "day arithmetic takes a plain date"
         };
         Err(CompileError::new("NORN-V2-TYPE", message, value))
+    }
+
+    fn plain_instant(&mut self, value: P<Node>, depth: usize) -> Result<ValueId, CompileError> {
+        let (id, ty) = self.lower(value, depth)?;
+        if ty == CoreType::Instant {
+            return Ok(id);
+        }
+        let message = if matches!(&ty, CoreType::Option { inner } if **inner == CoreType::Instant) {
+            "E.intervalsOverlap takes plain instants; give an optional instant a value with E.orElse first"
+        } else {
+            "E.intervalsOverlap takes plain instants"
+        };
+        Err(CompileError::new("NORN-V2-TYPE", message, value))
+    }
+
+    fn intervals_overlap(
+        &mut self,
+        a_start: P<Node>,
+        a_end: P<Node>,
+        b_start: P<Node>,
+        b_end: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let a_start = self.plain_instant(a_start, depth)?;
+        let a_end = self.plain_instant(a_end, depth)?;
+        let b_start = self.plain_instant(b_start, depth)?;
+        let b_end = self.plain_instant(b_end, depth)?;
+        self.bind(
+            CoreType::Bool,
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            },
+            at,
+        )
     }
 
     fn add_days(

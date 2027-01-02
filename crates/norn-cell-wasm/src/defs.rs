@@ -350,6 +350,8 @@ struct PropertyWire {
     markings: Vec<MarkingId>,
     #[serde(default, rename = "type")]
     ty: Option<MaybeCoreType>,
+    #[serde(default, rename = "nonBlank")]
+    non_blank: bool,
 }
 
 #[derive(Deserialize)]
@@ -417,6 +419,7 @@ pub struct Definitions {
     pub refusals: BTreeMap<String, RefusalDef>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
+    pub(crate) non_blank: BTreeSet<(ObjectTypeName, String)>,
     pub(crate) object_parents: BTreeMap<ObjectTypeName, Option<ObjectTypeName>>,
     object_interfaces: BTreeMap<ObjectTypeName, BTreeSet<String>>,
     owned_child_types: BTreeSet<ObjectTypeName>,
@@ -504,6 +507,20 @@ impl Definitions {
         None
     }
 
+    pub(crate) fn is_non_blank(&self, object_type: &ObjectTypeName, id: &str) -> bool {
+        let mut name = object_type;
+        for _ in 0..=self.object_parents.len() {
+            if self.non_blank.contains(&(name.clone(), id.to_owned())) {
+                return true;
+            }
+            let Some(Some(parent)) = self.object_parents.get(name) else {
+                break;
+            };
+            name = parent;
+        }
+        false
+    }
+
     #[must_use]
     pub fn is_a(&self, object_type: &str, ancestor: &str) -> Option<bool> {
         let known = |name: &str| {
@@ -558,46 +575,35 @@ impl Definitions {
     pub fn from_json(text: &str) -> Result<Self, DefsError> {
         let wire: Wire = serde_json::from_str(text).map_err(|e| error("definitions", e))?;
         let catalog = LabelCatalog::new(&wire.markings);
-        let marked = |ids: &[MarkingId]| {
-            catalog
-                .reading_label(ids)
-                .map_err(|e| error("marking", format!("{e:?}")))
+        let mut defs = Self {
+            actions: BTreeMap::new(),
+            refusals: BTreeMap::new(),
+            properties: BTreeMap::new(),
+            types: BTreeMap::new(),
+            non_blank: BTreeSet::new(),
+            object_parents: BTreeMap::new(),
+            object_interfaces: BTreeMap::new(),
+            owned_child_types: BTreeSet::new(),
+            core_references: BTreeMap::new(),
+            laws: BTreeMap::new(),
+            unsupported_law_types: BTreeSet::new(),
+            has_global_unsupported_law: false,
+            catalog,
+            declassify: BTreeMap::new(),
+            declassify_grants: wire.declassify.grants,
+            endorse_granted: wire.declassify.endorse_granted,
+            authz: wire.authz,
+            scope: wire.scope,
+            checker_receipt: wire.checker_receipt,
         };
-        let mut properties = BTreeMap::new();
-        let mut types = BTreeMap::new();
-        let mut object_parents = BTreeMap::new();
-        let mut object_interfaces = BTreeMap::new();
-        let mut owned_child_types = BTreeSet::new();
-        let mut core_references = BTreeMap::<_, BTreeMap<_, _>>::new();
-        let mut refusals = BTreeMap::new();
         let mut decls = Vec::new();
         let mut raw_laws: Vec<(RulePayloadV3, Option<ObjectTypeName>)> = Vec::new();
-        let mut unsupported_law_types = BTreeSet::new();
         for definition in wire.authoring.definitions {
             match definition {
-                DefinitionWire::Object(object) => {
-                    object_parents.insert(object.name.clone(), object.extends);
-                    object_interfaces.insert(object.name.clone(), object.implements);
-                    for row in object.owned_rows.into_values() {
-                        owned_child_types.insert(row.child_type);
-                    }
-                    let references = core_references.entry(object.name.clone()).or_default();
-                    for (name, property) in object.properties {
-                        if let Some(reference) = property.named {
-                            references.insert(name.clone(), reference);
-                        }
-                        let key = (object.name.clone(), name);
-                        if let Some(MaybeCoreType::Core(ty)) = property.ty {
-                            types.insert(key.clone(), ty);
-                        }
-                        properties.insert(key, property.markings);
-                    }
-                    for invariant in object.invariants {
-                        raw_laws.push((invariant, Some(object.name.clone())));
-                    }
-                }
+                DefinitionWire::Object(object) => defs.register_object(object, &mut raw_laws),
                 DefinitionWire::Refusal(refusal) => {
-                    if refusals
+                    if defs
+                        .refusals
                         .get(&refusal.code)
                         .is_some_and(|existing| existing != &refusal)
                     {
@@ -606,7 +612,7 @@ impl Definitions {
                             format!("conflicting declarations for {}", refusal.code),
                         ));
                     }
-                    refusals.insert(refusal.code.clone(), refusal);
+                    defs.refusals.insert(refusal.code.clone(), refusal);
                 }
                 DefinitionWire::Action(action) => decls.push(*action),
                 DefinitionWire::Law(law) => raw_laws.push((*law, None)),
@@ -616,38 +622,21 @@ impl Definitions {
                     }
                 }
                 DefinitionWire::NoOverlap(no_overlap) => {
-                    unsupported_law_types.insert(no_overlap.object_type);
+                    defs.unsupported_law_types.insert(no_overlap.object_type);
                 }
                 DefinitionWire::Other => {}
             }
         }
-        let mut declassify = BTreeMap::new();
         for (rule, ids) in &wire.declassify.rules {
-            declassify.insert(rule.clone(), marked(ids)?);
+            let label = defs
+                .catalog
+                .reading_label(ids)
+                .map_err(|e| error("marking", format!("{e:?}")))?;
+            defs.declassify.insert(rule.clone(), label);
         }
-        if !wire.scope.contains_key("org") {
+        if !defs.scope.contains_key("org") {
             return Err(error("scope", "org is required"));
         }
-        let mut defs = Self {
-            actions: BTreeMap::new(),
-            refusals,
-            properties,
-            types,
-            object_parents,
-            object_interfaces,
-            owned_child_types,
-            core_references,
-            laws: BTreeMap::new(),
-            unsupported_law_types,
-            has_global_unsupported_law: false,
-            catalog,
-            declassify,
-            declassify_grants: wire.declassify.grants,
-            endorse_granted: wire.declassify.endorse_granted,
-            authz: wire.authz,
-            scope: wire.scope,
-            checker_receipt: wire.checker_receipt,
-        };
         for (law, fallback_owner) in raw_laws {
             defs.register_law(law, fallback_owner.as_ref());
         }
@@ -657,6 +646,37 @@ impl Definitions {
                 .insert(action.def.contract.action_id.clone(), action);
         }
         Ok(defs)
+    }
+
+    fn register_object(
+        &mut self,
+        object: ObjectWire,
+        raw_laws: &mut Vec<(RulePayloadV3, Option<ObjectTypeName>)>,
+    ) {
+        self.object_parents
+            .insert(object.name.clone(), object.extends);
+        self.object_interfaces
+            .insert(object.name.clone(), object.implements);
+        for row in object.owned_rows.into_values() {
+            self.owned_child_types.insert(row.child_type);
+        }
+        let references = self.core_references.entry(object.name.clone()).or_default();
+        for (name, property) in object.properties {
+            if let Some(reference) = property.named {
+                references.insert(name.clone(), reference);
+            }
+            let key = (object.name.clone(), name);
+            if property.non_blank {
+                self.non_blank.insert(key.clone());
+            }
+            if let Some(MaybeCoreType::Core(ty)) = property.ty {
+                self.types.insert(key.clone(), ty);
+            }
+            self.properties.insert(key, property.markings);
+        }
+        for invariant in object.invariants {
+            raw_laws.push((invariant, Some(object.name.clone())));
+        }
     }
 
     fn register_law(&mut self, payload: RulePayloadV3, fallback_owner: Option<&ObjectTypeName>) {

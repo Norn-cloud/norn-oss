@@ -138,8 +138,9 @@ fn types(part: Part, marked: bool) -> Result<Vec<Value>, Failure> {
         fields.push(json!({"id": name, "type": time,
             "constraints": {"nullable": true}, "markings": markings}));
     }
-    let has_pattern = matches!(part, Part::Pattern | Part::Again);
     for (name, longest) in [("note", 4), ("brief", 2)] {
+        let has_pattern =
+            (part == Part::Pattern && name == "brief") || (part == Part::Again && name == "note");
         let limits = if has_pattern {
             json!({"nullable": true, "maxLength": 4, "pattern": "^in"})
         } else {
@@ -349,12 +350,41 @@ fn both_answer_alike(olds: [(i64, &str); 2]) -> Result<Vec<String>, Failure> {
             let ends = [End::Filled, End::EmptyAt(0)];
             let installed = types(part, marked)?;
             let used = if part == Part::Unique { 1 } else { 2 };
-            let mut yard = Yard::with(&path, &ends[..used], Held::Nothing, (&installed, None))?;
+            let (mut yard, prefilled) = if part == Part::Again {
+                let plain = types(Part::Copied, marked)?;
+                let mut yard = Yard::with(&path, &ends[..used], Held::Nothing, (&plain, None))?;
+                let mut cases = Vec::new();
+                for _cleared in [false, true] {
+                    for end in 0..used {
+                        for old in olds {
+                            cases.push(filled(&mut yard, end, old)?);
+                        }
+                    }
+                }
+                let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(installed))?;
+                let prepare = |model: &norn_cell::Model| {
+                    norn_api::kernel_set::prepare_action_model_for(model, &artifacts)
+                };
+                yard.asked = yard.asked.saturating_add(1);
+                let installed_at = yard.asked.saturating_add(10_000);
+                let (model, input) =
+                    crate::action_cell::admitted_install(&installed, prepare, installed_at);
+                yard.cell.install_definitions(model, input, Some(1))?;
+                (yard, Some(cases.into_iter()))
+            } else {
+                let yard = Yard::with(&path, &ends[..used], Held::Nothing, (&installed, None))?;
+                (yard, None)
+            };
+            let mut prefilled = prefilled;
             let mut kept = Vec::new();
             for cleared in [false, true] {
                 for end in 0..used {
                     for (at, old) in olds.into_iter().enumerate() {
-                        let case = filled(&mut yard, end, old)?;
+                        let case = if let Some(iter) = prefilled.as_mut() {
+                            iter.next().ok_or("missing prefilled case")?
+                        } else {
+                            filled(&mut yard, end, old)?
+                        };
                         let ids = BTreeMap::from([("case", case.key.clone())]);
                         let told = yard.ask(&asked, (cleared, false), (&case, &ids))?;
                         let told = told.as_deref();
