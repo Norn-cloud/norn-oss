@@ -356,7 +356,7 @@ struct ChangeRulesWire {
     #[serde(default)]
     listed_types: BTreeSet<ObjectTypeName>,
     #[serde(default)]
-    linked_types: BTreeSet<ObjectTypeName>,
+    needs_link: BTreeSet<ObjectTypeName>,
 }
 
 #[derive(Deserialize)]
@@ -681,7 +681,7 @@ impl Definitions {
                 DefinitionWire::ChangeRules(ruled) => {
                     defs.change_ruled.extend(ruled.object_types);
                     defs.listed.extend(ruled.listed_types);
-                    defs.linked.extend(ruled.linked_types);
+                    defs.linked.extend(ruled.needs_link);
                 }
                 DefinitionWire::Other => {}
             }

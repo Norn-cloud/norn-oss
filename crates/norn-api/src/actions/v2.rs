@@ -725,7 +725,7 @@ impl SharedV2Pack {
             definitions.push(json!({
                 "kind": norn_cell_wasm::CHANGE_RULES,
                 "payload": {
-                    "objectTypes": ruled, "listedTypes": listed, "linkedTypes": linked
+                    "objectTypes": ruled, "listedTypes": listed, "needsLink": linked
                 },
             }));
         }

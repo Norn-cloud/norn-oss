@@ -505,7 +505,7 @@ fn a_new_record_that_needs_a_link_is_left_to_the_server() -> Res {
             .as_array_mut()
             .ok_or("definitions")?
             .push(json!({"kind": wasm::CHANGE_RULES,
-                "payload": {"objectTypes": [], "linkedTypes": [linked]}}));
+                "payload": {"objectTypes": [], "needsLink": [linked]}}));
         let defs = Definitions::from_json(&bundle.to_string())?;
         for (id, action) in &plain.actions {
             let before = plain.unsupported_wasm_clause(action);
