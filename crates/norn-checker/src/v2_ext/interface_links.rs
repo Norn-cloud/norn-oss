@@ -154,15 +154,15 @@ impl<'a> Declared<'a> {
     }
 
     fn role_misfits(&self, rules: &RuleContracts, holder: &Holder<'_>, asked: &Link<'_>) -> bool {
-        let roles = self.roles.get(asked.id).into_iter().flatten();
-        let mut roles = roles
+        let inverses = self.roles.get(asked.id).into_iter().flatten();
+        let mut inverses = inverses
             .filter(|role| {
                 scope_visible(&holder.artifact.scope, role.scope)
                     && leads_to(rules, holder.name, role.link.target)
             })
             .peekable();
-        roles.peek().is_some()
-            && !roles.any(|role| {
+        inverses.peek().is_some()
+            && !inverses.any(|role| {
                 leads_to(rules, role.source, asked.target)
                     && (!asked.ends.to_one || role.link.ends.from_one)
                     && (!asked.ends.from_one || role.link.ends.to_one)
