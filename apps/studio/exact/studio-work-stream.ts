@@ -44,7 +44,7 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
   const admitted = [...actions.values()]
   const draft = parseIntent(text,admitted)
   const result = compose ? await routeIntent(binding,draft,admitted,rows,signal,attachment) :
-    {matches:await rankedDirectory(rows,text,active.searchEnabled ? request : undefined)}
+    await rankedDirectory(rows,text,active.searchEnabled ? request : undefined)
   const hits = result.matches
   const preview = previewMatches(draft,hits)
   const records = new Map(list.rows.map(row => [row.id,row]))

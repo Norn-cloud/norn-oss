@@ -79,7 +79,7 @@ test("pinned signed search sends only query data and orders disclosed current ve
   const embedding = {model_id:"embeddinggemma",dims:256,metric:"cosine"}
   expect(requests).toEqual([["/api/host/v2/search/query?orgId=org&environmentId=dev","POST","current",{text:"river 5000",embedding}]])
   expect(wire).toEqual([{embedding,query:{mode:"hybrid_rrf",text:"river 5000",substring:"river 5000",
-    filters:[],top_k:24,include_snippets:false}}])
+    filters:[],top_k:24,include_snippets:false,fix_typos:true}}])
 })
 
 test("only host embeddings of the pinned dimension reach governed search, provenance refusal stays local", async () => {

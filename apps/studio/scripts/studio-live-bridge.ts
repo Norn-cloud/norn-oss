@@ -93,12 +93,15 @@ export async function searchDirectory(bytes: Uint8Array, send: (body: string) =>
       !vector.some(n => Math.fround(n) !== 0))) return new Response(null,{status:503})
   if (embed && !await current()) return new Response(null,{status:409})
   const response = await send(JSON.stringify({embedding:embeddingPin,query:{
-    mode:"hybrid_rrf", text, vector, substring:text.length >= 3 ? text : null, filters:[], top_k:24, include_snippets:false,
+    mode:"hybrid_rrf", text, vector, substring:text.length >= 3 ? text : null, filters:[], top_k:24, include_snippets:false, fix_typos:true,
   }})).catch(() => null)
   if (!response?.ok) return new Response(null, {status:response?.status ?? 503})
   const result = await response.json().catch(() => null)
   if (!Array.isArray(result?.hits) || result.hits.length > 24 ||
-      Object.keys(result).some(key => key !== "hits" && key !== "total_hits")) return new Response(null, {status:503})
+      Object.keys(result).some(key => !["hits","total_hits","corrections"].includes(key))) return new Response(null, {status:503})
+  const fixes = result.corrections ?? []
+  if (!Array.isArray(fixes) || fixes.length > 200 || fixes.some(fix => !record(fix) || Object.keys(fix).length !== 2 ||
+      typeof fix.word !== "string" || typeof fix.read_as !== "string" || !fix.read_as)) return new Response(null, {status:503})
   const hits = result.hits.flatMap((hit: Record<string,unknown>) => {
     const {object_type:type, object_id:id, version} = hit ?? {}
     if (Object.keys(hit ?? {}).some(key => !["object_type","object_id","version","score","snippet"].includes(key)) ||
@@ -108,7 +111,7 @@ export async function searchDirectory(bytes: Uint8Array, send: (body: string) =>
     return [{type, id, version}]
   })
   if (!await current()) return new Response(null, {status:409})
-  return Response.json({hits}, {headers:{"cache-control":"no-store"}})
+  return Response.json({hits, ...(fixes.length ? {corrections:fixes} : {})}, {headers:{"cache-control":"no-store"}})
 }
 
 function record(input:unknown): input is Record<string,unknown> {

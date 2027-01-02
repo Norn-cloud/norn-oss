@@ -332,11 +332,29 @@ test("search can rank only authorized matches at the current version and falls b
       ]})
     },path => path === "/v1/objects/chat.Item",async () => true)
   }
-  expect((await rankedDirectory(rows,"@Ahmed",indexed)).map(row => row.id)).toEqual(["west","east"])
+  expect((await rankedDirectory(rows,"@Ahmed",indexed)).matches.map(row => row.id)).toEqual(["west","east"])
   const stale = async () => Response.json({hits:[{type:"chat.Item",id:"west",version:1}]})
-  expect(await rankedDirectory(rows,"Ahmed",stale)).toEqual(rows)
-  expect(await rankedDirectory(rows,"Ahmed",async () => new Response(null,{status:404}))).toEqual(rows)
+  expect(await rankedDirectory(rows,"Ahmed",stale)).toEqual({matches:rows})
+  expect(await rankedDirectory(rows,"Ahmed",async () => new Response(null,{status:404}))).toEqual({matches:rows})
   await expect(rankedDirectory(rows,"Ahmed",async () => new Response(null,{status:403}))).rejects.toThrow("access")
+})
+
+test("a misspelled search shows loaded records and says which word was used", async () => {
+  const answer = (body:unknown):Send => async (_,init) => searchDirectory(new TextEncoder().encode(String(init.body)),
+    async () => Response.json(body),path => path === "/v1/objects/chat.Item",async () => true)
+  const hits = [
+    {object_type:"chat.Item",object_id:"unlisted",version:2},
+    {object_type:"chat.Item",object_id:"west",version:1},
+    {object_type:"chat.Item",object_id:"east",version:2},
+  ]
+  const corrections = [{word:"xqzvwk",read_as:"pumps"}]
+  expect(directoryLookup(rows,"xqzvwk")).toEqual([])
+  const found = await rankedDirectory(rows,"xqzvwk",answer({hits,total_hits:3,corrections}))
+  expect(found.matches.map(row => row.id)).toEqual(["east"])
+  expect(found.prompt).toBe("Showing results for pumps")
+  expect(await rankedDirectory(rows,"xqzvwk",answer({hits:hits.slice(0,2),total_hits:2,corrections}))).toEqual({matches:[]})
+  expect((await rankedDirectory(rows,"Ahmed",answer({hits,total_hits:3,corrections}))).prompt).toBeUndefined()
+  expect(await rankedDirectory(rows,"xqzvwk",answer({hits,total_hits:3,corrections:[{word:"a"}]}))).toEqual({matches:[]})
 })
 
 test("the Work picker resolves an admitted offer, checks current grants and sends the same reviewed command on retry", async () => {

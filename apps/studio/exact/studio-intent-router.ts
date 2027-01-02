@@ -70,8 +70,9 @@ export async function routeIntent(binding:IntentBinding, draft:Draft, actions:re
       analysis.status === "stale" ? "Report is stale" : "Report unavailable"
     return {matches:[],analysis,prompt}
   }
-  const matches = draft.conflict ? [] : await rankedDirectory(rows,draft.query,
+  const found = draft.conflict ? {matches:[]} : await rankedDirectory(rows,draft.query,
     binding.searchEnabled ? binding.request : undefined,signal)
+  const {matches} = found
   signal.throwIfAborted()
   const ambiguous = draft.conflict || (!draft.action && draft.text.trim() && !draft.text.trim().startsWith("@"))
   if (binding.classifierEnabled && actions.length && (attachment || ambiguous)) {
@@ -90,7 +91,7 @@ export async function routeIntent(binding:IntentBinding, draft:Draft, actions:re
         prompt:["Suggested action",suggestion.phrases[0],...summary].join(" · ")}
     }
   }
-  return {matches}
+  return {...found}
 }
 
 type Scalar = "text" | "number" | "date" | "time" | "datetime" | "duration"
