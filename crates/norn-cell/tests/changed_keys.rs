@@ -245,6 +245,8 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
         if step == earlier && reopened == 1 {
             drop(store);
             store = rule.open(&path);
+        }
+        if step == earlier {
             rule.finds(&store, &held);
         }
         let next = Rule::of(draw(&tc, 0usize..32), apart);
@@ -475,14 +477,15 @@ fn an_older_record_without_its_key_field_leaves_the_store_usable(tc: TestCase) {
         .expect("install");
     drop(store);
     let mut store = HostStore::open(&path, model(&after), StoreOptions::default()).expect("open");
-    let mut save = |at, id| {
-        let row = wide_firm(id, "a", Some("x"));
+    let mut save = |at, id, one, two| {
+        let row = wide_firm(id, one, two);
         store
             .commit(&writes_batch(SCOPE, at, vec![row]))
             .map(|_saved| ())
     };
-    save(4, 0).expect("save");
-    let again = save(5, 9);
+    save(4, 0, "b", None).expect("edit");
+    save(5, 0, "a", Some("x")).expect("save");
+    let again = save(6, 9, "a", Some("x"));
     assert!(matches!(again, Err(CellError::UniqueConflict)), "{again:?}");
 }
 

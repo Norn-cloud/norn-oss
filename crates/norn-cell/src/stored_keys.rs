@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::Multiplicity;
+use norn_ir::{KeyName, Multiplicity};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, SCOPE_COLUMN, SOURCE_COLUMN, TARGET_COLUMN, WORLD_COLUMN, quote_identifier,
 };
@@ -8,7 +8,7 @@ use norn_projections::{ObjectTable, PropertyColumn};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
-use crate::identity::subtype::{KeyRows, insert_prefix};
+use crate::identity::subtype::{KeyRows, insert_prefix, named};
 use crate::migration::refused;
 use crate::read::active_definition_version;
 use crate::store::{FactWriteRow, LinkChange, meta_get};
@@ -462,6 +462,35 @@ pub(crate) fn held_keys<E: SqlEngine>(engine: &E) -> Result<Vec<String>, CellErr
     Ok(state.held.into_iter().collect())
 }
 
+fn in_step<E: SqlEngine>(engine: &E, version: Option<u64>) -> Result<bool, CellError> {
+    Ok(settled(engine)?.is_some_and(|state| state.version == version))
+}
+
+pub(crate) fn rows_of_key<E: SqlEngine>(
+    engine: &E,
+    model: &Model,
+    owner: &ObjectTable,
+    key: &KeyName,
+) -> Result<(String, String), CellError> {
+    let (name, _, index) = owner.identity_storage(key);
+    let name = quote_identifier(name);
+    let inherited = owner.subtype_keys.iter().find(|table| table.key == *key);
+    if let Some(table) = inherited
+        && !in_step(engine, active_definition_version(engine)?)?
+    {
+        let rows = KeyRows::new(model, owner, true)?;
+        let listed = format!(
+            "WITH {} AS ({} WHERE {}) ",
+            named(table),
+            rows.physical_key(table)?,
+            rows.filled(table)
+        );
+        return Ok((listed, name));
+    }
+    let indexed = format!("{name} INDEXED BY {}", quote_identifier(&index));
+    Ok((String::new(), indexed))
+}
+
 pub(crate) type Sharing = BTreeMap<(String, Vec<String>), Vec<SqlValue>>;
 
 pub(crate) fn follow<E: SqlEngine>(
@@ -469,7 +498,7 @@ pub(crate) fn follow<E: SqlEngine>(
     model: &Model,
     version: Option<u64>,
 ) -> Result<(), CellError> {
-    if settled(engine)?.is_some_and(|state| state.version == version) {
+    if in_step(engine, version)? {
         return Ok(());
     }
     settle(engine, model, model, None, Repeats::Refused)

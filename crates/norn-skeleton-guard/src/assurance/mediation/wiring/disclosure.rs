@@ -298,15 +298,43 @@ fn projected_reader(file: &syn::File, name: &'static str, expected: &str) -> boo
     body(file, name).is_some_and(|block| block.stmts.contains(&wanted))
 }
 
+fn keyed_row(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "find_row",
+        r#"{
+        for (row, (id, _)) in rows.iter().zip(ids) {
+            let row = std::slice::from_ref(row);
+            let mut seen = labels.clone();
+            seen.absorb(row);
+            let now = seen.closed(self.view)?;
+            if self.refuses(&now) {
+                continue;
+            }
+            let open = open_columns(self.view, &now);
+            let table = seen.table(&open, row, budget)?;
+            let page = snapshot(&open, table)?;
+            let rows = seen.read(&open, &page, self.limit)?;
+            if rows.is_empty() {
+                continue;
+            }
+            if found.is_some() {
+                return Err(Refusal::invalid(
+                    "more than one record has this key, so it doesn't name a single row",
+                ));
+            }
+            *found = Some((seen, now, rows, id.clone()));
+        }
+        Ok(())
+    }"#,
+    )
+}
+
 fn projected_scan(file: &syn::File) -> bool {
     let Some(block) = body(file, "scan_view_rows") else {
         return false;
     };
     if !projected_reader(
-        file,
-        "scan_view_rows",
-        "let max = if lookup.is_some() { 1 } else { MAX_QUERY_SCAN };",
-    ) || !projected_reader(
         file,
         "scan_view_rows",
         "let mut visibility_cache = RowVisibilityCache::new(host, access, actor);",
@@ -318,7 +346,9 @@ fn projected_scan(file: &syn::File) -> bool {
         file,
         "run_datafusion_view",
         "let scan = scan_view_rows(host, access, actor, ceiling, source, lookup, &mut reduce)?;",
-    ) || !has_call(block, "governed_objects_by_text_key")
+    ) || !keyed_row(file)
+        || !body(file, "run_datafusion_view").is_some_and(|block| has_call(block, "find_row"))
+        || !has_call(block, "governed_objects_by_text_key")
         || !has_call(block, "governed_objects_after")
         || !has_call(block, "rows_with_sources")
     {
@@ -337,7 +367,7 @@ fn projected_scan(file: &syn::File) -> bool {
             };
             row_keys.push((identity.id, values.version));
             rows.push((values.values, Some(markings)));
-            if rows.len() > max {
+            if rows.len() > MAX_QUERY_SCAN {
                 return Ok(ViewScan {
                     rows,
                     row_keys,
@@ -347,7 +377,8 @@ fn projected_scan(file: &syn::File) -> bool {
                 });
             }
         }
-        if lookup.is_none() && reduce(&rows, examined, start.map_or(0, |version| version.commit))? {
+        let version = start.map_or(0, |version| version.commit);
+        if reduce(&rows, &row_keys, examined, version)? {
             rows.clear();
             row_keys.clear();
         }
@@ -730,7 +761,18 @@ mod tests {
         let view = include_str!("../../../../../../crates/norn-api/src/view_routes.rs");
         for (original, changed) in [
             ("governed_objects_by_text_key(", "objects_by_text_key("),
-            ("if lookup.is_some() { 1 }", "if lookup.is_some() { 2 }"),
+            (
+                "if rows.len() > MAX_QUERY_SCAN",
+                "if rows.len() > usize::MAX",
+            ),
+            ("seen.absorb(row);", "seen.absorb(&[]);"),
+            ("if self.refuses(&now) {", "if false {"),
+            ("open_columns(self.view, &now)", "self.view.clone()"),
+            (
+                "seen.table(&open, row, budget)",
+                "labels.table(&open, row, budget)",
+            ),
+            ("if found.is_some() {", "if false {"),
             ("governed_objects_after(", "objects_after("),
             (
                 "RowVisibilityCache::new(host, access, actor)",
@@ -742,7 +784,7 @@ mod tests {
             ),
             ("selected.map(|policy| &policy.reveal)", "None"),
             ("actor, ceiling, source,", "actor, None, source,"),
-            ("reduce(&rows, examined,", "reduce(&raw_rows, examined,"),
+            ("reduce(&rows, &row_keys,", "reduce(&raw_rows, &row_keys,"),
             ("let examined = batch.len();", "let examined = rows.len();"),
             (
                 "held_marked_disclosed(host, access, actor, ceiling, seen",

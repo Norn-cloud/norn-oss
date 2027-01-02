@@ -122,17 +122,17 @@ pub(crate) mod subtype {
         key.columns.iter().filter_map(|c| c.column.as_deref())
     }
 
-    pub(crate) fn insert_prefix(key: &SubtypeKeyTable) -> String {
+    pub(crate) fn named(key: &SubtypeKeyTable) -> String {
         let cols: Vec<_> = [WORLD_COLUMN, ID_COLUMN, SCOPE_COLUMN]
             .into_iter()
             .chain(key_cols(key))
             .map(quote_identifier)
             .collect();
-        format!(
-            "INSERT INTO {} ({})",
-            quote_identifier(&key.table),
-            cols.join(", ")
-        )
+        format!("{} ({})", quote_identifier(&key.table), cols.join(", "))
+    }
+
+    pub(crate) fn insert_prefix(key: &SubtypeKeyTable) -> String {
+        format!("INSERT INTO {}", named(key))
     }
 
     pub(crate) fn sync<E: SqlEngine>(

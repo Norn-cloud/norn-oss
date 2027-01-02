@@ -222,13 +222,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 continue;
             };
             let table = self.model().table(owner)?;
-            let (name, columns, index) = table.identity_storage(&key.name);
+            let (_, columns, _) = table.identity_storage(&key.name);
+            let (listed, from) =
+                crate::stored_keys::rows_of_key(self.conn, self.model(), table, &key.name)?;
             let mut args = vec![SqlValue::from(scope), SqlValue::from(world)];
             let mut sql = format!(
-                "SELECT {} FROM {} INDEXED BY {} WHERE {}=?1 AND {}=?2",
+                "{listed}SELECT {} FROM {from} WHERE {}=?1 AND {}=?2",
                 quote_identifier(ID_COLUMN),
-                quote_identifier(name),
-                quote_identifier(&index),
                 quote_identifier(SCOPE_COLUMN),
                 quote_identifier(WORLD_COLUMN),
             );

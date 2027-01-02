@@ -136,7 +136,7 @@ type DynamicMarkings = Option<ReadMarkings>;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 struct ViewScan {
     rows: Vec<(norn_ir::RuntimeObject, DynamicMarkings)>,
-    row_keys: Vec<(String, u64)>,
+    row_keys: Vec<RowKey>,
     exhausted: bool,
     version: u64,
     revision: Option<(u64, u64)>,
@@ -771,6 +771,17 @@ const VIEW_ATTEMPTS: usize = 4;
 type Read = (NornViewRows, ReadOf);
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+type RowKey = (String, u64);
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+type Found = (
+    pages::Labels,
+    norn_olap_datafusion::v2_view::ClosedParts,
+    Vec<serde_json::Map<String, Value>>,
+    String,
+);
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 struct Reading<'a, 'r, E: SqlEngine> {
     host: &'a Reads<'r, E>,
     access: &'a dyn ObjectAccess,
@@ -855,8 +866,14 @@ fn run_datafusion_view<E: SqlEngine>(
     let grouped = norn_olap_datafusion::v2_view::grouped(view);
     let (mut paged, mut budget, mut kept) =
         (None, pages::Budget::within(host.scanned_records), 0_usize);
-    let mut reduce = |rows: &[pages::SourceRow], examined, version| {
+    let mut found = None;
+    let mut reduce = |rows: &[pages::SourceRow], ids: &[RowKey], examined, version| {
         budget.charge_records(examined)?;
+        if lookup.is_some() {
+            let page = |view: &ViewIrV2, table| snapshot(view, version, table);
+            reading.find_row(rows, ids, labels, &mut budget, page, &mut found)?;
+            return Ok(true);
+        }
         let fresh = rows.get(std::mem::take(&mut kept)..).unwrap_or_default();
         if labels.absorb(fresh) && !only_labels {
             only_labels = labels.closed(view)? != closed;
@@ -881,7 +898,11 @@ fn run_datafusion_view<E: SqlEngine>(
         return Err(crate::object_routes::scan_bound_exceeded());
     }
     if lookup.is_some() {
-        return reading.find(&scan, labels, closed, snapshot).map(Some);
+        let (seen, now, rows, id) = match found {
+            Some((seen, now, rows, id)) => (seen, now, rows, Some(id)),
+            None => (labels.clone(), closed, Vec::new(), None),
+        };
+        return reading.answer(seen, now, rows, scan.version, id).map(Some);
     }
     let now = labels.closed(view)?;
     if reading.refuses(&now) {
@@ -962,15 +983,16 @@ impl<E: SqlEngine> Reading<'_, '_, E> {
         ))
     }
 
-    fn find(
+    fn find_row(
         &self,
-        scan: &ViewScan,
+        rows: &[pages::SourceRow],
+        ids: &[RowKey],
         labels: &pages::Labels,
-        closed: norn_olap_datafusion::v2_view::ClosedParts,
-        snapshot: impl Fn(&ViewIrV2, u64, SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
-    ) -> Result<Read, Refusal> {
-        let mut found = None;
-        for (row, (id, _)) in scan.rows.iter().zip(&scan.row_keys) {
+        budget: &mut pages::Budget,
+        snapshot: impl Fn(&ViewIrV2, SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
+        found: &mut Option<Found>,
+    ) -> Result<(), Refusal> {
+        for (row, (id, _)) in rows.iter().zip(ids) {
             let row = std::slice::from_ref(row);
             let mut seen = labels.clone();
             seen.absorb(row);
@@ -979,8 +1001,8 @@ impl<E: SqlEngine> Reading<'_, '_, E> {
                 continue;
             }
             let open = open_columns(self.view, &now);
-            let table = seen.table(&open, row, &mut pages::Budget::new())?;
-            let page = snapshot(&open, scan.version, table)?;
+            let table = seen.table(&open, row, budget)?;
+            let page = snapshot(&open, table)?;
             let rows = seen.read(&open, &page, self.limit)?;
             if rows.is_empty() {
                 continue;
@@ -990,12 +1012,9 @@ impl<E: SqlEngine> Reading<'_, '_, E> {
                     "more than one record has this key, so it doesn't name a single row",
                 ));
             }
-            found = Some((seen, now, rows, id.clone()));
+            *found = Some((seen, now, rows, id.clone()));
         }
-        match found {
-            Some((seen, now, rows, id)) => self.answer(seen, now, rows, scan.version, Some(id)),
-            None => self.answer(labels.clone(), closed, Vec::new(), scan.version, None),
-        }
+        Ok(())
     }
 
     fn small(
@@ -1096,7 +1115,7 @@ fn scan_view_rows<E: SqlEngine>(
     ceiling: Option<&BTreeSet<String>>,
     object_type: &str,
     lookup: Option<&NornViewLookup>,
-    reduce: &mut impl FnMut(&[pages::SourceRow], usize, u64) -> Result<bool, Refusal>,
+    reduce: &mut impl FnMut(&[pages::SourceRow], &[RowKey], usize, u64) -> Result<bool, Refusal>,
 ) -> Result<ViewScan, Refusal> {
     let mut start = None;
     let mut revision: Option<Option<(u64, u64)>> = None;
@@ -1163,7 +1182,8 @@ fn scan_view_rows<E: SqlEngine>(
                 });
             }
         }
-        if lookup.is_none() && reduce(&rows, examined, start.map_or(0, |version| version.commit))? {
+        let version = start.map_or(0, |version| version.commit);
+        if reduce(&rows, &row_keys, examined, version)? {
             rows.clear();
             row_keys.clear();
         }
