@@ -1,4 +1,4 @@
-use super::Project;
+use super::{Project, checked_reference, is_commit_id};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,23 +17,52 @@ pub enum Source {
     Local(PathBuf),
 }
 
+fn is_usable_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty() && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn is_usable_local_path(location: &str) -> bool {
+    !location.is_empty()
+        && !location.chars().any(char::is_control)
+        && Path::new(location).is_absolute()
+}
+
 impl Source {
     pub(super) fn parse(from: &str, base: &Path) -> Result<Self, String> {
-        if let Some(rest) = from.strip_prefix("https://") {
-            if rest.is_empty() || from.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        if from.starts_with("https://") {
+            if !is_usable_https_url(from) {
                 return Err(format!("`{from}` is not a usable https URL"));
             }
             return Ok(Self::Git(from.to_owned()));
         }
-        let local = from.strip_prefix("file://").or_else(|| {
-            (from.starts_with('/') || from.starts_with("./") || from.starts_with("../"))
-                .then_some(from)
-        });
+        let local = if let Some(path) = from.strip_prefix("file://") {
+            if !is_usable_local_path(path) {
+                return Err(format!("`{from}` is not a usable file:// URL"));
+            }
+            Some(PathBuf::from(path))
+        } else if from.starts_with('/') || from.starts_with("./") || from.starts_with("../") {
+            if from.chars().any(char::is_control) {
+                return Err(format!("`{from}` contains control characters"));
+            }
+            Some(base.join(from))
+        } else {
+            None
+        };
         if let Some(path) = local {
-            let path = base.join(path);
             let canonical = path
                 .canonicalize()
                 .map_err(|error| format!("{}: {error}", path.display()))?;
+            let rendered = canonical.to_string_lossy();
+            if rendered.is_empty() || rendered.chars().any(char::is_control) {
+                return Err(format!(
+                    "`{}` contains control characters",
+                    canonical.display()
+                ));
+            }
             return Ok(Self::Local(canonical));
         }
         let mut parts = from.split('/');
@@ -65,8 +94,8 @@ impl Source {
 
     fn from_fields(kind: &str, location: &str) -> Result<Self, String> {
         match kind {
-            "git" if location.starts_with("https://") => Ok(Self::Git(location.to_owned())),
-            "path" if Path::new(location).is_absolute() => Ok(Self::Local(PathBuf::from(location))),
+            "git" if is_usable_https_url(location) => Ok(Self::Git(location.to_owned())),
+            "path" if is_usable_local_path(location) => Ok(Self::Local(PathBuf::from(location))),
             _ => Err(format!("{LOCK_FILE}: unknown source `{kind}` `{location}`")),
         }
     }
@@ -254,6 +283,27 @@ pub fn checked_relative(path: &str) -> Result<PathBuf, String> {
     }
 }
 
+pub(super) fn checked_pack_name(pack: &str) -> Result<&str, String> {
+    if pack.contains('/') {
+        return Err(format!("pack name `{pack}` must be a single path segment"));
+    }
+    checked_relative(pack)?;
+    Ok(pack)
+}
+
+pub(super) fn checked_target(target: &str) -> Result<&str, String> {
+    checked_relative(target)?;
+    let top = target.split('/').next().unwrap_or_default();
+    if top.starts_with('.')
+        || [LOCK_FILE, "norn.json"]
+            .iter()
+            .any(|reserved| top.eq_ignore_ascii_case(reserved))
+    {
+        return Err(format!("`{target}` targets reserved project path `{top}`"));
+    }
+    Ok(target)
+}
+
 pub(super) fn check_layout<'a>(
     entries: impl IntoIterator<Item = (&'a str, bool)>,
 ) -> Result<(), String> {
@@ -338,6 +388,7 @@ pub(super) fn parse_lock(bytes: &[u8]) -> Result<Lock, String> {
         .iter()
         .map(|(name, entry)| Ok((name.clone(), parse_entry(name, entry)?)))
         .collect::<Result<_, String>>()?;
+    check_collisions(lock.keys())?;
     check_targets(lock.values().map(|entry| &entry.target))?;
     Ok(lock)
 }
@@ -349,6 +400,15 @@ fn text_at<'v>(value: &'v Value, pointer: &str, pack: &str) -> Result<&'v str, S
         .ok_or_else(|| format!("{LOCK_FILE}: pack `{pack}` lacks {pointer}"))
 }
 
+fn is_sha256_digest(hash: &str) -> bool {
+    hash.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 pub(super) fn parse_hashes(value: Option<&Value>, what: &str) -> Result<Hashes, String> {
     value
         .and_then(Value::as_object)
@@ -358,10 +418,7 @@ pub(super) fn parse_hashes(value: Option<&Value>, what: &str) -> Result<Hashes, 
             checked_relative(path)?;
             let hash = hash
                 .as_str()
-                .filter(|hash| {
-                    hash.strip_prefix("sha256:")
-                        .is_some_and(|hex| hex.len() == 64)
-                })
+                .filter(|hash| is_sha256_digest(hash))
                 .ok_or_else(|| format!("{what}: {path} has no sha256"))?;
             Ok((path.clone(), hash.to_owned()))
         })
@@ -369,13 +426,19 @@ pub(super) fn parse_hashes(value: Option<&Value>, what: &str) -> Result<Hashes, 
 }
 
 fn parse_entry(pack: &str, value: &Value) -> Result<Entry, String> {
-    checked_relative(pack)?;
+    checked_pack_name(pack)?;
     let files = parse_hashes(value.get("files"), &format!("{LOCK_FILE}: pack `{pack}`"))?;
     check_collisions(files.keys())?;
-    let target = text_at(value, "/target", pack)?.to_owned();
-    checked_relative(&target)?;
+    let target = checked_target(text_at(value, "/target", pack)?)?.to_owned();
     let path = text_at(value, "/source/path", pack)?.to_owned();
     checked_relative(&path)?;
+    let reference = checked_reference(text_at(value, "/source/ref", pack)?)?.to_owned();
+    let commit = text_at(value, "/source/commit", pack)?;
+    if !is_commit_id(commit) {
+        return Err(format!(
+            "{LOCK_FILE}: pack `{pack}` has an invalid commit id `{commit}`"
+        ));
+    }
     let entry = Entry {
         source: Source::from_fields(
             text_at(value, "/source/kind", pack)?,
@@ -391,8 +454,8 @@ fn parse_entry(pack: &str, value: &Value) -> Result<Entry, String> {
             }
         },
         path,
-        reference: text_at(value, "/source/ref", pack)?.to_owned(),
-        commit: text_at(value, "/source/commit", pack)?.to_owned(),
+        reference,
+        commit: commit.to_owned(),
         target,
         files,
     };

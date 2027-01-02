@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use store::{check_layout, digest, entry_digest, hashes_json, parse_hashes, tree_digest};
+use store::{
+    check_layout, checked_pack_name, checked_target, digest, entry_digest, hashes_json,
+    parse_hashes, tree_digest,
+};
 
 pub use store::{
     Entry, Files, Hashes, LOCK_FILE, Lock, PackKind, Source, check_collisions, checked_relative,
@@ -77,7 +80,8 @@ pub fn add<R: Repository>(
         to,
         required_kind,
     } = request;
-    checked_relative(pack)?;
+    checked_pack_name(pack)?;
+    checked_reference(reference)?;
     let _guard = root.lock()?;
     let mut lock = read_lock(root)?;
     if lock.contains_key(pack) {
@@ -85,12 +89,14 @@ pub fn add<R: Repository>(
             "pack `{pack}` is already in {LOCK_FILE}; use `norn pack update`"
         ));
     }
+    let pack_name = pack.to_owned();
+    check_collisions(lock.keys().chain([&pack_name]))?;
     let default_target = format!("packs/{pack}");
     let target = to
         .unwrap_or(&default_target)
         .trim_end_matches('/')
         .to_owned();
-    checked_relative(&target)?;
+    checked_target(&target)?;
     let targets: Vec<String> = lock
         .values()
         .map(|entry| entry.target.clone())
@@ -103,7 +109,11 @@ pub fn add<R: Repository>(
     let source = Source::parse(from, project)?;
     let upstream = fetch(&source)?;
     let commit = upstream.resolve(reference)?;
+    if !is_commit_id(&commit) {
+        return Err(format!("upstream returned an invalid commit id `{commit}`"));
+    }
     let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
+    checked_relative(&path)?;
     if required_kind.is_some() && pack_kind != required_kind {
         return Err("--init requires a source-v2 pack".to_owned());
     }
@@ -111,7 +121,7 @@ pub fn add<R: Repository>(
     preflight(root, &target, &files)?;
     root.write_tree(&target, &files)?;
     lock.insert(
-        pack.to_owned(),
+        pack_name,
         Entry {
             source,
             pack_kind,
@@ -131,6 +141,7 @@ pub fn add<R: Repository>(
 }
 
 fn locked(root: &impl Project, pack: &str) -> Result<Entry, String> {
+    checked_pack_name(pack)?;
     read_lock(root)?
         .get(pack)
         .cloned()
@@ -148,8 +159,14 @@ fn verified_base(
             short(&entry.commit)
         )
     })?;
+    if commit != entry.commit {
+        return Err(format!(
+            "the lock's pack path for `{pack}` does not match the upstream index at {}",
+            short(&entry.commit)
+        ));
+    }
     let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
-    if commit != entry.commit || path != entry.path {
+    if path != entry.path {
         return Err(format!(
             "the lock's pack path for `{pack}` does not match the upstream index at {}",
             short(&entry.commit)
@@ -186,17 +203,27 @@ fn sides<R: Repository>(
     pack: &str,
     reference: Option<&str>,
 ) -> Result<Sides, String> {
+    checked_pack_name(pack)?;
+    if let Some(reference) = reference {
+        checked_reference(reference)?;
+    }
     let entry = locked(root, pack)?;
+    let target_reference = checked_reference(reference.unwrap_or(&entry.reference))?;
     let upstream = fetch(&entry.source)?;
     let (base, base_kind) = verified_base(&upstream, pack, &entry)?;
-    let commit = upstream.resolve(reference.unwrap_or(&entry.reference))?;
+    let commit = upstream.resolve(target_reference)?;
+    if !is_commit_id(&commit) {
+        return Err(format!("upstream returned an invalid commit id `{commit}`"));
+    }
     let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
+    checked_relative(&path)?;
     if pack_kind != base_kind {
         return Err(format!(
             "upstream pack `{pack}` changed kind; re-add it to record the new kind explicitly"
         ));
     }
     let theirs = upstream.files(&commit, &path)?;
+    check_collisions(theirs.keys())?;
     let local = root.read_tree(&entry.target)?;
     check_collisions(local.keys())?;
     Ok(Sides {
@@ -216,6 +243,7 @@ pub fn diff<R: Repository>(
     pack: &str,
     reference: Option<&str>,
 ) -> Result<String, String> {
+    checked_pack_name(pack)?;
     let sides = sides(root, fetch, pack, reference)?;
     let local = changes(&sides.base, &sides.local);
     let upstream = changes(&sides.base, &sides.theirs);
@@ -279,7 +307,7 @@ fn section(
 }
 
 fn staging(pack: &str) -> Result<String, String> {
-    checked_relative(pack)?;
+    checked_pack_name(pack)?;
     Ok(format!(".norn/pack-updates/{pack}"))
 }
 
@@ -303,6 +331,7 @@ pub fn stage_update<R: Repository>(
     pack: &str,
     reference: Option<&str>,
 ) -> Result<String, String> {
+    checked_pack_name(pack)?;
     let _guard = root.lock()?;
     let sides = sides(root, fetch, pack, reference)?;
     let record_kind = sides.pack_kind != sides.entry.pack_kind;
@@ -526,6 +555,9 @@ impl Pending {
         }
         checked_relative(&pending.path)?;
         checked_reference(&pending.reference)?;
+        check_collisions(pending.local.keys())?;
+        check_collisions(pending.theirs.keys())?;
+        check_collisions(pending.merged.keys())?;
         if pending.pack != pack
             || !is_commit_id(&pending.commit)
             || pending.entry != entry_digest(pack, entry)
@@ -550,6 +582,7 @@ impl Pending {
 }
 
 pub fn apply_update(root: &impl Project, pack: &str) -> Result<String, String> {
+    checked_pack_name(pack)?;
     let _guard = root.lock()?;
     let entry = locked(root, pack)?;
     let pending = Pending::read(root, pack, &entry)?;
@@ -603,6 +636,7 @@ pub fn resume_update<R: Repository>(
     pack: &str,
     resolved: &[String],
 ) -> Result<String, String> {
+    checked_pack_name(pack)?;
     let _guard = root.lock()?;
     let mut lock = read_lock(root)?;
     let entry = lock
@@ -627,8 +661,15 @@ pub fn resume_update<R: Repository>(
     let upstream = fetch(&entry.source)?;
     let (base, base_kind) = verified_base(&upstream, pack, &entry)?;
     let commit = upstream.resolve(&pending.commit)?;
+    if commit != pending.commit {
+        return Err(format!(
+            "upstream {} no longer indexes `{pack}` at {}",
+            short(&pending.commit),
+            pending.path
+        ));
+    }
     let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
-    if commit != pending.commit || path != pending.path || pack_kind != base_kind {
+    if path != pending.path || pack_kind != base_kind {
         return Err(format!(
             "upstream {} no longer indexes `{pack}` at {}",
             short(&pending.commit),

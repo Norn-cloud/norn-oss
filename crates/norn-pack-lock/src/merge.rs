@@ -122,6 +122,23 @@ fn merge_file(
     }
 }
 
+fn conflict_block(local: &str, upstream: &str, theirs_label: &str) -> String {
+    let mut text = String::from("<<<<<<< local\n");
+    text.push_str(local);
+    if !local.is_empty() && !local.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("=======\n");
+    text.push_str(upstream);
+    if !upstream.is_empty() && !upstream.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(">>>>>>> ");
+    text.push_str(theirs_label);
+    text.push('\n');
+    text
+}
+
 fn text_merge(
     base: Option<&Vec<u8>>,
     local: &[u8],
@@ -139,6 +156,10 @@ fn text_merge(
             Some("binary file changed on both sides; kept the local copy"),
         );
     };
+    if base.is_none() && local != upstream && (local.is_empty() || upstream.is_empty()) {
+        let text = conflict_block(local_text, upstream_text, labels.theirs);
+        return (Some(text.into_bytes()), Some("added on both sides"));
+    }
     let mut merge = TextMerge::from_lines(base_text, local_text, upstream_text);
     merge.labels(labels.base, "local", labels.theirs);
     let conflicted = merge.is_conflicted();
