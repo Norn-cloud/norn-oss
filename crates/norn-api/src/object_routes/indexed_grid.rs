@@ -8,16 +8,19 @@ use super::{
     NornQueryTotal, ObjectAccess, Refusal, RowVisibilityCache, ScanContext, grid_visibility_cached,
     held_marked_disclosed, listed_when, locked, not_found, note_marked_record, object_query,
     project_listed_row, project_object_query_page, quarantine_count_within, rows_with_sources,
-    snapshot_moved,
 };
 use object_query::{Kind, ObjectQuery, Op, Operand, Scalar};
-
-const POSITION_PREFIX: &str = "i:";
 
 enum Plan {
     ById,
     Equality(GridIndex, GridKey),
     Sorted(GridIndex, String),
+}
+
+impl Plan {
+    const fn compares_raw(&self) -> bool {
+        !matches!(self, Self::ById)
+    }
 }
 
 fn key(kind: &Kind, value: &Scalar) -> Option<GridKey> {
@@ -194,7 +197,7 @@ fn disclose<E: SqlEngine>(
     host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     actor: &str,
-    (candidates, query, plan): (Vec<super::RowWithSources>, &ObjectQuery, &Plan),
+    (candidates, query, compared_raw): (Vec<super::RowWithSources>, &ObjectQuery, bool),
     mut wanted: impl FnMut(&DisclosedListed) -> bool,
     start: &mut Option<super::Version>,
     visibility_cache: &mut RowVisibilityCache<'_, E>,
@@ -205,7 +208,7 @@ fn disclose<E: SqlEngine>(
     let mut out = Vec::new();
     for observed in checked.rows {
         out.extend(listed_when(
-            !matches!(plan, Plan::ById),
+            compared_raw,
             || {
                 project_listed_row(host, actor, &checked.catalog, observed)
                     .inspect(|row| row.note_compared(&compared))
@@ -216,13 +219,39 @@ fn disclose<E: SqlEngine>(
     Ok(out)
 }
 
-fn resume<E: SqlEngine>(
+pub(super) fn continued_row<E: SqlEngine>(
     host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
+    (query, id, compared_raw): (&ObjectQuery, &str, bool),
+    (start, visibility_cache): ScanContext<'_, '_, E>,
+) -> Result<DisclosedListed, Refusal> {
+    let candidates = locked(host, access, start, |reader| {
+        rows_with_sources(
+            reader,
+            reader.governed_objects(MAIN_WORLD, object_type, &[id]),
+        )
+    })?;
+    disclose(
+        host,
+        access,
+        actor,
+        (candidates, query, compared_raw),
+        |row| object_query::matches(&query.filter, row.comparable_values()),
+        start,
+        visibility_cache,
+    )?
+    .into_iter()
+    .next()
+    .ok_or_else(object_query::cursor_invalid)
+}
+
+fn resume<E: SqlEngine>(
+    host: &crate::host::Reads<'_, E>,
+    access: &dyn ObjectAccess,
+    context: (&str, &str),
     (query, plan, id): (&ObjectQuery, &Plan, Option<&str>),
-    start: &mut Option<super::Version>,
-    visibility_cache: &mut RowVisibilityCache<'_, E>,
+    scan: ScanContext<'_, '_, E>,
 ) -> Result<Position, Refusal> {
     let Some(id) = id else {
         return Ok(match plan {
@@ -231,24 +260,13 @@ fn resume<E: SqlEngine>(
             Plan::Sorted(..) => Position::Sorted(None),
         });
     };
-    let candidates = locked(host, access, start, |reader| {
-        rows_with_sources(
-            reader,
-            reader.governed_objects(MAIN_WORLD, object_type, &[id]),
-        )
-    })?;
-    let row = disclose(
+    let row = continued_row(
         host,
         access,
-        actor,
-        (candidates, query, plan),
-        |row| object_query::matches(&query.filter, row.comparable_values()),
-        start,
-        visibility_cache,
-    )?
-    .into_iter()
-    .next()
-    .ok_or_else(object_query::cursor_invalid)?;
+        context,
+        (query, id, plan.compares_raw()),
+        scan,
+    )?;
     Ok(match plan {
         Plan::ById => Position::ById(Some(id.to_owned())),
         Plan::Equality(..) => Position::Equality(Some(id.to_owned())),
@@ -277,26 +295,15 @@ pub(super) fn page<E: SqlEngine>(
         Ok(query.sort.is_empty().then_some(Plan::ById))
     })?;
     let Some(plan) = plan else {
-        if cursor.is_some_and(|cursor| cursor.position.starts_with(POSITION_PREFIX)) {
-            return Err(snapshot_moved());
-        }
         return Ok(None);
     };
-    let id = cursor
-        .map(|cursor| {
-            cursor
-                .position
-                .strip_prefix(POSITION_PREFIX)
-                .ok_or_else(object_query::cursor_invalid)
-        })
-        .transpose()?;
+    let id = cursor.map(|cursor| cursor.position.as_str());
     let mut position = resume(
         host,
         access,
         context,
         (query, &plan, id),
-        start,
-        visibility_cache,
+        (&mut *start, &mut *visibility_cache),
     )?;
     let quarantine = quarantine_count_within(
         host,
@@ -351,7 +358,7 @@ fn fill_page<E: SqlEngine>(
             host,
             access,
             actor,
-            (candidates, query, plan),
+            (candidates, query, plan.compares_raw()),
             |row| {
                 let fits = room > 0 && position.includes(query, row);
                 room = room.saturating_sub(usize::from(fits));
@@ -401,7 +408,7 @@ fn finish_page(
         Cursor {
             bound,
             version: Cursor::sealed(version),
-            position: format!("{POSITION_PREFIX}{}", row.id()),
+            position: row.id().to_owned(),
         }
         .encode()
     });

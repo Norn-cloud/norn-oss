@@ -896,7 +896,7 @@ fn assert_grid_bounds_snapshot_and_evidence(
                 total_pending: None,
             },
             &Mapping,
-            (0, 0),
+            (0, 0, 0),
         )
         .expect("bounded claim page");
         assert!(bounded.records.is_empty() && bounded.quarantine_count == Some(2));
