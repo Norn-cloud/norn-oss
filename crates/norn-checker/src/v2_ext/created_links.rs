@@ -32,8 +32,8 @@ pub fn unset_links<'a>(rules: &RuleContracts, action: &'a Value) -> Vec<UnsetLin
     let links: BTreeMap<&str, Vec<(String, String)>> = created
         .iter()
         .map(|(_, _, object_type)| {
-            let roles = rules.roles_of(&ObjectTypeName((*object_type).to_owned()));
-            let links = roles.into_iter().map(|(_, role)| (role.id, role.target));
+            let declared = rules.roles_of(&ObjectTypeName((*object_type).to_owned()));
+            let links = declared.into_iter().map(|(_, role)| (role.id, role.target));
             (*object_type, links.collect())
         })
         .collect();
