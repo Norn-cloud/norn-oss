@@ -4,6 +4,8 @@
   "date": "2026-12-31T17:15:51.719Z",
   "metricRevisions": {
     "core.simple_rule_evaluations_per_second": "a0735c4de7c5c54b0f66654fa8f23221c977cd4e",
+    "reads.fresh.filtered.warmMs.p50": "782f57795e711e62e22be5e732580686c7795254",
+    "reads.fresh.sorted.warmMs.p50": "782f57795e711e62e22be5e732580686c7795254",
     "reads.fresh.region.warmMs.p50": "304360803c4683b26e53b63fd5034fcaf135dba2",
     "reads.fresh.region.eightReadersMs.p50": "304360803c4683b26e53b63fd5034fcaf135dba2",
     "live.payloadBytes.list": "bb5b1bdbf17be7f345704a230b10b1a703951ebd",
@@ -87,8 +89,8 @@
         "afterCommitMs": { "p50": 2.493 },
         "eightReadersMs": { "p50": 15.243 }
       },
-      "filtered": { "warmMs": { "p50": 11.042 } },
-      "sorted": { "refused": 413 },
+      "filtered": { "warmMs": { "p50": 1.218 } },
+      "sorted": { "warmMs": { "p50": 7.902 } },
       "region": {
         "warmMs": { "p50": 0.414 },
         "eightReadersMs": { "p50": 1.7 }

@@ -218,10 +218,24 @@ style.PerfRoofline("bad_dir") {
       ["kpi_sqlite_growth_per_commit"],
     )
 
+    const refused = structuredClone(baseline)
+    ;((refused.reads as Record<string, unknown>).fresh as Record<string, unknown>).sorted = { refused: 413 }
+    const refusing = {
+      ...ledger,
+      rooflines: ledger.rooflines.map(kpi =>
+        kpi.id === "kpi_sorted_page_30k" ? { ...kpi, baselineNum: -1, expectedRefused: true } : kpi,
+      ),
+    }
+    const refusedAgain = comparePerformanceReports(ledger, baseline, refused)
+    assert.ok(refusedAgain.ok, refusedAgain.ok ? "" : refusedAgain.error)
+    assert.deepEqual(
+      refusedAgain.value.regressions.map(r => r.id),
+      ["kpi_sorted_page_30k"],
+    )
     const improved = structuredClone(baseline)
     ;((improved.reads as Record<string, unknown>).fresh as Record<string, unknown>).sorted = { warmMs: { p50: 3.2 } }
     ;((improved.totals as Record<string, unknown>).added_us as Record<string, unknown>)["1"] = -12.5
-    const improvedRes = comparePerformanceReports(ledger, baseline, improved)
+    const improvedRes = comparePerformanceReports(refusing, refused, improved)
     assert.ok(improvedRes.ok, improvedRes.ok ? "" : improvedRes.error)
     assert.equal(improvedRes.value.regressions.length, 0)
     assert.ok(formatComparisonMarkdown(improvedRes.value).includes("newly measured"))
