@@ -21,7 +21,10 @@ use norn_api::object_routes::{ObjectAccess, get_object_query, get_queried_object
 use norn_api::policy::{LocalActor, PolicyObjectAccess, with_actor};
 use norn_api::refusal::Refusal;
 use norn_api::route_table::{ROUTE_TABLE, RouteEffect, effect, is_public_health};
-use norn_api::runtime::{CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, LocalCellPacks};
+use norn_api::runtime::{
+    CellRuntime, DEFAULT_LOCAL_CLOCK_MS, DISCLOSURE_AUTHORITY_HEADER, HttpRequest, HttpResponse,
+    LocalCellPacks,
+};
 use norn_api::scope::CellScope;
 use norn_cell::engine::{
     CallbackEngine, CallbackStorageEmulator, NativeEngine, SqlEngine, SqlValue,
@@ -1933,6 +1936,7 @@ fn check_steps(helpers: Records, steps: &[Step]) -> Result<usize, Failure> {
     let mut known = BTreeSet::new();
     let mut screens = NAMES.map(|_name| None::<LiveSession>);
     let mut idle = NAMES.map(|_name| None::<LiveSession>);
+    let mut authorities = BTreeMap::new();
     for (at, step) in std::iter::once(None)
         .chain(steps.iter().map(Some))
         .enumerate()
@@ -2009,9 +2013,26 @@ fn check_steps(helpers: Records, steps: &[Step]) -> Result<usize, Failure> {
             NAMES.iter().enumerate().zip(&mut screens).zip(&mut idle)
         {
             let (actor, open) = (person(name), now.opens_to(who));
+            let emergency = now.let_in == Some((who, now.today));
             let who = format!("{name} at step {at}");
             let admission = runtime.admission(Some(&actor.clone().attested()));
             assert_eq!(admission.is_ok(), open, "{who}");
+            let authority = |answer: Result<HttpResponse, Refusal>| {
+                answer
+                    .ok()
+                    .and_then(|sent| sent.header(DISCLOSURE_AUTHORITY_HEADER).map(str::to_owned))
+            };
+            let named = authority(admission);
+            assert_eq!(named.is_some(), open && !emergency, "{who}");
+            assert_eq!(
+                authority(runtime.admission(Some(&actor.clone().attested()))),
+                named,
+                "{who}"
+            );
+            if let Some(named) = named {
+                let state = (*name, runtime.head_commit_seq(), now.today);
+                assert_eq!(*authorities.entry(named).or_insert(state), state, "{who}");
+            }
             let quiet = idle
                 .as_mut()
                 .map_or_else(Vec::new, |session| session.refresh_likely(&reads, &runtime));
