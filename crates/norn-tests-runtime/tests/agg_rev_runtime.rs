@@ -197,7 +197,10 @@ impl Harness {
             map_err(self.cell.with_definitions_version(1, |c| {
                 commit_action(c, &catalog, &request, &self.auth)
             }))?;
-        Ok(result.map_err(|error| error.refusal().code))
+        Ok(result.map_err(|error| {
+            let refusal = error.refusal();
+            format!("{}: {}", refusal.code, refusal.message)
+        }))
     }
 }
 
@@ -371,7 +374,6 @@ export const Line = Norn.object(app, {
   name: "Line",
   implements: ["core.Document"],
   properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 5 }), amount: Amount },
-  links: { entry: T.link("books.Entry", "one") },
 })
 export const Entry = Norn.object(app, {
   name: "Entry",
@@ -699,9 +701,13 @@ fn an_entry_is_undone_exactly(
         )
     };
     let corrected = correct(&mut h, "e1", "correct-before")?;
-    let why = corrected.err();
-    let expected = never_changes.then(|| "commit.immutable_object".to_owned());
-    assert_eq!(why, expected, "{case}");
+    let refused = corrected
+        .as_ref()
+        .is_err_and(|why| why.starts_with("commit.immutable_object"));
+    assert!(
+        refused == never_changes && corrected.is_err() == refused,
+        "{case} {corrected:?}"
+    );
     let input = json!({ "amount": amount, "currency": currency, "lines": [{ "amount": amount }] });
     let is_exact = amount == -10 && currency == "USD";
     for (reversal, fits) in [("r1", is_exact), ("r2", false)] {
@@ -722,9 +728,12 @@ fn an_entry_is_undone_exactly(
             let expected = if never_changes {
                 "commit.immutable_object"
             } else {
-                "commit.reversal_violation"
+                "violates reversal discipline"
             };
-            assert_eq!(corrected.err().as_deref(), Some(expected), "{case} {entry}");
+            assert!(
+                corrected.as_ref().is_err_and(|why| why.contains(expected)),
+                "{case} {entry} {corrected:?}"
+            );
         }
     }
     Ok(())

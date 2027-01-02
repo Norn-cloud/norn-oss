@@ -24,6 +24,12 @@ enum Holder {
     TheChainParent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Others {
+    None,
+    OneClosed,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Case {
     holder: Holder,
@@ -31,7 +37,7 @@ struct Case {
     posted_is_closed: bool,
     reopens: bool,
     never_changes: bool,
-    has_second: bool,
+    others: Others,
 }
 
 fn document(name: &str, payload: &Value) -> Result<ArtifactEnvelope, serde_json::Error> {
@@ -73,7 +79,7 @@ fn lifecycles(case: Case) -> Value {
         json!({"property": "status", "initial": initial, "terminal": ["settled"],
         "immutable": closed, "transitions": steps}),
     ];
-    if case.has_second {
+    if case.others == Others::OneClosed {
         held.push(
             json!({"property": "kept", "initial": ["yes"], "terminal": ["yes"],
             "immutable": ["yes"]}),
@@ -168,7 +174,11 @@ fn a_type_that_can_be_reversed_is_closed_from_the_start() -> Result<(), Box<dyn 
                 posted_is_closed: bits & 1 != 0,
                 reopens: bits & 2 != 0,
                 never_changes: bits & 4 != 0,
-                has_second: bits & 8 != 0,
+                others: if bits & 8 == 0 {
+                    Others::None
+                } else {
+                    Others::OneClosed
+                },
             })
         });
     check_oracle(domain, |case| {
@@ -183,7 +193,7 @@ fn a_type_that_can_be_reversed_is_closed_from_the_start() -> Result<(), Box<dyn 
         let has_states = case.start != Start::Nothing;
         let first_is_closed = case.start == Start::Posted && case.posted_is_closed && !case.reopens;
         let never_changes = case.never_changes || has_states && first_is_closed;
-        let can_be_closed = never_changes || has_states && case.has_second;
+        let can_be_closed = never_changes || has_states && case.others == Others::OneClosed;
         let is_parent = case.holder == Holder::TheChainParent;
         assert_eq!(
             says("can be reversed, so a saved one must not change"),
@@ -208,7 +218,7 @@ fn a_subtype_keeps_the_reversal_it_inherits() -> Result<(), Box<dyn Error>> {
             posted_is_closed: false,
             reopens: false,
             never_changes: true,
-            has_second: false,
+            others: Others::None,
         };
         let special = json!({"entityVersion": "2.0", "objectType": {"name": "books.SpecialEntry",
             "extends": "books.Entry",
@@ -246,7 +256,7 @@ fn the_document_that_changes_answers_for_the_types_it_shapes() -> Result<(), Box
         posted_is_closed: true,
         reopens: false,
         never_changes: false,
-        has_second: false,
+        others: Others::None,
     };
     let all = documents(case)?;
     check_oracle(0..all.len(), |changed| {

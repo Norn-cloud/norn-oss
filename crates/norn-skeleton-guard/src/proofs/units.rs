@@ -46,7 +46,7 @@ const PROTOCOLS: [(&str, &str, &str, u64); 15] = [
     (KERNEL_MODELS, "search-deletions", "search_deletions", 13),
     (KERNEL_MODELS, "derived-aggregate", "derived_aggregate", 69),
     (KERNEL_MODELS, "reversal-chain", "reversal_chain", 61),
-    (KERNEL_MODELS, "reversal-race", "reversal_race", 44),
+    (KERNEL_MODELS, "reversal-race", "reversal_race", 45),
     (KERNEL_MODELS, "tallies", "tallies", 367),
 ];
 const SCRIPTS: [&str; 3] = ["quantity", "admission", "projection"];

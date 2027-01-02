@@ -2649,7 +2649,7 @@
         "one-closed-lifecycle-is-enough": {
           "suite": "reversal_states",
           "test": "a_type_that_can_be_reversed_is_closed_from_the_start",
-          "failure": "holder: TheEvent, start: Draft, posted_is_closed: false, reopens: false, never_changes: false, has_second: true",
+          "failure": "holder: TheEvent, start: Draft, posted_is_closed: false, reopens: false, never_changes: false, others: OneClosed",
           "edits": [
             {
               "path": "crates/norn-checker/src/v2_ext/reversal_states.rs",

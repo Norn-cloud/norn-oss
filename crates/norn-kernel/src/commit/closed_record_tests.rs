@@ -370,7 +370,7 @@ fn a_closed_record_changes_only_by_being_reversed() -> Result<(), Box<dyn Error>
         };
         let catalog = TypeCatalog::new(&objects).with_reversals(specs);
         let (row, taken) = row_change(change.row);
-        let links = taken.as_ref().map_or(&[][..], slice::from_ref);
+        let links = taken.as_slice();
         let proof = row
             .as_ref()
             .map(|row| OwnedRowsCommitProof::new(slice::from_ref(row), links, None));
