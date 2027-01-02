@@ -1274,7 +1274,7 @@
             }
           },
           "413": {
-            "description": "The request was refused (`object.scan_bound_exceeded`): a residual sort would retain more than 10,000 matching rows in one scan; a query without a sort streams by id.",
+            "description": "The request was refused (`object.scan_bound_exceeded`): a residual sort would order more than 100,000 matching rows in one scan; a query without a sort streams by id.",
             "content": {
               "application/json": {
                 "schema": {
