@@ -101,10 +101,11 @@ impl Round {
 }
 
 type Told = (ReportedOutcome, u64, u64);
+type Attempt = (Option<String>, Option<Told>, Option<ReportedOutcome>, bool);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct View {
-    rounds: Vec<(Option<String>, Option<Told>, Option<ReportedOutcome>, bool)>,
+    rounds: Vec<Attempt>,
     fenced: bool,
 }
 
