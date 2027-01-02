@@ -2399,18 +2399,8 @@ mod tests {
                 );
                 artifacts.push(standalone);
                 let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
-                assert_eq!(report["status"], "complete", "{report}");
-                let drop_row = report["mutants"]
-                    .as_array()
-                    .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                assert_ne!(
-                    drop_row["reason"], "no_law_reads_written_field",
-                    "{drop_row}"
-                );
-                assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
-                assert_eq!(drop_row["reason"], "standalone_law_not_enforced");
+                assert_eq!(report["status"], "baseline_unadmitted", "{report}");
+                assert_eq!(report["mutants"], json!([]), "{report}");
             }
         });
     }
@@ -2800,6 +2790,18 @@ mod tests {
                 },
             );
             let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
+            if !test_subtype {
+                let errors = base_diags.iter().filter(|finding| finding.is_error());
+                let errors: Vec<_> = errors.map(|finding| finding.code.as_str()).collect();
+                assert_eq!(
+                    errors,
+                    [super::super::codes::LAW_NOT_APPLIED],
+                    "{base_diags:?}"
+                );
+                assert_eq!(report["status"], "baseline_unadmitted", "{report}");
+                assert_eq!(report["mutants"], json!([]), "{report}");
+                return;
+            }
             assert_eq!(
                 report["status"], "complete",
                 "subtype={test_subtype} report={report} diags={base_diags:?}"
