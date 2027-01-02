@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
+use crate::external_work_core::{Attempt, Evidence, Phase, Step};
 use crate::read::{HostReader, to_i64, to_u64};
 
 pub use desk::{
@@ -83,6 +84,13 @@ impl ReportedOutcome {
             Self::Unknown => Err(ClaimClosure::Unknown),
         }
     }
+
+    const fn teaches(self) -> Step {
+        match self {
+            Self::Succeeded => Step::LearnSuccess,
+            Self::Failed | Self::TimedOut | Self::Unknown => Step::LearnOther,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,21 +122,50 @@ pub(crate) struct WorkRow {
     closed: bool,
     report: Option<KeptReport>,
     evidence: Option<KeptReport>,
+    left: bool,
 }
 
 impl WorkRow {
-    fn running_at(&self, now: u64) -> bool {
-        self.unanswered() && self.expires_at.is_some_and(|expires_at| now < expires_at)
+    const fn attempt(&self) -> Attempt {
+        let touched = self.service.is_some()
+            || self.token.is_some()
+            || self.nonce.is_some()
+            || self.expires_at.is_some();
+        Attempt {
+            phase: match (self.closed, &self.report) {
+                (true, _) => Phase::Closed,
+                (false, Some(_)) => Phase::Reported,
+                (false, None) if touched => Phase::Claimed,
+                (false, None) => Phase::Waiting,
+            },
+            evidence: match &self.evidence {
+                None => Evidence::Nothing,
+                Some(kept) if matches!(kept.outcome, ReportedOutcome::Succeeded) => {
+                    Evidence::Success
+                }
+                Some(_) => Evidence::Other,
+            },
+            left: self.left,
+        }
     }
 
-    fn learns_from(&self, outcome: ReportedOutcome) -> bool {
-        self.evidence.as_ref().is_none_or(|kept| {
-            outcome == ReportedOutcome::Succeeded && kept.outcome != ReportedOutcome::Succeeded
-        })
+    const fn held(&self) -> bool {
+        self.service.is_some()
+            && self.token.is_some()
+            && self.nonce.is_some()
+            && self.expires_at.is_some()
+    }
+
+    const fn running_at(&self, now: u64) -> bool {
+        crate::external_work_core::running(self.attempt(), self.expires_at, now)
+    }
+
+    const fn learns_from(&self, outcome: ReportedOutcome) -> bool {
+        crate::external_work_core::allowed(self.attempt(), outcome.teaches())
     }
 
     const fn unanswered(&self) -> bool {
-        self.token.is_some() && !self.closed && self.report.is_none()
+        matches!(self.attempt().phase, Phase::Claimed)
     }
 }
 
@@ -181,6 +218,7 @@ fn work_row(row: &SqlRow) -> Result<WorkRow, CellError> {
             .get::<Option<i64>>(12)?
             .map(|seq| to_u64(seq, "evidence commit"))
             .transpose()?,
+        left: row.get::<i64>(13)? != 0,
     })
 }
 
@@ -189,11 +227,21 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.check_live()?;
         self.conn
             .query(
-                &format!("SELECT \"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"service\",\"token\",\"expires_at\",\"closed\",\"report\",\"evidence\",\"nonce\",\"evidence_commit\" FROM \"{WORK}\" WHERE {rest}"),
+                &format!("SELECT \"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"service\",\"token\",\"expires_at\",\"closed\",\"report\",\"evidence\",\"nonce\",\"evidence_commit\",\"left_commit\" IS NOT NULL FROM \"{WORK}\" WHERE {rest}"),
                 bindings,
             )?
             .into_iter()
-            .map(|values| work_row(&SqlRow(values)))
+            .map(|values| {
+                let row = work_row(&SqlRow(values))?;
+                if crate::external_work_core::whole(row.attempt(), row.held()) {
+                    Ok(row)
+                } else {
+                    Err(CellError::CorruptValue {
+                        table: WORK.to_owned(),
+                        column: "token".to_owned(),
+                    })
+                }
+            })
             .collect()
     }
 
@@ -213,6 +261,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.external_row(
             "\"command_id\"=?1 AND \"generation\"=?2",
             params![command_id, to_i64(generation, "generation")?],
+        )
+    }
+
+    fn open_work(&self, command_id: &str) -> Result<Option<WorkRow>, CellError> {
+        self.external_row(
+            "\"command_id\"=?1 AND \"left_commit\" IS NULL",
+            params![command_id],
         )
     }
 

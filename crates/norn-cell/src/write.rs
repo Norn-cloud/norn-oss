@@ -302,6 +302,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 .extend(crate::link_lineage::endpoint_markings(self)?);
         }
         if let Some(c) = &self.batch.consumes {
+            if !self.reader().is_pending(c)? {
+                return Err(CellError::NotPending(c.clone()));
+            }
             self.consume(c)?;
         }
         let mut written = Vec::with_capacity(
@@ -638,10 +641,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             .transpose()
     }
 
-    fn consume(&self, consumption: &Consumption) -> Result<(), CellError> {
-        if !self.reader().is_pending(consumption)? {
-            return Err(CellError::NotPending(consumption.clone()));
-        }
+    pub(crate) fn consume(&self, consumption: &Consumption) -> Result<(), CellError> {
         let seq = self.commit_seq_sql()?;
         match consumption {
             Consumption::Timer { timer_id, .. } => {
@@ -654,7 +654,22 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             Consumption::Result {
                 command_id,
                 generation,
-            } => self.consume_result(command_id, *generation),
+            } => {
+                crate::outbox_ledger::record_consumed(
+                    self.conn,
+                    command_id,
+                    *generation,
+                    self.commit_seq,
+                )?;
+                let g = to_i64(*generation, "generation")?;
+                self.conn.execute(
+                    &format!(
+                        "UPDATE \"{OUTBOX}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2"
+                    ),
+                    params![seq, command_id],
+                )?;
+                self.conn.execute(&format!("UPDATE \"{RUN}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2 AND \"generation\"=?3 AND \"consumed_commit_seq\" IS NULL"), params![seq, command_id, g])
+            }
             Consumption::Observation { observation_id } => self.conn.execute(
                 &format!(
                     "UPDATE \"{INBOX}\" SET \"consumed_commit_seq\"=?1 WHERE \"observation_id\"=?2"
@@ -662,20 +677,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 params![seq, observation_id],
             ),
         }
-    }
-
-    pub(crate) fn consume_result(
-        &self,
-        command_id: &str,
-        generation: u64,
-    ) -> Result<(), CellError> {
-        crate::outbox_ledger::record_consumed(self.conn, command_id, generation, self.commit_seq)?;
-        let (seq, g) = (self.commit_seq_sql()?, to_i64(generation, "generation")?);
-        self.conn.execute(
-            &format!("UPDATE \"{OUTBOX}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2"),
-            params![seq, command_id],
-        )?;
-        self.conn.execute(&format!("UPDATE \"{RUN}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2 AND \"generation\"=?3 AND \"consumed_commit_seq\" IS NULL"), params![seq, command_id, g])
     }
 
     fn write_with_effective(
@@ -2291,7 +2292,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             )?;
         }
         if queue == Queue::External {
-            self.track_external(cmd, pos)?;
+            self.track_external(cmd)?;
         }
         Ok(())
     }

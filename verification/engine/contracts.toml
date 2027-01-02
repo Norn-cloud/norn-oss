@@ -442,6 +442,8 @@ sources = [
     "crates/norn-cell-rivet/src/alarm/known.rs",
     "crates/norn-cell-rivet/src/blob_store.rs",
     "crates/norn-cell/src/due_retry.rs",
+    "crates/norn-cell/src/external_work.rs",
+    "crates/norn-cell/src/external_work/record.rs",
     "crates/norn-cell/src/host.rs",
     "crates/norn-cell/src/host/helpers.rs",
     "crates/norn-cell/src/outbox_ledger.rs",
@@ -452,6 +454,7 @@ sources = [
 ]
 units = [
     "crates/norn-cell-rivet/src/blob_upload_core.rs",
+    "crates/norn-cell/src/external_work_core.rs",
     "crates/norn-cell/src/timer_hold_core.rs",
     "crates/norn-kernel/src/timer_schedule.rs",
     "spock:prove:external-work",
@@ -469,6 +472,11 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 "crates/norn-cell-rivet/src/blob_upload_core.rs#may_rollback_created" = ["crates/norn-cell-rivet/src/blob_store.rs::rollback_created_blob"]
 "crates/norn-cell-rivet/src/blob_upload_core.rs#may_sync_upload" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload::finish"]
 "crates/norn-cell-rivet/src/blob_upload_core.rs#may_write_chunk" = ["crates/norn-cell-rivet/src/blob_store.rs::LocalFsBlobUpload::write_chunk"]
+"crates/norn-cell/src/external_work_core.rs#allowed" = ["crates/norn-cell/src/external_work.rs::WorkRow::learns_from", "crates/norn-cell/src/external_work/record.rs::Writer::set_work", "crates/norn-cell/src/external_work/record.rs::Writer::withdraw"]
+"crates/norn-cell/src/external_work_core.rs#follows" = ["crates/norn-cell/src/external_work/record.rs::Writer::track_external"]
+"crates/norn-cell/src/external_work_core.rs#lease_fits" = ["crates/norn-cell/src/external_work/record.rs::Writer::claim_external"]
+"crates/norn-cell/src/external_work_core.rs#running" = ["crates/norn-cell/src/external_work.rs::WorkRow::running_at"]
+"crates/norn-cell/src/external_work_core.rs#whole" = ["crates/norn-cell/src/external_work.rs::HostReader::external_rows"]
 "crates/norn-cell/src/timer_hold_core.rs#may_track" = ["crates/norn-cell/src/timer_hold.rs::change_tracked"]
 "crates/norn-cell/src/timer_hold_core.rs#must_match" = ["crates/norn-cell/src/timer_hold.rs::match_tracked_timers"]
 "crates/norn-cell/src/timer_hold_core.rs#same_firing" = ["crates/norn-cell/src/timer_hold.rs::HostReader::known_wait"]
@@ -880,6 +888,30 @@ layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"
 guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/external_work.rs::HostReader::external_rows -> query"]
+layer = "external"
+unit = "crates/norn-cell/src/external_work_core.rs"
+law = "lost-ack-reconciliation"
+guard = "crate::external_work_core::whole"
+
+[mediation."crates/norn-cell/src/external_work/record.rs::Writer::set_work -> execute"]
+layer = "external"
+unit = "crates/norn-cell/src/external_work_core.rs"
+law = "fencing"
+guard = "crate::external_work_core::allowed"
+
+[mediation."crates/norn-cell/src/external_work/record.rs::Writer::track_external -> execute"]
+layer = "external"
+unit = "crates/norn-cell/src/external_work_core.rs"
+law = "outbox-order"
+guard = "crate::external_work_core::follows"
+
+[mediation."crates/norn-cell/src/external_work/record.rs::Writer::withdraw -> execute"]
+layer = "external"
+unit = "crates/norn-cell/src/external_work_core.rs"
+law = "cancellation"
+guard = "crate::external_work_core::allowed"
 
 [mediation."crates/norn-cell/src/history.rs::HostReader::listed_commit -> query_optional"]
 layer = "durable"

@@ -12,10 +12,11 @@ use super::{
 use crate::codec::canonical_json;
 use crate::engine::{SqlEngine, SqlValue, params};
 use crate::error::CellError;
+use crate::external_work_core::Step;
 use crate::outbox_generations::RestoreFence;
 use crate::outbox_ledger;
 use crate::read::to_i64;
-use crate::store::OutboxCommand;
+use crate::store::{Consumption, OutboxCommand};
 use crate::system::OUTBOX;
 use crate::write::Writer;
 
@@ -39,11 +40,7 @@ pub(super) fn bounded_report(value: &Value) -> Result<(), CellError> {
 }
 
 impl<E: SqlEngine> Writer<'_, E> {
-    pub(crate) fn track_external(
-        &self,
-        command: &OutboxCommand,
-        position: Option<i64>,
-    ) -> Result<(), CellError> {
+    pub(crate) fn track_external(&self, command: &OutboxCommand) -> Result<(), CellError> {
         let payload = command.command.get("payload");
         let text = |name: &str| {
             payload
@@ -51,27 +48,22 @@ impl<E: SqlEngine> Writer<'_, E> {
                 .and_then(Value::as_str)
         };
         let connector = text("connector").ok_or_else(|| refuse("external.connector_missing"))?;
-        let position = match position {
-            Some(position) => position,
-            None => self.conn.query_row(
-                &format!("SELECT \"position\" FROM \"{OUTBOX}\" WHERE \"command_id\"=?1"),
-                params![command.command_id],
-                |row| row.get(0),
-            )?,
-        };
+        let earlier = self.leave(&command.command_id)?;
+        if !crate::external_work_core::follows(earlier, command.generation) {
+            return Err(refused(
+                &command.command_id,
+                command.generation,
+                OutboxLedgerRefusal::UnknownGeneration,
+            ));
+        }
         self.conn.execute(
-            &format!("UPDATE \"{WORK}\" SET \"left_commit\"=?1 WHERE \"command_id\"=?2 AND \"left_commit\" IS NULL"),
-            params![self.commit_seq_sql()?, command.command_id],
-        )?;
-        self.conn.execute(
-            &format!("INSERT INTO \"{WORK}\" (\"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"position\") VALUES (?1,?2,?3,?4,?5,?6)"),
+            &format!("INSERT INTO \"{WORK}\" (\"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"position\") VALUES (?1,?2,?3,?4,?5,(SELECT \"position\" FROM \"{OUTBOX}\" WHERE \"command_id\"=?1))"),
             params![
                 command.command_id,
                 to_i64(command.generation, "generation")?,
                 operation_text(self.conn, &command.command_id)?,
                 connector,
-                text("name").map(ToOwned::to_owned),
-                position
+                text("name").map(ToOwned::to_owned)
             ],
         )
     }
@@ -130,11 +122,13 @@ impl<E: SqlEngine> Writer<'_, E> {
                 if !row.learns_from(*outcome) {
                     return Err(refuse("external.evidence_kept"));
                 }
-                self.keep(&row, "evidence", *outcome, value)?;
                 self.set_work(
                     &row,
-                    "evidence_commit",
-                    &SqlValue::from(&self.commit_seq_sql()?),
+                    outcome.teaches(),
+                    &[
+                        ("evidence", self.kept(*outcome, value)?),
+                        ("evidence_commit", SqlValue::from(&self.commit_seq_sql()?)),
+                    ],
                 )
             }
             ExternalChange::Settle {
@@ -218,38 +212,69 @@ impl<E: SqlEngine> Writer<'_, E> {
         outbox_ledger::record_external(self.conn, command_id, generation, recorded_fence, kind)
     }
 
-    fn set_work(&self, row: &WorkRow, column: &str, value: &SqlValue) -> Result<(), CellError> {
-        self.conn.execute(
-            &format!("UPDATE \"{WORK}\" SET \"{column}\"=?1 WHERE \"command_id\"=?2 AND \"generation\"=?3"),
-            &[
-                value.clone(),
-                SqlValue::from(&row.command_id),
-                SqlValue::from(&to_i64(row.generation, "generation")?),
-            ],
-        )
-    }
-
-    fn leave(&self, command_id: &str) -> Result<(), CellError> {
-        self.conn.execute(
-            &format!("UPDATE \"{WORK}\" SET \"left_commit\"=?1 WHERE \"command_id\"=?2 AND \"left_commit\" IS NULL"),
-            params![self.commit_seq_sql()?, command_id],
-        )
-    }
-
-    fn keep(
+    fn set_work(
         &self,
         row: &WorkRow,
-        column: &str,
-        outcome: ReportedOutcome,
-        value: &Value,
+        step: Step,
+        columns: &[(&str, SqlValue)],
     ) -> Result<(), CellError> {
+        if !crate::external_work_core::allowed(row.attempt(), step) {
+            return Err(refuse("external.step_not_allowed"));
+        }
+        let set = columns
+            .iter()
+            .map(|(column, _)| format!("\"{column}\"=?"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let bindings = columns
+            .iter()
+            .map(|(_, value)| value.clone())
+            .chain([
+                SqlValue::from(&row.command_id),
+                SqlValue::from(&to_i64(row.generation, "generation")?),
+            ])
+            .collect::<Vec<_>>();
+        self.conn.execute(
+            &format!("UPDATE \"{WORK}\" SET {set} WHERE \"command_id\"=? AND \"generation\"=?"),
+            &bindings,
+        )
+    }
+
+    fn leave(&self, command_id: &str) -> Result<Option<u64>, CellError> {
+        let Some(row) = self.reader().open_work(command_id)? else {
+            return Ok(None);
+        };
+        let left = SqlValue::from(&self.commit_seq_sql()?);
+        self.set_work(&row, Step::Leave, &[("left_commit", left)])?;
+        Ok(Some(row.generation))
+    }
+
+    fn withdraw(&self, command_id: &str) -> Result<(), CellError> {
+        if let Some(row) = self.reader().open_work(command_id)?
+            && !crate::external_work_core::allowed(row.attempt(), Step::Withdraw)
+        {
+            return Err(refused(
+                command_id,
+                row.generation,
+                OutboxLedgerRefusal::NotPending,
+            ));
+        }
+        self.conn.execute(
+            &format!("UPDATE \"{OUTBOX}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2"),
+            params![self.commit_seq_sql()?, command_id],
+        )?;
+        self.leave(command_id)?;
+        Ok(())
+    }
+
+    fn kept(&self, outcome: ReportedOutcome, value: &Value) -> Result<SqlValue, CellError> {
         bounded_report(value)?;
-        let kept = canonical_json(&KeptReport {
+        canonical_json(&KeptReport {
             outcome,
             value: value.clone(),
             at: self.now(),
-        })?;
-        self.set_work(row, column, &SqlValue::Text(kept))
+        })
+        .map(SqlValue::Text)
     }
 
     fn claim_external(
@@ -267,17 +292,25 @@ impl<E: SqlEngine> Writer<'_, E> {
                 command_id: command_id.to_owned(),
                 generation,
             })?;
-        if expires_at
-            .checked_sub(self.now())
-            .is_none_or(|lease| lease == 0 || lease > MAX_LEASE_MILLIS)
-        {
+        if !crate::external_work_core::lease_fits(self.now(), expires_at, MAX_LEASE_MILLIS) {
             return Err(refuse("external.lease_length"));
         }
         let _proof =
             outbox_ledger::record_dispatched(self.conn, command_id, generation, self.commit_seq)?;
-        self.conn.execute(
-            &format!("UPDATE \"{WORK}\" SET \"service\"=?1,\"request\"=?2,\"token\"=?3,\"expires_at\"=?4,\"responsible\"=?5,\"nonce\"=?6 WHERE \"command_id\"=?7 AND \"generation\"=?8"),
-            params![service, request, token, to_i64(expires_at, "claim expiry")?, responsible, nonce, head.command_id, to_i64(generation, "generation")?],
+        self.set_work(
+            &head,
+            Step::Claim,
+            &[
+                ("service", SqlValue::from(&service)),
+                ("request", SqlValue::from(&request)),
+                ("token", SqlValue::from(&token)),
+                (
+                    "expires_at",
+                    SqlValue::from(&to_i64(expires_at, "claim expiry")?),
+                ),
+                ("responsible", SqlValue::from(&responsible)),
+                ("nonce", SqlValue::from(&nonce)),
+            ],
         )
     }
 
@@ -291,7 +324,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                 commit_seq: self.commit_seq,
             },
         )?;
-        self.set_work(row, "closed", &SqlValue::from(&1_i64))
+        self.set_work(row, Step::Close, &[("closed", SqlValue::from(&1_i64))])
     }
 
     fn report_external(
@@ -307,7 +340,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                 OutboxLedgerRefusal::ClaimClosed,
             ));
         }
-        self.keep(row, "report", outcome, value)?;
+        self.set_work(row, Step::Report, &[("report", self.kept(outcome, value)?)])?;
         match outcome.settles() {
             Err(reason) => self.close(row, reason),
             Ok(ok) => {
@@ -338,8 +371,12 @@ impl<E: SqlEngine> Writer<'_, E> {
         crate::outbox_generations::write_result_and_run(
             self.conn, command_id, generation, outcome, false,
         )?;
-        self.consume_result(command_id, generation)?;
-        self.leave(command_id)
+        self.consume(&Consumption::Result {
+            command_id: command_id.to_owned(),
+            generation,
+        })?;
+        self.leave(command_id)?;
+        Ok(())
     }
 
     fn settle_external(
@@ -415,7 +452,8 @@ impl<E: SqlEngine> Writer<'_, E> {
             }
             Settlement::RequireCompensation => {
                 decide(ReconciliationDecision::RequireCompensation)?;
-                self.leave(command_id)
+                self.leave(command_id)?;
+                Ok(())
             }
             Settlement::Compensated { ok } => {
                 if outbox_ledger::load_active_ledger(self.conn, command_id)?
@@ -431,13 +469,7 @@ impl<E: SqlEngine> Writer<'_, E> {
             }
             Settlement::NotDispatched => {
                 decide(ReconciliationDecision::NotDispatched)?;
-                self.conn.execute(
-                    &format!(
-                        "UPDATE \"{OUTBOX}\" SET \"consumed_commit_seq\"=?1 WHERE \"command_id\"=?2"
-                    ),
-                    params![self.commit_seq_sql()?, command_id],
-                )?;
-                self.leave(command_id)
+                self.withdraw(command_id)
             }
         }
     }

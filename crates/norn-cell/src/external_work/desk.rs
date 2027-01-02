@@ -8,14 +8,14 @@ use serde::Serialize;
 use transparency_sha2::{Digest as _, Sha256};
 
 use super::{
-    ExternalChange, KeptReport, MAX_LEASE_MILLIS, ReportedOutcome, Settlement, WORK, WorkRow,
+    ExternalChange, KeptReport, MAX_LEASE_MILLIS, ReportedOutcome, Settlement, WorkRow,
     is_external, operation_text, record::bounded_report,
 };
 use crate::codec::canonical_json;
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
 use crate::host::SqliteCell;
-use crate::read::{HostReader, PendingCommand, to_i64, to_u64};
+use crate::read::{HostReader, PendingCommand, to_i64};
 use crate::store::{At, CommitOutcome, HostStore, MAIN_WORLD, SystemWrite};
 use crate::system::OUTBOX;
 
@@ -278,21 +278,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
         (connector, now, limit): (&str, u64, u64),
     ) -> Result<Vec<ExternalEntry>, CellError> {
         self.conn.read_snapshot(|| {
-            let limit = to_i64(limit, "external work limit")?;
-            let ids = self.conn.query(
-                &format!("SELECT w.\"command_id\",w.\"generation\" FROM \"{OUTBOX}\" o JOIN \"{WORK}\" w ON w.\"command_id\"=o.\"command_id\" AND w.\"generation\"=o.\"generation\" WHERE o.\"queue\"='parked' AND o.\"consumed_commit_seq\" IS NULL AND w.\"connector\"=?1 AND w.\"left_commit\" {left} ORDER BY o.\"position\" LIMIT ?2"),
-                params![connector, limit],
+            let rows = self.external_rows(
+                &format!("\"connector\"=?1 AND \"left_commit\" {left} AND (\"command_id\",\"generation\") IN (SELECT \"command_id\",\"generation\" FROM \"{OUTBOX}\" WHERE \"queue\"='parked' AND \"consumed_commit_seq\" IS NULL) ORDER BY \"position\" LIMIT ?2"),
+                params![connector, to_i64(limit, "external work limit")?],
             )?;
-            let mut entries = Vec::with_capacity(ids.len());
-            for values in ids {
-                let id = SqlRow(values);
-                let (command_id, generation) = (
-                    id.get::<String>(0)?,
-                    to_u64(id.get::<i64>(1)?, "generation")?,
-                );
-                let Some(row) = self.external_work(&command_id, generation)? else {
-                    continue;
-                };
+            let mut entries = Vec::with_capacity(rows.len());
+            for row in rows {
                 let attempts = self
                     .earlier_attempts(&row)?
                     .into_iter()
