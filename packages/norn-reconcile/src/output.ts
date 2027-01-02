@@ -483,8 +483,8 @@ export function matchesManagedResourceAttr(
   if (explicitKeys !== undefined && explicitKeys.length > 0) {
     for (const key of explicitKeys) {
       if (
-        key in persistedAttr &&
-        key in lookupResult &&
+        Object.hasOwn(persistedAttr, key) &&
+        Object.hasOwn(lookupResult, key) &&
         isNonEmptyIdentityValue(persistedAttr[key]) &&
         isNonEmptyIdentityValue(lookupResult[key]) &&
         deepEqual(persistedAttr[key], lookupResult[key])
@@ -497,6 +497,7 @@ export function matchesManagedResourceAttr(
 
   let comparedPrimary = false
   for (const key of DEFAULT_PRIMARY_IDENTITY_KEYS) {
+    if (!Object.hasOwn(persistedAttr, key) || !Object.hasOwn(lookupResult, key)) continue
     const a = persistedAttr[key]
     const b = lookupResult[key]
     if (isNonEmptyIdentityValue(a) && isNonEmptyIdentityValue(b)) {
@@ -505,8 +506,8 @@ export function matchesManagedResourceAttr(
     }
   }
   if (!comparedPrimary) {
-    const aName = persistedAttr.name
-    const bName = lookupResult.name
+    const aName = Object.hasOwn(persistedAttr, "name") ? persistedAttr.name : undefined
+    const bName = Object.hasOwn(lookupResult, "name") ? lookupResult.name : undefined
     if (typeof aName === "string" && aName.length > 0 && aName === bName) {
       return true
     }
@@ -547,26 +548,26 @@ function isPlainRecord(value: object): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
-function isResolvedWalk(value: unknown, ancestors: ReadonlySet<object>): boolean {
+function isResolvedWalk(value: unknown, visited: Set<object>): boolean {
   if (value === null || value === undefined || typeof value !== "object") return true
   if (isExpr(value)) return false
   if (isOpaqueLeaf(value)) return true
-  if (ancestors.has(value)) return true
+  if (visited.has(value)) return true
 
-  const next = new Set(ancestors)
-  next.add(value)
+  visited.add(value)
 
   if (Array.isArray(value)) {
-    for (const item of value) {
-      if (!isResolvedWalk(item, next)) return false
+    for (let i = 0; i < value.length; i += 1) {
+      if (!isResolvedWalk(value[i], visited)) return false
     }
     return true
   }
 
   if (!isPlainRecord(value)) return true
 
-  for (const item of Object.values(value)) {
-    if (!isResolvedWalk(item, next)) return false
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!isResolvedWalk(value[keys[i]!], visited)) return false
   }
   return true
 }
@@ -575,7 +576,11 @@ export function isResolved(value: unknown): boolean {
   return isResolvedWalk(value, new Set())
 }
 
-function collectUpstreamFromExpr(rawExpr: OutputExpr<unknown>, out: Set<FQN>): void {
+function collectUpstreamFromExpr(
+  rawExpr: OutputExpr<unknown>,
+  out: Set<FQN>,
+  visited: Set<object>,
+): void {
   const expr = unwrapOutputExpr(rawExpr)
   switch (expr.kind) {
     case "resource":
@@ -589,23 +594,23 @@ function collectUpstreamFromExpr(rawExpr: OutputExpr<unknown>, out: Set<FQN>): v
     case "prop":
     case "apply":
     case "flatMap":
-      collectUpstreamFromExpr(expr.base, out)
+      collectUpstreamFromExpr(expr.base, out, visited)
       return
     case "all":
       for (const item of expr.items) {
-        collectUpstreamFromExpr(item, out)
+        collectUpstreamFromExpr(item, out, visited)
       }
       return
     case "literal":
-      collectUpstreamWalk(expr.value, out, new Set())
+      collectUpstreamWalk(expr.value, out, visited)
       return
     case "effect":
       if (expr.base !== undefined) {
-        collectUpstreamFromExpr(expr.base, out)
+        collectUpstreamFromExpr(expr.base, out, visited)
       }
       return
     case "lookup":
-      collectUpstreamWalk(expr.query, out, new Set())
+      collectUpstreamWalk(expr.query, out, visited)
       return
     case "stackRef":
       return
@@ -615,29 +620,29 @@ function collectUpstreamFromExpr(rawExpr: OutputExpr<unknown>, out: Set<FQN>): v
 function collectUpstreamWalk(
   value: unknown,
   out: Set<FQN>,
-  ancestors: ReadonlySet<object>,
+  visited: Set<object>,
 ): void {
   if (value === null || value === undefined || typeof value !== "object") return
   if (isExpr(value)) {
-    collectUpstreamFromExpr(value, out)
+    collectUpstreamFromExpr(value, out, visited)
     return
   }
-  if (isOpaqueLeaf(value) || ancestors.has(value)) return
+  if (isOpaqueLeaf(value) || visited.has(value)) return
 
-  const next = new Set(ancestors)
-  next.add(value)
+  visited.add(value)
 
   if (Array.isArray(value)) {
-    for (const item of value) {
-      collectUpstreamWalk(item, out, next)
+    for (let i = 0; i < value.length; i += 1) {
+      collectUpstreamWalk(value[i], out, visited)
     }
     return
   }
 
   if (!isPlainRecord(value)) return
 
-  for (const item of Object.values(value)) {
-    collectUpstreamWalk(item, out, next)
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i += 1) {
+    collectUpstreamWalk(value[keys[i]!], out, visited)
   }
 }
 
@@ -647,7 +652,11 @@ export function collectUpstream(value: unknown): ReadonlySet<FQN> {
   return out
 }
 
-function collectRefsFromExpr(rawExpr: OutputExpr<unknown>, out: RefExpr<unknown>[]): void {
+function collectRefsFromExpr(
+  rawExpr: OutputExpr<unknown>,
+  out: RefExpr<unknown>[],
+  visited: Set<object>,
+): void {
   const expr = unwrapOutputExpr(rawExpr)
   switch (expr.kind) {
     case "ref":
@@ -656,23 +665,23 @@ function collectRefsFromExpr(rawExpr: OutputExpr<unknown>, out: RefExpr<unknown>
     case "prop":
     case "apply":
     case "flatMap":
-      collectRefsFromExpr(expr.base, out)
+      collectRefsFromExpr(expr.base, out, visited)
       return
     case "all":
       for (const item of expr.items) {
-        collectRefsFromExpr(item, out)
+        collectRefsFromExpr(item, out, visited)
       }
       return
     case "literal":
-      collectRefsWalk(expr.value, out, new Set())
+      collectRefsWalk(expr.value, out, visited)
       return
     case "effect":
       if (expr.base !== undefined) {
-        collectRefsFromExpr(expr.base, out)
+        collectRefsFromExpr(expr.base, out, visited)
       }
       return
     case "lookup":
-      collectRefsWalk(expr.query, out, new Set())
+      collectRefsWalk(expr.query, out, visited)
       return
     case "resource":
     case "stackRef":
@@ -683,22 +692,26 @@ function collectRefsFromExpr(rawExpr: OutputExpr<unknown>, out: RefExpr<unknown>
 function collectRefsWalk(
   value: unknown,
   out: RefExpr<unknown>[],
-  ancestors: ReadonlySet<object>,
+  visited: Set<object>,
 ): void {
   if (value === null || value === undefined || typeof value !== "object") return
   if (isExpr(value)) {
-    collectRefsFromExpr(value, out)
+    collectRefsFromExpr(value, out, visited)
     return
   }
-  if (isOpaqueLeaf(value) || ancestors.has(value)) return
-  const next = new Set(ancestors)
-  next.add(value)
+  if (isOpaqueLeaf(value) || visited.has(value)) return
+  visited.add(value)
   if (Array.isArray(value)) {
-    for (const item of value) collectRefsWalk(item, out, next)
+    for (let i = 0; i < value.length; i += 1) {
+      collectRefsWalk(value[i], out, visited)
+    }
     return
   }
   if (!isPlainRecord(value)) return
-  for (const item of Object.values(value)) collectRefsWalk(item, out, next)
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i += 1) {
+    collectRefsWalk(value[keys[i]!], out, visited)
+  }
 }
 
 export function collectRefs(value: unknown): readonly RefExpr<unknown>[] {
@@ -711,6 +724,10 @@ export function rebindSameStackRefs<T>(
   value: T,
   shouldBind: (ref: RefExpr<unknown>) => boolean,
 ): T {
+  const ancestors = new Set<object>()
+  const memo = new Map<object, unknown>()
+  const state = { sawCycle: false }
+
   const walkExpr = (rawExpr: OutputExpr<unknown>): OutputExpr<unknown> => {
     const expr = unwrapOutputExpr(rawExpr)
     switch (expr.kind) {
@@ -725,33 +742,58 @@ export function rebindSameStackRefs<T>(
       case "all":
         return { ...expr, items: expr.items.map(walkExpr) }
       case "literal":
-        return { ...expr, value: walk(expr.value, new Set()) }
+        return { ...expr, value: walk(expr.value) }
       case "effect":
         return expr.base !== undefined ? { ...expr, base: walkExpr(expr.base) } : expr
       case "lookup":
-        return { ...expr, query: walk(expr.query, new Set()) }
+        return { ...expr, query: walk(expr.query) }
       case "resource":
       case "stackRef":
         return expr
     }
   }
 
-  const walk = (v: unknown, ancestors: ReadonlySet<object>): unknown => {
+  const walk = (v: unknown): unknown => {
     if (v === null || v === undefined || typeof v !== "object") return v
     if (isExpr(v)) return walkExpr(v)
-    if (isOpaqueLeaf(v) || ancestors.has(v)) return v
-    const next = new Set(ancestors)
-    next.add(v)
-    if (Array.isArray(v)) return v.map((item) => walk(item, next))
-    if (!isPlainRecord(v)) return v
-    const out: Record<string, unknown> = {}
-    for (const [k, item] of Object.entries(v)) {
-      defineOwnProperty(out, k, walk(item, next))
+    if (isOpaqueLeaf(v)) return v
+    if (ancestors.has(v)) {
+      state.sawCycle = true
+      return v
     }
+    if (memo.has(v)) return memo.get(v)
+    if (Array.isArray(v)) {
+      const prevSawCycle = state.sawCycle
+      state.sawCycle = false
+      ancestors.add(v)
+      const out: unknown[] = []
+      for (let i = 0; i < v.length; i += 1) {
+        out.push(walk(v[i]))
+      }
+      ancestors.delete(v)
+      const subSawCycle = state.sawCycle
+      state.sawCycle = prevSawCycle || subSawCycle
+      if (!subSawCycle) memo.set(v, out)
+      return out
+    }
+    if (!isPlainRecord(v)) return v
+    const prevSawCycle = state.sawCycle
+    state.sawCycle = false
+    ancestors.add(v)
+    const out: Record<string, unknown> = {}
+    const keys = Object.keys(v)
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i]!
+      defineOwnProperty(out, k, walk(v[k]))
+    }
+    ancestors.delete(v)
+    const subSawCycle = state.sawCycle
+    state.sawCycle = prevSawCycle || subSawCycle
+    if (!subSawCycle) memo.set(v, out)
     return out
   }
 
-  return walk(value, new Set()) as T
+  return walk(value) as T
 }
 
 function extractDirectPath(
@@ -815,14 +857,15 @@ function collectReferencesWalk(
   value: unknown,
   path: readonly (string | number)[],
   out: RecordedRef[],
-  ancestors: ReadonlySet<object>,
-): void {
-  if (value === null || value === undefined || typeof value !== "object") return
+  ancestors: Set<object>,
+  resolvedClean: Set<object>,
+): boolean {
+  if (value === null || value === undefined || typeof value !== "object") return false
   if (isExpr(value)) {
     const direct = extractDirectPath(value)
     if (direct !== undefined) {
       out.push({ fqn: direct.fqn, attr: direct.attr, path, computed: false })
-      return
+      return true
     }
     const leaves: { readonly fqn: FQN; readonly attr: readonly string[] }[] = []
     collectComputedLeafRefs(value, leaves)
@@ -835,26 +878,38 @@ function collectReferencesWalk(
         out.push({ fqn, attr: [], path, computed: true })
       }
     }
-    return
+    return true
   }
-  if (isOpaqueLeaf(value) || ancestors.has(value)) return
-  const next = new Set(ancestors)
-  next.add(value)
+  if (isOpaqueLeaf(value)) return false
+  if (ancestors.has(value)) return true
+  if (resolvedClean.has(value)) return false
+  ancestors.add(value)
+  let hasExprOrCycle = false
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i += 1) {
-      collectReferencesWalk(value[i], [...path, i], out, next)
+      if (collectReferencesWalk(value[i], [...path, i], out, ancestors, resolvedClean)) {
+        hasExprOrCycle = true
+      }
     }
-    return
+  } else if (isPlainRecord(value)) {
+    const keys = Object.keys(value)
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!
+      if (collectReferencesWalk(value[key], [...path, key], out, ancestors, resolvedClean)) {
+        hasExprOrCycle = true
+      }
+    }
   }
-  if (!isPlainRecord(value)) return
-  for (const [key, item] of Object.entries(value)) {
-    collectReferencesWalk(item, [...path, key], out, next)
+  ancestors.delete(value)
+  if (!hasExprOrCycle) {
+    resolvedClean.add(value)
   }
+  return hasExprOrCycle
 }
 
 export function collectReferences(value: unknown): readonly RecordedRef[] {
   const out: RecordedRef[] = []
-  collectReferencesWalk(value, [], out, new Set())
+  collectReferencesWalk(value, [], out, new Set(), new Set())
   return out
 }
 
@@ -866,9 +921,10 @@ export function getIn(target: unknown, path: readonly (string | number)[]): unkn
     }
     if (Array.isArray(current)) {
       const idx = typeof segment === "number" ? segment : Number(segment)
-      current = current[idx]
+      current = Number.isInteger(idx) && idx >= 0 && idx < current.length ? current[idx] : undefined
     } else {
-      current = (current as Record<string, unknown>)[String(segment)]
+      const key = String(segment)
+      current = Object.hasOwn(current, key) ? (current as Record<string, unknown>)[key] : undefined
     }
   }
   return current
@@ -897,7 +953,8 @@ export function setIn<T>(
     }
   }
   const key = String(head)
-  defineOwnProperty(base, key, setIn(base[key], rest, value))
+  const prevChild = Object.hasOwn(base, key) ? base[key] : undefined
+  defineOwnProperty(base, key, setIn(prevChild, rest, value))
   return base as T
 }
 
@@ -939,7 +996,7 @@ function evalExpr(
           unwrapOutputExpr(base.value).kind === "resource"
         ) {
           const resBase = unwrapOutputExpr(base.value) as ResourceExpr<unknown>
-          if (resBase.stables !== undefined && expr.key in resBase.stables) {
+          if (resBase.stables !== undefined && Object.hasOwn(resBase.stables, expr.key)) {
             return { resolved: true, value: resBase.stables[expr.key] }
           }
         }
@@ -951,7 +1008,9 @@ function evalExpr(
       if (base.value !== null && typeof base.value === "object") {
         return {
           resolved: true,
-          value: (base.value as Record<string, unknown>)[expr.key],
+          value: Object.hasOwn(base.value, expr.key)
+            ? (base.value as Record<string, unknown>)[expr.key]
+            : undefined,
         }
       }
       return { resolved: true, value: undefined }
@@ -981,7 +1040,10 @@ function evalExpr(
         return evalExpr(next, outputs, strict)
       }
       const missingNested: FQN[] = []
-      const walked = walkEvaluate(next, outputs, strict, new Set(), missingNested)
+      const walked = walkEvaluate(next, outputs, strict, new Set(), new Map(), missingNested, {
+        sawCycle: false,
+        sawMissing: false,
+      })
       if (missingNested.length > 0 || !isResolved(walked)) {
         return { resolved: false, value: walked }
       }
@@ -1039,29 +1101,64 @@ function walkEvaluate(
   value: unknown,
   outputs: ReadonlyMap<FQN, unknown>,
   strict: boolean,
-  ancestors: ReadonlySet<object>,
+  ancestors: Set<object>,
+  memo: Map<object, unknown>,
   missing: FQN[],
+  state: { sawCycle: boolean; sawMissing: boolean },
 ): unknown {
   if (value === null || value === undefined || typeof value !== "object") return value
   if (isExpr(value)) {
     const res = evalExpr(value, outputs, strict)
-    if (!res.resolved && strict) {
-      recordMissingFromUnresolved(res.value, outputs, missing)
+    if (!res.resolved) {
+      state.sawMissing = true
+      if (strict) {
+        recordMissingFromUnresolved(res.value, outputs, missing)
+      }
     }
     return res.value
   }
   if (isOpaqueLeaf(value)) return value
-  if (ancestors.has(value)) return undefined
-  const next = new Set(ancestors)
-  next.add(value)
+  if (ancestors.has(value)) {
+    state.sawCycle = true
+    return undefined
+  }
+  if (memo.has(value)) return memo.get(value)
   if (Array.isArray(value)) {
-    return value.map((item) => walkEvaluate(item, outputs, strict, next, missing))
+    const prevCycle = state.sawCycle
+    const prevMissing = state.sawMissing
+    state.sawCycle = false
+    state.sawMissing = false
+    ancestors.add(value)
+    const out: unknown[] = []
+    for (let i = 0; i < value.length; i += 1) {
+      out.push(walkEvaluate(value[i], outputs, strict, ancestors, memo, missing, state))
+    }
+    ancestors.delete(value)
+    const subCycle = state.sawCycle
+    const subMissing = state.sawMissing
+    state.sawCycle = prevCycle || subCycle
+    state.sawMissing = prevMissing || subMissing
+    if (!subCycle && !subMissing) memo.set(value, out)
+    return out
   }
   if (!isPlainRecord(value)) return value
+  const prevCycle = state.sawCycle
+  const prevMissing = state.sawMissing
+  state.sawCycle = false
+  state.sawMissing = false
+  ancestors.add(value)
   const out: Record<string, unknown> = {}
-  for (const [k, item] of Object.entries(value)) {
-    defineOwnProperty(out, k, walkEvaluate(item, outputs, strict, next, missing))
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]!
+    defineOwnProperty(out, k, walkEvaluate(value[k], outputs, strict, ancestors, memo, missing, state))
   }
+  ancestors.delete(value)
+  const subCycle = state.sawCycle
+  const subMissing = state.sawMissing
+  state.sawCycle = prevCycle || subCycle
+  state.sawMissing = prevMissing || subMissing
+  if (!subCycle && !subMissing) memo.set(value, out)
   return out
 }
 
@@ -1070,7 +1167,10 @@ export function evaluateOutputs<T>(
   outputs: ReadonlyMap<FQN, unknown>,
 ): { readonly ok: true; readonly value: T } | { readonly ok: false; readonly missingFqn: FQN } {
   const missing: FQN[] = []
-  const evaluated = walkEvaluate(value, outputs, true, new Set(), missing)
+  const evaluated = walkEvaluate(value, outputs, true, new Set(), new Map(), missing, {
+    sawCycle: false,
+    sawMissing: false,
+  })
   if (missing.length > 0) {
     return { ok: false, missingFqn: missing[0] ?? "" }
   }
@@ -1081,10 +1181,17 @@ export function evaluateAvailable<T>(
   value: T,
   outputs: ReadonlyMap<FQN, unknown>,
 ): T {
-  return walkEvaluate(value, outputs, false, new Set(), []) as T
+  return walkEvaluate(value, outputs, false, new Set(), new Map(), [], {
+    sawCycle: false,
+    sawMissing: false,
+  }) as T
 }
 
 export function materializeStableRefs<T>(value: T): T {
+  const ancestors = new Set<object>()
+  const memo = new Map<object, unknown>()
+  const state = { sawCycle: false }
+
   const evalStableExpr = (
     rawExpr: OutputExpr<unknown>,
   ): { readonly ok: boolean; readonly value: unknown } => {
@@ -1103,14 +1210,14 @@ export function materializeStableRefs<T>(value: T): T {
         if (
           rawBase.kind === "resource" &&
           rawBase.stables !== undefined &&
-          expr.key in rawBase.stables
+          Object.hasOwn(rawBase.stables, expr.key)
         ) {
           return { ok: true, value: rawBase.stables[expr.key] }
         }
         const inner = evalStableExpr(rawBase)
         if (inner.ok && inner.value !== null && typeof inner.value === "object") {
           const rec = inner.value as Record<string, unknown>
-          if (expr.key in rec) {
+          if (Object.hasOwn(rec, expr.key)) {
             return { ok: true, value: rec[expr.key] }
           }
         }
@@ -1130,7 +1237,7 @@ export function materializeStableRefs<T>(value: T): T {
           if (isExpr(next)) {
             return evalStableExpr(next)
           }
-          const walked = walk(next, new Set())
+          const walked = walk(next)
           return isResolved(walked)
             ? { ok: true, value: walked }
             : { ok: false, value: walked }
@@ -1149,21 +1256,45 @@ export function materializeStableRefs<T>(value: T): T {
     }
   }
 
-  const walk = (v: unknown, ancestors: ReadonlySet<object>): unknown => {
+  const walk = (v: unknown): unknown => {
     if (v === null || v === undefined || typeof v !== "object") return v
     if (isExpr(v)) return evalStableExpr(v).value
     if (isOpaqueLeaf(v)) return v
-    if (ancestors.has(v)) return undefined
-    const next = new Set(ancestors)
-    next.add(v)
-    if (Array.isArray(v)) return v.map((item) => walk(item, next))
-    if (!isPlainRecord(v)) return v
-    const out: Record<string, unknown> = {}
-    for (const [k, item] of Object.entries(v)) {
-      defineOwnProperty(out, k, walk(item, next))
+    if (ancestors.has(v)) {
+      state.sawCycle = true
+      return undefined
     }
+    if (memo.has(v)) return memo.get(v)
+    if (Array.isArray(v)) {
+      const prevCycle = state.sawCycle
+      state.sawCycle = false
+      ancestors.add(v)
+      const out: unknown[] = []
+      for (let i = 0; i < v.length; i += 1) {
+        out.push(walk(v[i]))
+      }
+      ancestors.delete(v)
+      const subCycle = state.sawCycle
+      state.sawCycle = prevCycle || subCycle
+      if (!subCycle) memo.set(v, out)
+      return out
+    }
+    if (!isPlainRecord(v)) return v
+    const prevCycle = state.sawCycle
+    state.sawCycle = false
+    ancestors.add(v)
+    const out: Record<string, unknown> = {}
+    const keys = Object.keys(v)
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i]!
+      defineOwnProperty(out, k, walk(v[k]))
+    }
+    ancestors.delete(v)
+    const subCycle = state.sawCycle
+    state.sawCycle = prevCycle || subCycle
+    if (!subCycle) memo.set(v, out)
     return out
   }
 
-  return walk(value, new Set()) as T
+  return walk(value) as T
 }

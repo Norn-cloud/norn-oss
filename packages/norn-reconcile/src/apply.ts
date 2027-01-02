@@ -1,4 +1,4 @@
-import { Cause, Data, Deferred, Effect, Option } from "effect"
+import { Cause, Data, Deferred, Effect, Exit, Option } from "effect"
 import {
   deepEqual,
   hashInput,
@@ -64,6 +64,7 @@ import {
   type ReplacingResourceState,
   type ResourceState,
   type RunningActionState,
+  type StageStateRow,
   type UpdatedResourceState,
   type UpdatingResourceState,
 } from "./state.ts"
@@ -112,6 +113,10 @@ export interface ApplyResult {
   readonly stackOutput: unknown
   readonly statuses: Readonly<Record<FQN, ApplyResourceStatus>>
   readonly convergedRounds: number
+}
+
+function ownGet<V>(record: Readonly<Record<string, V>>, key: string): V | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined
 }
 
 function sanitizeResourceState<S extends ResourceState>(state: S): S {
@@ -199,26 +204,109 @@ export function applyPlan(
     const scope = { stack: plan.stack, stage: plan.stage }
     const retry = options.retry
 
-    const commitResource = (state: ResourceState) =>
-      stateStore.set({
-        ...scope,
-        fqn: state.fqn,
-        value: sanitizeResourceState(state),
-      })
+    const managedRows = new Map<FQN, StageStateRow>()
+    const mutatedManagedRows = new Map<FQN, StageStateRow | undefined>()
+    let managedRowsLoaded = false
+    let managedRowsLoadGate: Deferred.Deferred<void, StateStoreError> | undefined = undefined
 
-    const commitAction = (state: ActionState) =>
-      stateStore.set({
-        ...scope,
-        fqn: state.fqn,
-        value: { ...state, storedInOldForm: undefined },
-      })
+    const ensureManagedRowsLoaded: Effect.Effect<void, StateStoreError> = Effect.uninterruptibleMask(
+      (restore) =>
+        Effect.suspend(() => {
+          if (managedRowsLoaded) {
+            return Effect.void
+          }
+          if (managedRowsLoadGate !== undefined) {
+            return restore(Deferred.await(managedRowsLoadGate))
+          }
+          const gate = Deferred.makeUnsafe<void, StateStoreError>()
+          managedRowsLoadGate = gate
+          const load = Effect.gen(function* () {
+            const fqns = yield* stateStore.list(scope)
+            const rows = yield* Effect.forEach(
+              fqns,
+              (f) => stateStore.get({ ...scope, fqn: f }),
+              { concurrency: "unbounded" },
+            )
+            for (const row of rows) {
+              if (row !== undefined && !mutatedManagedRows.has(row.fqn)) {
+                managedRows.set(row.fqn, row)
+              }
+            }
+            for (const [fqn, latest] of mutatedManagedRows) {
+              if (latest === undefined) {
+                managedRows.delete(fqn)
+              } else {
+                managedRows.set(fqn, latest)
+              }
+            }
+            managedRowsLoaded = true
+          })
+          return restore(load).pipe(
+            Effect.onExit((exit) => {
+              if (managedRowsLoadGate === gate) {
+                managedRowsLoadGate = undefined
+              }
+              if (Exit.isSuccess(exit)) {
+                return Deferred.succeed(gate, undefined).pipe(Effect.asVoid)
+              }
+              return Deferred.failCause(gate, exit.cause).pipe(Effect.asVoid)
+            }),
+          )
+        }),
+    )
+
+    const commitResource = (state: ResourceState) => {
+      const sanitized = sanitizeResourceState(state)
+      return stateStore
+        .set({
+          ...scope,
+          fqn: state.fqn,
+          value: sanitized,
+        })
+        .pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              managedRows.set(state.fqn, sanitized)
+              mutatedManagedRows.set(state.fqn, sanitized)
+            }),
+          ),
+        )
+    }
+
+    const commitAction = (state: ActionState) => {
+      const clean: ActionState = { ...state, storedInOldForm: undefined }
+      return stateStore
+        .set({
+          ...scope,
+          fqn: state.fqn,
+          value: clean,
+        })
+        .pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              managedRows.set(state.fqn, clean)
+              mutatedManagedRows.set(state.fqn, clean)
+            }),
+          ),
+        )
+    }
+
+    const deleteRow = (fqn: FQN) =>
+      stateStore.delete({ ...scope, fqn }).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            managedRows.delete(fqn)
+            mutatedManagedRows.set(fqn, undefined)
+          }),
+        ),
+      )
 
     if (plan.renameMigrations.length > 0) {
       const migrationTargets = new Set<FQN>(plan.renameMigrations.map((m) => m.fqn))
       yield* Effect.forEach(
         plan.renameMigrations,
         (migration) => commitResource(migration.state),
-        { concurrency: "unbounded" },
+        { concurrency: 1 },
       )
       const toDeleteFormers = new Set<FQN>()
       for (const migration of plan.renameMigrations) {
@@ -230,7 +318,7 @@ export function applyPlan(
       }
       yield* Effect.forEach(
         [...toDeleteFormers],
-        (formerFqn) => stateStore.delete({ ...scope, fqn: formerFqn }),
+        (formerFqn) => deleteRow(formerFqn),
         { concurrency: "unbounded" },
       )
     }
@@ -254,7 +342,7 @@ export function applyPlan(
 
     for (const fqn of allNodeFqns) {
       const deps = new Set<FQN>()
-      const resNode = plan.resources[fqn]
+      const resNode = ownGet(plan.resources, fqn)
       if (resNode !== undefined) {
         const scc = plan.cycles.get(fqn)
         for (const up of collectUpstream(resNode.props)) {
@@ -270,7 +358,7 @@ export function applyPlan(
           }
         }
       }
-      const actNode = plan.actions[fqn]
+      const actNode = ownGet(plan.actions, fqn)
       if (actNode !== undefined) {
         for (const up of collectUpstream(actNode.input)) {
           if (up !== fqn && readyMap.has(up)) {
@@ -583,7 +671,7 @@ export function applyPlan(
         case "prop":
           return evalApplyExpr(ownerFqn, expr.base).pipe(
             Effect.map((base) =>
-              base !== null && typeof base === "object"
+              base !== null && typeof base === "object" && Object.hasOwn(base, expr.key)
                 ? (base as Record<string, unknown>)[expr.key]
                 : undefined,
             ),
@@ -652,14 +740,9 @@ export function applyPlan(
               provider.type,
               ...(regOpt.value.aliases ?? []),
             ])
-            const fqns = yield* stateStore.list(scope)
-            const rows = yield* Effect.forEach(
-              fqns,
-              (f) => stateStore.get({ ...scope, fqn: f }),
-              { concurrency: "unbounded" },
-            )
-            for (const row of rows) {
-              if (row === undefined || !isResourceState(row)) continue
+            yield* ensureManagedRowsLoaded
+            for (const row of managedRows.values()) {
+              if (!isResourceState(row)) continue
               for (const candidate of collectResourceAttrsAcrossChain(row)) {
                 if (!matchingTypes.has(candidate.resourceType)) continue
                 if (matchesManagedResourceAttr(candidate.attr, found, expr.identityKeys)) {
@@ -680,16 +763,19 @@ export function applyPlan(
       }
     }
 
-    const evaluateForApply = <T>(
+    const evaluateForApplyWalk = (
       ownerFqn: FQN | undefined,
-      value: T,
-      ancestors: ReadonlySet<object> = new Set(),
-    ): Effect.Effect<T, unknown> => {
+      value: unknown,
+      ancestors: Set<object>,
+      cleanMemo: Map<object, unknown>,
+      state: { hasExprOrCycle: boolean },
+    ): Effect.Effect<unknown, unknown> => {
       if (value === null || value === undefined || typeof value !== "object") {
         return Effect.succeed(value)
       }
       if (isExpr(value)) {
-        return evalApplyExpr(ownerFqn, value) as Effect.Effect<T, unknown>
+        state.hasExprOrCycle = true
+        return evalApplyExpr(ownerFqn, value)
       }
       if (
         value instanceof Date ||
@@ -701,29 +787,131 @@ export function applyPlan(
         return Effect.succeed(value)
       }
       if (ancestors.has(value)) {
-        return Effect.succeed(undefined as T)
+        state.hasExprOrCycle = true
+        return Effect.succeed(undefined)
       }
-      const nextAncestors = new Set(ancestors)
-      nextAncestors.add(value)
+      if (cleanMemo.has(value)) {
+        return Effect.succeed(cleanMemo.get(value))
+      }
       if (Array.isArray(value)) {
-        return Effect.forEach(value, (item) =>
-          evaluateForApply(ownerFqn, item, nextAncestors),
-        ) as Effect.Effect<T, unknown>
+        return Effect.suspend(() => {
+          const prevFlag = state.hasExprOrCycle
+          state.hasExprOrCycle = false
+          ancestors.add(value)
+          return Effect.gen(function* () {
+            const out: unknown[] = []
+            for (let i = 0; i < value.length; i += 1) {
+              out.push(yield* evaluateForApplyWalk(ownerFqn, value[i], ancestors, cleanMemo, state))
+            }
+            const subFlag = state.hasExprOrCycle
+            state.hasExprOrCycle = prevFlag || subFlag
+            if (!subFlag) {
+              cleanMemo.set(value, out)
+            }
+            return out
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                ancestors.delete(value)
+              }),
+            ),
+          )
+        })
       }
-      return Effect.gen(function* () {
-        const out: Record<string, unknown> = {}
-        for (const [k, item] of Object.entries(value)) {
-          const resolved = yield* evaluateForApply(ownerFqn, item, nextAncestors)
-          Object.defineProperty(out, k, {
-            value: resolved,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          })
-        }
-        return out as T
+      return Effect.suspend(() => {
+        const prevFlag = state.hasExprOrCycle
+        state.hasExprOrCycle = false
+        ancestors.add(value)
+        return Effect.gen(function* () {
+          const out: Record<string, unknown> = {}
+          const keys = Object.keys(value)
+          const rec = value as Record<string, unknown>
+          for (let i = 0; i < keys.length; i += 1) {
+            const k = keys[i]!
+            const resolved = yield* evaluateForApplyWalk(
+              ownerFqn,
+              rec[k],
+              ancestors,
+              cleanMemo,
+              state,
+            )
+            Object.defineProperty(out, k, {
+              value: resolved,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            })
+          }
+          const subFlag = state.hasExprOrCycle
+          state.hasExprOrCycle = prevFlag || subFlag
+          if (!subFlag) {
+            cleanMemo.set(value, out)
+          }
+          return out
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              ancestors.delete(value)
+            }),
+          ),
+        )
       })
     }
+
+    const isAcyclicResolvedWalk = (
+      value: unknown,
+      ancestors: Set<object>,
+      clean: Set<object>,
+    ): boolean => {
+      if (value === null || value === undefined || typeof value !== "object") return true
+      if (isExpr(value)) return false
+      if (
+        value instanceof Date ||
+        value instanceof Uint8Array ||
+        (Object.getPrototypeOf(value) !== Object.prototype &&
+          Object.getPrototypeOf(value) !== null &&
+          !Array.isArray(value))
+      ) {
+        return true
+      }
+      if (ancestors.has(value)) return false
+      if (clean.has(value)) return true
+      ancestors.add(value)
+      let ok = true
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+          if (!isAcyclicResolvedWalk(value[i], ancestors, clean)) {
+            ok = false
+            break
+          }
+        }
+      } else {
+        const keys = Object.keys(value)
+        const rec = value as Record<string, unknown>
+        for (let i = 0; i < keys.length; i += 1) {
+          if (!isAcyclicResolvedWalk(rec[keys[i]!], ancestors, clean)) {
+            ok = false
+            break
+          }
+        }
+      }
+      ancestors.delete(value)
+      if (ok) clean.add(value)
+      return ok
+    }
+
+    const evaluateForApply = <T>(
+      ownerFqn: FQN | undefined,
+      value: T,
+    ): Effect.Effect<T, unknown> =>
+      Effect.suspend(() => {
+        if (isAcyclicResolvedWalk(value, new Set(), new Set())) {
+          return Effect.succeed(value)
+        }
+        return evaluateForApplyWalk(ownerFqn, value, new Set(), new Map(), {
+          hasExprOrCycle: false,
+        })
+      }) as Effect.Effect<T, unknown>
 
     const evalBindingsForApply = (
       ownerFqn: FQN | undefined,
@@ -1071,21 +1259,7 @@ export function applyPlan(
           node.adopting === true ||
           (state.status === "updating" && state.adopting === true)
 
-        if (state.status === "replaced") {
-          const checkpoint: ReplacedResourceState = {
-            ...state,
-            resourceType: node.resourceType,
-            providerVersion: node.provider.version ?? state.providerVersion,
-            downstream: node.downstream,
-            props: news,
-            bindings: bindingOutputs,
-            removalPolicy: node.removalPolicy,
-            adoptionBlocked: node.adoptionBlocked,
-            providerMode: node.providerMode,
-            refs: node.refs,
-          }
-          yield* commitResource(checkpoint)
-        } else {
+        if (state.status !== "replaced") {
           const baseline =
             state.status === "updating"
               ? state.old
@@ -1198,8 +1372,21 @@ export function applyPlan(
         const scc = plan.cycles.get(fqn)
 
         if (node.state.status === "replaced" && node.restart !== true) {
-          if (node.state.removalPolicy !== node.removalPolicy) {
-            yield* commitResource({ ...node.state, removalPolicy: node.removalPolicy })
+          const metadataChanged =
+            node.state.removalPolicy !== node.removalPolicy ||
+            node.state.resourceType !== node.resourceType ||
+            !sameStringSet(node.state.downstream, node.downstream) ||
+            !deepEqual(node.state.refs, node.refs) ||
+            node.state.storedInOldForm === true
+          if (metadataChanged) {
+            yield* commitResource({
+              ...node.state,
+              resourceType: node.resourceType,
+              removalPolicy: node.removalPolicy,
+              downstream: node.downstream,
+              refs: node.refs,
+              providerVersion: node.provider.version ?? node.state.providerVersion,
+            })
           }
           tracker.set(fqn, {
             props: node.state.props,
@@ -1513,6 +1700,12 @@ export function applyPlan(
           node.state?.status === "ran" &&
           node.state.inputHash === digest
         ) {
+          if (
+            !sameStringSet(node.state.downstream, node.downstream) ||
+            node.state.storedInOldForm === true
+          ) {
+            yield* commitAction({ ...node.state, downstream: node.downstream })
+          }
           actionTracker.set(fqn, {
             inputHash: digest,
             output: node.state.output,
@@ -1584,8 +1777,8 @@ export function applyPlan(
     yield* Effect.forEach(
       allNodeFqns,
       (fqn) => {
-        const resNode = plan.resources[fqn]
-        const actNode = plan.actions[fqn]
+        const resNode = ownGet(plan.resources, fqn)
+        const actNode = ownGet(plan.actions, fqn)
         const resourceType = resNode?.resourceType ?? actNode?.actionType ?? "unknown"
         const effect =
           resNode !== undefined
@@ -1628,7 +1821,7 @@ export function applyPlan(
     if (actionDeletionList.length > 0) {
       yield* Effect.forEach(
         actionDeletionList,
-        (del) => stateStore.delete({ ...scope, fqn: del.fqn }),
+        (del) => deleteRow(del.fqn),
         { concurrency: "unbounded" },
       )
     }
@@ -1838,7 +2031,7 @@ export function applyPlan(
                 resourceType: del.resourceType,
                 status: "orphaning",
               })
-              yield* stateStore.delete({ ...scope, fqn: del.fqn })
+              yield* deleteRow(del.fqn)
               pendingDeletes.delete(del.fqn)
               terminalStatuses.set(del.fqn, "orphaned")
               yield* emitEvent({
@@ -1926,7 +2119,7 @@ export function applyPlan(
               )
             }
 
-            yield* stateStore.delete({ ...scope, fqn: del.fqn })
+            yield* deleteRow(del.fqn)
             pendingDeletes.delete(del.fqn)
             terminalStatuses.set(del.fqn, "deleted")
             yield* emitEvent({
@@ -2032,7 +2225,7 @@ export function applyPlan(
       const roundUpdatedFqns: FQN[] = []
 
       for (const fqn of Object.keys(plan.resources).sort()) {
-        const node = plan.resources[fqn]
+        const node = ownGet(plan.resources, fqn)
         if (node === undefined || node.action === "noop") continue
         const tracked = tracker.get(fqn)
         if (tracked === undefined) continue
@@ -2078,18 +2271,11 @@ export function applyPlan(
         }
 
         const currentRow = yield* stateStore.get({ ...scope, fqn })
-        if (
+        const isReplacedRow =
           currentRow !== undefined &&
           isResourceState(currentRow) &&
           currentRow.status === "replaced"
-        ) {
-          yield* commitResource({
-            ...currentRow,
-            props: nextProps,
-            bindings: nextBindings,
-            refs: node.refs,
-          })
-        } else {
+        if (!isReplacedRow) {
           const preConvergeCheckpoint: UpdatingResourceState = {
             kind: "resource",
             status: "updating",
@@ -2130,16 +2316,18 @@ export function applyPlan(
           retry,
         )
 
-        if (
-          currentRow !== undefined &&
-          isResourceState(currentRow) &&
-          currentRow.status === "replaced"
-        ) {
+        if (isReplacedRow) {
           yield* commitResource({
             ...currentRow,
+            resourceType: node.resourceType,
+            providerVersion: node.provider.version ?? currentRow.providerVersion,
+            downstream: node.downstream,
             props: nextProps,
             bindings: nextBindings,
             attr: reconciled,
+            removalPolicy: node.removalPolicy,
+            adoptionBlocked: node.adoptionBlocked,
+            providerMode: node.providerMode,
             refs: node.refs,
           })
         } else {
@@ -2178,7 +2366,7 @@ export function applyPlan(
       }
 
       for (const fqn of Object.keys(plan.actions).sort()) {
-        const act = plan.actions[fqn]
+        const act = ownGet(plan.actions, fqn)
         if (act === undefined || act.action !== "run") continue
         const tracked = actionTracker.get(fqn)
         if (tracked === undefined) continue
@@ -2257,11 +2445,11 @@ export function applyPlan(
       yield* stateStore.setOutput({ ...scope, value: stackOutput })
     }
 
-    const outputsRecord: Record<FQN, unknown> = {}
+    const outputsRecord: Record<FQN, unknown> = Object.create(null)
     for (const [k, v] of outputsMap) {
       outputsRecord[k] = v
     }
-    const statusesRecord: Record<FQN, ApplyResourceStatus> = {}
+    const statusesRecord: Record<FQN, ApplyResourceStatus> = Object.create(null)
     for (const [k, v] of terminalStatuses) {
       statusesRecord[k] = v
     }

@@ -37,7 +37,13 @@ export function unownedUnlessPrevious<A extends Record<string, unknown>>(
   previous: Record<string, unknown> | undefined,
   key: keyof A & string,
 ): A | UnownedValue<A> {
-  if (previous !== undefined && previous[key] !== undefined && previous[key] === attrs[key]) {
+  if (
+    previous !== undefined &&
+    Object.hasOwn(previous, key) &&
+    Object.hasOwn(attrs, key) &&
+    previous[key] !== undefined &&
+    previous[key] === attrs[key]
+  ) {
     return attrs
   }
   return Unowned(attrs)
@@ -146,16 +152,29 @@ export function resolveFormerFqns(
   return out
 }
 
+function defineOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 export function omitRenamePolicy<T extends Record<string, unknown>>(
   props: T,
 ): Omit<T, typeof RENAME_POLICY_KEY> {
-  if (!(RENAME_POLICY_KEY in props)) {
+  if (!Object.hasOwn(props, RENAME_POLICY_KEY)) {
     return props
   }
   const next: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(props)) {
     if (key === RENAME_POLICY_KEY) continue
-    next[key] = value
+    defineOwnProperty(next, key, value)
   }
   return next as Omit<T, typeof RENAME_POLICY_KEY>
 }

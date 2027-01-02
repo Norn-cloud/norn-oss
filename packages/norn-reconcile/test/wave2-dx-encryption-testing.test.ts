@@ -1332,9 +1332,11 @@ describe("Wave 2 review hardening: AAD binding, rotation, bounds, concurrency, c
       iterations: envA.iterations,
     }
     const rowCtxA = rowEncryptionContext({ ...prodScope, fqn: "dbA" })
-    expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(tamperedKeyId, rowCtxA))))
-    expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(removedKeyId, rowCtxA))))
-    expect(await Effect.runPromise(enc.decrypt(envA, rowCtxA))).toBe("secret-A")
+    const rowSecretCtxA = { ...rowCtxA, key: "props.secret" }
+    expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(envA, rowCtxA))))
+    expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(tamperedKeyId, rowSecretCtxA))))
+    expectEncryptionFailure(await Effect.runPromise(Effect.exit(enc.decrypt(removedKeyId, rowSecretCtxA))))
+    expect(await Effect.runPromise(enc.decrypt(envA, rowSecretCtxA))).toBe("secret-A")
 
     await Effect.runPromise(
       store.setOutput({

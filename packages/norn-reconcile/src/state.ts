@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Layer, Random, Ref } from "effect"
+import { Context, Data, Effect, Layer, Random } from "effect"
 import type { BindingEntry } from "./diff.ts"
 import type { FQN, NamespaceNode } from "./fqn.ts"
 import type { PersistedRefs } from "./output.ts"
@@ -372,51 +372,38 @@ function scopeKey(scope: StateScope): string {
   return `${scope.stack}\0${scope.stage}`
 }
 
-export const makeInMemoryStateStore: Effect.Effect<InMemoryStateHandle> = Effect.gen(function* () {
-  const bucketsRef = yield* Ref.make(new Map<string, InMemoryBucket>())
+export const makeInMemoryStateStore: Effect.Effect<InMemoryStateHandle> = Effect.sync(() => {
+  const buckets = new Map<string, InMemoryBucket>()
 
   const getBucket = (
-    map: Map<string, InMemoryBucket>,
     scope: StateScope,
     create: boolean,
   ): InMemoryBucket | undefined => {
     const key = scopeKey(scope)
-    let bucket = map.get(key)
+    let bucket = buckets.get(key)
     if (bucket === undefined && create) {
       bucket = { rows: new Map(), output: undefined, hasOutput: false }
-      map.set(key, bucket)
+      buckets.set(key, bucket)
     }
     return bucket
   }
 
   const store: StateStoreShape = {
     list: (scope) =>
-      Ref.get(bucketsRef).pipe(
-        Effect.map((map) => {
-          const bucket = getBucket(map, scope, false)
-          return bucket === undefined ? [] : [...bucket.rows.keys()].sort()
-        }),
-      ),
+      Effect.sync(() => {
+        const bucket = getBucket(scope, false)
+        return bucket === undefined ? [] : [...bucket.rows.keys()].sort()
+      }),
 
     get: ({ stack, stage, fqn }) =>
-      Ref.get(bucketsRef).pipe(
-        Effect.map((map) => getBucket(map, { stack, stage }, false)?.rows.get(fqn)),
-      ),
+      Effect.sync(() => getBucket({ stack, stage }, false)?.rows.get(fqn)),
 
     set: ({ stack, stage, fqn, value }) =>
       assertWritable(`set(${fqn})`).pipe(
         Effect.flatMap(() =>
-          Ref.update(bucketsRef, (map) => {
-            const nextMap = new Map(map)
-            const prev = getBucket(nextMap, { stack, stage }, false)
-            const nextRows = new Map(prev?.rows ?? [])
-            nextRows.set(fqn, value)
-            nextMap.set(scopeKey({ stack, stage }), {
-              rows: nextRows,
-              output: prev?.output,
-              hasOutput: prev?.hasOutput ?? false,
-            })
-            return nextMap
+          Effect.sync(() => {
+            const bucket = getBucket({ stack, stage }, true)!
+            bucket.rows.set(fqn, value)
           }),
         ),
       ),
@@ -424,58 +411,38 @@ export const makeInMemoryStateStore: Effect.Effect<InMemoryStateHandle> = Effect
     delete: ({ stack, stage, fqn }) =>
       assertWritable(`delete(${fqn})`).pipe(
         Effect.flatMap(() =>
-          Ref.update(bucketsRef, (map) => {
-            const key = scopeKey({ stack, stage })
-            const prev = map.get(key)
-            if (prev === undefined) return map
-            const nextMap = new Map(map)
-            const nextRows = new Map(prev.rows)
-            nextRows.delete(fqn)
-            nextMap.set(key, {
-              rows: nextRows,
-              output: prev.output,
-              hasOutput: prev.hasOutput,
-            })
-            return nextMap
+          Effect.sync(() => {
+            getBucket({ stack, stage }, false)?.rows.delete(fqn)
           }),
         ),
       ),
 
     getReplacedResources: (scope) =>
-      Ref.get(bucketsRef).pipe(
-        Effect.map((map) => {
-          const bucket = getBucket(map, scope, false)
-          if (bucket === undefined) return []
-          const out: (ReplacingResourceState | ReplacedResourceState)[] = []
-          for (const row of bucket.rows.values()) {
-            if (
-              isResourceState(row) &&
-              (row.status === "replacing" || row.status === "replaced")
-            ) {
-              out.push(row)
-            }
+      Effect.sync(() => {
+        const bucket = getBucket(scope, false)
+        if (bucket === undefined) return []
+        const out: (ReplacingResourceState | ReplacedResourceState)[] = []
+        for (const row of bucket.rows.values()) {
+          if (
+            isResourceState(row) &&
+            (row.status === "replacing" || row.status === "replaced")
+          ) {
+            out.push(row)
           }
-          return out.sort((a, b) => (a.fqn < b.fqn ? -1 : a.fqn > b.fqn ? 1 : 0))
-        }),
-      ),
+        }
+        return out.sort((a, b) => (a.fqn < b.fqn ? -1 : a.fqn > b.fqn ? 1 : 0))
+      }),
 
     getOutput: (scope) =>
-      Ref.get(bucketsRef).pipe(
-        Effect.map((map) => getBucket(map, scope, false)?.output),
-      ),
+      Effect.sync(() => getBucket(scope, false)?.output),
 
     setOutput: ({ stack, stage, value }) =>
       assertWritable("setOutput").pipe(
         Effect.flatMap(() =>
-          Ref.update(bucketsRef, (map) => {
-            const nextMap = new Map(map)
-            const prev = getBucket(nextMap, { stack, stage }, false)
-            nextMap.set(scopeKey({ stack, stage }), {
-              rows: new Map(prev?.rows ?? []),
-              output: value,
-              hasOutput: true,
-            })
-            return nextMap
+          Effect.sync(() => {
+            const bucket = getBucket({ stack, stage }, true)!
+            bucket.output = value
+            bucket.hasOutput = true
           }),
         ),
       ),
@@ -483,21 +450,16 @@ export const makeInMemoryStateStore: Effect.Effect<InMemoryStateHandle> = Effect
     deleteStack: (scope) =>
       assertWritable("deleteStack").pipe(
         Effect.flatMap(() =>
-          Ref.update(bucketsRef, (map) => {
+          Effect.sync(() => {
             const key = scopeKey(scope)
-            const prev = map.get(key)
-            if (prev === undefined) return map
-            const nextMap = new Map(map)
+            const prev = buckets.get(key)
+            if (prev === undefined) return
             if (prev.rows.size === 0) {
-              nextMap.delete(key)
+              buckets.delete(key)
             } else {
-              nextMap.set(key, {
-                rows: new Map(prev.rows),
-                output: undefined,
-                hasOutput: false,
-              })
+              prev.output = undefined
+              prev.hasOutput = false
             }
-            return nextMap
           }),
         ),
       ),
@@ -507,23 +469,13 @@ export const makeInMemoryStateStore: Effect.Effect<InMemoryStateHandle> = Effect
     store,
     layer: Layer.succeed(StateStore, store),
     snapshot: (scope) =>
-      Ref.get(bucketsRef).pipe(
-        Effect.map((map) => new Map(getBucket(map, scope, false)?.rows ?? [])),
-      ),
+      Effect.sync(() => new Map(getBucket(scope, false)?.rows ?? [])),
     seed: (scope, rows) =>
-      Ref.update(bucketsRef, (map) => {
-        const nextMap = new Map(map)
-        const prev = getBucket(nextMap, scope, false)
-        const nextRows = new Map(prev?.rows ?? [])
+      Effect.sync(() => {
+        const bucket = getBucket(scope, true)!
         for (const row of rows) {
-          nextRows.set(row.fqn, row)
+          bucket.rows.set(row.fqn, row)
         }
-        nextMap.set(scopeKey(scope), {
-          rows: nextRows,
-          output: prev?.output,
-          hasOutput: prev?.hasOutput ?? false,
-        })
-        return nextMap
       }),
   }
 })

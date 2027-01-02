@@ -143,7 +143,9 @@ function isPlainObject(value: object): value is Record<string, unknown> {
 function stripWalk(
   value: unknown,
   mode: "unresolved" | "effects",
-  ancestors: ReadonlySet<object>,
+  ancestors: Set<object>,
+  memo: Map<object, unknown>,
+  state: { sawCycle: boolean },
 ): unknown {
   if (value === null || value === undefined) return value
   if (typeof value === "function" || typeof value === "symbol") return undefined
@@ -154,15 +156,27 @@ function stripWalk(
   if (isEffectOrLayerLike(value)) return undefined
   if (mode === "effects" && isExprLike(value)) return value
 
-  if (ancestors.has(value)) return undefined
-
-  const nextAncestors = new Set(ancestors)
-  nextAncestors.add(value)
+  if (ancestors.has(value)) {
+    state.sawCycle = true
+    return undefined
+  }
+  if (memo.has(value)) {
+    return memo.get(value)
+  }
 
   if (Array.isArray(value)) {
+    const prevSawCycle = state.sawCycle
+    state.sawCycle = false
+    ancestors.add(value)
     const out: unknown[] = []
-    for (const item of value) {
-      out.push(stripWalk(item, mode, nextAncestors))
+    for (let i = 0; i < value.length; i += 1) {
+      out.push(stripWalk(value[i], mode, ancestors, memo, state))
+    }
+    ancestors.delete(value)
+    const subSawCycle = state.sawCycle
+    state.sawCycle = prevSawCycle || subSawCycle
+    if (!subSawCycle) {
+      memo.set(value, out)
     }
     return out
   }
@@ -171,22 +185,33 @@ function stripWalk(
     return undefined
   }
 
+  const prevSawCycle = state.sawCycle
+  state.sawCycle = false
+  ancestors.add(value)
   const out: Record<string, unknown> = {}
-  for (const [key, item] of Object.entries(value)) {
-    const cleaned = stripWalk(item, mode, nextAncestors)
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!
+    const cleaned = stripWalk(value[key], mode, ancestors, memo, state)
     if (cleaned !== undefined) {
       defineOwnProperty(out, key, cleaned)
     }
+  }
+  ancestors.delete(value)
+  const subSawCycle = state.sawCycle
+  state.sawCycle = prevSawCycle || subSawCycle
+  if (!subSawCycle) {
+    memo.set(value, out)
   }
   return out
 }
 
 export function stripUnresolved<T>(value: T): T {
-  return stripWalk(value, "unresolved", new Set()) as T
+  return stripWalk(value, "unresolved", new Set(), new Map(), { sawCycle: false }) as T
 }
 
 export function stripEffects<T>(value: T): T {
-  return stripWalk(value, "effects", new Set()) as T
+  return stripWalk(value, "effects", new Set(), new Map(), { sawCycle: false }) as T
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -202,16 +227,31 @@ export interface CanonicalizeOptions {
   readonly stripNullish?: boolean | undefined
 }
 
+function isCanonicalOmitted(value: unknown, stripNullish: boolean): boolean {
+  return (
+    value === undefined ||
+    typeof value === "function" ||
+    typeof value === "symbol" ||
+    (stripNullish && value === null)
+  )
+}
+
 function canonicalWalk(
   value: unknown,
   stripNullish: boolean,
-  ancestors: ReadonlySet<object>,
+  ancestors: Set<object>,
+  memo: Map<object, unknown>,
+  state: { sawCycle: boolean },
 ): unknown {
-  if (value === undefined) return undefined
+  if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+    return undefined
+  }
   if (value === null) return stripNullish ? undefined : null
   if (typeof value === "bigint") return { __nornType: "bigint", value: value.toString() }
   if (typeof value === "number") {
     if (Number.isNaN(value)) return { __nornType: "number", value: "NaN" }
+    if (value === Number.POSITIVE_INFINITY) return { __nornType: "number", value: "Infinity" }
+    if (value === Number.NEGATIVE_INFINITY) return { __nornType: "number", value: "-Infinity" }
     if (Object.is(value, -0)) return 0
     return value
   }
@@ -220,7 +260,7 @@ function canonicalWalk(
   if (Redacted.isRedacted(value)) {
     return {
       __nornType: "redacted",
-      value: canonicalWalk(Redacted.value(value), stripNullish, ancestors),
+      value: canonicalWalk(Redacted.value(value), stripNullish, ancestors, memo, state),
     }
   }
   if (Duration.isDuration(value)) {
@@ -230,37 +270,68 @@ function canonicalWalk(
     }
   }
   if (value instanceof Date) {
-    return { __nornType: "date", iso: value.toISOString() }
+    return {
+      __nornType: "date",
+      iso: Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString(),
+    }
   }
   if (value instanceof Uint8Array) {
     return { __nornType: "bytes", base64: bytesToBase64(value) }
   }
 
-  if (ancestors.has(value)) return { __nornType: "cycle" }
-  const nextAncestors = new Set(ancestors)
-  nextAncestors.add(value)
-
-  if (Array.isArray(value)) {
-    return value.map((item) => {
-      const normalized = canonicalWalk(item, stripNullish, nextAncestors)
-      return normalized === undefined ? null : normalized
-    })
+  if (ancestors.has(value)) {
+    state.sawCycle = true
+    return { __nornType: "cycle" }
+  }
+  if (memo.has(value)) {
+    return memo.get(value)
   }
 
+  if (Array.isArray(value)) {
+    const prevSawCycle = state.sawCycle
+    state.sawCycle = false
+    ancestors.add(value)
+    const out: unknown[] = []
+    for (let i = 0; i < value.length; i += 1) {
+      const normalized = canonicalWalk(value[i], stripNullish, ancestors, memo, state)
+      out.push(normalized === undefined ? null : normalized)
+    }
+    ancestors.delete(value)
+    const subSawCycle = state.sawCycle
+    state.sawCycle = prevSawCycle || subSawCycle
+    if (!subSawCycle) {
+      memo.set(value, out)
+    }
+    return out
+  }
+
+  const prevSawCycle = state.sawCycle
+  state.sawCycle = false
+  ancestors.add(value)
   const keys = Object.keys(value).sort()
   const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    const raw = (value as Record<string, unknown>)[key]
-    const normalized = canonicalWalk(raw, stripNullish, nextAncestors)
+  const rec = value as Record<string, unknown>
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!
+    const normalized = canonicalWalk(rec[key], stripNullish, ancestors, memo, state)
     if (normalized !== undefined) {
       defineOwnProperty(out, key, normalized)
     }
   }
-  return out
+  ancestors.delete(value)
+  const subSawCycle = state.sawCycle
+  state.sawCycle = prevSawCycle || subSawCycle
+  const wrapped: unknown = Object.hasOwn(out, "__nornType")
+    ? { __nornType: "object", value: out }
+    : out
+  if (!subSawCycle) {
+    memo.set(value, wrapped)
+  }
+  return wrapped
 }
 
 export function canonicalize(value: unknown, options?: CanonicalizeOptions): unknown {
-  return canonicalWalk(value, options?.stripNullish === true, new Set())
+  return canonicalWalk(value, options?.stripNullish === true, new Set(), new Map(), { sawCycle: false })
 }
 
 export function canonicalString(value: unknown, options?: CanonicalizeOptions): string {
@@ -268,29 +339,268 @@ export function canonicalString(value: unknown, options?: CanonicalizeOptions): 
   return JSON.stringify(normalized) ?? "undefined"
 }
 
+function hasEqualPair(
+  equalPairs: Map<object, object | Set<object>>,
+  a: object,
+  b: object,
+): boolean {
+  const entry = equalPairs.get(a)
+  if (entry === undefined) return false
+  if (entry instanceof Set) return entry.has(b)
+  return entry === b
+}
+
+function recordEqualPair(
+  equalPairs: Map<object, object | Set<object>>,
+  a: object,
+  b: object,
+): void {
+  const entry = equalPairs.get(a)
+  if (entry === undefined) {
+    equalPairs.set(a, b)
+    return
+  }
+  if (entry === b) return
+  if (entry instanceof Set) {
+    entry.add(b)
+    return
+  }
+  equalPairs.set(a, new Set<object>([entry, b]))
+}
+
+function deepEqualWalk(
+  a: unknown,
+  b: unknown,
+  stripNullish: boolean,
+  ancestorsA: Set<object>,
+  ancestorsB: Set<object>,
+  equalPairs: Map<object, object | Set<object>>,
+  state: { sawCycle: boolean },
+): boolean {
+  const aOmitted = isCanonicalOmitted(a, stripNullish)
+  const bOmitted = isCanonicalOmitted(b, stripNullish)
+  if (aOmitted || bOmitted) {
+    return aOmitted && bOmitted
+  }
+
+  if (a === null || b === null) {
+    return a === b
+  }
+
+  const typeA = typeof a
+  const typeB = typeof b
+  if (typeA !== "object" || typeB !== "object") {
+    if (typeA !== typeB) return false
+    if (typeA === "number") {
+      if (a === b) return true
+      return Number.isNaN(a as number) && Number.isNaN(b as number)
+    }
+    return a === b
+  }
+
+  const objA = a as object
+  const objB = b as object
+
+  const protoA: unknown = Object.getPrototypeOf(objA)
+  const protoB: unknown = Object.getPrototypeOf(objB)
+  const bothPlain =
+    (protoA === Object.prototype || protoA === null) &&
+    (protoB === Object.prototype || protoB === null)
+
+  if (!bothPlain) {
+    const aRed = Redacted.isRedacted(objA)
+    const bRed = Redacted.isRedacted(objB)
+    if (aRed || bRed) {
+      if (!aRed || !bRed) return false
+      return deepEqualWalk(
+        Redacted.value(objA),
+        Redacted.value(objB),
+        stripNullish,
+        ancestorsA,
+        ancestorsB,
+        equalPairs,
+        state,
+      )
+    }
+
+    const aDur = Duration.isDuration(objA)
+    const bDur = Duration.isDuration(objB)
+    if (aDur || bDur) {
+      if (!aDur || !bDur) return false
+      if (objA === objB) return true
+      return Duration.equals(objA, objB)
+    }
+
+    const aDate = objA instanceof Date
+    const bDate = objB instanceof Date
+    if (aDate || bDate) {
+      if (!aDate || !bDate) return false
+      if (objA === objB) return true
+      const ta = objA.getTime()
+      const tb = objB.getTime()
+      return ta === tb || (Number.isNaN(ta) && Number.isNaN(tb))
+    }
+
+    const aBytes = objA instanceof Uint8Array
+    const bBytes = objB instanceof Uint8Array
+    if (aBytes || bBytes) {
+      if (!aBytes || !bBytes) return false
+      if (objA === objB) return true
+      if (objA.length !== objB.length) return false
+      for (let i = 0; i < objA.length; i += 1) {
+        if (objA[i] !== objB[i]) return false
+      }
+      return true
+    }
+  }
+
+  const aCyc = ancestorsA.has(objA)
+  const bCyc = ancestorsB.has(objB)
+  if (aCyc || bCyc) {
+    state.sawCycle = true
+    return aCyc && bCyc
+  }
+
+  if (hasEqualPair(equalPairs, objA, objB)) {
+    return true
+  }
+
+  const aArr = Array.isArray(objA)
+  const bArr = Array.isArray(objB)
+  if (aArr || bArr) {
+    if (!aArr || !bArr) return false
+    const arrA = objA as readonly unknown[]
+    const arrB = objB as readonly unknown[]
+    if (arrA.length !== arrB.length) return false
+    const prevSawCycle = state.sawCycle
+    state.sawCycle = false
+    ancestorsA.add(objA)
+    ancestorsB.add(objB)
+    let matched = true
+    for (let i = 0; i < arrA.length; i += 1) {
+      const ia = isCanonicalOmitted(arrA[i], stripNullish) ? null : arrA[i]
+      const ib = isCanonicalOmitted(arrB[i], stripNullish) ? null : arrB[i]
+      if (ia === null || ib === null) {
+        if (ia !== ib) {
+          matched = false
+          break
+        }
+      } else if (!deepEqualWalk(ia, ib, stripNullish, ancestorsA, ancestorsB, equalPairs, state)) {
+        matched = false
+        break
+      }
+    }
+    ancestorsA.delete(objA)
+    ancestorsB.delete(objB)
+    const subSawCycle = state.sawCycle
+    state.sawCycle = prevSawCycle || subSawCycle
+    if (matched && !subSawCycle) {
+      recordEqualPair(equalPairs, objA, objB)
+    }
+    return matched
+  }
+
+  const recA = objA as Record<string, unknown>
+  const recB = objB as Record<string, unknown>
+  const keysA = Object.keys(recA)
+  const keysB = Object.keys(recB)
+  const prevSawCycle = state.sawCycle
+  state.sawCycle = false
+  ancestorsA.add(objA)
+  ancestorsB.add(objB)
+  let matched = true
+  let countA = 0
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i]!
+    const valA = recA[key]
+    if (isCanonicalOmitted(valA, stripNullish)) continue
+    countA += 1
+    if (!Object.prototype.propertyIsEnumerable.call(recB, key)) {
+      matched = false
+      break
+    }
+    const valB = recB[key]
+    if (isCanonicalOmitted(valB, stripNullish)) {
+      matched = false
+      break
+    }
+    if (!deepEqualWalk(valA, valB, stripNullish, ancestorsA, ancestorsB, equalPairs, state)) {
+      matched = false
+      break
+    }
+  }
+  if (matched && !(countA === keysA.length && countA === keysB.length)) {
+    let countB = 0
+    for (let i = 0; i < keysB.length; i += 1) {
+      const key = keysB[i]!
+      if (!isCanonicalOmitted(recB[key], stripNullish)) {
+        countB += 1
+        if (countB > countA) {
+          matched = false
+          break
+        }
+      }
+    }
+    if (countB !== countA) {
+      matched = false
+    }
+  }
+  ancestorsA.delete(objA)
+  ancestorsB.delete(objB)
+  const subSawCycle = state.sawCycle
+  state.sawCycle = prevSawCycle || subSawCycle
+  if (matched && !subSawCycle) {
+    recordEqualPair(equalPairs, objA, objB)
+  }
+  return matched
+}
+
 export function deepEqual(
   a: unknown,
   b: unknown,
   options?: CanonicalizeOptions,
 ): boolean {
-  return canonicalString(a, options) === canonicalString(b, options)
+  if (Object.is(a, b)) return true
+  const stripNullish = options?.stripNullish === true
+  const aOmitted = isCanonicalOmitted(a, stripNullish)
+  const bOmitted = isCanonicalOmitted(b, stripNullish)
+  if (aOmitted || bOmitted) return aOmitted && bOmitted
+  if (a === null || b === null) return a === b
+  const typeA = typeof a
+  const typeB = typeof b
+  if (typeA !== "object" || typeB !== "object") {
+    if (typeA !== typeB) return false
+    if (typeA === "number") {
+      return a === b || (Number.isNaN(a as number) && Number.isNaN(b as number))
+    }
+    return a === b
+  }
+  return deepEqualWalk(
+    a,
+    b,
+    stripNullish,
+    new Set(),
+    new Set(),
+    new Map(),
+    { sawCycle: false },
+  )
 }
 
-function containsExprWalk(value: unknown, ancestors: ReadonlySet<object>): boolean {
+function containsExprWalk(value: unknown, visited: Set<object>): boolean {
   if (value === null || value === undefined || typeof value !== "object") return false
   if (isExprLike(value)) return true
-  if (isPreservedOpaque(value) || isEffectOrLayerLike(value) || ancestors.has(value)) return false
-  const next = new Set(ancestors)
-  next.add(value)
+  if (isPreservedOpaque(value) || isEffectOrLayerLike(value) || visited.has(value)) return false
+  visited.add(value)
   if (Array.isArray(value)) {
-    for (const item of value) {
-      if (containsExprWalk(item, next)) return true
+    for (let i = 0; i < value.length; i += 1) {
+      if (containsExprWalk(value[i], visited)) return true
     }
     return false
   }
   if (!isPlainObject(value)) return false
-  for (const item of Object.values(value)) {
-    if (containsExprWalk(item, next)) return true
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i += 1) {
+    if (containsExprWalk(value[keys[i]!], visited)) return true
   }
   return false
 }

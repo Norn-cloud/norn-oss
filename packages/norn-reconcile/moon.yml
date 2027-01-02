@@ -10,6 +10,7 @@ tasks:
     command: "bun scripts/ci/reconcile-tests.ts"
     inputs:
       - "group://typescript"
+      - "/tools/norn-ts/test/property.ts"
       - "/scripts/ci/reconcile-tests.ts"
       - "/scripts/ci/test-tiers.ts"
       - "$NORN_TEST_TIER"
@@ -20,5 +21,6 @@ tasks:
       - "/target/tests/reconcile-test.xml"
     deps:
       - "~:install"
+      - "authoring:install"
     options:
       runFromWorkspaceRoot: true

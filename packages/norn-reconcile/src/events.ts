@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer, Ref, Schema } from "effect"
+import { Cause, Context, Effect, Layer, Schema } from "effect"
 
 export const PlanPhaseSchema = Schema.Literals(["loading-state", "computing-plan"])
 export type PlanPhase = typeof PlanPhaseSchema.Type
@@ -104,14 +104,17 @@ export interface CollectingEventSink {
   readonly events: Effect.Effect<readonly ReconcileEvent[]>
 }
 
-export const makeCollectingEventSink: Effect.Effect<CollectingEventSink> = Effect.gen(function* () {
-  const ref = yield* Ref.make<readonly ReconcileEvent[]>([])
+export const makeCollectingEventSink: Effect.Effect<CollectingEventSink> = Effect.sync(() => {
+  const collected: ReconcileEvent[] = []
   const layer = Layer.succeed(EventSink, {
-    emit: (event) => Ref.update(ref, (prev) => [...prev, event]),
+    emit: (event) =>
+      Effect.sync(() => {
+        collected.push(event)
+      }),
   })
   return {
     layer,
-    events: Ref.get(ref),
+    events: Effect.sync(() => [...collected]),
   }
 })
 

@@ -491,7 +491,7 @@ export function createReconcilerActor(actorId: string): Effect.Effect<Reconciler
       Effect.gen(function* () {
         const st = yield* Ref.get(statusRef)
         if (fencing === undefined) {
-          if (st.lastEpoch > 0) {
+          if (st.lastToken !== undefined || st.lastEpoch > 0) {
             return yield* Effect.fail(
               new FencingMismatchError({
                 expectedEpoch: st.lastEpoch,
@@ -501,6 +501,33 @@ export function createReconcilerActor(actorId: string): Effect.Effect<Reconciler
             )
           }
           return
+        }
+        if (typeof fencing !== "object" || fencing === null) {
+          return yield* Effect.fail(
+            new FencingMismatchError({
+              expectedEpoch: Math.max(1, st.lastEpoch),
+              receivedEpoch: 0,
+              message: `Invalid fencing payload for actor '${actorId}'; expected an object with positive safe integer epoch and non-empty string token.`,
+            }),
+          )
+        }
+        if (!Number.isSafeInteger(fencing.epoch) || fencing.epoch < 1) {
+          return yield* Effect.fail(
+            new FencingMismatchError({
+              expectedEpoch: Math.max(1, st.lastEpoch),
+              receivedEpoch: fencing.epoch,
+              message: `Invalid fencing epoch ${String(fencing.epoch)} for actor '${actorId}'; epoch must be a positive safe integer.`,
+            }),
+          )
+        }
+        if (typeof fencing.token !== "string" || fencing.token.length === 0) {
+          return yield* Effect.fail(
+            new FencingMismatchError({
+              expectedEpoch: Math.max(1, st.lastEpoch),
+              receivedEpoch: fencing.epoch,
+              message: `Invalid fencing token for actor '${actorId}'; token must be a non-empty string.`,
+            }),
+          )
         }
         if (fencing.epoch < st.lastEpoch) {
           return yield* Effect.fail(

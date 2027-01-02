@@ -134,9 +134,9 @@ function patchFromRefs<T>(
       }
       continue
     }
-    const prevVal = getIn(delta.before, ref.attr)
+    const currentVal = getIn(current, ref.path)
     const nextVal = getIn(delta.after, ref.attr)
-    if (!deepEqual(prevVal, nextVal)) {
+    if (!deepEqual(currentVal, nextVal)) {
       current = setIn(current, ref.path, nextVal)
     }
   }
@@ -161,11 +161,14 @@ function resolvePersistedReferences(
     stalePaths,
   )
 
+  const bindingRefsMap = state.refs?.bindings
   const nextBindings = state.bindings.map((binding): BindingEntry => ({
     ...binding,
     data: patchFromRefs(
       binding.data,
-      state.refs?.bindings?.[binding.sid],
+      bindingRefsMap !== undefined && Object.hasOwn(bindingRefsMap, binding.sid)
+        ? bindingRefsMap[binding.sid]
+        : undefined,
       repairs,
       staleSources,
       stalePaths,
@@ -214,7 +217,7 @@ function runDrift(
 
     const allLoadedResources = new Map<FQN, CreatedResourceState | UpdatedResourceState>()
     const allLoadedProviders = new Map<FQN, AnyProviderService>()
-    const entries: Record<FQN, DriftEntry> = {}
+    const entries: Record<FQN, DriftEntry> = Object.create(null)
     const pending = new Map<FQN, PendingRepair>()
     const failures: Cause.Cause<unknown>[] = []
 
@@ -379,29 +382,65 @@ function runDrift(
 
     if (!dryRun && pending.size > 0) {
       const upstream = new Map<FQN, Set<FQN>>()
-      for (const fqn of pending.keys()) {
-        upstream.set(fqn, new Set())
+      const ensureUpstreamSet = (fqn: FQN): Set<FQN> => {
+        let set = upstream.get(fqn)
+        if (set === undefined) {
+          set = new Set<FQN>()
+          upstream.set(fqn, set)
+        }
+        return set
       }
-      for (const [fqn, item] of pending) {
-        for (const dep of item.state.downstream) {
-          if (pending.has(dep) && dep !== fqn) {
-            upstream.get(dep)?.add(fqn)
+      for (const [fqn, row] of allLoadedResources) {
+        ensureUpstreamSet(fqn)
+        for (const dep of row.downstream) {
+          if (dep !== fqn && allLoadedResources.has(dep)) {
+            ensureUpstreamSet(dep).add(fqn)
           }
         }
-      }
-
-      const cycleMembers = findCycleMembers(upstream)
-      for (const [node, deps] of upstream) {
-        if (!cycleMembers.has(node)) continue
-        for (const dep of deps) {
-          if (cycleMembers.has(dep)) {
-            deps.delete(dep)
+        for (const ref of [
+          ...(row.refs?.props ?? []),
+          ...Object.values(row.refs?.bindings ?? {}).flat(),
+        ]) {
+          if (ref.fqn !== fqn && allLoadedResources.has(ref.fqn)) {
+            ensureUpstreamSet(fqn).add(ref.fqn)
           }
         }
       }
 
       const repairs = new Map<FQN, RepairDelta>()
+      const repairVersion = new Map<FQN, number>()
+      const lastSeenRepairVersion = new Map<FQN, Map<FQN, number>>()
+      const latestState = new Map<FQN, CreatedResourceState | UpdatedResourceState>(allLoadedResources)
       const failedNodes = new Set<FQN>()
+
+      const recordRepair = (
+        fqn: FQN,
+        originalBefore: Record<string, unknown>,
+        freshAttr: Record<string, unknown>,
+      ): void => {
+        const prev = repairs.get(fqn)
+        const before = prev !== undefined ? prev.before : originalBefore
+        const changedSincePrev =
+          prev === undefined ? !deepEqual(before, freshAttr) : !deepEqual(prev.after, freshAttr)
+        repairs.set(fqn, { before, after: freshAttr })
+        if (changedSincePrev) {
+          repairVersion.set(fqn, (repairVersion.get(fqn) ?? 0) + 1)
+        }
+      }
+
+      const snapshotSeenVersions = (
+        fqn: FQN,
+        row: CreatedResourceState | UpdatedResourceState,
+      ): void => {
+        const seen = new Map<FQN, number>()
+        for (const ref of [
+          ...(row.refs?.props ?? []),
+          ...Object.values(row.refs?.bindings ?? {}).flat(),
+        ]) {
+          seen.set(ref.fqn, repairVersion.get(ref.fqn) ?? 0)
+        }
+        lastSeenRepairVersion.set(fqn, seen)
+      }
 
       const inDependencyOrder = (
         fqns: readonly FQN[],
@@ -409,6 +448,26 @@ function runDrift(
       ): Effect.Effect<void> =>
         Effect.gen(function* () {
           const subset = new Set(fqns)
+          const subUpstream = new Map<FQN, Set<FQN>>()
+          for (const fqn of subset) {
+            const filtered = new Set<FQN>()
+            for (const dep of upstream.get(fqn) ?? []) {
+              if (subset.has(dep) && dep !== fqn) {
+                filtered.add(dep)
+              }
+            }
+            subUpstream.set(fqn, filtered)
+          }
+          const subCycles = findCycleMembers(subUpstream)
+          for (const [node, deps] of subUpstream) {
+            if (!subCycles.has(node)) continue
+            for (const dep of deps) {
+              if (subCycles.has(dep)) {
+                deps.delete(dep)
+              }
+            }
+          }
+
           const done = new Map<FQN, Deferred.Deferred<boolean>>()
           for (const fqn of fqns) {
             done.set(fqn, yield* Deferred.make<boolean>())
@@ -418,7 +477,7 @@ function runDrift(
             [...fqns].sort(),
             (fqn) =>
               Effect.gen(function* () {
-                const deps = [...(upstream.get(fqn) ?? [])].filter((d) => subset.has(d))
+                const deps = [...(subUpstream.get(fqn) ?? [])]
                 const depOk = yield* Effect.forEach(
                   deps,
                   (d) => {
@@ -488,6 +547,7 @@ function runDrift(
       const recreateFqns = [...pending.values()]
         .filter((item) => item.live === undefined)
         .map((item) => item.fqn)
+      const recreatedSet = new Set<FQN>(recreateFqns)
       const rebindMap = new Map<FQN, { readonly attr: Record<string, unknown>; readonly props: unknown }>()
 
       if (recreateFqns.length > 0) {
@@ -496,6 +556,7 @@ function runDrift(
             const item = pending.get(fqn)
             if (item === undefined) return
             const old = item.state
+            snapshotSeenVersions(fqn, old)
             const resolved = yield* resolvePersistedReferences(old, repairs)
 
             yield* emitEvent({
@@ -532,7 +593,8 @@ function runDrift(
                 attr: freshAttr,
               }
               yield* stateStore.set({ ...scope, fqn, value: recreatedState })
-              repairs.set(fqn, { before: old.attr, after: freshAttr })
+              latestState.set(fqn, recreatedState)
+              recordRepair(fqn, old.attr, freshAttr)
               entries[fqn] = {
                 fqn,
                 resourceType: old.resourceType,
@@ -573,68 +635,115 @@ function runDrift(
                 refs: old.refs,
               }
               yield* stateStore.set({ ...scope, fqn, value: pendingRebindCheckpoint })
-              repairs.set(fqn, { before: old.attr, after: freshAttr })
+              recordRepair(fqn, old.attr, freshAttr)
               rebindMap.set(fqn, { attr: freshAttr, props: resolved.props })
             }
           }),
         )
       }
 
+      const processedPhase2b = new Set<FQN>()
+
       const enqueueImpactedConsumers = (): readonly FQN[] => {
         const added: FQN[] = []
-        const referencesChanged = (row: CreatedResourceState | UpdatedResourceState): boolean => {
-          const allRefs: RecordedRef[] = [
-            ...(row.refs?.props ?? []),
-            ...Object.values(row.refs?.bindings ?? {}).flat(),
-          ]
-          for (const ref of allRefs) {
+        const refListChanged = (
+          target: unknown,
+          refs: readonly RecordedRef[] | undefined,
+          seen: ReadonlyMap<FQN, number> | undefined,
+        ): boolean => {
+          if (refs === undefined || refs.length === 0) return false
+          for (const ref of refs) {
             const delta = repairs.get(ref.fqn)
             if (delta === undefined) continue
+            const currentVer = repairVersion.get(ref.fqn) ?? 0
+            const seenVer = seen?.get(ref.fqn) ?? 0
+            if (currentVer <= seenVer) continue
             if (ref.computed) {
               const prevVal = ref.attr.length > 0 ? getIn(delta.before, ref.attr) : delta.before
               const nextVal = ref.attr.length > 0 ? getIn(delta.after, ref.attr) : delta.after
               if (!deepEqual(prevVal, nextVal)) return true
-            } else if (!deepEqual(getIn(delta.before, ref.attr), getIn(delta.after, ref.attr))) {
-              return true
+            } else {
+              const currentVal = getIn(target, ref.path)
+              const nextVal = getIn(delta.after, ref.attr)
+              if (!deepEqual(currentVal, nextVal)) return true
+            }
+          }
+          return false
+        }
+
+        const referencesChanged = (
+          consumerFqn: FQN,
+          currentRow: CreatedResourceState | UpdatedResourceState,
+        ): boolean => {
+          const seen = lastSeenRepairVersion.get(consumerFqn)
+          if (refListChanged(currentRow.props, currentRow.refs?.props, seen)) {
+            return true
+          }
+          const bindingRefsMap = currentRow.refs?.bindings
+          if (bindingRefsMap !== undefined) {
+            for (const binding of currentRow.bindings) {
+              if (
+                Object.hasOwn(bindingRefsMap, binding.sid) &&
+                refListChanged(binding.data, bindingRefsMap[binding.sid], seen)
+              ) {
+                return true
+              }
             }
           }
           return false
         }
 
         for (const [consumerFqn, row] of allLoadedResources) {
-          if (pending.has(consumerFqn)) continue
-          if (!referencesChanged(row)) continue
+          if (failedNodes.has(consumerFqn)) continue
+          const currentRow = latestState.get(consumerFqn) ?? row
+          if (!referencesChanged(consumerFqn, currentRow)) continue
           const prov = allLoadedProviders.get(consumerFqn)
           if (prov === undefined) continue
-          const existingEntry = entries[consumerFqn]
-          pending.set(consumerFqn, {
-            fqn: consumerFqn,
-            state: row,
-            provider: prov,
-            live: existingEntry?.actual ?? row.attr,
-          })
-          const deps = upstream.get(consumerFqn) ?? new Set<FQN>()
-          for (const [upFqn, upItem] of pending) {
-            if (upFqn !== consumerFqn && upItem.state.downstream.includes(consumerFqn)) {
-              deps.add(upFqn)
-            }
+          const alreadyPending = pending.has(consumerFqn)
+          if (!alreadyPending) {
+            const existingEntry = Object.hasOwn(entries, consumerFqn)
+              ? entries[consumerFqn]
+              : undefined
+            pending.set(consumerFqn, {
+              fqn: consumerFqn,
+              state: currentRow,
+              provider: prov,
+              live: existingEntry?.actual ?? currentRow.attr,
+            })
+            added.push(consumerFqn)
+          } else if (
+            processedPhase2b.has(consumerFqn) ||
+            (recreatedSet.has(consumerFqn) && !rebindMap.has(consumerFqn))
+          ) {
+            pending.set(consumerFqn, {
+              fqn: consumerFqn,
+              state: currentRow,
+              provider: prov,
+              live: currentRow.attr,
+            })
+            processedPhase2b.delete(consumerFqn)
+            added.push(consumerFqn)
           }
-          upstream.set(consumerFqn, deps)
-          added.push(consumerFqn)
         }
         return added
       }
 
       enqueueImpactedConsumers()
 
-      const processedPhase2b = new Set<FQN>()
-      while (true) {
-        const phase2bFqns = [
-          ...[...pending.values()]
-            .filter((item) => item.live !== undefined && !processedPhase2b.has(item.fqn))
-            .map((item) => item.fqn),
-          ...[...rebindMap.keys()].filter((fqn) => !processedPhase2b.has(fqn)),
-        ]
+      const maxRepairRounds = Math.max(16, allLoadedResources.size * 2)
+      for (let round = 0; round < maxRepairRounds; round += 1) {
+        const phase2bSet = new Set<FQN>()
+        for (const item of pending.values()) {
+          if (item.live !== undefined && !processedPhase2b.has(item.fqn)) {
+            phase2bSet.add(item.fqn)
+          }
+        }
+        for (const fqn of rebindMap.keys()) {
+          if (!processedPhase2b.has(fqn)) {
+            phase2bSet.add(fqn)
+          }
+        }
+        const phase2bFqns = [...phase2bSet]
         if (phase2bFqns.length === 0) break
 
         for (const fqn of phase2bFqns) processedPhase2b.add(fqn)
@@ -645,6 +754,7 @@ function runDrift(
             if (item === undefined) return
             const old = item.state
             const rebind = rebindMap.get(fqn)
+            snapshotSeenVersions(fqn, old)
             const resolved = yield* resolvePersistedReferences(old, repairs)
             const currentLive = rebind !== undefined ? rebind.attr : item.live
 
@@ -672,6 +782,10 @@ function runDrift(
               options.retry,
             )
 
+            const wasRecreated =
+              rebind !== undefined ||
+              (Object.hasOwn(entries, fqn) && entries[fqn]?.action === "recreated")
+
             const nextRow: CreatedResourceState | UpdatedResourceState =
               rebind !== undefined
                 ? {
@@ -692,14 +806,17 @@ function runDrift(
                   }
 
             yield* stateStore.set({ ...scope, fqn, value: nextRow })
-            repairs.set(fqn, { before: old.attr, after: freshAttr })
+            latestState.set(fqn, nextRow)
+            rebindMap.delete(fqn)
+            const origAttr = allLoadedResources.get(fqn)?.attr ?? old.attr
+            recordRepair(fqn, origAttr, freshAttr)
 
             entries[fqn] = {
               fqn,
               resourceType: old.resourceType,
-              action: rebind !== undefined ? "recreated" : "repaired",
-              expected: old.attr,
-              actual: item.live,
+              action: wasRecreated ? "recreated" : "repaired",
+              expected: origAttr,
+              actual: wasRecreated ? undefined : item.live,
               attr: freshAttr,
             }
             yield* emitEvent({
@@ -713,6 +830,37 @@ function runDrift(
 
         const newlyAdded = enqueueImpactedConsumers()
         if (newlyAdded.length === 0) break
+      }
+
+      const remainingUnconverged = new Set<FQN>()
+      for (const item of pending.values()) {
+        if (!failedNodes.has(item.fqn) && item.live !== undefined && !processedPhase2b.has(item.fqn)) {
+          remainingUnconverged.add(item.fqn)
+        }
+      }
+      for (const fqn of rebindMap.keys()) {
+        if (!failedNodes.has(fqn) && !processedPhase2b.has(fqn)) {
+          remainingUnconverged.add(fqn)
+        }
+      }
+      if (remainingUnconverged.size > 0) {
+        const oscillating = [...remainingUnconverged].sort()
+        const primaryFqn = oscillating[0]!
+        const primaryRow = allLoadedResources.get(primaryFqn)
+        const err = new DriftResourceError({
+          fqn: primaryFqn,
+          resourceType: primaryRow?.resourceType ?? "unknown",
+          cause: { rounds: maxRepairRounds, fqns: oscillating },
+          message: `Drift repair failed to converge after ${maxRepairRounds} round(s); oscillating resources: ${oscillating.join(", ")}.`,
+        })
+        failures.push(Cause.fail(err))
+        yield* emitEvent({
+          kind: "apply.resource.status",
+          fqn: primaryFqn,
+          resourceType: primaryRow?.resourceType ?? "unknown",
+          status: "fail",
+          message: err.message,
+        })
       }
     }
 
@@ -759,7 +907,7 @@ export function planDrift(
 ): Effect.Effect<DriftPreviewPlan, unknown, StateStore | ProviderRegistry> {
   return detectDrift(options).pipe(
     Effect.map((result) => {
-      const nodes: Record<FQN, DriftPreviewNode> = {}
+      const nodes: Record<FQN, DriftPreviewNode> = Object.create(null)
       for (const [fqn, entry] of Object.entries(result.entries)) {
         const action: "create" | "update" | "noop" =
           entry.action === "missing"

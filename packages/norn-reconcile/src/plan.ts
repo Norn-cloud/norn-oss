@@ -371,6 +371,19 @@ function extentRank(extent: Exposure["extent"]): number {
   return 0
 }
 
+function defineOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 function pickAttributes(
   attr: Record<string, unknown> | undefined,
   keys: readonly string[],
@@ -378,8 +391,8 @@ function pickAttributes(
   const out: Record<string, unknown> = {}
   if (attr === undefined) return out
   for (const key of keys) {
-    if (key in attr) {
-      out[key] = attr[key]
+    if (Object.hasOwn(attr, key)) {
+      defineOwnProperty(out, key, attr[key])
     }
   }
   return out
@@ -406,7 +419,7 @@ function extractPersistedRefs(
   rawBindings: readonly BindingEntry[],
 ): PersistedRefs | undefined {
   const propRefs = collectReferences(rawProps)
-  const bindingRefs: Record<string, readonly RecordedRef[]> = {}
+  const bindingRefs: Record<string, readonly RecordedRef[]> = Object.create(null)
   let hasBindingRefs = false
   for (const entry of dedupeBindings(rawBindings)) {
     const refs = collectReferences(entry.data)
@@ -437,15 +450,18 @@ interface ExposureResolveContext {
   readonly rebindDynamic?: (<T>(value: T) => T) | undefined
 }
 
-function resolveValueWithExposures(
+function resolveValueWithExposuresWalk(
   value: unknown,
   ctx: ExposureResolveContext,
-  ancestors: ReadonlySet<object> = new Set(),
+  ancestors: Set<object>,
+  cleanMemo: Map<object, unknown>,
+  state: { hasExprOrCycle: boolean },
 ): Effect.Effect<unknown, PlanError> {
   if (value === null || value === undefined || typeof value !== "object") {
     return Effect.succeed(value)
   }
   if (isExpr(value)) {
+    state.hasExprOrCycle = true
     return resolveExprWithExposures(value, ctx)
   }
   if (
@@ -458,29 +474,127 @@ function resolveValueWithExposures(
     return Effect.succeed(value)
   }
   if (ancestors.has(value)) {
+    state.hasExprOrCycle = true
     return Effect.succeed(undefined)
   }
-  const nextAncestors = new Set(ancestors)
-  nextAncestors.add(value)
-
-  if (Array.isArray(value)) {
-    return Effect.forEach(value, (item) =>
-      resolveValueWithExposures(item, ctx, nextAncestors),
-    )
+  if (cleanMemo.has(value)) {
+    return Effect.succeed(cleanMemo.get(value))
   }
 
-  return Effect.gen(function* () {
-    const out: Record<string, unknown> = {}
-    for (const [k, item] of Object.entries(value)) {
-      const resolvedItem = yield* resolveValueWithExposures(item, ctx, nextAncestors)
-      Object.defineProperty(out, k, {
-        value: resolvedItem,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      })
+  if (Array.isArray(value)) {
+    return Effect.suspend(() => {
+      const prevFlag = state.hasExprOrCycle
+      state.hasExprOrCycle = false
+      ancestors.add(value)
+      return Effect.gen(function* () {
+        const out: unknown[] = []
+        for (let i = 0; i < value.length; i += 1) {
+          out.push(yield* resolveValueWithExposuresWalk(value[i], ctx, ancestors, cleanMemo, state))
+        }
+        const subFlag = state.hasExprOrCycle
+        state.hasExprOrCycle = prevFlag || subFlag
+        if (!subFlag) {
+          cleanMemo.set(value, out)
+        }
+        return out
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            ancestors.delete(value)
+          }),
+        ),
+      )
+    })
+  }
+
+  return Effect.suspend(() => {
+    const prevFlag = state.hasExprOrCycle
+    state.hasExprOrCycle = false
+    ancestors.add(value)
+    return Effect.gen(function* () {
+      const out: Record<string, unknown> = {}
+      const keys = Object.keys(value)
+      const rec = value as Record<string, unknown>
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i]!
+        const resolvedItem = yield* resolveValueWithExposuresWalk(
+          rec[k],
+          ctx,
+          ancestors,
+          cleanMemo,
+          state,
+        )
+        defineOwnProperty(out, k, resolvedItem)
+      }
+      const subFlag = state.hasExprOrCycle
+      state.hasExprOrCycle = prevFlag || subFlag
+      if (!subFlag) {
+        cleanMemo.set(value, out)
+      }
+      return out
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          ancestors.delete(value)
+        }),
+      ),
+    )
+  })
+}
+
+function isAcyclicResolvedWalk(
+  value: unknown,
+  ancestors: Set<object>,
+  clean: Set<object>,
+): boolean {
+  if (value === null || value === undefined || typeof value !== "object") return true
+  if (isExpr(value)) return false
+  if (
+    value instanceof Date ||
+    value instanceof Uint8Array ||
+    (Object.getPrototypeOf(value) !== Object.prototype &&
+      Object.getPrototypeOf(value) !== null &&
+      !Array.isArray(value))
+  ) {
+    return true
+  }
+  if (ancestors.has(value)) return false
+  if (clean.has(value)) return true
+  ancestors.add(value)
+  let ok = true
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (!isAcyclicResolvedWalk(value[i], ancestors, clean)) {
+        ok = false
+        break
+      }
     }
-    return out
+  } else {
+    const keys = Object.keys(value)
+    const rec = value as Record<string, unknown>
+    for (let i = 0; i < keys.length; i += 1) {
+      if (!isAcyclicResolvedWalk(rec[keys[i]!], ancestors, clean)) {
+        ok = false
+        break
+      }
+    }
+  }
+  ancestors.delete(value)
+  if (ok) clean.add(value)
+  return ok
+}
+
+function resolveValueWithExposures(
+  value: unknown,
+  ctx: ExposureResolveContext,
+): Effect.Effect<unknown, PlanError> {
+  return Effect.suspend(() => {
+    if (isAcyclicResolvedWalk(value, new Set(), new Set())) {
+      return Effect.succeed(value)
+    }
+    return resolveValueWithExposuresWalk(value, ctx, new Set(), new Map(), {
+      hasExprOrCycle: false,
+    })
   })
 }
 
@@ -509,14 +623,16 @@ function resolveExprWithExposures(
             if (
               rawBase.kind === "resource" &&
               rawBase.stables !== undefined &&
-              expr.key in rawBase.stables
+              Object.hasOwn(rawBase.stables, expr.key)
             ) {
               return rawBase.stables[expr.key]
             }
             return { ...expr, base: rawBase }
           }
           if (base !== null && typeof base === "object") {
-            return (base as Record<string, unknown>)[expr.key]
+            return Object.hasOwn(base, expr.key)
+              ? (base as Record<string, unknown>)[expr.key]
+              : undefined
           }
           return undefined
         }),
@@ -610,7 +726,9 @@ export function makePlan(
       }
       allDeclaredFqns.add(fqn)
 
-      const propsFromPolicy = decl.props.renamedFrom
+      const propsFromPolicy = Object.hasOwn(decl.props, "renamedFrom")
+        ? decl.props.renamedFrom
+        : undefined
       const combinedFormer: FormerFqn[] = [
         ...(decl.renamedFrom ?? []),
         ...(Array.isArray(propsFromPolicy) ? (propsFromPolicy as FormerFqn[]) : []),
@@ -848,8 +966,8 @@ export function makePlan(
     while (remainingRenamers.size > 0) {
       const ready: NormalizedResource[] = []
       for (const candidate of remainingRenamers.values()) {
-        const claimedByUnresolved = [...remainingRenamers.values()].some(
-          (other) => other.fqn !== candidate.fqn && other.formerFqns.includes(candidate.fqn),
+        const claimedByUnresolved = (formerClaimants.get(candidate.fqn) ?? []).some(
+          (claimer) => claimer !== candidate.fqn && remainingRenamers.has(claimer),
         )
         if (!claimedByUnresolved) {
           ready.push(candidate)
@@ -1598,11 +1716,7 @@ export function makePlan(
         const renamedFromList = migrated?.formerFqns
         let oldState = getPersistedResourceRow(fqn)
 
-        const claimantExists =
-          oldState === undefined &&
-          [...resourceDecls.values()].some(
-            (other) => other.fqn !== fqn && other.formerFqns.includes(fqn),
-          )
+        const claimantExists = oldState === undefined && formerClaimants.has(fqn)
         const reusesMigratedFqn =
           migratedRowFqns.has(fqn) ||
           oldState?.adoptionBlocked === "migrated-fqn" ||
@@ -1962,7 +2076,7 @@ export function makePlan(
     )
 
     const diffFailureCauses: Cause.Cause<PlanError>[] = []
-    const resourceNodes: Record<FQN, PlanResourceNode> = {}
+    const resourceNodes: Record<FQN, PlanResourceNode> = Object.create(null)
     for (const [fqn, exit] of diffExits) {
       if (Exit.isSuccess(exit)) {
         resourceNodes[fqn] = exit.value
@@ -1998,7 +2112,7 @@ export function makePlan(
       }
     }
 
-    const actionNodes: Record<FQN, PlanActionNode> = {}
+    const actionNodes: Record<FQN, PlanActionNode> = Object.create(null)
     for (const [fqn, act] of actionDecls) {
       const priorRow = persistedRows.get(fqn)
       const priorAction = isActionState(priorRow) ? priorRow : undefined
@@ -2046,11 +2160,11 @@ export function makePlan(
       const pDeps = new Set<FQN>()
       const deps = new Set<FQN>()
       for (const up of collectUpstream(node.props)) {
-        if (up in resourceNodes) pDeps.add(up)
-        if (up in resourceNodes || up in actionNodes) deps.add(up)
+        if (Object.hasOwn(resourceNodes, up)) pDeps.add(up)
+        if (Object.hasOwn(resourceNodes, up) || Object.hasOwn(actionNodes, up)) deps.add(up)
       }
       for (const ref of collectRefs(node.props)) {
-        if (ref.bound === true && ref.fqn in resourceNodes) {
+        if (ref.bound === true && Object.hasOwn(resourceNodes, ref.fqn)) {
           let set = applyPropRefEdges.get(fqn)
           if (set === undefined) {
             set = new Set<FQN>()
@@ -2061,7 +2175,7 @@ export function makePlan(
       }
       for (const b of node.bindings) {
         for (const up of collectUpstream(b.data)) {
-          if (up in resourceNodes || up in actionNodes) deps.add(up)
+          if (Object.hasOwn(resourceNodes, up) || Object.hasOwn(actionNodes, up)) deps.add(up)
         }
       }
       applyPropEdges.set(fqn, pDeps)
@@ -2110,7 +2224,7 @@ export function makePlan(
     for (const [fqn, act] of Object.entries(actionNodes)) {
       const deps = new Set<FQN>()
       for (const up of collectUpstream(act.input)) {
-        if (up in resourceNodes || up in actionNodes) deps.add(up)
+        if (Object.hasOwn(resourceNodes, up) || Object.hasOwn(actionNodes, up)) deps.add(up)
       }
       applyEdges.set(fqn, deps)
     }
@@ -2192,12 +2306,16 @@ export function makePlan(
       }
     }
 
-    const deletions: Record<FQN, PlanDeleteNode> = {}
-    const actionDeletions: Record<FQN, PlanActionDeleteNode> = {}
+    const deletions: Record<FQN, PlanDeleteNode> = Object.create(null)
+    const actionDeletions: Record<FQN, PlanActionDeleteNode> = Object.create(null)
 
     if (selectedFqns === undefined) {
       for (const [fqn, row] of persistedRows) {
-        if (fqn in resourceNodes || fqn in actionNodes || migratedRowFqns.has(fqn)) {
+        if (
+          Object.hasOwn(resourceNodes, fqn) ||
+          Object.hasOwn(actionNodes, fqn) ||
+          migratedRowFqns.has(fqn)
+        ) {
           continue
         }
         if (isActionState(row)) {

@@ -659,7 +659,7 @@ function recoveredStateMatchesBaseline(
       ) {
         return false
       }
-      if (fqn in recoveryResult.outputs && !deepEqual(recoveryResult.outputs[fqn], recRow.output)) {
+      if (Object.hasOwn(recoveryResult.outputs, fqn) && !deepEqual(recoveryResult.outputs[fqn], recRow.output)) {
         return false
       }
     } else if (isResourceState(baseRow) && isResourceState(recRow)) {
@@ -677,7 +677,7 @@ function recoveredStateMatchesBaseline(
       ) {
         return false
       }
-      if (fqn in recoveryResult.outputs && !deepEqual(recoveryResult.outputs[fqn], recRow.attr)) {
+      if (Object.hasOwn(recoveryResult.outputs, fqn) && !deepEqual(recoveryResult.outputs[fqn], recRow.attr)) {
         return false
       }
     } else {

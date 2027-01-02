@@ -66,23 +66,26 @@ function buildEnvelopeAad(
   },
   context?: EncryptionContext | undefined,
 ): Uint8Array<ArrayBuffer> {
+  const canonicalKeyId =
+    header.keyId === undefined ? ["none"] : ["keyId", header.keyId]
   const canonicalContext =
     context === undefined
-      ? ""
+      ? ["none"]
       : typeof context === "string"
-        ? context
-        : JSON.stringify([
+        ? ["string", context]
+        : [
+            "structured",
             context.kind,
-            context.stack ?? "",
-            context.stage ?? "",
-            context.fqn ?? "",
-            context.key ?? "",
-          ])
+            context.stack === undefined ? null : context.stack,
+            context.stage === undefined ? null : context.stage,
+            context.fqn === undefined ? null : context.fqn,
+            context.key === undefined ? null : context.key,
+          ]
   const payload = JSON.stringify([
     "@norn/reconcile/v1/redacted",
     header.v,
     header.alg,
-    header.keyId ?? "",
+    canonicalKeyId,
     canonicalContext,
   ])
   const encoded = new TextEncoder().encode(payload)
@@ -93,19 +96,35 @@ function buildEnvelopeAad(
 }
 
 function escapeOutputPathSegment(segment: string): string {
-  return segment.replace(/\\/g, "\\\\").replace(/\./g, "\\.")
+  return segment.replace(/\\/g, "\\\\").replace(/\./g, "\\.").replace(/\[/g, "\\[")
 }
 
 function deriveChildContext(
   context: EncryptionContext | undefined,
   segment: string,
+  kind: "key" | "index" = "key",
 ): EncryptionContext | undefined {
-  if (context === undefined || typeof context === "string" || context.kind !== "output") {
+  if (
+    context === undefined ||
+    typeof context === "string" ||
+    (context.kind !== "output" && context.kind !== "row")
+  ) {
     return context
   }
-  const escaped = escapeOutputPathSegment(segment)
-  const nextKey = context.key === undefined ? escaped : `${context.key}.${escaped}`
+  const part = kind === "index" ? `[${segment}]` : escapeOutputPathSegment(segment)
+  const nextKey = context.key === undefined ? part : `${context.key}.${part}`
   return { ...context, key: nextKey }
+}
+
+function deriveSectionContext(
+  context: EncryptionContext | undefined,
+  ...segments: readonly string[]
+): EncryptionContext | undefined {
+  let current = context
+  for (let i = 0; i < segments.length; i += 1) {
+    current = deriveChildContext(current, segments[i]!)
+  }
+  return current
 }
 
 /** Required fields: `__nornEncrypted`, `v`, `alg`, `iv`, `ct`. Optional fields: `keyId`, `salt`, `iterations`. */
@@ -147,7 +166,7 @@ export function isEncryptedEnvelope(value: unknown): value is EncryptedEnvelope 
 export function isPlaintextRedactedEnvelope(value: unknown): value is PlaintextRedactedEnvelope {
   if (typeof value !== "object" || value === null) return false
   const rec = value as Record<string, unknown>
-  return rec.__nornRedacted === PLAINTEXT_REDACTED_MARKER && "value" in rec
+  return rec.__nornRedacted === PLAINTEXT_REDACTED_MARKER && Object.hasOwn(rec, "value")
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -193,7 +212,8 @@ function randomBytes(length: number): Uint8Array<ArrayBuffer> {
 
 function preparePlaintextForJson(
   value: unknown,
-  ancestors: ReadonlySet<object> = new Set(),
+  ancestors: Set<object> = new Set(),
+  memo: Map<object, unknown> = new Map(),
 ): unknown {
   if (typeof value === "function" || typeof value === "symbol" || typeof value === "bigint") {
     throw new TypeError(`Plaintext value of type '${typeof value}' is not JSON-serializable.`)
@@ -204,24 +224,37 @@ function preparePlaintextForJson(
   if (Redacted.isRedacted(value)) {
     return {
       __nornRedacted: PLAINTEXT_REDACTED_MARKER,
-      value: preparePlaintextForJson(Redacted.value(value), ancestors),
+      value: preparePlaintextForJson(Redacted.value(value), ancestors, memo),
     } satisfies PlaintextRedactedEnvelope
   }
   if (ancestors.has(value)) {
     throw new TypeError("Circular structure in encrypted plaintext.")
   }
-  const next = new Set(ancestors)
-  next.add(value)
+  if (memo.has(value)) {
+    return memo.get(value)
+  }
   if (Array.isArray(value)) {
-    return value.map((item) => preparePlaintextForJson(item, next))
+    ancestors.add(value)
+    const out: unknown[] = []
+    for (let i = 0; i < value.length; i += 1) {
+      out.push(preparePlaintextForJson(value[i], ancestors, memo))
+    }
+    ancestors.delete(value)
+    memo.set(value, out)
+    return out
   }
   if (!isPlainRecord(value)) {
     return value
   }
+  ancestors.add(value)
   const out: Record<string, unknown> = {}
-  for (const [k, item] of Object.entries(value)) {
-    defineOwnProperty(out, k, preparePlaintextForJson(item, next))
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]!
+    defineOwnProperty(out, k, preparePlaintextForJson(value[k], ancestors, memo))
   }
+  ancestors.delete(value)
+  memo.set(value, out)
   return out
 }
 
@@ -638,68 +671,146 @@ function isPlainRecord(value: object): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
+function encodeSecretsWalk(
+  value: unknown,
+  encryption: StateEncryptionShape | undefined,
+  context: EncryptionContext | undefined,
+  ancestors: Set<object>,
+  cleanMemo: Map<object, unknown>,
+  state: { hasSecretOrCycle: boolean },
+): Effect.Effect<unknown, StateEncryptionError> {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return Effect.succeed(value)
+  }
+  if (Redacted.isRedacted(value)) {
+    state.hasSecretOrCycle = true
+    const raw = Redacted.value(value)
+    if (encryption !== undefined && encryption.mode === "encrypt") {
+      return encryption.encrypt(raw, context)
+    }
+    return encodeSecretsWalk(raw, undefined, context, ancestors, cleanMemo, state).pipe(
+      Effect.map(
+        (encodedInner) =>
+          ({
+            __nornRedacted: PLAINTEXT_REDACTED_MARKER,
+            value: encodedInner,
+          }) satisfies PlaintextRedactedEnvelope,
+      ),
+    )
+  }
+  if (isOpaqueNonRedacted(value)) {
+    return Effect.succeed(value)
+  }
+  if (ancestors.has(value)) {
+    state.hasSecretOrCycle = true
+    return Effect.succeed(value)
+  }
+  if (cleanMemo.has(value)) {
+    return Effect.succeed(cleanMemo.get(value))
+  }
+  if (Array.isArray(value)) {
+    return Effect.suspend(() => {
+      const prevFlag = state.hasSecretOrCycle
+      state.hasSecretOrCycle = false
+      ancestors.add(value)
+      return Effect.gen(function* () {
+        const out: unknown[] = []
+        for (let i = 0; i < value.length; i += 1) {
+          out.push(
+            yield* encodeSecretsWalk(
+              value[i],
+              encryption,
+              deriveChildContext(context, String(i), "index"),
+              ancestors,
+              cleanMemo,
+              state,
+            ),
+          )
+        }
+        const subFlag = state.hasSecretOrCycle
+        state.hasSecretOrCycle = prevFlag || subFlag
+        if (!subFlag) {
+          cleanMemo.set(value, out)
+        }
+        return out
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            ancestors.delete(value)
+          }),
+        ),
+      )
+    })
+  }
+  if (!isPlainRecord(value)) {
+    return Effect.succeed(value)
+  }
+  return Effect.suspend(() => {
+    const prevFlag = state.hasSecretOrCycle
+    state.hasSecretOrCycle = false
+    ancestors.add(value)
+    return Effect.gen(function* () {
+      const out: Record<string, unknown> = {}
+      const keys = Object.keys(value)
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i]!
+        const encoded = yield* encodeSecretsWalk(
+          value[k],
+          encryption,
+          deriveChildContext(context, k),
+          ancestors,
+          cleanMemo,
+          state,
+        )
+        defineOwnProperty(out, k, encoded)
+      }
+      const subFlag = state.hasSecretOrCycle
+      state.hasSecretOrCycle = prevFlag || subFlag
+      if (!subFlag) {
+        cleanMemo.set(value, out)
+      }
+      return out
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          ancestors.delete(value)
+        }),
+      ),
+    )
+  })
+}
+
 export function encodeSecretsInValue<T>(
   value: T,
   encryption: StateEncryptionShape | undefined,
   context?: EncryptionContext,
   ancestors: ReadonlySet<object> = new Set(),
 ): Effect.Effect<T, StateEncryptionError> {
-  if (value === null || value === undefined || typeof value !== "object") {
-    return Effect.succeed(value)
-  }
-  if (Redacted.isRedacted(value)) {
-    const raw = Redacted.value(value)
-    if (encryption !== undefined && encryption.mode === "encrypt") {
-      return encryption.encrypt(raw, context) as unknown as Effect.Effect<T, StateEncryptionError>
-    }
-    return encodeSecretsInValue(raw, undefined, context, ancestors).pipe(
-      Effect.map(
-        (encodedInner): T =>
-          ({
-            __nornRedacted: PLAINTEXT_REDACTED_MARKER,
-            value: encodedInner,
-          }) satisfies PlaintextRedactedEnvelope as unknown as T,
-      ),
-    )
-  }
-  if (isOpaqueNonRedacted(value) || ancestors.has(value)) {
-    return Effect.succeed(value)
-  }
-  const next = new Set(ancestors)
-  next.add(value)
-  if (Array.isArray(value)) {
-    return Effect.forEach(value, (item, idx) =>
-      encodeSecretsInValue(item, encryption, deriveChildContext(context, String(idx)), next),
-    ) as unknown as Effect.Effect<T, StateEncryptionError>
-  }
-  if (!isPlainRecord(value)) {
-    return Effect.succeed(value)
-  }
-  return Effect.gen(function* () {
-    const out: Record<string, unknown> = {}
-    for (const [k, item] of Object.entries(value)) {
-      const encoded = yield* encodeSecretsInValue(
-        item,
-        encryption,
-        deriveChildContext(context, k),
-        next,
-      )
-      defineOwnProperty(out, k, encoded)
-    }
-    return out as T
-  })
+  return Effect.suspend(() =>
+    encodeSecretsWalk(
+      value,
+      encryption,
+      context,
+      new Set(ancestors),
+      new Map(),
+      { hasSecretOrCycle: false },
+    ),
+  ) as Effect.Effect<T, StateEncryptionError>
 }
 
-export function decodeSecretsInValue<T>(
-  value: T,
+function decodeSecretsWalk(
+  value: unknown,
   encryption: StateEncryptionShape | undefined,
-  context?: EncryptionContext,
-  ancestors: ReadonlySet<object> = new Set(),
-): Effect.Effect<{ readonly value: T; readonly storedInOldForm: boolean }, StateEncryptionError> {
+  context: EncryptionContext | undefined,
+  ancestors: Set<object>,
+  cleanMemo: Map<object, unknown>,
+  state: { hasSecretOrCycle: boolean },
+): Effect.Effect<{ readonly value: unknown; readonly storedInOldForm: boolean }, StateEncryptionError> {
   if (value === null || value === undefined || typeof value !== "object") {
     return Effect.succeed({ value, storedInOldForm: false })
   }
   if (isEncryptedEnvelope(value)) {
+    state.hasSecretOrCycle = true
     if (encryption === undefined) {
       return Effect.fail(
         new StateEncryptionError({
@@ -717,90 +828,182 @@ export function decodeSecretsInValue<T>(
     if (encryption.decryptWithMeta !== undefined) {
       return encryption.decryptWithMeta(value, context).pipe(
         Effect.map((res) => ({
-          value: Redacted.make(res.plaintext) as unknown as T,
+          value: Redacted.make(res.plaintext),
           storedInOldForm: headerOldForm || res.needsReencryption,
         })),
       )
     }
     return encryption.decrypt(value, context).pipe(
       Effect.map((plaintext) => ({
-        value: Redacted.make(plaintext) as unknown as T,
+        value: Redacted.make(plaintext),
         storedInOldForm: headerOldForm,
       })),
     )
   }
   if (isPlaintextRedactedEnvelope(value)) {
+    state.hasSecretOrCycle = true
     const oldForm = encryption !== undefined && encryption.mode === "encrypt"
-    return decodeSecretsInValue(value.value, encryption, context, ancestors).pipe(
+    return decodeSecretsWalk(value.value, encryption, context, ancestors, cleanMemo, state).pipe(
       Effect.map((inner) => ({
-        value: Redacted.make(inner.value) as unknown as T,
+        value: Redacted.make(inner.value),
         storedInOldForm: oldForm || inner.storedInOldForm,
       })),
     )
   }
   if (Redacted.isRedacted(value)) {
+    state.hasSecretOrCycle = true
     const oldForm = encryption !== undefined && encryption.mode === "encrypt"
     return Effect.succeed({ value, storedInOldForm: oldForm })
   }
-  if (isOpaqueNonRedacted(value) || ancestors.has(value)) {
+  if (isOpaqueNonRedacted(value)) {
     return Effect.succeed({ value, storedInOldForm: false })
   }
-  const next = new Set(ancestors)
-  next.add(value)
+  if (ancestors.has(value)) {
+    state.hasSecretOrCycle = true
+    return Effect.succeed({ value, storedInOldForm: false })
+  }
+  if (cleanMemo.has(value)) {
+    return Effect.succeed({ value: cleanMemo.get(value), storedInOldForm: false })
+  }
   if (Array.isArray(value)) {
-    return Effect.forEach(value, (item, idx) =>
-      decodeSecretsInValue(item, encryption, deriveChildContext(context, String(idx)), next),
-    ).pipe(
-      Effect.map((entries) => ({
-        value: entries.map((e) => e.value) as unknown as T,
-        storedInOldForm: entries.some((e) => e.storedInOldForm),
-      })),
-    )
+    return Effect.suspend(() => {
+      const prevFlag = state.hasSecretOrCycle
+      state.hasSecretOrCycle = false
+      ancestors.add(value)
+      return Effect.gen(function* () {
+        const out: unknown[] = []
+        let storedInOldForm = false
+        for (let i = 0; i < value.length; i += 1) {
+          const decoded = yield* decodeSecretsWalk(
+            value[i],
+            encryption,
+            deriveChildContext(context, String(i), "index"),
+            ancestors,
+            cleanMemo,
+            state,
+          )
+          if (decoded.storedInOldForm) storedInOldForm = true
+          out.push(decoded.value)
+        }
+        const subFlag = state.hasSecretOrCycle
+        state.hasSecretOrCycle = prevFlag || subFlag
+        if (!subFlag) {
+          cleanMemo.set(value, out)
+        }
+        return { value: out, storedInOldForm }
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            ancestors.delete(value)
+          }),
+        ),
+      )
+    })
   }
   if (!isPlainRecord(value)) {
     return Effect.succeed({ value, storedInOldForm: false })
   }
-  return Effect.gen(function* () {
-    const out: Record<string, unknown> = {}
-    let storedInOldForm = false
-    for (const [k, item] of Object.entries(value)) {
-      const decoded = yield* decodeSecretsInValue(
-        item,
-        encryption,
-        deriveChildContext(context, k),
-        next,
-      )
-      if (decoded.storedInOldForm) storedInOldForm = true
-      defineOwnProperty(out, k, decoded.value)
-    }
-    return { value: out as T, storedInOldForm }
+  return Effect.suspend(() => {
+    const prevFlag = state.hasSecretOrCycle
+    state.hasSecretOrCycle = false
+    ancestors.add(value)
+    return Effect.gen(function* () {
+      const out: Record<string, unknown> = {}
+      let storedInOldForm = false
+      const keys = Object.keys(value)
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i]!
+        const decoded = yield* decodeSecretsWalk(
+          value[k],
+          encryption,
+          deriveChildContext(context, k),
+          ancestors,
+          cleanMemo,
+          state,
+        )
+        if (decoded.storedInOldForm) storedInOldForm = true
+        defineOwnProperty(out, k, decoded.value)
+      }
+      const subFlag = state.hasSecretOrCycle
+      state.hasSecretOrCycle = prevFlag || subFlag
+      if (!subFlag) {
+        cleanMemo.set(value, out)
+      }
+      return { value: out, storedInOldForm }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          ancestors.delete(value)
+        }),
+      ),
+    )
   })
+}
+
+export function decodeSecretsInValue<T>(
+  value: T,
+  encryption: StateEncryptionShape | undefined,
+  context?: EncryptionContext,
+  ancestors: ReadonlySet<object> = new Set(),
+): Effect.Effect<{ readonly value: T; readonly storedInOldForm: boolean }, StateEncryptionError> {
+  return Effect.suspend(() =>
+    decodeSecretsWalk(
+      value,
+      encryption,
+      context,
+      new Set(ancestors),
+      new Map(),
+      { hasSecretOrCycle: false },
+    ),
+  ) as Effect.Effect<{ readonly value: T; readonly storedInOldForm: boolean }, StateEncryptionError>
 }
 
 function encodeResourceRow(
   row: ResourceState,
   encryption: StateEncryptionShape | undefined,
   context?: EncryptionContext,
+  rootContext: EncryptionContext | undefined = context,
+  gen = 1,
 ): Effect.Effect<ResourceState, StateEncryptionError> {
   return Effect.gen(function* () {
-    const props = yield* encodeSecretsInValue(row.props, encryption, context)
+    const props = yield* encodeSecretsInValue(
+      row.props,
+      encryption,
+      deriveSectionContext(context, "props"),
+    )
     const bindings = yield* Effect.forEach(row.bindings, (b) =>
-      encodeSecretsInValue(b.data, encryption, context).pipe(Effect.map((data) => ({ ...b, data }))),
+      encodeSecretsInValue(
+        b.data,
+        encryption,
+        deriveSectionContext(context, "bindings", b.sid),
+      ).pipe(Effect.map((data) => ({ ...b, data }))),
     )
     const attr =
-      row.attr !== undefined ? yield* encodeSecretsInValue(row.attr, encryption, context) : undefined
+      row.attr !== undefined
+        ? yield* encodeSecretsInValue(row.attr, encryption, deriveSectionContext(context, "attr"))
+        : undefined
     const { storedInOldForm: _drop, ...cleanBase } = row
 
     if (cleanBase.status === "updating") {
-      const oldProps = yield* encodeSecretsInValue(cleanBase.old.props, encryption, context)
+      const oldProps = yield* encodeSecretsInValue(
+        cleanBase.old.props,
+        encryption,
+        deriveSectionContext(context, "old", "props"),
+      )
       const oldBindings = yield* Effect.forEach(cleanBase.old.bindings, (b) =>
-        encodeSecretsInValue(b.data, encryption, context).pipe(
-          Effect.map((data) => ({ ...b, data })),
-        ),
+        encodeSecretsInValue(
+          b.data,
+          encryption,
+          deriveSectionContext(context, "old", "bindings", b.sid),
+        ).pipe(Effect.map((data) => ({ ...b, data }))),
       )
       const oldAttr =
         cleanBase.old.attr !== undefined
-          ? yield* encodeSecretsInValue(cleanBase.old.attr, encryption, context)
+          ? yield* encodeSecretsInValue(
+              cleanBase.old.attr,
+              encryption,
+              deriveSectionContext(context, "old", "attr"),
+            )
           : undefined
       return {
         ...cleanBase,
@@ -811,7 +1014,13 @@ function encodeResourceRow(
       }
     }
     if (cleanBase.status === "replacing" || cleanBase.status === "replaced") {
-      const encodedOld = yield* encodeResourceRow(cleanBase.old, encryption, context)
+      const encodedOld = yield* encodeResourceRow(
+        cleanBase.old,
+        encryption,
+        deriveSectionContext(rootContext, "old", String(gen)),
+        rootContext,
+        gen + 1,
+      )
       if (cleanBase.status === "replaced") {
         return {
           ...cleanBase,
@@ -850,17 +1059,27 @@ function decodeResourceRow(
   row: ResourceState,
   encryption: StateEncryptionShape | undefined,
   context?: EncryptionContext,
+  rootContext: EncryptionContext | undefined = context,
+  gen = 1,
 ): Effect.Effect<{ readonly row: ResourceState; readonly storedInOldForm: boolean }, StateEncryptionError> {
   return Effect.gen(function* () {
-    const propsRes = yield* decodeSecretsInValue(row.props, encryption, context)
+    const propsRes = yield* decodeSecretsInValue(
+      row.props,
+      encryption,
+      deriveSectionContext(context, "props"),
+    )
     const bindingsRes = yield* Effect.forEach(row.bindings, (b) =>
-      decodeSecretsInValue(b.data, encryption, context).pipe(
+      decodeSecretsInValue(
+        b.data,
+        encryption,
+        deriveSectionContext(context, "bindings", b.sid),
+      ).pipe(
         Effect.map((d) => ({ binding: { ...b, data: d.value }, oldForm: d.storedInOldForm })),
       ),
     )
     const attrRes =
       row.attr !== undefined
-        ? yield* decodeSecretsInValue(row.attr, encryption, context)
+        ? yield* decodeSecretsInValue(row.attr, encryption, deriveSectionContext(context, "attr"))
         : { value: undefined, storedInOldForm: false }
 
     let storedInOldForm =
@@ -873,15 +1092,27 @@ function decodeResourceRow(
       storedInOldForm ? { ...next, storedInOldForm: true as const } : { ...next, storedInOldForm: undefined }
 
     if (row.status === "updating") {
-      const oldPropsRes = yield* decodeSecretsInValue(row.old.props, encryption, context)
+      const oldPropsRes = yield* decodeSecretsInValue(
+        row.old.props,
+        encryption,
+        deriveSectionContext(context, "old", "props"),
+      )
       const oldBindingsRes = yield* Effect.forEach(row.old.bindings, (b) =>
-        decodeSecretsInValue(b.data, encryption, context).pipe(
+        decodeSecretsInValue(
+          b.data,
+          encryption,
+          deriveSectionContext(context, "old", "bindings", b.sid),
+        ).pipe(
           Effect.map((d) => ({ binding: { ...b, data: d.value }, oldForm: d.storedInOldForm })),
         ),
       )
       const oldAttrRes =
         row.old.attr !== undefined
-          ? yield* decodeSecretsInValue(row.old.attr, encryption, context)
+          ? yield* decodeSecretsInValue(
+              row.old.attr,
+              encryption,
+              deriveSectionContext(context, "old", "attr"),
+            )
           : { value: undefined, storedInOldForm: false }
       storedInOldForm =
         storedInOldForm ||
@@ -906,7 +1137,13 @@ function decodeResourceRow(
     }
 
     if (row.status === "replacing" || row.status === "replaced") {
-      const oldRes = yield* decodeResourceRow(row.old, encryption, context)
+      const oldRes = yield* decodeResourceRow(
+        row.old,
+        encryption,
+        deriveSectionContext(rootContext, "old", String(gen)),
+        rootContext,
+        gen + 1,
+      )
       storedInOldForm = storedInOldForm || oldRes.storedInOldForm
       if (row.status === "replaced") {
         return {
@@ -963,15 +1200,27 @@ export function encodeStateRow(
 ): Effect.Effect<StageStateRow, StateEncryptionError> {
   if (isActionState(row)) {
     return Effect.gen(function* () {
-      const input = yield* encodeSecretsInValue(row.input, encryption, context)
+      const input = yield* encodeSecretsInValue(
+        row.input,
+        encryption,
+        deriveSectionContext(context, "input"),
+      )
       const { storedInOldForm: _drop, ...clean } = row
       if (clean.status === "ran") {
-        const output = yield* encodeSecretsInValue(clean.output, encryption, context)
+        const output = yield* encodeSecretsInValue(
+          clean.output,
+          encryption,
+          deriveSectionContext(context, "output"),
+        )
         return { ...clean, input, output } satisfies ActionState
       }
       const output =
         clean.output !== undefined
-          ? yield* encodeSecretsInValue(clean.output, encryption, context)
+          ? yield* encodeSecretsInValue(
+              clean.output,
+              encryption,
+              deriveSectionContext(context, "output"),
+            )
           : undefined
       return { ...clean, input, output } satisfies ActionState
     })
@@ -986,9 +1235,17 @@ export function decodeStateRow(
 ): Effect.Effect<{ readonly row: StageStateRow; readonly storedInOldForm: boolean }, StateEncryptionError> {
   if (isActionState(row)) {
     return Effect.gen(function* () {
-      const inputRes = yield* decodeSecretsInValue(row.input, encryption, context)
+      const inputRes = yield* decodeSecretsInValue(
+        row.input,
+        encryption,
+        deriveSectionContext(context, "input"),
+      )
       if (row.status === "ran") {
-        const outputRes = yield* decodeSecretsInValue(row.output, encryption, context)
+        const outputRes = yield* decodeSecretsInValue(
+          row.output,
+          encryption,
+          deriveSectionContext(context, "output"),
+        )
         const storedInOldForm = inputRes.storedInOldForm || outputRes.storedInOldForm
         return {
           row: {
@@ -1002,7 +1259,11 @@ export function decodeStateRow(
       }
       const outputRes =
         row.output !== undefined
-          ? yield* decodeSecretsInValue(row.output, encryption, context)
+          ? yield* decodeSecretsInValue(
+              row.output,
+              encryption,
+              deriveSectionContext(context, "output"),
+            )
           : { value: undefined, storedInOldForm: false }
       const storedInOldForm = inputRes.storedInOldForm || outputRes.storedInOldForm
       return {

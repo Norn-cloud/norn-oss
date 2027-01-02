@@ -11,17 +11,17 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ActionState`](src/state.ts#L130) | TypeAlias | `` RunningActionState \| RanActionState `` |
 | [`ActionStateBase`](src/state.ts#L106) | Interface | Required fields: `kind`, `fqn`, `logicalId`, `actionType`, `downstream`, `inputHash`, `input`. Optional fields: `namespace`, `storedInOldForm`. |
 | [`ActorFencing`](src/actor.ts#L400) | Interface | Required fields: `epoch`, `token`. |
-| [`AdoptPolicy`](src/policies.ts#L87) | Class | — |
-| [`AdoptPolicyLayer`](src/policies.ts#L92) | Variable | — |
+| [`AdoptPolicy`](src/policies.ts#L93) | Class | — |
+| [`AdoptPolicyLayer`](src/policies.ts#L98) | Variable | — |
 | [`AllExpr`](src/output.ts#L129) | Interface | Required fields: `kind`, `items`. Optional fields: `_type`. |
 | [`AnyProviderService`](src/provider.ts#L129) | TypeAlias | `` ProviderService<unknown, Record<string, unknown>, unknown> `` |
 | [`ApplyExpr`](src/output.ts#L111) | Interface | Required fields: `kind`, `base`, `fn`. Optional fields: `_type`. |
-| [`ApplyOptions`](src/apply.ts#L102) | Interface | Optional fields: `retry`, `maxConvergeRounds`. |
+| [`ApplyOptions`](src/apply.ts#L103) | Interface | Optional fields: `retry`, `maxConvergeRounds`. |
 | [`ApplyResourceNoteEventSchema`](src/events.ts#L65) | Variable | — |
 | [`ApplyResourceStatus`](src/events.ts#L37) | TypeAlias | `` typeof ApplyResourceStatusSchema.Type `` |
 | [`ApplyResourceStatusEventSchema`](src/events.ts#L57) | Variable | — |
 | [`ApplyResourceStatusSchema`](src/events.ts#L18) | Variable | — |
-| [`ApplyResult`](src/apply.ts#L108) | Interface | Required fields: `stack`, `stage`, `outputs`, `stackOutput`, `statuses`, `convergedRounds`. |
+| [`ApplyResult`](src/apply.ts#L109) | Interface | Required fields: `stack`, `stage`, `outputs`, `stackOutput`, `statuses`, `convergedRounds`. |
 | [`ArtifactStore`](src/output.ts#L32) | Class | — |
 | [`ArtifactStoreHandle`](src/output.ts#L37) | Interface | Required fields: `store`, `layer`. |
 | [`ArtifactStoreShape`](src/output.ts#L21) | Interface | Required fields: `getOrCompute`, `get`, `has`, `clear`, `size`. |
@@ -32,9 +32,9 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`BindingHandlerEntry`](src/builders.ts#L101) | Interface | Required fields: `tag`, `call`. |
 | [`BindingService`](src/builders.ts#L117) | Class | — |
 | [`BindingServiceShape`](src/builders.ts#L107) | Interface | Required fields: `call`, `hasHandler`, `listTags`. |
-| [`BlockedDelete`](src/apply.ts#L84) | Interface | Required fields: `fqn`, `blockedBy`. |
+| [`BlockedDelete`](src/apply.ts#L85) | Interface | Required fields: `fqn`, `blockedBy`. |
 | [`CAPTURES_SYMBOL`](src/builders.ts#L256) | Variable | `` unique symbol `` |
-| [`CanonicalizeOptions`](src/diff.ts#L201) | Interface | Optional fields: `stripNullish`. |
+| [`CanonicalizeOptions`](src/diff.ts#L226) | Interface | Optional fields: `stripNullish`. |
 | [`CapabilityEdge`](src/builders.ts#L63) | Interface | Required fields: `from`, `to`, `tag`, `sid`. Optional fields: `permissions`, `metadata`. |
 | [`CapabilityGraph`](src/builders.ts#L73) | Interface | Required fields: `edges`, `outgoing`, `incoming`, `hasCapability`. |
 | [`CapturesBag`](src/builders.ts#L259) | Interface | Required fields: `values`. |
@@ -54,7 +54,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`DeclarationCycleError`](src/plan.ts#L101) | Class | — |
 | [`DeclareActionOptions`](src/builders.ts#L364) | Interface | Required fields: `run`. Optional fields: `type`, `input`, `captures`. |
 | [`DeclareResourceOptions`](src/builders.ts#L307) | Interface | Optional fields: `bindings`, `adopt`, `removalPolicy`, `renamedFrom`, `mode`. |
-| [`DecryptDetailedResult`](src/encryption.ts#L251) | Interface | Required fields: `plaintext`, `usedFallbackKey`, `needsReencryption`. |
+| [`DecryptDetailedResult`](src/encryption.ts#L284) | Interface | Required fields: `plaintext`, `usedFallbackKey`, `needsReencryption`. |
 | [`DefaultProviderMode`](src/provider.ts#L131) | Class | — |
 | [`DefaultProviderModeLayer`](src/provider.ts#L136) | Variable | — |
 | [`DeferredAdoption`](src/plan.ts#L195) | Interface | Required fields: `adopt`. |
@@ -66,7 +66,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`DeletedItem`](src/diff.ts#L4) | Interface | Required fields: `id`. Optional fields: `type`. |
 | [`DeletingResourceState`](src/state.ts#L64) | Interface | Required fields: `status`, `attr`. |
 | [`DeployRetryOptions`](src/retry.ts#L16) | Interface | Optional fields: `baseDelayMs`, `maxDelayMs`, `throttleFloorMs`, `jitterMs`, `maxRetries`, `maxRetryAfterMs`, `onRetry`. |
-| [`DestroyError`](src/apply.ts#L89) | Class | — |
+| [`DestroyError`](src/apply.ts#L90) | Class | — |
 | [`Diff`](src/diff.ts#L28) | TypeAlias | `` NoopDiff \| UpdateDiff \| ReplaceDiff `` |
 | [`DiffInput`](src/provider.ts#L44) | Interface | Required fields: `olds`, `news`, `output`, `oldBindings`, `newBindings`. Optional fields: `force`. |
 | [`DriftAction`](src/drift.ts#L34) | TypeAlias | `` \| "unchanged" \| "drifted" \| "missing" \| "repaired" \| "recreated" \| "skipped" `` |
@@ -84,7 +84,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ENCRYPTED_ENVELOPE_MARKER`](src/encryption.ts#L17) | Variable | — |
 | [`EXPR_SYMBOL`](src/diff.ts#L99) | Variable | `` unique symbol `` |
 | [`EffectExpr`](src/output.ts#L156) | Interface | Required fields: `kind`, `effect`, `cacheKey`. Optional fields: `base`, `_type`. |
-| [`EncryptedEnvelope`](src/encryption.ts#L112) | Interface | Required fields: `__nornEncrypted`, `v`, `alg`, `iv`, `ct`. Optional fields: `keyId`, `salt`, `iterations`. |
+| [`EncryptedEnvelope`](src/encryption.ts#L131) | Interface | Required fields: `__nornEncrypted`, `v`, `alg`, `iv`, `ct`. Optional fields: `keyId`, `salt`, `iterations`. |
 | [`EncryptionAadContext`](src/encryption.ts#L24) | Interface | Required fields: `kind`. Optional fields: `stack`, `stage`, `fqn`, `key`. |
 | [`EncryptionContext`](src/encryption.ts#L32) | TypeAlias | `` string \| EncryptionAadContext `` |
 | [`EventSink`](src/events.ts#L87) | Class | — |
@@ -94,7 +94,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`FaultInjectionPolicy`](src/testing.ts#L352) | Interface | Optional fields: `atSeq`, `onStatus`, `fqn`, `occurrence`, `phase`. |
 | [`FencingMismatchError`](src/actor.ts#L393) | Class | — |
 | [`FlatMapExpr`](src/output.ts#L120) | Interface | Required fields: `kind`, `base`, `fn`. Optional fields: `_type`. |
-| [`FormerFqn`](src/policies.ts#L123) | TypeAlias | `` string \| { readonly fqn: FQN } `` |
+| [`FormerFqn`](src/policies.ts#L129) | TypeAlias | `` string \| { readonly fqn: FQN } `` |
 | [`InMemoryStateHandle`](src/state.ts#L364) | Interface | Required fields: `store`, `layer`, `snapshot`, `seed`. |
 | [`Input`](src/output.ts#L197) | TypeAlias | `` A \| OutputExpr<A> `` |
 | [`InvalidReferenceError`](src/output.ts#L204) | Class | — |
@@ -110,7 +110,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`NamespaceLayer`](src/builders.ts#L41) | Function | `` Layer.Layer<Namespace> `` |
 | [`NamespaceNode`](src/fqn.ts#L4) | Interface | Required fields: `id`. Optional fields: `parent`. |
 | [`NamespaceServiceShape`](src/builders.ts#L29) | Interface | Required fields: `node`. |
-| [`NonConvergentApplyError`](src/apply.ts#L95) | Class | — |
+| [`NonConvergentApplyError`](src/apply.ts#L96) | Class | — |
 | [`NoopDiff`](src/diff.ts#L10) | Interface | Required fields: `action`. Optional fields: `stables`. |
 | [`NoopEventSinkLayer`](src/events.ts#L91) | Variable | `` Layer.Layer<EventSink> `` |
 | [`NoopPlanNode`](src/plan.ts#L259) | Interface | Required fields: `action`, `state`. |
@@ -119,13 +119,13 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ObserveResult`](src/provider.ts#L98) | TypeAlias | `` \| A \| UnownedValue<A> \| UnresolvedMarker \| undefined `` |
 | [`OutputExpr`](src/output.ts#L185) | TypeAlias | — |
 | [`OutputProxy`](src/output.ts#L263) | TypeAlias | `` E & ProxyChainedFields<A> `` |
-| [`OwnedBySomeoneElse`](src/policies.ts#L63) | Class | — |
+| [`OwnedBySomeoneElse`](src/policies.ts#L69) | Class | — |
 | [`PLAINTEXT_REDACTED_MARKER`](src/encryption.ts#L18) | Variable | — |
-| [`PassphraseEncryptionLayer`](src/encryption.ts#L612) | Function | `` Layer.Layer<StateEncryption, StateEncryptionError> `` |
-| [`PassphraseEncryptionOptions`](src/encryption.ts#L281) | Interface | Optional fields: `keyId`, `iterations`, `mode`, `fallbackPassphrases`. |
+| [`PassphraseEncryptionLayer`](src/encryption.ts#L645) | Function | `` Layer.Layer<StateEncryption, StateEncryptionError> `` |
+| [`PassphraseEncryptionOptions`](src/encryption.ts#L314) | Interface | Optional fields: `keyId`, `iterations`, `mode`, `fallbackPassphrases`. |
 | [`PersistedRefs`](src/output.ts#L15) | Interface | Optional fields: `props`, `bindings`. |
 | [`PhysicalNameOptions`](src/builders.ts#L638) | Interface | Required fields: `stack`, `stage`, `fqn`. Optional fields: `instanceId`, `prefix`, `maxLength`, `separator`, `hashLength`, `lowercase`. |
-| [`PlaintextRedactedEnvelope`](src/encryption.ts#L124) | Interface | Required fields: `__nornRedacted`, `value`. |
+| [`PlaintextRedactedEnvelope`](src/encryption.ts#L143) | Interface | Required fields: `__nornRedacted`, `value`. |
 | [`Plan`](src/plan.ts#L319) | Interface | Required fields: `stack`, `stage`, `resources`, `actions`, `deletions`, `actionDeletions`, `renameMigrations`, `cycleMembers`, `cycles`, `defaultMode`. Optional fields: `selectedFqns`, `output`, `destroy`, `artifactStore`. |
 | [`PlanActionDeleteNode`](src/plan.ts#L311) | Interface | Required fields: `action`, `fqn`, `actionType`, `state`. |
 | [`PlanActionNode`](src/plan.ts#L308) | TypeAlias | `` PlanActionRunNode \| PlanActionNoopNode `` |
@@ -145,7 +145,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`PlanResourceStartedEventSchema`](src/events.ts#L44) | Variable | — |
 | [`PrecreateInput`](src/provider.ts#L80) | Interface | Required fields: `news`, `bindings`. |
 | [`PropExpr`](src/output.ts#L102) | Interface | Required fields: `kind`, `base`, `key`. Optional fields: `_type`. |
-| [`ProtectedResource`](src/policies.ts#L101) | Class | — |
+| [`ProtectedResource`](src/policies.ts#L107) | Class | — |
 | [`ProviderCallMeta`](src/provider.ts#L35) | Interface | Required fields: `id`, `fqn`, `instanceId`, `stack`, `stage`. |
 | [`ProviderInput`](src/builders.ts#L620) | TypeAlias | `` \| AnyProviderService \| { readonly provider: AnyProviderService } `` |
 | [`ProviderLayer`](src/builders.ts#L628) | Variable | — |
@@ -154,7 +154,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ProviderRegistryLayer`](src/provider.ts#L207) | Function | `` Layer.Layer<ProviderRegistry> `` |
 | [`ProviderRegistryShape`](src/provider.ts#L144) | Interface | Required fields: `findRegistration`, `find`, `listTypes`. |
 | [`ProviderService`](src/provider.ts#L105) | Interface | Required fields: `type`, `reconcile`, `delete`. Optional fields: `aliases`, `version`, `stables`, `modes`, `diff`, `read`, `observe`, `precreate`, `lookup`, `list`. |
-| [`RENAME_POLICY_KEY`](src/policies.ts#L125) | Variable | — |
+| [`RENAME_POLICY_KEY`](src/policies.ts#L131) | Variable | — |
 | [`RanActionState`](src/state.ts#L125) | Interface | Required fields: `status`, `output`. |
 | [`ReadInput`](src/provider.ts#L66) | Interface | Required fields: `olds`, `output`. |
 | [`ReadOnlyStateError`](src/state.ts#L295) | Class | — |
@@ -174,11 +174,11 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`RecordedRef`](src/output.ts#L7) | Interface | Required fields: `fqn`, `attr`, `path`, `computed`. |
 | [`RefCycleError`](src/plan.ts#L106) | Class | — |
 | [`RefExpr`](src/output.ts#L145) | Interface | Required fields: `kind`, `fqn`. Optional fields: `stack`, `stage`, `bound`, `_type`. |
-| [`RemovalPolicy`](src/policies.ts#L99) | TypeAlias | `` "destroy" \| "retain" \| "protect" `` |
-| [`RenameConflictError`](src/policies.ts#L163) | Class | — |
-| [`RenameCycleError`](src/policies.ts#L169) | Class | — |
+| [`RemovalPolicy`](src/policies.ts#L105) | TypeAlias | `` "destroy" \| "retain" \| "protect" `` |
+| [`RenameConflictError`](src/policies.ts#L182) | Class | — |
+| [`RenameCycleError`](src/policies.ts#L188) | Class | — |
 | [`RenameMigration`](src/plan.ts#L200) | Interface | Required fields: `fqn`, `state`, `formerFqns`. |
-| [`RenameTypeMismatchError`](src/policies.ts#L174) | Class | — |
+| [`RenameTypeMismatchError`](src/policies.ts#L193) | Class | — |
 | [`ReplaceDiff`](src/diff.ts#L23) | Interface | Required fields: `action`. Optional fields: `deleteFirst`. |
 | [`ReplacePlanNode`](src/plan.ts#L244) | Interface | Required fields: `action`, `deleteFirst`, `state`. Optional fields: `restart`. |
 | [`ReplacedResourceState`](src/state.ts#L87) | Interface | Required fields: `status`, `attr`, `old`, `deleteFirst`. |
@@ -195,10 +195,10 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`RunningActionState`](src/state.ts#L119) | Interface | Required fields: `status`. Optional fields: `output`. |
 | [`ScratchStackHandle`](src/testing.ts#L109) | Interface | Required fields: `stack`, `stage`, `scope`, `plan`, `apply`, `applySpec`, `destroy`, `detectDrift`, `repairDrift`, `snapshot`, `destroyed`. |
 | [`ScratchStackOptions`](src/testing.ts#L98) | Interface | Optional fields: `stack`, `stage`, `worktree`, `testName`, `autoDestroy`, `applyOptions`, `onTeardownError`. |
-| [`SecretEntryValue`](src/encryption.ts#L1103) | TypeAlias | `` string \| Redacted.Redacted<string> \| EncryptedEnvelope `` |
-| [`Secrets`](src/encryption.ts#L1258) | Variable | — |
-| [`SecretsProviderOptions`](src/encryption.ts#L1112) | Interface | Required fields: `stage`, `secrets`. Optional fields: `encryption`, `fallback`, `prefix`. |
-| [`SecretsStageMap`](src/encryption.ts#L1106) | Interface | Optional fields: `defaults`, `stages`. |
+| [`SecretEntryValue`](src/encryption.ts#L1364) | TypeAlias | `` string \| Redacted.Redacted<string> \| EncryptedEnvelope `` |
+| [`Secrets`](src/encryption.ts#L1519) | Variable | — |
+| [`SecretsProviderOptions`](src/encryption.ts#L1373) | Interface | Required fields: `stage`, `secrets`. Optional fields: `encryption`, `fallback`, `prefix`. |
+| [`SecretsStageMap`](src/encryption.ts#L1367) | Interface | Optional fields: `defaults`, `stages`. |
 | [`SimulateCheckpointCrashesOptions`](src/testing.ts#L561) | Interface | Required fields: `stack`, `stage`, `createEnv`, `operation`. Optional fields: `setup`, `phases`, `verify`. |
 | [`SimulatedCrashError`](src/testing.ts#L324) | Class | — |
 | [`StackCollector`](src/builders.ts#L292) | Class | — |
@@ -209,10 +209,10 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`StateAccess`](src/state.ts#L281) | TypeAlias | `` "read-write" \| "read-only" `` |
 | [`StateAccessLayer`](src/state.ts#L288) | Variable | — |
 | [`StateAccessService`](src/state.ts#L283) | Class | — |
-| [`StateEncryption`](src/encryption.ts#L276) | Class | — |
-| [`StateEncryptionError`](src/encryption.ts#L129) | Class | — |
-| [`StateEncryptionMode`](src/encryption.ts#L248) | TypeAlias | `` "encrypt" \| "decrypt-only" `` |
-| [`StateEncryptionShape`](src/encryption.ts#L258) | Interface | Required fields: `mode`, `encrypt`, `decrypt`. Optional fields: `keyId`, `iterations`, `decryptWithMeta`. |
+| [`StateEncryption`](src/encryption.ts#L309) | Class | — |
+| [`StateEncryptionError`](src/encryption.ts#L148) | Class | — |
+| [`StateEncryptionMode`](src/encryption.ts#L281) | TypeAlias | `` "encrypt" \| "decrypt-only" `` |
+| [`StateEncryptionShape`](src/encryption.ts#L291) | Interface | Required fields: `mode`, `encrypt`, `decrypt`. Optional fields: `keyId`, `iterations`, `decryptWithMeta`. |
 | [`StateScope`](src/state.ts#L307) | Interface | Required fields: `stack`, `stage`. |
 | [`StateStore`](src/state.ts#L338) | Class | — |
 | [`StateStoreError`](src/state.ts#L300) | Class | — |
@@ -223,14 +223,14 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`UNRESOLVED_SYMBOL`](src/policies.ts#L5) | Variable | `` unique symbol `` |
 | [`Unowned`](src/policies.ts#L11) | Function | `` UnownedValue<A> `` |
 | [`UnownedValue`](src/policies.ts#L7) | TypeAlias | `` A & { readonly [UNOWNED_SYMBOL]: true } `` |
-| [`Unresolved`](src/policies.ts#L50) | Variable | `` UnresolvedMarker `` |
-| [`UnresolvedIdentity`](src/policies.ts#L75) | Class | — |
-| [`UnresolvedMarker`](src/policies.ts#L46) | Interface | — |
-| [`UnresolvedObservation`](src/policies.ts#L81) | Class | — |
+| [`Unresolved`](src/policies.ts#L56) | Variable | `` UnresolvedMarker `` |
+| [`UnresolvedIdentity`](src/policies.ts#L81) | Class | — |
+| [`UnresolvedMarker`](src/policies.ts#L52) | Interface | — |
+| [`UnresolvedObservation`](src/policies.ts#L87) | Class | — |
 | [`UnresolvedOutputError`](src/output.ts#L199) | Class | — |
 | [`UnsafeSelectionBoundary`](src/plan.ts#L120) | Class | — |
 | [`UnsatisfiedResourceCycle`](src/plan.ts#L111) | Class | — |
-| [`UnverifiableReplacement`](src/policies.ts#L69) | Class | — |
+| [`UnverifiableReplacement`](src/policies.ts#L75) | Class | — |
 | [`UnwrapInput`](src/builders.ts#L272) | TypeAlias | — |
 | [`UpdateDiff`](src/diff.ts#L16) | Interface | Required fields: `action`. Optional fields: `stables`, `deletes`. |
 | [`UpdatePlanNode`](src/plan.ts#L232) | Interface | Required fields: `action`, `state`. Optional fields: `adopting`, `deletes`. |
@@ -239,125 +239,125 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`UpdatingResourceState`](src/state.ts#L50) | Interface | Required fields: `status`, `attr`, `old`. Optional fields: `adopting`. |
 | [`WorktreeStageNameOptions`](src/testing.ts#L37) | Interface | Optional fields: `prefix`, `worktree`, `testName`, `nonce`, `maxLength`. |
 | [`allOutputs`](src/output.ts#L345) | Function | `` AllExpr<readonly unknown[]> `` |
-| [`applyPlan`](src/apply.ts#L187) | Function | `` Effect.Effect<ApplyResult, unknown, StateStore \| ProviderRegistry> `` |
+| [`applyPlan`](src/apply.ts#L192) | Function | `` Effect.Effect<ApplyResult, unknown, StateStore \| ProviderRegistry> `` |
 | [`assertWritable`](src/state.ts#L342) | Function | `` Effect.Effect<void, ReadOnlyStateError> `` |
 | [`bindRefExpr`](src/output.ts#L372) | Function | `` RefExpr<A> `` |
-| [`canonicalString`](src/diff.ts#L266) | Function | `` string `` |
-| [`canonicalize`](src/diff.ts#L262) | Function | `` unknown `` |
+| [`canonicalString`](src/diff.ts#L337) | Function | `` string `` |
+| [`canonicalize`](src/diff.ts#L333) | Function | `` unknown `` |
 | [`captures`](src/builders.ts#L264) | Function | `` CapturesBag<C> `` |
 | [`classifyRetryableError`](src/retry.ts#L204) | Function | `` RetryClassification `` |
 | [`collectDownstreamAcrossChain`](src/state.ts#L179) | Function | `` readonly FQN[] `` |
 | [`collectOldChain`](src/state.ts#L163) | Function | `` readonly ResourceState[] `` |
-| [`collectReferences`](src/output.ts#L855) | Function | `` readonly RecordedRef[] `` |
-| [`collectRefs`](src/output.ts#L704) | Function | `` readonly RefExpr<unknown>[] `` |
+| [`collectReferences`](src/output.ts#L910) | Function | `` readonly RecordedRef[] `` |
+| [`collectRefs`](src/output.ts#L717) | Function | `` readonly RefExpr<unknown>[] `` |
 | [`collectResourceAttrsAcrossChain`](src/state.ts#L189) | Function | `` readonly { readonly resourceType: string; readonly attr: Record<string, unknown> }[] `` |
-| [`collectUpstream`](src/output.ts#L644) | Function | `` ReadonlySet<FQN> `` |
+| [`collectUpstream`](src/output.ts#L649) | Function | `` ReadonlySet<FQN> `` |
 | [`computeRetryDelayMs`](src/retry.ts#L208) | Function | `` number `` |
 | [`createReconcilePerformer`](src/actor.ts#L256) | Function | — |
 | [`createReconcilerActor`](src/actor.ts#L451) | Function | `` Effect.Effect<ReconcilerActor> `` |
 | [`createTestHarness`](src/testing.ts#L831) | Function | `` Effect.Effect<TestHarness> `` |
-| [`currentAdoptPolicy`](src/policies.ts#L95) | Variable | `` Effect.Effect<boolean> `` |
+| [`currentAdoptPolicy`](src/policies.ts#L101) | Variable | `` Effect.Effect<boolean> `` |
 | [`currentDefaultProviderMode`](src/provider.ts#L139) | Variable | `` Effect.Effect<ProviderMode> `` |
 | [`currentNamespace`](src/builders.ts#L37) | Variable | `` Effect.Effect<NamespaceNode \| undefined> `` |
 | [`currentStateAccess`](src/state.ts#L291) | Variable | `` Effect.Effect<StateAccess> `` |
 | [`declareAction`](src/builders.ts#L379) | Function | `` Effect.Effect<ActionHandle<O>, never, StackCollector> `` |
 | [`declareResource`](src/builders.ts#L315) | Function | `` Effect.Effect<ResourceHandle<A>, never, StackCollector> `` |
-| [`decodeSecretsInValue`](src/encryption.ts#L693) | Function | `` Effect.Effect<{ readonly value: T; readonly storedInOldForm: boolean }, StateEncryptionError> `` |
-| [`decodeStateRow`](src/encryption.ts#L982) | Function | `` Effect.Effect<{ readonly row: StageStateRow; readonly storedInOldForm: boolean }, StateEncryptionError> `` |
+| [`decodeSecretsInValue`](src/encryption.ts#L943) | Function | `` Effect.Effect<{ readonly value: T; readonly storedInOldForm: boolean }, StateEncryptionError> `` |
+| [`decodeStateRow`](src/encryption.ts#L1231) | Function | `` Effect.Effect<{ readonly row: StageStateRow; readonly storedInOldForm: boolean }, StateEncryptionError> `` |
 | [`dedupeBindings`](src/diff.ts#L48) | Function | `` readonly BindingEntry[] `` |
-| [`deepEqual`](src/diff.ts#L271) | Function | `` boolean `` |
+| [`deepEqual`](src/diff.ts#L558) | Function | `` boolean `` |
 | [`defineBinding`](src/builders.ts#L187) | Function | `` DefinedBinding<Target, DataPayload, Req, Res, E> `` |
 | [`defineProvider`](src/provider.ts#L213) | Function | `` AnyProviderService `` |
 | [`defineStack`](src/builders.ts#L444) | Function | `` Effect.Effect<DefinedStack<Out>, E, Exclude<R, StackCollector \| Namespace>> `` |
-| [`detectDrift`](src/drift.ts#L751) | Function | `` Effect.Effect<DriftResult, unknown, StateStore \| ProviderRegistry> `` |
+| [`detectDrift`](src/drift.ts#L899) | Function | `` Effect.Effect<DriftResult, unknown, StateStore \| ProviderRegistry> `` |
 | [`diffBindings`](src/diff.ts#L59) | Function | `` readonly BindingDiff[] `` |
 | [`effectExprCacheKey`](src/output.ts#L463) | Function | `` string `` |
 | [`effectOutput`](src/output.ts#L402) | Function | `` OutputProxy<A, EffectExpr<A, E>> `` |
 | [`emitEvent`](src/events.ts#L95) | Function | `` Effect.Effect<void> `` |
-| [`encodeSecretsInValue`](src/encryption.ts#L641) | Function | `` Effect.Effect<T, StateEncryptionError> `` |
-| [`encodeStateRow`](src/encryption.ts#L959) | Function | `` Effect.Effect<StageStateRow, StateEncryptionError> `` |
-| [`evaluateAvailable`](src/output.ts#L1080) | Function | `` T `` |
-| [`evaluateOutputs`](src/output.ts#L1068) | Function | `` { readonly ok: true; readonly value: T } \| { readonly ok: false; readonly missingFqn: FQN } `` |
+| [`encodeSecretsInValue`](src/encryption.ts#L783) | Function | `` Effect.Effect<T, StateEncryptionError> `` |
+| [`encodeStateRow`](src/encryption.ts#L1196) | Function | `` Effect.Effect<StageStateRow, StateEncryptionError> `` |
+| [`evaluateAvailable`](src/output.ts#L1180) | Function | `` T `` |
+| [`evaluateOutputs`](src/output.ts#L1165) | Function | `` { readonly ok: true; readonly value: T } \| { readonly ok: false; readonly missingFqn: FQN } `` |
 | [`findCycleMembers`](src/fqn.ts#L117) | Function | `` ReadonlySet<FQN> `` |
 | [`findCycles`](src/fqn.ts#L49) | Function | `` ReadonlyMap<FQN, ReadonlySet<FQN>> `` |
 | [`flatMapOutput`](src/output.ts#L333) | Function | `` OutputProxy<O, FlatMapExpr<O>> `` |
-| [`formatFailureMessage`](src/events.ts#L118) | Function | `` string `` |
+| [`formatFailureMessage`](src/events.ts#L121) | Function | `` string `` |
 | [`formatFqn`](src/fqn.ts#L29) | Function | `` FQN `` |
 | [`generateDistinctInstanceId`](src/state.ts#L271) | Function | `` Effect.Effect<string> `` |
 | [`generateInstanceId`](src/state.ts#L262) | Variable | `` Effect.Effect<string> `` |
-| [`getIn`](src/output.ts#L861) | Function | `` unknown `` |
+| [`getIn`](src/output.ts#L916) | Function | `` unknown `` |
 | [`hasModeSwitched`](src/state.ts#L155) | Function | `` boolean `` |
-| [`hashInput`](src/diff.ts#L385) | Function | `` string `` |
-| [`havePropsChanged`](src/diff.ts#L298) | Function | `` boolean `` |
+| [`hashInput`](src/diff.ts#L695) | Function | `` string `` |
+| [`havePropsChanged`](src/diff.ts#L608) | Function | `` boolean `` |
 | [`interpolate`](src/output.ts#L377) | Function | `` OutputExpr<string> `` |
 | [`isActionState`](src/state.ts#L134) | Function | `` row is ActionState `` |
 | [`isCapturesBag`](src/builders.ts#L268) | Function | `` value is CapturesBag<Record<string, unknown>> `` |
-| [`isEncryptedEnvelope`](src/encryption.ts#L135) | Function | `` value is EncryptedEnvelope `` |
+| [`isEncryptedEnvelope`](src/encryption.ts#L154) | Function | `` value is EncryptedEnvelope `` |
 | [`isExpr`](src/output.ts#L307) | Function | `` value is OutputExpr<unknown> `` |
-| [`isPlaintextRedactedEnvelope`](src/encryption.ts#L147) | Function | `` value is PlaintextRedactedEnvelope `` |
-| [`isProtectedState`](src/policies.ts#L108) | Function | `` boolean `` |
-| [`isResolved`](src/output.ts#L574) | Function | `` boolean `` |
+| [`isPlaintextRedactedEnvelope`](src/encryption.ts#L166) | Function | `` value is PlaintextRedactedEnvelope `` |
+| [`isProtectedState`](src/policies.ts#L114) | Function | `` boolean `` |
+| [`isResolved`](src/output.ts#L575) | Function | `` boolean `` |
 | [`isResourceState`](src/state.ts#L138) | Function | `` row is ResourceState `` |
-| [`isStoredInOldForm`](src/encryption.ts#L1276) | Function | `` boolean `` |
+| [`isStoredInOldForm`](src/encryption.ts#L1537) | Function | `` boolean `` |
 | [`isUnowned`](src/policies.ts#L21) | Function | `` value is UnownedValue<Record<string, unknown>> `` |
-| [`isUnresolved`](src/policies.ts#L54) | Function | `` value is UnresolvedMarker `` |
+| [`isUnresolved`](src/policies.ts#L60) | Function | `` value is UnresolvedMarker `` |
 | [`literalOutput`](src/output.ts#L355) | Function | `` LiteralExpr<A> `` |
 | [`lookupOutput`](src/output.ts#L442) | Function | `` OutputProxy<A, LookupExpr<A>> `` |
 | [`makeArtifactStore`](src/output.ts#L42) | Variable | `` Effect.Effect<ArtifactStoreHandle> `` |
 | [`makeBindingServiceLayer`](src/builders.ts#L121) | Function | `` Layer.Layer<BindingService> `` |
 | [`makeCapabilityGraph`](src/builders.ts#L80) | Function | `` CapabilityGraph `` |
 | [`makeCollectingEventSink`](src/events.ts#L107) | Variable | `` Effect.Effect<CollectingEventSink> `` |
-| [`makeDestroyPlan`](src/plan.ts#L2313) | Function | `` Effect.Effect<Plan, PlanError, StateStore \| ProviderRegistry> `` |
+| [`makeDestroyPlan`](src/plan.ts#L2431) | Function | `` Effect.Effect<Plan, PlanError, StateStore \| ProviderRegistry> `` |
 | [`makeDualProvider`](src/builders.ts#L581) | Function | `` DualProviderBundle<P, A, E> `` |
 | [`makeFaultInjectingStateStore`](src/testing.ts#L374) | Function | `` Effect.Effect<FaultInjectingStateHandle> `` |
 | [`makeInMemoryStateStore`](src/state.ts#L375) | Variable | `` Effect.Effect<InMemoryStateHandle> `` |
 | [`makeNamespace`](src/fqn.ts#L9) | Function | `` NamespaceNode \| undefined `` |
 | [`makeNornCellStateStore`](src/actor.ts#L61) | Function | `` { readonly store: StateStoreShape readonly layer: Layer.Layer<StateStore> } `` |
-| [`makePassphraseEncryption`](src/encryption.ts#L339) | Function | `` Effect.Effect<StateEncryptionShape, StateEncryptionError> `` |
-| [`makePlan`](src/plan.ts#L581) | Function | `` Effect.Effect<Plan, PlanError, StateStore \| ProviderRegistry> `` |
+| [`makePassphraseEncryption`](src/encryption.ts#L372) | Function | `` Effect.Effect<StateEncryptionShape, StateEncryptionError> `` |
+| [`makePlan`](src/plan.ts#L697) | Function | `` Effect.Effect<Plan, PlanError, StateStore \| ProviderRegistry> `` |
 | [`makeProviderRegistry`](src/provider.ts#L168) | Function | `` ProviderRegistryShape `` |
-| [`makeSecretsConfigProvider`](src/encryption.ts#L1166) | Function | `` ConfigProvider.ConfigProvider `` |
-| [`makeSecretsLayer`](src/encryption.ts#L1250) | Function | `` Layer.Layer<never> `` |
-| [`makeSecretsLayerAdd`](src/encryption.ts#L1254) | Function | `` Layer.Layer<never> `` |
+| [`makeSecretsConfigProvider`](src/encryption.ts#L1427) | Function | `` ConfigProvider.ConfigProvider `` |
+| [`makeSecretsLayer`](src/encryption.ts#L1511) | Function | `` Layer.Layer<never> `` |
+| [`makeSecretsLayerAdd`](src/encryption.ts#L1515) | Function | `` Layer.Layer<never> `` |
 | [`makeWorktreeStageName`](src/testing.ts#L69) | Function | `` Effect.Effect<string> `` |
 | [`mapEffectOutput`](src/output.ts#L415) | Function | `` OutputProxy<O, EffectExpr<O, E>> `` |
 | [`mapOutput`](src/output.ts#L324) | Function | `` ApplyExpr<O> `` |
 | [`matchesManagedResourceAttr`](src/output.ts#L477) | Function | `` boolean `` |
-| [`materializeStableRefs`](src/output.ts#L1087) | Function | `` T `` |
+| [`materializeStableRefs`](src/output.ts#L1190) | Function | `` T `` |
 | [`missingProviderError`](src/provider.ts#L13) | Function | `` MissingProviderError `` |
 | [`namespaceSegments`](src/fqn.ts#L18) | Function | `` readonly string[] `` |
 | [`nextOldGeneration`](src/state.ts#L204) | Function | `` ResourceState \| undefined `` |
-| [`omitRenamePolicy`](src/policies.ts#L149) | Function | `` Omit<T, typeof RENAME_POLICY_KEY> `` |
+| [`omitRenamePolicy`](src/policies.ts#L168) | Function | `` Omit<T, typeof RENAME_POLICY_KEY> `` |
 | [`outputEncryptionContext`](src/encryption.ts#L40) | Function | `` EncryptionAadContext `` |
 | [`outputProxy`](src/output.ts#L281) | Function | `` OutputProxy<A, E> `` |
 | [`parseFqn`](src/fqn.ts#L34) | Function | `` { readonly namespace: NamespaceNode \| undefined readonly logicalId: string } `` |
 | [`physicalName`](src/builders.ts#L674) | Function | `` string `` |
-| [`planDrift`](src/drift.ts#L757) | Function | `` Effect.Effect<DriftPreviewPlan, unknown, StateStore \| ProviderRegistry> `` |
+| [`planDrift`](src/drift.ts#L905) | Function | `` Effect.Effect<DriftPreviewPlan, unknown, StateStore \| ProviderRegistry> `` |
 | [`prop`](src/output.ts#L320) | Function | `` PropExpr<A> `` |
-| [`rebindSameStackRefs`](src/output.ts#L710) | Function | `` T `` |
+| [`rebindSameStackRefs`](src/output.ts#L723) | Function | `` T `` |
 | [`refOutput`](src/output.ts#L359) | Function | `` RefExpr<A> `` |
-| [`renamedFrom`](src/policies.ts#L127) | Function | `` readonly FormerFqn[] `` |
-| [`repairDrift`](src/drift.ts#L791) | Function | `` Effect.Effect<DriftResult, unknown, StateStore \| ProviderRegistry> `` |
-| [`resolveFormerFqns`](src/policies.ts#L131) | Function | `` readonly FQN[] `` |
+| [`renamedFrom`](src/policies.ts#L133) | Function | `` readonly FormerFqn[] `` |
+| [`repairDrift`](src/drift.ts#L939) | Function | `` Effect.Effect<DriftResult, unknown, StateStore \| ProviderRegistry> `` |
+| [`resolveFormerFqns`](src/policies.ts#L137) | Function | `` readonly FQN[] `` |
 | [`resolveProviderForMode`](src/provider.ts#L158) | Function | `` Effect.Effect<AnyProviderService> `` |
 | [`resourceOutput`](src/output.ts#L311) | Function | `` ResourceExpr<A> `` |
 | [`rowEncryptionContext`](src/encryption.ts#L34) | Function | `` EncryptionAadContext `` |
 | [`sameStringSet`](src/fqn.ts#L121) | Function | `` boolean `` |
 | [`secretEncryptionContext`](src/encryption.ts#L51) | Function | `` EncryptionAadContext `` |
-| [`setIn`](src/output.ts#L877) | Function | `` T `` |
+| [`setIn`](src/output.ts#L933) | Function | `` T `` |
 | [`simulateCheckpointCrashes`](src/testing.ts#L690) | Function | `` Effect.Effect<CrashSimulationReport, unknown> `` |
 | [`stackOutputRef`](src/output.ts#L430) | Function | `` OutputProxy<A, StackRefExpr<A>> `` |
 | [`stampedMode`](src/state.ts#L142) | Function | `` ProviderMode `` |
-| [`stripEffects`](src/diff.ts#L188) | Function | `` T `` |
+| [`stripEffects`](src/diff.ts#L213) | Function | `` T `` |
 | [`stripUnowned`](src/policies.ts#L30) | Function | `` A extends UnownedValue<infer Inner> ? Inner : A `` |
-| [`stripUnresolved`](src/diff.ts#L184) | Function | `` T `` |
+| [`stripUnresolved`](src/diff.ts#L209) | Function | `` T `` |
 | [`unownedUnlessPrevious`](src/policies.ts#L35) | Function | `` A \| UnownedValue<A> `` |
 | [`unwrapOutputExpr`](src/output.ts#L275) | Function | `` OutputExpr<A> `` |
 | [`withDeployRetry`](src/retry.ts#L230) | Function | `` Effect.Effect<A, E, R> `` |
-| [`withEncryptedStateStoreLayer`](src/encryption.ts#L1090) | Function | `` Layer.Layer<StateStore, E, R \| StateEncryption> `` |
+| [`withEncryptedStateStoreLayer`](src/encryption.ts#L1351) | Function | `` Layer.Layer<StateStore, E, R \| StateEncryption> `` |
 | [`withNamespace`](src/builders.ts#L46) | Function | `` Effect.Effect<A, E, Exclude<R, Namespace>> `` |
 | [`withScratchStack`](src/testing.ts#L161) | Function | `` Effect.Effect<A, E \| unknown, R \| StateStore \| ProviderRegistry> `` |
-| [`withStateEncryption`](src/encryption.ts#L1031) | Function | `` StateStoreShape `` |
+| [`withStateEncryption`](src/encryption.ts#L1292) | Function | `` StateStoreShape `` |
 | [`withoutGeneration`](src/state.ts#L224) | Function | `` ResourceState `` |
 
 ## `@norn/reconcile/fqn`
@@ -401,31 +401,31 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`UnresolvedOutputError`](src/output.ts#L199) | Class | — |
 | [`allOutputs`](src/output.ts#L345) | Function | `` AllExpr<readonly unknown[]> `` |
 | [`bindRefExpr`](src/output.ts#L372) | Function | `` RefExpr<A> `` |
-| [`collectReferences`](src/output.ts#L855) | Function | `` readonly RecordedRef[] `` |
-| [`collectRefs`](src/output.ts#L704) | Function | `` readonly RefExpr<unknown>[] `` |
-| [`collectUpstream`](src/output.ts#L644) | Function | `` ReadonlySet<FQN> `` |
+| [`collectReferences`](src/output.ts#L910) | Function | `` readonly RecordedRef[] `` |
+| [`collectRefs`](src/output.ts#L717) | Function | `` readonly RefExpr<unknown>[] `` |
+| [`collectUpstream`](src/output.ts#L649) | Function | `` ReadonlySet<FQN> `` |
 | [`effectExprCacheKey`](src/output.ts#L463) | Function | `` string `` |
 | [`effectOutput`](src/output.ts#L402) | Function | `` OutputProxy<A, EffectExpr<A, E>> `` |
-| [`evaluateAvailable`](src/output.ts#L1080) | Function | `` T `` |
-| [`evaluateOutputs`](src/output.ts#L1068) | Function | `` { readonly ok: true; readonly value: T } \| { readonly ok: false; readonly missingFqn: FQN } `` |
+| [`evaluateAvailable`](src/output.ts#L1180) | Function | `` T `` |
+| [`evaluateOutputs`](src/output.ts#L1165) | Function | `` { readonly ok: true; readonly value: T } \| { readonly ok: false; readonly missingFqn: FQN } `` |
 | [`flatMapOutput`](src/output.ts#L333) | Function | `` OutputProxy<O, FlatMapExpr<O>> `` |
-| [`getIn`](src/output.ts#L861) | Function | `` unknown `` |
+| [`getIn`](src/output.ts#L916) | Function | `` unknown `` |
 | [`interpolate`](src/output.ts#L377) | Function | `` OutputExpr<string> `` |
 | [`isExpr`](src/output.ts#L307) | Function | `` value is OutputExpr<unknown> `` |
-| [`isResolved`](src/output.ts#L574) | Function | `` boolean `` |
+| [`isResolved`](src/output.ts#L575) | Function | `` boolean `` |
 | [`literalOutput`](src/output.ts#L355) | Function | `` LiteralExpr<A> `` |
 | [`lookupOutput`](src/output.ts#L442) | Function | `` OutputProxy<A, LookupExpr<A>> `` |
 | [`makeArtifactStore`](src/output.ts#L42) | Variable | `` Effect.Effect<ArtifactStoreHandle> `` |
 | [`mapEffectOutput`](src/output.ts#L415) | Function | `` OutputProxy<O, EffectExpr<O, E>> `` |
 | [`mapOutput`](src/output.ts#L324) | Function | `` ApplyExpr<O> `` |
 | [`matchesManagedResourceAttr`](src/output.ts#L477) | Function | `` boolean `` |
-| [`materializeStableRefs`](src/output.ts#L1087) | Function | `` T `` |
+| [`materializeStableRefs`](src/output.ts#L1190) | Function | `` T `` |
 | [`outputProxy`](src/output.ts#L281) | Function | `` OutputProxy<A, E> `` |
 | [`prop`](src/output.ts#L320) | Function | `` PropExpr<A> `` |
-| [`rebindSameStackRefs`](src/output.ts#L710) | Function | `` T `` |
+| [`rebindSameStackRefs`](src/output.ts#L723) | Function | `` T `` |
 | [`refOutput`](src/output.ts#L359) | Function | `` RefExpr<A> `` |
 | [`resourceOutput`](src/output.ts#L311) | Function | `` ResourceExpr<A> `` |
-| [`setIn`](src/output.ts#L877) | Function | `` T `` |
+| [`setIn`](src/output.ts#L933) | Function | `` T `` |
 | [`stackOutputRef`](src/output.ts#L430) | Function | `` OutputProxy<A, StackRefExpr<A>> `` |
 | [`unwrapOutputExpr`](src/output.ts#L275) | Function | `` OutputExpr<A> `` |
 
@@ -479,32 +479,32 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 
 | Export | Declaration | Contract |
 | --- | --- | --- |
-| [`AdoptPolicy`](src/policies.ts#L87) | Class | — |
-| [`AdoptPolicyLayer`](src/policies.ts#L92) | Variable | — |
-| [`FormerFqn`](src/policies.ts#L123) | TypeAlias | `` string \| { readonly fqn: FQN } `` |
-| [`OwnedBySomeoneElse`](src/policies.ts#L63) | Class | — |
-| [`ProtectedResource`](src/policies.ts#L101) | Class | — |
-| [`RENAME_POLICY_KEY`](src/policies.ts#L125) | Variable | — |
-| [`RemovalPolicy`](src/policies.ts#L99) | TypeAlias | `` "destroy" \| "retain" \| "protect" `` |
-| [`RenameConflictError`](src/policies.ts#L163) | Class | — |
-| [`RenameCycleError`](src/policies.ts#L169) | Class | — |
-| [`RenameTypeMismatchError`](src/policies.ts#L174) | Class | — |
+| [`AdoptPolicy`](src/policies.ts#L93) | Class | — |
+| [`AdoptPolicyLayer`](src/policies.ts#L98) | Variable | — |
+| [`FormerFqn`](src/policies.ts#L129) | TypeAlias | `` string \| { readonly fqn: FQN } `` |
+| [`OwnedBySomeoneElse`](src/policies.ts#L69) | Class | — |
+| [`ProtectedResource`](src/policies.ts#L107) | Class | — |
+| [`RENAME_POLICY_KEY`](src/policies.ts#L131) | Variable | — |
+| [`RemovalPolicy`](src/policies.ts#L105) | TypeAlias | `` "destroy" \| "retain" \| "protect" `` |
+| [`RenameConflictError`](src/policies.ts#L182) | Class | — |
+| [`RenameCycleError`](src/policies.ts#L188) | Class | — |
+| [`RenameTypeMismatchError`](src/policies.ts#L193) | Class | — |
 | [`UNOWNED_SYMBOL`](src/policies.ts#L4) | Variable | `` unique symbol `` |
 | [`UNRESOLVED_SYMBOL`](src/policies.ts#L5) | Variable | `` unique symbol `` |
 | [`Unowned`](src/policies.ts#L11) | Function | `` UnownedValue<A> `` |
 | [`UnownedValue`](src/policies.ts#L7) | TypeAlias | `` A & { readonly [UNOWNED_SYMBOL]: true } `` |
-| [`Unresolved`](src/policies.ts#L50) | Variable | `` UnresolvedMarker `` |
-| [`UnresolvedIdentity`](src/policies.ts#L75) | Class | — |
-| [`UnresolvedMarker`](src/policies.ts#L46) | Interface | — |
-| [`UnresolvedObservation`](src/policies.ts#L81) | Class | — |
-| [`UnverifiableReplacement`](src/policies.ts#L69) | Class | — |
-| [`currentAdoptPolicy`](src/policies.ts#L95) | Variable | `` Effect.Effect<boolean> `` |
-| [`isProtectedState`](src/policies.ts#L108) | Function | `` boolean `` |
+| [`Unresolved`](src/policies.ts#L56) | Variable | `` UnresolvedMarker `` |
+| [`UnresolvedIdentity`](src/policies.ts#L81) | Class | — |
+| [`UnresolvedMarker`](src/policies.ts#L52) | Interface | — |
+| [`UnresolvedObservation`](src/policies.ts#L87) | Class | — |
+| [`UnverifiableReplacement`](src/policies.ts#L75) | Class | — |
+| [`currentAdoptPolicy`](src/policies.ts#L101) | Variable | `` Effect.Effect<boolean> `` |
+| [`isProtectedState`](src/policies.ts#L114) | Function | `` boolean `` |
 | [`isUnowned`](src/policies.ts#L21) | Function | `` value is UnownedValue<Record<string, unknown>> `` |
-| [`isUnresolved`](src/policies.ts#L54) | Function | `` value is UnresolvedMarker `` |
-| [`omitRenamePolicy`](src/policies.ts#L149) | Function | `` Omit<T, typeof RENAME_POLICY_KEY> `` |
-| [`renamedFrom`](src/policies.ts#L127) | Function | `` readonly FormerFqn[] `` |
-| [`resolveFormerFqns`](src/policies.ts#L131) | Function | `` readonly FQN[] `` |
+| [`isUnresolved`](src/policies.ts#L60) | Function | `` value is UnresolvedMarker `` |
+| [`omitRenamePolicy`](src/policies.ts#L168) | Function | `` Omit<T, typeof RENAME_POLICY_KEY> `` |
+| [`renamedFrom`](src/policies.ts#L133) | Function | `` readonly FormerFqn[] `` |
+| [`resolveFormerFqns`](src/policies.ts#L137) | Function | `` readonly FQN[] `` |
 | [`stripUnowned`](src/policies.ts#L30) | Function | `` A extends UnownedValue<infer Inner> ? Inner : A `` |
 | [`unownedUnlessPrevious`](src/policies.ts#L35) | Function | `` A \| UnownedValue<A> `` |
 
@@ -515,22 +515,22 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`BindingAction`](src/diff.ts#L37) | TypeAlias | `` "create" \| "update" \| "delete" \| "noop" `` |
 | [`BindingDiff`](src/diff.ts#L40) | Interface | Required fields: `sid`, `tag`, `action`. Optional fields: `old`, `next`. |
 | [`BindingEntry`](src/diff.ts#L31) | Interface | Required fields: `sid`, `tag`, `data`. |
-| [`CanonicalizeOptions`](src/diff.ts#L201) | Interface | Optional fields: `stripNullish`. |
+| [`CanonicalizeOptions`](src/diff.ts#L226) | Interface | Optional fields: `stripNullish`. |
 | [`DeletedItem`](src/diff.ts#L4) | Interface | Required fields: `id`. Optional fields: `type`. |
 | [`Diff`](src/diff.ts#L28) | TypeAlias | `` NoopDiff \| UpdateDiff \| ReplaceDiff `` |
 | [`EXPR_SYMBOL`](src/diff.ts#L99) | Variable | `` unique symbol `` |
 | [`NoopDiff`](src/diff.ts#L10) | Interface | Required fields: `action`. Optional fields: `stables`. |
 | [`ReplaceDiff`](src/diff.ts#L23) | Interface | Required fields: `action`. Optional fields: `deleteFirst`. |
 | [`UpdateDiff`](src/diff.ts#L16) | Interface | Required fields: `action`. Optional fields: `stables`, `deletes`. |
-| [`canonicalString`](src/diff.ts#L266) | Function | `` string `` |
-| [`canonicalize`](src/diff.ts#L262) | Function | `` unknown `` |
+| [`canonicalString`](src/diff.ts#L337) | Function | `` string `` |
+| [`canonicalize`](src/diff.ts#L333) | Function | `` unknown `` |
 | [`dedupeBindings`](src/diff.ts#L48) | Function | `` readonly BindingEntry[] `` |
-| [`deepEqual`](src/diff.ts#L271) | Function | `` boolean `` |
+| [`deepEqual`](src/diff.ts#L558) | Function | `` boolean `` |
 | [`diffBindings`](src/diff.ts#L59) | Function | `` readonly BindingDiff[] `` |
-| [`hashInput`](src/diff.ts#L385) | Function | `` string `` |
-| [`havePropsChanged`](src/diff.ts#L298) | Function | `` boolean `` |
-| [`stripEffects`](src/diff.ts#L188) | Function | `` T `` |
-| [`stripUnresolved`](src/diff.ts#L184) | Function | `` T `` |
+| [`hashInput`](src/diff.ts#L695) | Function | `` string `` |
+| [`havePropsChanged`](src/diff.ts#L608) | Function | `` boolean `` |
+| [`stripEffects`](src/diff.ts#L213) | Function | `` T `` |
+| [`stripUnresolved`](src/diff.ts#L209) | Function | `` T `` |
 
 ## `@norn/reconcile/provider`
 
@@ -594,7 +594,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ReconcileEvent`](src/events.ts#L80) | TypeAlias | `` typeof ReconcileEventSchema.Type `` |
 | [`ReconcileEventSchema`](src/events.ts#L72) | Variable | — |
 | [`emitEvent`](src/events.ts#L95) | Function | `` Effect.Effect<void> `` |
-| [`formatFailureMessage`](src/events.ts#L118) | Function | `` string `` |
+| [`formatFailureMessage`](src/events.ts#L121) | Function | `` string `` |
 | [`makeCollectingEventSink`](src/events.ts#L107) | Variable | `` Effect.Effect<CollectingEventSink> `` |
 
 ## `@norn/reconcile/plan`
@@ -627,19 +627,19 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`UnsafeSelectionBoundary`](src/plan.ts#L120) | Class | — |
 | [`UnsatisfiedResourceCycle`](src/plan.ts#L111) | Class | — |
 | [`UpdatePlanNode`](src/plan.ts#L232) | Interface | Required fields: `action`, `state`. Optional fields: `adopting`, `deletes`. |
-| [`makeDestroyPlan`](src/plan.ts#L2313) | Function | `` Effect.Effect<Plan, PlanError, StateStore \| ProviderRegistry> `` |
-| [`makePlan`](src/plan.ts#L581) | Function | `` Effect.Effect<Plan, PlanError, StateStore \| ProviderRegistry> `` |
+| [`makeDestroyPlan`](src/plan.ts#L2431) | Function | `` Effect.Effect<Plan, PlanError, StateStore \| ProviderRegistry> `` |
+| [`makePlan`](src/plan.ts#L697) | Function | `` Effect.Effect<Plan, PlanError, StateStore \| ProviderRegistry> `` |
 
 ## `@norn/reconcile/apply`
 
 | Export | Declaration | Contract |
 | --- | --- | --- |
-| [`ApplyOptions`](src/apply.ts#L102) | Interface | Optional fields: `retry`, `maxConvergeRounds`. |
-| [`ApplyResult`](src/apply.ts#L108) | Interface | Required fields: `stack`, `stage`, `outputs`, `stackOutput`, `statuses`, `convergedRounds`. |
-| [`BlockedDelete`](src/apply.ts#L84) | Interface | Required fields: `fqn`, `blockedBy`. |
-| [`DestroyError`](src/apply.ts#L89) | Class | — |
-| [`NonConvergentApplyError`](src/apply.ts#L95) | Class | — |
-| [`applyPlan`](src/apply.ts#L187) | Function | `` Effect.Effect<ApplyResult, unknown, StateStore \| ProviderRegistry> `` |
+| [`ApplyOptions`](src/apply.ts#L103) | Interface | Optional fields: `retry`, `maxConvergeRounds`. |
+| [`ApplyResult`](src/apply.ts#L109) | Interface | Required fields: `stack`, `stage`, `outputs`, `stackOutput`, `statuses`, `convergedRounds`. |
+| [`BlockedDelete`](src/apply.ts#L85) | Interface | Required fields: `fqn`, `blockedBy`. |
+| [`DestroyError`](src/apply.ts#L90) | Class | — |
+| [`NonConvergentApplyError`](src/apply.ts#L96) | Class | — |
+| [`applyPlan`](src/apply.ts#L192) | Function | `` Effect.Effect<ApplyResult, unknown, StateStore \| ProviderRegistry> `` |
 
 ## `@norn/reconcile/drift`
 
@@ -654,9 +654,9 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`DriftResult`](src/drift.ts#L56) | Interface | Required fields: `stack`, `stage`, `dryRun`, `entries`, `driftedCount`, `missingCount`, `repairedCount`, `recreatedCount`, `skippedCount`. |
 | [`DriftSkipReason`](src/drift.ts#L42) | TypeAlias | `` "unstable" \| "unreadable" `` |
 | [`DriftStaleReferenceError`](src/drift.ts#L27) | Class | — |
-| [`detectDrift`](src/drift.ts#L751) | Function | `` Effect.Effect<DriftResult, unknown, StateStore \| ProviderRegistry> `` |
-| [`planDrift`](src/drift.ts#L757) | Function | `` Effect.Effect<DriftPreviewPlan, unknown, StateStore \| ProviderRegistry> `` |
-| [`repairDrift`](src/drift.ts#L791) | Function | `` Effect.Effect<DriftResult, unknown, StateStore \| ProviderRegistry> `` |
+| [`detectDrift`](src/drift.ts#L899) | Function | `` Effect.Effect<DriftResult, unknown, StateStore \| ProviderRegistry> `` |
+| [`planDrift`](src/drift.ts#L905) | Function | `` Effect.Effect<DriftPreviewPlan, unknown, StateStore \| ProviderRegistry> `` |
+| [`repairDrift`](src/drift.ts#L939) | Function | `` Effect.Effect<DriftResult, unknown, StateStore \| ProviderRegistry> `` |
 
 ## `@norn/reconcile/actor`
 
@@ -683,40 +683,40 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | Export | Declaration | Contract |
 | --- | --- | --- |
 | [`DERIVED_KEY_CACHE_MAX_ENTRIES`](src/encryption.ts#L21) | Variable | — |
-| [`DecryptDetailedResult`](src/encryption.ts#L251) | Interface | Required fields: `plaintext`, `usedFallbackKey`, `needsReencryption`. |
+| [`DecryptDetailedResult`](src/encryption.ts#L284) | Interface | Required fields: `plaintext`, `usedFallbackKey`, `needsReencryption`. |
 | [`ENCRYPTED_ENVELOPE_MARKER`](src/encryption.ts#L17) | Variable | — |
-| [`EncryptedEnvelope`](src/encryption.ts#L112) | Interface | Required fields: `__nornEncrypted`, `v`, `alg`, `iv`, `ct`. Optional fields: `keyId`, `salt`, `iterations`. |
+| [`EncryptedEnvelope`](src/encryption.ts#L131) | Interface | Required fields: `__nornEncrypted`, `v`, `alg`, `iv`, `ct`. Optional fields: `keyId`, `salt`, `iterations`. |
 | [`EncryptionAadContext`](src/encryption.ts#L24) | Interface | Required fields: `kind`. Optional fields: `stack`, `stage`, `fqn`, `key`. |
 | [`EncryptionContext`](src/encryption.ts#L32) | TypeAlias | `` string \| EncryptionAadContext `` |
 | [`MAX_PBKDF2_ITERATIONS`](src/encryption.ts#L20) | Variable | — |
 | [`PLAINTEXT_REDACTED_MARKER`](src/encryption.ts#L18) | Variable | — |
-| [`PassphraseEncryptionLayer`](src/encryption.ts#L612) | Function | `` Layer.Layer<StateEncryption, StateEncryptionError> `` |
-| [`PassphraseEncryptionOptions`](src/encryption.ts#L281) | Interface | Optional fields: `keyId`, `iterations`, `mode`, `fallbackPassphrases`. |
-| [`PlaintextRedactedEnvelope`](src/encryption.ts#L124) | Interface | Required fields: `__nornRedacted`, `value`. |
-| [`SecretEntryValue`](src/encryption.ts#L1103) | TypeAlias | `` string \| Redacted.Redacted<string> \| EncryptedEnvelope `` |
-| [`Secrets`](src/encryption.ts#L1258) | Variable | — |
-| [`SecretsProviderOptions`](src/encryption.ts#L1112) | Interface | Required fields: `stage`, `secrets`. Optional fields: `encryption`, `fallback`, `prefix`. |
-| [`SecretsStageMap`](src/encryption.ts#L1106) | Interface | Optional fields: `defaults`, `stages`. |
-| [`StateEncryption`](src/encryption.ts#L276) | Class | — |
-| [`StateEncryptionError`](src/encryption.ts#L129) | Class | — |
-| [`StateEncryptionMode`](src/encryption.ts#L248) | TypeAlias | `` "encrypt" \| "decrypt-only" `` |
-| [`StateEncryptionShape`](src/encryption.ts#L258) | Interface | Required fields: `mode`, `encrypt`, `decrypt`. Optional fields: `keyId`, `iterations`, `decryptWithMeta`. |
-| [`decodeSecretsInValue`](src/encryption.ts#L693) | Function | `` Effect.Effect<{ readonly value: T; readonly storedInOldForm: boolean }, StateEncryptionError> `` |
-| [`decodeStateRow`](src/encryption.ts#L982) | Function | `` Effect.Effect<{ readonly row: StageStateRow; readonly storedInOldForm: boolean }, StateEncryptionError> `` |
-| [`encodeSecretsInValue`](src/encryption.ts#L641) | Function | `` Effect.Effect<T, StateEncryptionError> `` |
-| [`encodeStateRow`](src/encryption.ts#L959) | Function | `` Effect.Effect<StageStateRow, StateEncryptionError> `` |
-| [`isEncryptedEnvelope`](src/encryption.ts#L135) | Function | `` value is EncryptedEnvelope `` |
-| [`isPlaintextRedactedEnvelope`](src/encryption.ts#L147) | Function | `` value is PlaintextRedactedEnvelope `` |
-| [`isStoredInOldForm`](src/encryption.ts#L1276) | Function | `` boolean `` |
-| [`makePassphraseEncryption`](src/encryption.ts#L339) | Function | `` Effect.Effect<StateEncryptionShape, StateEncryptionError> `` |
-| [`makeSecretsConfigProvider`](src/encryption.ts#L1166) | Function | `` ConfigProvider.ConfigProvider `` |
-| [`makeSecretsLayer`](src/encryption.ts#L1250) | Function | `` Layer.Layer<never> `` |
-| [`makeSecretsLayerAdd`](src/encryption.ts#L1254) | Function | `` Layer.Layer<never> `` |
+| [`PassphraseEncryptionLayer`](src/encryption.ts#L645) | Function | `` Layer.Layer<StateEncryption, StateEncryptionError> `` |
+| [`PassphraseEncryptionOptions`](src/encryption.ts#L314) | Interface | Optional fields: `keyId`, `iterations`, `mode`, `fallbackPassphrases`. |
+| [`PlaintextRedactedEnvelope`](src/encryption.ts#L143) | Interface | Required fields: `__nornRedacted`, `value`. |
+| [`SecretEntryValue`](src/encryption.ts#L1364) | TypeAlias | `` string \| Redacted.Redacted<string> \| EncryptedEnvelope `` |
+| [`Secrets`](src/encryption.ts#L1519) | Variable | — |
+| [`SecretsProviderOptions`](src/encryption.ts#L1373) | Interface | Required fields: `stage`, `secrets`. Optional fields: `encryption`, `fallback`, `prefix`. |
+| [`SecretsStageMap`](src/encryption.ts#L1367) | Interface | Optional fields: `defaults`, `stages`. |
+| [`StateEncryption`](src/encryption.ts#L309) | Class | — |
+| [`StateEncryptionError`](src/encryption.ts#L148) | Class | — |
+| [`StateEncryptionMode`](src/encryption.ts#L281) | TypeAlias | `` "encrypt" \| "decrypt-only" `` |
+| [`StateEncryptionShape`](src/encryption.ts#L291) | Interface | Required fields: `mode`, `encrypt`, `decrypt`. Optional fields: `keyId`, `iterations`, `decryptWithMeta`. |
+| [`decodeSecretsInValue`](src/encryption.ts#L943) | Function | `` Effect.Effect<{ readonly value: T; readonly storedInOldForm: boolean }, StateEncryptionError> `` |
+| [`decodeStateRow`](src/encryption.ts#L1231) | Function | `` Effect.Effect<{ readonly row: StageStateRow; readonly storedInOldForm: boolean }, StateEncryptionError> `` |
+| [`encodeSecretsInValue`](src/encryption.ts#L783) | Function | `` Effect.Effect<T, StateEncryptionError> `` |
+| [`encodeStateRow`](src/encryption.ts#L1196) | Function | `` Effect.Effect<StageStateRow, StateEncryptionError> `` |
+| [`isEncryptedEnvelope`](src/encryption.ts#L154) | Function | `` value is EncryptedEnvelope `` |
+| [`isPlaintextRedactedEnvelope`](src/encryption.ts#L166) | Function | `` value is PlaintextRedactedEnvelope `` |
+| [`isStoredInOldForm`](src/encryption.ts#L1537) | Function | `` boolean `` |
+| [`makePassphraseEncryption`](src/encryption.ts#L372) | Function | `` Effect.Effect<StateEncryptionShape, StateEncryptionError> `` |
+| [`makeSecretsConfigProvider`](src/encryption.ts#L1427) | Function | `` ConfigProvider.ConfigProvider `` |
+| [`makeSecretsLayer`](src/encryption.ts#L1511) | Function | `` Layer.Layer<never> `` |
+| [`makeSecretsLayerAdd`](src/encryption.ts#L1515) | Function | `` Layer.Layer<never> `` |
 | [`outputEncryptionContext`](src/encryption.ts#L40) | Function | `` EncryptionAadContext `` |
 | [`rowEncryptionContext`](src/encryption.ts#L34) | Function | `` EncryptionAadContext `` |
 | [`secretEncryptionContext`](src/encryption.ts#L51) | Function | `` EncryptionAadContext `` |
-| [`withEncryptedStateStoreLayer`](src/encryption.ts#L1090) | Function | `` Layer.Layer<StateStore, E, R \| StateEncryption> `` |
-| [`withStateEncryption`](src/encryption.ts#L1031) | Function | `` StateStoreShape `` |
+| [`withEncryptedStateStoreLayer`](src/encryption.ts#L1351) | Function | `` Layer.Layer<StateStore, E, R \| StateEncryption> `` |
+| [`withStateEncryption`](src/encryption.ts#L1292) | Function | `` StateStoreShape `` |
 
 ## `@norn/reconcile/builders`
 
