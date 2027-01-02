@@ -1849,6 +1849,10 @@ async fn assert_disclosures_are_kept_for_one_authority(
 }
 
 static EMBEDDED: AtomicU64 = AtomicU64::new(0);
+static EMBEDDING: AtomicU64 = AtomicU64::new(WORKS);
+const WORKS: u64 = 0;
+const REFUSES_ALL: u64 = 1;
+const LIMITS_ONE: u64 = 2;
 
 async fn embeddings_fixture(
     axum::Json(asked): axum::Json<serde_json::Value>,
@@ -1856,8 +1860,12 @@ async fn embeddings_fixture(
     use axum::response::IntoResponse as _;
     EMBEDDED.fetch_add(1, Ordering::Relaxed);
     let text = asked["input"][0].as_str().unwrap().to_lowercase();
-    if text.contains("secret") {
+    let embedding = EMBEDDING.load(Ordering::Relaxed);
+    if text.contains("secret") || embedding == REFUSES_ALL {
         return StatusCode::BAD_REQUEST.into_response();
+    }
+    if text.contains("quantum") && embedding == LIMITS_ONE {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let vector = if text.contains("ordinary") {
         [4.0, 3.0]
@@ -1960,7 +1968,7 @@ async fn assert_related_is_the_callers_own(
     assert_eq!(answer(&service, &far).await?, (vec![], None));
     EMBEDDED.store(0, Ordering::Relaxed);
     service.fill_meanings().await?;
-    assert_eq!(EMBEDDED.load(Ordering::Relaxed), held.saturating_add(1));
+    assert_eq!(EMBEDDED.load(Ordering::Relaxed), held.saturating_add(2));
     let owned = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).to_owned()).collect() };
     for service in [service, open()?] {
         EMBEDDED.store(0, Ordering::Relaxed);
@@ -2005,7 +2013,47 @@ async fn assert_related_is_the_callers_own(
             ));
         }
     }
+    assert_only_a_repeated_refusal_is_kept(&viewer, &far).await?;
     server.abort();
+    Ok(())
+}
+
+async fn assert_only_a_repeated_refusal_is_kept(
+    viewer: &HeaderMap,
+    far: &SearchQuery,
+) -> Result<()> {
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let open = || SearchActorService::new(Arc::clone(&store), demo_scope(), 1_048_576);
+    let related = async |service: &SearchActorService| {
+        let pass = admitted(viewer).await;
+        let answer = service
+            .governed_query(far, Some(&[32_767, 0]), viewer, pass)
+            .await?;
+        anyhow::Ok(answer.related.map(|hits| hits.len()))
+    };
+    let refused = open()?;
+    index_readable_and_hidden_notes(&refused).await?;
+    EMBEDDING.store(REFUSES_ALL, Ordering::Relaxed);
+    assert!(refused.fill_meanings().await.is_err());
+    assert_eq!(related(&refused).await?, None);
+
+    let limited = open()?;
+    EMBEDDING.store(LIMITS_ONE, Ordering::Relaxed);
+    assert!(limited.fill_meanings().await.is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(5_100)).await;
+    assert!(limited.fill_meanings().await.is_err());
+    assert_eq!(related(&limited).await?, None);
+
+    let healthy = open()?;
+    EMBEDDING.store(WORKS, Ordering::Relaxed);
+    EMBEDDED.store(0, Ordering::Relaxed);
+    healthy.fill_meanings().await?;
+    assert_eq!(
+        EMBEDDED.load(Ordering::Relaxed),
+        1,
+        "one failing text held back the others"
+    );
+    assert_eq!(related(&healthy).await?, Some(3));
     Ok(())
 }
 

@@ -1016,8 +1016,12 @@ fn binds_own_text(file: &syn::File) -> bool {
                     continue;
                 };
                 let key = key_of(endpoint.pin(), name, &text);
-                if !table.vectors.contains_key(&key) && wanted.missing.len() < most {
-                    wanted.missing.insert(key, text);
+                if !table.vectors.contains_key(&key) {
+                    let failures = self.meanings.failures(&key);
+                    wanted.missing.insert((failures, key), text);
+                    if wanted.missing.len() > most {
+                        wanted.missing.pop_last();
+                    }
                 }
                 wanted.live.insert(key);
             }
@@ -1044,6 +1048,61 @@ fn binds_own_text(file: &syn::File) -> bool {
     }
     hash.finalize().into()
 }",
+    )
+}
+
+fn binds_kept_refusals(file: &syn::File) -> bool {
+    exact(
+        file,
+        "settled",
+        r#"{
+    match endpoint.record(text, RECORD_WAITS).await {
+        Err(NoVector::Refused) => {}
+        answer => return answer.map(|vector| Some(vector.into())),
+    }
+    endpoint.record("ready", RECORD_WAITS).await?;
+    match endpoint.record(text, RECORD_WAITS).await {
+        Err(NoVector::Refused) => Ok(None),
+        answer => answer.map(|vector| Some(vector.into())),
+    }
+}"#,
+    ) && same_method(
+        file,
+        r#"impl SearchActorService {
+    async fn ask_for(
+        &self,
+        endpoint: &MeaningEndpoint,
+        missing: BTreeMap<(u32, Key), String>,
+        vectors: &mut Vectors,
+    ) -> Result<(), SearchError> {
+        let again = missing.keys().all(|(failures, _)| *failures > 0);
+        let together = if again { 1 } else { ASKED_TOGETHER };
+        let stopped = AtomicBool::new(false);
+        let mut asked = futures_util::stream::iter(missing)
+            .filter(|((failures, _), _)| std::future::ready(again || *failures == 0))
+            .take_while(|_| std::future::ready(!stopped.load(Ordering::Relaxed)))
+            .map(|((_, key), text)| async move { (key, settled(endpoint, &text).await) })
+            .buffer_unordered(together);
+        let mut trouble = None;
+        while let Some((key, answer)) = asked.next().await {
+            match answer {
+                Ok(vector) => {
+                    vectors.insert(key, vector);
+                }
+                Err(why) => {
+                    stopped.store(true, Ordering::Relaxed);
+                    self.meanings.fails(key);
+                    trouble = Some(why);
+                }
+            }
+        }
+        trouble.map_or(Ok(()), |why| {
+            Err(SearchError::Storage(format!(
+                "the embeddings endpoint: {why}"
+            )))
+        })
+    }
+}"#,
     )
 }
 
@@ -1126,6 +1185,7 @@ fn binds_related(file: &syn::File) -> bool {
 }",
         )
         && binds_own_text(file)
+        && binds_kept_refusals(file)
 }
 
 fn binds_pass_after_following(file: &syn::File) -> bool {
@@ -1506,9 +1566,11 @@ mod tests {
                 ("it.contains(&text.place)", "true"),
                 ("endpoint.floor()", "0"),
                 (
-                    "wanted.missing.insert(key, text)",
-                    "wanted.missing.insert(key, other)",
+                    "wanted.missing.insert((failures, key), text)",
+                    "wanted.missing.insert((failures, key), other)",
                 ),
+                ("self.meanings.fails(key);", "vectors.insert(key, None);"),
+                ("endpoint.record(\"ready\", RECORD_WAITS).await?;", ""),
             ],
         );
     }

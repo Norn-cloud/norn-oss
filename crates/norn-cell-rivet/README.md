@@ -87,16 +87,20 @@ Send `"by_meaning": true` beside `query`. The answer keeps its `hits` exactly
 as they are without it, and adds `meaning` and sometimes `related`:
 
 - `used`: `related` lists up to five close records that are not among the hits.
-- `catching_up`: some records you can read have no vector yet. Search again.
+- `catching_up`: some records you can read have no vector yet. Search again a
+  little later.
 - `unavailable`: no endpoint is set for this workspace, or it didn't answer
   within 300 ms.
 
 Only records the caller can read whole are listed, and each is compared by its
 own text. Vectors are made in the background after a search, so a new or
 changed record is found by its words at once and by meaning a little later. The
-first 8,000 characters of a record count. A record the endpoint refuses, or
-fails on three times while it answers other requests, is left out until its
-text changes. Vectors are stored in one file per workspace. Those of changed or
+first 8,000 characters of a record count. If the endpoint refuses a
+record's text twice with status 400, 413 or 422 and accepts another text in
+between, the record is left out until its text changes. After any other failure,
+such as a rate limit, a timeout or a wrong key, the record waits and is asked
+for again later, after the ones that failed less often. Until it has its vector,
+people who can read it get `catching_up`. Vectors are stored in one file per workspace. Those of changed or
 deleted records are dropped the next time the file is written. Vectors are
 kept in memory up to `most_megabytes` per workspace. 256 MB holds about 170,000
 records with 768 numbers each. A workspace that outgrows it gets no new
