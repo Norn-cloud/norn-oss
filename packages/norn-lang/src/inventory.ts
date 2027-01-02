@@ -132,7 +132,7 @@ export const CONSTRUCT_INVENTORY: readonly InventoryItem[] = [
   { id: "goal.direction.min", category: "goal_direction", label: "Minimize objective", parentKind: "goal", fields: ["name", "view", "column", "unit", "per", "weight", "minWeight", "maxWeight"], exampleFixture: "full_coverage" },
   { id: "goal.direction.max", category: "goal_direction", label: "Maximize objective", parentKind: "goal", fields: ["name", "view", "column", "unit", "per", "weight", "minWeight", "maxWeight"], exampleFixture: "full_coverage" },
 
-  { id: "permissions.run.all", category: "permission_clause", label: "Wildcard run grant", parentKind: "permissions", fields: ["role"], exampleFixture: "full_coverage" },
+  { id: "permissions.run.all", category: "permission_clause", label: "Wildcard run grant", parentKind: "permissions", fields: ["role", "runAll"], exampleFixture: "full_coverage" },
   { id: "permissions.run.named", category: "permission_clause", label: "Scoped action run grant", parentKind: "permissions", fields: ["role", "run"], exampleFixture: "full_coverage" },
   { id: "permissions.reveal", category: "permission_clause", label: "Marking reveal grant", parentKind: "permissions", fields: ["role", "reveal"], exampleFixture: "full_coverage" },
   { id: "permissions.declassify", category: "permission_clause", label: "Marking declassify grant", parentKind: "permissions", fields: ["role", "declassify"], exampleFixture: "full_coverage" },
@@ -364,11 +364,11 @@ export function collectInventoryCoverage(file: NornFile): ReadonlySet<string> {
         break
       case "permissions":
         for (const r of decl.roles) {
-          if (r.run.length === 0 && r.reveal.length === 0 && r.declassify.length === 0) {
+          if (r.runAll === true) {
             hit.add("permissions.run.all")
           }
-          for (const a of r.run) {
-            hit.add(a === "all" ? "permissions.run.all" : "permissions.run.named")
+          if (r.run.length > 0) {
+            hit.add("permissions.run.named")
           }
           if (r.reveal.length > 0) hit.add("permissions.reveal")
           if (r.declassify.length > 0) hit.add("permissions.declassify")
