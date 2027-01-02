@@ -8,6 +8,8 @@
 
 #[path = "artifact_governance.rs"]
 mod artifact_governance;
+#[path = "delta.rs"]
+mod delta;
 #[path = "limit_profile.rs"]
 mod limit_profile;
 #[path = "membership.rs"]
