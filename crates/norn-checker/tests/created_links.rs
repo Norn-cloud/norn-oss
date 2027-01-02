@@ -103,12 +103,11 @@ fn action(made: Made, set: Set) -> ArtifactEnvelope {
         binding("other", "sample.Counted", "consume"),
     ];
     let shelves: &[&str] = match set {
-        Set::Not => &[],
         Set::ByTheAction | Set::OnAnotherRecord | Set::AnotherLink | Set::TwoShelves => {
             &["first", "second"]
         }
         Set::ByTheOnlyShelf => &["first"],
-        Set::AsOwnedRows | Set::ThePlaceOfTheParent => &[],
+        Set::Not | Set::AsOwnedRows | Set::ThePlaceOfTheParent => &[],
     };
     bindings.extend(
         shelves
@@ -147,7 +146,7 @@ fn action(made: Made, set: Set) -> ArtifactEnvelope {
         "actionId": "sample.place",
         "extensions": {(EXTENSION_KEY): form}
     });
-    envelope("sample.place", "action", &payload)
+    envelope("sample.place_line", "action", &payload)
 }
 
 #[test]
