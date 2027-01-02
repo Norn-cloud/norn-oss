@@ -8,6 +8,51 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
 jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verus
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu" --profile minimal --no-self-update
+          version=0.2026.11.22.1ce6a59
+          curl -fsSL --retry 3 "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip" -o "$RUNNER_TEMP/verus.zip"
+          echo "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db  $RUNNER_TEMP/verus.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP/verus"
+          export VERUS_ROOT="$RUNNER_TEMP/verus/verus-x86-linux" VERUS_USE_RUSTUP=1
+          export VERUS_Z3_PATH="$VERUS_ROOT/z3" RUSTUP_TOOLCHAIN=1.100.0-x86_64-unknown-linux-gnu
+          v() { "$VERUS_ROOT/verus" --crate-type=lib --edition=2024 --no-cheating --num-threads 4 -Zcrate-attr=verus::untrusted "$1"; }
+          c=crates/norn-cell/src/search/visibility_core.rs; m=verification/engine/search_noninterference.rs; bad=0
+          v $c || bad=1; v $m || bad=1
+          cp $c c.rs; sed -i 's/if found < floor {/if found < floor \&\& best.is_some() {/' $c; cmp -s c.rs $c && bad=1
+          if v $c > out.txt 2>&1; then echo "SURVIVED core fault"; bad=1; else grep -A8 '^error' out.txt | head -20; fi; cp c.rs $c
+          cp $m m.rs; sed -i 's/Some(view) => match close(key, view)/Some(view) => match close(world.docs.len(), view)/' $m; cmp -s m.rs $m && bad=1
+          if v $m > out.txt 2>&1; then echo "SURVIVED model fault"; bad=1; else grep -A8 '^error' out.txt | head -40; fi
+          exit "$bad"
+  search:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: "cargo test --locked -p norn-cell --lib search::"
+      - name: Planted fault
+        run: |
+          set -euo pipefail
+          f=crates/norn-cell/src/search/related.rs; cp $f g.rs
+          sed -i 's/HeldMeaning::Vector(_) => return None,/HeldMeaning::Vector(_) => continue,/' $f; ! cmp -s g.rs $f
+          if cargo test --locked -p norn-cell --lib search::tests::related > out.txt 2>&1; then echo SURVIVED; exit 1; fi
+          grep 'the related records are wrong' out.txt
   guard:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -19,7 +64,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
-      - run: cargo test --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --lib wiring::search
+      - run: cargo test --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --lib wiring::
       - if: always()
         run: cargo run --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate -- check --root . --base origin/main --no-proofs --no-locks --no-cargo
   hosted:
