@@ -12,7 +12,7 @@ export const Person = Norn.object(care, {
   implements: ["directory.Entry"],
   properties: {
     note: T.text({ maxBytes: 64 }),
-    story: T.personal({ maxBytes: 2_000 }),
+    story: T.option(T.personal({ maxBytes: 2_000 })),
   },
 })
 
