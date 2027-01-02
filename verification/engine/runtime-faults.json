@@ -2593,8 +2593,8 @@
           "edits": [
             {
               "path": "crates/norn-checker/src/v2_ext/agg_rev.rs",
-              "before": "self.changed_in(name).or(contract).or(shared)",
-              "after": "self.changed_in(name).or(contract).or(shared.filter(|_| false))"
+              "before": "[\"/interface\", \"/objectTypeExtension\", \"/propertyTypes\"]",
+              "after": "[\"/objectTypeExtension\", \"/propertyTypes\"]"
             }
           ]
         },
@@ -2613,7 +2613,7 @@
         "rows-of-a-row-are-forgotten": {
           "suite": "closed_records",
           "test": "a_closed_record_changes_only_by_being_reversed",
-          "failure": "Change { flips_mark: false, makes_reversal: false, own: Same, row: PartEdited }",
+          "failure": "Change { flips_mark: true, makes_reversal: true, own: Same, row: PartEdited }",
           "edits": [
             {
               "path": "crates/norn-kernel/src/commit/row_owners.rs",
