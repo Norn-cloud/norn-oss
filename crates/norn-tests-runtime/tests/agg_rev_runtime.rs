@@ -382,10 +382,16 @@ export const Entry = Norn.object(app, {
   reversible: { order: "any" },
   ownedRows: { lines: { of: Line, max: 5 } },
   properties: { amount: Amount, currency: T.enum(["USD", "EUR"]) },
-  invariants: {
-    opposite_amount: (row) => !row.is_reversal || row.amount === 0 - E.orElse(row.reverses.amount, 0),
-    same_currency: (row) => !row.is_reversal || row.currency === E.orElse(row.reverses.currency, "USD"),
-  },
+})
+export const opposite_amount = Norn.law(app, {
+  id: "opposite_amount",
+  on: Entry,
+  invariant: (row) => !row.is_reversal || row.amount === 0 - E.orElse(row.reverses.amount, 0),
+})
+export const same_currency = Norn.law(app, {
+  id: "same_currency",
+  on: Entry,
+  invariant: (row) => !row.is_reversal || row.currency === E.orElse(row.reverses.currency, "USD"),
 })
 export const post = Norn.action(app, {
   id: "post",
