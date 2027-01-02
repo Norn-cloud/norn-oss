@@ -9,6 +9,7 @@ export const care = Norn.domain({
 
 export const Person = Norn.object(care, {
   name: "Person",
+  implements: ["core.Entity"],
   properties: {
     note: T.text({ maxBytes: 64 }),
     story: T.personal({ maxBytes: 2_000 }),

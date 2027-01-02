@@ -1905,6 +1905,15 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "durable", "evolution"]
 entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog", "sdk propose_cell_definitions", "sdk approve_cell_definitions", "sdk abort_cell_definitions", "sdk read_cell_definitions_change", "sdk rebase_cell_definitions", "sdk advance_fork_clock"]
 
+[features.client-personal-text]
+role = "Scoped SDK tenant administrator"
+when = "The caller may administer the cell, the cell is the main one and a key service is set up"
+success = "Ask for a person's text to be erased, stop that, read how far it has come or have every ended key checked again"
+forbid = "Claiming an erasure the key service has not shown, or reaching another tenant's keys"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable", "external"]
+entries = ["sdk erase_personal_text", "sdk keep_personal_text", "sdk personal_text_state", "sdk recheck_erasures"]
+
 [features.client-object]
 role = "Scoped SDK object reader or administrator"
 when = "The object scope, cursor, revision, and current disclosure evidence are valid"

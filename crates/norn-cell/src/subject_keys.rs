@@ -327,7 +327,10 @@ pub(crate) fn land<E: SqlEngine>(engine: &E, events: &[RuntimeValue]) -> Result<
 }
 
 pub(crate) fn doubt_erase_dates<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
-    write(engine, DATES_IN_DOUBT, &true)
+    if read_kept::<E, PersonalService>(engine, SERVICE)?.is_some() {
+        write(engine, DATES_IN_DOUBT, &true)?;
+    }
+    Ok(())
 }
 
 impl<E: SqlEngine> HostStore<E> {

@@ -1881,6 +1881,22 @@
         }
       ]
     },
+    "PersonalText": {
+      "additionalProperties": false,
+      "description": "The limit of a personal text, counted before it is encrypted.",
+      "properties": {
+        "maxBytes": {
+          "description": "From 1 to 16382 UTF-8 bytes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maxBytes"
+      ],
+      "type": "object"
+    },
     "Property": {
       "additionalProperties": false,
       "description": "One property of an object type.",
@@ -1922,6 +1938,10 @@
         "origin": {
           "$ref": "#/$defs/PropertyOrigin",
           "description": "ORIGIN-DATAFLOW-1: declared write-origin constraint for this property."
+        },
+        "personal": {
+          "$ref": "#/$defs/PersonalText",
+          "description": "Text about the person this record is. Every copy outside the answer to\nan authorized reader is encrypted with that person's own key."
         },
         "protected": {
           "description": "FA-PROTECT-1: only sealed rule outputs may write this inherited field.",

@@ -440,7 +440,7 @@ impl CellActor {
                         keys.is_gone(&name, (&canary, &wrapped))
                     })
                     .await
-                    .map_err(told)?
+                    .map_err(|trouble| told(&trouble))?
                 };
                 if gone && !checked.dates_in_doubt {
                     return Ok(());
@@ -471,11 +471,11 @@ impl CellActor {
                 moves(SubjectKeyMove::Stuck { why: why.clone() }, held).await?;
                 anyhow::bail!("{why}")
             }
-            Err(trouble) => Err(told(trouble)),
+            Err(trouble) => Err(told(&trouble)),
         }
     }
 }
 
-fn told(trouble: KeyTrouble) -> anyhow::Error {
+fn told(trouble: &KeyTrouble) -> anyhow::Error {
     anyhow::anyhow!("{trouble}")
 }
