@@ -14,7 +14,7 @@ const MAX_SORT_KEYS: usize = 3;
 const MAX_CLAUSES: usize = 8;
 const MAX_IN_VALUES: usize = 50;
 const CURSOR_KEY: &[u8] = b"norn.object-cursor/2";
-const CURSOR_FORM: u8 = 3;
+const CURSOR_FORM: u8 = 4;
 
 #[doc = " Whether a read answers with marks a later save can send back."]
 #[derive(Debug, Default, Clone, Copy, utoipa::IntoParams)]
@@ -908,8 +908,7 @@ pub(crate) type Bound = [u8; 16];
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Cursor {
     pub(crate) bound: Bound,
-    pub(crate) commit: u64,
-    pub(crate) revision: Option<(u64, u64)>,
+    pub(crate) version: Bound,
     pub(crate) position: String,
 }
 
@@ -920,33 +919,29 @@ fn short_digest(text: &str) -> Bound {
 
 impl Cursor {
     pub(crate) fn encode(&self) -> String {
-        let revision = self
-            .revision
-            .map_or_else(String::new, |(own, others)| format!("{own}:{others}"));
-        let place = format!("{}/{revision}/{}", self.commit, self.position);
-        URL_SAFE_NO_PAD.encode([&[CURSOR_FORM], &self.bound[..], place.as_bytes()].concat())
+        let parts = [&self.bound[..], &self.version, self.position.as_bytes()];
+        URL_SAFE_NO_PAD.encode([&[CURSOR_FORM], &*parts.concat()].concat())
     }
 
     pub(crate) fn decode(text: &str) -> Option<Self> {
         let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
         let (form, bytes) = bytes.split_first()?;
-        let (bound, place) = bytes.split_first_chunk()?;
-        let mut parts = std::str::from_utf8(place).ok()?.splitn(3, '/');
-        let commit = parts.next()?.parse().ok()?;
-        let revision = match parts.next()? {
-            "" => None,
-            pair => {
-                let (own, others) = pair.split_once(':')?;
-                Some((own.parse().ok()?, others.parse().ok()?))
-            }
-        };
+        let (bound, bytes) = bytes.split_first_chunk()?;
+        let (version, position) = bytes.split_first_chunk()?;
         let cursor = Self {
             bound: *bound,
-            commit,
-            revision,
-            position: parts.next()?.to_owned(),
+            version: *version,
+            position: std::str::from_utf8(position).ok()?.to_owned(),
         };
         (*form == CURSOR_FORM && cursor.encode() == text).then_some(cursor)
+    }
+
+    pub(crate) fn sealed(version: crate::object_routes::Version) -> Bound {
+        short_digest(&serde_json::json!(["version", version.told()]).to_string())
+    }
+
+    pub(crate) fn continues(&self, version: crate::object_routes::Version) -> bool {
+        self.version == Self::sealed(version)
     }
 
     pub(crate) fn bound(asked: &str, scope: &str, actor: &str) -> Bound {
@@ -963,21 +958,15 @@ mod cursor_laws {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use norn_testkit::hegel::generators as gs;
 
-    use super::{Bound, Cursor};
+    use super::{Bound, CURSOR_FORM, Cursor};
 
     fn drawn(tc: &hegel::TestCase) -> Cursor {
         let part = || gs::text().max_size(12);
         let bound: Bound = Cursor::bound(&tc.draw(part()), &tc.draw(part()), &tc.draw(part()));
-        let revisioned = tc.draw(gs::booleans());
+        let version = Cursor::bound("", "", &tc.draw(part()));
         Cursor {
             bound,
-            commit: tc.draw(gs::integers::<u64>()),
-            revision: revisioned.then(|| {
-                (
-                    tc.draw(gs::integers::<u64>()),
-                    tc.draw(gs::integers::<u64>()),
-                )
-            }),
+            version,
             position: tc.draw(gs::text().max_size(40)),
         }
     }
@@ -995,16 +984,16 @@ mod cursor_laws {
             .min(at.saturating_add(tc.draw(gs::integers::<usize>().max_value(3))));
         text.splice(at..end, tc.draw(letters));
         let changed = String::from_utf8(text).unwrap_or_default();
-        let bytes = URL_SAFE_NO_PAD.decode(one.encode()).unwrap_or_default();
-        let (head, tail) = bytes.split_at(size_of::<Bound>().saturating_add(1));
-        let respelled = [b"+", b"0", b" "]
-            .map(|sign| URL_SAFE_NO_PAD.encode([head, sign.as_slice(), tail].concat()));
-        for text in respelled.iter().chain([&changed]) {
-            if let Some(read) = Cursor::decode(text) {
-                assert_eq!(&read.encode(), text);
-            }
+        if let Some(read) = Cursor::decode(&changed) {
+            assert_eq!(read.encode(), changed);
         }
-        assert!(respelled.iter().all(|text| Cursor::decode(text).is_none()));
+        let mut earlier = URL_SAFE_NO_PAD.decode(one.encode()).unwrap_or_default();
+        if let Some(form) = earlier.first_mut() {
+            *form = tc.draw(gs::integers::<u8>().max_value(CURSOR_FORM.saturating_sub(1)));
+        }
+        for text in [URL_SAFE_NO_PAD.encode(earlier), one.encode() + "="] {
+            assert!(Cursor::decode(&text).is_none());
+        }
     }
 
     #[hegel::test(crate::hegel_cases(200))]

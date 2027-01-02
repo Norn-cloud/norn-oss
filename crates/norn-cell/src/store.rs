@@ -34,6 +34,7 @@ mod held_texts;
 pub(crate) mod install;
 mod marking_changes;
 mod optional_fields;
+pub mod snapshots;
 mod system_write;
 
 pub use copied_values::{CopiedMarkings, EarlierSet, FlowWalk, NewlyMarked};
@@ -918,16 +919,19 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     tail: RefCell<Option<LedgerHead>>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
-    pub(crate) shared_reads: RefCell<crate::read::SharedReads>,
+    pub(crate) shared_reads: crate::read::SharedRows,
     pub(crate) kept_counts: RefCell<crate::kept_count::KeptCounts>,
     pub(crate) kept_tallies: RefCell<crate::kept_tally::KeptTallies>,
     pub(crate) earlier_markings: RefCell<EarlierMarkings>,
+    pub(crate) shown_counts: crate::kept_count::ShownCounts,
+    pub(crate) shown_tallies: crate::kept_tally::ShownTallies,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
     pub(crate) fork: Option<crate::fork::ForkPin>,
     pub(crate) fork_state: Cell<Option<crate::fork::ForkState>>,
     pub(crate) law_checked: Cell<u64>,
-    pub(crate) disclosure_catalog: RefCell<Option<crate::disclosure::CachedCatalog>>,
+    pub(crate) disclosure_catalog: Arc<Mutex<Option<crate::disclosure::CachedCatalog>>>,
+    pub(crate) served: Arc<Mutex<Option<snapshots::Served>>>,
     pub(crate) scrub: RefCell<crate::scrub::Scrub>,
 }
 
@@ -1161,7 +1165,7 @@ impl<E: SqlEngine> HostStore<E> {
         .recorded_as(self.model.model_hash())?;
         crate::identity::validate(&HostReader::new(&self.conn, &model))?;
         self.model = model;
-        *self.disclosure_catalog.borrow_mut() = None;
+        self.forget_disclosure_catalog();
         Ok(())
     }
 
@@ -1328,16 +1332,19 @@ impl<E: SqlEngine> HostStore<E> {
             tail: RefCell::new(Some(LedgerHead::genesis())),
             verified_receipts: RefCell::default(),
             record_proofs: RefCell::default(),
-            shared_reads: RefCell::default(),
+            shared_reads: Arc::default(),
             kept_counts: RefCell::default(),
             kept_tallies: RefCell::default(),
             earlier_markings: RefCell::default(),
+            shown_counts: Arc::default(),
+            shown_tallies: Arc::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
             fork: None,
             fork_state: Cell::new(None),
             law_checked: Cell::new(0),
-            disclosure_catalog: RefCell::default(),
+            disclosure_catalog: Arc::default(),
+            served: Arc::default(),
             scrub: RefCell::new(crate::scrub::Scrub),
         }
     }
@@ -1705,6 +1712,7 @@ impl<E: SqlEngine> HostStore<E> {
 
     pub fn reuse_compilation(&mut self, shared: &Model) {
         self.model.reuse_compilation(shared);
+        self.serve_shared_model();
     }
 
     pub fn refuse_writes(&self, refuse: bool) {
@@ -1737,8 +1745,15 @@ impl<E: SqlEngine> HostStore<E> {
         self.law_checked.get()
     }
     pub fn shrink_memory(&self) {
-        self.shared_reads.take();
+        crate::read::forget(&self.shared_reads);
         self.conn.shrink_memory();
+    }
+
+    fn forget_disclosure_catalog(&self) {
+        *self
+            .disclosure_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     pub fn verified_head(&self) -> Result<LedgerHead, CellError> {
@@ -1973,7 +1988,8 @@ impl<E: SqlEngine> HostStore<E> {
         }) {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model.for_store();
-                *self.disclosure_catalog.borrow_mut() = None;
+                self.forget_disclosure_catalog();
+                self.serve_model();
                 self.conn.shrink_memory();
                 committed
                     .into_inner()

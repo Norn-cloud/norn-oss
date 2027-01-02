@@ -219,7 +219,7 @@ fn a_damaged_row_never_changes_an_answer(tc: &TestCase) -> Outcome<()> {
             let _written = desk.store()?.commit(&batch)?;
         }
     }
-    drop(desk.store.take());
+    desk.close();
     let models = [model(desk.edition)?, papers_unknown()?];
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let versions = asked(&engine)?;
@@ -268,7 +268,7 @@ fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
         let batch = desk.batch(rows);
         let _written = desk.store()?.commit(&batch)?;
     }
-    drop(desk.store.take());
+    desk.close();
     let models = [model(desk.edition)?, papers_unknown()?];
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let by = draw(tc, 1..1_000_u16);
@@ -384,7 +384,7 @@ fn a_later_version_is_read_within_its_own_limit(tc: &TestCase) -> Outcome<()> {
         let batch = desk.batch(vec![desk.record(0, body)]);
         let _written = desk.store()?.commit(&batch)?;
     }
-    drop(desk.store.take());
+    desk.close();
     let model = model(desk.edition)?;
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let versions = asked(&engine)?;
@@ -444,7 +444,7 @@ fn a_changed_saved_text_is_refused(tc: &TestCase) -> Outcome<()> {
     let seeds = (0..65).map(|record| desk.record(record, "seed")).collect();
     let batch = desk.batch(seeds);
     let _written = desk.store()?.commit(&batch)?;
-    drop(desk.store.take());
+    desk.close();
     let models = [model(desk.edition)?, papers_unknown()?];
     let engine = NativeEngine::open(&desk.path, Desk::options())?;
     let versions = asked(&engine)?;

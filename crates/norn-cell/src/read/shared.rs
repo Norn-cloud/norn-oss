@@ -1,5 +1,5 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use norn_ir::RuntimeValue as Value;
 
@@ -16,6 +16,7 @@ const ENTRY_BYTES: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stamp {
     revision: (u64, u64),
+    commit: u64,
     model_hash: String,
     evidence: usize,
 }
@@ -40,8 +41,46 @@ pub(crate) struct SharedReads {
     stamp: Option<Stamp>,
     records: usize,
     bytes: usize,
-    pages: BTreeMap<Page, Vec<ObjectRecord>>,
-    classes: BTreeMap<String, BTreeMap<String, Classes>>,
+    pages: BTreeMap<Page, Arc<[ObjectRecord]>>,
+    classes: BTreeMap<String, BTreeMap<String, Arc<Classes>>>,
+}
+
+pub(crate) type SharedRows = Arc<Mutex<SharedReads>>;
+
+fn opened(shared: &Mutex<SharedReads>) -> MutexGuard<'_, SharedReads> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn forget(shared: &Mutex<SharedReads>) {
+    let _dropped = std::mem::take(&mut *opened(shared));
+}
+
+impl Stamp {
+    fn precedes(&self, kept: &Self) -> bool {
+        self.revision.1 == kept.revision.1
+            && (self.commit, self.revision.0) < (kept.commit, kept.revision.0)
+    }
+}
+
+impl Classes {
+    fn kept(row: &ClassifiedRecord<'_>) -> (Arc<Self>, usize) {
+        let kept = Self {
+            record: row.record.clone(),
+            held: row.held,
+            markings: row.markings.clone(),
+            occurrence: row.occurrence.clone(),
+        };
+        (Arc::new(kept), class_bytes(row))
+    }
+
+    fn of<'r>(&self, record: &'r ObjectRecord) -> Option<ClassifiedRecord<'r>> {
+        (self.record == *record).then(|| ClassifiedRecord {
+            record,
+            held: self.held,
+            markings: self.markings.clone(),
+            occurrence: self.occurrence.clone(),
+        })
+    }
 }
 
 fn value_bytes(value: &Value) -> usize {
@@ -95,53 +134,83 @@ fn class_bytes(row: &ClassifiedRecord<'_>) -> usize {
 }
 
 impl SharedReads {
-    fn page(&self, stamp: &Stamp, page: &Page) -> Option<Vec<ObjectRecord>> {
+    fn page(&self, stamp: &Stamp, page: &Page) -> Option<Arc<[ObjectRecord]>> {
         if self.stamp.as_ref() != Some(stamp) {
             return None;
         }
         self.pages.get(page).cloned()
     }
 
-    fn class<'r>(&self, stamp: &Stamp, record: &'r ObjectRecord) -> Option<ClassifiedRecord<'r>> {
+    fn class(&self, stamp: &Stamp, record: &ObjectRecord) -> Option<Arc<Classes>> {
         if self.stamp.as_ref() != Some(stamp) {
             return None;
         }
         let kept = self.classes.get(&record.object_type)?.get(&record.id)?;
-        (kept.record == *record).then(|| ClassifiedRecord {
-            record,
-            held: kept.held,
-            markings: kept.markings.clone(),
-            occurrence: kept.occurrence.clone(),
-        })
+        Some(Arc::clone(kept))
     }
 
-    fn renew(&mut self, stamp: Stamp) {
-        if self.stamp.as_ref() != Some(&stamp) {
-            *self = Self {
-                stamp: Some(stamp),
-                ..Self::default()
-            };
+    fn restart(&mut self, stamp: Option<Stamp>, dropped: &mut Vec<Self>) {
+        let empty = Self {
+            stamp,
+            ..Self::default()
+        };
+        dropped.push(std::mem::replace(self, empty));
+    }
+
+    fn renew(&mut self, stamp: Stamp, dropped: &mut Vec<Self>) -> bool {
+        if self.stamp.as_ref().is_some_and(|kept| stamp.precedes(kept)) {
+            return false;
         }
+        if self.stamp.as_ref() != Some(&stamp) {
+            self.restart(Some(stamp), dropped);
+        }
+        true
     }
 
-    fn admit(&mut self, records: usize, bytes: usize) -> bool {
+    fn admit(&mut self, (records, bytes): (usize, usize), dropped: &mut Vec<Self>) -> bool {
         if records > SHARED_RECORDS || bytes > SHARED_BYTES {
             return false;
         }
         if self.records.saturating_add(records) > SHARED_RECORDS
             || self.bytes.saturating_add(bytes) > SHARED_BYTES
         {
-            *self = Self {
-                stamp: self.stamp.take(),
-                ..Self::default()
-            };
+            let stamp = self.stamp.take();
+            self.restart(stamp, dropped);
         }
         self.records = self.records.saturating_add(records);
         self.bytes = self.bytes.saturating_add(bytes);
         true
     }
 
-    fn keep_page(&mut self, page: Page, rows: &[ObjectRecord]) {
+    fn keep_page(&mut self, page: Page, rows: PageRows, dropped: &mut Vec<Self>) {
+        if !self.pages.contains_key(&page) && self.admit(rows.size, dropped) {
+            self.pages.insert(page, rows.rows);
+        }
+    }
+
+    fn keep_class(&mut self, (kept, bytes): (Arc<Classes>, usize), dropped: &mut Vec<Self>) {
+        let (object_type, id) = (&kept.record.object_type, &kept.record.id);
+        let known = self
+            .classes
+            .get(object_type)
+            .is_some_and(|rows| rows.contains_key(id));
+        if known || !self.admit((1, bytes), dropped) {
+            return;
+        }
+        self.classes
+            .entry(object_type.clone())
+            .or_default()
+            .insert(id.clone(), kept);
+    }
+}
+
+struct PageRows {
+    rows: Arc<[ObjectRecord]>,
+    size: (usize, usize),
+}
+
+impl PageRows {
+    fn of(page: &Page, rows: &[ObjectRecord]) -> Self {
         let key = page.after.as_ref().map_or(0, String::len);
         let key = key.saturating_add(page.object_type.len());
         let bytes = rows
@@ -149,35 +218,15 @@ impl SharedReads {
             .fold(key.saturating_add(ENTRY_BYTES), |sum, row| {
                 sum.saturating_add(record_bytes(row))
             });
-        if !self.pages.contains_key(&page) && self.admit(rows.len().max(1), bytes) {
-            self.pages.insert(page, rows.to_vec());
+        Self {
+            rows: rows.into(),
+            size: (rows.len().max(1), bytes),
         }
-    }
-
-    fn keep_class(&mut self, row: &ClassifiedRecord<'_>) {
-        let record = row.record;
-        let known = self
-            .classes
-            .get(&record.object_type)
-            .is_some_and(|rows| rows.contains_key(&record.id));
-        if known || !self.admit(1, class_bytes(row)) {
-            return;
-        }
-        let kept = Classes {
-            record: record.clone(),
-            held: row.held,
-            markings: row.markings.clone(),
-            occurrence: row.occurrence.clone(),
-        };
-        self.classes
-            .entry(record.object_type.clone())
-            .or_default()
-            .insert(record.id.clone(), kept);
     }
 }
 
 impl<'a, E: SqlEngine> HostReader<'a, E> {
-    fn shared(&self, world: &str) -> Result<Option<(&'a RefCell<SharedReads>, Stamp)>, CellError> {
+    fn shared(&self, world: &str) -> Result<Option<(&'a Mutex<SharedReads>, Stamp)>, CellError> {
         let Some(shared) = self
             .shared_reads
             .filter(|_| world == MAIN_WORLD && self.pending_digests.is_none())
@@ -185,26 +234,31 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         else {
             return Ok(None);
         };
-        Ok(self.conn.read_cache_revision()?.map(|revision| {
-            let stamp = Stamp {
-                revision,
-                model_hash: self.model.model_hash().to_owned(),
-                evidence: evidence_budget(),
-            };
-            (shared, stamp)
-        }))
+        let Some(revision) = self.conn.read_cache_revision()? else {
+            return Ok(None);
+        };
+        let stamp = Stamp {
+            revision,
+            commit: self.head_commit_seq()?,
+            model_hash: self.model.model_hash().to_owned(),
+            evidence: evidence_budget(),
+        };
+        Ok(Some((shared, stamp)))
     }
 
     fn keep(
         &self,
         world: &str,
-        (shared, stamp): (&RefCell<SharedReads>, Stamp),
-        fill: impl FnOnce(&mut SharedReads),
+        (shared, stamp): (&Mutex<SharedReads>, Stamp),
+        fill: impl FnOnce(&mut SharedReads, &mut Vec<SharedReads>),
     ) -> Result<(), CellError> {
         if self.shared(world)?.is_some_and(|(_, now)| now == stamp) {
-            let mut shared = shared.borrow_mut();
-            shared.renew(stamp);
-            fill(&mut shared);
+            let mut dropped = Vec::new();
+            let mut shared = opened(shared);
+            if shared.renew(stamp, &mut dropped) {
+                fill(&mut shared, &mut dropped);
+            }
+            drop(shared);
         }
         Ok(())
     }
@@ -224,12 +278,14 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             after: after.map(str::to_owned),
             limit,
         };
-        if let Some(rows) = shared.borrow().page(&stamp, &page) {
-            return Ok(rows);
+        let kept = opened(shared).page(&stamp, &page);
+        if let Some(rows) = kept {
+            return Ok(rows.to_vec());
         }
         let rows = read()?;
-        self.keep(world, (shared, stamp), |shared| {
-            shared.keep_page(page, &rows);
+        let kept = PageRows::of(&page, &rows);
+        self.keep(world, (shared, stamp), |shared, dropped| {
+            shared.keep_page(page, kept, dropped);
         })?;
         Ok(rows)
     }
@@ -243,13 +299,18 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         let Some((shared, stamp)) = self.shared(world)? else {
             return read(records);
         };
-        let known: Vec<_> = {
-            let shared = shared.borrow();
+        let kept: Vec<_> = {
+            let shared = opened(shared);
             records
                 .iter()
-                .map(|record| shared.class(&stamp, record).ok_or(*record))
+                .map(|record| shared.class(&stamp, record))
                 .collect()
         };
+        let known: Vec<_> = records
+            .iter()
+            .zip(kept)
+            .map(|(record, kept)| kept.and_then(|kept| kept.of(record)).ok_or(*record))
+            .collect();
         let missing: Vec<_> = known
             .iter()
             .filter_map(|known| known.as_ref().err().copied())
@@ -261,9 +322,10 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         if fresh.len() != missing.len() {
             return Err(CellError::OutOfRange("classified records"));
         }
-        self.keep(world, (shared, stamp), |shared| {
-            for row in &fresh {
-                shared.keep_class(row);
+        let kept: Vec<_> = fresh.iter().map(Classes::kept).collect();
+        self.keep(world, (shared, stamp), |shared, dropped| {
+            for class in kept {
+                shared.keep_class(class, dropped);
             }
         })?;
         let mut fresh = fresh.into_iter();

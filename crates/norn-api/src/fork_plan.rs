@@ -340,7 +340,8 @@ fn tested<E: SqlEngine>(
 ) -> Result<Option<BTreeSet<String>>, Refusal> {
     let mut tested = BTreeSet::new();
     if let Some(query) = query {
-        let properties = effective_properties(host, object_type)?.ok_or_else(not_permitted)?;
+        let properties = effective_properties(&host.reads_with_writes(), object_type)?
+            .ok_or_else(not_permitted)?;
         let query = object_query::parse(query, &properties)?;
         tested.extend(query.compared().into_iter().map(str::to_owned));
     }

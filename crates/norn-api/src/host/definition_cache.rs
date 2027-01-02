@@ -6,13 +6,13 @@ use norn_cell::{HostReader, engine::SqlEngine};
 
 use crate::refusal::Refusal;
 
-use super::DevHost;
+use super::{DevHost, Reads};
 
 pub(super) struct CachedCatalog {
     identity: Option<(u64, String)>,
     foreign: u64,
     declared: crate::privacy::MarkingCatalog,
-    stored: Option<(u64, bool)>,
+    stored: Option<((u64, u64), bool)>,
 }
 
 pub(super) struct CachedViews {
@@ -169,11 +169,12 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let mut catalog = Arc::clone(&cached.declared);
         if catalog.is_empty() {
+            let state = (local, reader.head_commit_seq().map_err(Refusal::host)?);
             let present = match cached.stored {
-                Some((at, present)) if at == local => present,
+                Some((at, present)) if at == state => present,
                 _ => reader.applies_markings().map_err(Refusal::host)?,
             };
-            cached.stored = Some((local, present));
+            cached.stored = Some((state, present));
             if present {
                 catalog = crate::privacy::built_in_catalog();
             }
@@ -182,11 +183,6 @@ impl<E: SqlEngine> DevHost<E> {
             *cache = Some(cached);
         }
         Ok(catalog)
-    }
-
-    pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
-        let _epoch = self.definition_read()?;
-        Ok(self.view_index_under_epoch()?.map(|(_, _, index)| index))
     }
 
     pub(super) fn plan_tallies(&self) -> Result<(), Refusal> {
@@ -227,9 +223,10 @@ impl<E: SqlEngine> DevHost<E> {
             .map_err(Refusal::host)
     }
 
-    pub(crate) fn view_index_under_epoch(&self) -> Result<Option<LoadedViewIndex>, Refusal> {
-        let cell = self.cell()?;
-        let reader = cell.owner().read();
+    fn view_index_at(
+        &self,
+        reader: &HostReader<'_, E>,
+    ) -> Result<Option<LoadedViewIndex>, Refusal> {
         let foreign = reader
             .database_revision()
             .map_err(Refusal::host)?
@@ -304,5 +301,16 @@ impl<E: SqlEngine> DevHost<E> {
         let mut cache = self.view_results.lock().map_err(Refusal::host)?;
         cache.insert_lru(key, Arc::from(rows), bytes);
         Ok(())
+    }
+}
+
+impl<E: SqlEngine> Reads<'_, E> {
+    pub(crate) fn view_index(&self) -> Result<Option<Arc<crate::view_routes::ViewIndex>>, Refusal> {
+        self.definition_read()?;
+        Ok(self.view_index_under_epoch()?.map(|(_, _, index)| index))
+    }
+
+    pub(crate) fn view_index_under_epoch(&self) -> Result<Option<LoadedViewIndex>, Refusal> {
+        self.with_store(|store| self.view_index_at(&store.read()))
     }
 }

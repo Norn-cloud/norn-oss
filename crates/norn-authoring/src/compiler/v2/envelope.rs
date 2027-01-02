@@ -1000,6 +1000,9 @@ fn property_value(id: &str, property: &PropertyDecl, ledgered: bool) -> Value {
         );
     }
     let mut out = json!({ "id": id, "type": property_type });
+    if property.create_only {
+        set(&mut out, "immutableAfterCreate", Value::Bool(true));
+    }
     if !property.markings.is_empty() {
         set(&mut out, "markings", json!(property.markings));
     }

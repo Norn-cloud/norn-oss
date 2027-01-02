@@ -1265,20 +1265,33 @@ fn seen<E: SqlEngine>(
 }
 
 #[hegel::test(cases(24))]
-fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: TestCase) {
+fn reads_shared_between_connections_equal_reads_made_afresh_after_every_change(tc: TestCase) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let other_type = "marking.Other";
     let both = [(CONTACT_TYPE, CONTACT), (other_type, HEALTH)]
         .map(|(name, label)| object(name, &[text("email", &[label])]));
-    let mut store = open(&path, &model(&both));
+    let options = StoreOptions {
+        journal_mode: norn_cell::store::JournalMode::Wal,
+        ..StoreOptions::default()
+    };
+    let mut store = HostStore::open(&path, model(&both), options).expect("store");
     store.bind("scope", SCOPE).expect("scope");
-    let beside = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    let beside = NativeEngine::open(&path, options).expect("engine");
+    let mut other = HostStore::open(&path, model(&both), options).expect("other store");
+    let source = store.snapshots().expect("snapshots");
+    let connect = || source.connect::<NativeEngine>().expect("reader");
+    let (mut pinned, mut fresh) = (connect(), connect());
+    let long = std::time::Duration::from_secs(600);
     let mut versions = BTreeMap::<String, u64>::new();
     for time in 1..=draw(&tc, 2..10_u64) {
+        if time == 1 || draw(&tc, 0..3_u8) != 0 {
+            let _definitions = source.begin(&mut pinned, long).expect("pinned");
+        }
         let id = format!("c{}", draw(&tc, 0..6_u8));
         let known = versions.get(&id).copied();
-        match (draw(&tc, 0..5_u8), known) {
+        let change = draw(&tc, 0..5_u8);
+        match (change, known) {
             (0, Some(version)) => {
                 let change = declass(CONTACT_TYPE, &id, "email", version, &[CONTACT]);
                 let _released = store.commit(&declassify(time, vec![change]));
@@ -1298,8 +1311,13 @@ fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: Te
                 .expect("change beside the store"),
             _ => {
                 let mail = format!("{time}@b");
+                let saving = if draw(&tc, 0..3_u8) == 0 {
+                    &mut other
+                } else {
+                    &mut store
+                };
                 write(
-                    &mut store,
+                    saving,
                     time,
                     vec![
                         put(CONTACT_TYPE, &id, &[("email", &mail)]),
@@ -1316,6 +1334,11 @@ fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: Te
             }
         }
         let limit = draw(&tc, 1..6_usize);
+        if change != 2 && draw(&tc, 0..2_u8) == 0 {
+            let _definitions = source.begin(&mut fresh, long).expect("fresh");
+            let page = (CONTACT_TYPE, None, 4);
+            assert_eq!(seen(&fresh.read(), page), seen(&fresh.verifier(), page));
+        }
         for page in [
             (CONTACT_TYPE, None, 4),
             (other_type, None, 4),
@@ -1325,6 +1348,32 @@ fn reads_shared_between_people_equal_reads_made_afresh_after_every_change(tc: Te
         ] {
             let afresh = seen(&store.verifier(), page);
             assert_eq!(seen(&store.read(), page), afresh);
+            let _definitions = source.begin(&mut fresh, long).expect("fresh");
+            for reader in [&pinned, &fresh, &pinned] {
+                assert_eq!(seen(&reader.read(), page), seen(&reader.verifier(), page));
+            }
+            assert_eq!(seen(&fresh.read(), page), afresh);
+            assert_eq!(seen(&store.read(), page), afresh);
+            let mut unused = connect();
+            let _definitions = source.begin(&mut unused, long).expect("unused");
+            let (object_type, after, limit) = page;
+            let _before = norn_ir::counters::take();
+            let rows = unused
+                .read()
+                .governed_objects_after(MAIN_WORLD, object_type, after, limit)
+                .expect("page");
+            assert_eq!(norn_ir::counters::take().sql_statements, 1);
+            let classes = unused
+                .read()
+                .classified_records(MAIN_WORLD, &rows.iter().collect::<Vec<_>>())
+                .expect("classes");
+            assert_eq!(classes.len(), rows.len());
+            assert!(norn_ir::counters::take().sql_statements <= 1);
+            assert!(unused.end_snapshot());
+            unused
+                .read()
+                .governed_objects_after(MAIN_WORLD, object_type, after, limit)
+                .expect_err("a read without a snapshot");
         }
     }
 }

@@ -11,7 +11,7 @@ use crate::{
         ReadCapability::{self, Population, Sources, Values},
         ReadRequest, RefusalDetailRequest, read_denied,
     },
-    host::DevHost,
+    host::{DevHost, Reads},
     object_routes::{
         ObjectAccess, RowVisibilityCache, SCAN_BATCH, Version, grid_visibility_cached,
         held_marked_disclosed, locked, mapped, question_sources_permitted, rows_with_sources,
@@ -159,8 +159,8 @@ fn too_many() -> Refusal {
     )
 }
 
-struct Main<'a, E: SqlEngine> {
-    host: &'a DevHost<E>,
+struct Main<'a, 'h, E: SqlEngine> {
+    host: &'a Reads<'h, E>,
     access: &'a dyn ObjectAccess,
     actor: &'a str,
     horizon: u64,
@@ -175,7 +175,7 @@ enum Standing {
     Whole(MainSight),
 }
 
-impl<E: SqlEngine> Main<'_, E> {
+impl<E: SqlEngine> Main<'_, '_, E> {
     fn opens(&self, object_type: &str) -> bool {
         mapped(
             self.host.scope(),
@@ -430,6 +430,7 @@ pub fn answer<E: SqlEngine>(
     question: &ForkQuestion,
 ) -> Result<ForkAnswer, Refusal> {
     let person = actor.user_id.as_str();
+    let host = &host.reads_with_writes();
     with_actor(Some(actor), || {
         let access = PolicyObjectAccess;
         let mut start = None;

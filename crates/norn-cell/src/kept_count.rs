@@ -1,12 +1,14 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 
 use crate::codec::canonical_json;
 use crate::count_groups::{
-    Counted, CountedAt, count_after_write, counted_after_commit, counted_now, permitted_total,
+    Counted, CountedAt, ShownAt, count_after_write, counted_after_commit, counted_now,
+    permitted_total, shown_now,
 };
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
@@ -75,7 +77,7 @@ struct Walk {
 
 #[derive(Debug, Clone, Default)]
 struct Root {
-    ready: Option<Groups>,
+    ready: Option<Arc<Groups>>,
     walk: Option<Walk>,
     checked: Option<u64>,
     given_up: bool,
@@ -84,6 +86,7 @@ struct Root {
 #[derive(Debug, Default)]
 pub(crate) struct KeptCounts {
     external: Option<u64>,
+    opened: Option<u64>,
     rules: String,
     at: Option<CountedAt>,
     roots: BTreeMap<String, Root>,
@@ -118,6 +121,8 @@ pub(crate) struct After {
     saved: Seals,
     at: CountedAt,
 }
+
+pub(crate) type ShownCounts = Arc<Mutex<Option<Arc<KeptCounts>>>>;
 
 pub(crate) enum KeptGroups {
     Ready(Vec<(RecordGroup, u64)>),
@@ -192,7 +197,7 @@ impl RecordGroup {
 impl Root {
     fn saveable(&self) -> Option<&Groups> {
         self.ready
-            .as_ref()
+            .as_deref()
             .filter(|groups| (1..=SAVED_GROUPS).contains(&groups.len()))
             .filter(|groups| groups.keys().all(RecordGroup::kept_as_given))
     }
@@ -213,7 +218,7 @@ impl Root {
             self.walk = None;
         }
         if let Some(ready) = &mut self.ready
-            && !moved(ready, before, after)
+            && !moved(Arc::make_mut(ready), before, after)
         {
             self.ready = None;
         }
@@ -222,7 +227,7 @@ impl Root {
 
     fn limit(&mut self) {
         let over = |groups: &Groups| groups.len() > GROUPS_PER_TYPE;
-        if self.ready.as_ref().is_some_and(over)
+        if self.ready.as_deref().is_some_and(over)
             || self.walk.as_ref().is_some_and(|walk| over(&walk.groups))
         {
             *self = Self {
@@ -234,6 +239,14 @@ impl Root {
 }
 
 impl KeptCounts {
+    fn told_at(&self, opened: Option<u64>, rules: &str, now: CountedAt) -> bool {
+        let label = |counted, opened| ShownAt { counted, opened };
+        let (Some(shown), Some(was), Some(opened)) = (self.at, self.opened, opened) else {
+            return false;
+        };
+        self.rules == rules && shown_now(label(shown, was), label(now, opened))
+    }
+
     fn untouched(&self, external: Option<u64>, rules: &str, now: CountedAt) -> bool {
         external.is_some()
             && self.external == external
@@ -486,14 +499,35 @@ impl<E: SqlEngine> HostStore<E> {
     }
 
     fn refresh_kept_counts(&self, commit: u64) -> Result<CountedAt, CellError> {
-        let external = self.conn.external_data_version()?;
+        let (external, opened) = self.conn.outside_writes()?.unzip();
         let rules = self.counting_rules()?;
         let now = self.counted_at(commit)?;
-        let untouched = self.kept_counts.borrow().untouched(external, &rules, now);
-        if !untouched {
-            let (roots, saved) = self.saved_counts(now, &rules).unwrap_or_default();
+        let (untouched, finished, renamed) = {
+            let mut kept = self.kept_counts.borrow_mut();
+            let untouched = kept.untouched(external, &rules, now);
+            let renamed = untouched && kept.opened != opened;
+            kept.opened = opened;
+            (untouched, kept.finished, renamed)
+        };
+        if renamed {
+            self.show_counts();
+        }
+        if !(untouched && finished) {
+            let shown = self
+                .shown_counts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .filter(|shown| shown.told_at(opened, &rules, now));
+            let (roots, saved) = match shown {
+                Some(shown) => (shown.roots.clone(), Seals::new()),
+                None if untouched => return Ok(now),
+                None if self.conn.edited_outside() => SavedCounts::default(),
+                None => self.saved_counts(now, &rules).unwrap_or_default(),
+            };
             let mut fresh = KeptCounts {
                 external,
+                opened,
                 rules,
                 at: Some(now),
                 roots,
@@ -543,7 +577,7 @@ impl<E: SqlEngine> HostStore<E> {
             let names = serde_json::from_str::<Vec<String>>(&payload).ok()?;
             for name in names {
                 let state = Root {
-                    ready: Some(Groups::new()),
+                    ready: Some(Arc::default()),
                     ..Root::default()
                 };
                 roots.insert(name, state);
@@ -557,7 +591,7 @@ impl<E: SqlEngine> HostStore<E> {
                 return None;
             }
             let state = Root {
-                ready: Some(groups.into_iter().collect()),
+                ready: Some(Arc::new(groups.into_iter().collect())),
                 checked,
                 ..Root::default()
             };
@@ -692,7 +726,7 @@ impl<E: SqlEngine> HostStore<E> {
             .roots
             .iter()
             .map(|(name, root)| (name, written.get(name).unwrap_or(root)))
-            .filter(|(_, root)| root.ready.as_ref().is_some_and(Groups::is_empty))
+            .filter(|(_, root)| root.ready.as_deref().is_some_and(Groups::is_empty))
             .map(|(name, _)| name)
             .collect::<Vec<_>>();
         if !empty.is_empty() || saved.contains_key(EMPTY) {
@@ -738,6 +772,8 @@ impl<E: SqlEngine> HostStore<E> {
         let mut kept = self.kept_counts.borrow_mut();
         let Some(after) = after else {
             *kept = KeptCounts::default();
+            drop(kept);
+            self.show_counts();
             return;
         };
         kept.finished &= after
@@ -747,6 +783,37 @@ impl<E: SqlEngine> HostStore<E> {
         kept.roots.extend(after.roots);
         kept.saved = after.saved;
         kept.at = Some(after.at);
+        drop(kept);
+        self.show_counts();
+    }
+
+    pub(crate) fn show_counts(&self) {
+        if Arc::strong_count(&self.shown_counts) < 2 {
+            return;
+        }
+        let kept = self.kept_counts.borrow();
+        let shown = kept.finished.then(|| {
+            let roots = kept.roots.iter().map(|(name, root)| {
+                let shown = Root {
+                    walk: None,
+                    ..root.clone()
+                };
+                (name.clone(), shown)
+            });
+            Arc::new(KeptCounts {
+                external: None,
+                opened: kept.opened,
+                rules: kept.rules.clone(),
+                at: kept.at,
+                roots: roots.collect(),
+                saved: Seals::new(),
+                finished: true,
+            })
+        });
+        *self
+            .shown_counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = shown;
     }
 
     pub(crate) fn has_uncounted_records(&self) -> bool {
@@ -777,6 +844,10 @@ impl<E: SqlEngine> HostStore<E> {
             let Some(name) = self.kept_counts.borrow().next_root(&roots, now_ms) else {
                 let mut kept = self.kept_counts.borrow_mut();
                 let counted = !std::mem::replace(&mut kept.finished, true);
+                drop(kept);
+                if counted {
+                    self.show_counts();
+                }
                 return Ok(counted.then_some(ProofStep::Counted));
             };
             let mut state = self
@@ -809,9 +880,9 @@ impl<E: SqlEngine> HostStore<E> {
             if ended {
                 let drifted = state
                     .ready
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(|ready| *ready != walk.groups);
-                state.ready = Some(walk.groups);
+                state.ready = Some(Arc::new(walk.groups));
                 state.checked = Some(now_ms);
                 if drifted {
                     self.kept_counts.borrow_mut().saved.clear();
@@ -827,6 +898,9 @@ impl<E: SqlEngine> HostStore<E> {
             }
             state.limit();
             self.put_back(name, state);
+            if ended {
+                self.show_counts();
+            }
             Ok(Some(ProofStep::More))
         })
     }
