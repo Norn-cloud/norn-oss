@@ -5,7 +5,6 @@ import {
   Effect,
   type EnvMap,
   Schema,
-  type ScriptError,
   currentEnv,
   currentProcess,
   decodeJson,
@@ -44,9 +43,11 @@ const FAKETIME = "/usr/lib/x86_64-linux-gnu/faketime/libfaketimeMT.so.1"
 const PEOPLE = "/v1/objects/care.Person"
 const WEEK = 8 * 86_400_000
 const PERSONAL = "/v1/cell/personal:"
-const POLICY = ["keys/*", "datakey/plaintext/*", "decrypt/*"]
-  .map(path => `path "transit/${path}" { capabilities = ["create", "update", "read", "delete"] }`)
-  .join("\n")
+const POLICY = [
+  `path "transit/keys/*" { capabilities = ["create", "update", "read", "delete"] }`,
+  `path "transit/datakey/plaintext/*" { capabilities = ["update"] }`,
+  `path "transit/decrypt/*" { capabilities = ["update"] }`,
+].join("\n")
 
 const Started = Schema.Struct({ keys_base64: Schema.Array(Schema.String), root_token: Schema.String })
 const Token = Schema.Struct({ auth: Schema.Struct({ client_token: Schema.String }) })
@@ -59,6 +60,7 @@ interface Bao {
   readonly run: Effect.Effect<Child, AppError>
   readonly stop: (child: Child) => Effect.Effect<void>
   readonly names: Effect.Effect<readonly string[], AppError>
+  readonly loses: (name: string) => Effect.Effect<void, AppError>
   readonly data: string
 }
 
@@ -115,6 +117,10 @@ function openBao(lab: Lab, file: string): Effect.Effect<{ readonly bao: Bao; rea
         const listed = yield* ask("GET", "transit/keys?list=true", root)
         return (yield* shaped(Schema.decodeUnknownEffect(Keys)(listed))).data.keys
       }),
+      loses: name => ask("POST", `transit/keys/${name}/config`, root, { deletion_allowed: true }).pipe(
+        Effect.andThen(ask("DELETE", `transit/keys/${name}`, root)),
+        Effect.asVoid,
+      ),
     }
     return { bao, running }
   })
@@ -321,6 +327,14 @@ function scenario(lab: Lab, file: string, clock: { ahead: number }): Effect.Effe
     running = yield* restarts(d, running, later)
     yield* until("main after that restore", Effect.map(d.main(`${PEOPLE}/z`), seen => seen.status === 200), 60)
     yield* staysErased(d, bao, before, told)
+    yield* Effect.forEach(yield* bao.names, bao.loses)
+    const lost = yield* d.main(PEOPLE)
+    const words = JSON.stringify(lost.body)
+    yield* d.ok(
+      "a lost key shows as missing and the list still answers",
+      lost.status === 200 && words.split('"personal":"missing"').length === 3 && words.includes('"personal":"erased"'),
+      lost,
+    )
     yield* writeLine(`${d.passed()} checks passed`)
   })
 }

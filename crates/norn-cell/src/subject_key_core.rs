@@ -80,6 +80,15 @@ verus! {
         state is Destroying || state is Destroyed
     }
 
+    pub(crate) closed spec fn may_ask_spec(waiting: nat) -> bool {
+        waiting < 100
+    }
+
+    proof fn one_person_never_has_more_than_a_hundred_waiting(waiting: nat)
+        requires waiting <= 100, may_ask_spec(waiting),
+        ensures waiting + 1 <= 100,
+    {}
+
     pub(crate) closed spec fn waits_spec(state: KeyState) -> bool {
         !(state is Absent || state is Active)
     }
@@ -191,6 +200,11 @@ pub(crate) const fn moved(state: KeyState, by: KeyMove) -> Option<KeyState> {
         }
         _ => None,
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == may_ask_spec(waiting as nat)))]
+pub(crate) const fn may_ask(waiting: usize) -> bool {
+    waiting < 100
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == waits_spec(state)))]

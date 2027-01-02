@@ -180,6 +180,12 @@ impl Shown {
     }
 
     #[must_use]
+    #[doc = "`pub fn key_missing() -> String`"]
+    pub fn key_missing() -> String {
+        serde_json::json!({ SHOWN: "missing" }).to_string()
+    }
+
+    #[must_use]
     #[doc = "`pub fn without_text(&self, checked: bool, now: u64) -> String`"]
     pub fn without_text(&self, checked: bool, now: u64) -> String {
         let state = self

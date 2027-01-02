@@ -220,6 +220,7 @@ pub(crate) struct Called {
     pub(crate) binding: String,
     pub(crate) object_type: String,
     pub(crate) posts_quantity: bool,
+    pub(crate) personal: Vec<String>,
 }
 
 pub(crate) fn called<E: SqlEngine>(
@@ -230,6 +231,7 @@ pub(crate) fn called<E: SqlEngine>(
     let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
     let cell = host.cell()?;
     let retained = installed(&mut mount, &cell, None)?;
+    let model = cell.owner().model();
     Ok(retained
         .actions
         .get(action_id)
@@ -241,6 +243,11 @@ pub(crate) fn called<E: SqlEngine>(
                 binding: binding.name,
                 object_type: binding.object_type.0,
                 posts_quantity: crate::actions::timers::posts_quantity(action),
+                personal: crate::actions::timers::written_properties(action)
+                    .into_iter()
+                    .filter(|(_, kind, property)| model.personal_limit(kind, property).is_some())
+                    .map(|(_, _, property)| property)
+                    .collect(),
             })
         }))
 }

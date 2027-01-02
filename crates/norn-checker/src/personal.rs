@@ -363,36 +363,33 @@ mod tests {
             }
         }
         assert!(cases.len() > 500, "{}", cases.len());
-        let reached = norn_testkit::finite::check_property(cases, |(index, payload, at)| {
+        let reached = norn_testkit::finite::check_oracle(cases, |(index, mut payload, at)| {
             let for_people = at
                 .rsplit('/')
                 .next()
                 .is_some_and(|name| WRITTEN_FOR_PEOPLE.contains(&name));
-            let mut changed = Vec::new();
-            let mut renamed = payload.clone();
-            if let Some(held) = renamed.pointer_mut(&at) {
-                match held {
-                    Value::String(text) if text != "story" && !for_people => {
-                        *held = json!("story");
-                        changed.push(renamed);
-                    }
-                    Value::Object(members) => {
-                        let _free = members.insert("used".to_owned(), json!("story"));
-                        changed.push(renamed);
-                    }
-                    Value::Array(items) => {
-                        items.push(json!("story"));
-                        changed.push(renamed);
-                    }
-                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+            let changed = match payload.pointer_mut(&at) {
+                Some(Value::String(text)) if text != "story" && !for_people => {
+                    "story".clone_into(text);
+                    true
                 }
-            }
-            for payload in changed {
-                let refused = with(&artifacts, index, payload)
+                Some(Value::Object(members)) => {
+                    members.insert("used".to_owned(), json!("story"));
+                    true
+                }
+                Some(Value::Array(items)) => {
+                    items.push(json!("story"));
+                    true
+                }
+                Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) | None => {
+                    false
+                }
+            };
+            let refused = !changed
+                || with(&artifacts, index, payload)
                     .is_none_or(|artifacts| !check(&artifacts, &[]).is_empty());
-                if !refused {
-                    return Err(format!("artifact {index} at {at}"));
-                }
+            if !refused {
+                return Err(format!("artifact {index} at {at}"));
             }
             Ok(())
         });

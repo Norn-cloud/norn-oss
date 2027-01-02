@@ -353,6 +353,82 @@ If main's definitions, the records the change depends on, the people it would
 shut out or the approval rule have changed since the review, `apply` writes nothing and answers
 `defs.needs_fresh_review`.
 
+## Erase a person's text
+
+Text declared with `T.personal` is encrypted with one key per record. The key
+lives in OpenBao's Transit engine, outside the cell. Deleting it makes every
+copy of that text unreadable, in the cell, its forks, its exports and its
+backups.
+
+### Connect OpenBao
+
+| Setting | Meaning |
+|---|---|
+| `NORN_OPENBAO_ADDR` | Address of OpenBao. It must use `https`, except on the same machine. |
+| `NORN_OPENBAO_TOKEN_FILE` | File with the token. It is read for every call, so a renewed token is picked up. |
+| `NORN_OPENBAO_BACKUPS_KEPT_DAYS` | How many days OpenBao's own backups are kept. |
+| `NORN_OPENBAO_TRANSIT` | Path of the Transit engine. The default is `transit`. |
+| `NORN_OPENBAO_CA` | Certificate of a private authority, in PEM form. |
+
+Without `NORN_OPENBAO_ADDR`, the cell works as before and refuses personal text
+with `personal.not_here`.
+
+Give the token these rights and no others. Leave out `transit/encrypt`: nothing
+uses it, and it can create a key by accident.
+
+```hcl
+path "transit/keys/*" { capabilities = ["create", "update", "read", "delete"] }
+path "transit/datakey/plaintext/*" { capabilities = ["update"] }
+path "transit/decrypt/*" { capabilities = ["update"] }
+```
+
+If OpenBao does not answer, requests with personal text get
+`personal.keys_unavailable` and can be sent again. Everything else keeps working.
+
+### Ask for an erasure
+
+These requests need the right to manage storage and go to the live cell.
+
+| Request | What it does |
+|---|---|
+| `POST /v1/cell/personal:erase` with `{"objectType", "record", "waitDays"}` | Hides the text at once and deletes its key after the wait, 7 to 14 days. |
+| `POST /v1/cell/personal:keep` with `{"objectType", "record"}` | Stops the erasure during the wait and shows the text again. |
+| `POST /v1/cell/personal:state` with `{"objectType", "record"}` | Tells how far it has come. |
+| `POST /v1/cell/personal:recheck` | Checks every ended key again. Use it after OpenBao was restored. |
+
+Once the cell has seen two people who may manage it, the person who asked for an
+erasure cannot stop it alone. One person may have at most 100 erasures waiting;
+someone else asks for more.
+
+| State | Meaning |
+|---|---|
+| `suspended` | The text is hidden. The key is deleted at `destroysAtMs`. |
+| `destroying` | The wait is over and the key is being deleted. This can no longer be stopped. If `stuck` is filled, OpenBao gave no clear answer: look at OpenBao, then send `erase` again. |
+| `destroyed` | The key is gone from OpenBao. A backup of OpenBao could still bring it back until `recoverableUntilMs`. |
+| `erased` | That date has passed too, and the key was seen missing in the last day. |
+
+A record whose text was erased can still be used and edited. It can never hold
+personal text again.
+
+`erased` is only as true as `NORN_OPENBAO_BACKUPS_KEPT_DAYS`. If OpenBao's
+backups are kept longer than stated, the key can come back after that date.
+
+### After a restore
+
+- **The cell was restored.** Stop the cell before restoring it and wait 10
+  seconds before starting it. Ask again for every erasure requested after that
+  backup. Keys already deleted stay deleted; their text
+  reads `missing` until the erasure is asked for again. The cell checks and dates all earlier erasures again.
+- **OpenBao was restored.** Stop the runners first. Start them after the restore,
+  send `personal:recheck` to each cell and wait until no erasure is `destroying`
+  before OpenBao's next backup. Keys made after that backup are lost, and so is
+  the text they protect.
+- **Both were restored to before an erasure.** Nothing in either of them can
+  notice this. Keep the written requests outside both, and repeat them before
+  people use the cell.
+- **A copy of the cell for a drill** uses the same keys. Give it a token without
+  `delete` and without `update` on `transit/keys/*`.
+
 ## RivetKit upgrades
 
 RivetKit is pinned at `=3.1.6` (`RIVETKIT_VERSION` and `RIVETKIT_FORMAT` in `src/config.rs`). Every change to `rivetkit`, `rivetkit-core` or `sqlite-embedded` in `Cargo.lock` raises both numbers and appends one matching entry to `RIVETKIT_CHANNEL`; earlier entries never change (checked by `norn-gate rivetkit-channel --require-lock`). `RIVETKIT_FORMAT` is checked only in the source. It isn't written to a store, and Norn's `STORAGE_VERSION` stays separate. Stores opened with this version can't be opened by earlier RivetKit versions. Back up the store first. For hosted stores, restoring a complete copy of the stopped store folder from before the upgrade into an empty folder is the only way back.

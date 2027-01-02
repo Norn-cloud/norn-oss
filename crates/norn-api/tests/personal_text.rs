@@ -30,6 +30,16 @@ struct Keys {
 
 impl Keys {
     fn sent(&mut self, cell: &Cell, role: &str, request: &HttpRequest) -> (u16, Value) {
+        self.answered(cell, role, request)
+            .unwrap_or_else(|failure| (0, json!(failure.to_string())))
+    }
+
+    fn answered(
+        &mut self,
+        cell: &Cell,
+        role: &str,
+        request: &HttpRequest,
+    ) -> Result<(u16, Value), Failure> {
         let roles = role.split('+').map(str::to_owned).collect();
         let person = LocalActor::new(format!("{role}@demo"), roles);
         let mut fetched = Vec::new();
@@ -37,15 +47,15 @@ impl Keys {
             let turn = cell.in_personal_turn(self.checked, fetched, |cell| {
                 cell.dispatch(request, Some(&person))
             });
-            let (answer, asks, shown) = turn.unwrap_or_else(|error| panic!("{error:?}"));
+            let (answer, asks, shown) = turn.map_err(|error| format!("{error:?}"))?;
             if !asks.setup && asks.keys.is_empty() {
                 let body = filled(&answer.body, &self.texts(&shown, cell.clock_ms()));
                 let body = serde_json::from_str(&body).unwrap_or(Value::Null);
-                return (answer.status, body);
+                return Ok((answer.status, body));
             }
             if asks.setup {
                 cell.keep_personal_service(&PersonalService::new("home".into(), "canary".into()))
-                    .unwrap_or_else(|error| panic!("{error:?}"));
+                    .map_err(|error| format!("{error:?}"))?;
             }
             fetched = Vec::new();
             for asked in asks.keys {
@@ -55,12 +65,12 @@ impl Keys {
                 fetched.push(Fetched {
                     name: asked.name,
                     wrapped,
-                    key: DataKey::new(vec![byte; 64]).unwrap_or_else(|| panic!("no key")),
+                    key: DataKey::new(vec![byte; 64]).ok_or("no key")?,
                     opened: asked.opened,
                 });
             }
         }
-        panic!("the key never settled")
+        Err("the key never settled".into())
     }
 
     fn texts(&self, shown: &[Shown], now: u64) -> BTreeMap<String, Zeroizing<String>> {
@@ -69,11 +79,11 @@ impl Keys {
             .map(|one| {
                 let text = one.opens_with().map_or_else(
                     || one.without_text(self.checked, now),
-                    |(name, wrapped)| {
+                    |(_name, wrapped)| {
                         let byte = self.made.get(wrapped).copied().unwrap_or_default();
-                        let text = DataKey::new(vec![byte; 64])
-                            .and_then(|key| key.open(&name, &one.property, &one.sealed));
-                        json!(text.as_ref().map(|text| text.as_str())).to_string()
+                        DataKey::new(vec![byte; 64])
+                            .and_then(|key| one.text(&key))
+                            .map_or_else(Shown::key_missing, |text| text.as_str().to_owned())
                     },
                 );
                 (one.token.clone(), Zeroizing::new(text))
@@ -111,7 +121,7 @@ fn ends(cell: &Cell, by: impl Fn(u64) -> SubjectKeyMove) -> Result<SubjectKeyRow
             .ending_personal_text(None)
             .map_err(|error| format!("{error:?}"))?
             .ok_or("no key service")?;
-        ending.rows.into_iter().next().ok_or("nothing is ending")
+        Ok::<_, Failure>(ending.rows.into_iter().next().ok_or("nothing is ending")?)
     };
     let (name, held) = row(cell)?;
     let now = cell.clock_ms();

@@ -186,7 +186,7 @@
       "crates/norn-cell/src/federation/actor.rs": "98745f1e6a48cebcd003c1aa5fcf444903de70b449c7eb3f2fa851a5263a58a5",
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "8cdcca3956ed844591c63d745089ec6287fa1e93884fed2b7203d16059f330b3",
-      "crates/norn-cell-rivet/src/actor.rs": "44bf87318fd86f3943f8608065d70276fa169d25416193e41f4bca76eb12682d",
+      "crates/norn-cell-rivet/src/actor.rs": "911e099f9fd271791ec380c0da81abcc109cf34581006273ec444274d21ee5a7",
       "crates/norn-cell-rivet/src/config.rs": "247cf5df155602c1f140322cb03fa24dc2b539b14d5255b25065034343644d9f",
       "crates/norn-cell/examples/commitment_trace.rs": "8828dcc03cd983676dda707d408ca4bebf45c2ec65e1b7651f6af2f253094129",
       "crates/norn-cell/examples/protocol_trace.rs": "75501ccbbf60a4297e751065f368b7f9d5edc23b1b46ec02b81452d332601b46",
@@ -199,7 +199,7 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "da27c52fb030bd6ac45a440cedd274f732ae6078232a2598bf1bbddac10c876c",
       "formal/spock/native.mjs": "ab7f537f230947949ff8210a5c9a446c9a0498444319e65c47aa66ba900c6290",
-      "formal/spock/validate_traces.mjs": "356ae052c2963990b7f9bef35b851fde75935023607f834d0fc416a877306697"
+      "formal/spock/validate_traces.mjs": "7e9a5f4ddf224aacedbe562872efa955ee7fbccfbb06710a4ba46ee0574f28f6"
     }
   },
   "timerRetryCorrespondence": {
@@ -210,7 +210,7 @@
       "crates/norn-cell/src/timer_hold.rs": "6cf5b64da7fb3c8a10e3bbd604d9f7c37d7648fb6519beca6991d5a0a56b8d43",
       "crates/norn-api/src/timer_service.rs": "7a88e1c672bdb016cfdbb650209285ceac8d3fb90c4de082edd8c8377edd423c",
       "crates/norn-cell-rivet/src/alarm.rs": "56503ab24137e9cab92e4eda4943fce5695b5a9f2a2fd32b6699bf1d62857b94",
-      "crates/norn-api/src/actions/timers.rs": "bd2da7ffb2a5e7dcfb0045994613aa1968e570632f1d32c76aa869a01696b26d",
+      "crates/norn-api/src/actions/timers.rs": "a90b6af45fff3f4a465985fa4e396842c9af78435e28de997070373226762f1f",
       "crates/norn-cell/src/host/helpers.rs": "57a2d41c0d1e740c4daa7054b136f2d026ea7dc331a157dd58be00784380f2be",
       "formal/spock/hosted_timers.spock": "70251b7f5d4d33540642c916f17a2e866f99426ee2cee96b08307187e1e350a0",
       "formal/spock/timer_guard.spock": "4311ca7e06e16cebfe06d0aad6106aef0b0396816f85ccd6fca1a979178cb75f"
@@ -220,7 +220,7 @@
   "exactArithmeticCorrespondence": {
     "scope": "Source drift detection only. Verus correspondence for Core decimal materialization in num.rs and rounding in rounding.rs remains open. These pins do not establish rational arithmetic, alignment overflow, scale loss or rounding behavior.",
     "sha256": {
-      "crates/norn-checker/src/entity_instance.rs": "7e2e9ea1f9eabaf222bf31b9365412cd1a83ef9f848463315cab78bc1f579820",
+      "crates/norn-checker/src/entity_instance.rs": "9e8399ba8d2fe0a421b097a4cf1b31429c7636e028dfb25865526ee6b4bb3f3a",
       "crates/norn-core/src/num.rs": "7cb3247371d5f65325e4f2ecfe52bac00ea0a3412e01f08e40a9d8ab0135f133",
       "crates/norn-ir/src/rounding.rs": "7fef9960fabd402c9a81770cf6b366196d6f78f6e8e7567b2697cc6de010864e",
       "crates/norn-ir/src/runtime.rs": "fe988f91d187582cc23691a312b34d58e8859cc9dc1465ac3882e8dc35329b1b",

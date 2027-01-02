@@ -11,7 +11,7 @@ use crate::promotion::{keep, read_kept};
 use crate::promotion_core::Decision;
 use crate::read::HostReader;
 use crate::store::{CommitOutcome, HostStore, MAIN_WORLD};
-use crate::subject_key_core::{KeyMove, KeyState, erased, moved};
+use crate::subject_key_core::{KeyMove, KeyState, erased, may_ask, moved};
 use crate::system::META;
 
 #[doc = "`pub const KEY_MOVED: &str`"]
@@ -27,6 +27,8 @@ const SERVICE: &str = "personal-service";
 const DATES_IN_DOUBT: &str = "personal-dates-in-doubt";
 #[doc = "`pub const SAME_PERSON: &str`"]
 pub const SAME_PERSON: &str = "personal.same_person";
+#[doc = "`pub const TOO_MANY: &str`"]
+pub const TOO_MANY: &str = "personal.too_many";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -327,7 +329,10 @@ pub(crate) fn land<E: SqlEngine>(engine: &E, events: &[RuntimeValue]) -> Result<
 }
 
 pub(crate) fn doubt_erase_dates<E: SqlEngine>(engine: &E) -> Result<(), CellError> {
-    write(engine, DATES_IN_DOUBT, &true)
+    if read_kept::<E, PersonalService>(engine, SERVICE)?.is_some() {
+        write(engine, DATES_IN_DOUBT, &true)?;
+    }
+    Ok(())
 }
 
 impl<E: SqlEngine> HostStore<E> {
@@ -351,6 +356,16 @@ impl<E: SqlEngine> HostStore<E> {
                 && crate::promotion::holders(reader.conn)? > 1
             {
                 return Err(CellError::ComputeRefused(SAME_PERSON));
+            }
+            if let SubjectKeyMove::Suspend { by, .. } = &event.by {
+                let ending = reader.ending_subject_keys(None, u32::MAX)?;
+                let waiting = ending.iter().filter(|(_name, row)| {
+                    row.asked_by.as_ref() == Some(by)
+                        && !matches!(row.state, SubjectKeyState::Destroyed { .. })
+                });
+                if !may_ask(waiting.count()) {
+                    return Err(CellError::ComputeRefused(TOO_MANY));
+                }
             }
             Ok(())
         })

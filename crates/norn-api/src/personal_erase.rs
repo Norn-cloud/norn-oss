@@ -2,7 +2,7 @@ use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::subject_keys::{
     KEY_MOVED, PersonalService, SAME_PERSON, SubjectKeyEvent, SubjectKeyMove, SubjectKeyRow,
-    SubjectKeyState,
+    SubjectKeyState, TOO_MANY,
 };
 use norn_cell::{CellError, KeyName, KeyOwner};
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,11 @@ fn told(error: &CellError) -> Refusal {
             SAME_PERSON,
             "the person who asked for the erasure cannot stop it alone",
             "another person who may manage storage stops it",
+        ),
+        CellError::ComputeRefused(TOO_MANY) => conflict(
+            TOO_MANY,
+            "one person may have at most 100 erasures waiting",
+            "another person who may manage storage asks for the rest, or wait until some are done",
         ),
         other => Refusal::from_cell_error(other),
     }

@@ -90,6 +90,11 @@ const $NornViewRows = Schema.Struct({ fieldMarkings: Schema.optionalKey(Schema.R
 const $NornViewToReveal = Schema.Struct({ key: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.String))), limit: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), viewId: Schema.String })
 const $NornViewsRevealRequest = Schema.Struct({ idempotencyKey: Schema.String, purpose: Schema.String, views: Schema.mutable(Schema.Array($NornViewToReveal)) })
 const $ObjectLineage = Schema.Struct({ days: Schema.optionalKey(Schema.NullOr(Schema.mutable(Schema.Array($DayChanges)))), id: Schema.String, objectType: Schema.String, partial: Schema.optionalKey(Schema.Boolean), truncated: Schema.Boolean, versions: Schema.mutable(Schema.Array($FieldChanges)) })
+const $PersonalErase = Schema.Struct({ objectType: Schema.String, record: Schema.String, waitDays: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(7), Schema.isLessThanOrEqualTo(14)))) })
+const $PersonalRecheck = Schema.Struct({ datesInDoubt: Schema.Boolean })
+const $PersonalRecord = Schema.Struct({ objectType: Schema.String, record: Schema.String })
+const $PersonalTextState = Schema.Literals(["empty", "kept", "suspended", "destroying", "destroyed", "erased"])
+const $PersonalStanding = Schema.Struct({ askedBy: Schema.optionalKey(Schema.NullOr(Schema.String)), destroysAtMs: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), recoverableUntilMs: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), state: $PersonalTextState, stuck: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $ProvisionOutcome = Schema.Literals(["provisioned", "replayed"])
 const $ProvisionReceipt = Schema.Struct({ baseSha256: Schema.String, cellId: Schema.String, definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), outcome: $ProvisionOutcome, receiptSha256: Schema.String })
 const $ProvisionRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), baseSha256: Schema.String })
@@ -104,6 +109,10 @@ const $read_cell_definitions_change$query = Schema.Struct({ orgId: Schema.String
 const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $propose_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $rebase_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $erase_personal_text$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $keep_personal_text$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $recheck_erasures$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $personal_text_state$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_overdue_timers$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_definitions_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
@@ -208,6 +217,11 @@ export const schemas = {
   NornViewsRevealRequest: $NornViewsRevealRequest,
   NotRun: $NotRun,
   ObjectLineage: $ObjectLineage,
+  PersonalErase: $PersonalErase,
+  PersonalRecheck: $PersonalRecheck,
+  PersonalRecord: $PersonalRecord,
+  PersonalStanding: $PersonalStanding,
+  PersonalTextState: $PersonalTextState,
   PlannedArtifact: $PlannedArtifact,
   ProvisionOutcome: $ProvisionOutcome,
   ProvisionReceipt: $ProvisionReceipt,
@@ -320,6 +334,50 @@ export interface paths {
     get?: never
     put?: never
     post: operations["rebase_cell_definitions"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/cell/personal:erase": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["erase_personal_text"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/cell/personal:keep": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["keep_personal_text"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/cell/personal:recheck": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["recheck_erasures"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/cell/personal:state": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["personal_text_state"]
     delete?: never
     options?: never
     head?: never
@@ -561,6 +619,11 @@ export interface components {
     NornViewsRevealRequest: typeof $NornViewsRevealRequest.Type
     NotRun: typeof $NotRun.Type
     ObjectLineage: typeof $ObjectLineage.Type
+    PersonalErase: typeof $PersonalErase.Type
+    PersonalRecheck: typeof $PersonalRecheck.Type
+    PersonalRecord: typeof $PersonalRecord.Type
+    PersonalStanding: typeof $PersonalStanding.Type
+    PersonalTextState: typeof $PersonalTextState.Type
     PlannedArtifact: typeof $PlannedArtifact.Type
     ProvisionOutcome: typeof $ProvisionOutcome.Type
     ProvisionReceipt: typeof $ProvisionReceipt.Type
@@ -744,6 +807,82 @@ export interface operations {
       200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $DefinitionsRebased.Type } }
       400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  erase_personal_text: {
+    parameters: {
+      query: typeof $erase_personal_text$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $PersonalErase.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $PersonalStanding.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  keep_personal_text: {
+    parameters: {
+      query: typeof $keep_personal_text$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $PersonalRecord.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $PersonalStanding.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  recheck_erasures: {
+    parameters: {
+      query: typeof $recheck_erasures$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $PersonalRecheck.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  personal_text_state: {
+    parameters: {
+      query: typeof $personal_text_state$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $PersonalRecord.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $PersonalStanding.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }

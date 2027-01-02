@@ -387,11 +387,18 @@ impl<E: SqlEngine> CellRuntime<E> {
             action_id,
             target,
             ids,
-            ..
+            input,
         } = &mut operation
         {
             let called = crate::actions::v2::native::called(self.host(), action_id)?
                 .ok_or_else(not_permitted)?;
+            if called
+                .personal
+                .iter()
+                .any(|property| input.get(property).is_some_and(|text| !text.is_null()))
+            {
+                return Err(crate::personal::not_here());
+            }
             let id = ids.get(&called.binding).cloned().unwrap_or_default();
             *target = (called.object_type, id);
             needs_every = called.posts_quantity;

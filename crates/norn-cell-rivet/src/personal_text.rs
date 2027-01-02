@@ -27,6 +27,7 @@ const MOST_PEOPLE: usize = 100;
 const OPENING: Duration = Duration::from_secs(60);
 const DAY_MS: u64 = 86_400_000;
 const LATER_MS: u64 = 900_000;
+const KEY_MISSING: &str = "a key in use is missing from the key service";
 
 static KEYS: OnceLock<Arc<KeyService>> = OnceLock::new();
 
@@ -110,7 +111,7 @@ fn tell(line: &str) {
 
 fn unanswered(trouble: &KeyTrouble) -> HttpResponse {
     if *trouble == KeyTrouble::Missing {
-        tell("a key in use is missing from the key service");
+        tell(KEY_MISSING);
         return HttpResponse::refusal(&Refusal::new(
             http::StatusCode::INTERNAL_SERVER_ERROR,
             "personal.key_missing",
@@ -163,16 +164,21 @@ async fn fetch(keys: &Arc<KeyService>, asked: Ask) -> Result<Fetched, KeyTrouble
 async fn opened(
     keys: &Arc<KeyService>,
     wanted: BTreeMap<String, (KeyName, String)>,
-) -> Result<BTreeMap<String, DataKey>, KeyTrouble> {
+) -> Result<BTreeMap<String, Option<DataKey>>, KeyTrouble> {
     let room = Arc::new(Semaphore::new(AT_ONCE));
     let mut calls = JoinSet::new();
     for (at, (name, wrapped)) in wanted {
         let (keys, room) = (Arc::clone(keys), Arc::clone(&room));
         calls.spawn(async move {
             let _place = room.acquire().await;
-            ask(&keys, move |keys| keys.open(&name, &wrapped))
-                .await
-                .map(|key| (at, key))
+            match ask(&keys, move |keys| keys.open(&name, &wrapped)).await {
+                Ok(key) => Ok((at, Some(key))),
+                Err(KeyTrouble::Missing) => {
+                    tell(KEY_MISSING);
+                    Ok((at, None))
+                }
+                Err(trouble) => Err(trouble),
+            }
         });
     }
     let mut found = BTreeMap::new();
@@ -216,16 +222,19 @@ pub(crate) async fn with_text(_main: &MainExecution, turned: Turned) -> HttpResp
     let now = now_ms();
     let mut texts = BTreeMap::new();
     for one in &shown {
-        let text = one
+        let key = one
             .opens_with()
-            .and_then(|(name, _wrapped)| found.get(name.as_str()).map(|key| one.text(key)));
-        let text = match text {
+            .and_then(|(name, _wrapped)| found.get(name.as_str()));
+        let text = match key {
             None => Zeroizing::new(one.without_text(checked, now)),
-            Some(Some(text)) => text,
-            Some(None) => {
-                return HttpResponse::refusal(&Refusal::host(
-                    "a person's text does not open with its own key",
-                ));
+            Some(None) => Zeroizing::new(Shown::key_missing()),
+            Some(Some(key)) => {
+                let Some(text) = one.text(key) else {
+                    return HttpResponse::refusal(&Refusal::host(
+                        "a person's text does not open with its own key",
+                    ));
+                };
+                text
             }
         };
         texts.insert(one.token.clone(), text);
@@ -440,7 +449,7 @@ impl CellActor {
                         keys.is_gone(&name, (&canary, &wrapped))
                     })
                     .await
-                    .map_err(told)?
+                    .map_err(|trouble| told(&trouble))?
                 };
                 if gone && !checked.dates_in_doubt {
                     return Ok(());
@@ -471,11 +480,11 @@ impl CellActor {
                 moves(SubjectKeyMove::Stuck { why: why.clone() }, held).await?;
                 anyhow::bail!("{why}")
             }
-            Err(trouble) => Err(told(trouble)),
+            Err(trouble) => Err(told(&trouble)),
         }
     }
 }
 
-fn told(trouble: KeyTrouble) -> anyhow::Error {
+fn told(trouble: &KeyTrouble) -> anyhow::Error {
     anyhow::anyhow!("{trouble}")
 }
