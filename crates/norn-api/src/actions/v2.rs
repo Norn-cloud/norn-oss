@@ -246,10 +246,8 @@ fn the_browser_is_told_which_actions_leave_out_a_link() {
         let entities = json!(entities.collect::<Vec<_>>());
         let artifacts: Result<Vec<ArtifactEnvelope>, _> = serde_json::from_value(entities);
         let told = artifacts.map(|artifacts| actions_without_a_link(&set, &artifacts));
-        let named = [
-            ("sample.alone", asks),
-            ("sample.with", asks && place == "extension"),
-        ];
+        let settable = !["asked", "extension"].contains(&place);
+        let named = [("sample.alone", asks), ("sample.with", asks && !settable)];
         let named = named.into_iter().filter(|(_, missing)| *missing);
         let expected: BTreeSet<String> = named.map(|(name, _)| name.to_owned()).collect();
         assert_eq!(told.ok(), Some(expected), "{place} {required}");
