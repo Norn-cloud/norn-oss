@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::{
     host::DevHost,
     object_query::ObjectQueryParams,
-    object_routes::{ObjectAccess, get_object_query_within},
+    object_routes::{ObjectAccess, QueryBounds, get_object_query_within},
     objects::NornQueryTotal,
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -238,7 +238,11 @@ pub fn object_counts<E: SqlEngine>(
                 &object_type,
                 &first_page,
                 access,
-                (bound, usize::MAX),
+                &QueryBounds {
+                    scanned: bound,
+                    first_total: usize::MAX,
+                    ..QueryBounds::default()
+                },
             )
             .ok()?;
             let total = page.total?;

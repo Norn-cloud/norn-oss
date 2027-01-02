@@ -12,7 +12,8 @@ action route.
 
 - **No SQL and no bulk export.** Reads are typed routes only; there is
   no Arrow or Parquet export. A dataframe is built from paged JSON, at most 200
-  rows a page, and a sort or filter reads at most 10,000 visible rows.
+  rows a page. A sort covers at most 50,000 visible rows, or 10,000 matching rows
+  when the query also has a filter.
 - **No typed questions on the dev host.** The local development host declares
   no metrics, so `/v1/questions/...` refuses there; the demo does not use them.
 - **No lineage without ingested data.** `/v1/objects/{type}/{id}/lineage`

@@ -442,8 +442,8 @@ style.PerfRoofline("kpi_filtered_page_30k") {
     kpi_group = "latency"
     gate = "same_cpu_ratio"
     tolerance = 0.25
-    baseline_rev = "77bc009c78"
-    baseline_num = 11.042
+    baseline_rev = "782f57795e"
+    baseline_num = 1.218
     unit = "ms"
     target_value = "< 3.0 ms"
     physical_floor = "0.5-2.0 ms indexed predicate pushdown"
@@ -451,24 +451,23 @@ style.PerfRoofline("kpi_filtered_page_30k") {
     direction = "lower_is_better"
     disposable_repr = "Fetch-then-filter scan over JSON rows"
     proof_shield = "Verus query presence non-interference"
-    status = "target"
+    status = "measured"
     scope = [ref.component("cell"), ref.component("authz"), ref.component("api")]
 }
 
 style.PerfRoofline("kpi_sorted_page_30k") {
-    title = "Sorted list page over 30,000 records (currently 413 refused)"
+    title = "Sorted list page over 30,000 records (median)"
     statement = "Indexed sort and columnar projection serve sorted pages without 413 scan-bound refusals."
     kpi_group = "latency"
     gate = "same_cpu_ratio"
     tolerance = 0.25
-    baseline_rev = "77bc009c78"
-    baseline_num = -1.0
+    baseline_rev = "782f57795e"
+    baseline_num = 7.902
     unit = "ms"
     target_value = "< 5.0 ms"
     physical_floor = "0.5-2.0 ms indexed keyset scan"
     report_path = "reads.fresh.sorted.warmMs.p50"
     direction = "lower_is_better"
-    expected_refused = True
     disposable_repr = "Unindexed full-collection in-memory sort refusal"
     proof_shield = "Verus query presence non-interference + sort-order equivalence law"
     status = "target"

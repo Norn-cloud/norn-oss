@@ -873,7 +873,7 @@ fn assert_grid_bounds_snapshot_and_evidence(
 ) {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_api::object_query::ObjectQueryParams;
-    use norn_api::object_routes::get_object_query_within;
+    use norn_api::object_routes::{QueryBounds, get_object_query_within};
     use norn_cell::FactWriteRow;
 
     let eq_open = r#"{"all":[{"property":"status","op":"eq","value":"open"}]}"#;
@@ -896,7 +896,12 @@ fn assert_grid_bounds_snapshot_and_evidence(
                 total_pending: None,
             },
             &Mapping,
-            (0, 0),
+            &QueryBounds {
+                scanned: 0,
+                sorted: 0,
+                first_total: 0,
+                ..QueryBounds::default()
+            },
         )
         .expect("bounded claim page");
         assert!(bounded.records.is_empty() && bounded.quarantine_count == Some(2));
