@@ -47,6 +47,69 @@ A stale, withheld or mismatched row contributes no hits. A record with a masked
 or withheld field is still found by its open text. If the index holds that
 field, only a substring search finds the record.
 
+Set `fix_typos` to `true` in a query to forgive misspelled words. A word that
+is in no record the caller can read whole is then read as the nearest word that
+is. Words of four to seven letters may differ by one edit, longer ones by two. Swapping
+two neighbours counts as one edit, unless another letter was added or lost
+between them. The first letter has to be right. Words with
+digits are never changed. At most 32 words of a query are looked up this way. The answer lists each change in `corrections`, as
+`word` and `read_as`. Without `fix_typos`, words are taken as written.
+
+Search can also find records by meaning: "late deliveries" finds a note about a
+shipment that came after its promised date. Set `NORN_SEARCH_MEANING_FILE` to a
+JSON file that names an embeddings endpoint:
+
+```json
+{
+  "url": "http://127.0.0.1:8080/v1/embeddings",
+  "model": "embeddinggemma",
+  "dims": 768,
+  "floor_percent": 45,
+  "workspaces": { "my-org": ["prod"] }
+}
+```
+
+The endpoint has to answer `POST` requests in the OpenAI embeddings format,
+which most self-hosted model servers also speak. **The text of every indexed
+record in the named workspaces is sent there, and so is every search that asks
+for meaning.** Run the model on your own machine if that text may not leave it.
+Other workspaces send nothing. The URL has to use HTTPS, or HTTP to the same
+machine. Redirects and proxy settings are ignored.
+
+`floor_percent` is how close a record has to be to count as related. The right
+value depends on the model, so try a few searches. Optional settings are
+`key_file` (a file with the API key), `document_prefix` and `query_prefix` (for
+models that expect a task name before the text), `shorten` (asks the
+endpoint for `dims` numbers when the model makes more) and `most_megabytes`
+(256 unless set).
+
+Send `"by_meaning": true` beside `query`. The answer keeps its `hits` exactly
+as they are without it, and adds `meaning` and sometimes `related`:
+
+- `used`: `related` lists up to five close records that are not among the hits.
+- `catching_up`: some records you can read have no vector yet. Search again a
+  little later.
+- `unavailable`: no endpoint is set for this workspace, or it didn't answer
+  within 300 ms.
+
+Only records the caller can read whole are listed, and each is compared by its
+own text. Vectors are made in the background after a search, so a new or
+changed record is found by its words at once and by meaning a little later. The
+first 8,000 characters of a record count. If the endpoint refuses a
+record's text twice with status 400, 413 or 422 and accepts another text in
+between, the record is left out until its text changes. After any other failure,
+such as a rate limit, a timeout or a wrong key, the record waits and is asked
+for again later. Records that failed take turns, the longest waiting first. Until it has its vector,
+people who can read it get `catching_up`. Vectors are stored in one file per workspace. Those of changed or
+deleted records are dropped the next time the file is written. Vectors are
+kept in memory up to `most_megabytes` per workspace. 256 MB holds about 170,000
+records with 768 numbers each. A workspace that outgrows it gets no new
+vectors, so people with a new or changed record only get `catching_up` until
+the limit is raised. The log says so. If you set the limit below the size of the
+stored file, that file is no longer used: the vectors are made again if the
+workspace fits, and otherwise everyone gets `catching_up`. Queries can't bring their
+own `vector`.
+
 The search index follows its workspace. Each `POST /v2/search/query` first
 fetches what was saved since the last one. If that isn't done within two
 seconds, the query gets a 503 with `search.catching_up`. Send it again: the

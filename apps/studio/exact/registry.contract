@@ -402,6 +402,8 @@ shape StreamHit
 
 shape StreamDirectory
   matches: StreamHit[]
+  related: StreamHit[]
+  waiting: bool
   prompt: string
 
 component RecordQuickFind
@@ -415,18 +417,25 @@ component RecordQuickFind
   state query = ""
   state selected = ""
   state version = 0
+  state rereads = 0
   mutation fresh as shape StreamDirectory then checkSelection
   action search
     query = railQuery
   action clearSelection
     selected = ""
     query = ""
+    rereads = 0
     fresh = none
   task invalidate when true key=(pin + ":" + page + ":" + railQuery)
     change(clearSelection)
   task find when railQuery.trim() != "" and railQuery.length <= 200 key=railQuery
     after(180, search)
   resource records = workDirectory(page, pin, query, false) when query != "" and query == railQuery as shape StreamDirectory else empty()
+  action reread
+    rereads = rereads + 1
+    refresh records
+  task catchUp when query != "" and query == railQuery and rereads < 5 and current(records) and !failed(records) and records.waiting and !pending(fresh)
+    every(4000, reread)
   action choose(id: string, value: number)
     if current(records) and !pending(fresh) and railQuery == query
       selected = id
@@ -435,7 +444,7 @@ component RecordQuickFind
   action checkSelection
     match fresh
       case some(result)
-        if query == railQuery and result.matches.filter(hit => hit.id == selected and hit.version == version).length == 1
+        if query == railQuery and result.matches.concat(result.related).filter(hit => hit.id == selected and hit.version == version).length == 1
           closeRailSearch()
           openRecord(selected)
         else
@@ -445,7 +454,14 @@ component RecordQuickFind
   view
     if current(records) and !failed(records) and railQuery == query
       column testId="record-quick-find"
+        if records.prompt != "" and records.matches.length > 0
+          text records.prompt font="type.meta" color="ink.muted" role="status"
         for hit in records.matches.slice(0, 5) key=hit.id
+          button class=RailView press=choose(hit.id, hit.version) disabled=pending(fresh) title=hit.subtitle
+            text hit.title font="type.row" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+        if records.related.length > 0
+          text "Related" font="type.meta" color="ink.muted"
+        for hit in records.related key=hit.id
           button class=RailView press=choose(hit.id, hit.version) disabled=pending(fresh) title=hit.subtitle
             text hit.title font="type.row" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
 

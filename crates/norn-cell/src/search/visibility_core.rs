@@ -340,6 +340,25 @@ verus! {
         })
     }
 
+    pub open spec fn better_spelling(
+        found: (nat, nat), best: Option<(nat, nat)>, earlier: bool,
+    ) -> bool {
+        found.1 > 0 && match best {
+            Some(best) => found.0 < best.0 || (found.0 == best.0
+                && (found.1 > best.1 || (found.1 == best.1 && earlier))),
+            None => true,
+        }
+    }
+
+    pub open spec fn nearer_meaning(
+        found: int, floor: int, best: Option<int>, earlier: bool,
+    ) -> bool {
+        found >= floor && match best {
+            Some(best) => found > best || (found == best && earlier),
+            None => true,
+        }
+    }
+
     pub open spec fn permitted_binding(
         access: Access,
         predicate_visible: bool,
@@ -585,5 +604,52 @@ pub(crate) const fn scan_complete(
     match lowest {
         Some(score) => scores_below(bound, score),
         None => false,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == better_spelling((found.0 as nat, found.1 as nat), match best {
+        Some(best) => Some((best.0 as nat, best.1 as nat)),
+        None => None,
+    }, earlier),
+    found.1 == 0 ==> !result,
+))]
+pub(crate) const fn prefers_spelling(
+    found: (u64, u64),
+    best: Option<(u64, u64)>,
+    earlier: bool,
+) -> bool {
+    let (edits, readable) = found;
+    if readable == 0 {
+        return false;
+    }
+    match best {
+        Some((fewest, most)) => {
+            edits < fewest
+                || (edits == fewest && (readable > most || (readable == most && earlier)))
+        }
+        None => true,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == nearer_meaning(found as int, floor as int, match best {
+        Some(best) => Some(best as int),
+        None => None,
+    }, earlier),
+    found < floor ==> !result,
+))]
+pub(crate) const fn closer_meaning(
+    found: i64,
+    floor: i64,
+    best: Option<i64>,
+    earlier: bool,
+) -> bool {
+    if found < floor {
+        return false;
+    }
+    match best {
+        Some(best) => found > best || (found == best && earlier),
+        None => true,
     }
 }

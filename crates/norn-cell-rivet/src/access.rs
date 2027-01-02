@@ -809,6 +809,7 @@ mod tests {
                         .collect(),
                     top_k: 1,
                     include_snippets: true,
+                    fix_typos: false,
                 })
             };
             for named in [None, Some("a"), Some("b"), Some("c")] {
@@ -850,6 +851,7 @@ mod tests {
             filters: Vec::new(),
             top_k: 5,
             include_snippets: false,
+            fix_typos: false,
         };
         let empty = DocMetaBlock { docs: Vec::new() };
         let meta = |doc_id, version, commit_seq| DocMetaBlock {

@@ -15,6 +15,7 @@ use super::segment::{
     StoredDocFields, VectorBlock, sha256_hex,
 };
 use super::types::{SearchDocument, SearchError};
+use super::typos::Speller;
 
 const EAGER_BYTES: u64 = 262_144;
 const LARGEST_GAP: usize = 4;
@@ -313,6 +314,31 @@ impl OpenSegment {
             }
         }
         Ok(out)
+    }
+
+    pub(crate) async fn spellings<H: SegmentHost>(
+        &self,
+        host: &H,
+        speller: &mut Speller,
+        near: &mut BTreeMap<usize, BTreeSet<String>>,
+    ) -> Result<(), SearchError> {
+        let blocks = self
+            .front
+            .index(Keyed::Terms)
+            .blocks_opening(&speller.opening());
+        let ranges = blocks
+            .iter()
+            .map(|block| self.header.within(Section::Terms, block.start, block.len))
+            .collect::<Result<Vec<_>, _>>()?;
+        let windows = self.windows(host, &ranges).await?;
+        for (block, window) in blocks.iter().zip(&windows) {
+            block.each_term(window.as_slice(), |term| {
+                if let Some(edits) = speller.edits(term) {
+                    near.entry(edits).or_default().insert(term.to_owned());
+                }
+            })?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn stored<H: SegmentHost>(

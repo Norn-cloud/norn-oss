@@ -8,7 +8,7 @@ use norn_api::scope::CellScope;
 use norn_cell::search::manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
 use norn_cell::search::segment::{SegmentBuildConfig, sha256_hex};
 use norn_cell::search::types::{
-    AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, SearchMode, SearchQuery,
+    AnalyzerPin, EmbeddingPin, SearchDocument, SearchError, SearchHit, SearchMode, SearchQuery,
     SearchResponse, VisibilitySet,
 };
 use norn_cell::search::{ReadableRecords, Ready, SealedSegment, SearchSnapshot, SegmentHost};
@@ -26,6 +26,8 @@ use crate::blob_store::{
     json_refusal_rivet_response, json_rivet_response, parse_tenant_actor_key, validate_blob_key,
     validate_safe_segment,
 };
+use crate::meaning::{Meaning, Meanings, ReadText};
+use crate::meaning_endpoint::meaning_for;
 use crate::search_follow::{Behind, Turns, whole};
 
 const CATCHING_UP: &str =
@@ -104,6 +106,9 @@ pub struct FieldVisibilityMask {
 pub struct SearchQueryRequest {
     #[doc = "`pub query: SearchQuery`"]
     pub query: SearchQuery,
+    #[serde(default)]
+    #[doc = "`pub by_meaning: bool`"]
+    pub by_meaning: bool,
     #[serde(skip_deserializing)]
     #[doc = "`pub visibility: Vec<(String, String)>`"]
     pub visibility: Vec<(String, String)>,
@@ -166,9 +171,24 @@ pub struct LoadedSearchManifest {
     pub sha256: String,
 }
 
-struct Readership {
-    disclosures: Disclosures,
+pub(crate) struct Readership {
+    pub(crate) disclosures: Disclosures,
     records: ReadableRecords<Arc<VisibilitySet>>,
+    pub(crate) texts: Vec<ReadText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[doc = "`pub struct GovernedAnswer`"]
+pub struct GovernedAnswer {
+    #[serde(flatten)]
+    #[doc = "`pub words: SearchResponse`"]
+    pub words: SearchResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[doc = "`pub related: Option<Vec<SearchHit>>`"]
+    pub related: Option<Vec<SearchHit>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[doc = "`pub meaning: Option<Meaning>`"]
+    pub meaning: Option<Meaning>,
 }
 
 #[derive(Debug)]
@@ -176,10 +196,11 @@ struct Readership {
 pub struct SearchActorService {
     store: Arc<dyn DisaggregatedBlobStore>,
     pub(crate) scope: CellScope,
-    prefix: String,
+    pub(crate) prefix: String,
     pub(crate) coordination: Arc<crate::blob_store::StorageScope>,
     cache: DisposableByteCache,
     disclosures: DisclosureCache<Readership>,
+    pub(crate) meanings: Meanings,
     stats: Mutex<SearchServiceStats>,
     pub(crate) recovered: AtomicBool,
     pub(crate) damaged: AtomicBool,
@@ -198,6 +219,7 @@ impl SearchActorService {
             .map_err(|err| SearchError::InvalidManifest(err.to_string()))?;
         let prefix = format!("search/{}/{}", scope.org_id, scope.environment_id);
         let coordination = store.storage_scope(&prefix);
+        let meanings = Meanings::new(meaning_for(&scope));
         Ok(Self {
             cache: DisposableByteCache::scoped(
                 SEARCH_ACTOR,
@@ -211,10 +233,15 @@ impl SearchActorService {
             scope,
             prefix,
             disclosures: DisclosureCache::new(DISCLOSURE_CACHE_BYTES),
+            meanings,
             stats: Mutex::new(SearchServiceStats::default()),
             recovered: AtomicBool::new(false),
             damaged: AtomicBool::new(false),
         })
+    }
+
+    pub(crate) fn store(&self) -> &dyn DisaggregatedBlobStore {
+        self.store.as_ref()
     }
 
     #[must_use]
@@ -474,25 +501,29 @@ impl SearchActorService {
         })
     }
 
-    #[doc = "`pub async fn governed_query(&self, query: &SearchQuery, headers: &http::HeaderMap, pass: SearchPass) -> Result<SearchResponse, SearchError>`\n\n# Errors\n\n`Result<SearchResponse, SearchError>`"]
+    #[doc = "`pub async fn governed_query(&self, query: &SearchQuery, meant: Option<&[i16]>, headers: &http::HeaderMap, pass: SearchPass) -> Result<GovernedAnswer, SearchError>`\n\n# Errors\n\n`Result<GovernedAnswer, SearchError>`"]
     pub async fn governed_query(
         &self,
         query: &SearchQuery,
+        meant: Option<&[i16]>,
         headers: &http::HeaderMap,
         pass: SearchPass,
-    ) -> Result<SearchResponse, SearchError> {
+    ) -> Result<GovernedAnswer, SearchError> {
         let _reader = self.coordination.gate.read().await;
-        if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)
-            && query.vector.is_some()
-        {
+        if query.vector.is_some() {
             return Err(SearchError::PinMismatch(
-                "no field provenance for governed embeddings".to_owned(),
+                "the index makes its own vectors; send text with by_meaning".to_owned(),
             ));
         }
         let Some(loaded) = self.load_manifest().await? else {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
+            return Ok(GovernedAnswer {
+                words: SearchResponse {
+                    hits: Vec::new(),
+                    total_hits: 0,
+                    corrections: Vec::new(),
+                },
+                related: meant.map(|_| Vec::new()),
+                meaning: None,
             });
         };
         let manifest = &loaded.manifest;
@@ -511,14 +542,25 @@ impl SearchActorService {
             Some(held) => held,
             None => self.disclose(&snapshot, headers, stamp).await?,
         };
-        let (response, skipped) = if query.mode == SearchMode::Trigram {
+        let (words, skipped) = if query.mode == SearchMode::Trigram {
             let visibility = readership.disclosures.visible(query);
             snapshot.find_substring(self, &visibility, query).await?
         } else {
             snapshot.answer(self, &readership.records, query).await?
         };
         self.record_wand_skips(skipped);
-        Ok(response)
+        let related = match meant {
+            Some(meant) => {
+                self.related(&snapshot, &readership, query, meant, &words.hits)
+                    .await?
+            }
+            None => None,
+        };
+        Ok(GovernedAnswer {
+            words,
+            related,
+            meaning: None,
+        })
     }
 
     async fn disclose(
@@ -536,17 +578,37 @@ impl SearchActorService {
         let docs = snapshot.stored_fields(self, locations).await?;
         let disclosures = Disclosures::gather(readable, &docs);
         let records = snapshot.readable(disclosures.whole());
-        let weight = disclosures.weight().saturating_add(records.size());
+        let live = snapshot.live_records();
+        let texts = self.meanings.texts(&live, &docs, &disclosures.whole());
+        let weight = texts.iter().fold(
+            disclosures.weight().saturating_add(records.size()),
+            |sum, text| sum.saturating_add(text.size()),
+        );
         let readership = Arc::new(Readership {
             disclosures,
             records,
+            texts,
         });
         self.disclosures
             .insert(Stamp { authority, ..asked }, weight, &readership);
         Ok(readership)
     }
 
-    async fn handle_http(&self, request: Request, pass: SearchPass) -> Response {
+    async fn asked_meaning(&self, request: &Request) -> Option<Vec<i16>> {
+        let asked: SearchQueryRequest = serde_json::from_slice(request.body()).ok()?;
+        if asked.by_meaning {
+            self.meant(&asked.query).await
+        } else {
+            None
+        }
+    }
+
+    async fn handle_http(
+        &self,
+        request: Request,
+        meant: Option<Vec<i16>>,
+        pass: SearchPass,
+    ) -> Response {
         let path = request.uri().path();
         let body = request.body();
         match (request.method().as_str(), path) {
@@ -561,11 +623,18 @@ impl SearchActorService {
                         );
                     }
                 };
-                match self
-                    .governed_query(&req.query, request.headers(), pass)
-                    .await
-                {
-                    Ok(resp) => json_ok(&resp),
+                let answer = self
+                    .governed_query(&req.query, meant.as_deref(), request.headers(), pass)
+                    .await;
+                match answer {
+                    Ok(mut answer) => {
+                        answer.meaning = req.by_meaning.then_some(match &answer.related {
+                            Some(_) => Meaning::Used,
+                            None if meant.is_some() => Meaning::CatchingUp,
+                            None => Meaning::Unavailable,
+                        });
+                        json_ok(&answer)
+                    }
                     Err(err) => search_error_response(&err),
                 }
             }
@@ -863,9 +932,13 @@ impl Actor for SearchActor {
             } else {
                 None
             };
-            return Ok(self.service.handle_http(req, pass).await.into());
+            return Ok(self.service.handle_http(req, None, pass).await.into());
         }
-        if let Err(behind) = self.turns.caught_up(&self.service).await {
+        let (followed, meant) = tokio::join!(
+            self.turns.caught_up(&self.service),
+            self.service.asked_meaning(&req)
+        );
+        if let Err(behind) = followed {
             let (code, message) = match behind {
                 Behind::StillCatchingUp => ("search.catching_up", CATCHING_UP),
                 Behind::Failed => (
@@ -879,8 +952,9 @@ impl Actor for SearchActor {
             Ok(pass) => pass,
             Err(refused) => return Ok((*refused).into()),
         };
-        let answer = self.service.handle_http(req, pass).await;
+        let answer = self.service.handle_http(req, meant, pass).await;
         self.turns.merge_later(&self.service);
+        self.turns.fill_later(&self.service);
         Ok(answer.into())
     }
 }

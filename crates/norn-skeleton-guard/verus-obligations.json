@@ -180,6 +180,12 @@
     "same_cell": "result => ensures\n    result == cell_pair(org@, env@, bound_org@, bound_env@),",
     "same_reader": "result => ensures\n    result == reader(opened, current),"
   },
+  "crates/norn-cell-rivet/src/meaning_core.rs": {
+    "@specification": "631acf96d48043d0f8756fcbd3258c69b7061f0ff6b240d8d67b5079271f5208",
+    "may_leave": "result => ensures\n    result == leaves(named, encrypted, same_machine),",
+    "proof:text_never_crosses_an_open_network": "proof fn text_never_crosses_an_open_network(named: bool)\n        ensures !leaves(named, false, false),",
+    "proof:text_stays_unless_its_workspace_is_named": "proof fn text_stays_unless_its_workspace_is_named(encrypted: bool, same_machine: bool)\n        ensures !leaves(false, encrypted, same_machine),"
+  },
   "crates/norn-cell-rivet/src/seat_core.rs": {
     "@specification": "ea2b3a0769c3592071cf8677f0e425a00b039650cba9ee01567418ba5d520958",
     "admits": "r => ensures r == admits_spec(now, offer)",
@@ -321,11 +327,13 @@
     "selects_live_revision": "result => ensures\n    result == replaces(candidate, prior, tombstone),"
   },
   "crates/norn-cell/src/search/visibility_core.rs": {
-    "@specification": "5e3a3d347a15267cce49201a71f5907c87960821dacaf65512f938b56830d1d5",
+    "@specification": "f329c3860d9790d05835f0ad7560714bfc1b1ccb0f47a249ae2ba76860220aa0",
+    "closer_meaning": "result => ensures\n    result == nearer_meaning(found as int, floor as int, match best {\n        Some(best) => Some(best as int),\n        None => None,\n    }, earlier),\n    found < floor ==> !result,",
     "decide_field": "result => ensures\n    result == field_decision(restricted, matches_current),\n    restricted ==> result == FieldDecision::Exclude,\n    !restricted && matches_current ==> result == FieldDecision::Accept,\n    !restricted && !matches_current ==> result == FieldDecision::RejectDocument,",
     "include_bound_document": "r => ensures\n    r == permitted_binding(access, predicate_visible, fieldwise, expected, actual),\n    r == (predicate_visible && access != Access::Denied && (access != Access::Limited || fieldwise)\n        && match expected {\n            Some(bound) => bound.segment_idx == actual.segment_idx\n                && bound.doc_id == actual.doc_id\n                && bound.version == actual.version,\n            None => false,\n        }),\n    r ==> predicate_visible && access != Access::Denied,\n    r && access == Access::Limited ==> fieldwise,\n    expected matches Some(bound) ==> (\n        r ==> (\n            bound.segment_idx == actual.segment_idx\n                && bound.doc_id == actual.doc_id\n                && bound.version == actual.version\n        )\n    ),\n    expected is None ==> !r,",
     "include_document": "r => ensures\n    r == permitted(access, predicate_visible, fieldwise),\n    r ==> predicate_visible && access != Access::Denied,\n    r && access == Access::Limited ==> fieldwise,\n    predicate_visible && access == Access::Full ==> r,\n    predicate_visible && fieldwise && access == Access::Limited ==> r,",
     "matches_document_binding": "r => ensures\n    r == binding_matches(expected, actual),\n    r == match expected {\n        Some(bound) => bound.segment_idx == actual.segment_idx\n            && bound.doc_id == actual.doc_id\n            && bound.version == actual.version,\n        None => false,\n    },",
+    "prefers_spelling": "result => ensures\n    result == better_spelling((found.0 as nat, found.1 as nat), match best {\n        Some(best) => Some((best.0 as nat, best.1 as nat)),\n        None => None,\n    }, earlier),\n    found.1 == 0 ==> !result,",
     "projected_fields_valid": "result => ensures result == search_fields_valid(fields@),",
     "proof:hidden_document_is_inert_at_every_position": "proof fn hidden_document_is_inert_at_every_position(\n        before: Seq<Candidate>, row: Candidate, after: Seq<Candidate>,\n    )\n        requires row.0 == Access::Denied || !row.1 || (row.0 == Access::Limited && !row.2),\n        ensures selected(before + seq![row] + after) == selected(before + after),",
     "proof:hidden_search_field_does_not_change_eligibility": "proof fn hidden_search_field_does_not_change_eligibility(\n        before: Seq<SearchField>, hidden: SearchField, after: Seq<SearchField>,\n    )\n        requires hidden.0,\n        ensures search_fields_valid(before + seq![hidden] + after)\n            == search_fields_valid(before + after),",

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { resolver, scopedReader, sha } from "../../../packs/lake-intent/adapter/resolve.ts"
 import { intentComposer, parseIntent } from "../exact/studio-intent-composer.ts"
 import { clairic, routeIntent, type ClairicGrant, type IntentBinding } from "../exact/studio-intent-router.ts"
-import { embeddingPin, type DirectoryRow } from "../exact/lookup.ts"
+import { rankedDirectory, type DirectoryRow } from "../exact/lookup.ts"
 import { intentHints, workDirectory } from "../exact/studio-work-stream.ts"
 import type { WorkAdapter } from "../exact/work-items.ts"
 import { workRequest, workSession, type Send } from "../exact/work-session.ts"
@@ -56,6 +56,15 @@ test("typing projects local mentions, dates and amounts, disabled search stays l
   expect(events.slice(-2)).toEqual(["read",""])
 })
 
+test("a suggested action still says which word the search was read as", async () => {
+  const binding:IntentBinding = {page:page.id,searchEnabled:true,classifierEnabled:true,request:async path =>
+    Response.json(path === "/v1/intent/suggest" ? {suggestion:"notes.send"} :
+      {hits:[],corrections:[{word:"rivxr",read_as:"river"}]})}
+  const result = await routeIntent(binding,parseIntent("rivxr",actions),actions,rows,signal())
+  expect(result).toMatchObject({matches:rows,corrected:true,suggestion:"notes.send",
+    prompt:"Showing results for river · Suggested action · send"})
+})
+
 test("pinned signed search sends only query data and orders disclosed current versions", async () => {
   const wire:unknown[] = []
   const requests:unknown[] = []
@@ -76,30 +85,26 @@ test("pinned signed search sends only query data and orders disclosed current ve
   picker.edit(local,rows)
   expect(requests).toEqual([])
   expect((await picker.resolve())?.matches).toEqual([rows[1]!,rows[0]!])
-  const embedding = {model_id:"embeddinggemma",dims:256,metric:"cosine"}
-  expect(requests).toEqual([["/api/host/v2/search/query?orgId=org&environmentId=dev","POST","current",{text:"river 5000",embedding}]])
-  expect(wire).toEqual([{embedding,query:{mode:"hybrid_rrf",text:"river 5000",substring:"river 5000",
-    filters:[],top_k:24,include_snippets:false}}])
+  expect(requests).toEqual([["/api/host/v2/search/query?orgId=org&environmentId=dev","POST","current",{text:"river 5000"}]])
+  expect(wire).toEqual([{by_meaning:false,query:{mode:"hybrid_rrf",text:"river 5000",substring:"river 5000",
+    filters:[],top_k:24,include_snippets:false,fix_typos:true}}])
 })
 
-test("only host embeddings of the pinned dimension reach governed search, provenance refusal stays local", async () => {
-  const wire:unknown[] = []
-  const vector = Array(256).fill(0.0625)
-  const request:Send = async (_,init) => searchDirectory(bytes(init),async body => {
-    wire.push(JSON.parse(body))
-    return new Response(null,{status:400})
-  },() => true,current,async () => vector)
-  const {picker} = composer({page:page.id,searchEnabled:true,request})
-  picker.edit(local,rows)
-  expect((await picker.resolve())?.matches).toEqual(rows)
-  expect(wire).toMatchObject([{embedding:embeddingPin,query:{vector}}])
-  vector.pop()
-  await picker.resolve()
-  expect(wire).toHaveLength(1)
-  const invalid = await searchDirectory(bytes({body:JSON.stringify({text:"test",embedding:{...embeddingPin,dims:4}})}),
-    async body => {wire.push(body); return Response.json({})},() => true,current)
-  expect(invalid.status).toBe(400)
-  expect(wire).toHaveLength(1)
+test("records found only by meaning stay apart, listed, current and without an action", async () => {
+  const hit = (type:string,id:string,version=2) => ({object_type:type,object_id:id,version,score:0.8})
+  const answer = (related:unknown) => async (_:string,init:RequestInit) => searchDirectory(bytes(init),
+    async () => Response.json({hits:[],total_hits:0,related,meaning:"used"}),path => path === "/v1/objects/notes.Entry",current)
+  const close = [hit("other.Entry","east"),hit("notes.Entry","west"),hit("notes.Entry","east",1),hit("notes.Entry","gone")]
+  expect(await rankedDirectory(rows,"late deliveries",answer(close))).toEqual({matches:[],related:[rows[1]!]})
+  expect(await rankedDirectory(rows,"river",answer(close))).toEqual({matches:rows})
+  const asked:unknown[] = []
+  const filling:Send = async (_,init) => searchDirectory(bytes(init),async body => {
+    asked.push(JSON.parse(body).by_meaning)
+    return Response.json({hits:[],total_hits:0,meaning:"catching_up"})
+  },() => true,current)
+  expect(await rankedDirectory(rows,"late deliveries",filling,undefined,true)).toEqual({matches:[],waiting:true})
+  expect(asked).toEqual([true])
+  expect(await rankedDirectory(rows,"late deliveries",answer(Array(6).fill(close[1])))).toEqual({matches:[]})
 })
 
 test("edits cancel requests and late hits cannot restore a previous generation", async () => {
@@ -278,7 +283,7 @@ test("Work reads only the installed aggregate and surfaces stale, unavailable, a
     return response
   }
   const query = (text:string) => workDirectory(send,[adapter],page.id,active.pin,text,true)
-  expect(await query("Compare volume")).toEqual({matches:[],prompt:"count 9007199254740993"})
+  expect(await query("Compare volume")).toEqual({matches:[],related:[],waiting:false,prompt:"count 9007199254740993"})
   expect(paths).toEqual(["GET /api/host/v1/views/notes.Volume?orgId=org&environmentId=dev"])
   expect((await query("sum missing")).prompt).toBe("Report unavailable")
   expect(paths).toHaveLength(1)

@@ -275,7 +275,9 @@ fn wire_search_query_request_drops_untrusted_visibility() -> Result<()> {
             filters: Vec::new(),
             top_k: 1,
             include_snippets: false,
+            fix_typos: false,
         },
+        by_meaning: false,
         visibility: vec![("doc.Note".to_owned(), "note-0".to_owned())],
         field_masks: Vec::new(),
     };
@@ -301,7 +303,10 @@ async fn asked(
     headers: &HeaderMap,
 ) -> std::result::Result<norn_cell::search::SearchResponse, norn_cell::search::SearchError> {
     let pass = admitted(headers).await;
-    service.governed_query(query, headers, pass).await
+    Ok(service
+        .governed_query(query, None, headers, pass)
+        .await?
+        .words)
 }
 
 static ADMISSIONS: AtomicU64 = AtomicU64::new(0);
@@ -327,6 +332,7 @@ async fn assert_hybrid_count_beyond_fusion_window(
         filters: Vec::new(),
         top_k: 1,
         include_snippets: false,
+        fix_typos: false,
     };
     let mut authorized = headers.clone();
     authorized.insert("authorization", issue("viewer").parse()?);
@@ -406,6 +412,7 @@ async fn assert_search_non_interference_warm_revocation_and_compaction(
         filters: Vec::new(),
         top_k: 5,
         include_snippets: true,
+        fix_typos: false,
     };
     let mut viewer = headers.clone();
     viewer.insert("authorization", issue("viewer").parse()?);
@@ -1747,6 +1754,7 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     assert_hybrid_count_beyond_fusion_window(&headers, &issue).await?;
     assert_search_non_interference_warm_revocation_and_compaction(&headers, &issue).await?;
     assert_disclosures_are_kept_for_one_authority(&headers, &issue).await?;
+    assert_related_is_the_callers_own(&headers, &issue).await?;
     server.abort();
     Ok(())
 }
@@ -1769,6 +1777,7 @@ async fn assert_disclosures_are_kept_for_one_authority(
         filters: Vec::new(),
         top_k: 65,
         include_snippets: true,
+        fix_typos: false,
     };
     let notes = || {
         (0..65)
@@ -1829,10 +1838,222 @@ async fn assert_disclosures_are_kept_for_one_authority(
     let passes = [admitted(&leaver).await, admitted(&leaver).await];
     LEFT.store(true, Ordering::Relaxed);
     for ((service, pass), hits) in [&warm, &cold].into_iter().zip(passes).zip([65, 0]) {
-        let answer = service.governed_query(&query, &leaver, pass).await?;
+        let answer = service
+            .governed_query(&query, None, &leaver, pass)
+            .await?
+            .words;
         assert_eq!(answer.total_hits, hits);
         assert_eq!(asked(service, &query, &leaver).await?.total_hits, 0);
     }
+    Ok(())
+}
+
+static EMBEDDED: AtomicU64 = AtomicU64::new(0);
+static EMBEDDING: AtomicU64 = AtomicU64::new(WORKS);
+const WORKS: u64 = 0;
+const REFUSES_ALL: u64 = 1;
+const LIMITS_ONE: u64 = 2;
+
+async fn embeddings_fixture(
+    axum::Json(asked): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    EMBEDDED.fetch_add(1, Ordering::Relaxed);
+    let text = asked["input"][0].as_str().unwrap().to_lowercase();
+    let embedding = EMBEDDING.load(Ordering::Relaxed);
+    if text.contains("secret") || embedding == REFUSES_ALL {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if text.contains("quantum") && embedding == LIMITS_ONE {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    let vector = if text.contains("ordinary") {
+        [4.0, 3.0]
+    } else {
+        [1.0, 0.0]
+    };
+    axum::Json(serde_json::json!({"data": [{"index": 0, "embedding": vector}]})).into_response()
+}
+
+async fn install_embeddings() -> Result<tokio::task::JoinHandle<std::io::Result<()>>> {
+    use norn_cell_rivet::meaning_endpoint::{MeaningEndpoint, install_meaning};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/v1/embeddings", listener.local_addr()?);
+    let app = axum::Router::new().fallback(axum::routing::post(embeddings_fixture));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let settings = std::env::temp_dir().join(format!("meaning-{}.json", std::process::id()));
+    std::fs::write(
+        &settings,
+        serde_json::json!({
+            "url": url, "model": "fixture", "dims": 2, "floor_percent": 50,
+            "workspaces": {"org_acme": ["prod"]},
+        })
+        .to_string(),
+    )?;
+    let endpoint = MeaningEndpoint::read(&settings).map_err(anyhow::Error::msg)?;
+    std::fs::remove_file(&settings)?;
+    assert!(install_meaning(endpoint));
+    Ok(server)
+}
+
+async fn index_readable_and_hidden_notes(service: &SearchActorService) -> Result<u64> {
+    let docs = [
+        ("partial", "Visible Public Title", "classified"),
+        ("pub-1", "Quantum Ledger", "alpha beta ledger"),
+        ("pub-2", "Ordinary Note", "alpha ordinary note"),
+        ("pub-3", "Corrected Ledger", "alpha ledger third"),
+        (
+            "secret-1",
+            "Secret Ledger",
+            "alpha alpha alpha ledger secret",
+        ),
+        ("secret-2", "Hidden Ledger", "beta ledger classified"),
+    ];
+    let documents: Vec<SearchDocument> = (0..)
+        .zip(docs)
+        .map(|(at, (id, title, body))| make_search_doc(at, id, 1, 1, title, body))
+        .collect();
+    let held = u64::try_from(documents.len())?;
+    service
+        .index_segment(&SearchIndexRequest {
+            world: "main".to_owned(),
+            frontier_commit_seq: 1,
+            policy_hash: "p".repeat(64),
+            segment_id: "seg-1".to_owned(),
+            analyzer: None,
+            embedding: None,
+            build_config: None,
+            documents,
+            tombstones: Vec::new(),
+        })
+        .await?;
+    Ok(held)
+}
+
+async fn assert_related_is_the_callers_own(
+    headers: &HeaderMap,
+    issue: &impl Fn(&str) -> String,
+) -> Result<()> {
+    let server = install_embeddings().await?;
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let open = || SearchActorService::new(Arc::clone(&store), demo_scope(), 1_048_576);
+    let service = open()?;
+    let held = index_readable_and_hidden_notes(&service).await?;
+    let mut viewer = headers.clone();
+    viewer.insert("authorization", issue("viewer").parse()?);
+    let about = |text: &str| SearchQuery {
+        mode: SearchMode::HybridRrf,
+        text: Some(text.to_owned()),
+        vector: None,
+        substring: None,
+        filters: Vec::new(),
+        top_k: 10,
+        include_snippets: false,
+        fix_typos: false,
+    };
+    let answer = async |service: &SearchActorService, query: &SearchQuery| {
+        let meant = service.meant(query).await;
+        assert!(meant.is_some(), "the query has no vector");
+        let pass = admitted(&viewer).await;
+        let answer = service
+            .governed_query(query, meant.as_deref(), &viewer, pass)
+            .await?;
+        assert_eq!(answer.words, asked(service, query, &viewer).await?);
+        let ids = |hits: Vec<norn_cell::search::SearchHit>| -> Vec<String> {
+            hits.into_iter().map(|hit| hit.object_id).collect()
+        };
+        anyhow::Ok((ids(answer.words.hits), answer.related.map(ids)))
+    };
+    let far = about("late deliveries");
+    assert_eq!(answer(&service, &far).await?, (vec![], None));
+    EMBEDDED.store(0, Ordering::Relaxed);
+    service.fill_meanings().await?;
+    assert_eq!(EMBEDDED.load(Ordering::Relaxed), held.saturating_add(2));
+    let owned = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).to_owned()).collect() };
+    for service in [service, open()?] {
+        EMBEDDED.store(0, Ordering::Relaxed);
+        service.fill_meanings().await?;
+        assert_eq!(
+            EMBEDDED.load(Ordering::Relaxed),
+            0,
+            "a vector was made twice"
+        );
+        assert_eq!(
+            answer(&service, &far).await?,
+            (vec![], Some(owned(&["pub-1", "pub-3", "pub-2"]))),
+            "a related record isn't the caller's own"
+        );
+        assert_eq!(
+            answer(&service, &about("quantum")).await?,
+            (owned(&["pub-1"]), Some(owned(&["pub-3", "pub-2"])))
+        );
+        let elsewhere = SearchQuery {
+            filters: vec![FilterPredicate::Eq {
+                field: "status".to_owned(),
+                value: "closed".to_owned(),
+            }],
+            ..far.clone()
+        };
+        assert_eq!(answer(&service, &elsewhere).await?, (vec![], Some(vec![])));
+        for mode in [
+            SearchMode::Bm25Wand,
+            SearchMode::Bm25Exhaustive,
+            SearchMode::Vector,
+            SearchMode::Trigram,
+            SearchMode::HybridRrf,
+        ] {
+            let supplied = SearchQuery {
+                mode,
+                vector: Some(vec![1.0, 0.0]),
+                ..far.clone()
+            };
+            assert!(matches!(
+                asked(&service, &supplied, &viewer).await,
+                Err(norn_cell::search::SearchError::PinMismatch(_))
+            ));
+        }
+    }
+    assert_only_a_repeated_refusal_is_kept(&viewer, &far).await?;
+    server.abort();
+    Ok(())
+}
+
+async fn assert_only_a_repeated_refusal_is_kept(
+    viewer: &HeaderMap,
+    far: &SearchQuery,
+) -> Result<()> {
+    let store: Arc<dyn DisaggregatedBlobStore> = Arc::new(InMemoryBlobStore::new());
+    let open = || SearchActorService::new(Arc::clone(&store), demo_scope(), 1_048_576);
+    let related = async |service: &SearchActorService| {
+        let pass = admitted(viewer).await;
+        let answer = service
+            .governed_query(far, Some(&[32_767, 0]), viewer, pass)
+            .await?;
+        anyhow::Ok(answer.related.map(|hits| hits.len()))
+    };
+    let refused = open()?;
+    index_readable_and_hidden_notes(&refused).await?;
+    EMBEDDING.store(REFUSES_ALL, Ordering::Relaxed);
+    assert!(refused.fill_meanings().await.is_err());
+    assert_eq!(related(&refused).await?, None);
+
+    let limited = open()?;
+    EMBEDDING.store(LIMITS_ONE, Ordering::Relaxed);
+    assert!(limited.fill_meanings().await.is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(5_100)).await;
+    assert!(limited.fill_meanings().await.is_err());
+    assert_eq!(related(&limited).await?, None);
+
+    let healthy = open()?;
+    EMBEDDING.store(WORKS, Ordering::Relaxed);
+    EMBEDDED.store(0, Ordering::Relaxed);
+    healthy.fill_meanings().await?;
+    assert_eq!(
+        EMBEDDED.load(Ordering::Relaxed),
+        1,
+        "one failing text held back the others"
+    );
+    assert_eq!(related(&healthy).await?, Some(3));
     Ok(())
 }
 
@@ -1878,6 +2099,7 @@ async fn assert_governed_search(
         filters: Vec::new(),
         top_k: 5,
         include_snippets: true,
+        fix_typos: false,
     };
     let mut authorized = headers.clone();
     authorized.insert("authorization", issue("viewer").parse()?);
@@ -1930,6 +2152,7 @@ async fn assert_partial_field_search(
         filters: Vec::new(),
         top_k: 5,
         include_snippets: true,
+        fix_typos: false,
     };
     let visible = asked(search, &partial, authorized).await?;
     assert_eq!(visible.total_hits, 1);

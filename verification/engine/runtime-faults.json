@@ -882,6 +882,30 @@
             }
           ]
         },
+        "correct-to-a-hidden-word": {
+          "suite": "search",
+          "test": "a_typo_is_read_as_the_nearest_word_the_caller_can_read",
+          "failure": "a correction used a word from a hidden record",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/governed.rs",
+              "before": "*count = count.saturating_add(list.count_in(allowed)?);",
+              "after": "*count = count.saturating_add(list.count_in(allowed)?.max(1));"
+            }
+          ]
+        },
+        "relate-before-every-vector-is-held": {
+          "suite": "search",
+          "test": "related_is_the_closest_readable_or_nothing_until_all_are_held",
+          "failure": "the related records are wrong",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/related.rs",
+              "before": "HeldMeaning::Missing | HeldMeaning::Vector(_) => return None,",
+              "after": "HeldMeaning::Missing | HeldMeaning::Vector(_) => continue,"
+            }
+          ]
+        },
         "match-withheld-field": {
           "suite": "search",
           "test": "search_never_matches_a_withheld_field",

@@ -2271,6 +2271,7 @@ dependencies = [
  "rivetkit-shared-types",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlite-embedded",
  "tikv-jemallocator",
  "tokio",

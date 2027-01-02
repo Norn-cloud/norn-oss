@@ -1943,7 +1943,18 @@ fn resolves_shared_corpus(file: &syn::File, allowed_modules: &[&[&str]]) -> bool
         && !slice_mutates_corpus(stmts, bind_idx.saturating_add(1), last_idx, &returned)
 }
 
-const ENGINE_METHODS: [&str; 9] = [
+const ENGINE_METHODS: [&str; 13] = [
+    "impl<'a> SearchSnapshot<'a> {
+    pub async fn matching_records<H: SegmentHost>(
+        &self,
+        host: &H,
+        visibility: &VisibilitySet,
+        query: &SearchQuery,
+    ) -> Result<BTreeSet<Place>, SearchError> {
+        let corpus = self.matching_corpus(host, visibility, query).await?;
+        Ok(corpus.by_location.keys().copied().collect())
+    }
+}",
     "impl<'a> SearchSnapshot<'a> {
     pub fn readable<V: Deref<Target = VisibilitySet>>(&self, visibility: V) -> ReadableRecords<V> {
         let whole_records = SearchQuery {
@@ -1954,6 +1965,7 @@ const ENGINE_METHODS: [&str; 9] = [
             filters: Vec::new(),
             top_k: 0,
             include_snippets: false,
+            fix_typos: false,
         };
         let corpus = build_corpus(
             &self.metas(),
@@ -2102,10 +2114,13 @@ const ENGINE_METHODS: [&str; 9] = [
         top_k: u32,
         exhaustive: bool,
     ) -> Result<Found, SearchError> {
-        let (words, counts): (Vec<String>, Vec<u32>) =
-            canonical_query_terms(query.text.as_deref().unwrap_or_default())
-                .into_iter()
-                .unzip();
+        let asked = canonical_query_terms(query.text.as_deref().unwrap_or_default());
+        let (asked, corrections) = if query.fix_typos {
+            self.corrected(host, allowed, asked).await?
+        } else {
+            (asked, Vec::new())
+        };
+        let (words, counts): (Vec<String>, Vec<u32>) = asked.into_iter().unzip();
         if words.is_empty() {
             return Ok(Found::default());
         }
@@ -2144,6 +2159,7 @@ const ENGINE_METHODS: [&str; 9] = [
         let mut found = Found {
             total: ranked.total_hits,
             skipped: ranked.intervals_skipped,
+            corrections,
             ..Found::default()
         };
         for doc in ranked.top {
@@ -2167,6 +2183,92 @@ const ENGINE_METHODS: [&str; 9] = [
             found.hits.push(hit);
         }
         Ok(found)
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn corrected<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        asked: Vec<(String, u32)>,
+    ) -> Result<(Vec<(String, u32)>, Vec<Correction>), SearchError> {
+        let words: Vec<String> = asked.iter().map(|(word, _)| word.clone()).collect();
+        let readable = self.readable_counts(host, allowed, &words).await?;
+        let mut kept: BTreeMap<String, u32> = BTreeMap::new();
+        let mut corrections = Vec::new();
+        let mut left = MOST_WORDS_LOOKED_UP;
+        for ((word, times), readable) in asked.into_iter().zip(readable) {
+            let read_as = if readable == 0 && left > 0 {
+                left = left.saturating_sub(1);
+                self.nearest_word(host, allowed, &word).await?
+            } else {
+                None
+            };
+            let word = if let Some(read_as) = read_as {
+                corrections.push(Correction {
+                    word,
+                    read_as: read_as.clone(),
+                });
+                read_as
+            } else {
+                word
+            };
+            let total = kept.entry(word).or_insert(0);
+            *total = total.saturating_add(times);
+        }
+        Ok((kept.into_iter().collect(), corrections))
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn nearest_word<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        word: &str,
+    ) -> Result<Option<String>, SearchError> {
+        let Some(mut speller) = Speller::new(word) else {
+            return Ok(None);
+        };
+        let mut near: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        for segment in &self.segments {
+            segment.spellings(host, &mut speller, &mut near).await?;
+        }
+        let mut best: Option<((u64, u64), String)> = None;
+        for (edits, words) in near {
+            let words: Vec<String> = words.into_iter().collect();
+            let readable = self.readable_counts(host, allowed, &words).await?;
+            for (word, readable) in words.into_iter().zip(readable) {
+                let found = (count(edits), readable);
+                let earlier = best.as_ref().is_some_and(|(_, kept)| word < *kept);
+                if prefers_spelling(found, best.as_ref().map(|(kept, _)| *kept), earlier) {
+                    best = Some((found, word));
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        Ok(best.map(|(_, word)| word))
+    }}",
+    "impl<'a> SearchSnapshot<'a> {
+    async fn readable_counts<H: SegmentHost>(
+        &self,
+        host: &H,
+        allowed: &[DocBits],
+        words: &[String],
+    ) -> Result<Vec<u64>, SearchError> {
+        let mut out = Vec::with_capacity(words.len());
+        for words in words.chunks(MOST_KEYS_AT_ONCE) {
+            let mut counts = vec![0_u64; words.len()];
+            for (segment, allowed) in self.segments.iter().zip(allowed) {
+                let lists = segment.lists(host, Keyed::Terms, words).await?;
+                for (count, list) in counts.iter_mut().zip(lists) {
+                    if let Some(list) = list {
+                        *count = count.saturating_add(list.count_in(allowed)?);
+                    }
+                }
+            }
+            out.append(&mut counts);
+        }
+        Ok(out)
     }}",
     "impl<'a> SearchSnapshot<'a> {
     async fn keep_matching<H: SegmentHost>(
@@ -2212,6 +2314,7 @@ const ENGINE_METHODS: [&str; 9] = [
         let response = SearchResponse {
             hits: found.hits,
             total_hits: found.total,
+            corrections: found.corrections,
         };
         Ok((response, found.skipped))
     }}",
@@ -2229,12 +2332,13 @@ const ENGINE_METHODS: [&str; 9] = [
             .filter_map(|hit| found.places.get(&key_of(hit)).copied())
             .collect();
         let stored = self.stored_fields(host, places).await?;
-        let words: Vec<String> = query.text.as_deref().map_or_default(|text| {
+        let mut words: Vec<String> = query.text.as_deref().map_or_default(|text| {
             canonical_query_terms(text)
                 .into_iter()
                 .map(|(word, _)| word)
                 .collect()
         });
+        words.extend(found.corrections.iter().map(|fix| fix.read_as.clone()));
         for hit in &mut found.hits {
             let fields = found
                 .places
@@ -2259,6 +2363,7 @@ fn ranks_readable_records_only(file: &syn::File) -> bool {
     resolves_shared_corpus(file, ENGINE_MODULES)
         && imports_only(file, "rank", &[&["super", "ranking"]])
         && imports_only(file, "RankSegment", &[&["super", "ranking"]])
+        && imports_only(file, "prefers_spelling", &[&["super", "visibility_core"]])
         && imports_only(file, "CorpusStats", &[&["super", "doc_bits"]])
         && imports_only(file, "DocBits", &[&["super", "doc_bits"]])
         && ENGINE_METHODS
@@ -2688,6 +2793,19 @@ mod tests {
             "&hit.object_id,\n                    &everyone,",
         ),
         ("RankTerm, rank};", "RankTerm, guess as rank};"),
+        (
+            "self.corrected(host, allowed, asked)",
+            "self.corrected(host, &everything, asked)",
+        ),
+        (
+            "self.nearest_word(host, allowed, &word)",
+            "self.nearest_word(host, &everything, &word)",
+        ),
+        ("list.count_in(allowed)?", "list.count_in(&everything)?"),
+        (
+            "let found = (count(edits), readable);",
+            "let found = (count(edits), readable.max(1));",
+        ),
         (
             "CorpusStats, DocBits};",
             "CorpusStats, AllBits as DocBits};",

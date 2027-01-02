@@ -13,6 +13,7 @@ mod packed_writer;
 mod posting_list;
 mod postings;
 mod ranking;
+mod related;
 mod revision_core;
 pub mod scoring;
 mod sealed;
@@ -23,6 +24,7 @@ mod stored_text;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 pub mod types;
+mod typos;
 #[allow(
     unreachable_pub,
     reason = "Verus needs public types for the open specification; the module stays crate-private"
@@ -34,6 +36,7 @@ pub use analyzer::{extract_trigrams, fold, tokenize};
 pub use follow::{AnswerLimits, Followed, Listed, Removed, SearchChanges};
 pub use governed::{ReadableRecords, SearchSnapshot};
 pub use manifest::{MANIFEST_FORMAT, SearchManifest, SegmentManifestEntry};
+pub use related::{HeldMeaning, MEANING_ONE, ReadableText, related};
 pub use revision_core::{LiveDocRef, selects_live_revision};
 pub use scoring::{
     AuthorizedCorpus, AuthorizedDoc, BM25_B, BM25_K1, RRF_K, TrigramOutcome, VectorOutcome,
@@ -52,6 +55,6 @@ pub use segment_reader::{OpenSegment, Ready, SegmentHost};
 #[cfg(feature = "native")]
 pub use store::{DisaggregatedSearchStore, DisposableSearchCache, LoadedManifest, SearchIoStats};
 pub use types::{
-    AnalyzerPin, DocKey, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit,
-    SearchMode, SearchQuery, SearchResponse, VectorMetric, VisibilitySet,
+    AnalyzerPin, Correction, DocKey, EmbeddingPin, FilterPredicate, SearchDocument, SearchError,
+    SearchHit, SearchMode, SearchQuery, SearchResponse, VectorMetric, VisibilitySet,
 };

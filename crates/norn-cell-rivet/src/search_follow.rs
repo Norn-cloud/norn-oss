@@ -64,6 +64,8 @@ pub(crate) struct Turns {
     merge: Arc<Mutex<()>>,
     behind: Arc<Trouble>,
     unmerged: Arc<Trouble>,
+    fill: Arc<Mutex<()>>,
+    unfilled: Arc<Trouble>,
 }
 
 #[derive(Debug, Default)]
@@ -114,6 +116,18 @@ impl Turns {
             let _turn = turn;
             let merged = service.merge_small(&follow).await;
             unmerged.note("small search segments stay unmerged", merged.as_ref().err());
+        });
+    }
+
+    pub(crate) fn fill_later(&self, service: &Arc<SearchActorService>) {
+        let Ok(turn) = Arc::clone(&self.fill).try_lock_owned() else {
+            return;
+        };
+        let (service, unfilled) = (Arc::clone(service), Arc::clone(&self.unfilled));
+        tokio::spawn(async move {
+            let _turn = turn;
+            let filled = service.fill_meanings().await;
+            unfilled.note("search by meaning is behind", filled.as_ref().err());
         });
     }
 }

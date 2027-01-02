@@ -581,9 +581,10 @@ fn a_search_reads_nothing_unfinished_and_the_manifest_names_no_record() -> Resul
                 filters: Vec::new(),
                 top_k: 10,
                 include_snippets: false,
+                fix_typos: false,
             };
             let headers = http::HeaderMap::new();
-            let answer = service.governed_query(&query, &headers, SearchPass::unnamed());
+            let answer = service.governed_query(&query, None, &headers, SearchPass::unnamed());
             ensure!(
                 matches!(answer.await, Err(SearchError::SnapshotMoved)),
                 "a search read an unfinished index"
@@ -640,9 +641,10 @@ fn an_index_under_older_word_rules_is_refused_and_written_again() -> Result<()> 
                     filters: Vec::new(),
                     top_k: 1,
                     include_snippets: false,
+                    fix_typos: false,
                 };
                 let headers = http::HeaderMap::new();
-                let answer = service.governed_query(&query, &headers, SearchPass::unnamed());
+                let answer = service.governed_query(&query, None, &headers, SearchPass::unnamed());
                 matches!(answer.await, Err(SearchError::PinMismatch(_)))
             };
             ensure!(refused().await, "a search read older word rules");

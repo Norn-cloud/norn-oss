@@ -138,6 +138,18 @@ impl DictionaryIndex {
         self.blocks.get(after.checked_sub(1)?)
     }
 
+    pub(crate) fn blocks_opening(&self, opening: &str) -> &[DictionaryBlock] {
+        let from = self
+            .blocks
+            .partition_point(|block| *block.first <= *opening);
+        let to = self
+            .blocks
+            .partition_point(|block| *block.first <= *opening || block.first.starts_with(opening));
+        self.blocks
+            .get(from.saturating_sub(1)..to)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn size(&self) -> usize {
         self.blocks
             .iter()
@@ -191,6 +203,18 @@ impl DictionaryBlock {
             }
         }
         Ok(None)
+    }
+
+    pub(crate) fn each_term(
+        &self,
+        bytes: &[u8],
+        mut visit: impl FnMut(&str),
+    ) -> Result<(), SearchError> {
+        let mut entries = self.entries(bytes);
+        while entries.step()?.is_some() {
+            visit(str::from_utf8(&entries.term).map_err(|_err| invalid("term is not text"))?);
+        }
+        Ok(())
     }
 }
 
