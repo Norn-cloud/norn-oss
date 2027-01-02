@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use norn_ir::canonical::nfc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use transparency_sha2::{Digest as _, Sha256};
 
@@ -93,7 +94,7 @@ impl SearchManifest {
     #[must_use]
     pub fn is_tombstoned(&self, object_type: &str, object_id: &str, version: u64) -> bool {
         self.tombstones
-            .get(&(object_type.to_owned(), object_id.to_owned()))
+            .get(&composed_key(object_type, object_id))
             .is_some_and(|tomb_version| version <= *tomb_version)
     }
 
@@ -103,7 +104,7 @@ impl SearchManifest {
         object_id: impl Into<String>,
         version: u64,
     ) {
-        let key = (object_type.into(), object_id.into());
+        let key = composed_key(&object_type.into(), &object_id.into());
         let deleted = advance_deletion(self.tombstones.get(&key).copied(), version);
         self.tombstones.insert(key, deleted);
     }
@@ -241,10 +242,14 @@ struct TombstoneEntry {
     version: u64,
 }
 
+fn composed_key(object_type: &str, object_id: &str) -> (String, String) {
+    (nfc(object_type), nfc(object_id))
+}
+
 fn recorded_deletions(entries: Vec<TombstoneEntry>) -> BTreeMap<(String, String), u64> {
     let mut map = BTreeMap::new();
     for entry in entries {
-        let key = (entry.object_type, entry.object_id);
+        let key = composed_key(&entry.object_type, &entry.object_id);
         let deleted = advance_deletion(map.get(&key).copied(), entry.version);
         map.insert(key, deleted);
     }

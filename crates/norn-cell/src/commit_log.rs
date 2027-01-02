@@ -137,7 +137,7 @@ fn store_row(
     engine.execute_ref(sql, &values)
 }
 
-fn hash_bytes(text: &str) -> Option<Hash> {
+pub(crate) fn hash_bytes(text: &str) -> Option<Hash> {
     if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
         return None;
     }

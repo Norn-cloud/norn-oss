@@ -171,8 +171,9 @@ pub mod canonical {
     pub use norn_canonical::{
         CanonicalJsonError, HashProfile, JsonValue, MAX_JSON_NESTING_DEPTH,
         canonical_json_byte_len, canonical_json_exact_of, canonical_json_of,
-        canonical_json_pretty_of, canonicalize_json, digest_of, domain_hash_hex, legacy_hash_value,
-        nfc, parse_json, parse_json_tokens, parse_json_verbatim, serialize, write_canonical_string,
+        canonical_json_pretty_of, canonicalize_json, digest_of, domain_hash_hex, is_nfc_str,
+        legacy_hash_value, nfc, nfc_cow, parse_json, parse_json_tokens, parse_json_verbatim,
+        serialize, write_canonical_string,
     };
 }
 

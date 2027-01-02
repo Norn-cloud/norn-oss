@@ -3,6 +3,16 @@
   "groups": {
     "runtime": {
       "suites": {
+        "conservation": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "conservation_balance::",
+          "source": "crates/norn-checker/tests/conservation_balance.rs"
+        },
         "direct": {
           "cargo": [
             "-p",
@@ -743,9 +753,9 @@
           "failure": "the total counted an undisclosed document",
           "edits": [
             {
-              "path": "crates/norn-cell/src/search/scoring.rs",
-              "before": "let total_hits = u64::try_from(candidates.len()).unwrap_or(u64::MAX);",
-              "after": "let total_hits = term_summaries.iter().flatten().map(|(_, block)| block.doc_ids.len()).sum::<usize>();\n        let total_hits = u64::try_from(total_hits).unwrap_or(u64::MAX);"
+              "path": "crates/norn-cell/src/search/ranking.rs",
+              "before": "return Ok(dense.count_shared(allowed));\n        }\n        let mut count = 0_u64;\n        self.each(|ordinals| {\n            for ordinal in ordinals {\n                count = count.saturating_add(u64::from(allowed.contains(*ordinal)));",
+              "after": "return Ok(dense.count());\n        }\n        let mut count = 0_u64;\n        self.each(|ordinals| {\n            for ordinal in ordinals {\n                count = count.saturating_add(1 | u64::from(allowed.contains(*ordinal)));"
             }
           ]
         },
@@ -780,8 +790,8 @@
           "edits": [
             {
               "path": "crates/norn-cell/src/search/store.rs",
-              "before": "let key = format!(\"{object_path}@{start}..{end}:{expected_sha256}\");",
-              "after": "let key = format!(\"{}@{start}..{end}:{expected_sha256}\", object_path.rsplit('/').next().unwrap_or(object_path));"
+              "before": "let key = format!(\"{object_path}@{digest}@{}..{}\", range.start, range.end);",
+              "after": "let key = format!(\"{}@{digest}@{}..{}\", object_path.rsplit('/').next().unwrap_or(object_path), range.start, range.end);"
             }
           ]
         },
@@ -791,9 +801,21 @@
           "failure": "tampered disk file must fail verification",
           "edits": [
             {
-              "path": "crates/norn-cell/src/search/store.rs",
-              "before": "        if actual != expected_sha256 {\n            if let Err(_err)",
-              "after": "        if actual != expected_sha256 && bytes.is_empty() {\n            if let Err(_err)"
+              "path": "crates/norn-cell/src/search/segment_reader.rs",
+              "before": "if actual != entry.toc_sha256 {",
+              "after": "if actual != entry.toc_sha256 && header.is_empty() {"
+            }
+          ]
+        },
+        "accept-unverified-page-bytes": {
+          "suite": "search",
+          "test": "corrupt_posting_block_fails_closed_with_digest_mismatch",
+          "failure": "tampered segment bytes must fail verification",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/packed.rs",
+              "before": "|| *expected != *actual {",
+              "after": "|| (*expected != *actual && bytes.is_empty()) {"
             }
           ]
         },
@@ -1363,6 +1385,78 @@
               "path": "crates/norn-kernel/src/action_commit/v2_publication.rs",
               "before": "if call.expected != FactVersion::ABSENT\n                || call.mutation",
               "after": "if call.mutation"
+            }
+          ]
+        },
+        "conservation-ignore-dynamic-link-write": {
+          "suite": "conservation",
+          "test": "dynamic_rule_link_write_does_not_certify_as_balanced",
+          "failure": "dynamic_credit=true",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "            at(lw, \"/alias\").as_str() == Some(binding_name)\n                && at(lw, \"/link\").as_str() == Some(event_link)",
+              "after": "            at(lw, \"/alias\").as_str() == Some(binding_name)\n                && at(lw, \"/link\").as_str() == Some(event_link)\n                && at(lw, \"/rule\").is_null()"
+            }
+          ]
+        },
+        "conservation-certify-without-predicate-check": {
+          "suite": "conservation",
+          "test": "bogus_predicate_with_balance_law_id_never_grades_checked_proof",
+          "failure": "must not certify",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "if artifact.kind() == ArtifactKind::Law && is_effects_balance_law(payload) {",
+              "after": "if artifact.kind() == ArtifactKind::Law && at(payload, \"/id\").as_str() == Some(EFFECTS_BALANCE_LAW_ID) {"
+            }
+          ]
+        },
+        "conservation-ignore-subtype-aliasing": {
+          "suite": "conservation",
+          "test": "subtype_and_base_pinned_effects_detected_as_aliased",
+          "failure": "expected law.conservation.key_alias",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "let alias_group = lineage_root(&assembly.object_extends, object_type);\n    PinnedLeg::Leg",
+              "after": "let alias_group = object_type.to_owned();\n    PinnedLeg::Leg"
+            }
+          ]
+        },
+        "conservation-skip-consumed-effect": {
+          "suite": "conservation",
+          "test": "consumed_effect_without_amount_write_does_not_certify",
+          "failure": "with_consume=true",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "BindingMode::Consume => return None,",
+              "after": "BindingMode::Consume => continue,"
+            }
+          ]
+        },
+        "conservation-match-event-link-by-name": {
+          "suite": "conservation",
+          "test": "non_effects_inverse_and_infeasible_imbalance_fail_closed_without_false_errors",
+          "failure": "non-effects inverse must not certify",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "if inv.as_deref() == Some(\"effects\")",
+              "after": "if (inv.as_deref() == Some(\"effects\") || id == \"event\")"
+            }
+          ]
+        },
+        "conservation-miss-event-side-effects-write": {
+          "suite": "conservation",
+          "test": "event_side_effects_link_write_does_not_certify",
+          "failure": "event-side effects write must not certify",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/obligations/conservation.rs",
+              "before": "if writes_event_effects(assembly, payload, action) {\n        return ActionEval::Unknown;\n    }",
+              "after": "let _ = writes_event_effects(assembly, payload, action);"
             }
           ]
         },
