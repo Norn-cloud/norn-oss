@@ -326,8 +326,9 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         let kept: Vec<_> = fresh
             .iter()
             .filter_map(|row| {
+                let records = left.0.checked_sub(1)?;
                 let bytes = class_bytes(row);
-                left = (left.0.checked_sub(1)?, left.1.checked_sub(bytes)?);
+                left = (records, left.1.checked_sub(bytes)?);
                 Some((Classes::kept(row), bytes))
             })
             .collect();

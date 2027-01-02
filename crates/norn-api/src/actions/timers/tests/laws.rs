@@ -375,8 +375,9 @@ fn held_crowd(
         assert_eq!(turn(&host, now)?.failed.len(), 1);
     }
     for (limit, partial) in [(held, false), (held.saturating_sub(1), true)] {
-        let (timers, more) =
-            overdue(&host.reads(), || retained_actions(&host), now, limit).map_err(refused)?;
+        let (timers, more) = retained_actions(&host)
+            .and_then(|retained| overdue(&host.reads(), retained, now, limit))
+            .map_err(refused)?;
         assert_eq!((timers.len(), more), (limit, partial));
     }
     now = now.saturating_add(quiet);
@@ -752,6 +753,72 @@ fn issue_as_clerk(runtime: &CellRuntime<NativeEngine>, pass: &str) -> Checked {
     with_actor(Some(&pass_issuer()), || issue(runtime.host(), pass, 0))
 }
 
+fn asked(
+    runtime: &CellRuntime<NativeEngine>,
+    path: &str,
+    actor: Option<&LocalActor>,
+) -> (u16, String) {
+    let scope = demo_scope();
+    let answer = runtime.dispatch(
+        &HttpRequest {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            query: format!(
+                "orgId={}&environmentId={}",
+                scope.org_id, scope.environment_id
+            ),
+            headers: BTreeMap::new(),
+            body: String::new(),
+        },
+        actor,
+    );
+    (answer.status, answer.body)
+}
+
+#[hegel::test(crate::hegel_cases(4))]
+fn a_timer_list_keeps_no_read_waiting_behind_a_save(tc: hegel::TestCase) {
+    let lists = tc.draw(crate::ints(4_usize, 8));
+    lists_beside_a_save(lists).unwrap();
+}
+
+fn lists_beside_a_save(lists: usize) -> Checked {
+    const LONGEST: Duration = Duration::from_secs(20);
+    const TIMERS: &str = "/v1/cell/timers";
+    const RECORD: &str = "/v1/objects/passes.DayPass/seen";
+    let (_dir, runtime) = runtime(&audited_documents()?)?;
+    let roles = ["member", "owner", "records_auditor"].map(str::to_owned);
+    let auditor = LocalActor::new("casey", roles.to_vec());
+    issue_as_clerk(&runtime, "seen")?;
+    let ask = |path: &str| asked(&runtime, path, Some(&auditor));
+    let during_a_save = |path: &'static str, waiting: usize| -> Outcome<_> {
+        let saving = runtime.host().cell().map_err(refused)?;
+        let told = std::thread::scope(|scope| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let ask = &ask;
+            for _ in 0..waiting {
+                scope.spawn(move || ask(TIMERS));
+            }
+            if waiting > 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            scope.spawn(move || tell.send(ask(path)));
+            let answer = told.recv_timeout(LONGEST);
+            drop(saving);
+            answer
+        });
+        Ok(told?)
+    };
+    let quiet = during_a_save(TIMERS, 0)?;
+    assert_eq!(quiet.0, 200, "{}", quiet.1);
+    assert_eq!(quiet, ask(TIMERS));
+    let record = ask(RECORD);
+    assert_eq!(record.0, 200, "{}", record.1);
+    let _now = runtime.advance_clock_to(FIRST_DUE + 1);
+    assert_eq!(during_a_save(RECORD, lists)?, record);
+    assert_eq!(ask(TIMERS).0, 200);
+    Ok(())
+}
+
 #[hegel::test(crate::hegel_cases(16))]
 fn only_an_auditor_learns_that_an_action_is_overdue(tc: hegel::TestCase) {
     let roles = tc.draw(gs::vecs(crate::ints(0_usize, 4)).max_size(5));
@@ -762,23 +829,7 @@ fn only_an_auditor_learns_that_an_action_is_overdue(tc: hegel::TestCase) {
 fn overdue_visibility(roles: &[usize], pending: u64) -> Checked {
     const ROLES: [&str; 5] = ["viewer", "member", "admin", "owner", "records_auditor"];
     let (_dir, runtime) = runtime(&audited_documents()?)?;
-    let get = |path: &str, actor: Option<&LocalActor>| {
-        let scope = demo_scope();
-        let answer = runtime.dispatch(
-            &HttpRequest {
-                method: "GET".to_owned(),
-                path: path.to_owned(),
-                query: format!(
-                    "orgId={}&environmentId={}",
-                    scope.org_id, scope.environment_id
-                ),
-                headers: BTreeMap::new(),
-                body: String::new(),
-            },
-            actor,
-        );
-        (answer.status, answer.body)
-    };
+    let get = |path: &str, actor: Option<&LocalActor>| asked(&runtime, path, actor);
     let caller = LocalActor::new(
         "casey",
         roles
@@ -788,20 +839,6 @@ fn overdue_visibility(roles: &[usize], pending: u64) -> Checked {
             .collect(),
     );
     let quiet = (get("/readyz", None), get("/v1/cell/timers", Some(&caller)));
-    let saving = runtime.host().cell().map_err(refused)?;
-    let beside = std::thread::scope(|scope| {
-        let (tell, told) = std::sync::mpsc::channel();
-        let (get, caller) = (&get, &caller);
-        scope.spawn(move || tell.send(get("/v1/cell/timers", Some(caller))));
-        let answer = told.recv_timeout(Duration::from_secs(20));
-        drop(saving);
-        answer
-    });
-    assert_eq!(
-        beside.as_ref(),
-        Ok(&quiet.1),
-        "the timer list beside a save"
-    );
     issue_as_clerk(&runtime, "seen")?;
     let scope = demo_scope();
     let reads = runtime

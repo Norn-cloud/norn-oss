@@ -5,7 +5,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::{CellRuntime, HttpRequest, HttpResponse, encode_json_result};
-use crate::actions::timers::{overdue, retained_actions};
+use crate::actions::timers::{any_overdue, overdue, retained_actions};
 use crate::authz::read_denied;
 use crate::host::DevHost;
 use crate::object_routes::ObjectAccess;
@@ -79,8 +79,19 @@ pub fn get_overdue_timers<E: SqlEngine>(
     if !host.audits(actor) {
         return Err(read_denied());
     }
+    if !any_overdue(&reads, now_ms)? {
+        let _readable = ChangeReader::open(&reads, actor, access)?;
+        return Ok(TimedActions {
+            actions: Vec::new(),
+            partial: false,
+        });
+    }
+    drop(reads);
+    let reads = host.reads();
+    reads.definition_read()?;
+    let retained = retained_actions(host)?;
     let mut reader = ChangeReader::open(&reads, actor, access)?;
-    let (timers, partial) = overdue(&reads, || retained_actions(host), now_ms, LOOKED_AT)?;
+    let (timers, partial) = overdue(&reads, retained, now_ms, LOOKED_AT)?;
     let mut counted: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for timer in timers {
         let mut readable = true;
