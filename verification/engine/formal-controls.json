@@ -3999,32 +3999,32 @@
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/reversal_core.rs",
       "function": "check_reversal_transitions",
-      "before": "if op.target_before_reversed {\n                    return Err(ReversalViolation::DoubleReversal {\n                        target_id: op.after_reverses_target,\n                        spec_id: op.spec_id,\n                    });\n                }",
-      "after": "if op.target_before_reversed {\n                    return Ok(());\n                }"
+      "before": "if op.target_before.reversed {\n                    return Err(ReversalViolation::DoubleReversal {\n                        target_id: op.after_reverses_target,\n                        spec_id: op.spec_id,\n                    });\n                }",
+      "after": "if op.target_before.reversed {\n                    return Ok(());\n                }"
     },
     {
       "name": "rev-allow-reversing-reversal",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/reversal_core.rs",
       "function": "check_reversal_transitions",
-      "before": "if op.target_before_is_reversal {\n                    return Err(ReversalViolation::ReversingAReversal {\n                        target_id: op.after_reverses_target,\n                        spec_id: op.spec_id,\n                    });\n                }",
-      "after": "if op.target_before_is_reversal {\n                    return Ok(());\n                }"
+      "before": "if op.target_before.is_reversal {\n                    return Err(ReversalViolation::ReversingAReversal {\n                        target_id: op.after_reverses_target,\n                        spec_id: op.spec_id,\n                    });\n                }",
+      "after": "if op.target_before.is_reversal {\n                    return Ok(());\n                }"
     },
     {
       "name": "rev-allow-unreverse",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/reversal_core.rs",
       "function": "check_reversal_transitions",
-      "before": "if op.before_reversed && !op.after_reversed {\n                return Err(ReversalViolation::Unreversed {\n                    event_id: op.event_id,\n                    spec_id: op.spec_id,\n                });\n            }",
-      "after": "if op.before_reversed && !op.after_reversed {\n                return Ok(());\n            }"
+      "before": "if op.before.reversed && !op.after.reversed {\n                return Err(ReversalViolation::Unreversed {\n                    event_id: op.event_id,\n                    spec_id: op.spec_id,\n                });\n            }",
+      "after": "if op.before.reversed && !op.after.reversed {\n                return Ok(());\n            }"
     },
     {
       "name": "rev-allow-payload-mutation",
       "law": "execution-refinement",
       "module": "crates/norn-kernel/src/commit/reversal_core.rs",
       "function": "check_reversal_transitions",
-      "before": "if (op.before_reversed || op.before_is_reversal || op.after_reversed)\n                && op.payload_changed\n            {\n                return Err(ReversalViolation::PayloadFrozen {\n                    event_id: op.event_id,\n                    spec_id: op.spec_id,\n                });\n            }",
-      "after": "if (op.before_reversed || op.before_is_reversal || op.after_reversed)\n                && op.payload_changed\n            {\n                return Ok(());\n            }"
+      "before": "if (op.before.reversed || op.before.is_reversal || op.after.reversed)\n                && op.payload_changed\n            {\n                return Err(ReversalViolation::PayloadFrozen {\n                    event_id: op.event_id,\n                    spec_id: op.spec_id,\n                });\n            }",
+      "after": "if (op.before.reversed || op.before.is_reversal || op.after.reversed)\n                && op.payload_changed\n            {\n                return Ok(());\n            }"
     },
     {
       "name": "rev-allow-non-head-pop",

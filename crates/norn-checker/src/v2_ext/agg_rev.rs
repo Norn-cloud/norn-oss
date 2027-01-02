@@ -5,9 +5,11 @@ use norn_core::{CoreEnv, Totality, admit_core};
 use norn_ir::metric::DimensionPath;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::v2::core::{CoreProgram, Op, ReadPath, ReadSource};
+use norn_ir::v2::decision::DecisionBasis;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::{
-    ActionReversal, DerivedAggregate, DerivedAggregateOp, ReversalOrder, ReversalSpec,
+    ActionReversal, DerivedAggregate, DerivedAggregateOp, ReversalChainSpec, ReversalOrder,
+    ReversalSpec,
 };
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, LinkCardinality, Multiplicity, ObjectTypeDef, ObjectTypeName,
@@ -265,6 +267,35 @@ fn numeric_info(
     }
 }
 
+fn decimal_bounds_cover(prop: &Property, scale: u64, read_scale: u8, lo: &str, hi: &str) -> bool {
+    if u64::from(read_scale) != scale {
+        return false;
+    }
+    let min_ok = prop
+        .constraints
+        .min
+        .as_ref()
+        .and_then(|v| norn_core::Dec::parse(v.as_str()))
+        .zip(norn_core::Dec::parse(lo))
+        .is_some_and(|(prop_min, read_lo)| {
+            norn_core::persisted::rescale(prop_min, read_scale)
+                .zip(norn_core::persisted::rescale(read_lo, read_scale))
+                .is_some_and(|(pm, rl)| rl.mantissa() <= pm.mantissa())
+        });
+    let max_ok = prop
+        .constraints
+        .max
+        .as_ref()
+        .and_then(|v| norn_core::Dec::parse(v.as_str()))
+        .zip(norn_core::Dec::parse(hi))
+        .is_some_and(|(prop_max, read_hi)| {
+            norn_core::persisted::rescale(prop_max, read_scale)
+                .zip(norn_core::persisted::rescale(read_hi, read_scale))
+                .is_some_and(|(pm, rh)| rh.mantissa() >= pm.mantissa())
+        });
+    min_ok && max_ok
+}
+
 fn read_type_matches_property(
     read_ty: &CoreType,
     prop: &Property,
@@ -287,7 +318,8 @@ fn read_type_matches_property(
         | (PropertyType::Timestamp { .. }, CoreType::Instant)
         | (PropertyType::Duration {}, CoreType::Duration)
         | (PropertyType::Record { .. }, CoreType::Record { .. })
-        | (PropertyType::JsonExt { .. }, CoreType::JsonExt | CoreType::List { .. }) => true,
+        | (PropertyType::JsonExt { .. }, CoreType::JsonExt | CoreType::List { .. })
+        | (PropertyType::Text { .. }, CoreType::Currency) => true,
         (PropertyType::Integer { .. }, CoreType::Int(range)) => {
             let min_ok = prop
                 .constraints
@@ -312,40 +344,12 @@ fn read_type_matches_property(
                 .is_some_and(|max_len| u64::from(*max_bytes) >= max_len.0.saturating_mul(4))
                 || (prop.constraints.max_length.is_none() && *max_bytes == u32::MAX)
         }
-        (PropertyType::Text { .. }, CoreType::Currency) => true,
         (
             PropertyType::Decimal {
                 scale, unit: None, ..
             },
             CoreType::Decimal(dec),
-        ) => {
-            if u64::from(dec.scale) != scale.0 {
-                return false;
-            }
-            let min_ok = prop
-                .constraints
-                .min
-                .as_ref()
-                .and_then(|v| norn_core::Dec::parse(v.as_str()))
-                .zip(norn_core::Dec::parse(dec.lo.as_str()))
-                .is_some_and(|(prop_min, read_lo)| {
-                    norn_core::persisted::rescale(prop_min, dec.scale)
-                        .zip(norn_core::persisted::rescale(read_lo, dec.scale))
-                        .is_some_and(|(pm, rl)| rl.mantissa() <= pm.mantissa())
-                });
-            let max_ok = prop
-                .constraints
-                .max
-                .as_ref()
-                .and_then(|v| norn_core::Dec::parse(v.as_str()))
-                .zip(norn_core::Dec::parse(dec.hi.as_str()))
-                .is_some_and(|(prop_max, read_hi)| {
-                    norn_core::persisted::rescale(prop_max, dec.scale)
-                        .zip(norn_core::persisted::rescale(read_hi, dec.scale))
-                        .is_some_and(|(pm, rh)| rh.mantissa() >= pm.mantissa())
-                });
-            min_ok && max_ok
-        }
+        ) => decimal_bounds_cover(prop, scale.0, dec.scale, dec.lo.as_str(), dec.hi.as_str()),
         (
             PropertyType::Decimal {
                 scale,
@@ -353,38 +357,53 @@ fn read_type_matches_property(
                 ..
             },
             CoreType::Quantity(qty),
-        ) => {
-            if u64::from(qty.amount.scale) != scale.0 {
-                return false;
-            }
-            let min_ok = prop
-                .constraints
-                .min
-                .as_ref()
-                .and_then(|v| norn_core::Dec::parse(v.as_str()))
-                .zip(norn_core::Dec::parse(qty.amount.lo.as_str()))
-                .is_some_and(|(prop_min, read_lo)| {
-                    norn_core::persisted::rescale(prop_min, qty.amount.scale)
-                        .zip(norn_core::persisted::rescale(read_lo, qty.amount.scale))
-                        .is_some_and(|(pm, rl)| rl.mantissa() <= pm.mantissa())
-                });
-            let max_ok = prop
-                .constraints
-                .max
-                .as_ref()
-                .and_then(|v| norn_core::Dec::parse(v.as_str()))
-                .zip(norn_core::Dec::parse(qty.amount.hi.as_str()))
-                .is_some_and(|(prop_max, read_hi)| {
-                    norn_core::persisted::rescale(prop_max, qty.amount.scale)
-                        .zip(norn_core::persisted::rescale(read_hi, qty.amount.scale))
-                        .is_some_and(|(pm, rh)| rh.mantissa() >= pm.mantissa())
-                });
-            min_ok && max_ok
-        }
+        ) => decimal_bounds_cover(
+            prop,
+            scale.0,
+            qty.amount.scale,
+            qty.amount.lo.as_str(),
+            qty.amount.hi.as_str(),
+        ),
         (PropertyType::Enum { values }, CoreType::Enum { values: read_vals }) => {
             values.iter().all(|v| read_vals.contains(&v.value))
         }
         _ => false,
+    }
+}
+
+fn local_read_path(op: &Op) -> Result<Option<&ReadPath>, &'static str> {
+    match op {
+        Op::Read { path } | Op::Exists { path } => Ok(Some(path)),
+        Op::ReadSetting { .. } => Err("derived aggregate predicate cannot read settings"),
+        Op::Const { .. }
+        | Op::Param { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::ScaledBinary { .. }
+        | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
+        | Op::Tally { .. }
+        | Op::ListQuery { .. }
+        | Op::If { .. }
+        | Op::Fold { .. }
+        | Op::AgreeBy { .. }
+        | Op::Match { .. }
+        | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::ListConcat { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. }
+        | Op::Endorse { .. } => Ok(None),
     }
 }
 
@@ -406,13 +425,13 @@ fn validate_local_bool_program(
         if first_err.is_some() {
             return;
         }
-        let path: &ReadPath = match &binding.op {
-            Op::Read { path } | Op::Exists { path } => path,
-            Op::ReadSetting { .. } => {
-                first_err = Some("derived aggregate predicate cannot read settings".to_owned());
+        let path = match local_read_path(&binding.op) {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(msg) => {
+                first_err = Some(msg.to_owned());
                 return;
             }
-            _ => return,
         };
         if !path.hops.is_empty() {
             first_err =
@@ -521,39 +540,60 @@ fn currency_paths_compatible(
     }
 }
 
-pub(super) fn check_with_candidates(
-    candidates: &[(&ArtifactEnvelope, Value)],
-    base: &[ArtifactEnvelope],
-) -> Vec<Diagnostic> {
-    let mut declared: Vec<(&ArtifactEnvelope, Value)> =
-        Vec::with_capacity(base.len().saturating_add(candidates.len()));
-    for artifact in base {
-        declared.push((artifact, payload_json(artifact)));
-    }
-    let candidate_start = declared.len();
-    declared.extend(candidates.iter().map(|(a, p)| (*a, p.clone())));
-    check_declared(&declared, candidate_start)
+struct CheckIndex<'a> {
+    objects: BTreeMap<ObjectTypeName, ObjectTypeDef>,
+    object_artifacts: BTreeMap<ObjectTypeName, &'a ArtifactEnvelope>,
+    candidate_objects: BTreeSet<ObjectTypeName>,
+    prop_types: BTreeMap<String, PropertyTypeDef>,
+    ledgers: BTreeMap<String, (ObjectTypeName, String)>,
+    all_aggs: Vec<(&'a ArtifactEnvelope, usize, DerivedAggregate)>,
+    all_revs: Vec<(&'a ArtifactEnvelope, ReversalSpec)>,
+    derived_fields: BTreeSet<(ObjectTypeName, String)>,
+    revision_fields: BTreeSet<(ObjectTypeName, String)>,
+    sealed_fields: BTreeSet<(ObjectTypeName, String)>,
+    sealed_links: BTreeSet<(ObjectTypeName, String)>,
+    kernel_active_types: BTreeSet<ObjectTypeName>,
 }
 
-pub(super) fn check_declared(
-    declared: &[(&ArtifactEnvelope, Value)],
-    candidate_start: usize,
-) -> Vec<Diagnostic> {
-    let mut out = Vec::new();
-    let mut objects: BTreeMap<ObjectTypeName, ObjectTypeDef> = BTreeMap::new();
-    let mut object_artifacts: BTreeMap<ObjectTypeName, &ArtifactEnvelope> = BTreeMap::new();
-    let mut candidate_objects: BTreeSet<ObjectTypeName> = BTreeSet::new();
-    let mut prop_types: BTreeMap<String, PropertyTypeDef> = BTreeMap::new();
-    let mut ledgers: BTreeMap<String, (ObjectTypeName, String)> = BTreeMap::new();
-    let mut all_aggs: Vec<(&ArtifactEnvelope, usize, DerivedAggregate)> = Vec::new();
-    let mut all_revs: Vec<(&ArtifactEnvelope, ReversalSpec)> = Vec::new();
+impl<'a> CheckIndex<'a> {
+    fn build(
+        declared: &[(&'a ArtifactEnvelope, Value)],
+        candidate_start: usize,
+        out: &mut Vec<Diagnostic>,
+    ) -> Self {
+        let mut idx = Self {
+            objects: BTreeMap::new(),
+            object_artifacts: BTreeMap::new(),
+            candidate_objects: BTreeSet::new(),
+            prop_types: BTreeMap::new(),
+            ledgers: BTreeMap::new(),
+            all_aggs: Vec::new(),
+            all_revs: Vec::new(),
+            derived_fields: BTreeSet::new(),
+            revision_fields: BTreeSet::new(),
+            sealed_fields: BTreeSet::new(),
+            sealed_links: BTreeSet::new(),
+            kernel_active_types: BTreeSet::new(),
+        };
+        idx.collect_entities(declared, candidate_start, out);
+        idx.index_specs(out);
+        idx
+    }
 
-    for (idx, (artifact, payload)) in declared.iter().enumerate() {
-        let is_candidate = idx >= candidate_start;
-        if artifact.kind() == ArtifactKind::Entity {
+    fn collect_entities(
+        &mut self,
+        declared: &[(&'a ArtifactEnvelope, Value)],
+        candidate_start: usize,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        for (idx, (artifact, payload)) in declared.iter().enumerate() {
+            if artifact.kind() != ArtifactKind::Entity {
+                continue;
+            }
+            let is_candidate = idx >= candidate_start;
             for pt_val in array(at(payload, "/propertyTypes")) {
                 if let Ok(def) = serde_json::from_value::<PropertyTypeDef>(pt_val.clone()) {
-                    prop_types.insert(def.name.as_str().to_owned(), def);
+                    self.prop_types.insert(def.name.as_str().to_owned(), def);
                 }
             }
             let ext = at(payload, EXT);
@@ -563,308 +603,233 @@ pub(super) fn check_declared(
                     ledger.get("objectType").and_then(Value::as_str),
                     ledger.get("property").and_then(Value::as_str),
                 ) {
-                    ledgers.insert(
+                    self.ledgers.insert(
                         id.to_owned(),
                         (ObjectTypeName(obj.to_owned()), prop.to_owned()),
                     );
                 }
             }
-            let obj_val = at(payload, "/objectType");
-            let Ok(def) = serde_json::from_value::<ObjectTypeDef>(obj_val.clone()) else {
+            let Ok(def) =
+                serde_json::from_value::<ObjectTypeDef>(at(payload, "/objectType").clone())
+            else {
                 continue;
             };
             let obj_name = def.name.clone();
             if is_candidate {
-                candidate_objects.insert(obj_name.clone());
+                self.candidate_objects.insert(obj_name.clone());
             }
-            object_artifacts.insert(obj_name.clone(), artifact);
-            objects.insert(obj_name.clone(), def);
+            self.object_artifacts.insert(obj_name.clone(), artifact);
+            self.objects.insert(obj_name.clone(), def);
+            self.collect_entity_specs(artifact, ext, &obj_name, is_candidate, out);
+        }
+    }
 
-            let aggs_val = at(ext, "/derivedAggregates");
-            if !aggs_val.is_null() {
-                match serde_json::from_value::<Vec<DerivedAggregate>>(aggs_val.clone()) {
-                    Ok(parsed) => {
-                        for (pos, agg) in parsed.into_iter().enumerate() {
-                            if is_candidate && agg.parent != obj_name {
-                                out.push(diag(
-                                    artifact,
-                                    format!("{SLOT}/derivedAggregates/{pos}/parent"),
-                                    codes::CORE_ADMIT,
-                                    format!(
-                                        "derivedAggregate parent {} does not match declaring object {}",
-                                        agg.parent.as_str(),
-                                        obj_name.as_str()
-                                    ),
-                                ));
-                            }
-                            all_aggs.push((artifact, pos, agg));
-                        }
-                    }
-                    Err(err) => {
-                        if is_candidate {
+    fn collect_entity_specs(
+        &mut self,
+        artifact: &'a ArtifactEnvelope,
+        ext: &Value,
+        obj_name: &ObjectTypeName,
+        is_candidate: bool,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let aggs_val = at(ext, "/derivedAggregates");
+        if !aggs_val.is_null() {
+            match serde_json::from_value::<Vec<DerivedAggregate>>(aggs_val.clone()) {
+                Ok(parsed) => {
+                    for (pos, agg) in parsed.into_iter().enumerate() {
+                        if is_candidate && &agg.parent != obj_name {
                             out.push(diag(
                                 artifact,
-                                format!("{SLOT}/derivedAggregates"),
-                                codes::CORE_ADMIT,
-                                format!("invalid derivedAggregates declaration: {err}"),
-                            ));
-                        }
-                    }
-                }
-            }
-            let rev_val = at(ext, "/reversal");
-            if !rev_val.is_null() {
-                match serde_json::from_value::<ReversalSpec>(rev_val.clone()) {
-                    Ok(spec) => {
-                        if is_candidate && spec.event != obj_name {
-                            out.push(diag(
-                                artifact,
-                                format!("{SLOT}/reversal/event"),
+                                format!("{SLOT}/derivedAggregates/{pos}/parent"),
                                 codes::CORE_ADMIT,
                                 format!(
-                                    "reversal event {} does not match declaring object {}",
-                                    spec.event.as_str(),
+                                    "derivedAggregate parent {} does not match declaring object {}",
+                                    agg.parent.as_str(),
                                     obj_name.as_str()
                                 ),
                             ));
                         }
-                        all_revs.push((artifact, spec));
-                    }
-                    Err(err) => {
-                        if is_candidate {
-                            out.push(diag(
-                                artifact,
-                                format!("{SLOT}/reversal"),
-                                codes::CORE_ADMIT,
-                                format!("invalid reversal declaration: {err}"),
-                            ));
-                        }
+                        self.all_aggs.push((artifact, pos, agg));
                     }
                 }
+                Err(err) if is_candidate => out.push(diag(
+                    artifact,
+                    format!("{SLOT}/derivedAggregates"),
+                    codes::CORE_ADMIT,
+                    format!("invalid derivedAggregates declaration: {err}"),
+                )),
+                Err(_) => {}
+            }
+        }
+        let rev_val = at(ext, "/reversal");
+        if !rev_val.is_null() {
+            match serde_json::from_value::<ReversalSpec>(rev_val.clone()) {
+                Ok(spec) => {
+                    if is_candidate && &spec.event != obj_name {
+                        out.push(diag(
+                            artifact,
+                            format!("{SLOT}/reversal/event"),
+                            codes::CORE_ADMIT,
+                            format!(
+                                "reversal event {} does not match declaring object {}",
+                                spec.event.as_str(),
+                                obj_name.as_str()
+                            ),
+                        ));
+                    }
+                    self.all_revs.push((artifact, spec));
+                }
+                Err(err) if is_candidate => out.push(diag(
+                    artifact,
+                    format!("{SLOT}/reversal"),
+                    codes::CORE_ADMIT,
+                    format!("invalid reversal declaration: {err}"),
+                )),
+                Err(_) => {}
             }
         }
     }
 
-    let mut derived_fields: BTreeSet<(ObjectTypeName, String)> = BTreeSet::new();
-    let mut sealed_fields: BTreeSet<(ObjectTypeName, String)> = BTreeSet::new();
-    let mut sealed_links: BTreeSet<(ObjectTypeName, String)> = BTreeSet::new();
-    let mut kernel_active_types: BTreeSet<ObjectTypeName> = BTreeSet::new();
-    let mut dep_edges: BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>> = BTreeMap::new();
-
-    for (artifact, pos, agg) in &all_aggs {
-        let key = (agg.parent.clone(), agg.property.as_str().to_owned());
-        if !derived_fields.insert(key.clone()) {
+    fn index_specs(&mut self, out: &mut Vec<Diagnostic>) {
+        let mut dep_edges: BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>> = BTreeMap::new();
+        for (artifact, pos, agg) in &self.all_aggs {
+            let key = (agg.parent.clone(), agg.property.as_str().to_owned());
+            if !self.derived_fields.insert(key.clone()) {
+                out.push(diag(
+                    artifact,
+                    format!("{SLOT}/derivedAggregates/{pos}"),
+                    codes::CORE_ADMIT,
+                    format!(
+                        "duplicate derived aggregate on {}.{}",
+                        agg.parent.as_str(),
+                        agg.property.as_str()
+                    ),
+                ));
+            }
+            self.sealed_fields.insert(key);
+            for d in descendants(&agg.parent, &self.objects) {
+                self.kernel_active_types.insert(d);
+            }
+            for d in descendants(&agg.from, &self.objects) {
+                self.kernel_active_types.insert(d);
+            }
+            dep_edges
+                .entry(agg.from.clone())
+                .or_default()
+                .insert(agg.parent.clone());
+        }
+        for (_, spec) in &self.all_revs {
+            self.sealed_fields.insert((
+                spec.event.clone(),
+                spec.reversed_property.as_str().to_owned(),
+            ));
+            self.sealed_fields.insert((
+                spec.event.clone(),
+                spec.is_reversal_property.as_str().to_owned(),
+            ));
+            self.sealed_links
+                .insert((spec.event.clone(), spec.link.as_str().to_owned()));
+            for d in descendants(&spec.event, &self.objects) {
+                self.kernel_active_types.insert(d);
+            }
+            if let Some(chain) = &spec.chain {
+                self.sealed_links
+                    .insert((spec.event.clone(), chain.previous_link.as_str().to_owned()));
+                self.sealed_links
+                    .insert((chain.parent.clone(), chain.latest_link.as_str().to_owned()));
+                self.sealed_fields.insert((
+                    chain.parent.clone(),
+                    chain.revision_property.as_str().to_owned(),
+                ));
+                for d in descendants(&chain.parent, &self.objects) {
+                    self.revision_fields
+                        .insert((d.clone(), chain.revision_property.as_str().to_owned()));
+                    self.kernel_active_types.insert(d);
+                }
+            }
+        }
+        if let Some(cyclic) = has_cycle(&dep_edges)
+            && let Some((artifact, pos, _)) = self
+                .all_aggs
+                .iter()
+                .find(|(_, _, a)| a.parent == cyclic || a.from == cyclic)
+        {
             out.push(diag(
                 artifact,
                 format!("{SLOT}/derivedAggregates/{pos}"),
                 codes::CORE_ADMIT,
                 format!(
-                    "duplicate derived aggregate on {}.{}",
-                    agg.parent.as_str(),
-                    agg.property.as_str()
+                    "derived aggregate dependency graph contains a cycle involving {}",
+                    cyclic.as_str()
                 ),
             ));
         }
-        sealed_fields.insert(key);
-        for d in descendants(&agg.parent, &objects) {
-            kernel_active_types.insert(d);
-        }
-        for d in descendants(&agg.from, &objects) {
-            kernel_active_types.insert(d);
-        }
-        dep_edges
-            .entry(agg.from.clone())
-            .or_default()
-            .insert(agg.parent.clone());
     }
 
-    let mut revision_fields: BTreeSet<(ObjectTypeName, String)> = BTreeSet::new();
-    for (_, spec) in &all_revs {
-        sealed_fields.insert((
-            spec.event.clone(),
-            spec.reversed_property.as_str().to_owned(),
-        ));
-        sealed_fields.insert((
-            spec.event.clone(),
-            spec.is_reversal_property.as_str().to_owned(),
-        ));
-        sealed_links.insert((spec.event.clone(), spec.link.as_str().to_owned()));
-        for d in descendants(&spec.event, &objects) {
-            kernel_active_types.insert(d);
-        }
-        if let Some(chain) = &spec.chain {
-            sealed_links.insert((spec.event.clone(), chain.previous_link.as_str().to_owned()));
-            sealed_links.insert((chain.parent.clone(), chain.latest_link.as_str().to_owned()));
-            sealed_fields.insert((
-                chain.parent.clone(),
-                chain.revision_property.as_str().to_owned(),
-            ));
-            for d in descendants(&chain.parent, &objects) {
-                revision_fields.insert((d.clone(), chain.revision_property.as_str().to_owned()));
-                kernel_active_types.insert(d);
-            }
+    fn is_sealed_field(&self, ty: &ObjectTypeName, prop: &str) -> bool {
+        ancestry(ty, &self.objects).iter().any(|def| {
+            self.sealed_fields
+                .contains(&(def.name.clone(), prop.to_owned()))
+        })
+    }
+
+    fn is_sealed_link(&self, ty: &ObjectTypeName, link: &str) -> bool {
+        ancestry(ty, &self.objects).iter().any(|def| {
+            self.sealed_links
+                .contains(&(def.name.clone(), link.to_owned()))
+        })
+    }
+
+    fn check_aggregates(&self, out: &mut Vec<Diagnostic>) {
+        for (artifact, pos, agg) in &self.all_aggs {
+            self.check_one_aggregate(artifact, *pos, agg, out);
         }
     }
 
-    if let Some(cyclic) = has_cycle(&dep_edges)
-        && let Some((artifact, pos, _)) = all_aggs
-            .iter()
-            .find(|(_, _, a)| a.parent == cyclic || a.from == cyclic)
-    {
-        out.push(diag(
-            artifact,
-            format!("{SLOT}/derivedAggregates/{pos}"),
-            codes::CORE_ADMIT,
-            format!(
-                "derived aggregate dependency graph contains a cycle involving {}",
-                cyclic.as_str()
-            ),
-        ));
-    }
-
-    for (artifact, pos, agg) in &all_aggs {
+    fn check_one_aggregate(
+        &self,
+        artifact: &'a ArtifactEnvelope,
+        pos: usize,
+        agg: &DerivedAggregate,
+        out: &mut Vec<Diagnostic>,
+    ) {
         let path = format!("{SLOT}/derivedAggregates/{pos}");
-        let parent_is_cand = candidate_objects.contains(&agg.parent);
-        let child_descs = descendants(&agg.from, &objects);
-        let parent_descs = descendants(&agg.parent, &objects);
-        let touching_cand = if parent_is_cand {
-            Some(*artifact)
+        let parent_is_cand = self.candidate_objects.contains(&agg.parent);
+        let child_descs = descendants(&agg.from, &self.objects);
+        let parent_descs = descendants(&agg.parent, &self.objects);
+        let Some(report_artifact) = (if parent_is_cand {
+            Some(artifact)
         } else {
             child_descs
                 .iter()
                 .chain(parent_descs.iter())
-                .find(|d| candidate_objects.contains(*d))
-                .and_then(|d| object_artifacts.get(d).copied())
-        };
-        let Some(report_artifact) = touching_cand else {
-            continue;
+                .find(|d| self.candidate_objects.contains(*d))
+                .and_then(|d| self.object_artifacts.get(d).copied())
+        }) else {
+            return;
         };
 
-        if !objects.contains_key(&agg.from)
-            || (parent_is_cand && !candidate_objects.contains(&agg.from))
-        {
-            out.push(diag(
-                report_artifact,
-                format!("{path}/from"),
-                codes::CORE_ADMIT,
-                format!(
-                    "derived aggregate child {} must be declared in the same artifact set",
-                    agg.from.as_str()
-                ),
-            ));
-            continue;
-        }
-        let Some(parent_prop) = find_property(&agg.parent, agg.property.as_str(), &objects) else {
-            out.push(diag(
-                report_artifact,
-                format!("{path}/property"),
-                codes::CORE_ADMIT,
-                format!(
-                    "derived aggregate property `{}` does not exist on {}",
-                    agg.property.as_str(),
-                    agg.parent.as_str()
-                ),
-            ));
-            continue;
+        let Some(parent_num) = self.validate_aggregate_header(
+            report_artifact,
+            &path,
+            agg,
+            parent_is_cand,
+            &parent_descs,
+            out,
+        ) else {
+            return;
         };
-        if parent_prop.computed.is_some() {
-            out.push(diag(
-                report_artifact,
-                format!("{path}/property"),
-                codes::CORE_ADMIT,
-                "derived aggregate property cannot also be a computed property".to_owned(),
-            ));
-            continue;
-        }
-        if parent_descs
-            .iter()
-            .any(|d| revision_fields.contains(&(d.clone(), agg.property.as_str().to_owned())))
-            || ancestry(&agg.parent, &objects).iter().any(|def| {
-                revision_fields.contains(&(def.name.clone(), agg.property.as_str().to_owned()))
-            })
-        {
-            out.push(diag(
-                report_artifact,
-                format!("{path}/property"),
-                codes::CORE_ADMIT,
-                format!(
-                    "derived aggregate target property `{}` on {} cannot also serve as a reversal chain revision property",
-                    agg.property.as_str(),
-                    agg.parent.as_str()
-                ),
-            ));
-            continue;
-        }
-        let Some(parent_num) = numeric_info(parent_prop, &prop_types) else {
-            out.push(diag(
-                report_artifact,
-                format!("{path}/property"),
-                codes::CORE_ADMIT,
-                "derived aggregate property must be integer or decimal".to_owned(),
-            ));
-            continue;
-        };
-        if parent_num.nullable {
-            out.push(diag(
-                report_artifact,
-                format!("{path}/property"),
-                codes::CORE_ADMIT,
-                "derived aggregate property cannot be nullable".to_owned(),
-            ));
-        }
-        let Some((target_ty, card)) = find_link(&agg.from, agg.via.as_str(), &objects) else {
-            out.push(diag(
-                report_artifact,
-                format!("{path}/via"),
-                codes::CORE_ADMIT,
-                format!(
-                    "derived aggregate link `{}` does not exist on {}",
-                    agg.via.as_str(),
-                    agg.from.as_str()
-                ),
-            ));
-            continue;
-        };
-        if card.to != Multiplicity::One || !is_a(target_ty, &agg.parent, &objects) {
-            out.push(diag(
-                report_artifact,
-                format!("{path}/via"),
-                codes::CORE_ADMIT,
-                format!(
-                    "derived aggregate link `{}` on {} must target {} (or a subtype) with to=one cardinality",
-                    agg.via.as_str(),
-                    agg.from.as_str(),
-                    agg.parent.as_str()
-                ),
-            ));
-        }
 
-        let mut required_markings = lineage_object_markings(&agg.from, &objects);
+        let mut required_markings = lineage_object_markings(&agg.from, &self.objects);
         if let Some(filter) = &agg.filter {
-            match validate_local_bool_program(
+            self.validate_aggregate_predicate(
+                report_artifact,
+                format!("{path}/filter"),
                 filter,
                 &agg.from,
-                &objects,
-                &prop_types,
-                &derived_fields,
-            ) {
-                Ok(props) => {
-                    for prop in props {
-                        required_markings.extend(lineage_property_markings(
-                            &agg.from,
-                            &prop,
-                            &objects,
-                            &prop_types,
-                        ));
-                    }
-                }
-                Err(msg) => out.push(diag(
-                    report_artifact,
-                    format!("{path}/filter"),
-                    codes::CORE_ADMIT,
-                    msg,
-                )),
-            }
+                &mut required_markings,
+                out,
+            );
         }
         match &agg.op {
             DerivedAggregateOp::Count {} => {
@@ -877,149 +842,24 @@ pub(super) fn check_declared(
                     ));
                 }
             }
-            DerivedAggregateOp::Sum { field, negate_when } => {
-                if ancestry(&agg.from, &objects).iter().any(|def| {
-                    derived_fields.contains(&(def.name.clone(), field.as_str().to_owned()))
-                }) {
-                    out.push(diag(
-                        report_artifact,
-                        format!("{path}/op/field"),
-                        codes::CORE_ADMIT,
-                        "derivedSum cannot sum another derived aggregate".to_owned(),
-                    ));
-                }
-                match find_property(&agg.from, field.as_str(), &objects) {
-                    None => out.push(diag(
-                        report_artifact,
-                        format!("{path}/op/field"),
-                        codes::CORE_ADMIT,
-                        format!(
-                            "derivedSum field `{}` does not exist on {}",
-                            field.as_str(),
-                            agg.from.as_str()
-                        ),
-                    )),
-                    Some(child_prop) => {
-                        if child_prop.computed.is_some() {
-                            out.push(diag(
-                                report_artifact,
-                                format!("{path}/op/field"),
-                                codes::CORE_ADMIT,
-                                format!(
-                                    "derivedSum field `{}` on {} cannot be a computed property",
-                                    field.as_str(),
-                                    agg.from.as_str()
-                                ),
-                            ));
-                        }
-                        required_markings.extend(lineage_property_markings(
-                            &agg.from,
-                            field.as_str(),
-                            &objects,
-                            &prop_types,
-                        ));
-                        match numeric_info(child_prop, &prop_types) {
-                            None => out.push(diag(
-                                report_artifact,
-                                format!("{path}/op/field"),
-                                codes::CORE_ADMIT,
-                                "derivedSum field must be integer or decimal".to_owned(),
-                            )),
-                            Some(child_num) => {
-                                if child_num.nullable {
-                                    out.push(diag(
-                                        report_artifact,
-                                        format!("{path}/op/field"),
-                                        codes::CORE_ADMIT,
-                                        "derivedSum field must be non-nullable".to_owned(),
-                                    ));
-                                }
-                                let additivity_ok = match &child_num.additivity {
-                                    PropertyAdditivity::Additive {} => true,
-                                    PropertyAdditivity::Undeclared {} => {
-                                        child_num.currency_source.is_none()
-                                    }
-                                    PropertyAdditivity::SemiAdditive {}
-                                    | PropertyAdditivity::NonAdditive {}
-                                    | PropertyAdditivity::Ratio { .. } => false,
-                                };
-                                if !additivity_ok {
-                                    out.push(diag(
-                                        report_artifact,
-                                        format!("{path}/op/field"),
-                                        codes::CORE_ADMIT,
-                                        "derivedSum requires an additive child property (currency-bearing decimals must declare additivity: additive)".to_owned(),
-                                    ));
-                                }
-                                if child_num.is_int != parent_num.is_int
-                                    || child_num.scale != parent_num.scale
-                                {
-                                    out.push(diag(
-                                        report_artifact,
-                                        format!("{path}/op/field"),
-                                        codes::CORE_ADMIT,
-                                        "derivedSum target property must match child field numeric kind and exact scale".to_owned(),
-                                    ));
-                                }
-                                if child_num.unit != parent_num.unit
-                                    || child_num.per_unit != parent_num.per_unit
-                                    || child_num.has_unit_source
-                                    || parent_num.has_unit_source
-                                {
-                                    out.push(diag(
-                                        report_artifact,
-                                        format!("{path}/property"),
-                                        codes::CORE_ADMIT,
-                                        "derivedSum target and child properties must have matching static units and no dynamic unitSource".to_owned(),
-                                    ));
-                                }
-                                if !currency_paths_compatible(
-                                    agg,
-                                    child_num.currency_source.as_ref(),
-                                    parent_num.currency_source.as_ref(),
-                                ) {
-                                    out.push(diag(
-                                        report_artifact,
-                                        format!("{path}/property"),
-                                        codes::CORE_ADMIT,
-                                        "derivedSum over currency-bearing decimals requires matching currencySource on parent and child".to_owned(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(negate) = negate_when {
-                    match validate_local_bool_program(
-                        negate,
-                        &agg.from,
-                        &objects,
-                        &prop_types,
-                        &derived_fields,
-                    ) {
-                        Ok(props) => {
-                            for prop in props {
-                                required_markings.extend(lineage_property_markings(
-                                    &agg.from,
-                                    &prop,
-                                    &objects,
-                                    &prop_types,
-                                ));
-                            }
-                        }
-                        Err(msg) => out.push(diag(
-                            report_artifact,
-                            format!("{path}/op/negateWhen"),
-                            codes::CORE_ADMIT,
-                            msg,
-                        )),
-                    }
-                }
+            DerivedAggregateOp::Sum { .. } => {
+                self.validate_aggregate_sum(
+                    report_artifact,
+                    &path,
+                    agg,
+                    &parent_num,
+                    &mut required_markings,
+                    out,
+                );
             }
         }
 
-        let parent_marks =
-            property_markings(&agg.parent, agg.property.as_str(), &objects, &prop_types);
+        let parent_marks = property_markings(
+            &agg.parent,
+            agg.property.as_str(),
+            &self.objects,
+            &self.prop_types,
+        );
         let missing: Vec<String> = required_markings
             .difference(&parent_marks)
             .cloned()
@@ -1039,25 +879,331 @@ pub(super) fn check_declared(
         }
     }
 
-    for (artifact, spec) in &all_revs {
-        let event_is_cand = candidate_objects.contains(&spec.event);
-        let event_descs = descendants(&spec.event, &objects);
+    fn validate_aggregate_header(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        agg: &DerivedAggregate,
+        parent_is_cand: bool,
+        parent_descs: &[ObjectTypeName],
+        out: &mut Vec<Diagnostic>,
+    ) -> Option<NumericInfo> {
+        if !self.objects.contains_key(&agg.from)
+            || (parent_is_cand && !self.candidate_objects.contains(&agg.from))
+        {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/from"),
+                codes::CORE_ADMIT,
+                format!(
+                    "derived aggregate child {} must be declared in the same artifact set",
+                    agg.from.as_str()
+                ),
+            ));
+            return None;
+        }
+        let Some(parent_prop) = find_property(&agg.parent, agg.property.as_str(), &self.objects)
+        else {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/property"),
+                codes::CORE_ADMIT,
+                format!(
+                    "derived aggregate property `{}` does not exist on {}",
+                    agg.property.as_str(),
+                    agg.parent.as_str()
+                ),
+            ));
+            return None;
+        };
+        if parent_prop.computed.is_some() {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/property"),
+                codes::CORE_ADMIT,
+                "derived aggregate property cannot also be a computed property".to_owned(),
+            ));
+            return None;
+        }
+        let collides_rev = parent_descs.iter().any(|d| {
+            self.revision_fields
+                .contains(&(d.clone(), agg.property.as_str().to_owned()))
+        }) || ancestry(&agg.parent, &self.objects).iter().any(|def| {
+            self.revision_fields
+                .contains(&(def.name.clone(), agg.property.as_str().to_owned()))
+        });
+        if collides_rev {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/property"),
+                codes::CORE_ADMIT,
+                format!(
+                    "derived aggregate target property `{}` on {} cannot also serve as a reversal chain revision property",
+                    agg.property.as_str(),
+                    agg.parent.as_str()
+                ),
+            ));
+            return None;
+        }
+        let Some(parent_num) = numeric_info(parent_prop, &self.prop_types) else {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/property"),
+                codes::CORE_ADMIT,
+                "derived aggregate property must be integer or decimal".to_owned(),
+            ));
+            return None;
+        };
+        if parent_num.nullable {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/property"),
+                codes::CORE_ADMIT,
+                "derived aggregate property cannot be nullable".to_owned(),
+            ));
+        }
+        if !self.validate_aggregate_via(report_artifact, path, agg, out) {
+            return None;
+        }
+        Some(parent_num)
+    }
+
+    fn validate_aggregate_via(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        agg: &DerivedAggregate,
+        out: &mut Vec<Diagnostic>,
+    ) -> bool {
+        let Some((target_ty, card)) = find_link(&agg.from, agg.via.as_str(), &self.objects) else {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/via"),
+                codes::CORE_ADMIT,
+                format!(
+                    "derived aggregate link `{}` does not exist on {}",
+                    agg.via.as_str(),
+                    agg.from.as_str()
+                ),
+            ));
+            return false;
+        };
+        if card.to != Multiplicity::One || !is_a(target_ty, &agg.parent, &self.objects) {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/via"),
+                codes::CORE_ADMIT,
+                format!(
+                    "derived aggregate link `{}` on {} must target {} (or a subtype) with to=one cardinality",
+                    agg.via.as_str(),
+                    agg.from.as_str(),
+                    agg.parent.as_str()
+                ),
+            ));
+        }
+        true
+    }
+
+    fn validate_aggregate_predicate(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        diag_path: String,
+        program: &CoreProgram,
+        child_type: &ObjectTypeName,
+        required_markings: &mut BTreeSet<String>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        match validate_local_bool_program(
+            program,
+            child_type,
+            &self.objects,
+            &self.prop_types,
+            &self.derived_fields,
+        ) {
+            Ok(props) => {
+                for prop in props {
+                    required_markings.extend(lineage_property_markings(
+                        child_type,
+                        &prop,
+                        &self.objects,
+                        &self.prop_types,
+                    ));
+                }
+            }
+            Err(msg) => out.push(diag(report_artifact, diag_path, codes::CORE_ADMIT, msg)),
+        }
+    }
+
+    fn validate_aggregate_sum(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        agg: &DerivedAggregate,
+        parent_num: &NumericInfo,
+        required_markings: &mut BTreeSet<String>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let DerivedAggregateOp::Sum { field, negate_when } = &agg.op else {
+            return;
+        };
+        let field = field.as_str();
+        if ancestry(&agg.from, &self.objects).iter().any(|def| {
+            self.derived_fields
+                .contains(&(def.name.clone(), field.to_owned()))
+        }) {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/op/field"),
+                codes::CORE_ADMIT,
+                "derivedSum cannot sum another derived aggregate".to_owned(),
+            ));
+        }
+        if let Some(child_prop) = find_property(&agg.from, field, &self.objects) {
+            if child_prop.computed.is_some() {
+                out.push(diag(
+                    report_artifact,
+                    format!("{path}/op/field"),
+                    codes::CORE_ADMIT,
+                    format!(
+                        "derivedSum field `{field}` on {} cannot be a computed property",
+                        agg.from.as_str()
+                    ),
+                ));
+            }
+            required_markings.extend(lineage_property_markings(
+                &agg.from,
+                field,
+                &self.objects,
+                &self.prop_types,
+            ));
+            self.validate_sum_numeric(report_artifact, path, agg, child_prop, parent_num, out);
+        } else {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/op/field"),
+                codes::CORE_ADMIT,
+                format!(
+                    "derivedSum field `{field}` does not exist on {}",
+                    agg.from.as_str()
+                ),
+            ));
+        }
+        if let Some(negate) = negate_when {
+            self.validate_aggregate_predicate(
+                report_artifact,
+                format!("{path}/op/negateWhen"),
+                negate,
+                &agg.from,
+                required_markings,
+                out,
+            );
+        }
+    }
+
+    fn validate_sum_numeric(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        agg: &DerivedAggregate,
+        child_prop: &Property,
+        parent_num: &NumericInfo,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let Some(child_num) = numeric_info(child_prop, &self.prop_types) else {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/op/field"),
+                codes::CORE_ADMIT,
+                "derivedSum field must be integer or decimal".to_owned(),
+            ));
+            return;
+        };
+        if child_num.nullable {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/op/field"),
+                codes::CORE_ADMIT,
+                "derivedSum field must be non-nullable".to_owned(),
+            ));
+        }
+        let additivity_ok = match &child_num.additivity {
+            PropertyAdditivity::Additive {} => true,
+            PropertyAdditivity::Undeclared {} => child_num.currency_source.is_none(),
+            PropertyAdditivity::SemiAdditive {}
+            | PropertyAdditivity::NonAdditive {}
+            | PropertyAdditivity::Ratio { .. } => false,
+        };
+        if !additivity_ok {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/op/field"),
+                codes::CORE_ADMIT,
+                "derivedSum requires an additive child property (currency-bearing decimals must declare additivity: additive)".to_owned(),
+            ));
+        }
+        if child_num.is_int != parent_num.is_int || child_num.scale != parent_num.scale {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/op/field"),
+                codes::CORE_ADMIT,
+                "derivedSum target property must match child field numeric kind and exact scale"
+                    .to_owned(),
+            ));
+        }
+        if child_num.unit != parent_num.unit
+            || child_num.per_unit != parent_num.per_unit
+            || child_num.has_unit_source
+            || parent_num.has_unit_source
+        {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/property"),
+                codes::CORE_ADMIT,
+                "derivedSum target and child properties must have matching static units and no dynamic unitSource".to_owned(),
+            ));
+        }
+        if !currency_paths_compatible(
+            agg,
+            child_num.currency_source.as_ref(),
+            parent_num.currency_source.as_ref(),
+        ) {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/property"),
+                codes::CORE_ADMIT,
+                "derivedSum over currency-bearing decimals requires matching currencySource on parent and child".to_owned(),
+            ));
+        }
+    }
+
+    fn check_reversals(&self, out: &mut Vec<Diagnostic>) {
+        for (artifact, spec) in &self.all_revs {
+            self.check_one_reversal(artifact, spec, out);
+        }
+    }
+
+    fn check_one_reversal(
+        &self,
+        artifact: &'a ArtifactEnvelope,
+        spec: &ReversalSpec,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let event_is_cand = self.candidate_objects.contains(&spec.event);
+        let event_descs = descendants(&spec.event, &self.objects);
         let chain_parent_descs = spec
             .chain
             .as_ref()
-            .map(|c| descendants(&c.parent, &objects))
-            .unwrap_or_default();
-        let touching_cand = if event_is_cand {
-            Some(*artifact)
+            .map_or_default(|c| descendants(&c.parent, &self.objects));
+        let Some(report_artifact) = (if event_is_cand {
+            Some(artifact)
         } else {
             event_descs
                 .iter()
                 .chain(chain_parent_descs.iter())
-                .find(|d| candidate_objects.contains(*d))
-                .and_then(|d| object_artifacts.get(d).copied())
-        };
-        let Some(report_artifact) = touching_cand else {
-            continue;
+                .find(|d| self.candidate_objects.contains(*d))
+                .and_then(|d| self.object_artifacts.get(d).copied())
+        }) else {
+            return;
         };
 
         let path = format!("{SLOT}/reversal");
@@ -1069,25 +1215,16 @@ pub(super) fn check_declared(
                 "reversal reversedProperty and isReversalProperty must be distinct".to_owned(),
             ));
         }
-        let event_marks = lineage_object_markings(&spec.event, &objects);
+        let event_marks = lineage_object_markings(&spec.event, &self.objects);
         for prop_id in [
             spec.reversed_property.as_str(),
             spec.is_reversal_property.as_str(),
         ] {
-            let valid = find_property(&spec.event, prop_id, &objects)
+            let valid = find_property(&spec.event, prop_id, &self.objects)
                 .is_some_and(|p| matches!(p.property_type, PropertyType::Boolean {}));
-            if !valid {
-                out.push(diag(
-                    report_artifact,
-                    path.clone(),
-                    codes::CORE_ADMIT,
-                    format!(
-                        "reversal property `{prop_id}` must be a boolean property on {}",
-                        spec.event.as_str()
-                    ),
-                ));
-            } else {
-                let prop_marks = property_markings(&spec.event, prop_id, &objects, &prop_types);
+            if valid {
+                let prop_marks =
+                    property_markings(&spec.event, prop_id, &self.objects, &self.prop_types);
                 let missing: Vec<String> = event_marks.difference(&prop_marks).cloned().collect();
                 if !missing.is_empty() {
                     out.push(diag(
@@ -1102,15 +1239,26 @@ pub(super) fn check_declared(
                         ),
                     ));
                 }
+            } else {
+                out.push(diag(
+                    report_artifact,
+                    path.clone(),
+                    codes::CORE_ADMIT,
+                    format!(
+                        "reversal property `{prop_id}` must be a boolean property on {}",
+                        spec.event.as_str()
+                    ),
+                ));
             }
         }
-        let valid_link =
-            find_link(&spec.event, spec.link.as_str(), &objects).is_some_and(|(target, card)| {
+        let valid_link = find_link(&spec.event, spec.link.as_str(), &self.objects).is_some_and(
+            |(target, card)| {
                 target == &spec.event
                     && card.to == Multiplicity::One
                     && card.from == Multiplicity::One
                     && !card.required
-            });
+            },
+        );
         if !valid_link {
             out.push(diag(
                 report_artifact,
@@ -1138,100 +1286,119 @@ pub(super) fn check_declared(
             )),
             (ReversalOrder::Any, None) => {}
             (ReversalOrder::LatestFirst, Some(chain)) => {
-                if !objects.contains_key(&chain.parent)
-                    || (event_is_cand && !candidate_objects.contains(&chain.parent))
-                {
-                    out.push(diag(
-                        report_artifact,
-                        format!("{path}/chain/parent"),
-                        codes::CORE_ADMIT,
-                        format!(
-                            "latest_first reversal parent {} must be declared in the same artifact set",
-                            chain.parent.as_str()
-                        ),
-                    ));
-                }
-                let ok_parent = find_link(&spec.event, chain.parent_link.as_str(), &objects)
-                    .is_some_and(|(t, c)| {
-                        is_a(t, &chain.parent, &objects) && c.to == Multiplicity::One
-                    });
-                if !ok_parent {
-                    out.push(diag(
-                        report_artifact,
-                        format!("{path}/chain/parentLink"),
-                        codes::CORE_ADMIT,
-                        "latest_first parentLink must target the parent (or a subtype) with to=one cardinality".to_owned(),
-                    ));
-                }
-                let ok_prev = find_link(&spec.event, chain.previous_link.as_str(), &objects)
-                    .is_some_and(|(t, c)| {
-                        t == &spec.event && c.to == Multiplicity::One && !c.required
-                    });
-                if !ok_prev {
-                    out.push(diag(
-                        report_artifact,
-                        format!("{path}/chain/previousLink"),
-                        codes::CORE_ADMIT,
-                        "latest_first previousLink must be an optional self-link with to=one cardinality".to_owned(),
-                    ));
-                }
-                let ok_latest = find_link(&chain.parent, chain.latest_link.as_str(), &objects)
-                    .is_some_and(|(t, c)| {
-                        t == &spec.event && c.to == Multiplicity::One && !c.required
-                    });
-                if !ok_latest {
-                    out.push(diag(
-                        report_artifact,
-                        format!("{path}/chain/latestLink"),
-                        codes::CORE_ADMIT,
-                        "latest_first latestLink on parent must be an optional link to the event with to=one cardinality".to_owned(),
-                    ));
-                }
-                let ok_rev =
-                    find_property(&chain.parent, chain.revision_property.as_str(), &objects)
-                        .is_some_and(|p| matches!(p.property_type, PropertyType::Integer { .. }));
-                if !ok_rev {
-                    out.push(diag(
-                        report_artifact,
-                        format!("{path}/chain/revisionProperty"),
-                        codes::CORE_ADMIT,
-                        "latest_first revisionProperty on parent must be an integer property"
-                            .to_owned(),
-                    ));
-                } else {
-                    let rev_marks = property_markings(
-                        &chain.parent,
-                        chain.revision_property.as_str(),
-                        &objects,
-                        &prop_types,
-                    );
-                    let missing: Vec<String> =
-                        event_marks.difference(&rev_marks).cloned().collect();
-                    if !missing.is_empty() {
-                        out.push(diag(
-                            report_artifact,
-                            format!("{path}/chain/revisionProperty"),
-                            codes::IFC_FLOW,
-                            format!(
-                                "reversal revision property {}.{} is missing event lineage markings: {}",
-                                chain.parent.as_str(),
-                                chain.revision_property.as_str(),
-                                missing.join(", ")
-                            ),
-                        ));
-                    }
-                }
+                self.check_reversal_chain(report_artifact, &path, spec, chain, &event_marks, out);
             }
         }
     }
 
-    for (idx, (artifact, payload)) in declared.iter().enumerate() {
-        if artifact.kind() != ArtifactKind::Entity {
-            continue;
+    fn check_reversal_chain(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        spec: &ReversalSpec,
+        chain: &ReversalChainSpec,
+        event_marks: &BTreeSet<String>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let event_is_cand = self.candidate_objects.contains(&spec.event);
+        if !self.objects.contains_key(&chain.parent)
+            || (event_is_cand && !self.candidate_objects.contains(&chain.parent))
+        {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/chain/parent"),
+                codes::CORE_ADMIT,
+                format!(
+                    "latest_first reversal parent {} must be declared in the same artifact set",
+                    chain.parent.as_str()
+                ),
+            ));
         }
-        let is_cand = idx >= candidate_start;
-        let ext = at(payload, EXT);
-        if let Some(rows_map) = at(ext, "/object/ownedRows").as_object() {
+        let ok_parent = find_link(&spec.event, chain.parent_link.as_str(), &self.objects)
+            .is_some_and(|(t, c)| {
+                is_a(t, &chain.parent, &self.objects) && c.to == Multiplicity::One
+            });
+        if !ok_parent {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/chain/parentLink"),
+                codes::CORE_ADMIT,
+                "latest_first parentLink must target the parent (or a subtype) with to=one cardinality".to_owned(),
+            ));
+        }
+        let ok_prev = find_link(&spec.event, chain.previous_link.as_str(), &self.objects)
+            .is_some_and(|(t, c)| t == &spec.event && c.to == Multiplicity::One && !c.required);
+        if !ok_prev {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/chain/previousLink"),
+                codes::CORE_ADMIT,
+                "latest_first previousLink must be an optional self-link with to=one cardinality"
+                    .to_owned(),
+            ));
+        }
+        let ok_latest = find_link(&chain.parent, chain.latest_link.as_str(), &self.objects)
+            .is_some_and(|(t, c)| t == &spec.event && c.to == Multiplicity::One && !c.required);
+        if !ok_latest {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/chain/latestLink"),
+                codes::CORE_ADMIT,
+                "latest_first latestLink on parent must be an optional link to the event with to=one cardinality".to_owned(),
+            ));
+        }
+        let rev_is_int = find_property(
+            &chain.parent,
+            chain.revision_property.as_str(),
+            &self.objects,
+        )
+        .is_some_and(|p| matches!(p.property_type, PropertyType::Integer { .. }));
+        if rev_is_int {
+            let rev_marks = property_markings(
+                &chain.parent,
+                chain.revision_property.as_str(),
+                &self.objects,
+                &self.prop_types,
+            );
+            let missing: Vec<String> = event_marks.difference(&rev_marks).cloned().collect();
+            if !missing.is_empty() {
+                out.push(diag(
+                    report_artifact,
+                    format!("{path}/chain/revisionProperty"),
+                    codes::IFC_FLOW,
+                    format!(
+                        "reversal revision property {}.{} is missing event lineage markings: {}",
+                        chain.parent.as_str(),
+                        chain.revision_property.as_str(),
+                        missing.join(", ")
+                    ),
+                ));
+            }
+        } else {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/chain/revisionProperty"),
+                codes::CORE_ADMIT,
+                "latest_first revisionProperty on parent must be an integer property".to_owned(),
+            ));
+        }
+    }
+
+    fn check_owned_rows(
+        &self,
+        declared: &[(&'a ArtifactEnvelope, Value)],
+        candidate_start: usize,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        for (idx, (artifact, payload)) in declared.iter().enumerate() {
+            if artifact.kind() != ArtifactKind::Entity {
+                continue;
+            }
+            let is_cand = idx >= candidate_start;
+            let ext = at(payload, EXT);
+            let Some(rows_map) = at(ext, "/object/ownedRows").as_object() else {
+                continue;
+            };
             for (coll, row_spec) in rows_map {
                 let Some(child_name) = row_spec
                     .get("childType")
@@ -1241,13 +1408,13 @@ pub(super) fn check_declared(
                     continue;
                 };
                 let child_ty = ObjectTypeName(child_name.to_owned());
-                if kernel_active_types.contains(&child_ty)
-                    && (is_cand || candidate_objects.contains(&child_ty))
+                if self.kernel_active_types.contains(&child_ty)
+                    && (is_cand || self.candidate_objects.contains(&child_ty))
                 {
                     let report_artifact = if is_cand {
                         *artifact
                     } else {
-                        object_artifacts
+                        self.object_artifacts
                             .get(&child_ty)
                             .copied()
                             .unwrap_or(*artifact)
@@ -1266,51 +1433,75 @@ pub(super) fn check_declared(
         }
     }
 
-    let rev_by_event: BTreeMap<ObjectTypeName, &ReversalSpec> =
-        all_revs.iter().map(|(_, s)| (s.event.clone(), s)).collect();
+    fn check_actions(
+        &self,
+        declared: &[(&'a ArtifactEnvelope, Value)],
+        candidate_start: usize,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let rev_by_event: BTreeMap<ObjectTypeName, &ReversalSpec> = self
+            .all_revs
+            .iter()
+            .map(|(_, s)| (s.event.clone(), s))
+            .collect();
+        for (idx, (artifact, payload)) in declared.iter().enumerate() {
+            if artifact.kind() != ArtifactKind::Action {
+                continue;
+            }
+            let action = at(payload, &format!("{EXT}/action"));
+            if action.is_null() {
+                continue;
+            }
+            let Ok(contract) =
+                serde_json::from_value::<ActionContractV2>(at(action, "/contract").clone())
+            else {
+                continue;
+            };
+            self.check_one_action(
+                artifact,
+                action,
+                &contract,
+                idx >= candidate_start,
+                &rev_by_event,
+                out,
+            );
+        }
+    }
 
-    for (idx, (artifact, payload)) in declared.iter().enumerate() {
-        if artifact.kind() != ArtifactKind::Action {
-            continue;
-        }
-        let is_cand = idx >= candidate_start;
-        let action = at(payload, &format!("{EXT}/action"));
-        if action.is_null() {
-            continue;
-        }
-        let Ok(contract) =
-            serde_json::from_value::<ActionContractV2>(at(action, "/contract").clone())
-        else {
-            continue;
-        };
+    fn check_one_action(
+        &self,
+        artifact: &ArtifactEnvelope,
+        action: &Value,
+        contract: &ActionContractV2,
+        is_cand: bool,
+        rev_by_event: &BTreeMap<ObjectTypeName, &ReversalSpec>,
+        out: &mut Vec<Diagnostic>,
+    ) {
         let bindings: BTreeMap<&str, (&ObjectTypeName, BindingMode)> = contract
             .bindings
             .iter()
             .map(|b| (b.name.as_str(), (&b.object_type, b.mode)))
             .collect();
-
         let touches_kernel_type = contract
             .bindings
             .iter()
-            .any(|b| kernel_active_types.contains(&b.object_type))
+            .any(|b| self.kernel_active_types.contains(&b.object_type))
             || !at(action, "/reverses").is_null();
-
         let touches_candidate_kernel = contract.bindings.iter().any(|b| {
-            kernel_active_types.contains(&b.object_type)
-                && candidate_objects.contains(&b.object_type)
+            self.kernel_active_types.contains(&b.object_type)
+                && self.candidate_objects.contains(&b.object_type)
         }) || array(at(action, "/ownedRows")).iter().any(|owned| {
             owned
                 .get("childType")
                 .and_then(Value::as_str)
                 .is_some_and(|c| {
                     let ty = ObjectTypeName(c.to_owned());
-                    kernel_active_types.contains(&ty) && candidate_objects.contains(&ty)
+                    self.kernel_active_types.contains(&ty) && self.candidate_objects.contains(&ty)
                 })
         });
         if !is_cand && !touches_candidate_kernel {
-            continue;
+            return;
         }
-
         if touches_kernel_type {
             if !array(at(action, "/confidentialOutcome")).is_empty() {
                 out.push(diag(
@@ -1322,8 +1513,8 @@ pub(super) fn check_declared(
             }
             let db = at(action, "/decisionBasis");
             let is_count_basis = !db.is_null()
-                && serde_json::from_value::<norn_ir::v2::decision::DecisionBasis>(db.clone())
-                    .is_ok_and(|basis| basis.is_count());
+                && serde_json::from_value::<DecisionBasis>(db.clone())
+                    .is_ok_and(DecisionBasis::is_count);
             if is_count_basis {
                 out.push(diag(
                     artifact,
@@ -1333,29 +1524,25 @@ pub(super) fn check_declared(
                 ));
             }
         }
+        self.check_action_sealed_writes(artifact, action, contract, &bindings, out);
+        self.check_action_reverses(artifact, action, contract, &bindings, rev_by_event, out);
+    }
 
-        let is_sealed_field = |ty: &ObjectTypeName, prop: &str| {
-            ancestry(ty, &objects)
-                .iter()
-                .any(|def| sealed_fields.contains(&(def.name.clone(), prop.to_owned())))
-        };
-        let is_sealed_link = |ty: &ObjectTypeName, link: &str| {
-            ancestry(ty, &objects)
-                .iter()
-                .any(|def| sealed_links.contains(&(def.name.clone(), link.to_owned())))
-        };
-
+    fn check_action_sealed_writes(
+        &self,
+        artifact: &ArtifactEnvelope,
+        action: &Value,
+        contract: &ActionContractV2,
+        bindings: &BTreeMap<&str, (&ObjectTypeName, BindingMode)>,
+        out: &mut Vec<Diagnostic>,
+    ) {
         for (w_idx, write) in array(at(action, "/writes")).iter().enumerate() {
-            let Some(binding) = write.get("binding").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(prop) = write.get("property").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some((ty, _)) = bindings.get(binding) else {
-                continue;
-            };
-            if is_sealed_field(ty, prop) {
+            if let (Some(binding), Some(prop)) = (
+                write.get("binding").and_then(Value::as_str),
+                write.get("property").and_then(Value::as_str),
+            ) && let Some((ty, _)) = bindings.get(binding)
+                && self.is_sealed_field(ty, prop)
+            {
                 out.push(diag(
                     artifact,
                     format!("{SLOT}/action/writes/{w_idx}"),
@@ -1367,22 +1554,15 @@ pub(super) fn check_declared(
                 ));
             }
         }
-
         for (l_idx, lw) in array(at(action, "/linkWrites")).iter().enumerate() {
-            let Some(binding) = lw
-                .get("alias")
-                .or_else(|| lw.get("binding"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            let Some(link) = lw.get("link").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some((ty, _)) = bindings.get(binding) else {
-                continue;
-            };
-            if is_sealed_link(ty, link) {
+            if let (Some(binding), Some(link)) = (
+                lw.get("alias")
+                    .or_else(|| lw.get("binding"))
+                    .and_then(Value::as_str),
+                lw.get("link").and_then(Value::as_str),
+            ) && let Some((ty, _)) = bindings.get(binding)
+                && self.is_sealed_link(ty, link)
+            {
                 out.push(diag(
                     artifact,
                     format!("{SLOT}/action/linkWrites/{l_idx}"),
@@ -1394,11 +1574,22 @@ pub(super) fn check_declared(
                 ));
             }
         }
+        self.check_action_receipt_and_transfers(artifact, action, contract, bindings, out);
+    }
 
+    fn check_action_receipt_and_transfers(
+        &self,
+        artifact: &ArtifactEnvelope,
+        action: &Value,
+        contract: &ActionContractV2,
+        bindings: &BTreeMap<&str, (&ObjectTypeName, BindingMode)>,
+        out: &mut Vec<Diagnostic>,
+    ) {
         let receipt = at(action, "/acceptReceipt");
         if !receipt.is_null() {
-            let binding_name = receipt.get("binding").and_then(Value::as_str);
-            let target_ty = binding_name
+            let target_ty = receipt
+                .get("binding")
+                .and_then(Value::as_str)
                 .and_then(|name| bindings.get(name).map(|(ty, _)| *ty))
                 .or_else(|| {
                     contract
@@ -1415,7 +1606,7 @@ pub(super) fn check_declared(
                 });
             if let Some(ty) = target_ty {
                 if let Some(digest_prop) = receipt.get("digestProperty").and_then(Value::as_str)
-                    && is_sealed_field(ty, digest_prop)
+                    && self.is_sealed_field(ty, digest_prop)
                 {
                     out.push(diag(
                         artifact,
@@ -1430,7 +1621,7 @@ pub(super) fn check_declared(
                 if let Some(res_map) = receipt.get("resultBindings").and_then(Value::as_object) {
                     for prop_val in res_map.values() {
                         if let Some(prop) = prop_val.as_str()
-                            && is_sealed_field(ty, prop)
+                            && self.is_sealed_field(ty, prop)
                         {
                             out.push(diag(
                                 artifact,
@@ -1446,22 +1637,18 @@ pub(super) fn check_declared(
                 }
             }
         }
-
         for (t_idx, transfer) in array(at(action, "/transfers")).iter().enumerate() {
             let ledger_prop = transfer
                 .get("ledger")
                 .and_then(Value::as_str)
-                .and_then(|id| ledgers.get(id));
+                .and_then(|id| self.ledgers.get(id));
             let explicit_prop = transfer.get("property").and_then(Value::as_str);
             for side in ["from", "to"] {
-                let Some(b_name) = transfer.get(side).and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some((ty, _)) = bindings.get(b_name) else {
-                    continue;
-                };
-                if let Some(prop) = explicit_prop.or_else(|| ledger_prop.map(|(_, p)| p.as_str()))
-                    && is_sealed_field(ty, prop)
+                if let Some(b_name) = transfer.get(side).and_then(Value::as_str)
+                    && let Some((ty, _)) = bindings.get(b_name)
+                    && let Some(prop) =
+                        explicit_prop.or_else(|| ledger_prop.map(|(_, p)| p.as_str()))
+                    && self.is_sealed_field(ty, prop)
                 {
                     out.push(diag(
                         artifact,
@@ -1475,11 +1662,10 @@ pub(super) fn check_declared(
                 }
             }
         }
-
         for (r_idx, owned) in array(at(action, "/ownedRows")).iter().enumerate() {
             if let Some(child_name) = owned.get("childType").and_then(Value::as_str) {
                 let child_ty = ObjectTypeName(child_name.to_owned());
-                if kernel_active_types.contains(&child_ty) {
+                if self.kernel_active_types.contains(&child_ty) {
                     out.push(diag(
                         artifact,
                         format!("{SLOT}/action/ownedRows/{r_idx}"),
@@ -1492,82 +1678,117 @@ pub(super) fn check_declared(
                 }
             }
         }
+    }
 
+    fn check_action_reverses(
+        &self,
+        artifact: &ArtifactEnvelope,
+        action: &Value,
+        contract: &ActionContractV2,
+        bindings: &BTreeMap<&str, (&ObjectTypeName, BindingMode)>,
+        rev_by_event: &BTreeMap<ObjectTypeName, &ReversalSpec>,
+        out: &mut Vec<Diagnostic>,
+    ) {
         let reverses_val = at(action, "/reverses");
-        if !reverses_val.is_null() {
-            match serde_json::from_value::<ActionReversal>(reverses_val.clone()) {
-                Err(err) => out.push(diag(
+        if reverses_val.is_null() {
+            return;
+        }
+        let rev = match serde_json::from_value::<ActionReversal>(reverses_val.clone()) {
+            Ok(rev) => rev,
+            Err(err) => {
+                out.push(diag(
                     artifact,
                     format!("{SLOT}/action/reverses"),
                     codes::CORE_ADMIT,
                     format!("invalid action reverses declaration: {err}"),
-                )),
-                Ok(rev) => {
-                    let target = bindings.get(rev.target.as_str());
-                    let produced = bindings.get(rev.produced.as_str());
-                    match (target, produced) {
-                        (
-                            Some((t_ty, BindingMode::Pin)),
-                            Some((p_ty, BindingMode::Produce)),
-                        ) => {
-                            let target_spec = ancestry(t_ty, &objects)
-                                .into_iter()
-                                .find_map(|def| rev_by_event.get(&def.name).copied());
-                            match target_spec {
-                                None => out.push(diag(
-                                    artifact,
-                                    format!("{SLOT}/action/reverses/target"),
-                                    codes::CORE_ADMIT,
-                                    format!(
-                                        "reverses target binding `{}` has type {} which does not declare reversible",
-                                        rev.target,
-                                        t_ty.as_str()
-                                    ),
-                                )),
-                                Some(spec) => {
-                                    if !is_a(p_ty, &spec.event, &objects) {
-                                        out.push(diag(
-                                            artifact,
-                                            format!("{SLOT}/action/reverses/produced"),
-                                            codes::CORE_ADMIT,
-                                            format!(
-                                                "reverses produced binding `{}` must be a {}",
-                                                rev.produced,
-                                                spec.event.as_str()
-                                            ),
-                                        ));
-                                    }
-                                    if let Some(chain) = &spec.chain {
-                                        let has_parent_binding = contract
-                                            .bindings
-                                            .iter()
-                                            .any(|b| is_a(&b.object_type, &chain.parent, &objects));
-                                        if !has_parent_binding {
-                                            out.push(diag(
-                                                artifact,
-                                                format!("{SLOT}/action/reverses"),
-                                                codes::CORE_ADMIT,
-                                                format!(
-                                                    "latest_first reversal action must bind parent {}",
-                                                    chain.parent.as_str()
-                                                ),
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        _ => out.push(diag(
-                            artifact,
-                            format!("{SLOT}/action/reverses"),
-                            codes::CORE_ADMIT,
-                            "action reverses must name a pinned target binding and a produced binding".to_owned(),
-                        )),
-                    }
-                }
+                ));
+                return;
             }
+        };
+        let target = bindings.get(rev.target.as_str());
+        let produced = bindings.get(rev.produced.as_str());
+        let (Some((t_ty, BindingMode::Pin)), Some((p_ty, BindingMode::Produce))) =
+            (target, produced)
+        else {
+            out.push(diag(
+                artifact,
+                format!("{SLOT}/action/reverses"),
+                codes::CORE_ADMIT,
+                "action reverses must name a pinned target binding and a produced binding"
+                    .to_owned(),
+            ));
+            return;
+        };
+        let Some(spec) = ancestry(t_ty, &self.objects)
+            .into_iter()
+            .find_map(|def| rev_by_event.get(&def.name).copied())
+        else {
+            out.push(diag(
+                artifact,
+                format!("{SLOT}/action/reverses/target"),
+                codes::CORE_ADMIT,
+                format!(
+                    "reverses target binding `{}` has type {} which does not declare reversible",
+                    rev.target,
+                    t_ty.as_str()
+                ),
+            ));
+            return;
+        };
+        if !is_a(p_ty, &spec.event, &self.objects) {
+            out.push(diag(
+                artifact,
+                format!("{SLOT}/action/reverses/produced"),
+                codes::CORE_ADMIT,
+                format!(
+                    "reverses produced binding `{}` must be a {}",
+                    rev.produced,
+                    spec.event.as_str()
+                ),
+            ));
+        }
+        if let Some(chain) = &spec.chain
+            && !contract
+                .bindings
+                .iter()
+                .any(|b| is_a(&b.object_type, &chain.parent, &self.objects))
+        {
+            out.push(diag(
+                artifact,
+                format!("{SLOT}/action/reverses"),
+                codes::CORE_ADMIT,
+                format!(
+                    "latest_first reversal action must bind parent {}",
+                    chain.parent.as_str()
+                ),
+            ));
         }
     }
+}
 
+pub(super) fn check_with_candidates(
+    candidates: &[(&ArtifactEnvelope, Value)],
+    base: &[ArtifactEnvelope],
+) -> Vec<Diagnostic> {
+    let mut declared: Vec<(&ArtifactEnvelope, Value)> =
+        Vec::with_capacity(base.len().saturating_add(candidates.len()));
+    for artifact in base {
+        declared.push((artifact, payload_json(artifact)));
+    }
+    let candidate_start = declared.len();
+    declared.extend(candidates.iter().map(|(a, p)| (*a, p.clone())));
+    check_declared(&declared, candidate_start)
+}
+
+pub(super) fn check_declared(
+    declared: &[(&ArtifactEnvelope, Value)],
+    candidate_start: usize,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let index = CheckIndex::build(declared, candidate_start, &mut out);
+    index.check_aggregates(&mut out);
+    index.check_reversals(&mut out);
+    index.check_owned_rows(declared, candidate_start, &mut out);
+    index.check_actions(declared, candidate_start, &mut out);
     out
 }

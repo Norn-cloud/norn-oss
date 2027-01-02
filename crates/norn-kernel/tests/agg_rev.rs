@@ -284,13 +284,12 @@ fn run_aggregate_transition_seed(seed: u64) -> Res {
         let new_negate = next().rem_euclid(2) == 0;
         let delete_existing = children.contains_key(&slot) && next().rem_euclid(4) == 0;
 
-        let (id, old) = match children.get(&slot) {
-            Some((existing_id, model)) => (existing_id.clone(), Some(*model)),
-            None => {
-                let fresh = format!("c{next_id}");
-                next_id = next_id.saturating_add(1);
-                (fresh, None)
-            }
+        let (id, old) = if let Some((existing_id, model)) = children.get(&slot) {
+            (existing_id.clone(), Some(*model))
+        } else {
+            let fresh = format!("c{next_id}");
+            next_id = next_id.saturating_add(1);
+            (fresh, None)
         };
         let sub = old.map_or_else(|| next().rem_euclid(2) == 0, |c| c.sub);
 
@@ -307,7 +306,7 @@ fn run_aggregate_transition_seed(seed: u64) -> Res {
             );
         }
         if !delete_existing {
-            let next_c = if new_active { 1 } else { 0 };
+            let next_c = i64::from(new_active);
             let next_t = if !new_active {
                 0
             } else if new_negate {

@@ -300,13 +300,13 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
     ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
         ownership_guard::check(self.commit, *model, view, self.owned_rows.as_deref())?;
         let versions = check_commit(self.commit, *model, view)?;
-        let _agg = aggregate_guard::check(self.commit, *model, view)?;
-        let _rev = reversal_guard::check(self.commit, *model, view)?;
+        let agg = aggregate_guard::check(self.commit, *model, view)?;
+        let rev = reversal_guard::check(self.commit, *model, view)?;
         Ok(Checked {
             commit: self.commit,
             versions,
-            _agg,
-            _rev,
+            _agg: agg,
+            _rev: rev,
         })
     }
 }

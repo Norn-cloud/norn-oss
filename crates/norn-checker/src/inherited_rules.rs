@@ -286,18 +286,7 @@ impl RuleContracts {
                 let interfaces = member(declared, "implements").cloned();
                 stated.extend(interfaces.map(|value| (name.clone(), value)));
             }
-            if let Some(rev) = member(form, "reversal")
-                && let Ok(spec) = rev.decode::<norn_ir::v2::ReversalSpec>()
-            {
-                self.sealed_links
-                    .insert((spec.event.clone(), spec.link.as_str().to_owned()));
-                if let Some(chain) = spec.chain {
-                    self.sealed_links
-                        .insert((spec.event, chain.previous_link.as_str().to_owned()));
-                    self.sealed_links
-                        .insert((chain.parent, chain.latest_link.as_str().to_owned()));
-                }
-            }
+            self.record_reversal_sealed_links(form);
         }
         let links = member(object, "links").map_or_else(|| Some(Vec::new()), stated_links);
         let held = self
@@ -324,6 +313,21 @@ impl RuleContracts {
         }
         if let Some(parent) = extends {
             self.parents.insert(name, parent);
+        }
+    }
+
+    fn record_reversal_sealed_links(&mut self, form: &JsonValue) {
+        if let Some(rev) = member(form, "reversal")
+            && let Ok(spec) = rev.decode::<norn_ir::v2::ReversalSpec>()
+        {
+            self.sealed_links
+                .insert((spec.event.clone(), spec.link.as_str().to_owned()));
+            if let Some(chain) = spec.chain {
+                self.sealed_links
+                    .insert((spec.event, chain.previous_link.as_str().to_owned()));
+                self.sealed_links
+                    .insert((chain.parent, chain.latest_link.as_str().to_owned()));
+            }
         }
     }
 

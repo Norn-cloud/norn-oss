@@ -243,12 +243,12 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
         let pre_version = view
             .version(src_canon.as_fact_key())
             .map_err(CommitError::Host)?;
-        let src_type = if pre_version != FactVersion::ABSENT {
+        let src_type = if pre_version == FactVersion::ABSENT {
+            link.key.source.object_type.clone()
+        } else {
             view.concrete(src_canon.as_fact_key())
                 .map_err(CommitError::Host)?
                 .unwrap_or_else(|| link.key.source.object_type.clone())
-        } else {
-            link.key.source.object_type.clone()
         };
         if !model.catalog.reversals_for_event(&src_type).is_empty() {
             touched_events
@@ -504,21 +504,27 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 event_id,
                 spec_id,
                 is_latest_first,
-                existed_before,
-                exists_after,
-                before_reversed,
-                after_reversed,
-                before_is_reversal,
-                after_is_reversal,
                 payload_changed,
+                before: reversal_core::EventStateFlags {
+                    existed: existed_before,
+                    reversed: before_reversed,
+                    is_reversal: before_is_reversal,
+                },
+                after: reversal_core::EventStateFlags {
+                    existed: exists_after,
+                    reversed: after_reversed,
+                    is_reversal: after_is_reversal,
+                },
+                target_before: reversal_core::TargetStateFlags {
+                    reversed: target_before_reversed,
+                    is_reversal: target_before_is_reversal,
+                },
                 before_reverses_target,
                 after_reverses_target,
                 before_parent,
                 after_parent,
                 before_prev,
                 after_prev,
-                target_before_reversed,
-                target_before_is_reversal,
                 target_before_parent,
                 target_before_prev,
             });

@@ -1463,6 +1463,30 @@ fn format_currency(currency: &CurrencyKey) -> String {
     }
 }
 
+fn record_conservation_violation(
+    first_violation: &mut Option<Violation>,
+    findings: &mut Vec<ConservationFinding>,
+    artifact_id: &str,
+    action_id: String,
+    kind: (&'static str, &'static str),
+    detail: String,
+    assignment: BTreeMap<String, String>,
+) {
+    if first_violation.is_none() {
+        *first_violation = Some(Violation {
+            action: action_id.clone(),
+            assignment,
+        });
+    }
+    findings.push(ConservationFinding {
+        artifact_id: artifact_id.to_owned(),
+        action_id,
+        code: kind.0,
+        detail,
+        pointer: kind.1.to_owned(),
+    });
+}
+
 pub(crate) fn inspect_assembly(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -1503,22 +1527,21 @@ pub(crate) fn inspect_assembly(
                         "{action_id}: signed effects for event `{}` in currency {currency} do not balance to zero",
                         partition.event_binding
                     );
-                    if first_violation.is_none() {
-                        first_violation = Some(Violation {
-                            action: action_id.clone(),
-                            assignment: BTreeMap::from([
-                                ("event".to_owned(), partition.event_binding),
-                                ("currency".to_owned(), currency),
-                            ]),
-                        });
-                    }
-                    findings.push(ConservationFinding {
-                        artifact_id: artifact.artifact_id.clone(),
+                    record_conservation_violation(
+                        &mut first_violation,
+                        &mut findings,
+                        &artifact.artifact_id,
                         action_id,
-                        code: UNBALANCED_CODE,
+                        (
+                            UNBALANCED_CODE,
+                            "/payload/extensions/norn.v2~11.0.0/action/writes",
+                        ),
                         detail,
-                        pointer: "/payload/extensions/norn.v2~11.0.0/action/writes".to_owned(),
-                    });
+                        BTreeMap::from([
+                            ("event".to_owned(), partition.event_binding),
+                            ("currency".to_owned(), currency),
+                        ]),
+                    );
                 }
                 ActionEval::Aliased {
                     left_binding,
@@ -1527,23 +1550,21 @@ pub(crate) fn inspect_assembly(
                     let detail = format!(
                         "{action_id}: effect bindings `{left_binding}` and `{right_binding}` may alias the same row"
                     );
-                    if first_violation.is_none() {
-                        first_violation = Some(Violation {
-                            action: action_id.clone(),
-                            assignment: BTreeMap::from([
-                                ("left".to_owned(), left_binding),
-                                ("right".to_owned(), right_binding),
-                            ]),
-                        });
-                    }
-                    findings.push(ConservationFinding {
-                        artifact_id: artifact.artifact_id.clone(),
+                    record_conservation_violation(
+                        &mut first_violation,
+                        &mut findings,
+                        &artifact.artifact_id,
                         action_id,
-                        code: KEY_ALIAS_CODE,
+                        (
+                            KEY_ALIAS_CODE,
+                            "/payload/extensions/norn.v2~11.0.0/action/contract/bindings",
+                        ),
                         detail,
-                        pointer: "/payload/extensions/norn.v2~11.0.0/action/contract/bindings"
-                            .to_owned(),
-                    });
+                        BTreeMap::from([
+                            ("left".to_owned(), left_binding),
+                            ("right".to_owned(), right_binding),
+                        ]),
+                    );
                 }
                 ActionEval::Unknown => {
                     saw_unknown = true;

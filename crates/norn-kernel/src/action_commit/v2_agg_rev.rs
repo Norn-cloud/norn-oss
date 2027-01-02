@@ -1109,9 +1109,7 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
             } else {
                 None
             };
-            let after_parent = if !exists_after {
-                None
-            } else {
+            let after_parent = if exists_after {
                 let mut cur = before_parent.clone();
                 for lw in link_writes.iter() {
                     if model.canonical_key(&lw.key.source) == child_canon
@@ -1132,6 +1130,8 @@ pub(super) fn stage_derived_aggregates<H: CellHost + ?Sized>(
                     }
                 }
                 cur
+            } else {
+                None
             };
 
             let before_val = if before_parent.is_some()

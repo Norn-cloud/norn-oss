@@ -556,8 +556,7 @@ impl Session {
                     CompileError::new(
                         "NORN-V2-REVERSAL",
                         format!(
-                            "latest_first reversal parent {} must be a Norn.object declared in this module",
-                            parent_name
+                            "latest_first reversal parent {parent_name} must be a Norn.object declared in this module"
                         ),
                         pending.node,
                     )

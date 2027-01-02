@@ -6,25 +6,35 @@ use vstd::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct EventStateFlags {
+    pub(crate) existed: bool,
+    pub(crate) reversed: bool,
+    pub(crate) is_reversal: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct TargetStateFlags {
+    pub(crate) reversed: bool,
+    pub(crate) is_reversal: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct EventReversalOp {
     pub(crate) event_id: u64,
     pub(crate) spec_id: u64,
     pub(crate) is_latest_first: bool,
-    pub(crate) existed_before: bool,
-    pub(crate) exists_after: bool,
-    pub(crate) before_reversed: bool,
-    pub(crate) after_reversed: bool,
-    pub(crate) before_is_reversal: bool,
-    pub(crate) after_is_reversal: bool,
     pub(crate) payload_changed: bool,
+    pub(crate) before: EventStateFlags,
+    pub(crate) after: EventStateFlags,
+    pub(crate) target_before: TargetStateFlags,
     pub(crate) before_reverses_target: u64,
     pub(crate) after_reverses_target: u64,
     pub(crate) before_parent: u64,
     pub(crate) after_parent: u64,
     pub(crate) before_prev: u64,
     pub(crate) after_prev: u64,
-    pub(crate) target_before_reversed: bool,
-    pub(crate) target_before_is_reversal: bool,
     pub(crate) target_before_parent: u64,
     pub(crate) target_before_prev: u64,
 }
@@ -73,9 +83,9 @@ pub(crate) enum ReversalViolation {
 #[cfg(verus_keep_ghost)]
 verus! {
     spec fn is_created_reversal_for(op: EventReversalOp, target_id: u64, spec_id: u64) -> bool {
-        !op.existed_before
-            && op.exists_after
-            && op.after_is_reversal
+        !op.before.existed
+            && op.after.existed
+            && op.after.is_reversal
             && op.spec_id == spec_id
             && op.after_reverses_target == target_id
     }
@@ -139,18 +149,18 @@ verus! {
 
     spec fn is_chain_pop_on(op: EventReversalOp, parent_id: u64, spec_id: u64) -> bool {
         op.is_latest_first
-            && !op.existed_before
-            && op.exists_after
-            && op.after_is_reversal
+            && !op.before.existed
+            && op.after.existed
+            && op.after.is_reversal
             && op.spec_id == spec_id
             && op.after_parent == parent_id
     }
 
     spec fn is_chain_push_on(op: EventReversalOp, parent_id: u64, spec_id: u64) -> bool {
         op.is_latest_first
-            && !op.existed_before
-            && op.exists_after
-            && !op.after_is_reversal
+            && !op.before.existed
+            && op.after.existed
+            && !op.after.is_reversal
             && op.spec_id == spec_id
             && op.after_parent == parent_id
     }
@@ -295,14 +305,31 @@ verus! {
     spec fn event_op_valid(op: EventReversalOp, ops: Seq<EventReversalOp>) -> bool {
         op.event_id != 0u64
             && op.spec_id != 0u64
-            && op.exists_after
-            && if !op.existed_before {
-                !op.after_reversed
-                    && if op.after_is_reversal {
+            && op.after.existed
+            && if op.before.existed {
+                op.after.is_reversal == op.before.is_reversal
+                    && op.after_reverses_target == op.before_reverses_target
+                    && (!op.is_latest_first
+                        || (op.after_parent == op.before_parent && op.after_prev == op.before_prev))
+                    && (!op.before.reversed || op.after.reversed)
+                    && !(op.before.is_reversal && op.after.reversed)
+                    && (!(op.before.reversed || op.before.is_reversal || op.after.reversed)
+                        || !op.payload_changed)
+                    && (!(!op.before.reversed && op.after.reversed)
+                        || (!op.before.is_reversal
+                            && count_created_reversals_spec(
+                                ops,
+                                op.event_id,
+                                op.spec_id,
+                                ops.len(),
+                            ) == 1nat))
+            } else {
+                !op.after.reversed
+                    && if op.after.is_reversal {
                         op.after_reverses_target != 0u64
                             && op.after_reverses_target != op.event_id
-                            && !op.target_before_reversed
-                            && !op.target_before_is_reversal
+                            && !op.target_before.reversed
+                            && !op.target_before.is_reversal
                             && count_created_reversals_spec(
                                 ops,
                                 op.after_reverses_target,
@@ -311,10 +338,10 @@ verus! {
                             ) == 1nat
                             && (exists|t: EventReversalOp|
                                 has_event_op_with(ops, op.after_reverses_target, op.spec_id, t)
-                                    && t.existed_before
-                                    && t.exists_after
-                                    && !t.before_reversed
-                                    && t.after_reversed)
+                                    && t.before.existed
+                                    && t.after.existed
+                                    && !t.before.reversed
+                                    && t.after.reversed)
                             && (!op.is_latest_first
                                 || (op.after_prev == 0u64
                                     && op.after_parent != 0u64
@@ -323,23 +350,6 @@ verus! {
                         op.after_reverses_target == 0u64
                             && (!op.is_latest_first || op.after_parent != 0u64)
                     }
-            } else {
-                op.after_is_reversal == op.before_is_reversal
-                    && op.after_reverses_target == op.before_reverses_target
-                    && (!op.is_latest_first
-                        || (op.after_parent == op.before_parent && op.after_prev == op.before_prev))
-                    && (!op.before_reversed || op.after_reversed)
-                    && !(op.before_is_reversal && op.after_reversed)
-                    && (!(op.before_reversed || op.before_is_reversal || op.after_reversed)
-                        || !op.payload_changed)
-                    && (!(!op.before_reversed && op.after_reversed)
-                        || (!op.before_is_reversal
-                            && count_created_reversals_spec(
-                                ops,
-                                op.event_id,
-                                op.spec_id,
-                                ops.len(),
-                            ) == 1nat))
             }
     }
 
@@ -354,8 +364,8 @@ verus! {
             && (forall|i: int|
                 0 <= i < event_ops.len()
                     && event_ops[i].is_latest_first
-                    && !event_ops[i].existed_before
-                    && event_ops[i].exists_after
+                    && !event_ops[i].before.existed
+                    && event_ops[i].after.existed
                     ==> has_parent_op_spec(parent_ops, event_ops[i].after_parent, event_ops[i].spec_id))
     }
 
@@ -368,10 +378,10 @@ verus! {
             reversal_commit_sound(ops, parent_ops),
             0 <= i < ops.len(),
         ensures
-            ops[i].exists_after,
-            ops[i].existed_before && ops[i].before_reversed ==> ops[i].after_reversed && !ops[i].payload_changed,
-            ops[i].existed_before && ops[i].before_is_reversal ==> ops[i].after_is_reversal && !ops[i].after_reversed && !ops[i].payload_changed,
-            !ops[i].existed_before && ops[i].after_is_reversal ==> !ops[i].target_before_reversed && !ops[i].target_before_is_reversal,
+            ops[i].after.existed,
+            ops[i].before.existed && ops[i].before.reversed ==> ops[i].after.reversed && !ops[i].payload_changed,
+            ops[i].before.existed && ops[i].before.is_reversal ==> ops[i].after.is_reversal && !ops[i].after.reversed && !ops[i].payload_changed,
+            !ops[i].before.existed && ops[i].after.is_reversal ==> !ops[i].target_before.reversed && !ops[i].target_before.is_reversal,
     {
         assert(event_op_valid(ops[i], ops));
     }
@@ -404,21 +414,27 @@ verus! {
             event_id: 10u64,
             spec_id: 1u64,
             is_latest_first: true,
-            existed_before: true,
-            exists_after: true,
-            before_reversed: false,
-            after_reversed: true,
-            before_is_reversal: false,
-            after_is_reversal: false,
             payload_changed: false,
+            before: EventStateFlags {
+                existed: true,
+                reversed: false,
+                is_reversal: false,
+            },
+            after: EventStateFlags {
+                existed: true,
+                reversed: true,
+                is_reversal: false,
+            },
+            target_before: TargetStateFlags {
+                reversed: false,
+                is_reversal: false,
+            },
             before_reverses_target: 0u64,
             after_reverses_target: 0u64,
             before_parent: 1u64,
             after_parent: 1u64,
             before_prev: 0u64,
             after_prev: 0u64,
-            target_before_reversed: false,
-            target_before_is_reversal: false,
             target_before_parent: 0u64,
             target_before_prev: 0u64,
         };
@@ -426,21 +442,27 @@ verus! {
             event_id: 11u64,
             spec_id: 1u64,
             is_latest_first: true,
-            existed_before: false,
-            exists_after: true,
-            before_reversed: false,
-            after_reversed: false,
-            before_is_reversal: false,
-            after_is_reversal: true,
             payload_changed: false,
+            before: EventStateFlags {
+                existed: false,
+                reversed: false,
+                is_reversal: false,
+            },
+            after: EventStateFlags {
+                existed: true,
+                reversed: false,
+                is_reversal: true,
+            },
+            target_before: TargetStateFlags {
+                reversed: false,
+                is_reversal: false,
+            },
             before_reverses_target: 0u64,
             after_reverses_target: 10u64,
             before_parent: 0u64,
             after_parent: 1u64,
             before_prev: 0u64,
             after_prev: 0u64,
-            target_before_reversed: false,
-            target_before_is_reversal: false,
             target_before_parent: 1u64,
             target_before_prev: 0u64,
         };
@@ -531,9 +553,9 @@ fn count_created_reversals_for(
     while i < event_ops.len() {
         match event_ops.get(i) {
             Some(&op)
-                if !op.existed_before
-                    && op.exists_after
-                    && op.after_is_reversal
+                if !op.before.existed
+                    && op.after.existed
+                    && op.after.is_reversal
                     && op.spec_id == spec_id
                     && op.after_reverses_target == target_id =>
             {
@@ -612,12 +634,12 @@ fn check_parent_chain(
         match event_ops.get(i) {
             Some(&op)
                 if op.is_latest_first
-                    && !op.existed_before
-                    && op.exists_after
+                    && !op.before.existed
+                    && op.after.existed
                     && op.spec_id == p.spec_id
                     && op.after_parent == p.parent_id =>
             {
-                if op.after_is_reversal {
+                if op.after.is_reversal {
                     total_pops = total_pops.saturating_add(1_usize);
                 } else {
                     total_pushes = total_pushes.saturating_add(1_usize);
@@ -681,9 +703,9 @@ fn check_parent_chain(
             match event_ops.get(j) {
                 Some(&op)
                     if op.is_latest_first
-                        && !op.existed_before
-                        && op.exists_after
-                        && op.after_is_reversal
+                        && !op.before.existed
+                        && op.after.existed
+                        && op.after.is_reversal
                         && op.spec_id == p.spec_id
                         && op.after_parent == p.parent_id
                         && op.after_reverses_target == cur_latest =>
@@ -782,9 +804,9 @@ fn check_parent_chain(
             match event_ops.get(j) {
                 Some(&op)
                     if op.is_latest_first
-                        && !op.existed_before
-                        && op.exists_after
-                        && !op.after_is_reversal
+                        && !op.before.existed
+                        && op.after.existed
+                        && !op.after.is_reversal
                         && op.spec_id == p.spec_id
                         && op.after_parent == p.parent_id
                         && op.after_prev == cur_latest =>
@@ -866,7 +888,8 @@ pub(crate) fn check_reversal_transitions(
         let Some(&op) = event_ops.get(ei) else {
             return Err(ReversalViolation::InvalidId { index: ei });
         };
-        if op.event_id == 0_u64 || op.spec_id == 0_u64 || (!op.existed_before && !op.exists_after) {
+        if op.event_id == 0_u64 || op.spec_id == 0_u64 || (!op.before.existed && !op.after.existed)
+        {
             return Err(ReversalViolation::InvalidId { index: ei });
         }
         let mut prev: usize = 0_usize;
@@ -890,33 +913,88 @@ pub(crate) fn check_reversal_transitions(
             }
             prev = prev.saturating_add(1_usize);
         }
-        if !op.exists_after {
+        if !op.after.existed {
             return Err(ReversalViolation::EventDeleted {
                 event_id: op.event_id,
                 spec_id: op.spec_id,
             });
         }
-        if !op.existed_before {
-            if op.after_reversed {
+        if op.before.existed {
+            if op.after.is_reversal != op.before.is_reversal {
+                return Err(ReversalViolation::FlagTampered {
+                    event_id: op.event_id,
+                    spec_id: op.spec_id,
+                });
+            }
+            if op.after_reverses_target != op.before_reverses_target {
+                return Err(ReversalViolation::LinkTampered {
+                    event_id: op.event_id,
+                    spec_id: op.spec_id,
+                });
+            }
+            if op.is_latest_first
+                && (op.after_parent != op.before_parent || op.after_prev != op.before_prev)
+            {
+                return Err(ReversalViolation::ChainLinkTampered {
+                    event_id: op.event_id,
+                    spec_id: op.spec_id,
+                });
+            }
+            if op.before.reversed && !op.after.reversed {
+                return Err(ReversalViolation::Unreversed {
+                    event_id: op.event_id,
+                    spec_id: op.spec_id,
+                });
+            }
+            if op.before.is_reversal && op.after.reversed {
+                return Err(ReversalViolation::ReversingAReversal {
+                    target_id: op.event_id,
+                    spec_id: op.spec_id,
+                });
+            }
+            if (op.before.reversed || op.before.is_reversal || op.after.reversed)
+                && op.payload_changed
+            {
+                return Err(ReversalViolation::PayloadFrozen {
+                    event_id: op.event_id,
+                    spec_id: op.spec_id,
+                });
+            }
+            if !op.before.reversed && op.after.reversed {
+                if op.before.is_reversal {
+                    return Err(ReversalViolation::ReversingAReversal {
+                        target_id: op.event_id,
+                        spec_id: op.spec_id,
+                    });
+                }
+                if count_created_reversals_for(event_ops, op.event_id, op.spec_id) != 1_usize {
+                    return Err(ReversalViolation::MissingReversalEvent {
+                        target_id: op.event_id,
+                        spec_id: op.spec_id,
+                    });
+                }
+            }
+        } else {
+            if op.after.reversed {
                 return Err(ReversalViolation::CreatedAlreadyReversed {
                     event_id: op.event_id,
                     spec_id: op.spec_id,
                 });
             }
-            if op.after_is_reversal {
+            if op.after.is_reversal {
                 if op.after_reverses_target == 0_u64 || op.after_reverses_target == op.event_id {
                     return Err(ReversalViolation::InvalidTarget {
                         event_id: op.event_id,
                         spec_id: op.spec_id,
                     });
                 }
-                if op.target_before_reversed {
+                if op.target_before.reversed {
                     return Err(ReversalViolation::DoubleReversal {
                         target_id: op.after_reverses_target,
                         spec_id: op.spec_id,
                     });
                 }
-                if op.target_before_is_reversal {
+                if op.target_before.is_reversal {
                     return Err(ReversalViolation::ReversingAReversal {
                         target_id: op.after_reverses_target,
                         spec_id: op.spec_id,
@@ -937,10 +1015,10 @@ pub(crate) fn check_reversal_transitions(
                         spec_id: op.spec_id,
                     });
                 };
-                if !target.existed_before
-                    || !target.exists_after
-                    || target.before_reversed
-                    || !target.after_reversed
+                if !target.before.existed
+                    || !target.after.existed
+                    || target.before.reversed
+                    || !target.after.reversed
                 {
                     return Err(ReversalViolation::TargetNotMarkedReversed {
                         target_id: op.after_reverses_target,
@@ -971,61 +1049,6 @@ pub(crate) fn check_reversal_transitions(
                 if op.is_latest_first && op.after_parent == 0_u64 {
                     return Err(ReversalViolation::MissingParent {
                         event_id: op.event_id,
-                        spec_id: op.spec_id,
-                    });
-                }
-            }
-        } else {
-            if op.after_is_reversal != op.before_is_reversal {
-                return Err(ReversalViolation::FlagTampered {
-                    event_id: op.event_id,
-                    spec_id: op.spec_id,
-                });
-            }
-            if op.after_reverses_target != op.before_reverses_target {
-                return Err(ReversalViolation::LinkTampered {
-                    event_id: op.event_id,
-                    spec_id: op.spec_id,
-                });
-            }
-            if op.is_latest_first
-                && (op.after_parent != op.before_parent || op.after_prev != op.before_prev)
-            {
-                return Err(ReversalViolation::ChainLinkTampered {
-                    event_id: op.event_id,
-                    spec_id: op.spec_id,
-                });
-            }
-            if op.before_reversed && !op.after_reversed {
-                return Err(ReversalViolation::Unreversed {
-                    event_id: op.event_id,
-                    spec_id: op.spec_id,
-                });
-            }
-            if op.before_is_reversal && op.after_reversed {
-                return Err(ReversalViolation::ReversingAReversal {
-                    target_id: op.event_id,
-                    spec_id: op.spec_id,
-                });
-            }
-            if (op.before_reversed || op.before_is_reversal || op.after_reversed)
-                && op.payload_changed
-            {
-                return Err(ReversalViolation::PayloadFrozen {
-                    event_id: op.event_id,
-                    spec_id: op.spec_id,
-                });
-            }
-            if !op.before_reversed && op.after_reversed {
-                if op.before_is_reversal {
-                    return Err(ReversalViolation::ReversingAReversal {
-                        target_id: op.event_id,
-                        spec_id: op.spec_id,
-                    });
-                }
-                if count_created_reversals_for(event_ops, op.event_id, op.spec_id) != 1_usize {
-                    return Err(ReversalViolation::MissingReversalEvent {
-                        target_id: op.event_id,
                         spec_id: op.spec_id,
                     });
                 }
@@ -1090,8 +1113,8 @@ pub(crate) fn check_reversal_transitions(
             forall|a: int|
                 0 <= a < ej
                     && event_ops@[a].is_latest_first
-                    && !event_ops@[a].existed_before
-                    && event_ops@[a].exists_after
+                    && !event_ops@[a].before.existed
+                    && event_ops@[a].after.existed
                     ==> has_parent_op_spec(parent_ops@, event_ops@[a].after_parent, event_ops@[a].spec_id),
         decreases event_ops.len() - ej,
     ))]
@@ -1099,8 +1122,8 @@ pub(crate) fn check_reversal_transitions(
         match event_ops.get(ej) {
             Some(&op)
                 if op.is_latest_first
-                    && !op.existed_before
-                    && op.exists_after
+                    && !op.before.existed
+                    && op.after.existed
                     && !has_parent_op(parent_ops, op.after_parent, op.spec_id) =>
             {
                 return Err(ReversalViolation::MissingParentChainOp {

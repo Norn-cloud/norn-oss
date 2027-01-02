@@ -522,12 +522,12 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
         let pre_version = view
             .version(src_canon.as_fact_key())
             .map_err(CommitError::Host)?;
-        let src_type = if pre_version != FactVersion::ABSENT {
+        let src_type = if pre_version == FactVersion::ABSENT {
+            link.key.source.object_type.clone()
+        } else {
             view.concrete(src_canon.as_fact_key())
                 .map_err(CommitError::Host)?
                 .unwrap_or_else(|| link.key.source.object_type.clone())
-        } else {
-            link.key.source.object_type.clone()
         };
         let relevant = model
             .catalog
@@ -622,8 +622,8 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                 agg.via.as_str(),
                 &pending_links,
             )?;
-            let before_parent = before_parent_key.map(|k| interner.intern(k)).unwrap_or(0);
-            let after_parent = after_parent_key.map(|k| interner.intern(k)).unwrap_or(0);
+            let before_parent = before_parent_key.map_or(0, |k| interner.intern(k));
+            let after_parent = after_parent_key.map_or(0, |k| interner.intern(k));
             let before_value = if before_parent != 0
                 && let Some(row) = &pre_row
             {
