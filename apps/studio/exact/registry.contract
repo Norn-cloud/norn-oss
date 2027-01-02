@@ -445,6 +445,8 @@ component RecordQuickFind
   view
     if current(records) and !failed(records) and railQuery == query
       column testId="record-quick-find"
+        if records.prompt != "" and records.matches.length > 0
+          text records.prompt font="type.meta" color="ink.muted" role="status"
         for hit in records.matches.slice(0, 5) key=hit.id
           button class=RailView press=choose(hit.id, hit.version) disabled=pending(fresh) title=hit.subtitle
             text hit.title font="type.row" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"

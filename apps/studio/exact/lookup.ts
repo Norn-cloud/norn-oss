@@ -8,6 +8,7 @@ export function words(text: string) {
       .toLowerCase()
       .replace(/[\p{M}ـ]/gu, "")
       .replace(/ى/g, "ي")
+      .replace(/ة/g, "ه")
       .replace(/[٠-٩۰-۹]/g, (c) => String(c.charCodeAt(0) & 15))
       .replace(/(?<=\d)[,٬](?=\d{3}(?:\D|$))/gu, "")
       .replace(/(?<=\d)٫(?=\d)/gu, ".")
@@ -184,8 +185,37 @@ export function directoryLookup(rows: readonly DirectoryRow[], query: string) {
   return reviewLookup(rows, query.trim().replace(/^@/, "")).hits.map(hit => versions.get(hit.id)!)
 }
 
-export async function rankedDirectory(rows: readonly DirectoryRow[], query: string, send?: DirectorySend, signal?:AbortSignal) {
-  const hits = directoryLookup(rows, query)
+type DirectoryMatches = { matches: DirectoryRow[]; prompt?: string; corrected?: boolean }
+
+function respelled(rows: readonly DirectoryRow[], local: readonly DirectoryRow[], text: string, corrections: unknown): DirectoryMatches | undefined {
+  if (!Array.isArray(corrections) || !corrections.length) return
+  const spelling = new Map<string, string>()
+  for (const fix of corrections) {
+    if (typeof fix?.word !== "string" || typeof fix.read_as !== "string") return
+    spelling.set(fix.word, fix.read_as)
+  }
+  const used: string[] = []
+  const typed: string[] = []
+  const query = words(text).split(" ").map((word) => {
+    const read = spelling.get(word.replace(/^ال(?=.{3})/u, ""))
+    if (read) {
+      used.push(read)
+      typed.push(arabicSubject(word).replace(/(?<=.{3})s$/, ""))
+    }
+    return read ?? word
+  })
+  if (local.some((row) => {
+    const held = words([row.title, row.subtitle, ...row.terms].join(" "))
+    return typed.every((word) => held.includes(word))
+  })) return
+  const matches = used.length ? directoryLookup(rows, query.join(" ")) : []
+  return matches.length ? { matches, prompt: "Showing results for " + used.join(", "), corrected: true } : undefined
+}
+
+export async function rankedDirectory(rows: readonly DirectoryRow[], query: string, send?: DirectorySend,
+  signal?:AbortSignal): Promise<DirectoryMatches> {
+  const local = directoryLookup(rows, query)
+  const hits = { matches: local }
   const text = query.trim().replace(/^@/, "")
   if (!send || !text || text.length > 200) return hits
   const response = await send("/v2/search/query", {
@@ -195,12 +225,13 @@ export async function rankedDirectory(rows: readonly DirectoryRow[], query: stri
   if (response && [401,403,409].includes(response.status)) throw Error("Directory access changed")
   if (!response?.ok) return hits
   const index = await response.json().catch(() => null)
-  if (!Array.isArray(index?.hits) || index.hits.length > 24 || Object.keys(index).length !== 1) return hits
+  if (!Array.isArray(index?.hits) || index.hits.length > 24 ||
+      Object.keys(index).some((key) => key !== "hits" && key !== "corrections")) return hits
   const rank = new Map<string,number>()
   for (const [i, hit] of index.hits.entries()) {
     if (!hit || Object.keys(hit).length !== 3 || typeof hit.id !== "string" || typeof hit.type !== "string" || !Number.isSafeInteger(hit.version))
       return hits
     rank.set(directoryKey(hit), i)
   }
-  return hits.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24))
+  return respelled(rows, local, text, index.corrections) ?? { matches: local.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24)) }
 }

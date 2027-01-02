@@ -882,6 +882,18 @@
             }
           ]
         },
+        "correct-to-a-hidden-word": {
+          "suite": "search",
+          "test": "a_typo_is_read_as_the_nearest_word_the_caller_can_read",
+          "failure": "a correction used a word from a hidden record",
+          "edits": [
+            {
+              "path": "crates/norn-cell/src/search/governed.rs",
+              "before": "*count = count.saturating_add(list.count_in(allowed)?);",
+              "after": "*count = count.saturating_add(list.count_in(allowed)?.max(1));"
+            }
+          ]
+        },
         "match-withheld-field": {
           "suite": "search",
           "test": "search_never_matches_a_withheld_field",

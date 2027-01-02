@@ -44,7 +44,7 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
   const admitted = [...actions.values()]
   const draft = parseIntent(text,admitted)
   const result = compose ? await routeIntent(binding,draft,admitted,rows,signal,attachment) :
-    {matches:await rankedDirectory(rows,text,active.searchEnabled ? request : undefined)}
+    await rankedDirectory(rows,text,active.searchEnabled ? request : undefined)
   const hits = result.matches
   const preview = previewMatches(draft,hits)
   const records = new Map(list.rows.map(row => [row.id,row]))
@@ -52,12 +52,12 @@ export async function workDirectory(send:Send, adapters:readonly WorkAdapter[], 
     const row = records.get(hit.id)!
     const offers = row.offers.filter(o => !o.recovery && o.action === draft.action && permit(work,o.action,"record") &&
       !o.field && !o.fields?.length && !o.choices?.length)
-    const step = offers.length === 1 ? offers[0] : undefined
+    const step = offers.length === 1 && !result.corrected ? offers[0] : undefined
     return {id:row.id, title:row.title, subtitle:hit.subtitle, version:row.version, step:step?.id ?? "",
       label:step?.label ?? "", stamp:step ? await stamp(work,list,row) : ""}
   }))
   await work.check()
-  return {matches, prompt:result.prompt ?? preview.prompt}
+  return {matches, prompt:result.prompt ?? (compose ? preview.prompt : "")}
 }
 
 export async function workStream(send:Send, adapters:readonly WorkAdapter[], page:string, pin:string, record:string) {

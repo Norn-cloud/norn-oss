@@ -253,6 +253,8 @@ pub struct SearchQuery {
     pub filters: Vec<FilterPredicate>,
     pub top_k: u32,
     pub include_snippets: bool,
+    #[serde(default)]
+    pub fix_typos: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -268,6 +270,14 @@ pub struct SearchHit {
 pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
     pub total_hits: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<Correction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Correction {
+    pub word: String,
+    pub read_as: String,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

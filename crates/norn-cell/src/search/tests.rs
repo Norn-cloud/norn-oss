@@ -27,9 +27,10 @@ use super::segment::{DocMetaBlock, DocMetaEntry, StoredDocFields};
 use super::segment_reader::{Ready, SegmentHost};
 use super::store::{DisaggregatedSearchStore, DisposableSearchCache, LoadedManifest};
 use super::types::{
-    AnalyzerPin, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode,
-    SearchQuery, SearchResponse, VectorMetric, VisibilitySet,
+    AnalyzerPin, Correction, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit,
+    SearchMode, SearchQuery, SearchResponse, VectorMetric, VisibilitySet,
 };
+use super::typos::Speller;
 
 const ONE_MIB: u64 = 1_048_576;
 
@@ -303,6 +304,7 @@ fn non_interference_queries() -> Vec<(&'static str, SearchQuery)> {
                 filters: vec![],
                 top_k: 5,
                 include_snippets: true,
+                fix_typos: false,
             },
         ),
         (
@@ -318,6 +320,7 @@ fn non_interference_queries() -> Vec<(&'static str, SearchQuery)> {
                 }],
                 top_k: 3,
                 include_snippets: true,
+                fix_typos: false,
             },
         ),
         (
@@ -330,6 +333,7 @@ fn non_interference_queries() -> Vec<(&'static str, SearchQuery)> {
                 filters: vec![],
                 top_k: 4,
                 include_snippets: true,
+                fix_typos: false,
             },
         ),
         (
@@ -342,6 +346,7 @@ fn non_interference_queries() -> Vec<(&'static str, SearchQuery)> {
                 filters: vec![],
                 top_k: 5,
                 include_snippets: true,
+                fix_typos: false,
             },
         ),
         (
@@ -354,6 +359,7 @@ fn non_interference_queries() -> Vec<(&'static str, SearchQuery)> {
                 filters: vec![],
                 top_k: 4,
                 include_snippets: true,
+                fix_typos: false,
             },
         ),
     ]
@@ -420,6 +426,7 @@ fn partial_search_queries() -> [SearchQuery; 6] {
         filters: Vec::new(),
         top_k: 5,
         include_snippets: true,
+        fix_typos: false,
     };
     let hidden = || {
         vec![FilterPredicate::Eq {
@@ -550,6 +557,7 @@ fn partial_field_visibility_is_noninterfering_across_search_modes() {
                 filters: vec![],
                 top_k: 5,
                 include_snippets: true,
+                fix_typos: false,
             };
             let positive = store_b
                 .query_hybrid(loaded_b.manifest(), &visibility, &public_text)
@@ -637,6 +645,7 @@ fn governed_binding_enforces_exact_version_location_and_raw_semantics() {
         filters: Vec::new(),
         top_k: 5,
         include_snippets: false,
+        fix_typos: false,
     };
     let trigram_query = SearchQuery {
         mode: SearchMode::Trigram,
@@ -771,6 +780,7 @@ fn search_totals_count_only_disclosed_documents() {
             filters: vec![],
             top_k: 1,
             include_snippets: false,
+            fix_typos: false,
         };
         let found = store
             .query_hybrid(loaded.manifest(), &bind_segment_docs(0, &auth_docs), &query)
@@ -797,6 +807,7 @@ fn search_never_matches_a_withheld_field() {
             filters: vec![],
             top_k: 5,
             include_snippets: true,
+            fix_typos: false,
         };
         let open = bind_segment_docs(0, &docs);
         let mut limited = open.clone();
@@ -886,6 +897,7 @@ fn a_filter_answers_as_if_other_records_were_hidden(tc: TestCase) {
                     filters: vec![filter.clone()],
                     top_k: 70,
                     include_snippets: false,
+                    fix_typos: false,
                 };
                 let filtered = store
                     .query_hybrid(loaded.manifest(), &bind_segment_docs(0, &readable), &query)
@@ -906,6 +918,153 @@ fn a_filter_answers_as_if_other_records_were_hidden(tc: TestCase) {
     });
 }
 
+async fn ask_split(
+    format: Format,
+    docs: &[(bool, SearchDocument)],
+    split: usize,
+    query: &SearchQuery,
+) -> SearchResponse {
+    let store = new_store(&Arc::new(InMemory::new()), "org-test/search", None);
+    let (mut entries, mut visible) = (Vec::new(), VisibilitySet::empty());
+    let (first, second) = docs.split_at(split);
+    let parts = [first, second].into_iter().filter(|part| !part.is_empty());
+    for (segment, part) in parts.enumerate() {
+        let all: Vec<_> = part.iter().map(|(_, doc)| doc.clone()).collect();
+        let sealed = seal(format, &format!("seg-{segment:02}"), &all);
+        entries.push(store.publish_segment(&sealed).await.expect("segment"));
+        for (_, doc) in part.iter().filter(|(shown, _)| *shown) {
+            bind_doc(&mut visible, segment, doc, &BTreeSet::new());
+        }
+    }
+    let manifest = base_manifest(Some(default_embedding_pin()), entries, 50);
+    let answer = store.query_hybrid(&manifest, &visible, query).await;
+    answer.expect("typo query")
+}
+
+#[hegel::test(cases(60))]
+fn a_typo_is_read_as_the_nearest_word_the_caller_can_read(tc: TestCase) {
+    let words = vec![
+        "pumps", "pumped", "plumps", "jumps", "pump5", "puma", "pomps",
+    ];
+    let draws: Vec<(bool, String)> = (0..tc.draw(gs::integers::<u32>().min_value(1).max_value(12)))
+        .map(|_| {
+            let shown = tc.draw(gs::booleans());
+            let title = format!(
+                "{} {}",
+                tc.draw(gs::sampled_from(words.clone())),
+                tc.draw(gs::sampled_from(words.clone()))
+            );
+            (shown, title)
+        })
+        .collect();
+    let typed = tc.draw(gs::sampled_from(vec![
+        "pmups", "pumpps", "pumpz", "pumps", "pum",
+    ]));
+    let split = tc.draw(gs::integers::<usize>().min_value(0).max_value(draws.len()));
+    let mode = tc.draw(gs::sampled_from(vec![
+        SearchMode::Bm25Wand,
+        SearchMode::Bm25Exhaustive,
+        SearchMode::HybridRrf,
+    ]));
+    run_async(async {
+        let docs: Vec<(bool, SearchDocument)> = (0..)
+            .zip(&draws)
+            .map(|(doc_id, (shown, title))| {
+                let doc = make_doc(DocSpec {
+                    doc_id,
+                    object_type: "Report",
+                    object_id: &format!("doc-{doc_id:02}"),
+                    version: 1,
+                    commit_seq: 1,
+                    title,
+                    secret_note: "mission",
+                    status: if doc_id % 2 == 0 { "open" } else { "held" },
+                    embedding: vec![1.0, 0.0, 0.0, 0.0],
+                });
+                (*shown, doc)
+            })
+            .collect();
+        let readable: Vec<SearchDocument> = docs
+            .iter()
+            .filter(|(shown, _)| *shown)
+            .map(|(_, doc)| doc.clone())
+            .collect();
+        let holding = |word: &str| {
+            let holds = |doc: &&SearchDocument| {
+                let title = doc.text_fields["title"].split(' ');
+                title.into_iter().any(|held| held == word)
+            };
+            readable.iter().filter(holds).count()
+        };
+        let wanted = (holding(typed) == 0)
+            .then(|| {
+                let mut speller = Speller::new(typed)?;
+                let near = words
+                    .iter()
+                    .filter(|word| holding(word) > 0)
+                    .filter_map(|word| {
+                        let edits = speller.edits(word)?;
+                        Some((edits, std::cmp::Reverse(holding(word)), *word))
+                    });
+                near.min()
+            })
+            .flatten()
+            .map(|(_, _, word)| word);
+        for fix_typos in [false, true] {
+            let query = SearchQuery {
+                mode,
+                text: Some(typed.to_owned()),
+                vector: None,
+                substring: None,
+                filters: vec![FilterPredicate::Eq {
+                    field: "status".to_owned(),
+                    value: "open".to_owned(),
+                }],
+                top_k: 20,
+                include_snippets: true,
+                fix_typos,
+            };
+            let mut answers = Vec::new();
+            for (format, docs, split) in [
+                (Format::Packed, docs.clone(), split),
+                (Format::Old, docs.clone(), split),
+                (
+                    Format::Packed,
+                    docs.iter().filter(|(shown, _)| *shown).cloned().collect(),
+                    0,
+                ),
+            ] {
+                answers.push(ask_split(format, &docs, split, &query).await);
+            }
+            let corrections: Vec<_> = wanted
+                .filter(|_| fix_typos)
+                .into_iter()
+                .map(|word| Correction {
+                    word: typed.to_owned(),
+                    read_as: word.to_owned(),
+                })
+                .collect();
+            for answer in &answers {
+                assert_eq!(
+                    answer.corrections, corrections,
+                    "a correction used a word from a hidden record"
+                );
+            }
+            for other in &answers[1..] {
+                assert_responses_bit_identical(&answers[0], other, "typo");
+            }
+            let asked = wanted.filter(|_| fix_typos).unwrap_or(typed);
+            let open = |doc: &&SearchDocument| {
+                doc.filter_fields["status"] == "open"
+                    && doc.text_fields["title"]
+                        .split(' ')
+                        .any(|held| held == asked)
+            };
+            assert_eq!(answers[0].hits.len(), readable.iter().filter(open).count());
+        }
+    });
+}
+
 #[test]
 fn search_scopes_do_not_share_cached_blocks() {
     run_async(async {
@@ -920,6 +1079,7 @@ fn search_scopes_do_not_share_cached_blocks() {
             filters: vec![],
             top_k: 5,
             include_snippets: false,
+            fix_typos: false,
         };
         for (scope, owned) in [
             ("org-a/search", &docs[..3]),
@@ -1044,6 +1204,7 @@ fn what_a_caller_may_read_never_changes_which_parts_are_read(tc: TestCase) {
                     }],
                     top_k,
                     include_snippets: false,
+                    fix_typos: false,
                 };
                 let mut seen = Vec::new();
                 for visibility in &callers {
@@ -1111,6 +1272,7 @@ fn disaggregated_store_wand_skips_remote_posting_blocks() {
             filters: vec![],
             top_k: 3,
             include_snippets: false,
+            fix_typos: false,
         };
         let full = store
             .query_hybrid(loaded.manifest(), &visibility, &query)
@@ -1221,6 +1383,7 @@ fn cold_restart_with_wiped_cache_preserves_governed_hits_and_tombstones() {
             filters: vec![],
             top_k: 5,
             include_snippets: true,
+            fix_typos: false,
         };
 
         let warm_res = store_a
@@ -1274,6 +1437,7 @@ fn revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores() {
             filters: vec![],
             top_k: 5,
             include_snippets: true,
+            fix_typos: false,
         };
 
         let before = store
@@ -1333,6 +1497,7 @@ fn compaction_keeps_tombstones_and_cas_conflict_fails_closed(tc: TestCase) {
             filters: vec![],
             top_k: draw(&tc, 1..6_u32),
             include_snippets: draw(&tc, 0..2_u8) == 0,
+            fix_typos: false,
         };
         let pre = store
             .query_hybrid(gen1.manifest(), &visibility, &query)
@@ -1458,6 +1623,7 @@ fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
                     filters: vec![],
                     top_k: 5,
                     include_snippets: true,
+                    fix_typos: false,
                 };
                 let visibility = bind_segment_docs(0, &docs);
                 let answer = reader
@@ -1487,6 +1653,7 @@ fn vector_dimension_mismatch_fails_closed() {
             filters: vec![],
             top_k: 3,
             include_snippets: false,
+            fix_typos: false,
         };
         let err = store
             .query_hybrid(loaded.manifest(), &visibility, &bad_query)
@@ -1590,6 +1757,7 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
             filters: vec![],
             top_k: 5,
             include_snippets: false,
+            fix_typos: false,
         };
         let err = store
             .query_hybrid(&cross_prefix_manifest, &visibility, &query)
@@ -1896,6 +2064,7 @@ impl Shelf {
             filters: vec![],
             top_k: 9,
             include_snippets: true,
+            fix_typos: false,
         };
         self.store
             .query_hybrid(self.loaded.manifest(), &visibility, &query)
@@ -1941,6 +2110,7 @@ fn a_deletion_finds_its_record_however_its_id_is_composed(tc: TestCase) {
             }],
             top_k: 5,
             include_snippets: true,
+            fix_typos: false,
         });
         for total in [1, 0] {
             for query in &queries {

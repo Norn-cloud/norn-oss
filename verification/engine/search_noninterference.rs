@@ -6,7 +6,9 @@ mod revision_core;
 mod visibility_core;
 
 use revision_core::{LiveDocRef, live, newer, winner};
-use visibility_core::{Access, DocumentBinding, permitted_binding, scan_settled};
+use visibility_core::{
+    Access, DocumentBinding, better_spelling, permitted_binding, scan_settled,
+};
 use vstd::prelude::*;
 
 verus! {
@@ -1062,6 +1064,134 @@ verus! {
             }
         }
         same_rows(world, caller, query, keys);
+    }
+
+    spec fn probe(term: nat) -> Query {
+        Query {
+            terms: seq![term],
+            filter: None,
+            fieldwise: false,
+            top_k: 0,
+            weigh: |corpus: Seq<Row>, row: Row| 0,
+        }
+    }
+
+    spec fn readable_with(world: World, caller: Caller, keys: Seq<nat>, term: nat) -> nat {
+        matching(probe(term), engine_corpus(world, caller, probe(term), keys)).len()
+    }
+
+    spec fn spelled(edits: spec_fn(nat) -> nat, count: spec_fn(nat) -> nat, term: nat) -> (nat, nat) {
+        (edits(term), count(term))
+    }
+
+    spec fn corrected(
+        edits: spec_fn(nat) -> nat, limit: nat, count: spec_fn(nat) -> nat, dictionary: Seq<nat>,
+    ) -> Option<nat>
+        decreases dictionary.len(),
+    {
+        if dictionary.len() == 0 {
+            None
+        } else {
+            let term = dictionary.last();
+            let best = corrected(edits, limit, count, dictionary.drop_last());
+            if edits(term) <= limit && better_spelling(
+                spelled(edits, count, term),
+                match best { Some(kept) => Some(spelled(edits, count, kept)), None => None },
+                match best { Some(kept) => term < kept, None => false },
+            ) {
+                Some(term)
+            } else {
+                best
+            }
+        }
+    }
+
+    spec fn readable_counts(world: World, caller: Caller, keys: Seq<nat>) -> spec_fn(nat) -> nat {
+        |term: nat| readable_with(world, caller, keys, term)
+    }
+
+    spec fn read_as(
+        world: World, caller: Caller, keys: Seq<nat>, edits: spec_fn(nat) -> nat, limit: nat, dictionary: Seq<nat>,
+    ) -> Option<nat>
+    {
+        corrected(edits, limit, readable_counts(world, caller, keys), dictionary)
+    }
+
+    spec fn lists_readable_words(world: World, caller: Caller, keys: Seq<nat>, dictionary: Seq<nat>) -> bool {
+        forall |term: nat| #[trigger] readable_with(world, caller, keys, term) > 0 ==> dictionary.contains(term)
+    }
+
+    #[verifier::verify]
+    proof fn hidden_words_never_change_a_correction(
+        left: World, right: World, caller: Caller, keys: Seq<nat>,
+        edits: spec_fn(nat) -> nat, limit: nat, left_words: Seq<nat>, right_words: Seq<nat>,
+    )
+        requires
+            distinct_places(left),
+            distinct_places(right),
+            agree(left, right, caller),
+            lists_readable_words(left, caller, keys, left_words),
+            lists_readable_words(right, caller, keys, right_words),
+        ensures
+            read_as(left, caller, keys, edits, limit, left_words)
+                == read_as(right, caller, keys, edits, limit, right_words),
+    {
+        proof fn same_rows(a: World, b: World, c: Caller, q: Query, ks: Seq<nat>)
+            requires distinct_places(a), distinct_places(b), agree(a, b, c),
+            ensures engine_corpus(a, c, q, ks) == engine_corpus(b, c, q, ks),
+            decreases ks.len(),
+        {
+            if ks.len() > 0 {
+                same_rows(a, b, c, q, ks.drop_last());
+                row_equivalent(a, c, q, ks.last());
+                row_equivalent(b, c, q, ks.last());
+                assert(seen(a, c, ks.last()) == seen(b, c, ks.last()));
+            }
+        }
+        spec fn fits(edits: spec_fn(nat) -> nat, limit: nat, count: spec_fn(nat) -> nat, term: nat) -> bool {
+            edits(term) <= limit && count(term) > 0
+        }
+        spec fn beats(edits: spec_fn(nat) -> nat, count: spec_fn(nat) -> nat, a: nat, b: nat) -> bool {
+            better_spelling(spelled(edits, count, a), Some(spelled(edits, count, b)), a < b)
+        }
+        proof fn nearest(edits: spec_fn(nat) -> nat, limit: nat, count: spec_fn(nat) -> nat, words: Seq<nat>)
+            ensures match corrected(edits, limit, count, words) {
+                None => forall |i: int| 0 <= i < words.len() ==> !fits(edits, limit, count, #[trigger] words[i]),
+                Some(best) => words.contains(best) && fits(edits, limit, count, best)
+                    && forall |i: int| 0 <= i < words.len() && fits(edits, limit, count, #[trigger] words[i])
+                        && words[i] != best ==> beats(edits, count, best, words[i]),
+            },
+            decreases words.len(),
+        {
+            if words.len() > 0 {
+                let rest = words.drop_last();
+                nearest(edits, limit, count, rest);
+                assert forall |i: int| 0 <= i < rest.len() implies #[trigger] words[i] == rest[i] by {}
+                assert(words[words.len() - 1] == words.last());
+                if let Some(kept) = corrected(edits, limit, count, rest) {
+                    let at = choose |i: int| 0 <= i < rest.len() && rest[i] == kept;
+                    assert(words[at] == kept);
+                }
+            }
+        }
+        let a = readable_counts(left, caller, keys);
+        let b = readable_counts(right, caller, keys);
+        assert forall |term: nat| #[trigger] readable_with(left, caller, keys, term)
+            == readable_with(right, caller, keys, term) by {
+            same_rows(left, right, caller, probe(term), keys);
+        }
+        nearest(edits, limit, a, left_words);
+        nearest(edits, limit, b, right_words);
+        if let Some(best) = corrected(edits, limit, a, left_words) {
+            assert(readable_with(left, caller, keys, best) == readable_with(right, caller, keys, best));
+            let i = choose |i: int| 0 <= i < right_words.len() && right_words[i] == best;
+            assert(right_words[i] == best && fits(edits, limit, b, right_words[i]));
+        }
+        if let Some(best) = corrected(edits, limit, b, right_words) {
+            assert(readable_with(left, caller, keys, best) == readable_with(right, caller, keys, best));
+            let i = choose |i: int| 0 <= i < left_words.len() && left_words[i] == best;
+            assert(left_words[i] == best && fits(edits, limit, a, left_words[i]));
+        }
     }
 
     #[verifier::verify]

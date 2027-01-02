@@ -493,6 +493,7 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
+                corrections: Vec::new(),
             });
         };
         let manifest = &loaded.manifest;

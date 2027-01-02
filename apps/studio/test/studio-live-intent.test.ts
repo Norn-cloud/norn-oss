@@ -332,11 +332,38 @@ test("search can rank only authorized matches at the current version and falls b
       ]})
     },path => path === "/v1/objects/chat.Item",async () => true)
   }
-  expect((await rankedDirectory(rows,"@Ahmed",indexed)).map(row => row.id)).toEqual(["west","east"])
+  expect((await rankedDirectory(rows,"@Ahmed",indexed)).matches.map(row => row.id)).toEqual(["west","east"])
   const stale = async () => Response.json({hits:[{type:"chat.Item",id:"west",version:1}]})
-  expect(await rankedDirectory(rows,"Ahmed",stale)).toEqual(rows)
-  expect(await rankedDirectory(rows,"Ahmed",async () => new Response(null,{status:404}))).toEqual(rows)
+  expect(await rankedDirectory(rows,"Ahmed",stale)).toEqual({matches:rows})
+  expect(await rankedDirectory(rows,"Ahmed",async () => new Response(null,{status:404}))).toEqual({matches:rows})
   await expect(rankedDirectory(rows,"Ahmed",async () => new Response(null,{status:403}))).rejects.toThrow("access")
+})
+
+test("a misspelled search applies the strict local match to the corrected words", async () => {
+  const stock = ["pumps PO-1042","valves PO-1043","مضخة رئيسية"].map((title,at) => ({...rows[0]!,id:"r"+at,title,subtitle:"",terms:[]}))
+  const hit = (type:string,id:string) => ({object_type:type,object_id:id,version:2})
+  const ask = (text:string, corrections:unknown, holders=["chat.Item"]) => rankedDirectory(stock,text,async (_,init) =>
+    searchDirectory(new TextEncoder().encode(String(init.body)),async body => {
+      const {query} = JSON.parse(body)
+      return query.mode === "bm25_wand" ? Response.json({hits:holders.map(type => hit(type,"any")),total_hits:holders.length}) :
+        Response.json({hits:stock.map(row => hit("chat.Item",row.id)),total_hits:stock.length,corrections})
+    },path => path === "/v1/objects/chat.Item",async () => true))
+  const pumps = [{word:"pqmxs",read_as:"pumps"}]
+  const found = await ask("pqmxs",pumps)
+  expect(found.matches.map(row => row.id)).toEqual(["r0"])
+  expect(found).toMatchObject({prompt:"Showing results for pumps",corrected:true})
+  expect((await ask("الخضمه",[{word:"خضمه",read_as:"مضخه"}])).matches.map(row => row.id)).toEqual(["r2"])
+  const swapped = await ask("pumsp",[{word:"pumsp",read_as:"pumps"}])
+  expect(swapped).toMatchObject({matches:[{id:"r0"}],prompt:"Showing results for pumps",corrected:true})
+  for (const typed of ["valv","valve"]) {
+    const unfinished = await ask(typed,[{word:typed,read_as:"pumps"}])
+    expect(unfinished.matches.map(row => row.id)).toEqual(["r1"])
+    expect(unfinished.corrected).toBeUndefined()
+  }
+  for (const nothing of [
+    ask("PO-1044",undefined), ask("PO-1043 pqmxs",pumps), ask("pqmxs",undefined),
+    ask("pqmxs",pumps,["other.Item"]), ask("pqmxs",pumps,[]), ask("pqmxs",[{word:"a"}]),
+  ]) expect(await nothing).toEqual({matches:[]})
 })
 
 test("the Work picker resolves an admitted offer, checks current grants and sends the same reviewed command on retry", async () => {

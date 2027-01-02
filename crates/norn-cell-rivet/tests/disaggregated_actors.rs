@@ -275,6 +275,7 @@ fn wire_search_query_request_drops_untrusted_visibility() -> Result<()> {
             filters: Vec::new(),
             top_k: 1,
             include_snippets: false,
+            fix_typos: false,
         },
         visibility: vec![("doc.Note".to_owned(), "note-0".to_owned())],
         field_masks: Vec::new(),
@@ -327,6 +328,7 @@ async fn assert_hybrid_count_beyond_fusion_window(
         filters: Vec::new(),
         top_k: 1,
         include_snippets: false,
+        fix_typos: false,
     };
     let mut authorized = headers.clone();
     authorized.insert("authorization", issue("viewer").parse()?);
@@ -406,6 +408,7 @@ async fn assert_search_non_interference_warm_revocation_and_compaction(
         filters: Vec::new(),
         top_k: 5,
         include_snippets: true,
+        fix_typos: false,
     };
     let mut viewer = headers.clone();
     viewer.insert("authorization", issue("viewer").parse()?);
@@ -1769,6 +1772,7 @@ async fn assert_disclosures_are_kept_for_one_authority(
         filters: Vec::new(),
         top_k: 65,
         include_snippets: true,
+        fix_typos: false,
     };
     let notes = || {
         (0..65)
@@ -1878,6 +1882,7 @@ async fn assert_governed_search(
         filters: Vec::new(),
         top_k: 5,
         include_snippets: true,
+        fix_typos: false,
     };
     let mut authorized = headers.clone();
     authorized.insert("authorization", issue("viewer").parse()?);
@@ -1930,6 +1935,7 @@ async fn assert_partial_field_search(
         filters: Vec::new(),
         top_k: 5,
         include_snippets: true,
+        fix_typos: false,
     };
     let visible = asked(search, &partial, authorized).await?;
     assert_eq!(visible.total_hits, 1);
