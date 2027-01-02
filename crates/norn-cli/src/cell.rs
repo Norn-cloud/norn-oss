@@ -1,3 +1,5 @@
+mod delta;
+
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use std::io::Read as _;
@@ -640,7 +642,14 @@ impl Client {
         Ok(cookie_header)
     }
 
-    fn post(&self, path: &str, body: &str) -> Result<(u16, Value), String> {
+    fn post(
+        &self,
+        path: &str,
+        body: &str,
+        encoded: bool,
+        offer: bool,
+    ) -> Result<(u16, Value, Option<String>), String> {
+        use norn_api::runtime::delta::{CODING, DIGEST, OFFER};
         let url = format!(
             "{}{path}?orgId={}&environmentId={}",
             self.base,
@@ -652,6 +661,12 @@ impl Client {
             .post(&url)
             .header("content-type", "application/json")
             .header("accept", "application/json");
+        if encoded {
+            call = call.header("content-encoding", CODING);
+        }
+        if offer {
+            call = call.header(OFFER, CODING);
+        }
         if let Some(authorization) = &self.authorization {
             call = call.header("authorization", authorization);
         }
@@ -662,6 +677,9 @@ impl Client {
             .send(body.as_bytes())
             .map_err(|_e| format!("the request to {path} failed"))?;
         let status = response.status().as_u16();
+        if encoded && matches!(status, 400 | 415) {
+            return Ok((status, Value::Null, None));
+        }
         let text = read_bounded_response(
             response.body_mut().as_reader(),
             16 * 1024 * 1024,
@@ -669,7 +687,12 @@ impl Client {
         )?;
         let value = serde_json::from_str(&text)
             .map_err(|_e| format!("{path} answered {status} with a non-JSON body"))?;
-        Ok((status, value))
+        let digest = response
+            .headers()
+            .get(DIGEST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        Ok((status, value, digest))
     }
 }
 
@@ -730,16 +753,32 @@ pub(super) fn encode(value: &str) -> String {
 
 use crate::cell_render::{answer, plan_summary, text};
 
-fn body(artifacts: &[Artifact], expected_version: Option<u64>) -> Result<String, String> {
-    let artifacts = serde_json::to_string(artifacts).map_err(|e| e.to_string())?;
-    let body = match expected_version {
-        Some(version) => format!(r#"{{"artifacts":{artifacts},"expectedVersion":{version}}}"#),
-        None => format!(r#"{{"artifacts":{artifacts}}}"#),
-    };
+fn bounded(body: String) -> Result<String, String> {
     if body.len() > norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES {
         return Err("the pack exceeds the cell's 8 MiB definitions-change bound".into());
     }
     Ok(body)
+}
+
+fn with_version(mut body: String, version: u64) -> Result<String, String> {
+    use std::fmt::Write as _;
+    if body.pop() != Some('}') {
+        return Err("the definitions request is incomplete".into());
+    }
+    body.reserve_exact(42);
+    write!(body, r#","expectedVersion":{version}}}"#).map_err(|error| error.to_string())?;
+    bounded(body)
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Request<'a> {
+    Full { artifacts: &'a [Artifact] },
+    Delta(norn_api::runtime::delta::Change<'a>),
+}
+
+fn body(request: &Request<'_>) -> Result<String, String> {
+    bounded(serde_json::to_string(request).map_err(|e| e.to_string())?)
 }
 
 fn load_pack(
@@ -760,22 +799,19 @@ fn load_pack(
 
 fn post_plan(
     client: &Client,
-    pack: Vec<Artifact>,
+    pack: &[Artifact],
     source: bool,
-) -> Result<(u16, Value, Vec<Artifact>), String> {
-    let (status, plan) = client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
+) -> Result<(u16, Value, delta::Snapshot), String> {
+    let (status, plan, snapshot) = delta::Snapshot::plan(client, pack)?;
     if source
         && (400..500).contains(&status)
         && let Some(retried_pack) =
-            crate::cell_source::remove_remote_shadowed_source_stubs(&pack, &plan)
+            crate::cell_source::remove_remote_shadowed_source_stubs(pack, &plan)
     {
-        let (status, plan) = client.post(
-            norn_api::cell_definitions::PLAN_PATH,
-            &body(&retried_pack, None)?,
-        )?;
-        return Ok((status, plan, retried_pack));
+        drop(snapshot);
+        return delta::Snapshot::plan(client, &retried_pack);
     }
-    Ok((status, plan, pack))
+    Ok((status, plan, snapshot))
 }
 
 pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
@@ -785,7 +821,8 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             let pack = load_pack(target, &resolved)?;
             let client = Client::new(&resolved)?;
             let _stage = crate::cache::stage("hosted_plan");
-            let (status, plan, _) = post_plan(&client, pack, target.source_input.source.is_some())?;
+            let (status, plan, _) =
+                post_plan(&client, &pack, target.source_input.source.is_some())?;
             Ok(answer(target.json, status, &plan, plan_summary))
         }
         CellCommand::Apply {
@@ -797,10 +834,10 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             let client = Client::new(&resolved)?;
             let mut shown = String::new();
             let source = target.source_input.source.is_some();
-            let (pack, expected) = if let (false, Some(version)) = (source, expected_version) {
-                (pack, *version)
+            let (snapshot, expected) = if let (false, Some(version)) = (source, expected_version) {
+                (delta::Snapshot::plain(&pack)?, *version)
             } else {
-                let (status, plan, pack) = post_plan(&client, pack, source)?;
+                let (status, plan, planned) = post_plan(&client, &pack, source)?;
                 let (text, accepted) = answer(target.json, status, &plan, plan_summary);
                 if !accepted {
                     return Ok((text, false));
@@ -814,12 +851,10 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
                         .and_then(Value::as_u64)
                         .ok_or("the plan names no base revision")?
                 };
-                (pack, expected)
+                (planned, expected)
             };
-            let (status, applied) = client.post(
-                norn_api::cell_definitions::APPLY_PATH,
-                &body(&pack, Some(expected))?,
-            )?;
+            drop(pack);
+            let (status, applied) = snapshot.apply(&client, expected)?;
             let (text, accepted) = answer(target.json, status, &applied, |applied| {
                 format!(
                     "{} revision {} over {} (receipt sha256 {}, commit {})",
@@ -898,7 +933,9 @@ mod tests {
         );
         std::fs::write(pack.join("demo.json"), &payload)?;
         let artifacts = artifacts(std::slice::from_ref(&pack))?;
-        let encoded = body(&artifacts, None)?;
+        let encoded = body(&Request::Full {
+            artifacts: &artifacts,
+        })?;
         assert!(encoded.len() > MAX_BODY);
         assert!(encoded.len() <= norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES);
 
@@ -906,7 +943,12 @@ mod tests {
             r#"{{"artifactId":"demo.entity","padding":"{}"}}"#,
             "x".repeat(norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES)
         ))?;
-        assert!(body(&[oversized], None).is_err());
+        assert!(
+            body(&Request::Full {
+                artifacts: &[oversized]
+            })
+            .is_err()
+        );
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }
@@ -1017,10 +1059,10 @@ mod tests {
             )?;
             let snapshot = artifacts(std::slice::from_ref(&pack))?;
             std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":2}"#)?;
-            let (plan, apply) = (
-                body(&snapshot, None)?,
-                body(&snapshot, Some(expected.into()))?,
-            );
+            let plan = body(&Request::Full {
+                artifacts: &snapshot,
+            })?;
+            let apply = with_version(plan.clone(), expected.into())?;
             for sent in [&plan, &apply] {
                 assert!(sent.contains(&format!(r#""amount":{amount}"#)), "{sent}");
             }

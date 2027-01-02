@@ -101,7 +101,7 @@ impl Guard {
     pub(super) fn capture<E: SqlEngine>(
         host: &DevHost<E>,
         actor: Option<&str>,
-        request: &DefinitionsChangeRequest,
+        request: &DefinitionsChangeRequest<'_>,
         active: &InstalledDefinitionSet,
         candidate: (&str, &[String]),
         mode: Mode,

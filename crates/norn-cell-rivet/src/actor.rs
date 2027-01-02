@@ -548,8 +548,8 @@ impl CellActor {
         let raw_path = req.uri().path().to_owned();
         let query = req.uri().query().unwrap_or_default().to_owned();
         let limit = norn_api::route_table::max_body_bytes(&method, &raw_path);
-        let reserve = req.body().len().max(1).min(limit);
-        let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
+        let reserve = wire_charge(req.body().len(), req.has_body_stream(), limit);
+        let Some(ingress_permit) = global_ingress_budget().try_acquire(reserve) else {
             return overloaded_response("runner ingress byte budget saturated").into();
         };
         if let Some(refused) = collect_body(&mut req, limit).await {
@@ -585,6 +585,10 @@ impl CellActor {
             headers,
             body,
         };
+        let expansion = match expansion_charge(&http_req) {
+            Ok(bytes) => bytes,
+            Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
+        };
         let asked_by = match self.asked_by(&http_req, &scope, now_ms()).await {
             Ok(asked_by) => asked_by,
             Err(refusal) => return into_rivet_response(HttpResponse::refusal(&refusal)).into(),
@@ -606,6 +610,11 @@ impl CellActor {
         let save = self.cell.call_as(
             announced,
             place.until_served(move |slot: &mut crate::thread::Slot| {
+                let _ingress_permit = ingress_permit;
+                let _expansion_permit = match reserve_expansion(expansion) {
+                    Ok(permit) => permit,
+                    Err(message) => return (overloaded(message), None),
+                };
                 dispatch_on_slot(
                     slot,
                     (scope, failed_wakes),
@@ -800,7 +809,11 @@ fn unavailable_rivet(message: &str) -> Response {
 }
 
 fn overloaded_response(message: &str) -> Response {
-    into_rivet_response(HttpResponse::json(
+    into_rivet_response(overloaded(message))
+}
+
+fn overloaded(message: &str) -> HttpResponse {
+    HttpResponse::json(
         503,
         json!({
             "format": "norn/refusal@2",
@@ -810,7 +823,7 @@ fn overloaded_response(message: &str) -> Response {
             "retryable": true,
         })
         .to_string(),
-    ))
+    )
 }
 
 fn unarmed_response() -> HttpResponse {
@@ -905,6 +918,73 @@ pub(crate) fn host_answer(answer: Option<&impl Serialize>) -> Result<Response> {
         Some(answer) => HttpResponse::json(200, crate::home::written(answer)?),
         None => HttpResponse::refusal(&norn_api::authz::read_denied()),
     }))
+}
+
+fn wire_charge(buffered: usize, streamed: bool, limit: usize) -> usize {
+    if streamed {
+        limit
+    } else {
+        buffered.max(1).min(limit)
+    }
+}
+
+fn reserve_expansion(
+    bytes: Option<usize>,
+) -> Result<Option<crate::thread::IngressPermit>, &'static str> {
+    bytes
+        .map(|size| {
+            global_ingress_budget()
+                .try_acquire(size)
+                .ok_or("runner ingress byte budget saturated")
+        })
+        .transpose()
+}
+
+fn expansion_charge(request: &HttpRequest) -> Result<Option<usize>, Refusal> {
+    if request.method == "POST"
+        && matches!(
+            request.path.as_str(),
+            norn_api::cell_definitions::PLAN_PATH | norn_api::cell_definitions::APPLY_PATH
+        )
+        && norn_api::runtime::delta::encoded(request)?
+    {
+        Ok(Some(
+            norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+#[test]
+fn streamed_definitions_reserve_the_wire_limit_and_decoded_space() -> Result<()> {
+    use norn_api::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES as LIMIT;
+    use norn_api::runtime::delta::CODING;
+    crate::check_oracle([0, 1, 4096, LIMIT], |initial| {
+        assert_eq!(wire_charge(initial, true, LIMIT), LIMIT);
+        assert_eq!(wire_charge(initial, false, LIMIT), initial.max(1));
+        for path in [
+            norn_api::cell_definitions::PLAN_PATH,
+            norn_api::cell_definitions::APPLY_PATH,
+        ] {
+            let mut request = HttpRequest {
+                method: "POST".into(),
+                path: path.into(),
+                ..HttpRequest::default()
+            };
+            assert!(matches!(expansion_charge(&request), Ok(None)));
+            let key = "content-encoding";
+            request.headers.insert(key.into(), vec!["identity".into()]);
+            assert!(matches!(expansion_charge(&request), Ok(None)));
+            request.headers.insert(key.into(), vec![CODING.into()]);
+            assert!(matches!(expansion_charge(&request), Ok(Some(LIMIT))));
+            for invalid in [vec!["other".into()], vec![CODING.into(), "identity".into()]] {
+                request.headers.insert(key.into(), invalid);
+                assert!(expansion_charge(&request).is_err());
+            }
+        }
+        Ok(())
+    })
 }
 
 async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {

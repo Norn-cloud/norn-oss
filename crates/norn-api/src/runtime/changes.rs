@@ -143,10 +143,12 @@ impl Fixture {
 
     fn planned(&self, limit: Duration, actor: &LocalActor, name: &str) -> Told {
         let body = self.body(Route::Plan, name);
-        match self
-            .cell
-            .plan_within(limit, &self.scope, Some(actor), &body)
-        {
+        match self.cell.plan_within(
+            limit,
+            &self.scope,
+            Some(actor),
+            super::delta::Upload::Plain(&body),
+        ) {
             Ok(_) => (200, Value::Null, Value::Null),
             Err(refusal) => (
                 refusal.status,
@@ -657,4 +659,84 @@ fn changes_reads_timers_and_the_startup_check_all_finish(tc: hegel::TestCase) {
     let requests = tc.draw(gs::vecs(gs::sampled_from(requests)).min_size(3).max_size(8));
     let outcome = all_at_once(&requests);
     assert!(outcome.is_ok(), "{outcome:?}");
+}
+
+#[test]
+fn restored_requests_obey_the_same_admission_and_install_rules() -> Test {
+    use super::delta::{CODING, DIGEST, MISS, OFFER};
+    use crate::uploads::sha256_hex;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    norn_testkit::finite::check_oracle(["Desk", "Inbox"], |name| -> Test {
+        let f = Fixture::new()?;
+        let reference = Fixture::new()?;
+        let plan = json!({"artifacts":[entity(name)]}).to_string();
+        let base = sha256_hex(plan.as_bytes());
+        let mut req = HttpRequest {
+            method: "POST".to_owned(),
+            path: PLAN_PATH.to_owned(),
+            query: "orgId=org_demo&environmentId=dev".to_owned(),
+            headers: BTreeMap::from([(OFFER.to_owned(), vec![CODING.to_owned()])]),
+            body: plan.clone(),
+        };
+        let response = f.cell.dispatch(&req, Some(&f.owner));
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert_eq!(response.header(DIGEST), Some(base.as_str()));
+        let prefix = plan.len().saturating_sub(1);
+        let tail = format!(r#","expectedVersion":{}}}"#, f.version);
+        let full = format!("{}{tail}", plan.get(..prefix).ok_or("short plan")?);
+        let mut delta = json!({
+            "base":base, "target":sha256_hex(full.as_bytes()), "bytes":full.len(),
+            "prefix":prefix, "suffix":0, "replacement":URL_SAFE_NO_PAD.encode(&tail),
+        });
+        req.path = APPLY_PATH.to_owned();
+        req.headers = BTreeMap::from([("content-encoding".to_owned(), vec![CODING.to_owned()])]);
+        req.body = delta.to_string();
+        let sent = |actor: &LocalActor, request: &HttpRequest| {
+            let response = f.cell.dispatch(request, Some(actor));
+            let body: Value = serde_json::from_str(&response.body).unwrap_or_default();
+            (
+                response.status,
+                body.get("code").cloned().unwrap_or_default(),
+            )
+        };
+        let other = LocalActor::owner("peer").attested();
+        let missed = (409, json!(MISS));
+        assert_eq!(sent(&other, &req), missed, "other caller read plan");
+        assert_eq!(sent(&LocalActor::new("other", Vec::new()), &req).0, 403);
+        assert_eq!(
+            reference.cell.dispatch(&req, Some(&reference.owner)).status,
+            409
+        );
+        for (key, wrong) in [
+            ("base", json!("wrong")),
+            ("target", json!("wrong")),
+            ("prefix", json!(usize::MAX)),
+            ("suffix", json!(usize::MAX)),
+            ("replacement", json!("!")),
+        ] {
+            let field = delta.get_mut(key).ok_or("field")?;
+            let saved = std::mem::replace(field, wrong);
+            req.body = delta.to_string();
+            assert_eq!(sent(&f.owner, &req), missed, "accepted wrong {key}");
+            *delta.get_mut(key).ok_or("field")? = saved;
+        }
+        let mut oversized = delta.clone();
+        *oversized.get_mut("bytes").ok_or("bytes")? =
+            json!(crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES.saturating_add(1));
+        req.body = oversized.to_string();
+        assert_eq!(sent(&f.owner, &req).0, 413, "oversized result");
+        assert_eq!(said(f.cell.active_definitions_version())?, Some(f.version));
+        req.body = delta.to_string();
+        let mut plain = req.clone();
+        plain.headers.clear();
+        plain.body = full;
+        let expected = reference.cell.dispatch(&plain, Some(&reference.owner));
+        let applied = f.cell.dispatch(&req, Some(&f.owner));
+        assert_eq!(applied.status, 200, "{}", applied.body);
+        assert_eq!(applied.body, expected.body);
+        assert_eq!(sent(&f.owner, &req), (409, json!("defs.stale")));
+        f.cell.shrink_memory();
+        assert_eq!(sent(&f.owner, &req), missed, "kept evicted plan");
+        Ok(())
+    })
 }
