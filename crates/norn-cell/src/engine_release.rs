@@ -12,7 +12,7 @@ use crate::system::META;
 pub const STAMP_KEY: &str = "engine";
 pub const STAMP_FORMAT: &str = ENGINE_STAMP_FORMAT;
 pub const STORAGE_VERSION: u32 = 14;
-pub const LAYOUT_VERSION: u32 = 22;
+pub const LAYOUT_VERSION: u32 = 23;
 pub(crate) const FIRST_LAYOUT_VERSION: u32 = 21;
 pub(crate) const CONVERTING: &str = "converting";
 pub(crate) const OLD_HISTORY: &str = "_norn_fact_values";
@@ -22,7 +22,7 @@ pub const OPENED_REPORTS_VERSION: u32 = 17;
 pub const RESULT_SOURCES_VERSION: u32 = 18;
 pub const MEMBERSHIP_VERSION: u32 = 19;
 pub const KEPT_VALUES_VERSION: u32 = 20;
-pub const EXTERNAL_WORK_VERSION: u32 = 23;
+pub const EXTERNAL_WORK_VERSION: u32 = 24;
 pub const RECORD_VERSIONS: [(u32, &str); 7] = [
     (
         JOINED_MARKINGS_VERSION,

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use norn_cell::engine::{NativeEngine, SqlEngine as _};
+use norn_cell::engine_release::EXTERNAL_WORK_VERSION;
 use norn_cell::export::Exporter;
 use norn_cell::external_work::{
     ClaimAnswer, ClaimRequest, ExternalChange, ExternalStage, ReportAnswer, ReportedOutcome,
@@ -778,7 +779,7 @@ impl Desk {
                 _ => false,
             });
             assert_eq!(
-                record.storage_version.effective() >= 23,
+                record.storage_version.effective() >= EXTERNAL_WORK_VERSION,
                 outside,
                 "commit {seq}"
             );

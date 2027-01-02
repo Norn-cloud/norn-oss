@@ -34,7 +34,6 @@ table_consts! {
     MARKING_SNAPSHOT = "_norn_marking_snapshot";
     MARKING_CURRENT_NONEMPTY = "_norn_marking_current_nonempty";
     MARKING_VERSION_NONEMPTY = "_norn_marking_version_nonempty";
-    MERKLE_NODE = "_norn_merkle_node";
     PACK_DICT = "_norn_pack_dict";
     NORM_KEY = "_norn_norm_key";
 }
@@ -410,8 +409,8 @@ pub(crate) fn apply_sparse_declassification<E: SqlEngine>(
 }
 
 pub const SYSTEM_DDL: &[&str] = &[
-    r#"CREATE TABLE IF NOT EXISTS "_norn_clock" ("id" INTEGER NOT NULL PRIMARY KEY CHECK ("id"=1), "logical_time" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "receipt_hash" TEXT NOT NULL)"#,
-    r#"INSERT OR IGNORE INTO "_norn_clock" ("id","logical_time","commit_seq","receipt_hash") VALUES (1,0,0,'')"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_clock" ("id" INTEGER NOT NULL PRIMARY KEY CHECK ("id"=1), "logical_time" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, "receipt_hash" TEXT NOT NULL, "peaks" BLOB NOT NULL)"#,
+    r#"INSERT OR IGNORE INTO "_norn_clock" ("id","logical_time","commit_seq","receipt_hash","peaks") VALUES (1,0,0,'',x'')"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_quantity_ledger" ("world" TEXT NOT NULL, "ledger" TEXT NOT NULL, "version" INTEGER NOT NULL, "pack" TEXT NOT NULL, "unrestricted" TEXT NOT NULL, "defined_at" INTEGER NOT NULL, PRIMARY KEY ("world", "ledger"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_quantity_balance" ("world" TEXT NOT NULL, "ledger" TEXT NOT NULL, "account" TEXT NOT NULL, "unit" TEXT NOT NULL, "layer" TEXT NOT NULL, "posted" TEXT NOT NULL, "held" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "ledger", "account", "unit", "layer"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_quantity_history" ("world" TEXT NOT NULL, "ledger" TEXT NOT NULL, "account" TEXT NOT NULL, "unit" TEXT NOT NULL, "layer" TEXT NOT NULL, "posted" TEXT NOT NULL, "held" TEXT NOT NULL, "version" INTEGER NOT NULL, "commit_seq" INTEGER NOT NULL, PRIMARY KEY ("world", "ledger", "account", "unit", "layer", "version"))"#,
@@ -439,7 +438,7 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_run" ("command_id" TEXT NOT NULL, "generation" INTEGER NOT NULL, "attempt" INTEGER NOT NULL, "outcome" TEXT NOT NULL, "consumed_commit_seq" INTEGER, PRIMARY KEY ("command_id", "generation", "attempt"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_inbox" ("position" INTEGER NOT NULL PRIMARY KEY, "observation_id" TEXT NOT NULL, "observed" TEXT NOT NULL, "consumed_commit_seq" INTEGER)"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_inbox/id" ON "_norn_inbox" ("observation_id")"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "subject" INTEGER NOT NULL UNIQUE, PRIMARY KEY ("world", "root_type", "id"))"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_version" ("world" TEXT NOT NULL, "root_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "subject" INTEGER NOT NULL PRIMARY KEY, UNIQUE ("world", "root_type", "id"))"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_link_version" ("world" TEXT NOT NULL, "link_table" TEXT NOT NULL, "source" TEXT NOT NULL, "target" TEXT NOT NULL, "link" TEXT NOT NULL, "source_type" TEXT NOT NULL, "target_type" TEXT NOT NULL, "version" INTEGER NOT NULL, PRIMARY KEY ("world", "link_table", "source", "target"))"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/source_order" ON "_norn_link_version" ("world", "source", "link_table", "target", "link", "source_type", "target_type")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_link_version/target_order" ON "_norn_link_version" ("world", "target", "link_table", "source", "link", "source_type", "target_type")"#,
@@ -459,7 +458,6 @@ pub const SYSTEM_DDL: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS "_norn_marking_snapshot" ("world" TEXT NOT NULL, "object_type" TEXT NOT NULL, "id" TEXT NOT NULL, "version" INTEGER NOT NULL, "is_current" INTEGER NOT NULL, "nonempty_slots" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY ("world", "object_type", "id", "version", "is_current")) WITHOUT ROWID"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_marking_current_nonempty" ON "_norn_marking_current" ("world", "object_type", "property") WHERE "markings" != '[]'"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_marking_version_nonempty" ON "_norn_marking_version" ("world", "object_type", "property") WHERE "markings" != '[]'"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_merkle_node" ("level" INTEGER NOT NULL, "idx" INTEGER NOT NULL, "hash" BLOB NOT NULL, PRIMARY KEY ("level", "idx")) WITHOUT ROWID"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_pack_dict" ("dict_id" INTEGER NOT NULL PRIMARY KEY, "dict" BLOB NOT NULL)"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_norm_key" ("world" TEXT NOT NULL, "owner" TEXT NOT NULL, "key_name" TEXT NOT NULL, "id" TEXT NOT NULL, "scope" TEXT NOT NULL, "norm_tuple" TEXT NOT NULL, PRIMARY KEY ("world", "owner", "key_name", "id"))"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_norm_key/unique" ON "_norn_norm_key" ("world", "owner", "key_name", "scope", "norm_tuple")"#,

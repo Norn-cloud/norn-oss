@@ -39,7 +39,9 @@ use crate::refusal::RefusalCategory;
 use super::super::{
     types::ActionCall,
     v2_claims::claim_commit_pc,
-    v2_labels::{Beyond, HostSnapshot, Traced, instantiate, joined, occurrences, visited},
+    v2_labels::{
+        Beyond, HostSnapshot, LabelRefusal, Traced, instantiate, joined, occurrences, visited,
+    },
     v2_lcwa::{SliceCoverage, UnknownPolicy},
 };
 use super::beyond::beyond;
@@ -1106,18 +1108,28 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         catalog: &LabelCatalog,
         rule: &Rule,
         at: &HostSnapshot<'_, H>,
-    ) -> bool {
-        rule.reads.keys().all(|path| {
-            self.path_label(catalog, path)
-                .and_then(|label| {
-                    let declared = vec![LabelExpr::Static { label }];
-                    let read = occurrences(path, declared, at.rows, at.links, at.traced);
-                    instantiate(&read, at, catalog).ok()
-                })
-                .is_some_and(|label| {
-                    label.level == 0 && label.bits == 0 && label.overflow.is_empty()
-                })
-        })
+    ) -> Result<bool, H::Error> {
+        for path in rule.reads.keys() {
+            let Some(label) = self.path_label(catalog, path) else {
+                return Ok(false);
+            };
+            let declared = vec![LabelExpr::Static { label }];
+            let read = occurrences(path, declared, at.rows, at.links, at.traced);
+            let label = match instantiate(&read, at, catalog) {
+                Ok(label) => label,
+                Err(refusal) => {
+                    return if let LabelRefusal::Host(error) = refusal {
+                        Err(error)
+                    } else {
+                        Ok(false)
+                    };
+                }
+            };
+            if label.level != 0 || label.bits != 0 || !label.overflow.is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn written_laws<'b>(
