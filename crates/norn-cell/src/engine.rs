@@ -589,6 +589,33 @@ mod native {
         })
     }
 
+    fn all_rows(
+        mut rows: rusqlite::Rows<'_>,
+        width: usize,
+    ) -> Result<Vec<Vec<SqlValue>>, CellError> {
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let mut values = Vec::with_capacity(width);
+            for i in 0..width {
+                let v = match row.get_ref(i)? {
+                    ValueRef::Null => SqlValue::Null,
+                    ValueRef::Integer(v) => SqlValue::Integer(v),
+                    ValueRef::Real(v) => SqlValue::Real(v),
+                    ValueRef::Text(v) => SqlValue::Text(
+                        std::str::from_utf8(v)
+                            .map_err(|e| CellError::Encoding(e.to_string()))?
+                            .to_owned(),
+                    ),
+                    ValueRef::Blob(v) => SqlValue::Blob(v.to_vec()),
+                };
+                validate_value(&v)?;
+                values.push(v);
+            }
+            result.push(values);
+        }
+        Ok(result)
+    }
+
     impl NativeEngine {
         pub(crate) fn configured(mut conn: Connection) -> Result<Self, CellError> {
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
@@ -698,46 +725,12 @@ mod native {
             out
         }
 
-        fn all_rows(
+        fn alone_if<T>(
             &self,
-            sql: &str,
-            params: impl rusqlite::Params,
-        ) -> Result<Vec<Vec<SqlValue>>, CellError> {
-            let mut stmt = self.conn.prepare_cached(sql)?;
-            #[cfg(feature = "fault-injection")]
-            told_apart(sql, &stmt)?;
-            self.may_run(&stmt)?;
-            let only_reads = stmt.readonly();
-            let read = || {
-                let width = stmt.column_count();
-                let mut rows = stmt.query(params)?;
-                let mut result = Vec::new();
-                while let Some(row) = rows.next()? {
-                    let mut values = Vec::with_capacity(width);
-                    for i in 0..width {
-                        let v = match row.get_ref(i)? {
-                            ValueRef::Null => SqlValue::Null,
-                            ValueRef::Integer(v) => SqlValue::Integer(v),
-                            ValueRef::Real(v) => SqlValue::Real(v),
-                            ValueRef::Text(v) => SqlValue::Text(
-                                std::str::from_utf8(v)
-                                    .map_err(|e| CellError::Encoding(e.to_string()))?
-                                    .to_owned(),
-                            ),
-                            ValueRef::Blob(v) => SqlValue::Blob(v.to_vec()),
-                        };
-                        validate_value(&v)?;
-                        values.push(v);
-                    }
-                    result.push(values);
-                }
-                Ok(result)
-            };
-            if only_reads {
-                read()
-            } else {
-                self.write_alone(read)
-            }
+            writes: bool,
+            run: impl FnOnce() -> Result<T, CellError>,
+        ) -> Result<T, CellError> {
+            if writes { self.write_alone(run) } else { run() }
         }
 
         fn changed_rows(&self, before: u64) -> bool {
@@ -1274,7 +1267,14 @@ mod native {
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
-            self.all_rows(sql, rusqlite::params_from_iter(params))
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            #[cfg(feature = "fault-injection")]
+            told_apart(sql, &stmt)?;
+            self.may_run(&stmt)?;
+            let width = stmt.column_count();
+            self.alone_if(!stmt.readonly(), || {
+                all_rows(stmt.query(rusqlite::params_from_iter(params))?, width)
+            })
         }
         fn query_ref(
             &self,
@@ -1286,7 +1286,14 @@ mod native {
             self.user_sql.store(true, Ordering::Relaxed);
             let _u = UserSql(&self.user_sql);
             self.next_statement();
-            self.all_rows(sql, rusqlite::params_from_iter(params))
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            #[cfg(feature = "fault-injection")]
+            told_apart(sql, &stmt)?;
+            self.may_run(&stmt)?;
+            let width = stmt.column_count();
+            self.alone_if(!stmt.readonly(), || {
+                all_rows(stmt.query(rusqlite::params_from_iter(params))?, width)
+            })
         }
         fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
             if self.refusing.get() {
