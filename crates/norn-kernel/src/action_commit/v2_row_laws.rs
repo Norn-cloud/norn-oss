@@ -266,45 +266,132 @@ fn footprint(
 #[cfg(test)]
 mod tests {
     use super::{RowSettings, V2Policy, evaluate_invariant_row, evaluate_row_law, today};
-    use norn_ir::v2::core::RulePayloadV3;
-    use norn_ir::{RuntimeObject, RuntimeValue};
-    use serde_json::json;
+    use norn_ir::v2::closure::LawPolicy;
+    use norn_ir::v2::core::{
+        BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, RulePayloadV3, RuleVersionV3, UnOp,
+    };
+    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use norn_ir::v2::ty::{CoreType, IntRange};
+    use norn_ir::{
+        LinkId, ObjectTypeName, PropertyId, RuntimeObject, RuntimeValue, SliceDeclaration, SliceKey,
+    };
+    use std::collections::BTreeMap;
 
     #[test]
     fn invariant_row_refuses_unread_optional_link_while_row_law_distinguishes_set_and_unset() {
-        let law: RulePayloadV3 = serde_json::from_value(json!({
-            "ruleId": "demo.row.limit_bound",
-            "ruleVersion": "3",
-            "params": {},
-            "output": {"kind": "bool"},
-            "slice": [{"name": "self", "objectType": "demo.Row", "key": "triggerObject"}],
-            "program": {
-                "params": [],
-                "body": {
-                    "lets": [
-                        {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 10000}, "op": {"kind": "read", "path": {"alias": "self", "property": "amount"}}},
-                        {"id": 1, "ty": {"kind": "option", "inner": {"kind": "int", "lo": 0, "hi": 10000}}, "op": {"kind": "read", "path": {"alias": "self", "hops": ["parent"], "property": "limit"}}},
-                        {"id": 2, "ty": {"kind": "int", "lo": 0, "hi": 10000}, "op": {"kind": "const", "value": {"kind": "int", "value": 1000}}},
-                        {"id": 3, "ty": {"kind": "int", "lo": 0, "hi": 10000}, "op": {"kind": "unwrap", "value": 1, "fallback": 2}},
-                        {"id": 4, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "le", "lhs": 0, "rhs": 3}}
+        let int_range = CoreType::Int(IntRange { lo: 0, hi: 10_000 });
+        let fallback_ty = CoreType::Int(IntRange {
+            lo: 1_000,
+            hi: 1_000,
+        });
+        let law = RulePayloadV3 {
+            rule_id: "demo.row.limit_bound".to_owned(),
+            rule_version: RuleVersionV3::V3,
+            params: BTreeMap::new(),
+            output: CoreType::Bool,
+            slice: vec![SliceDeclaration {
+                name: "self".to_owned(),
+                object_type: ObjectTypeName("demo.Row".to_owned()),
+                key: SliceKey::TriggerObject,
+                optional: false,
+            }],
+            program: CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![
+                        Let {
+                            id: ValueId::from_raw(0),
+                            ty: int_range.clone(),
+                            op: Op::Read {
+                                path: ReadPath {
+                                    alias: "self".to_owned(),
+                                    hops: Vec::new(),
+                                    property: PropertyId("amount".to_owned()),
+                                },
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(1),
+                            ty: CoreType::Option {
+                                inner: Box::new(int_range.clone()),
+                            },
+                            op: Op::Read {
+                                path: ReadPath {
+                                    alias: "self".to_owned(),
+                                    hops: vec![LinkId("parent".to_owned())],
+                                    property: PropertyId("limit".to_owned()),
+                                },
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(2),
+                            ty: CoreType::Bool,
+                            op: Op::Un {
+                                fun: UnOp::IsSome,
+                                arg: ValueId::from_raw(1),
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(5),
+                            ty: int_range.clone(),
+                            op: Op::If {
+                                cond: ValueId::from_raw(2),
+                                then: Block {
+                                    lets: vec![Let {
+                                        id: ValueId::from_raw(3),
+                                        ty: int_range,
+                                        op: Op::Unwrap {
+                                            value: ValueId::from_raw(1),
+                                        },
+                                    }],
+                                    result: ValueId::from_raw(3),
+                                },
+                                otherwise: Block {
+                                    lets: vec![Let {
+                                        id: ValueId::from_raw(4),
+                                        ty: fallback_ty,
+                                        op: Op::Const {
+                                            value: Literal::Int(1_000),
+                                        },
+                                    }],
+                                    result: ValueId::from_raw(4),
+                                },
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(6),
+                            ty: CoreType::Bool,
+                            op: Op::Bin {
+                                fun: BinOp::Le,
+                                lhs: ValueId::from_raw(0),
+                                rhs: ValueId::from_raw(5),
+                            },
+                        },
                     ],
-                    "result": 4
-                }
-            }
-        }))
-        .unwrap();
+                    result: ValueId::from_raw(6),
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
 
         let mut row = RuntimeObject::new();
         row.insert("amount".to_owned(), RuntimeValue::from(500_i64));
         let policy = V2Policy::default();
+        let day = today::<()>(0);
+        assert!(day.is_ok(), "epoch date must resolve");
+        let Ok(day) = day else {
+            return;
+        };
         let settings = RowSettings {
             policy: &policy,
-            today: today::<()>(0).unwrap(),
+            today: day,
         };
 
         norn_testkit::finite::check_property([0_u8, 1, 2], |case| match case {
             0 => {
-                let mut read = |path: &norn_ir::v2::core::ReadPath| {
+                let mut read = |path: &ReadPath| {
                     if path.hops.is_empty() {
                         Ok(row.get(path.property.as_str()).cloned())
                     } else {
@@ -317,7 +404,7 @@ mod tests {
                 );
             }
             1 => {
-                let mut read = |path: &norn_ir::v2::core::ReadPath| {
+                let mut read = |path: &ReadPath| {
                     if path.hops.is_empty() {
                         Ok(row.get(path.property.as_str()).cloned())
                     } else {
