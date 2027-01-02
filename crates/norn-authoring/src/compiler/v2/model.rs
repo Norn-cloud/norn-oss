@@ -35,6 +35,8 @@ pub struct PropertyContract {
     pub currency_source: Option<norn_ir::metric::DimensionPath>,
     #[serde(skip_serializing)]
     pub additivity: norn_ir::PropertyAdditivity,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub non_blank: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

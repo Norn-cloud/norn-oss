@@ -207,7 +207,11 @@ fn parse_base_object(
             if let Some(id) = property.get("id").and_then(Value::as_str)
                 && let Some(field) = schema.properties.get_mut(id)
             {
-                let resolved = resolve_property_contract(property.get("type")?, None, catalog)?;
+                let resolved = resolve_property_contract(
+                    property.get("type")?,
+                    property.get("constraints"),
+                    catalog,
+                )?;
                 if let Some(v2_named) = &field.contract.named
                     && resolved.contract.named.as_ref() != Some(v2_named)
                 {
@@ -216,7 +220,9 @@ fn parse_base_object(
                 if resolved.contract.currency_source.is_some() && !is_decimal_core(&field.ty) {
                     return None;
                 }
+                let prev_non_blank = field.contract.non_blank;
                 field.contract = resolved.contract;
+                field.contract.non_blank |= prev_non_blank;
                 extend_markings(&mut field.markings, resolved.markings);
             }
         }
@@ -415,7 +421,7 @@ fn parse_v2_properties(
             .into_iter()
             .map(MarkingId)
             .collect();
-        let contract = if let Some(named_val) = prop.get("named") {
+        let mut contract = if let Some(named_val) = prop.get("named") {
             let reference = serde_json::json!({"kind":"ref","name":named_val.as_str()?});
             let resolved = resolve_property_contract(&reference, None, catalog)?;
             if resolved.contract.currency_source.is_some() && !is_decimal_core(&ty) {
@@ -426,6 +432,9 @@ fn parse_v2_properties(
         } else {
             PropertyContract::default()
         };
+        if prop.get("nonBlank").and_then(Value::as_bool) == Some(true) {
+            contract.non_blank = true;
+        }
         properties.insert(
             id.clone(),
             PropertyDecl {
@@ -486,6 +495,7 @@ fn resolve_property_contract<'a>(
     let mut visited = BTreeSet::new();
     let mut has_unit_source = false;
     let mut constraints = constraints.cloned();
+    let mut non_blank = constraints_has_non_blank(constraints.as_ref());
     let mut current = serde_json::from_value::<PropertyType>(terminal.clone()).ok()?;
     loop {
         if !current.additivity().is_undeclared() {
@@ -520,11 +530,16 @@ fn resolve_property_contract<'a>(
                     return None;
                 }
                 contract.currency_source = currency_source;
-            } else if has_unit_source
-                || (!contract.additivity.is_undeclared()
-                    && !matches!(current, PropertyType::Integer { .. }))
-            {
-                return None;
+            } else {
+                if has_unit_source
+                    || (!contract.additivity.is_undeclared()
+                        && !matches!(current, PropertyType::Integer { .. }))
+                {
+                    return None;
+                }
+                if matches!(current, PropertyType::Text { .. }) {
+                    contract.non_blank = non_blank;
+                }
             }
             break;
         };
@@ -540,6 +555,7 @@ fn resolve_property_contract<'a>(
         };
         let definition = serde_json::from_value::<PropertyTypeDef>(entry.clone()).ok()?;
         extend_markings(&mut markings, definition.markings);
+        non_blank |= constraints_has_non_blank(entry.get("constraints"));
         constraints = merge_constraints(entry.get("constraints"), constraints.as_ref());
         terminal = entry.get("type")?;
         current = definition.property_type;
@@ -550,6 +566,13 @@ fn resolve_property_contract<'a>(
         terminal,
         constraints,
     })
+}
+
+fn constraints_has_non_blank(constraints: Option<&Value>) -> bool {
+    constraints
+        .and_then(|c| c.get("pattern"))
+        .and_then(Value::as_str)
+        == Some(super::types::NON_BLANK_TEXT_PATTERN)
 }
 
 fn is_decimal_core(ty: &CoreType) -> bool {
@@ -806,6 +829,38 @@ fn reloaded_subtype_keeps_the_named_parent_and_its_local_bound() -> Result<(), &
     Ok(())
 }
 
+#[test]
+fn reloaded_three_level_inheritance_preserves_non_blank() {
+    use serde_json::json;
+    let pattern = super::types::NON_BLANK_TEXT_PATTERN;
+    norn_testkit::finite::check_property([false, true], |child_has_flag| {
+        let child_prop = if child_has_flag {
+            json!({"type":{"kind":"text","maxBytes":32},"nonBlank":true})
+        } else {
+            json!({"type":{"kind":"text","maxBytes":32}})
+        };
+        let base = base_objects_from_envelopes(&[
+            json!({"kind":"entity","payload":{
+                "objectType":{"name":"demo.Parent","properties":[
+                    {"id":"code","type":{"kind":"text"},"constraints":{"pattern":pattern}}
+                ]},
+                "extensions":{(EXTENSION_KEY):{"object":{"name":"demo.Parent",
+                    "properties":{"code":{"type":{"kind":"text","maxBytes":32},"nonBlank":true}}}}}
+            }}),
+            json!({"kind":"entity","payload":{
+                "objectType":{"name":"demo.Child","extends":"demo.Parent","properties":[]},
+                "extensions":{(EXTENSION_KEY):{"object":{"name":"demo.Child","extends":"demo.Parent",
+                    "properties":{"code":child_prop}}}}
+            }}),
+        ]);
+        let child = base
+            .get(&ObjectTypeName("demo.Child".to_owned()))
+            .and_then(|object| object.properties.get("code"))
+            .expect("reloaded child code property");
+        assert!(child.contract.non_blank);
+    });
+}
+
 fn resolve_inheritance(
     raw: &BTreeMap<ObjectTypeName, BaseObjectSchema>,
 ) -> BTreeMap<ObjectTypeName, BaseObjectSchema> {
@@ -848,6 +903,9 @@ fn resolve_one(
             }
             if contract.additivity.is_undeclared() {
                 contract.additivity = prop.contract.additivity;
+            }
+            if prop.contract.non_blank {
+                contract.non_blank = true;
             }
             extend_markings(&mut inherited.markings, prop.markings);
             inherited.sealed_kernel |= prop.sealed_kernel;

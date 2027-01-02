@@ -285,6 +285,8 @@ fn a_moved_or_missing_version_is_refused(tc: &TestCase) -> Outcome<()> {
         for damage in [
             format!(r#"UPDATE "_norn_saved_row" SET "commit_seq" = "commit_seq" + {by} {row}"#),
             format!(r#"DELETE FROM "_norn_saved_row" {row}"#),
+            format!(r#"UPDATE "_norn_saved_row" SET "hash" = CAST("hash" AS TEXT) {row}"#),
+            format!(r#"UPDATE "_norn_saved_row" SET "hash" = substr("hash", 2) {row}"#),
             r#"UPDATE "_norn_saved_root" SET "name" = "name" || ?1 || ?2"#.to_owned(),
             r#"UPDATE "_norn_version" SET "world" = "world" || ?1 WHERE "id" = ?2"#.to_owned(),
             r#"UPDATE "_norn_version" SET "root_type" = "root_type" || ?1 WHERE "id" = ?2"#

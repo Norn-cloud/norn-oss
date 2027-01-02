@@ -911,7 +911,7 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "migration"
 guard = "crate::history_selection::storage_root"
 
-[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::reads_back -> query_optional_ref"]
+[mediation."crates/norn-cell/src/saved_versions/older_layout.rs::saved_again -> query_optional_ref"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "migration"

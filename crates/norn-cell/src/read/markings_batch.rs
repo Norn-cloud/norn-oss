@@ -283,7 +283,7 @@ fn current_marking_sql(table: &str) -> String {
             id.as_str(),
             revision.as_str(),
             scope.as_str(),
-            "fv.hash",
+            crate::saved_versions::JOINED_HASH,
         ])
         .collect::<Vec<_>>();
     let projection = fields.join(", ");

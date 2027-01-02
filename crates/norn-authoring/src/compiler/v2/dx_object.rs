@@ -358,6 +358,7 @@ fn keeps(own: &PropertyDecl, inherited: &PropertyDecl) -> bool {
         && own.contract.currency_source == inherited.contract.currency_source
         && (inherited.contract.additivity.is_undeclared()
             || own.contract.additivity == inherited.contract.additivity)
+        && (!inherited.contract.non_blank || own.contract.non_blank)
         && inherited.prose == own.prose
 }
 
