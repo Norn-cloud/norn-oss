@@ -809,9 +809,11 @@ fn build_assembly<'a>(
             );
         }
     }
-    let rules = RuleContracts::readable(items.iter().map(|(artifact, _)| *artifact));
+    let contracts = RuleContracts::readable(items.iter().map(|(artifact, _)| *artifact));
     for name in &object_names {
-        let roles = rules.roles_of(&ObjectTypeName(name.clone())).into_iter();
+        let roles = contracts
+            .roles_of(&ObjectTypeName(name.clone()))
+            .into_iter();
         let links = roles.map(|(_, role)| (role.id, role.target, role.inverse));
         links_by_type.insert(name.clone(), links.collect());
     }

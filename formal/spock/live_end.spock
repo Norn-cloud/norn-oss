@@ -1,0 +1,108 @@
+const CHECKS_ONLY_BEFORE_READING: Bool;
+const SWEEP_ONLY_WAKES: Bool;
+const SERVING_MOVES_THE_SWEEP: Bool;
+const END_KEPT_IN_MEMORY: Bool;
+const END_COPIED_AT_FIRST_USE: Bool;
+
+type Seat = | Out | Waiting | Checked | Holding
+struct State {
+    seat: Seat, issued: Int, copied: Int, held: Int, queued: Int,
+    now: Int, data: Int, epoch: Int, swept: Int, unswept: Bool,
+    ended_at: Int, data_at_end: Int, restarted: Bool, restored: Bool, sent_to_new: Bool, sent_since_restart: Bool,
+}
+impl State {
+    action init() -> State {
+        State { seat: Out, issued: 0, copied: 0 - 1, held: 0, queued: 0, now: 1, data: 1, epoch: 0,
+            swept: 0, unswept: false, ended_at: 0, data_at_end: 0, restarted: false, restored: false, sent_to_new: false,
+            sent_since_restart: false }
+    }
+    fn counts(self) -> Bool {
+        if END_COPIED_AT_FIRST_USE { self.copied < 0 || self.copied == self.epoch }
+        else { self.issued > self.epoch }
+    }
+    fn empty(self) -> State { Self { ..self, seat: Out, held: 0, queued: 0 } }
+    action later(self) -> State {
+        require self.now < 3;
+        Self { ..self, now: self.now + 1 }
+    }
+    action save(self) -> State {
+        require self.data < 4;
+        Self { ..self, data: self.data + 1 }
+    }
+    action open(self, token: Int) -> State {
+        require self.seat == Out && token <= self.now;
+        Self { ..self, seat: Waiting, issued: token, copied: 0 - 1 }
+    }
+    action check(self) -> State {
+        require self.seat == Waiting;
+        let next = Self { ..self, swept: if SERVING_MOVES_THE_SWEEP { self.epoch } else { self.swept } };
+        if self.counts() { Self { ..next, seat: Checked, copied: self.epoch } } else { next.empty() }
+    }
+    action read(self) -> State {
+        require self.seat == Checked;
+        Self { ..self, seat: Holding, held: self.data }
+    }
+    action hand_over(self) -> State {
+        require self.seat == Holding;
+        if self.counts() || CHECKS_ONLY_BEFORE_READING {
+            Self { ..self, seat: Waiting, held: 0, queued: self.held }
+        } else { self.empty() }
+    }
+    action send(self) -> State {
+        require self.queued > 0;
+        let to_new = self.ended_at > 0 && self.issued > self.ended_at;
+        Self { ..self, queued: 0, sent_to_new: self.sent_to_new || to_new,
+            sent_since_restart: self.sent_since_restart || (to_new && self.restored) }
+    }
+    action end(self) -> State {
+        require self.ended_at == 0;
+        Self { ..self, epoch: self.now, unswept: true, ended_at: self.now, data_at_end: self.data }
+    }
+    action sweep(self) -> State {
+        require self.unswept;
+        let next = Self { ..self, swept: self.epoch, unswept: false };
+        if self.swept < self.epoch && !self.counts() && !SWEEP_ONLY_WAKES { next.empty() } else { next }
+    }
+    action restart(self) -> State {
+        require !self.restarted;
+        let next = self.empty();
+        Self { ..next, restarted: true, restored: self.ended_at > 0, swept: 0, unswept: false,
+            epoch: if END_KEPT_IN_MEMORY { 0 } else { self.epoch } }
+    }
+    action next(self) -> State {
+        any {
+            self.later(), self.save(), any token: 1..=3 { self.open(token) }, self.check(), self.read(),
+            self.hand_over(), self.send(), self.end(), self.sweep(), self.restart()
+        }
+    }
+    fn is_ended(self) -> Bool { self.ended_at > 0 && self.issued <= self.ended_at }
+    fn nothing_new_for_the_ended(self, n: State) -> Bool {
+        (n.queued > 0 && n.queued != self.queued && self.is_ended()) ==> n.queued <= self.data_at_end
+    }
+    fn a_finished_end_closes(self, n: State) -> Bool {
+        (self.unswept && !n.unswept && self.is_ended()) ==> (n.seat == Out && n.queued == 0)
+    }
+    fn stays_ended(self) -> Bool {
+        (self.is_ended() && !self.unswept) ==> self.queued == 0
+    }
+    fn comes_back() -> Temporal { possibly(fn(s: State) { s.sent_to_new }) }
+    fn comes_back_after_restart() -> Temporal { possibly(fn(s: State) { s.sent_since_restart }) }
+}
+model live_end {
+    const CHECKS_ONLY_BEFORE_READING = false;
+    const SWEEP_ONLY_WAKES = false;
+    const SERVING_MOVES_THE_SWEEP = false;
+    const END_KEPT_IN_MEMORY = false;
+    const END_COPIED_AT_FIRST_USE = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::stays_ended];
+    step_properties = [State::nothing_new_for_the_ended, State::a_finished_end_closes];
+    deadlock = false;
+}
+model live_end_paths { ..live_end; properties = [State::comes_back, State::comes_back_after_restart]; }
+model checks_only_before_reading { ..live_end; const CHECKS_ONLY_BEFORE_READING = true; expect = step_property(State::nothing_new_for_the_ended); }
+model sweep_only_wakes { ..live_end; const SWEEP_ONLY_WAKES = true; expect = step_property(State::a_finished_end_closes); }
+model serving_moves_the_sweep { ..live_end; const SERVING_MOVES_THE_SWEEP = true; expect = step_property(State::a_finished_end_closes); }
+model end_kept_in_memory { ..live_end; const END_KEPT_IN_MEMORY = true; expect = invariant(State::stays_ended); }
+model end_copied_at_first_use { ..live_end; const END_COPIED_AT_FIRST_USE = true; expect = step_property(State::a_finished_end_closes); }

@@ -1,6 +1,5 @@
 mod dev_auth;
 mod dev_server;
-mod http_wire;
 mod pack;
 mod perform;
 mod scenario;

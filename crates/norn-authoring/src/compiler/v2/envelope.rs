@@ -970,6 +970,12 @@ fn property_value(id: &str, property: &PropertyDecl, ledgered: bool) -> Value {
     if nullable {
         constraints.insert("nullable".to_owned(), Value::Bool(true));
     }
+    if property.contract.non_blank {
+        constraints.insert(
+            "pattern".to_owned(),
+            Value::String(super::types::NON_BLANK_TEXT_PATTERN.to_owned()),
+        );
+    }
     if let Some(name) = &property.contract.named {
         property_type = json!({ "kind": "ref", "name": name });
     }
