@@ -892,7 +892,7 @@ impl<E: SqlEngine> HostStore<E> {
         let at = kept
             .at
             .filter(|_| kept.planned)
-            .and_then(|at| Some((at.commit, kept.external?)));
+            .and_then(|at| Some((at.commit, kept.opened?)));
         Ok(Progress { portions, sum, at })
     }
 }
