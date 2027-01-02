@@ -238,6 +238,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
     #[doc = "`pub fn ever_saved(&self, object_type: &str) -> Result<bool, CellError>`\n\n# Errors\n\n`Result<bool, CellError>`"]
     pub fn ever_saved(&self, object_type: &str) -> Result<bool, CellError> {
         self.check_live()?;
+        let chain = self.model().chain(object_type)?;
+        if crate::history_selection::storage_root(object_type, chain).is_none() {
+            return Err(CellError::UnknownObjectType(object_type.to_owned()));
+        }
         Ok(self
             .conn
             .query_optional(

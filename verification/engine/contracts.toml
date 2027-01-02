@@ -1119,6 +1119,12 @@ unit = "crates/norn-cell/src/history_selection.rs"
 law = "classification-version"
 guard = "crate::history_selection::storage_root"
 
+[mediation."crates/norn-cell/src/type_heads.rs::HostReader::ever_saved -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
 [mediation."crates/norn-cell/src/type_heads.rs::HostReader::last_written -> query_optional"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
@@ -1765,7 +1771,7 @@ success = "Provision a cell, read its definition catalog, plan a change or apply
 forbid = "Publishing a partial revision or crossing tenant scope"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "durable", "evolution"]
-entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog"]
+entries = ["sdk apply_cell_definitions", "sdk plan_cell_definitions", "sdk provision_cell", "sdk get_definitions_catalog", "sdk propose_cell_definitions", "sdk approve_cell_definitions", "sdk abort_cell_definitions", "sdk read_cell_definitions_change"]
 
 [features.client-object]
 role = "Scoped SDK object reader or administrator"

@@ -185,6 +185,124 @@
       },
       "x-norn-commits": []
     },
+    "/v1/cell/definitions:abort": {
+      "post": {
+        "tags": [
+          "crate::definition_changes"
+        ],
+        "operationId": "abort_cell_definitions",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefinitionsOperation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change, aborted unless it was already decided.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionsChangeState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, with the same document whatever the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: no such change was proposed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): a change is still being checked, or the fork cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
     "/v1/cell/definitions:apply": {
       "post": {
         "tags": [
@@ -225,7 +343,7 @@
         },
         "responses": {
           "200": {
-            "description": "The definitions were installed, or already are the active set.",
+            "description": "The definitions were installed, or already are the active set. A body of only `operation` installs that proposed change and answers with `DefinitionsChangeState`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -314,6 +432,240 @@
       "x-norn-commits": [
         "post"
       ]
+    },
+    "/v1/cell/definitions:approve": {
+      "post": {
+        "tags": [
+          "crate::definition_changes"
+        ],
+        "operationId": "approve_cell_definitions",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefinitionsApproval"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change with this approval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionsChangeState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, with the same document whatever the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: what was reviewed has changed (`defs.needs_fresh_review`), the approver is not independent, or the change is closed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): a change is still being checked, or the fork cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/cell/definitions:change": {
+      "post": {
+        "tags": [
+          "crate::definition_changes"
+        ],
+        "operationId": "read_cell_definitions_change",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefinitionsOperation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change as it stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionsChangeState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, with the same document whatever the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: no such change was proposed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): a change is still being checked, or the fork cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
     },
     "/v1/cell/definitions:plan": {
       "post": {
@@ -442,6 +794,124 @@
         ]
       },
       "x-norn-commits": []
+    },
+    "/v1/cell/definitions:propose": {
+      "post": {
+        "tags": [
+          "crate::definition_changes"
+        ],
+        "operationId": "propose_cell_definitions",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefinitionsProposal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change and the terms to approve.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionsChangeState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied, with the same document whatever the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: the operation is taken, the fork changed what main changed too (`fork.conflict`), or nothing would change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: the body exceeds the host bound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was refused (retryable): a change is still being checked, or the fork cannot be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
     },
     "/v1/cell/timers": {
       "get": {
@@ -2256,6 +2726,34 @@
           "unclear"
         ]
       },
+      "CellHead": {
+        "type": "object",
+        "description": "`pub struct CellHead`",
+        "required": [
+          "seq",
+          "hash",
+          "commits"
+        ],
+        "properties": {
+          "commits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`pub commits: u64`",
+            "minimum": 0
+          },
+          "hash": {
+            "type": "string",
+            "description": "`pub hash: String`"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`pub seq: u64`",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "ChangeAction": {
         "type": "object",
         "required": [
@@ -2347,6 +2845,25 @@
           }
         }
       },
+      "DefinitionsApproval": {
+        "type": "object",
+        "description": "`pub struct DefinitionsApproval`",
+        "required": [
+          "operation",
+          "terms"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "description": "`pub operation: String`"
+          },
+          "terms": {
+            "$ref": "#/components/schemas/ReviewedTerms",
+            "description": "`pub terms: ReviewedTerms`"
+          }
+        },
+        "additionalProperties": false
+      },
       "DefinitionsChangeRequest": {
         "type": "object",
         "description": "`POST /v1/cell/definitions:plan` and `:apply`.",
@@ -2387,6 +2904,138 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DefinitionsChangeState": {
+        "type": "object",
+        "description": "`pub struct DefinitionsChangeState`",
+        "required": [
+          "format",
+          "operation",
+          "decision",
+          "proposedBy",
+          "proposedAtMs",
+          "rule",
+          "changedBy"
+        ],
+        "properties": {
+          "approvedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`pub approved_by: Option<String>`"
+          },
+          "changedBy": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`pub changed_by: BTreeSet<String>`"
+          },
+          "decision": {
+            "type": "string",
+            "description": "`pub decision: Decision`"
+          },
+          "format": {
+            "type": "string",
+            "description": "`pub format: String`"
+          },
+          "installed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionsInstalled",
+                "description": "`pub installed: Option<DefinitionsInstalled>`"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operation": {
+            "type": "string",
+            "description": "`pub operation: String`"
+          },
+          "plan": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`pub plan: Option<Value>`"
+          },
+          "proposedAtMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`pub proposed_at_ms: u64`",
+            "minimum": 0
+          },
+          "proposedBy": {
+            "type": "string",
+            "description": "`pub proposed_by: String`"
+          },
+          "rule": {
+            "type": "string",
+            "description": "`pub rule: Rule`"
+          },
+          "terms": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReviewedTerms",
+                "description": "`pub terms: Option<ReviewedTerms>`"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "world": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`pub world: Option<String>`"
+          }
+        }
+      },
+      "DefinitionsInstalled": {
+        "type": "object",
+        "description": "`pub struct DefinitionsInstalled`",
+        "required": [
+          "definitionsVersion",
+          "commitSeq",
+          "receiptSha256"
+        ],
+        "properties": {
+          "commitSeq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`pub commit_seq: u64`",
+            "minimum": 0
+          },
+          "definitionsVersion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`pub definitions_version: u64`",
+            "minimum": 0
+          },
+          "receiptSha256": {
+            "type": "string",
+            "description": "`pub receipt_sha256: String`"
+          }
+        }
+      },
+      "DefinitionsOperation": {
+        "type": "object",
+        "description": "`pub struct DefinitionsOperation`",
+        "required": [
+          "operation"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "description": "`pub operation: String`"
           }
         },
         "additionalProperties": false
@@ -2477,6 +3126,51 @@
             "description": "Whether the submission is already the active set (apply writes nothing)."
           }
         }
+      },
+      "DefinitionsProposal": {
+        "type": "object",
+        "description": "`pub struct DefinitionsProposal`",
+        "required": [
+          "operation"
+        ],
+        "properties": {
+          "approvedLawChanges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`pub approved_law_changes: BTreeSet<String>`"
+          },
+          "artifacts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            },
+            "description": "`pub artifacts: Option<Vec<Value>>`"
+          },
+          "onePersonIsEnough": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`pub one_person_is_enough: Option<bool>`"
+          },
+          "operation": {
+            "type": "string",
+            "description": "`pub operation: String`"
+          },
+          "world": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`pub world: Option<String>`"
+          }
+        },
+        "additionalProperties": false
       },
       "FieldChange": {
         "type": "object",
@@ -4492,6 +5186,41 @@
           },
           "sourceVersion": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewedTerms": {
+        "type": "object",
+        "description": "`pub struct ReviewedTerms`",
+        "required": [
+          "reviewedInputsDigest",
+          "diffDigest",
+          "expectedMainHead"
+        ],
+        "properties": {
+          "diffDigest": {
+            "type": "string",
+            "description": "`pub diff_digest: String`"
+          },
+          "expectedMainHead": {
+            "$ref": "#/components/schemas/CellHead",
+            "description": "`pub expected_main_head: CellHead`"
+          },
+          "frozenForkHead": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CellHead",
+                "description": "`pub frozen_fork_head: Option<CellHead>`"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reviewedInputsDigest": {
+            "type": "string",
+            "description": "`pub reviewed_inputs_digest: String`"
           }
         },
         "additionalProperties": false

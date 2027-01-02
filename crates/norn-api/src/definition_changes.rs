@@ -53,6 +53,7 @@ pub struct DefinitionsProposal {
     #[doc = "`pub one_person_is_enough: Option<bool>`"]
     pub one_person_is_enough: Option<bool>,
     #[serde(default)]
+    #[schema(value_type = Vec<String>)]
     #[doc = "`pub approved_law_changes: BTreeSet<String>`"]
     pub approved_law_changes: BTreeSet<String>,
 }
@@ -137,6 +138,7 @@ pub struct DefinitionsChangeState {
     pub rule: Rule,
     #[doc = "`pub terms: Option<ReviewedTerms>`"]
     pub terms: Option<ReviewedTerms>,
+    #[schema(value_type = Vec<String>)]
     #[doc = "`pub changed_by: BTreeSet<String>`"]
     pub changed_by: BTreeSet<String>,
     #[schema(value_type = Option<Object>)]
