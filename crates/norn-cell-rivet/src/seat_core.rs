@@ -66,7 +66,8 @@ pub(crate) enum Seat {
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) closed spec fn copied(from: Facts, to: Facts) -> bool {
-        &&& if from.paper is Missing { to.paper is Missing } else { to.paper is Foreign || to.paper is Displaced }
+        &&& from.paper is Missing ==> to.paper is Missing
+        &&& !(to.paper is Own)
         &&& from.quarantined ==> to.quarantined
         &&& from.pin is Absent || !(to.pin is Absent)
     }
@@ -121,9 +122,11 @@ verus! {
         ensures !admits_spec(now, offer),
     {}
 
-    proof fn a_copy_is_never_admitted_without_a_move(from: Facts, to: Facts, offer: Offer)
-        requires copied(from, to), !(from.paper is Missing), !(offer is Move),
-        ensures !admits_spec(to, offer),
+    proof fn a_copy_is_admitted_only_as_an_adopted_fork_without_a_move(from: Facts, to: Facts, offer: Offer)
+        requires
+            copied(from, to), !(offer is Move),
+            to.paper is Missing ==> !(to.lineage is Origin),
+        ensures admits_spec(to, offer) ==> to.paper is Missing && to.key == Some(Kind::Fork) && to.pin is Named,
     {}
 
     proof fn a_quarantined_store_is_never_admitted(now: Facts, offer: Offer)
