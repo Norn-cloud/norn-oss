@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Abs;
-use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, RulePayloadV3, UnOp};
+use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, ReadPath, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ObjectTypeName, SliceDeclaration};
@@ -79,9 +79,20 @@ struct LawInventory {
     subtypes: BTreeMap<String, BTreeSet<String>>,
     ancestors: BTreeMap<String, BTreeSet<String>>,
     incomplete_types: BTreeSet<String>,
+    computed_deps: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    unreadable_computed_types: BTreeSet<String>,
+    has_unreadable_computed: bool,
     linked_targets: BTreeMap<String, BTreeSet<String>>,
     has_unresolved_links: bool,
     unreadable_standalone: bool,
+}
+
+#[derive(Default)]
+struct ComputedInventory {
+    deps: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    unreadable_types: BTreeSet<String>,
+    has_unreadable: bool,
+    cross_reads: Vec<(String, String, ReadPath)>,
 }
 
 #[derive(Clone)]
@@ -292,8 +303,11 @@ fn diagnostic_key(diag: &Diagnostic) -> (String, String, String, String) {
 
 struct InventoryAcc {
     by_owner: BTreeMap<String, Vec<EffectiveLaw>>,
-    links: BTreeMap<(String, String), String>,
+    subtypes: BTreeMap<String, BTreeSet<String>>,
     ancestors: BTreeMap<String, BTreeSet<String>>,
+    artifact_owners: BTreeMap<String, String>,
+    incomplete_types: BTreeSet<String>,
+    links: BTreeMap<(String, String), String>,
     linked_targets: BTreeMap<String, BTreeSet<String>>,
     has_unresolved_links: bool,
     unreadable_standalone: bool,
@@ -356,6 +370,304 @@ fn record_rule_linked_reads(rule: &RulePayloadV3, acc: &mut InventoryAcc) {
     });
 }
 
+fn mark_type_incomplete(
+    owner: &str,
+    subtypes: &BTreeMap<String, BTreeSet<String>>,
+    incomplete_types: &mut BTreeSet<String>,
+) {
+    incomplete_types.insert(owner.to_owned());
+    if let Some(subs) = subtypes.get(owner) {
+        incomplete_types.extend(subs.iter().cloned());
+    }
+}
+
+fn mark_unreadable_declaration(artifact_id: &str, decl: &Declaration, acc: &mut InventoryAcc) {
+    if decl.is_standalone() {
+        acc.unreadable_standalone = true;
+        return;
+    }
+    let owner = acc
+        .artifact_owners
+        .get(artifact_id)
+        .map(String::as_str)
+        .or_else(|| {
+            decl.source
+                .pointer("/slice/0/objectType")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+        })
+        .map(str::to_owned);
+    if let Some(owner) = owner {
+        mark_type_incomplete(&owner, &acc.subtypes, &mut acc.incomplete_types);
+    } else {
+        acc.unreadable_standalone = true;
+    }
+}
+
+fn collect_artifact_owners(combined: &[&ArtifactEnvelope]) -> BTreeMap<String, String> {
+    let mut owners = BTreeMap::new();
+    let ext_obj_name = format!("{EXT}/object/name");
+    for artifact in combined {
+        if owners.contains_key(&artifact.artifact_id) || artifact.kind() != ArtifactKind::Entity {
+            continue;
+        }
+        let payload = payload_json(artifact);
+        let owner = at(&payload, "/objectType/name")
+            .as_str()
+            .or_else(|| at(&payload, &ext_obj_name).as_str())
+            .or_else(|| at(&payload, "/interface/name").as_str())
+            .filter(|name| !name.is_empty());
+        if let Some(name) = owner {
+            owners.insert(artifact.artifact_id.clone(), name.to_owned());
+        }
+    }
+    owners
+}
+
+fn mark_unreadable_computed(
+    owner: Option<&str>,
+    subtypes: &BTreeMap<String, BTreeSet<String>>,
+    out: &mut ComputedInventory,
+) {
+    if let Some(owner) = owner.filter(|s| !s.is_empty()) {
+        mark_type_incomplete(owner, subtypes, &mut out.unreadable_types);
+    } else {
+        out.has_unreadable = true;
+    }
+}
+
+fn decode_computed_program(value: &Value) -> Option<CoreProgram> {
+    serde_json::from_value::<CoreProgram>(value.clone())
+        .ok()
+        .or_else(|| decode(value).ok().map(|rule| rule.program))
+}
+
+fn record_computed_program(
+    owner: &str,
+    prop_id: &str,
+    program: &CoreProgram,
+    subtypes: &BTreeMap<String, BTreeSet<String>>,
+    out: &mut ComputedInventory,
+) {
+    for path in program.read_paths() {
+        if path.alias == "self" && path.hops.is_empty() {
+            out.deps
+                .entry(owner.to_owned())
+                .or_default()
+                .entry(path.property.0)
+                .or_default()
+                .insert(prop_id.to_owned());
+        } else if path.alias == "self" {
+            out.cross_reads
+                .push((owner.to_owned(), prop_id.to_owned(), path));
+        } else {
+            mark_unreadable_computed(Some(owner), subtypes, out);
+        }
+    }
+}
+
+fn collect_computed_property_list(
+    owner: Option<&str>,
+    properties: Option<&Value>,
+    subtypes: &BTreeMap<String, BTreeSet<String>>,
+    out: &mut ComputedInventory,
+) {
+    let Some(props) = properties.filter(|v| !v.is_null()) else {
+        return;
+    };
+    let Some(items) = props.as_array() else {
+        mark_unreadable_computed(owner, subtypes, out);
+        return;
+    };
+    for prop in items {
+        if !prop.is_object() {
+            mark_unreadable_computed(owner, subtypes, out);
+            continue;
+        }
+        let Some(computed) = prop.get("computed").filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let prop_id = at(prop, "/id").as_str().filter(|s| !s.is_empty());
+        match (
+            owner.filter(|s| !s.is_empty()),
+            prop_id,
+            decode_computed_program(computed),
+        ) {
+            (Some(owner), Some(prop_id), Some(program)) => {
+                record_computed_program(owner, prop_id, &program, subtypes, out);
+            }
+            _ => mark_unreadable_computed(owner, subtypes, out),
+        }
+    }
+}
+
+fn collect_computed_property_map(
+    owner: Option<&str>,
+    properties: Option<&Value>,
+    subtypes: &BTreeMap<String, BTreeSet<String>>,
+    out: &mut ComputedInventory,
+) {
+    let Some(props) = properties.filter(|v| !v.is_null()) else {
+        return;
+    };
+    if props.is_array() {
+        collect_computed_property_list(owner, Some(props), subtypes, out);
+        return;
+    }
+    let Some(map) = props.as_object() else {
+        mark_unreadable_computed(owner, subtypes, out);
+        return;
+    };
+    for (prop_id, prop_val) in map {
+        let Some(computed) = prop_val.get("computed").filter(|v| !v.is_null()) else {
+            continue;
+        };
+        match (
+            owner.filter(|s| !s.is_empty()),
+            (!prop_id.is_empty()).then_some(prop_id.as_str()),
+            decode_computed_program(computed),
+        ) {
+            (Some(owner), Some(prop_id), Some(program)) => {
+                record_computed_program(owner, prop_id, &program, subtypes, out);
+            }
+            _ => mark_unreadable_computed(owner, subtypes, out),
+        }
+    }
+}
+
+fn collect_computed_inventory(
+    combined: &[&ArtifactEnvelope],
+    subtypes: &BTreeMap<String, BTreeSet<String>>,
+) -> ComputedInventory {
+    let mut out = ComputedInventory::default();
+    let mut seen_artifacts: BTreeSet<&str> = BTreeSet::new();
+    for artifact in combined {
+        if !seen_artifacts.insert(artifact.artifact_id.as_str())
+            || artifact.kind() != ArtifactKind::Entity
+        {
+            continue;
+        }
+        let payload = payload_json(artifact);
+        if let Some(obj) = payload.get("objectType").filter(|v| !v.is_null()) {
+            let owner = at(obj, "/name").as_str();
+            if obj.is_object() {
+                collect_computed_property_list(owner, obj.get("properties"), subtypes, &mut out);
+            } else {
+                out.has_unreadable = true;
+            }
+        }
+        if let Some(ext) = payload.get("objectTypeExtension").filter(|v| !v.is_null()) {
+            let owner = at(ext, "/target").as_str();
+            if ext.is_object() {
+                collect_computed_property_list(owner, ext.get("properties"), subtypes, &mut out);
+            } else {
+                out.has_unreadable = true;
+            }
+        }
+        if let Some(ext_obj) = at(&payload, EXT).get("object").filter(|v| !v.is_null()) {
+            let owner = at(ext_obj, "/name").as_str();
+            if ext_obj.is_object() {
+                collect_computed_property_map(owner, ext_obj.get("properties"), subtypes, &mut out);
+            } else {
+                out.has_unreadable = true;
+            }
+        }
+    }
+    out
+}
+
+fn computed_dependents_for(
+    ty: &str,
+    source_prop: &str,
+    deps: &BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    ancestors: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let lineage: Vec<&str> = std::iter::once(ty)
+        .chain(ancestors.get(ty).into_iter().flatten().map(String::as_str))
+        .collect();
+    let mut out = BTreeSet::new();
+    let mut stack = vec![source_prop.to_owned()];
+    let mut visited = BTreeSet::from([source_prop.to_owned()]);
+    while let Some(current) = stack.pop() {
+        for owner in &lineage {
+            if let Some(next_props) = deps.get(*owner).and_then(|m| m.get(&current)) {
+                for next in next_props {
+                    out.insert(next.clone());
+                    if visited.insert(next.clone()) {
+                        stack.push(next.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn type_law_reads_any(
+    ty: &str,
+    props: &BTreeSet<String>,
+    by_owner: &BTreeMap<String, Vec<EffectiveLaw>>,
+    ancestors: &BTreeMap<String, BTreeSet<String>>,
+    linked_targets: &BTreeMap<String, BTreeSet<String>>,
+) -> bool {
+    std::iter::once(ty)
+        .chain(ancestors.get(ty).into_iter().flatten().map(String::as_str))
+        .any(|check_ty| {
+            by_owner.get(check_ty).is_some_and(|laws| {
+                laws.iter()
+                    .any(|law_item| props.iter().any(|p| law_item.read_properties.contains(p)))
+            }) || linked_targets
+                .get(check_ty)
+                .is_some_and(|linked| props.iter().any(|p| linked.contains(p)))
+        })
+}
+
+fn resolve_computed_cross_reads(computed: &ComputedInventory, acc: &mut InventoryAcc) {
+    for (owner, computed_prop, path) in &computed.cross_reads {
+        let check_types: Vec<&str> = std::iter::once(owner.as_str())
+            .chain(
+                acc.subtypes
+                    .get(owner)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            )
+            .collect();
+        let constrained = check_types.iter().any(|ty| {
+            let mut all_props =
+                computed_dependents_for(ty, computed_prop, &computed.deps, &acc.ancestors);
+            all_props.insert(computed_prop.clone());
+            type_law_reads_any(
+                ty,
+                &all_props,
+                &acc.by_owner,
+                &acc.ancestors,
+                &acc.linked_targets,
+            )
+        });
+        if !constrained {
+            continue;
+        }
+        let mut current = owner.clone();
+        let mut resolved = true;
+        for hop in &path.hops {
+            let Some(next) = resolve_link_hop(&acc.links, &acc.ancestors, &current, hop.as_str())
+            else {
+                acc.has_unresolved_links = true;
+                resolved = false;
+                break;
+            };
+            current = next;
+        }
+        if resolved {
+            acc.linked_targets
+                .entry(current)
+                .or_default()
+                .insert(path.property.0.clone());
+        }
+    }
+}
+
 fn build_inventory(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -363,14 +675,18 @@ fn build_inventory(
     world: &World,
     solver: &mut LinearSolver,
 ) -> LawInventory {
-    let mut incomplete_types: BTreeSet<String> = BTreeSet::new();
     let (subtypes, ancestors) = collect_subtypes(combined);
+    let artifact_owners = collect_artifact_owners(combined);
+    let computed = collect_computed_inventory(combined, &subtypes);
     let (links, linked_targets, has_unresolved_links) =
         collect_linked_laws(combined, world, &ancestors);
     let mut acc = InventoryAcc {
         by_owner: BTreeMap::new(),
-        links,
+        subtypes,
         ancestors,
+        artifact_owners,
+        incomplete_types: BTreeSet::new(),
+        links,
         linked_targets,
         has_unresolved_links,
         unreadable_standalone: false,
@@ -396,13 +712,17 @@ fn build_inventory(
         add_declaration_law(&artifact_id, &law_id, &decl, false, solver, &mut acc);
     }
 
-    collect_inherited_laws(world, solver, &mut acc, &mut incomplete_types);
+    collect_inherited_laws(world, solver, &mut acc);
+    resolve_computed_cross_reads(&computed, &mut acc);
 
     LawInventory {
         by_owner: acc.by_owner,
-        subtypes,
+        subtypes: acc.subtypes,
         ancestors: acc.ancestors,
-        incomplete_types,
+        incomplete_types: acc.incomplete_types,
+        computed_deps: computed.deps,
+        unreadable_computed_types: computed.unreadable_types,
+        has_unreadable_computed: computed.has_unreadable,
         linked_targets: acc.linked_targets,
         has_unresolved_links: acc.has_unresolved_links,
         unreadable_standalone: acc.unreadable_standalone,
@@ -418,15 +738,12 @@ fn add_declaration_law(
     acc: &mut InventoryAcc,
 ) {
     let Some(rule) = decl.rule() else {
-        if decl.is_standalone() {
-            acc.unreadable_standalone = true;
-        }
+        mark_unreadable_declaration(artifact_id, decl, acc);
         return;
     };
-    let Some(entry) = rule.slice.first() else {
-        if decl.is_standalone() {
-            acc.unreadable_standalone = true;
-        }
+    let Some(entry) = rule.slice.first().filter(|e| !e.object_type.0.is_empty()) else {
+        record_rule_linked_reads(&rule, acc);
+        mark_unreadable_declaration(artifact_id, decl, acc);
         return;
     };
     let owner_type = entry.object_type.0.clone();
@@ -463,19 +780,27 @@ fn add_declaration_law(
     }
 }
 
-fn collect_inherited_laws(
-    world: &World,
-    solver: &mut LinearSolver,
-    acc: &mut InventoryAcc,
-    incomplete_types: &mut BTreeSet<String>,
-) {
+fn collect_inherited_laws(world: &World, solver: &mut LinearSolver, acc: &mut InventoryAcc) {
+    if !world
+        .rules
+        .added_to(&ObjectTypeName(String::new()))
+        .is_complete()
+    {
+        acc.unreadable_standalone = true;
+    }
     for owner in world.objects.keys() {
-        let added = world.rules.added_to(&ObjectTypeName(owner.clone()));
-        if !added.is_complete() {
-            incomplete_types.insert(owner.clone());
+        let owner_name = ObjectTypeName(owner.clone());
+        let added = world.rules.added_to(&owner_name);
+        if !added.is_complete() || !world.rules.unread_of(&owner_name).is_empty() {
+            mark_type_incomplete(owner, &acc.subtypes, &mut acc.incomplete_types);
         }
         for mut rule in added.rules {
             rebind_self_slice(&mut rule, owner);
+            if rule.slice.is_empty() {
+                record_rule_linked_reads(&rule, acc);
+                mark_type_incomplete(owner, &acc.subtypes, &mut acc.incomplete_types);
+                continue;
+            }
             let (reads_by_type, unresolved_alias) = rule_read_properties_by_type(&rule);
             if unresolved_alias {
                 acc.has_unresolved_links = true;
@@ -522,14 +847,50 @@ type TypeHierarchy = (
     BTreeMap<String, BTreeSet<String>>,
 );
 
+fn record_fallback_parents(
+    payload: &Value,
+    all_types: &mut BTreeSet<String>,
+    parents: &mut BTreeMap<String, Vec<String>>,
+) {
+    if let Some(obj) = payload.get("objectType")
+        && let Some(name) = at(obj, "/name").as_str().filter(|s| !s.is_empty())
+    {
+        all_types.insert(name.to_owned());
+        let entry = parents.entry(name.to_owned()).or_default();
+        if let Some(ext) = at(obj, "/extends").as_str().filter(|s| !s.is_empty()) {
+            entry.push(ext.to_owned());
+        }
+        for iface in array(at(obj, "/implements")) {
+            if let Some(iface_name) = iface.as_str().filter(|s| !s.is_empty()) {
+                entry.push(iface_name.to_owned());
+            }
+        }
+    }
+    if let Some(iface) = payload.get("interface")
+        && let Some(name) = at(iface, "/name").as_str().filter(|s| !s.is_empty())
+    {
+        all_types.insert(name.to_owned());
+        let entry = parents.entry(name.to_owned()).or_default();
+        for ext in array(at(iface, "/extends")) {
+            if let Some(ext_name) = ext.as_str().filter(|s| !s.is_empty()) {
+                entry.push(ext_name.to_owned());
+            }
+        }
+    }
+}
+
 fn collect_subtypes(combined: &[&ArtifactEnvelope]) -> TypeHierarchy {
     let mut parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut all_types: BTreeSet<String> = BTreeSet::new();
+    let mut seen_artifacts: BTreeSet<&str> = BTreeSet::new();
     for artifact in combined {
-        if artifact.kind() != ArtifactKind::Entity {
+        if !seen_artifacts.insert(artifact.artifact_id.as_str())
+            || artifact.kind() != ArtifactKind::Entity
+        {
             continue;
         }
         let Ok(root) = artifact.payload.to_json_value().decode::<EntityRoot>() else {
+            record_fallback_parents(&payload_json(artifact), &mut all_types, &mut parents);
             continue;
         };
         match root {
@@ -919,7 +1280,7 @@ fn collect_write_mutants(
     }
 }
 
-fn max_value_id(block: &Block) -> u32 {
+fn max_block_value_id(block: &Block) -> u32 {
     let mut max_id = block.result.raw();
     for entry in &block.lets {
         max_id = max_id.max(entry.id.raw());
@@ -927,10 +1288,20 @@ fn max_value_id(block: &Block) -> u32 {
             Op::If {
                 then, otherwise, ..
             } => {
-                max_id = max_id.max(max_value_id(then)).max(max_value_id(otherwise));
+                max_id = max_id
+                    .max(max_block_value_id(then))
+                    .max(max_block_value_id(otherwise));
             }
-            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => {
-                max_id = max_id.max(max_value_id(step));
+            Op::Fold {
+                acc, elem, step, ..
+            } => {
+                max_id = max_id
+                    .max(acc.raw())
+                    .max(elem.raw())
+                    .max(max_block_value_id(step));
+            }
+            Op::AgreeBy { elem, step, .. } => {
+                max_id = max_id.max(elem.raw()).max(max_block_value_id(step));
             }
             Op::Const { .. }
             | Op::Param { .. }
@@ -966,6 +1337,19 @@ fn max_value_id(block: &Block) -> u32 {
     max_id
 }
 
+fn max_program_value_id(program: &CoreProgram) -> u32 {
+    let mut max_id = max_block_value_id(&program.body);
+    for table in program.tables.iter() {
+        for arm in table.arms.iter() {
+            if let Some(guard) = &arm.guard {
+                max_id = max_id.max(max_block_value_id(guard));
+            }
+            max_id = max_id.max(max_block_value_id(&arm.body));
+        }
+    }
+    max_id
+}
+
 fn build_invert_bool_rule(rule: &RulePayloadV3) -> Option<Value> {
     let result_let = rule
         .program
@@ -976,7 +1360,7 @@ fn build_invert_bool_rule(rule: &RulePayloadV3) -> Option<Value> {
     if result_let.ty != CoreType::Bool {
         return None;
     }
-    let next_raw = max_value_id(&rule.program.body).checked_add(1)?;
+    let next_raw = max_program_value_id(&rule.program).checked_add(1)?;
     let next_id = ValueId::from_raw(next_raw);
     let mut mutated = rule.clone();
     let old_result = mutated.program.body.result;
@@ -1228,6 +1612,9 @@ fn collect_relevant_laws(
     if inventory.unreadable_standalone {
         saw_unknown_reason = saw_unknown_reason.or(Some("unreadable_standalone_law"));
     }
+    if inventory.has_unreadable_computed {
+        saw_unknown_reason = saw_unknown_reason.or(Some("computed_property_law"));
+    }
 
     for (object_type, property) in written_fields {
         if inventory.incomplete_types.contains(object_type) {
@@ -1255,8 +1642,29 @@ fn collect_relevant_laws(
         if linked_hit {
             saw_unknown_reason = saw_unknown_reason.or(Some("linked_law"));
         }
-        for ty in target_types {
-            for law_item in inventory.by_owner.get(&ty).into_iter().flatten() {
+        for ty in &target_types {
+            if inventory.unreadable_computed_types.contains(ty) {
+                saw_unknown_reason = saw_unknown_reason.or(Some("computed_property_law"));
+            } else {
+                let deps = computed_dependents_for(
+                    ty,
+                    property,
+                    &inventory.computed_deps,
+                    &inventory.ancestors,
+                );
+                if !deps.is_empty()
+                    && type_law_reads_any(
+                        ty,
+                        &deps,
+                        &inventory.by_owner,
+                        &inventory.ancestors,
+                        &inventory.linked_targets,
+                    )
+                {
+                    saw_unknown_reason = saw_unknown_reason.or(Some("computed_property_law"));
+                }
+            }
+            for law_item in inventory.by_owner.get(ty).into_iter().flatten() {
                 if law_item.read_properties.contains(property)
                     && !relevant_laws.iter().any(|existing| {
                         existing.artifact_id == law_item.artifact_id
@@ -1394,7 +1802,7 @@ fn baseline_action_verdict(
 mod tests {
     use super::*;
     use norn_ir::v2::closure::LawPolicy;
-    use norn_ir::v2::core::{BinOp, ReadPath, RuleVersionV3};
+    use norn_ir::v2::core::{BinOp, RuleVersionV3};
     use norn_ir::{
         ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, PropertyId, ProvenanceSource,
         ScopeRef, SliceKey,
@@ -2804,6 +3212,816 @@ mod tests {
                 .unwrap_or(Value::Null);
             assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
             assert_eq!(drop_row["reason"], "linked_law", "{drop_row}");
+        });
+    }
+
+    fn sum_computed_program(
+        lhs: &str,
+        lhs_ty: CoreType,
+        rhs: &str,
+        rhs_ty: CoreType,
+        out_ty: CoreType,
+    ) -> CoreProgram {
+        CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets: vec![
+                    Let {
+                        id: ValueId::from_raw(0),
+                        ty: lhs_ty,
+                        op: Op::Read {
+                            path: ReadPath {
+                                alias: "self".to_owned(),
+                                hops: Vec::new(),
+                                property: PropertyId(lhs.to_owned()),
+                            },
+                        },
+                    },
+                    Let {
+                        id: ValueId::from_raw(1),
+                        ty: rhs_ty,
+                        op: Op::Read {
+                            path: ReadPath {
+                                alias: "self".to_owned(),
+                                hops: Vec::new(),
+                                property: PropertyId(rhs.to_owned()),
+                            },
+                        },
+                    },
+                    Let {
+                        id: ValueId::from_raw(2),
+                        ty: out_ty,
+                        op: Op::Bin {
+                            fun: BinOp::Add,
+                            lhs: ValueId::from_raw(0),
+                            rhs: ValueId::from_raw(1),
+                        },
+                    },
+                ],
+                result: ValueId::from_raw(2),
+            },
+        }
+    }
+
+    fn scale_nonneg_rule(rule_id: &str, prop: &str, prop_ty: CoreType) -> RulePayloadV3 {
+        RulePayloadV3 {
+            rule_id: rule_id.to_owned(),
+            rule_version: RuleVersionV3::V3,
+            params: BTreeMap::new(),
+            output: CoreType::Bool,
+            slice: vec![SliceDeclaration {
+                name: "self".to_owned(),
+                object_type: ObjectTypeName("acme.Scale".to_owned()),
+                key: SliceKey::TriggerObject,
+                optional: false,
+            }],
+            program: CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![
+                        Let {
+                            id: ValueId::from_raw(0),
+                            ty: prop_ty,
+                            op: Op::Read {
+                                path: ReadPath {
+                                    alias: "self".to_owned(),
+                                    hops: Vec::new(),
+                                    property: PropertyId(prop.to_owned()),
+                                },
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(1),
+                            ty: int_ty(0, 0),
+                            op: Op::Const {
+                                value: Literal::Int(0),
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(2),
+                            ty: CoreType::Bool,
+                            op: Op::Bin {
+                                fun: BinOp::Ge,
+                                lhs: ValueId::from_raw(0),
+                                rhs: ValueId::from_raw(1),
+                            },
+                        },
+                    ],
+                    result: ValueId::from_raw(2),
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        }
+    }
+
+    fn scale_entity(law_mode: u8) -> ArtifactEnvelope {
+        let total_prog = sum_computed_program(
+            "base",
+            int_ty(-100, 100),
+            "extra",
+            int_ty(-100, 100),
+            int_ty(-200, 200),
+        );
+        let grand_prog = sum_computed_program(
+            "total",
+            int_ty(-200, 200),
+            "offset",
+            int_ty(-100, 100),
+            int_ty(-300, 300),
+        );
+        let invariants = match law_mode {
+            0 => json!([{
+                "id": "acme.scale.total_nonneg",
+                "message": "total must stay non-negative",
+                "classification": "integrity",
+                "rule": scale_nonneg_rule("acme.scale.total_nonneg", "total", int_ty(-200, 200))
+            }]),
+            1 => json!([{
+                "id": "acme.scale.grand_nonneg",
+                "message": "grand must stay non-negative",
+                "classification": "integrity",
+                "rule": scale_nonneg_rule("acme.scale.grand_nonneg", "grand", int_ty(-300, 300))
+            }]),
+            _ => json!([{
+                "id": "acme.scale.base_nonneg",
+                "message": "base must stay non-negative",
+                "classification": "integrity",
+                "rule": scale_nonneg_rule("acme.scale.base_nonneg", "base", int_ty(-100, 100))
+            }]),
+        };
+        envelope(
+            &ArtifactKind::Entity,
+            "acme.Scale.entity",
+            "Scale",
+            json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "acme.Scale",
+                    "properties": [
+                        {"id": "base", "type": {"kind": "integer"}, "constraints": {"min": "-100", "max": "100"}},
+                        {"id": "extra", "type": {"kind": "integer"}, "constraints": {"min": "-100", "max": "100"}},
+                        {"id": "offset", "type": {"kind": "integer"}, "constraints": {"min": "-100", "max": "100"}},
+                        {"id": "note", "type": {"kind": "integer"}, "constraints": {"min": "-100", "max": "100"}},
+                        {"id": "total", "type": {"kind": "integer"}, "constraints": {"min": "-200", "max": "200"}, "computed": total_prog},
+                        {"id": "grand", "type": {"kind": "integer"}, "constraints": {"min": "-300", "max": "300"}, "computed": grand_prog}
+                    ],
+                    "invariants": invariants
+                },
+                "extensions": {
+                    "norn.v2/1.0.0": {
+                        "object": {
+                            "name": "acme.Scale",
+                            "version": "1.0.0",
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
+                            "properties": {
+                                "base": {"type": {"kind": "int", "lo": -100, "hi": 100}},
+                                "extra": {"type": {"kind": "int", "lo": -100, "hi": 100}},
+                                "offset": {"type": {"kind": "int", "lo": -100, "hi": 100}},
+                                "note": {"type": {"kind": "int", "lo": -100, "hi": 100}},
+                                "total": {"type": {"kind": "int", "lo": -200, "hi": 200}},
+                                "grand": {"type": {"kind": "int", "lo": -300, "hi": 300}}
+                            }
+                        }
+                    }
+                }
+            }),
+        )
+    }
+
+    fn scale_write_rules(action_name: &str, property: &str) -> (RulePayloadV3, RulePayloadV3) {
+        let mut set_params = BTreeMap::new();
+        set_params.insert("next".to_owned(), int_ty(-100, 100));
+        let set_param = norn_ir::v2::core::Param {
+            name: "next".to_owned(),
+            ty: int_ty(-100, 100),
+        };
+        let target_slice = vec![SliceDeclaration {
+            name: "s".to_owned(),
+            object_type: ObjectTypeName("acme.Scale".to_owned()),
+            key: SliceKey::TriggerObject,
+            optional: false,
+        }];
+        let guard_rule = RulePayloadV3 {
+            rule_id: format!("acme.{action_name}.guard"),
+            rule_version: RuleVersionV3::V3,
+            params: set_params.clone(),
+            output: CoreType::Bool,
+            slice: target_slice.clone(),
+            program: CoreProgram {
+                params: single_param(set_param.clone()),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![
+                        Let {
+                            id: ValueId::from_raw(0),
+                            ty: int_ty(-100, 100),
+                            op: Op::Param {
+                                param: norn_ir::v2::idx::ParamId::from_raw(0),
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(1),
+                            ty: int_ty(0, 0),
+                            op: Op::Const {
+                                value: Literal::Int(0),
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(2),
+                            ty: CoreType::Bool,
+                            op: Op::Bin {
+                                fun: BinOp::Lt,
+                                lhs: ValueId::from_raw(0),
+                                rhs: ValueId::from_raw(1),
+                            },
+                        },
+                    ],
+                    result: ValueId::from_raw(2),
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+        let write_rule = RulePayloadV3 {
+            rule_id: format!("acme.{action_name}.{property}"),
+            rule_version: RuleVersionV3::V3,
+            params: set_params,
+            output: int_ty(-100, 100),
+            slice: target_slice,
+            program: CoreProgram {
+                params: single_param(set_param),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![Let {
+                        id: ValueId::from_raw(0),
+                        ty: int_ty(-100, 100),
+                        op: Op::Param {
+                            param: norn_ir::v2::idx::ParamId::from_raw(0),
+                        },
+                    }],
+                    result: ValueId::from_raw(0),
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+        (guard_rule, write_rule)
+    }
+
+    fn scale_write_action(action_name: &str, property: &str, with_guard: bool) -> ArtifactEnvelope {
+        let (guard_rule, write_rule) = scale_write_rules(action_name, property);
+        let preconditions = if with_guard {
+            json!([{"refusal": "acme.negative", "rule": guard_rule}])
+        } else {
+            json!([])
+        };
+        let mut action_body = serde_json::Map::new();
+        action_body.insert("access".to_owned(), json!("acme.read"));
+        action_body.insert(
+            "contract".to_owned(),
+            json!({
+                "actionId": format!("acme.{action_name}"),
+                "actionVersion": "2",
+                "bindings": [{"name": "s", "objectType": "acme.Scale", "mode": "pin"}]
+            }),
+        );
+        action_body.insert(
+            "slice".to_owned(),
+            json!([{"name": "s", "objectType": "acme.Scale", "key": "triggerObject"}]),
+        );
+        action_body.insert(
+            "inputSchema".to_owned(),
+            json!({"next": {"kind": "int", "lo": -100, "hi": 100}}),
+        );
+        action_body.insert("preconditions".to_owned(), preconditions);
+        if with_guard {
+            action_body.insert("refusals".to_owned(), json!(["acme.negative"]));
+        }
+        action_body.insert("scope".to_owned(), json!(["org", "environment"]));
+        action_body.insert("timezone".to_owned(), json!("UTC"));
+        action_body.insert(
+            "writes".to_owned(),
+            json!([{"binding": "s", "objectType": "acme.Scale", "property": property, "rule": write_rule}]),
+        );
+        let mut v2_ext = serde_json::Map::new();
+        v2_ext.insert("action".to_owned(), Value::Object(action_body));
+        if with_guard {
+            v2_ext.insert(
+                "refusals".to_owned(),
+                json!([{"category": "invalid", "code": "acme.negative"}]),
+            );
+        }
+        envelope(
+            &ArtifactKind::Action,
+            &format!("acme.{action_name}.action"),
+            action_name,
+            json!({
+                "access": {"artifactId": "acme.read.policy", "version": "1.0.0"},
+                "actionId": format!("acme.{action_name}"),
+                "idempotent": false,
+                "ledgered": true,
+                "scopeRequired": ["orgId", "environmentId"],
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["ids", "input"],
+                    "properties": {
+                        "ids": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["s"],
+                            "properties": {"s": {"type": "string"}}
+                        },
+                        "input": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["next"],
+                            "properties": {"next": {"type": "integer"}}
+                        }
+                    }
+                },
+                "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+                "writes": [{"change": "modified", "entityKind": "acme.Scale"}],
+                "extensions": {"norn.v2/1.0.0": v2_ext}
+            }),
+        )
+    }
+
+    fn scale_model(law_mode: u8) -> Vec<ArtifactEnvelope> {
+        let zero_rule = |id: &str| RulePayloadV3 {
+            rule_id: id.to_owned(),
+            rule_version: RuleVersionV3::V3,
+            params: BTreeMap::new(),
+            output: int_ty(0, 0),
+            slice: Vec::new(),
+            program: CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: Block {
+                    lets: vec![Let {
+                        id: ValueId::from_raw(0),
+                        ty: int_ty(0, 0),
+                        op: Op::Const {
+                            value: Literal::Int(0),
+                        },
+                    }],
+                    result: ValueId::from_raw(0),
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+        let create = envelope(
+            &ArtifactKind::Action,
+            "acme.create_scale.action",
+            "create_scale",
+            json!({
+                "access": {"artifactId": "acme.read.policy", "version": "1.0.0"},
+                "actionId": "acme.create_scale",
+                "idempotent": false,
+                "ledgered": true,
+                "scopeRequired": ["orgId", "environmentId"],
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["ids"],
+                    "properties": {
+                        "ids": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["s"],
+                            "properties": {"s": {"type": "string"}}
+                        },
+                        "input": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [],
+                            "properties": {}
+                        }
+                    }
+                },
+                "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+                "writes": [{"change": "created", "entityKind": "acme.Scale"}],
+                "extensions": {
+                    "norn.v2/1.0.0": {
+                        "action": {
+                            "access": "acme.read",
+                            "contract": {
+                                "actionId": "acme.create_scale",
+                                "actionVersion": "2",
+                                "bindings": [{"name": "s", "objectType": "acme.Scale", "mode": "produce"}]
+                            },
+                            "scope": ["org", "environment"],
+                            "timezone": "UTC",
+                            "writes": [
+                                {"binding": "s", "objectType": "acme.Scale", "property": "base", "rule": zero_rule("acme.create_scale.base")},
+                                {"binding": "s", "objectType": "acme.Scale", "property": "extra", "rule": zero_rule("acme.create_scale.extra")},
+                                {"binding": "s", "objectType": "acme.Scale", "property": "offset", "rule": zero_rule("acme.create_scale.offset")},
+                                {"binding": "s", "objectType": "acme.Scale", "property": "note", "rule": zero_rule("acme.create_scale.note")}
+                            ]
+                        }
+                    }
+                }
+            }),
+        );
+        let access = access_policy(
+            "acme.Scale",
+            &["acme.create_scale", "acme.set_base", "acme.set_note"],
+            true,
+        );
+        vec![
+            scale_entity(law_mode),
+            create,
+            scale_write_action("set_base", "base", true),
+            scale_write_action("set_note", "note", false),
+            access,
+        ]
+    }
+
+    fn check_cyclic_and_unreadable_computed() {
+        let cyclic_entity = envelope(
+            &ArtifactKind::Entity,
+            "acme.Cycle.entity",
+            "Cycle",
+            json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "acme.Cycle",
+                    "properties": [
+                        {"id": "seed", "type": {"kind": "integer"}},
+                        {"id": "a", "type": {"kind": "integer"}, "computed": sum_computed_program("seed", int_ty(0, 10), "b", int_ty(0, 10), int_ty(0, 20))},
+                        {"id": "b", "type": {"kind": "integer"}, "computed": sum_computed_program("a", int_ty(0, 20), "a", int_ty(0, 20), int_ty(0, 40))}
+                    ],
+                    "invariants": [{
+                        "id": "acme.cycle.b_nonneg",
+                        "message": "b nonneg",
+                        "classification": "integrity",
+                        "rule": RulePayloadV3 {
+                            rule_id: "acme.cycle.b_nonneg".to_owned(),
+                            rule_version: RuleVersionV3::V3,
+                            params: BTreeMap::new(),
+                            output: CoreType::Bool,
+                            slice: vec![SliceDeclaration {
+                                name: "self".to_owned(),
+                                object_type: ObjectTypeName("acme.Cycle".to_owned()),
+                                key: SliceKey::TriggerObject,
+                                optional: false,
+                            }],
+                            program: CoreProgram::direct_read("self", "b", CoreType::Bool),
+                            bound: None,
+                            on_unknown: LawPolicy::default(),
+                        }
+                    }]
+                }
+            }),
+        );
+        let cyclic_inv = inventory_of(&[cyclic_entity], &[]);
+        let (_, cyclic_reason) = collect_relevant_laws(
+            &cyclic_inv,
+            &BTreeSet::from([("acme.Cycle".to_owned(), "seed".to_owned())]),
+        );
+        assert_eq!(cyclic_reason, Some("computed_property_law"));
+
+        let broken_entity = envelope(
+            &ArtifactKind::Entity,
+            "acme.BrokenComputed.entity",
+            "BrokenComputed",
+            json!({
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "acme.BrokenComputed",
+                    "properties": [
+                        {"id": "x", "type": {"kind": "integer"}},
+                        {"id": "bad", "type": {"kind": "integer"}, "computed": "not-a-program"}
+                    ]
+                }
+            }),
+        );
+        let broken_inv = inventory_of(&[broken_entity], &[]);
+        assert!(
+            broken_inv
+                .unreadable_computed_types
+                .contains("acme.BrokenComputed")
+        );
+        let (_, broken_reason) = collect_relevant_laws(
+            &broken_inv,
+            &BTreeSet::from([("acme.BrokenComputed".to_owned(), "x".to_owned())]),
+        );
+        assert_eq!(broken_reason, Some("computed_property_law"));
+    }
+
+    #[test]
+    fn computed_property_laws_fail_closed_for_direct_and_chained_inputs() {
+        norn_testkit::finite::check_property([0_u8, 1, 2, 3], |law_mode| {
+            if law_mode == 3 {
+                check_cyclic_and_unreadable_computed();
+                return;
+            }
+            let artifacts = scale_model(law_mode);
+            let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
+            assert_eq!(report["status"], "complete", "mode={law_mode} {report}");
+            let rows = report["mutants"].as_array().cloned().unwrap_or_default();
+            let base_rows: Vec<&Value> = rows
+                .iter()
+                .filter(|r| r["actionId"] == "acme.set_base")
+                .collect();
+            let note_rows: Vec<&Value> = rows
+                .iter()
+                .filter(|r| r["actionId"] == "acme.set_note")
+                .collect();
+            assert!(!base_rows.is_empty(), "{report}");
+            assert!(!note_rows.is_empty(), "{report}");
+            for row in &note_rows {
+                assert_eq!(row["outcome"], "survived", "mode={law_mode} {row}");
+                assert_eq!(
+                    row["reason"], "no_law_reads_written_field",
+                    "mode={law_mode} {row}"
+                );
+            }
+            if law_mode == 2 {
+                let drop_row = base_rows
+                    .iter()
+                    .find(|r| r["kind"] == "drop_precondition")
+                    .copied()
+                    .unwrap_or(&Value::Null);
+                assert_eq!(drop_row["outcome"], "caught_by_law", "{drop_row}");
+            } else {
+                for row in &base_rows {
+                    assert_eq!(row["outcome"], "unknown", "mode={law_mode} {row}");
+                    assert_eq!(
+                        row["reason"], "computed_property_law",
+                        "mode={law_mode} {row}"
+                    );
+                }
+            }
+        });
+    }
+
+    fn const_bool_block(id: u32) -> Block {
+        Block {
+            lets: vec![Let {
+                id: ValueId::from_raw(id),
+                ty: CoreType::Bool,
+                op: Op::Const {
+                    value: Literal::Bool(true),
+                },
+            }],
+            result: ValueId::from_raw(id),
+        }
+    }
+
+    fn match_bool_write_rule(guard_max_id: bool) -> (RulePayloadV3, u32) {
+        let mut p_map = BTreeMap::new();
+        p_map.insert("val".to_owned(), int_ty(0, 10));
+        let p_def = norn_ir::v2::core::Param {
+            name: "val".to_owned(),
+            ty: int_ty(0, 10),
+        };
+        let arm0_guard_id = if guard_max_id { 9 } else { 2 };
+        let arm0_body_id = 3;
+        let arm1_body_id = 7;
+        let expected_max = arm0_guard_id.max(arm0_body_id).max(arm1_body_id);
+        let mut arms = IdxVec::new();
+        assert!(
+            arms.push(norn_ir::v2::matching::Arm {
+                pats: vec![norn_ir::v2::matching::Pat::IntRange(IntRange {
+                    lo: 0,
+                    hi: 0,
+                })],
+                guard: Some(const_bool_block(arm0_guard_id)),
+                body: const_bool_block(arm0_body_id),
+            })
+            .is_ok()
+        );
+        assert!(
+            arms.push(norn_ir::v2::matching::Arm {
+                pats: vec![norn_ir::v2::matching::Pat::Wild],
+                guard: None,
+                body: const_bool_block(arm1_body_id),
+            })
+            .is_ok()
+        );
+        let mut tables = IdxVec::new();
+        assert!(
+            tables
+                .push(norn_ir::v2::matching::MatchTable {
+                    hit_policy: norn_ir::v2::matching::HitPolicyV3::First,
+                    columns: vec![int_ty(0, 10)],
+                    arms,
+                })
+                .is_ok()
+        );
+        let rule = RulePayloadV3 {
+            rule_id: "acme.match_flag".to_owned(),
+            rule_version: RuleVersionV3::V3,
+            params: p_map,
+            output: CoreType::Bool,
+            slice: vec![SliceDeclaration {
+                name: "g".to_owned(),
+                object_type: ObjectTypeName("acme.Gauge".to_owned()),
+                key: SliceKey::TriggerObject,
+                optional: false,
+            }],
+            program: CoreProgram {
+                params: single_param(p_def),
+                tables,
+                body: Block {
+                    lets: vec![
+                        Let {
+                            id: ValueId::from_raw(0),
+                            ty: int_ty(0, 10),
+                            op: Op::Param {
+                                param: norn_ir::v2::idx::ParamId::from_raw(0),
+                            },
+                        },
+                        Let {
+                            id: ValueId::from_raw(1),
+                            ty: CoreType::Bool,
+                            op: Op::Match {
+                                table: norn_ir::v2::idx::TableId::from_raw(0),
+                                scrutinees: vec![ValueId::from_raw(0)],
+                            },
+                        },
+                    ],
+                    result: ValueId::from_raw(1),
+                },
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        };
+        (rule, expected_max)
+    }
+
+    #[test]
+    fn invert_bool_write_with_match_table_allocates_fresh_ssa_value_id() {
+        norn_testkit::finite::check_property([false, true], |guard_max_id| {
+            let (rule, expected_max) = match_bool_write_rule(guard_max_id);
+            let env = norn_core::CoreEnv {
+                aliases: BTreeMap::new(),
+                budget: norn_core::fuel::V2_RULE_FUEL,
+            };
+            assert!(norn_core::admit_core(rule.program.clone(), &env).is_ok());
+            let mutated_val = build_invert_bool_rule(&rule).expect("inverted rule");
+            let mutated: RulePayloadV3 =
+                serde_json::from_value(mutated_val).expect("valid RulePayloadV3");
+            assert!(
+                mutated.program.body.result.raw() > expected_max,
+                "result {:?} must exceed {expected_max}",
+                mutated.program.body.result
+            );
+            let mut seen = BTreeSet::new();
+            mutated.program.each_let(&mut |binding| {
+                assert!(
+                    seen.insert(binding.id),
+                    "duplicate ValueId {:?} in inverted program",
+                    binding.id
+                );
+            });
+            assert!(
+                norn_core::admit_core(mutated.program, &env).is_ok(),
+                "inverted match program must admit cleanly"
+            );
+            let mut artifacts = gauge_model(true);
+            let update = &mut artifacts[2];
+            let mut payload = payload_json(update);
+            if let Some(write) = payload
+                .pointer_mut(&format!("{EXT}/action/writes/0"))
+                .and_then(Value::as_object_mut)
+            {
+                write.insert("rule".to_owned(), json!(rule));
+            }
+            let jp: norn_ir::JsonValue =
+                serde_json::from_value(payload).unwrap_or(norn_ir::JsonValue::Null);
+            update.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, jp)
+                .unwrap_or_else(|_| {
+                    ArtifactPayload::from_kind_object(&ArtifactKind::Action, BTreeMap::new())
+                });
+            let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
+            assert_eq!(report["status"], "complete", "{report}");
+            let bool_row = report["mutants"]
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter().find(|r| {
+                        r["actionId"] == "acme.update_gauge" && r["kind"] == "invert_bool_write"
+                    })
+                })
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_ne!(bool_row["outcome"], "rejected_elsewhere", "{bool_row}");
+        });
+    }
+
+    fn attach_v2_law(entity: &mut ArtifactEnvelope, law: &Value) {
+        let mut payload = payload_json(entity);
+        if let Some(ext) = payload.pointer_mut(EXT).and_then(Value::as_object_mut) {
+            ext.insert("laws".to_owned(), json!([law]));
+        }
+        let jp: norn_ir::JsonValue =
+            serde_json::from_value(payload).unwrap_or(norn_ir::JsonValue::Null);
+        entity.payload =
+            ArtifactPayload::from_kind_json(&ArtifactKind::Entity, jp).unwrap_or_else(|_| {
+                ArtifactPayload::from_kind_object(&ArtifactKind::Entity, BTreeMap::new())
+            });
+    }
+
+    fn empty_slice_law_json() -> Value {
+        json!(RulePayloadV3 {
+            rule_id: "acme.meter.empty_slice".to_owned(),
+            rule_version: RuleVersionV3::V3,
+            params: BTreeMap::new(),
+            output: CoreType::Bool,
+            slice: Vec::new(),
+            program: CoreProgram {
+                params: IdxVec::new(),
+                tables: IdxVec::new(),
+                body: const_bool_block(0),
+            },
+            bound: None,
+            on_unknown: LawPolicy::default(),
+        })
+    }
+
+    fn inventory_of(local: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> LawInventory {
+        let combined: Vec<&ArtifactEnvelope> = local.iter().chain(base.iter()).collect();
+        let declared: Vec<(&ArtifactEnvelope, Value)> =
+            combined.iter().map(|a| (*a, payload_json(a))).collect();
+        let world = World::from_declared(&declared);
+        let mut solver = LinearSolver;
+        build_inventory(local, base, &combined, &world, &mut solver)
+    }
+
+    #[test]
+    fn unreadable_or_empty_slice_attached_law_fails_closed() {
+        norn_testkit::finite::check_property([0_u8, 1, 2], |case| {
+            let empty_slice_law = empty_slice_law_json();
+            let malformed_law = json!({
+                "ruleId": "acme.meter.broken",
+                "ruleVersion": "3",
+                "output": "not-a-type"
+            });
+            match case {
+                0 => {
+                    let mut artifacts = meter_model(false, true);
+                    attach_v2_law(&mut artifacts[0], &empty_slice_law);
+                    let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
+                    assert_eq!(report["status"], "complete", "{report}");
+                    let drop_row = report["mutants"]
+                        .as_array()
+                        .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
+                    assert_eq!(drop_row["reason"], "incomplete_law_inventory", "{drop_row}");
+                }
+                1 => {
+                    let mut all = meter_model(false, true);
+                    let mut base_entity = all.remove(0);
+                    attach_v2_law(&mut base_entity, &malformed_law);
+                    let base = vec![base_entity];
+                    let inventory = inventory_of(&all, &base);
+                    assert!(inventory.incomplete_types.contains("acme.Meter"));
+                    let report = law_gaps(&all, &base, DEFAULT_LAW_GAPS_LIMIT);
+                    assert_eq!(report["status"], "complete", "{report}");
+                    let drop_row = report["mutants"]
+                        .as_array()
+                        .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
+                }
+                _ => {
+                    let mut artifacts = subtype_linked_model();
+                    artifacts[2] = watcher_entity(false);
+                    attach_v2_law(&mut artifacts[0], &empty_slice_law);
+                    let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
+                    assert_eq!(report["status"], "complete", "{report}");
+                    let drop_row = report["mutants"]
+                        .as_array()
+                        .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
+                    assert_eq!(drop_row["reason"], "incomplete_law_inventory", "{drop_row}");
+                    let orphan = envelope(
+                        &ArtifactKind::Policy,
+                        "acme.orphan.policy",
+                        "orphan",
+                        json!({
+                            "extensions": {
+                                "norn.v2/1.0.0": {
+                                    "laws": [malformed_law]
+                                }
+                            }
+                        }),
+                    );
+                    let inventory = inventory_of(&[orphan], &[]);
+                    assert!(inventory.unreadable_standalone);
+                }
+            }
         });
     }
 }
