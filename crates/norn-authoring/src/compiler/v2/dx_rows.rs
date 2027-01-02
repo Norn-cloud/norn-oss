@@ -171,15 +171,16 @@ fn owned_rows(
             format!("{collection:?} must be a new link to a child type that owns no rows itself"),
         ));
     }
-    if child
-        .properties
-        .values()
-        .any(|p| p.snapshot.is_some() || p.create_only)
+    if child.immutable
+        || child
+            .properties
+            .values()
+            .any(|p| p.snapshot.is_some() || p.create_only)
     {
         return Err(rows_error(
             prop,
             format!(
-                "{} declares a create-only or T.snapshot property; owned rows cannot bypass immutability or snapshot synthesis",
+                "{} is immutable or declares a create-only or T.snapshot property; owned rows cannot bypass immutability or snapshot synthesis",
                 child_type.0
             ),
         ));
@@ -309,6 +310,17 @@ pub(super) fn action_rows(
             ));
         };
         let parent = registry.local_object(&resource.object_type.0);
+        if parent.is_some_and(|decl| decl.immutable)
+            && resource.mode != norn_ir::v2::claims::BindingMode::Produce
+        {
+            return Err(rows_error(
+                prop,
+                format!(
+                    "{} is immutable and cannot modify owned rows after creation",
+                    resource.object_type.0
+                ),
+            ));
+        }
         for (collection, field_node, at) in scope.entries(value)? {
             let Some(rows) = parent.and_then(|decl| decl.owned_rows.get(collection)) else {
                 return Err(rows_error(

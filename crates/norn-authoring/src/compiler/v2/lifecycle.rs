@@ -24,7 +24,7 @@ struct DerivedLifecycle {
 pub(super) fn parse_decl(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, CompileError> {
     let record = scope.record(
         node,
-        &["states", "initial", "endings"],
+        &["states", "initial", "immutable", "endings"],
         &["states", "initial"],
     )?;
     let states = names(scope, record.require("states")?)?;
@@ -38,6 +38,22 @@ pub(super) fn parse_decl(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, 
             initial_node,
         ));
     }
+    let immutable = match record.get("immutable") {
+        None => Vec::new(),
+        Some(imm_node) => {
+            let list = names(scope, imm_node)?;
+            for state in &list {
+                if !BTreeSet::contains(&declared, state.as_str()) {
+                    return Err(CompileError::new(
+                        "NORN-V2-LIFECYCLE",
+                        format!("immutable state {state:?} is not one of the states"),
+                        imm_node,
+                    ));
+                }
+            }
+            list
+        }
+    };
     let endings = match record.get("endings") {
         None => Vec::new(),
         Some(endings_node) => parse_endings(scope, &declared, endings_node)?,
@@ -45,6 +61,7 @@ pub(super) fn parse_decl(scope: &Scope, node: P<Node>) -> Result<LifecycleDecl, 
     Ok(LifecycleDecl {
         states,
         initial: initial.to_owned(),
+        immutable,
         endings,
     })
 }
@@ -112,6 +129,19 @@ pub(super) fn parse_json_endings(
     Some(out)
 }
 
+pub(super) fn merge_inherited_immutable(child: &mut LifecycleDecl, parent: &LifecycleDecl) {
+    if parent.immutable.is_empty() {
+        return;
+    }
+    let states: BTreeSet<&str> = child.states.iter().map(String::as_str).collect();
+    let mut own: BTreeSet<String> = child.immutable.iter().cloned().collect();
+    for state in &parent.immutable {
+        if BTreeSet::contains(&states, state.as_str()) && own.insert(state.clone()) {
+            child.immutable.push(state.clone());
+        }
+    }
+}
+
 pub(super) fn merge_inherited_endings(child: &mut LifecycleDecl, parent: &LifecycleDecl) {
     if parent.endings.is_empty() {
         return;
@@ -153,6 +183,9 @@ pub(super) fn lower_json(
     if let Some(map) = out.as_object_mut() {
         if !derived.terminal.is_empty() {
             map.insert("terminal".to_owned(), json!(derived.terminal));
+        }
+        if !lifecycle.immutable.is_empty() {
+            map.insert("immutable".to_owned(), json!(lifecycle.immutable));
         }
         if !transitions.is_empty() {
             map.insert("transitions".to_owned(), Value::Array(transitions));

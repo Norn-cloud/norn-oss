@@ -101,6 +101,7 @@ pub(super) fn transfers(
         let ledger = ledger(scope, registry, record.require("ledger")?)?;
         let ty = registry
             .local_object(&ledger.object_type.0)
+            .filter(|decl| !decl.immutable)
             .and_then(|decl| decl.properties.get(&ledger.property.0))
             .filter(|prop| prop.snapshot.is_none() && !prop.create_only)
             .map(|prop| prop.ty.clone())
@@ -535,7 +536,9 @@ pub(super) fn receipt(
             && let Some(prop) = declared
             && (!text || matches!(prop.ty, CoreType::Text { .. }))
         {
-            if prop.snapshot.is_some() || (prop.create_only && binding.mode != BindingMode::Produce)
+            if prop.snapshot.is_some()
+                || ((prop.create_only || decl.is_some_and(|d| d.immutable))
+                    && binding.mode != BindingMode::Produce)
             {
                 return Err(effect_error(
                     node,

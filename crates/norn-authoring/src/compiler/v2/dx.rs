@@ -25,7 +25,7 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 20] = [
+const OBJECT_MEMBERS: [&str; 22] = [
     "conceptId",
     "title",
     "description",
@@ -40,6 +40,8 @@ const OBJECT_MEMBERS: [&str; 20] = [
     "unique",
     "implements",
     "consumption",
+    "immutable",
+    "createOnly",
     "properties",
     "lifecycle",
     "links",
@@ -422,6 +424,10 @@ fn object(
         None => ConsumptionMode::Unrestricted,
         Some(node) => consumption(scope, node)?,
     };
+    let immutable_flag = match record.get("immutable") {
+        None => None,
+        Some(node) => Some((scope.boolean(node)?, node)),
+    };
     let markings = match record.get("markings") {
         Some(node) => marking_ids(scope, node)?,
         None => Vec::new(),
@@ -453,6 +459,7 @@ fn object(
         },
         implements,
         consumption,
+        immutable: immutable_flag.is_some_and(|(flag, _)| flag),
         properties: BTreeMap::new(),
         through: BTreeMap::new(),
         links: BTreeMap::new(),
@@ -481,8 +488,36 @@ fn object(
             InvariantSource::Base(object.name.clone())
         }
     });
-    super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
+    super::dx_object::inherit(
+        &mut decl,
+        parent,
+        record.get("consumption"),
+        immutable_flag,
+        spec,
+    )?;
     resolve_link_fields(registry, &mut decl, pending_link_fields)?;
+    if let Some(node) = record.get("createOnly") {
+        for field in names(scope, node)? {
+            if field == STATUS {
+                return Err(CompileError::new(
+                    "NORN-V2-LIFECYCLE",
+                    "createOnly cannot name the lifecycle status property",
+                    node,
+                ));
+            }
+            let Some(prop) = decl.properties.get_mut(&field) else {
+                return Err(CompileError::new(
+                    "NORN-V2-NAME",
+                    format!(
+                        "createOnly names {field:?}, which is not a stored property on {}",
+                        decl.name.0
+                    ),
+                    node,
+                ));
+            };
+            prop.create_only = true;
+        }
+    }
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
     if let Some(node) = record.get("catalog") {

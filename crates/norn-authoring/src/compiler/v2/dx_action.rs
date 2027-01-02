@@ -683,6 +683,15 @@ fn targets(
                 value: expr,
                 link: None,
             };
+            if decl.is_some_and(|decl| decl.immutable) && resource.mode != BindingMode::Produce {
+                return Err(write_error(
+                    at,
+                    format!(
+                        "{} is immutable and cannot be modified after creation",
+                        resource.object_type.0
+                    ),
+                ));
+            }
             if decl.is_some_and(|decl| decl.through.contains_key(property)) {
                 return Err(write_error(
                     at,

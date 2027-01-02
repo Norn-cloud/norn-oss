@@ -38,6 +38,7 @@ pub(super) fn inherit(
     decl: &mut ObjectDecl,
     parent: Option<ObjectDecl>,
     consumption: Option<P<Node>>,
+    immutable: Option<(bool, P<Node>)>,
     at: P<Node>,
 ) -> Result<(), CompileError> {
     let Some(parent) = parent else {
@@ -130,6 +131,15 @@ pub(super) fn inherit(
                 .insert(InheritedSingleton::Lifecycle);
         }
         (None | Some(_), None) => {}
+    }
+    if parent.immutable {
+        if let Some((false, imm_node)) = immutable {
+            return Err(extends_error(
+                imm_node,
+                "a subtype of an immutable object cannot set immutable to false",
+            ));
+        }
+        decl.immutable = true;
     }
     if consumption.is_none() {
         decl.consumption = parent.consumption;
