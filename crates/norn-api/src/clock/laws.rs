@@ -60,8 +60,23 @@ fn a_held_time_stays_for_its_own_thread_and_clock_until_it_is_let_go(tc: TestCas
                 }));
             }
             Step::LetGo => {
+                let before_top = kept.last().copied();
                 drop(held.pop());
-                kept.pop();
+                if let Some(ended) = kept.pop()
+                    && let Some(outer) = kept.last_mut()
+                    && outer.clock == ended.clock
+                {
+                    outer.at = outer.at.max(ended.at);
+                }
+                if let Some(ended) = before_top
+                    && kept.last().is_some_and(|outer| outer.clock == ended.clock)
+                    && let Some(active) = clocks.get(ended.clock)
+                {
+                    assert!(
+                        active.now().as_millis() >= ended.at,
+                        "{step:?} {which} {time}"
+                    );
+                }
             }
             Step::Saved => {
                 clock.raise_held(LogicalTime::from_millis(time));
@@ -92,5 +107,39 @@ fn a_held_time_stays_for_its_own_thread_and_clock_until_it_is_let_go(tc: TestCas
         assert_eq!(elsewhere.ok(), Some(present), "{step:?} {which} {time}");
     }
     while held.pop().is_some() {}
+    assert!(HELD.get().is_none());
+}
+
+#[hegel::test(crate::hegel_cases(64))]
+fn dropping_a_nested_hold_never_moves_held_time_backwards(tc: TestCase) {
+    HELD.set(None);
+    let t0 = tc.draw(ints(0, 50_u64));
+    let other_t0 = tc.draw(ints(0, 50_u64));
+    let clock = ManualClock::at(t0);
+    let other = ManualClock::at(other_t0);
+    let depth = tc.draw(ints(2, 5_usize));
+    let outer = clock.hold();
+    let mut nested = Vec::with_capacity(depth);
+    for _ in 1..depth {
+        nested.push(clock.hold());
+    }
+    let mut floor = t0;
+    while let Some(inner) = nested.pop() {
+        let raise = tc.draw(ints(0, 120_u64));
+        clock.raise_held(LogicalTime::from_millis(raise));
+        floor = floor.max(raise);
+        assert_eq!(clock.now().as_millis(), floor);
+        if tc.draw(gs::booleans()) {
+            let foreign = other.hold();
+            other.raise_held(LogicalTime::from_millis(tc.draw(ints(0, 200_u64))));
+            drop(foreign);
+            assert_eq!(clock.now().as_millis(), floor);
+        }
+        drop(inner);
+        assert!(clock.is_held());
+        assert_eq!(clock.now().as_millis(), floor);
+    }
+    drop(outer);
+    assert!(!clock.is_held());
     assert!(HELD.get().is_none());
 }

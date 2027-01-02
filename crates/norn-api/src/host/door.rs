@@ -159,10 +159,14 @@ impl Door {
         let Some(root) = store.model().membership() else {
             return Ok(());
         };
+        let reader = store.read();
         if !policy::has_person() {
+            if self.clock.is_held() {
+                let current = state()?;
+                self.keep_up(&reader, current)?;
+            }
             return Ok(());
         }
-        let reader = store.read();
         let state = state()?;
         self.keep_up(&reader, state)?;
         if self.emergency.get().is_some()

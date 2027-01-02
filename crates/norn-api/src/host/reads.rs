@@ -36,7 +36,44 @@ pub(crate) struct ReadPool<E: SqlEngine> {
 struct Lease<E: SqlEngine> {
     pool: Arc<ReadPool<E>>,
     store: Option<HostStore<E>>,
+    identity: DefinitionsIdentity,
     failed: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum ExpectedAuthority<'a> {
+    Required(Option<&'a (u64, String)>),
+    Optional(Option<&'a (u64, String)>),
+}
+
+impl ExpectedAuthority<'_> {
+    const fn from_authorizer(
+        required: bool,
+        identity: Option<&(u64, String)>,
+    ) -> ExpectedAuthority<'_> {
+        if required {
+            ExpectedAuthority::Required(identity)
+        } else {
+            ExpectedAuthority::Optional(identity)
+        }
+    }
+
+    fn matches(self, installed: Option<&(u64, String)>) -> bool {
+        let (required, identity) = match self {
+            Self::Required(identity) => (true, identity),
+            Self::Optional(identity) => (false, identity),
+        };
+        match installed {
+            Some((version, receipt)) => crate::privacy::read_binding::retained_authority_matches(
+                *version,
+                receipt,
+                required,
+                None,
+                identity.map(|(active, hash)| (*active, hash.as_str())),
+            ),
+            None => identity.is_none(),
+        }
+    }
 }
 
 fn try_again(code: &'static str, message: &'static str, detail: &'static str) -> Refusal {
@@ -134,12 +171,13 @@ impl<E: SqlEngine> ReadPool<E> {
 
     fn lease(
         self: &Arc<Self>,
-        rules: [Option<&(u64, String)>; 2],
+        rules: [ExpectedAuthority<'_>; 2],
         wait: Duration,
     ) -> Result<Lease<E>, Refusal> {
         let mut lease = Lease {
             pool: Arc::clone(self),
             store: self.claim(wait)?,
+            identity: None,
             failed: Cell::new(true),
         };
         let store = match lease.store.take() {
@@ -152,10 +190,11 @@ impl<E: SqlEngine> ReadPool<E> {
         let identity = begun?;
         if rules
             .into_iter()
-            .any(|rules| rules.is_some() && rules != identity.as_ref())
+            .any(|expected| !expected.matches(identity.as_ref()))
         {
             return Err(crate::object_routes::snapshot_moved());
         }
+        lease.identity = identity;
         Ok(lease)
     }
 
@@ -289,12 +328,18 @@ impl<E: SqlEngine> Reads<'_, E> {
             return read(cell.owner());
         };
         let now = self.host.authorizer.authority_identity();
-        if self.lease.borrow().is_some() {
-            if self.rules != now {
+        let required = self.host.authorizer.requires_authority_identity();
+        if let Some(existing) = self.lease.borrow().as_ref() {
+            let expected = ExpectedAuthority::from_authorizer(required, now.as_ref());
+            if self.rules != now || !expected.matches(existing.identity.as_ref()) {
                 return Err(crate::object_routes::snapshot_moved());
             }
         } else {
-            let lease = pool.lease([self.rules.as_ref(), now.as_ref()], wait)?;
+            let rules = [
+                ExpectedAuthority::from_authorizer(required, self.rules.as_ref()),
+                ExpectedAuthority::from_authorizer(required, now.as_ref()),
+            ];
+            let lease = pool.lease(rules, wait)?;
             self.lease.replace(Some(lease));
         }
         let held = self.lease.borrow();
@@ -316,3 +361,6 @@ impl<E: SqlEngine> Reads<'_, E> {
         answer
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod laws;

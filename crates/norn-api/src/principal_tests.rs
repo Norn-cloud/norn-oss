@@ -403,3 +403,74 @@ fn environment_scoped_verifier_requires_matching_env_claim() {
         codes::AUTHZ_DENIED
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[hegel::test(crate::hegel_cases(64))]
+fn responsible_person_is_a_bare_subject_and_matches_human_revocation(tc: hegel::TestCase) {
+    let bare = tc.draw(gs::from_regex("[a-z][a-z0-9._-]{0,12}"));
+    let shape = tc.draw(crate::ints::<u8>(0, 6));
+    let candidate = match shape {
+        0 => bare.clone(),
+        1 => format!("user:{bare}"),
+        2 => format!("service:{bare}"),
+        3 => format!("{bare}:extra"),
+        4 => "*".to_owned(),
+        5 => format!(" {bare}"),
+        _ => String::new(),
+    };
+    let mut human_claims = claims("user", "member", "password");
+    human_claims["sub"] = json!(&bare);
+    let human = resolve(&token(&human_claims)).unwrap();
+    assert_eq!(human.subject_id, format!("user:{bare}"));
+
+    let mut service_claims = claims("service", "member", "api_key");
+    service_claims["sub"] = json!("bot");
+    service_claims["norn"]["responsiblePerson"] = json!(&candidate);
+    let actual = resolve(&token(&service_claims));
+    let expected_valid = !candidate.is_empty()
+        && candidate.trim() == candidate
+        && !candidate.contains(':')
+        && candidate != "*"
+        && !is_reserved_principal(&format!("user:{candidate}"));
+    assert_eq!(actual.is_ok(), expected_valid, "{candidate}");
+    match actual {
+        Err(refusal) => assert_eq!(refusal.code, codes::AUTHZ_DENIED),
+        Ok(service) => {
+            assert_eq!(
+                service.responsible_person.as_deref(),
+                Some(human.subject_id.as_str())
+            );
+            let actor = crate::policy::LocalActor::from_principal(&service);
+            let issued = tc.draw(crate::ints::<u64>(1, 500));
+            let sign_in = crate::signed_in::SignedIn::new(Some(actor.clone()), issued);
+            let subjects: Vec<&str> = sign_in.answers_for().collect();
+            assert_eq!(subjects, vec!["service:bot", human.subject_id.as_str()]);
+            let model = norn_cell::Model::from_definitions(&[], &[]).unwrap();
+            let store = norn_cell::HostStore::open_in_memory(model).unwrap();
+            let host =
+                crate::host::DevHost::from_store(store, cell(), |_| norn_ir::RuntimeObject::new())
+                    .unwrap();
+            assert!(
+                sign_in
+                    .ask(|_actor| host.reads().with_store(|_store| Ok(())))
+                    .is_ok()
+            );
+            let ended = host
+                .end_sign_ins((&human.subject_id, "operator", "left"), issued)
+                .unwrap();
+            let revoked = sign_in
+                .ask(|_actor| host.reads().with_store(|_store| Ok(())))
+                .unwrap_err();
+            assert_eq!(revoked.code, codes::UNAUTHENTICATED);
+            let fresh = crate::signed_in::SignedIn::new(
+                Some(actor),
+                ended.revocation_epoch.saturating_add(1),
+            );
+            assert!(
+                fresh
+                    .ask(|_actor| host.reads().with_store(|_store| Ok(())))
+                    .is_ok()
+            );
+        }
+    }
+}

@@ -28,7 +28,14 @@ pub(crate) struct HeldTime<'a> {
 
 impl Drop for HeldTime<'_> {
     fn drop(&mut self) {
-        HELD.set(self.before);
+        let restored = match (self.before, HELD.get()) {
+            (Some(before), Some(current)) if before.place == current.place => Some(Held {
+                place: before.place,
+                at: before.at.max(current.at),
+            }),
+            (before, _) => before,
+        };
+        HELD.set(restored);
     }
 }
 

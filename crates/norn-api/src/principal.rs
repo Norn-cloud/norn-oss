@@ -637,10 +637,15 @@ impl TokenVerifier {
         };
         let responsible_person = match norn.responsible_person.as_deref() {
             Some(_) if actor_kind == ActorKind::User => return None,
-            Some(person) => Some(format!(
-                "user:{}",
-                norn_kernel::validate_accountable_person(Some(person))?
-            )),
+            Some(person) => {
+                let person = norn_kernel::validate_accountable_person(Some(person))
+                    .filter(|value| !value.contains(':') && *value != "*")?;
+                let formatted = format!("user:{person}");
+                if is_reserved_principal(&formatted) {
+                    return None;
+                }
+                Some(formatted)
+            }
             None => None,
         };
         Some(Principal {
