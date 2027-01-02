@@ -196,6 +196,41 @@
           "tests": "tests::pdp::",
           "source": "crates/norn-authz/src/tests.rs"
         },
+        "sign_ins": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--test",
+            "suites"
+          ],
+          "tests": "active_person::",
+          "source": "crates/norn-api/tests/active_person.rs"
+        },
+        "live_room": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--test",
+            "suites"
+          ],
+          "tests": "live_room::",
+          "source": "crates/norn-api/tests/live_room.rs"
+        },
+        "live_pages": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--lib"
+          ],
+          "tests": "live::budget::laws::",
+          "source": "crates/norn-api/src/live/budget.rs"
+        },
         "change_rules": {
           "cargo": [
             "-p",
@@ -1817,6 +1852,66 @@
               "path": "crates/norn-authz/src/pdp.rs",
               "before": "&& entry.resource == request.resource",
               "after": ""
+            }
+          ]
+        },
+        "answer-an-ended-sign-in": {
+          "suite": "sign_ins",
+          "test": "an_ended_sign_in_gets_no_answer_and_saves_nothing",
+          "failure": "assertion `left == right` failed",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/host/door.rs",
+              "before": "self.sign_ins.admit(cell)?;",
+              "after": "let _told = self.sign_ins.admit(cell);"
+            }
+          ]
+        },
+        "keep-an-ended-connection": {
+          "suite": "live_room",
+          "test": "a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
+          "failure": "after its sign-in ended",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/live/room.rs",
+              "before": "if !who.outlives(epoch) {",
+              "after": "if !who.outlives(epoch) && who.outlives(epoch) {"
+            }
+          ]
+        },
+        "serve-only-the-last-writer-first": {
+          "suite": "live_room",
+          "test": "everyone_whose_save_landed_in_a_group_is_answered_first",
+          "failure": "a writer waits behind people who saved nothing",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/live/room.rs",
+              "before": "writes.iter().filter_map(|(writer, _)| *writer).collect()",
+              "after": "writes.iter().rev().take(1).filter_map(|(writer, _)| *writer).collect()"
+            }
+          ]
+        },
+        "compress-a-marked-answer": {
+          "suite": "live_room",
+          "test": "a_shared_room_shows_each_reader_the_truth_and_nothing_once_signed_out",
+          "failure": "a marked answer was compressed",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/live/pack.rs",
+              "before": "packing(!self.is_unmarked(), self.head.len(), tail)",
+              "after": "packing(!self.is_unmarked() && self.is_unmarked(), self.head.len(), tail)"
+            }
+          ]
+        },
+        "share-a-page-between-questions": {
+          "suite": "live_pages",
+          "test": "questions_in_one_place_keep_their_own_answers",
+          "failure": "one person was given another question's page",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/live/budget.rs",
+              "before": "line.question == question)",
+              "after": "line.question == question || line.question != question)"
             }
           ]
         },

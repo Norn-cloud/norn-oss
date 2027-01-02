@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use axum::serve::ListenerExt as _;
 use norn_api::http_server::install_post_quantum_tls_provider;
+use norn_api::live::HeldBudget;
 use norn_cell_rivet::actor::{install_live_updates, install_pseudonym_secret, install_resolver};
 use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
@@ -115,6 +117,7 @@ async fn main() -> Result<()> {
     )
     .map_err(anyhow::Error::msg)?;
     install_live_updates(live_updates);
+    let live_cache_bytes = live_cache()?;
     let pseudonym_masks = read_pseudonym_secret()?;
     let shutdown = CancellationToken::new();
     let (probe, status) = tokio::sync::watch::channel(None);
@@ -133,8 +136,8 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, ?services, live_updates, pseudonym_masks, warning, unused_key, unused_git, "norn-cell-rivet serving");
-    let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
+    tracing::info!(listen = %listen, ?services, live_updates, live_cache_bytes, pseudonym_masks, warning, unused_key, unused_git, "norn-cell-rivet serving");
+    let routing = axum::serve(listener.tap_io(send_at_once), app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }
     });
@@ -163,6 +166,18 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn live_cache() -> Result<usize> {
+    if let Ok(raw) = std::env::var("NORN_LIVE_CACHE_MIB") {
+        let mib = raw.trim().parse().context("invalid NORN_LIVE_CACHE_MIB")?;
+        HeldBudget::limit_process(mib).map_err(anyhow::Error::msg)?;
+    }
+    Ok(HeldBudget::process_use().byte_limit)
+}
+
+fn send_at_once(link: &mut tokio::net::TcpStream) {
+    let _kept_delay = link.set_nodelay(true);
 }
 
 fn configured_router(client: Client, services: StorageServices) -> Result<Router> {
