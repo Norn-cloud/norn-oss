@@ -22,6 +22,10 @@ use crate::Diagnostic;
 
 const MAX_REF_DEPTH: usize = 16;
 
+fn escape_pointer_segment(seg: &str) -> String {
+    seg.replace('~', "~0").replace('/', "~1")
+}
+
 fn diag(
     artifact: &ArtifactEnvelope,
     path: String,
@@ -476,6 +480,9 @@ fn validate_local_bool_program(
         if ancestry(child_type, objects)
             .iter()
             .any(|def| derived_fields.contains(&(def.name.clone(), prop_name.clone())))
+            || descendants(child_type, objects)
+                .into_iter()
+                .any(|desc| derived_fields.contains(&(desc, prop_name.clone())))
         {
             first_err = Some(format!(
                 "derived aggregate predicate cannot read another derived aggregate `{prop_name}`"
@@ -521,32 +528,43 @@ fn validate_local_bool_program(
     Ok(prop_names)
 }
 
-fn has_cycle(edges: &BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>>) -> Option<ObjectTypeName> {
+fn find_cycle(
+    edges: &BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>>,
+) -> Option<BTreeSet<ObjectTypeName>> {
     fn visit(
         node: &ObjectTypeName,
         edges: &BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>>,
+        stack: &mut Vec<ObjectTypeName>,
         visiting: &mut BTreeSet<ObjectTypeName>,
         visited: &mut BTreeSet<ObjectTypeName>,
-    ) -> bool {
+    ) -> Option<BTreeSet<ObjectTypeName>> {
         if !visiting.insert(node.clone()) {
-            return true;
+            let pos = stack.iter().position(|n| n == node).unwrap_or(0);
+            return Some(stack.iter().skip(pos).cloned().collect());
         }
+        stack.push(node.clone());
         if let Some(nexts) = edges.get(node) {
             for next in nexts {
-                if !visited.contains(next) && visit(next, edges, visiting, visited) {
-                    return true;
+                if !visited.contains(next)
+                    && let Some(cycle) = visit(next, edges, stack, visiting, visited)
+                {
+                    return Some(cycle);
                 }
             }
         }
+        stack.pop();
         visiting.remove(node);
         visited.insert(node.clone());
-        false
+        None
     }
+    let mut stack = Vec::new();
     let mut visiting = BTreeSet::new();
     let mut visited = BTreeSet::new();
     for node in edges.keys() {
-        if !visited.contains(node) && visit(node, edges, &mut visiting, &mut visited) {
-            return Some(node.clone());
+        if !visited.contains(node)
+            && let Some(cycle) = visit(node, edges, &mut stack, &mut visiting, &mut visited)
+        {
+            return Some(cycle);
         }
     }
     None
@@ -573,16 +591,23 @@ struct CheckIndex<'a> {
     objects: BTreeMap<ObjectTypeName, ObjectTypeDef>,
     object_artifacts: BTreeMap<ObjectTypeName, &'a ArtifactEnvelope>,
     candidate_objects: BTreeSet<ObjectTypeName>,
+    interface_extends: BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>>,
+    v2_implements: BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>>,
     prop_types: BTreeMap<String, PropertyTypeDef>,
     v2_field_types: BTreeMap<(ObjectTypeName, String), CoreType>,
     ledgers: BTreeMap<String, (ObjectTypeName, String)>,
-    all_aggs: Vec<(&'a ArtifactEnvelope, usize, DerivedAggregate)>,
-    all_revs: Vec<(&'a ArtifactEnvelope, ReversalSpec)>,
+    all_aggs: Vec<(&'a ArtifactEnvelope, bool, usize, DerivedAggregate)>,
+    all_revs: Vec<(&'a ArtifactEnvelope, bool, ReversalSpec)>,
     derived_fields: BTreeSet<(ObjectTypeName, String)>,
+    rev_events: BTreeSet<ObjectTypeName>,
     revision_fields: BTreeSet<(ObjectTypeName, String)>,
     sealed_fields: BTreeSet<(ObjectTypeName, String)>,
+    sealed_field_supertypes: BTreeSet<(ObjectTypeName, String)>,
     sealed_links: BTreeSet<(ObjectTypeName, String)>,
+    sealed_link_supertypes: BTreeSet<(ObjectTypeName, String)>,
     kernel_active_types: BTreeSet<ObjectTypeName>,
+    kernel_active_supertypes: BTreeSet<ObjectTypeName>,
+    candidate_kernel_reach: BTreeSet<ObjectTypeName>,
 }
 
 impl<'a> CheckIndex<'a> {
@@ -595,16 +620,23 @@ impl<'a> CheckIndex<'a> {
             objects: BTreeMap::new(),
             object_artifacts: BTreeMap::new(),
             candidate_objects: BTreeSet::new(),
+            interface_extends: BTreeMap::new(),
+            v2_implements: BTreeMap::new(),
             prop_types: BTreeMap::new(),
             v2_field_types: BTreeMap::new(),
             ledgers: BTreeMap::new(),
             all_aggs: Vec::new(),
             all_revs: Vec::new(),
             derived_fields: BTreeSet::new(),
+            rev_events: BTreeSet::new(),
             revision_fields: BTreeSet::new(),
             sealed_fields: BTreeSet::new(),
+            sealed_field_supertypes: BTreeSet::new(),
             sealed_links: BTreeSet::new(),
+            sealed_link_supertypes: BTreeSet::new(),
             kernel_active_types: BTreeSet::new(),
+            kernel_active_supertypes: BTreeSet::new(),
+            candidate_kernel_reach: BTreeSet::new(),
         };
         idx.collect_entities(declared, candidate_start, out);
         idx.index_specs(out);
@@ -622,6 +654,17 @@ impl<'a> CheckIndex<'a> {
                 continue;
             }
             let is_candidate = idx >= candidate_start;
+            if let Some(iface_name) = at(payload, "/interface/name").as_str() {
+                let parents = self
+                    .interface_extends
+                    .entry(ObjectTypeName(iface_name.to_owned()))
+                    .or_default();
+                for parent in array(at(payload, "/interface/extends")) {
+                    if let Some(parent_name) = parent.as_str() {
+                        parents.insert(ObjectTypeName(parent_name.to_owned()));
+                    }
+                }
+            }
             for pt_val in array(at(payload, "/propertyTypes")) {
                 if let Ok(def) = serde_json::from_value::<PropertyTypeDef>(pt_val.clone()) {
                     self.prop_types.insert(def.name.as_str().to_owned(), def);
@@ -651,6 +694,14 @@ impl<'a> CheckIndex<'a> {
             }
             self.object_artifacts.insert(obj_name.clone(), artifact);
             self.objects.insert(obj_name.clone(), def);
+            for iface in array(at(ext, "/object/implements")) {
+                if let Some(iface_name) = iface.as_str() {
+                    self.v2_implements
+                        .entry(obj_name.clone())
+                        .or_default()
+                        .insert(ObjectTypeName(iface_name.to_owned()));
+                }
+            }
             if let Some(props) = at(ext, "/object/properties").as_object() {
                 for (prop_id, prop_val) in props {
                     if let Some(ty_val) = prop_val.get("type")
@@ -690,7 +741,7 @@ impl<'a> CheckIndex<'a> {
                                 ),
                             ));
                         }
-                        self.all_aggs.push((artifact, pos, agg));
+                        self.all_aggs.push((artifact, is_candidate, pos, agg));
                     }
                 }
                 Err(err) if is_candidate => out.push(diag(
@@ -718,7 +769,7 @@ impl<'a> CheckIndex<'a> {
                             ),
                         ));
                     }
-                    self.all_revs.push((artifact, spec));
+                    self.all_revs.push((artifact, is_candidate, spec));
                 }
                 Err(err) if is_candidate => out.push(diag(
                     artifact,
@@ -731,56 +782,55 @@ impl<'a> CheckIndex<'a> {
         }
     }
 
+    fn supertypes_of(&self, ty: &ObjectTypeName) -> BTreeSet<ObjectTypeName> {
+        let mut out = BTreeSet::new();
+        let mut pending_ifaces = Vec::new();
+        for (idx, def) in ancestry(ty, &self.objects).into_iter().enumerate() {
+            if idx > 0 {
+                out.insert(def.name.clone());
+            }
+            for iface in &def.implements {
+                pending_ifaces.push(ObjectTypeName(iface.as_str().to_owned()));
+            }
+            if let Some(extra) = self.v2_implements.get(&def.name) {
+                pending_ifaces.extend(extra.iter().cloned());
+            }
+        }
+        while let Some(iface) = pending_ifaces.pop() {
+            if out.insert(iface.clone())
+                && let Some(parents) = self.interface_extends.get(&iface)
+            {
+                pending_ifaces.extend(parents.iter().cloned());
+            }
+        }
+        out
+    }
+
     fn index_specs(&mut self, out: &mut Vec<Diagnostic>) {
         let mut dep_edges: BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>> = BTreeMap::new();
-        for (artifact, pos, agg) in &self.all_aggs {
+        for (_, _, _, agg) in &self.all_aggs {
             let key = (agg.parent.clone(), agg.property.as_str().to_owned());
-            if !self.derived_fields.insert(key.clone()) {
-                out.push(diag(
-                    artifact,
-                    format!("{SLOT}/derivedAggregates/{pos}"),
-                    codes::CORE_ADMIT,
-                    format!(
-                        "duplicate derived aggregate on {}.{}",
-                        agg.parent.as_str(),
-                        agg.property.as_str()
-                    ),
-                ));
-            }
+            self.derived_fields.insert(key.clone());
             self.sealed_fields.insert(key);
-            for d in descendants(&agg.parent, &self.objects) {
-                self.kernel_active_types.insert(d);
+            let mut parent_descs = descendants(&agg.parent, &self.objects);
+            if !parent_descs.contains(&agg.parent) {
+                parent_descs.push(agg.parent.clone());
             }
-            for d in descendants(&agg.from, &self.objects) {
-                self.kernel_active_types.insert(d);
+            let mut child_descs = descendants(&agg.from, &self.objects);
+            if !child_descs.contains(&agg.from) {
+                child_descs.push(agg.from.clone());
             }
-            dep_edges
-                .entry(agg.from.clone())
-                .or_default()
-                .insert(agg.parent.clone());
-        }
-        for (artifact, pos, agg) in &self.all_aggs {
-            let collides_ancestor = ancestry(&agg.parent, &self.objects)
-                .into_iter()
-                .skip(1)
-                .any(|anc| {
-                    self.derived_fields
-                        .contains(&(anc.name.clone(), agg.property.as_str().to_owned()))
-                });
-            if collides_ancestor {
-                out.push(diag(
-                    artifact,
-                    format!("{SLOT}/derivedAggregates/{pos}"),
-                    codes::CORE_ADMIT,
-                    format!(
-                        "derived aggregate on {}.{} collides with an ancestor derived aggregate",
-                        agg.parent.as_str(),
-                        agg.property.as_str()
-                    ),
-                ));
+            for d in &parent_descs {
+                self.kernel_active_types.insert(d.clone());
+            }
+            for d in &child_descs {
+                self.kernel_active_types.insert(d.clone());
+                let entry = dep_edges.entry(d.clone()).or_default();
+                entry.extend(parent_descs.iter().cloned());
             }
         }
-        for (_, spec) in &self.all_revs {
+        for (_, _, spec) in &self.all_revs {
+            self.rev_events.insert(spec.event.clone());
             self.sealed_fields.insert((
                 spec.event.clone(),
                 spec.reversed_property.as_str().to_owned(),
@@ -791,6 +841,7 @@ impl<'a> CheckIndex<'a> {
             ));
             self.sealed_links
                 .insert((spec.event.clone(), spec.link.as_str().to_owned()));
+            self.kernel_active_types.insert(spec.event.clone());
             for d in descendants(&spec.event, &self.objects) {
                 self.kernel_active_types.insert(d);
             }
@@ -803,6 +854,11 @@ impl<'a> CheckIndex<'a> {
                     chain.parent.clone(),
                     chain.revision_property.as_str().to_owned(),
                 ));
+                self.revision_fields.insert((
+                    chain.parent.clone(),
+                    chain.revision_property.as_str().to_owned(),
+                ));
+                self.kernel_active_types.insert(chain.parent.clone());
                 for d in descendants(&chain.parent, &self.objects) {
                     self.revision_fields
                         .insert((d.clone(), chain.revision_property.as_str().to_owned()));
@@ -810,56 +866,273 @@ impl<'a> CheckIndex<'a> {
                 }
             }
         }
-        if let Some(cyclic) = has_cycle(&dep_edges)
-            && let Some((artifact, pos, _)) = self
+        self.index_supertypes_and_reach();
+        self.check_dep_cycles(&dep_edges, out);
+    }
+
+    fn agg_in_cycle(&self, agg: &DerivedAggregate, cycle: &BTreeSet<ObjectTypeName>) -> bool {
+        let from_hit = cycle.contains(&agg.from)
+            || descendants(&agg.from, &self.objects)
+                .iter()
+                .any(|d| cycle.contains(d));
+        let parent_hit = cycle.contains(&agg.parent)
+            || descendants(&agg.parent, &self.objects)
+                .iter()
+                .any(|d| cycle.contains(d));
+        from_hit && parent_hit
+    }
+
+    fn check_dep_cycles(
+        &self,
+        dep_edges: &BTreeMap<ObjectTypeName, BTreeSet<ObjectTypeName>>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if let Some(cycle) = find_cycle(dep_edges)
+            && let Some((artifact, _, pos, agg)) = self
                 .all_aggs
                 .iter()
-                .find(|(_, _, a)| a.parent == cyclic || a.from == cyclic)
+                .find(|(_, is_cand, _, a)| *is_cand && self.agg_in_cycle(a, &cycle))
+                .or_else(|| {
+                    self.all_aggs
+                        .iter()
+                        .find(|(_, _, _, a)| self.agg_in_cycle(a, &cycle))
+                })
         {
+            let named = cycle
+                .iter()
+                .find(|c| is_a(c, &agg.parent, &self.objects) || is_a(c, &agg.from, &self.objects))
+                .or_else(|| cycle.iter().next())
+                .map_or(agg.parent.as_str(), ObjectTypeName::as_str);
             out.push(diag(
                 artifact,
                 format!("{SLOT}/derivedAggregates/{pos}"),
                 codes::CORE_ADMIT,
-                format!(
-                    "derived aggregate dependency graph contains a cycle involving {}",
-                    cyclic.as_str()
-                ),
+                format!("derived aggregate dependency graph contains a cycle involving {named}"),
             ));
         }
     }
 
-    fn is_sealed_field(&self, ty: &ObjectTypeName, prop: &str) -> bool {
+    fn index_supertypes_and_reach(&mut self) {
+        let active: Vec<ObjectTypeName> = self.kernel_active_types.iter().cloned().collect();
+        for ty in &active {
+            for sup in self.supertypes_of(ty) {
+                if !self.kernel_active_types.contains(&sup) {
+                    self.kernel_active_supertypes.insert(sup);
+                }
+            }
+        }
+        let sealed_fields: Vec<(ObjectTypeName, String)> =
+            self.sealed_fields.iter().cloned().collect();
+        for (owner, prop) in sealed_fields {
+            let descs = descendants(&owner, &self.objects);
+            for ty in std::iter::once(&owner).chain(&descs) {
+                for sup in self.supertypes_of(ty) {
+                    self.sealed_field_supertypes.insert((sup, prop.clone()));
+                }
+            }
+        }
+        let sealed_links: Vec<(ObjectTypeName, String)> =
+            self.sealed_links.iter().cloned().collect();
+        for (owner, link) in sealed_links {
+            let descs = descendants(&owner, &self.objects);
+            for ty in std::iter::once(&owner).chain(&descs) {
+                for sup in self.supertypes_of(ty) {
+                    self.sealed_link_supertypes.insert((sup, link.clone()));
+                }
+            }
+        }
+        let mut seeds: BTreeSet<ObjectTypeName> = self
+            .kernel_active_types
+            .iter()
+            .filter(|ty| self.candidate_objects.contains(*ty))
+            .cloned()
+            .collect();
+        for (_, is_cand, _, agg) in &self.all_aggs {
+            if *is_cand {
+                seeds.insert(agg.parent.clone());
+                seeds.insert(agg.from.clone());
+                seeds.extend(descendants(&agg.parent, &self.objects));
+                seeds.extend(descendants(&agg.from, &self.objects));
+            }
+        }
+        for (_, is_cand, spec) in &self.all_revs {
+            if *is_cand {
+                seeds.insert(spec.event.clone());
+                seeds.extend(descendants(&spec.event, &self.objects));
+                if let Some(chain) = &spec.chain {
+                    seeds.insert(chain.parent.clone());
+                    seeds.extend(descendants(&chain.parent, &self.objects));
+                }
+            }
+        }
+        for seed in seeds {
+            self.candidate_kernel_reach.insert(seed.clone());
+            self.candidate_kernel_reach
+                .extend(descendants(&seed, &self.objects));
+            self.candidate_kernel_reach
+                .extend(self.supertypes_of(&seed));
+        }
+    }
+
+    fn may_match_kernel_active(&self, ty: &ObjectTypeName) -> bool {
+        self.kernel_active_types.contains(ty) || self.kernel_active_supertypes.contains(ty)
+    }
+
+    fn candidate_artifact_for_type(&self, ty: &ObjectTypeName) -> Option<&'a ArtifactEnvelope> {
+        if self.candidate_objects.contains(ty)
+            && let Some(artifact) = self.object_artifacts.get(ty).copied()
+        {
+            return Some(artifact);
+        }
+        self.kernel_active_types
+            .iter()
+            .find(|active| {
+                self.candidate_objects.contains(*active)
+                    && (is_a(active, ty, &self.objects) || self.supertypes_of(active).contains(ty))
+            })
+            .and_then(|active| self.object_artifacts.get(active).copied())
+            .or_else(|| {
+                self.all_aggs
+                    .iter()
+                    .find_map(|(artifact, is_cand, _, agg)| {
+                        (*is_cand
+                            && (is_a(ty, &agg.parent, &self.objects)
+                                || is_a(&agg.parent, ty, &self.objects)
+                                || is_a(ty, &agg.from, &self.objects)
+                                || is_a(&agg.from, ty, &self.objects)
+                                || self.supertypes_of(&agg.parent).contains(ty)
+                                || self.supertypes_of(&agg.from).contains(ty)))
+                        .then_some(*artifact)
+                    })
+            })
+            .or_else(|| {
+                self.all_revs.iter().find_map(|(artifact, is_cand, spec)| {
+                    (*is_cand
+                        && (is_a(ty, &spec.event, &self.objects)
+                            || is_a(&spec.event, ty, &self.objects)
+                            || self.supertypes_of(&spec.event).contains(ty)
+                            || spec.chain.as_ref().is_some_and(|c| {
+                                is_a(ty, &c.parent, &self.objects)
+                                    || is_a(&c.parent, ty, &self.objects)
+                                    || self.supertypes_of(&c.parent).contains(ty)
+                            })))
+                    .then_some(*artifact)
+                })
+            })
+    }
+
+    fn is_sealed_field_on_object(&self, ty: &ObjectTypeName, prop: &str) -> bool {
         ancestry(ty, &self.objects).iter().any(|def| {
             self.sealed_fields
                 .contains(&(def.name.clone(), prop.to_owned()))
         })
     }
 
-    fn is_sealed_link(&self, ty: &ObjectTypeName, link: &str) -> bool {
+    fn is_sealed_link_on_object(&self, ty: &ObjectTypeName, link: &str) -> bool {
         ancestry(ty, &self.objects).iter().any(|def| {
             self.sealed_links
                 .contains(&(def.name.clone(), link.to_owned()))
         })
     }
 
+    fn is_sealed_field(&self, ty: &ObjectTypeName, prop: &str) -> bool {
+        self.is_sealed_field_on_object(ty, prop)
+            || self
+                .sealed_field_supertypes
+                .contains(&(ty.clone(), prop.to_owned()))
+    }
+
+    fn is_sealed_link(&self, ty: &ObjectTypeName, link: &str) -> bool {
+        self.is_sealed_link_on_object(ty, link)
+            || self
+                .sealed_link_supertypes
+                .contains(&(ty.clone(), link.to_owned()))
+    }
+
     fn check_aggregates(&self, out: &mut Vec<Diagnostic>) {
-        for (artifact, pos, agg) in &self.all_aggs {
-            self.check_one_aggregate(artifact, *pos, agg, out);
+        let mut seen_aggs = BTreeSet::new();
+        for (artifact, is_cand, pos, agg) in &self.all_aggs {
+            let duplicate =
+                !seen_aggs.insert((agg.parent.clone(), agg.property.as_str().to_owned()));
+            self.check_one_aggregate(artifact, *is_cand, *pos, agg, duplicate, out);
+        }
+    }
+
+    fn check_aggregate_lineage(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        agg: &DerivedAggregate,
+        parent_descs: &[ObjectTypeName],
+        (check_descendants, duplicate): (bool, bool),
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if duplicate {
+            out.push(diag(
+                report_artifact,
+                path.to_owned(),
+                codes::CORE_ADMIT,
+                format!(
+                    "duplicate derived aggregate on {}.{}",
+                    agg.parent.as_str(),
+                    agg.property.as_str()
+                ),
+            ));
+        }
+        let collides_ancestor = ancestry(&agg.parent, &self.objects)
+            .into_iter()
+            .skip(1)
+            .any(|anc| {
+                self.derived_fields
+                    .contains(&(anc.name.clone(), agg.property.as_str().to_owned()))
+            });
+        if collides_ancestor {
+            out.push(diag(
+                report_artifact,
+                path.to_owned(),
+                codes::CORE_ADMIT,
+                format!(
+                    "derived aggregate on {}.{} collides with an ancestor derived aggregate",
+                    agg.parent.as_str(),
+                    agg.property.as_str()
+                ),
+            ));
+        }
+        if check_descendants
+            && parent_descs.iter().any(|desc| {
+                desc != &agg.parent
+                    && self
+                        .derived_fields
+                        .contains(&(desc.clone(), agg.property.as_str().to_owned()))
+            })
+        {
+            out.push(diag(
+                report_artifact,
+                path.to_owned(),
+                codes::CORE_ADMIT,
+                format!(
+                    "derived aggregate on {}.{} collides with a descendant derived aggregate",
+                    agg.parent.as_str(),
+                    agg.property.as_str()
+                ),
+            ));
         }
     }
 
     fn check_one_aggregate(
         &self,
         artifact: &'a ArtifactEnvelope,
+        is_cand: bool,
         pos: usize,
         agg: &DerivedAggregate,
+        duplicate: bool,
         out: &mut Vec<Diagnostic>,
     ) {
         let path = format!("{SLOT}/derivedAggregates/{pos}");
         let parent_is_cand = self.candidate_objects.contains(&agg.parent);
         let child_descs = descendants(&agg.from, &self.objects);
         let parent_descs = descendants(&agg.parent, &self.objects);
-        let Some(report_artifact) = (if parent_is_cand {
+        let Some(report_artifact) = (if parent_is_cand || is_cand {
             Some(artifact)
         } else {
             child_descs
@@ -870,6 +1143,15 @@ impl<'a> CheckIndex<'a> {
         }) else {
             return;
         };
+
+        self.check_aggregate_lineage(
+            report_artifact,
+            &path,
+            agg,
+            &parent_descs,
+            (parent_is_cand || is_cand, duplicate),
+            out,
+        );
 
         let Some(parent_num) = self.validate_aggregate_header(
             report_artifact,
@@ -1113,7 +1395,10 @@ impl<'a> CheckIndex<'a> {
         if ancestry(&agg.from, &self.objects).iter().any(|def| {
             self.derived_fields
                 .contains(&(def.name.clone(), field.to_owned()))
-        }) {
+        }) || descendants(&agg.from, &self.objects)
+            .into_iter()
+            .any(|desc| self.derived_fields.contains(&(desc, field.to_owned())))
+        {
             out.push(diag(
                 report_artifact,
                 format!("{path}/op/field"),
@@ -1240,18 +1525,126 @@ impl<'a> CheckIndex<'a> {
     }
 
     fn check_reversals(&self, out: &mut Vec<Diagnostic>) {
-        for (artifact, spec) in &self.all_revs {
-            self.check_one_reversal(artifact, spec, out);
+        let mut seen_revs = BTreeSet::new();
+        for (artifact, is_cand, spec) in &self.all_revs {
+            let duplicate = !seen_revs.insert(spec.event.clone());
+            self.check_one_reversal(artifact, *is_cand, spec, duplicate, out);
+        }
+    }
+
+    fn check_reversal_lineage(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        spec: &ReversalSpec,
+        event_descs: &[ObjectTypeName],
+        (event_is_cand, duplicate): (bool, bool),
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if duplicate {
+            out.push(diag(
+                report_artifact,
+                path.to_owned(),
+                codes::CORE_ADMIT,
+                format!("duplicate reversal declaration on {}", spec.event.as_str()),
+            ));
+        }
+        if let Some(anc) = ancestry(&spec.event, &self.objects)
+            .into_iter()
+            .skip(1)
+            .find(|anc| self.rev_events.contains(&anc.name))
+        {
+            out.push(diag(
+                report_artifact,
+                path.to_owned(),
+                codes::CORE_ADMIT,
+                format!(
+                    "reversal on {} collides with ancestor reversal on {}",
+                    spec.event.as_str(),
+                    anc.name.as_str()
+                ),
+            ));
+        }
+        if event_is_cand
+            && let Some(desc) = event_descs
+                .iter()
+                .find(|d| *d != &spec.event && self.rev_events.contains(*d))
+        {
+            out.push(diag(
+                report_artifact,
+                path.to_owned(),
+                codes::CORE_ADMIT,
+                format!(
+                    "reversal on {} collides with descendant reversal on {}",
+                    spec.event.as_str(),
+                    desc.as_str()
+                ),
+            ));
+        }
+    }
+
+    fn check_reversal_properties(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        spec: &ReversalSpec,
+        event_marks: &BTreeSet<String>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if spec.reversed_property == spec.is_reversal_property {
+            out.push(diag(
+                report_artifact,
+                path.to_owned(),
+                codes::CORE_ADMIT,
+                "reversal reversedProperty and isReversalProperty must be distinct".to_owned(),
+            ));
+        }
+        for prop_id in [
+            spec.reversed_property.as_str(),
+            spec.is_reversal_property.as_str(),
+        ] {
+            let valid = find_property(&spec.event, prop_id, &self.objects)
+                .is_some_and(|p| matches!(p.property_type, PropertyType::Boolean {}));
+            if valid {
+                let prop_marks =
+                    property_markings(&spec.event, prop_id, &self.objects, &self.prop_types);
+                let missing: Vec<String> = event_marks.difference(&prop_marks).cloned().collect();
+                if !missing.is_empty() {
+                    out.push(diag(
+                        report_artifact,
+                        path.to_owned(),
+                        codes::IFC_FLOW,
+                        format!(
+                            "reversal property {}.{} is missing event lineage markings: {}",
+                            spec.event.as_str(),
+                            prop_id,
+                            missing.join(", ")
+                        ),
+                    ));
+                }
+            } else {
+                out.push(diag(
+                    report_artifact,
+                    path.to_owned(),
+                    codes::CORE_ADMIT,
+                    format!(
+                        "reversal property `{prop_id}` must be a boolean property on {}",
+                        spec.event.as_str()
+                    ),
+                ));
+            }
         }
     }
 
     fn check_one_reversal(
         &self,
         artifact: &'a ArtifactEnvelope,
+        is_cand: bool,
         spec: &ReversalSpec,
+        duplicate: bool,
         out: &mut Vec<Diagnostic>,
     ) {
-        let event_is_cand = self.candidate_objects.contains(&spec.event);
+        let event_is_cand = self.candidate_objects.contains(&spec.event) || is_cand;
         let event_descs = descendants(&spec.event, &self.objects);
         let chain_parent_descs = spec
             .chain
@@ -1270,50 +1663,16 @@ impl<'a> CheckIndex<'a> {
         };
 
         let path = format!("{SLOT}/reversal");
-        if spec.reversed_property == spec.is_reversal_property {
-            out.push(diag(
-                report_artifact,
-                path.clone(),
-                codes::CORE_ADMIT,
-                "reversal reversedProperty and isReversalProperty must be distinct".to_owned(),
-            ));
-        }
+        self.check_reversal_lineage(
+            report_artifact,
+            &path,
+            spec,
+            &event_descs,
+            (event_is_cand, duplicate),
+            out,
+        );
         let event_marks = lineage_object_markings(&spec.event, &self.objects);
-        for prop_id in [
-            spec.reversed_property.as_str(),
-            spec.is_reversal_property.as_str(),
-        ] {
-            let valid = find_property(&spec.event, prop_id, &self.objects)
-                .is_some_and(|p| matches!(p.property_type, PropertyType::Boolean {}));
-            if valid {
-                let prop_marks =
-                    property_markings(&spec.event, prop_id, &self.objects, &self.prop_types);
-                let missing: Vec<String> = event_marks.difference(&prop_marks).cloned().collect();
-                if !missing.is_empty() {
-                    out.push(diag(
-                        report_artifact,
-                        path.clone(),
-                        codes::IFC_FLOW,
-                        format!(
-                            "reversal property {}.{} is missing event lineage markings: {}",
-                            spec.event.as_str(),
-                            prop_id,
-                            missing.join(", ")
-                        ),
-                    ));
-                }
-            } else {
-                out.push(diag(
-                    report_artifact,
-                    path.clone(),
-                    codes::CORE_ADMIT,
-                    format!(
-                        "reversal property `{prop_id}` must be a boolean property on {}",
-                        spec.event.as_str()
-                    ),
-                ));
-            }
-        }
+        self.check_reversal_properties(report_artifact, &path, spec, &event_marks, out);
         let valid_link = find_link(&spec.event, spec.link.as_str(), &self.objects).is_some_and(
             |(target, card)| {
                 target == &spec.event
@@ -1351,6 +1710,77 @@ impl<'a> CheckIndex<'a> {
             (ReversalOrder::LatestFirst, Some(chain)) => {
                 self.check_reversal_chain(report_artifact, &path, spec, chain, &event_marks, out);
             }
+        }
+    }
+
+    fn check_chain_collisions(
+        &self,
+        report_artifact: &ArtifactEnvelope,
+        path: &str,
+        spec: &ReversalSpec,
+        chain: &ReversalChainSpec,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let parent_descs = descendants(&chain.parent, &self.objects);
+        let rev_prop = chain.revision_property.as_str().to_owned();
+        let collides_derived = parent_descs
+            .iter()
+            .any(|d| self.derived_fields.contains(&(d.clone(), rev_prop.clone())))
+            || ancestry(&chain.parent, &self.objects).iter().any(|def| {
+                self.derived_fields
+                    .contains(&(def.name.clone(), rev_prop.clone()))
+            });
+        if collides_derived {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/chain/revisionProperty"),
+                codes::CORE_ADMIT,
+                format!(
+                    "latest_first revisionProperty `{}` on {} cannot also serve as a derived aggregate property",
+                    chain.revision_property.as_str(),
+                    chain.parent.as_str()
+                ),
+            ));
+        }
+        let collides_chain_rev = self.all_revs.iter().any(|(_, _, other)| {
+            other.event != spec.event
+                && other.chain.as_ref().is_some_and(|oc| {
+                    oc.revision_property == chain.revision_property
+                        && (is_a(&chain.parent, &oc.parent, &self.objects)
+                            || is_a(&oc.parent, &chain.parent, &self.objects))
+                })
+        });
+        if collides_chain_rev {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/chain/revisionProperty"),
+                codes::CORE_ADMIT,
+                format!(
+                    "latest_first revisionProperty `{}` on {} collides with another reversal chain on the same lineage",
+                    chain.revision_property.as_str(),
+                    chain.parent.as_str()
+                ),
+            ));
+        }
+        let collides_chain_latest = self.all_revs.iter().any(|(_, _, other)| {
+            other.event != spec.event
+                && other.chain.as_ref().is_some_and(|oc| {
+                    oc.latest_link == chain.latest_link
+                        && (is_a(&chain.parent, &oc.parent, &self.objects)
+                            || is_a(&oc.parent, &chain.parent, &self.objects))
+                })
+        });
+        if collides_chain_latest {
+            out.push(diag(
+                report_artifact,
+                format!("{path}/chain/latestLink"),
+                codes::CORE_ADMIT,
+                format!(
+                    "latest_first latestLink `{}` on {} collides with another reversal chain on the same lineage",
+                    chain.latest_link.as_str(),
+                    chain.parent.as_str()
+                ),
+            ));
         }
     }
 
@@ -1415,6 +1845,7 @@ impl<'a> CheckIndex<'a> {
                 "latest_first latestLink on parent must be an optional link to the event with to=one cardinality".to_owned(),
             ));
         }
+        self.check_chain_collisions(report_artifact, path, spec, chain, out);
         let rev_is_int = find_property(
             &chain.parent,
             chain.revision_property.as_str(),
@@ -1464,38 +1895,127 @@ impl<'a> CheckIndex<'a> {
             }
             let is_cand = idx >= candidate_start;
             let ext = at(payload, EXT);
-            let Some(rows_map) = at(ext, "/object/ownedRows").as_object() else {
-                continue;
-            };
-            for (coll, row_spec) in rows_map {
-                let Some(child_name) = row_spec
-                    .get("childType")
-                    .or_else(|| row_spec.get("child"))
-                    .and_then(Value::as_str)
-                else {
+            let mut seen_colls: BTreeSet<(&str, &str)> = BTreeSet::new();
+            if let Some(rows_map) = at(ext, "/object/ownedRows").as_object() {
+                for (coll, row_spec) in rows_map {
+                    let Some(child_name) = row_spec
+                        .get("childType")
+                        .or_else(|| row_spec.get("child"))
+                        .and_then(Value::as_str)
+                    else {
+                        continue;
+                    };
+                    seen_colls.insert((coll.as_str(), child_name));
+                    let child_ty = ObjectTypeName(child_name.to_owned());
+                    if self.may_match_kernel_active(&child_ty)
+                        && (is_cand || self.candidate_kernel_reach.contains(&child_ty))
+                    {
+                        let report_artifact = if is_cand {
+                            *artifact
+                        } else {
+                            self.candidate_artifact_for_type(&child_ty)
+                                .unwrap_or(*artifact)
+                        };
+                        out.push(diag(
+                            report_artifact,
+                            format!("{SLOT}/object/ownedRows/{}", escape_pointer_segment(coll)),
+                            codes::CORE_ADMIT,
+                            format!(
+                                "ownedRows child {} cannot participate in derived aggregates or reversal",
+                                child_ty.as_str()
+                            ),
+                        ));
+                    }
+                }
+            }
+            for (coll_idx, coll_val) in array(at(payload, "/objectType/ownedCollections"))
+                .iter()
+                .enumerate()
+            {
+                let coll_id = coll_val.get("id").and_then(Value::as_str).unwrap_or("");
+                let Some(child_name) = coll_val.get("childType").and_then(Value::as_str) else {
                     continue;
                 };
+                if !coll_id.is_empty() && seen_colls.contains(&(coll_id, child_name)) {
+                    continue;
+                }
                 let child_ty = ObjectTypeName(child_name.to_owned());
-                if self.kernel_active_types.contains(&child_ty)
-                    && (is_cand || self.candidate_objects.contains(&child_ty))
+                if self.may_match_kernel_active(&child_ty)
+                    && (is_cand || self.candidate_kernel_reach.contains(&child_ty))
                 {
                     let report_artifact = if is_cand {
                         *artifact
                     } else {
-                        self.object_artifacts
-                            .get(&child_ty)
-                            .copied()
+                        self.candidate_artifact_for_type(&child_ty)
                             .unwrap_or(*artifact)
                     };
                     out.push(diag(
                         report_artifact,
-                        format!("{SLOT}/object/ownedRows/{coll}"),
+                        format!("/payload/objectType/ownedCollections/{coll_idx}"),
                         codes::CORE_ADMIT,
                         format!(
                             "ownedRows child {} cannot participate in derived aggregates or reversal",
                             child_ty.as_str()
                         ),
                     ));
+                }
+            }
+        }
+    }
+
+    fn check_catalog_rows(
+        &self,
+        declared: &[(&'a ArtifactEnvelope, Value)],
+        candidate_start: usize,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        for (idx, (artifact, payload)) in declared.iter().enumerate() {
+            if artifact.kind() != ArtifactKind::Entity {
+                continue;
+            }
+            let is_cand = idx >= candidate_start;
+            let ext = at(payload, EXT);
+            let Some(obj_name_str) = at(payload, "/objectType/name")
+                .as_str()
+                .or_else(|| at(ext, "/object/name").as_str())
+            else {
+                continue;
+            };
+            let obj_name = ObjectTypeName(obj_name_str.to_owned());
+            if !is_cand && !self.candidate_kernel_reach.contains(&obj_name) {
+                continue;
+            }
+            let Some(catalog_map) = at(ext, "/object/catalog").as_object() else {
+                continue;
+            };
+            let report_artifact = if is_cand {
+                *artifact
+            } else {
+                self.candidate_artifact_for_type(&obj_name)
+                    .unwrap_or(*artifact)
+            };
+            for (row_key, row_val) in catalog_map {
+                let Some(fields) = row_val.get("fields").and_then(Value::as_object) else {
+                    continue;
+                };
+                for prop in fields.keys() {
+                    if self.is_sealed_field_on_object(&obj_name, prop)
+                        || self.is_sealed_link_on_object(&obj_name, prop)
+                    {
+                        out.push(diag(
+                            report_artifact,
+                            format!(
+                                "{SLOT}/object/catalog/{}/fields/{}",
+                                escape_pointer_segment(row_key),
+                                escape_pointer_segment(prop)
+                            ),
+                            codes::CORE_ADMIT,
+                            format!(
+                                "catalog row `{row_key}` cannot set kernel-managed property `{prop}` on {}",
+                                obj_name.as_str()
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -1510,7 +2030,7 @@ impl<'a> CheckIndex<'a> {
         let rev_by_event: BTreeMap<ObjectTypeName, &ReversalSpec> = self
             .all_revs
             .iter()
-            .map(|(_, s)| (s.event.clone(), s))
+            .map(|(_, _, s)| (s.event.clone(), s))
             .collect();
         for (idx, (artifact, payload)) in declared.iter().enumerate() {
             if artifact.kind() != ArtifactKind::Action {
@@ -1553,20 +2073,21 @@ impl<'a> CheckIndex<'a> {
         let touches_kernel_type = contract
             .bindings
             .iter()
-            .any(|b| self.kernel_active_types.contains(&b.object_type))
+            .any(|b| self.may_match_kernel_active(&b.object_type))
             || !at(action, "/reverses").is_null();
-        let touches_candidate_kernel = contract.bindings.iter().any(|b| {
-            self.kernel_active_types.contains(&b.object_type)
-                && self.candidate_objects.contains(&b.object_type)
-        }) || array(at(action, "/ownedRows")).iter().any(|owned| {
-            owned
-                .get("childType")
-                .and_then(Value::as_str)
-                .is_some_and(|c| {
-                    let ty = ObjectTypeName(c.to_owned());
-                    self.kernel_active_types.contains(&ty) && self.candidate_objects.contains(&ty)
-                })
-        });
+        let touches_candidate_kernel = contract
+            .bindings
+            .iter()
+            .any(|b| self.candidate_kernel_reach.contains(&b.object_type))
+            || array(at(action, "/ownedRows")).iter().any(|owned| {
+                owned
+                    .get("childType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| {
+                        let ty = ObjectTypeName(c.to_owned());
+                        self.candidate_kernel_reach.contains(&ty)
+                    })
+            });
         if !is_cand && !touches_candidate_kernel {
             return;
         }
@@ -1660,16 +2181,9 @@ impl<'a> CheckIndex<'a> {
                 .and_then(Value::as_str)
                 .and_then(|name| bindings.get(name).map(|(ty, _)| *ty))
                 .or_else(|| {
-                    contract
-                        .bindings
-                        .iter()
-                        .find(|b| b.mode == BindingMode::Consume)
-                        .or_else(|| {
-                            contract
-                                .bindings
-                                .iter()
-                                .find(|b| b.mode == BindingMode::Pin)
-                        })
+                    BindingMode::PRIMARY_ORDER
+                        .into_iter()
+                        .find_map(|mode| contract.bindings.iter().find(|b| b.mode == mode))
                         .map(|b| &b.object_type)
                 });
             if let Some(ty) = target_ty {
@@ -1687,13 +2201,14 @@ impl<'a> CheckIndex<'a> {
                     ));
                 }
                 if let Some(res_map) = receipt.get("resultBindings").and_then(Value::as_object) {
-                    for prop_val in res_map.values() {
-                        if let Some(prop) = prop_val.as_str()
-                            && self.is_sealed_field(ty, prop)
-                        {
+                    for prop in res_map.keys() {
+                        if self.is_sealed_field(ty, prop) {
                             out.push(diag(
                                 artifact,
-                                format!("{SLOT}/action/acceptReceipt/resultBindings"),
+                                format!(
+                                    "{SLOT}/action/acceptReceipt/resultBindings/{}",
+                                    escape_pointer_segment(prop)
+                                ),
                                 codes::CORE_ADMIT,
                                 format!(
                                     "acceptReceipt cannot write kernel-managed property `{prop}` on {}",
@@ -1733,7 +2248,7 @@ impl<'a> CheckIndex<'a> {
         for (r_idx, owned) in array(at(action, "/ownedRows")).iter().enumerate() {
             if let Some(child_name) = owned.get("childType").and_then(Value::as_str) {
                 let child_ty = ObjectTypeName(child_name.to_owned());
-                if self.kernel_active_types.contains(&child_ty) {
+                if self.may_match_kernel_active(&child_ty) {
                     out.push(diag(
                         artifact,
                         format!("{SLOT}/action/ownedRows/{r_idx}"),
@@ -1857,6 +2372,7 @@ pub(super) fn check_declared(
     index.check_aggregates(&mut out);
     index.check_reversals(&mut out);
     index.check_owned_rows(declared, candidate_start, &mut out);
+    index.check_catalog_rows(declared, candidate_start, &mut out);
     index.check_actions(declared, candidate_start, &mut out);
     out
 }
