@@ -129,7 +129,8 @@ impl<E: SqlEngine> Writer<'_, E> {
                         ("evidence", self.kept(*outcome, value)?),
                         ("evidence_commit", SqlValue::from(&self.commit_seq_sql()?)),
                     ],
-                )
+                )?;
+                Ok(())
             }
             ExternalChange::Settle {
                 command_id,
@@ -217,7 +218,7 @@ impl<E: SqlEngine> Writer<'_, E> {
         row: &WorkRow,
         step: Step,
         columns: &[(&str, SqlValue)],
-    ) -> Result<(), CellError> {
+    ) -> Result<WorkRow, CellError> {
         if !crate::external_work_core::allowed(row.attempt(), step) {
             return Err(refuse("external.step_not_allowed"));
         }
@@ -237,7 +238,13 @@ impl<E: SqlEngine> Writer<'_, E> {
         self.conn.execute(
             &format!("UPDATE \"{WORK}\" SET {set} WHERE \"command_id\"=? AND \"generation\"=?"),
             &bindings,
-        )
+        )?;
+        let written = self.work(&row.command_id, row.generation)?;
+        if written.attempt() == crate::external_work_core::next(row.attempt(), step) {
+            Ok(written)
+        } else {
+            Err(refuse("external.step_not_written"))
+        }
     }
 
     fn leave(&self, command_id: &str) -> Result<Option<u64>, CellError> {
@@ -249,13 +256,15 @@ impl<E: SqlEngine> Writer<'_, E> {
         Ok(Some(row.generation))
     }
 
-    fn withdraw(&self, command_id: &str) -> Result<(), CellError> {
-        if let Some(row) = self.reader().open_work(command_id)?
-            && !crate::external_work_core::allowed(row.attempt(), Step::Withdraw)
-        {
+    fn withdraw(&self, command_id: &str, generation: u64, queue: Queue) -> Result<(), CellError> {
+        let unclaimed = match self.reader().open_work(command_id)? {
+            Some(row) => crate::external_work_core::allowed(row.attempt(), Step::Withdraw),
+            None => queue != Queue::External,
+        };
+        if !unclaimed {
             return Err(refused(
                 command_id,
-                row.generation,
+                generation,
                 OutboxLedgerRefusal::NotPending,
             ));
         }
@@ -311,7 +320,8 @@ impl<E: SqlEngine> Writer<'_, E> {
                 ("responsible", SqlValue::from(&responsible)),
                 ("nonce", SqlValue::from(&nonce)),
             ],
-        )
+        )?;
+        Ok(())
     }
 
     fn close(&self, row: &WorkRow, reason: ClaimClosure) -> Result<(), CellError> {
@@ -324,7 +334,8 @@ impl<E: SqlEngine> Writer<'_, E> {
                 commit_seq: self.commit_seq,
             },
         )?;
-        self.set_work(row, Step::Close, &[("closed", SqlValue::from(&1_i64))])
+        self.set_work(row, Step::Close, &[("closed", SqlValue::from(&1_i64))])?;
+        Ok(())
     }
 
     fn report_external(
@@ -340,9 +351,9 @@ impl<E: SqlEngine> Writer<'_, E> {
                 OutboxLedgerRefusal::ClaimClosed,
             ));
         }
-        self.set_work(row, Step::Report, &[("report", self.kept(outcome, value)?)])?;
+        let row = self.set_work(row, Step::Report, &[("report", self.kept(outcome, value)?)])?;
         match outcome.settles() {
-            Err(reason) => self.close(row, reason),
+            Err(reason) => self.close(&row, reason),
             Ok(ok) => {
                 let recorded = runtime_object! {"ok" => ok, "value" => value};
                 let digest = outbox_ledger::outcome_digest(&recorded)?;
@@ -391,10 +402,11 @@ impl<E: SqlEngine> Writer<'_, E> {
             .pending_command(command_id)?
             .filter(|row| is_external(&row.command.command))
             .ok_or_else(|| refused(command_id, generation, OutboxLedgerRefusal::Terminal))?;
+        let queue = pending.queue;
         let fits = match decision {
             Settlement::NotDispatched => true,
             Settlement::Confirm { .. } => {
-                pending.queue == Queue::External
+                queue == Queue::External
                     || RestoreFence::load(self.conn, command_id)?
                         .or(fence)
                         .generation()
@@ -402,7 +414,7 @@ impl<E: SqlEngine> Writer<'_, E> {
             }
             Settlement::Reissue
             | Settlement::RequireCompensation
-            | Settlement::Compensated { .. } => pending.queue == Queue::External,
+            | Settlement::Compensated { .. } => queue == Queue::External,
         };
         if !fits {
             return Err(refused(
@@ -469,7 +481,7 @@ impl<E: SqlEngine> Writer<'_, E> {
             }
             Settlement::NotDispatched => {
                 decide(ReconciliationDecision::NotDispatched)?;
-                self.withdraw(command_id)
+                self.withdraw(command_id, generation, queue)
             }
         }
     }

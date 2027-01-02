@@ -11,14 +11,15 @@ use crate::external_work_core::{Attempt, Evidence, Phase, Step};
 use crate::read::{HostReader, to_i64, to_u64};
 
 pub use desk::{
-    ClaimAnswer, ClaimRequest, ExternalAttempt, ExternalClaim, ExternalEntry, ExternalStage,
-    ReportAnswer, SettleAnswer, Settling,
+    ClaimAnswer, ClaimRequest, ExternalAttempt, ExternalClaim, ExternalEntry, ExternalList,
+    ExternalStage, ReportAnswer, SettleAnswer, Settling,
 };
 
 pub const MAX_LEASE_MILLIS: u64 = 15 * 60 * 1000;
 pub const MAX_REPORT_BYTES: usize = 64 * 1024;
 pub const MAX_NOTE_BYTES: usize = 512;
 pub(crate) const WORK: &str = "_norn_external_work";
+const CLAIM_PARTS: i64 = 6;
 
 pub(crate) const DDL: [&str; 5] = [
     r#"CREATE TABLE IF NOT EXISTS "_norn_external_work" (
@@ -123,19 +124,16 @@ pub(crate) struct WorkRow {
     report: Option<KeptReport>,
     evidence: Option<KeptReport>,
     left: bool,
+    claim_parts: i64,
 }
 
 impl WorkRow {
     const fn attempt(&self) -> Attempt {
-        let touched = self.service.is_some()
-            || self.token.is_some()
-            || self.nonce.is_some()
-            || self.expires_at.is_some();
         Attempt {
             phase: match (self.closed, &self.report) {
                 (true, _) => Phase::Closed,
                 (false, Some(_)) => Phase::Reported,
-                (false, None) if touched => Phase::Claimed,
+                (false, None) if self.claim_parts != 0 => Phase::Claimed,
                 (false, None) => Phase::Waiting,
             },
             evidence: match &self.evidence {
@@ -150,10 +148,7 @@ impl WorkRow {
     }
 
     const fn held(&self) -> bool {
-        self.service.is_some()
-            && self.token.is_some()
-            && self.nonce.is_some()
-            && self.expires_at.is_some()
+        self.claim_parts == CLAIM_PARTS
     }
 
     const fn running_at(&self, now: u64) -> bool {
@@ -219,6 +214,7 @@ fn work_row(row: &SqlRow) -> Result<WorkRow, CellError> {
             .map(|seq| to_u64(seq, "evidence commit"))
             .transpose()?,
         left: row.get::<i64>(13)? != 0,
+        claim_parts: row.get(14)?,
     })
 }
 
@@ -227,7 +223,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.check_live()?;
         self.conn
             .query(
-                &format!("SELECT \"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"service\",\"token\",\"expires_at\",\"closed\",\"report\",\"evidence\",\"nonce\",\"evidence_commit\",\"left_commit\" IS NOT NULL FROM \"{WORK}\" WHERE {rest}"),
+                &format!("SELECT \"command_id\",\"generation\",\"operation\",\"connector\",\"target\",\"service\",\"token\",\"expires_at\",\"closed\",\"report\",\"evidence\",\"nonce\",\"evidence_commit\",\"left_commit\" IS NOT NULL,(\"service\" IS NOT NULL)+(\"request\" IS NOT NULL)+(\"token\" IS NOT NULL)+(\"expires_at\" IS NOT NULL)+(\"responsible\" IS NOT NULL)+(\"nonce\" IS NOT NULL) FROM \"{WORK}\" WHERE {rest}"),
                 bindings,
             )?
             .into_iter()

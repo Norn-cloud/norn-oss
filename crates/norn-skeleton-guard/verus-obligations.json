@@ -234,10 +234,11 @@
     "with_group": "r => ensures\n    r matches Some(next) ==> next as int == total + (if group.permitted { group.records as int } else { 0int }),"
   },
   "crates/norn-cell/src/external_work_core.rs": {
-    "@specification": "f735d7297d1f51bd99bfac103f4a0ba14d4e6ba4c780b3b8856e09759d16aeb5",
+    "@specification": "d7777326ce6c9ec335e3eeb24dbfd140e59b22f4c17bffae1ca9f4eda9c0c5a0",
     "allowed": "r => ensures r == allowed_spec(now, step)",
     "follows": "r => ensures\n    r == (earlier is None || earlier->0 < generation),",
     "lease_fits": "r => ensures r == lease_spec(at, expires_at, most)",
+    "next": "r => ensures r == after(now, step)",
     "proof:a_claim_runs_at_once_and_ends_within_the_limit": "proof fn a_claim_runs_at_once_and_ends_within_the_limit(at: u64, expires_at: u64, most: u64, later: u64)\n        requires lease_spec(at, expires_at, most), later >= at + most,\n        ensures\n            running_spec(after(untouched(), Step::Claim), Some(expires_at), at),\n            !running_spec(after(untouched(), Step::Claim), Some(expires_at), later),",
     "proof:a_known_success_stays": "proof fn a_known_success_stays(now: Attempt, step: Step)\n        requires now.evidence is Success, allowed_spec(now, step),\n        ensures after(now, step).evidence is Success,",
     "proof:an_attempt_is_claimed_reported_and_withdrawn_at_most_once": "proof fn an_attempt_is_claimed_reported_and_withdrawn_at_most_once(steps: Seq<Step>)\n        requires history(untouched(), steps) is Some,\n        ensures\n            taken(steps, Step::Claim) == (if history(untouched(), steps)->0.phase is Waiting { 0nat } else { 1nat }),\n            taken(steps, Step::Report) <= taken(steps, Step::Claim),\n            taken(steps, Step::Report) + taken(steps, Step::Withdraw) <= 1,\n            whole_spec(history(untouched(), steps)->0, taken(steps, Step::Claim) == 1),\n            taken(steps, Step::LearnSuccess) == (if history(untouched(), steps)->0.evidence is Success { 1nat } else { 0nat }),\n            history(untouched(), steps)->0.phase is Claimed ==> taken(steps, Step::Report) == 0,\n            !history(untouched(), steps)->0.left ==> taken(steps, Step::Withdraw) == 0,\n            taken(steps, Step::Withdraw) == 1 ==> taken(steps, Step::Claim) == 0 && history(untouched(), steps)->0.left,\n        decreases steps.len()",

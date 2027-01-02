@@ -475,6 +475,7 @@ gap = "Actor first-open state, persistent receipt identity, clock advancement, f
 "crates/norn-cell/src/external_work_core.rs#allowed" = ["crates/norn-cell/src/external_work.rs::WorkRow::learns_from", "crates/norn-cell/src/external_work/record.rs::Writer::set_work", "crates/norn-cell/src/external_work/record.rs::Writer::withdraw"]
 "crates/norn-cell/src/external_work_core.rs#follows" = ["crates/norn-cell/src/external_work/record.rs::Writer::track_external"]
 "crates/norn-cell/src/external_work_core.rs#lease_fits" = ["crates/norn-cell/src/external_work/record.rs::Writer::claim_external"]
+"crates/norn-cell/src/external_work_core.rs#next" = ["crates/norn-cell/src/external_work/record.rs::Writer::set_work"]
 "crates/norn-cell/src/external_work_core.rs#running" = ["crates/norn-cell/src/external_work.rs::WorkRow::running_at"]
 "crates/norn-cell/src/external_work_core.rs#whole" = ["crates/norn-cell/src/external_work.rs::HostReader::external_rows"]
 "crates/norn-cell/src/timer_hold_core.rs#may_track" = ["crates/norn-cell/src/timer_hold.rs::change_tracked"]

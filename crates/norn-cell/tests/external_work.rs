@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_cell::export::Exporter;
 use norn_cell::external_work::{
     ClaimAnswer, ClaimRequest, ExternalChange, ExternalStage, ReportAnswer, ReportedOutcome,
@@ -98,7 +99,7 @@ type Told = (ReportedOutcome, u64, u64);
 type Attempt = (
     Option<String>,
     Option<Told>,
-    Option<ReportedOutcome>,
+    (Option<ReportedOutcome>, bool),
     Option<bool>,
 );
 
@@ -125,7 +126,8 @@ impl Job {
     fn view(&self) -> View {
         let rounds = self.rounds().map(|round| {
             let token = round.claim.as_ref().map(|claim| claim.token.clone());
-            (token, round.report, round.evidence, round.known)
+            let evidence = (round.evidence, round.after_reissue);
+            (token, round.report, evidence, round.known)
         });
         View {
             rounds: rounds.collect(),
@@ -560,10 +562,10 @@ impl Desk {
             return Ok(());
         };
         let (connector, generation) = (job.connector, job.generation().saturating_sub(back));
-        let reader = self.store.read();
-        let mut entries = reader.open_external_entries(connector, self.now, 100)?;
-        entries.extend(reader.compensating_external_entries(connector, self.now, 100)?);
-        entries.extend(reader.earlier_external_entries(connector)?);
+        let listed = self.store.read().external_list(connector, self.now, 100)?;
+        let mut entries = listed.work;
+        entries.extend(listed.compensating);
+        entries.extend(listed.earlier);
         let place = self
             .listed(connector, job.earlier)
             .position(|other| other.id == job.id);
@@ -736,10 +738,11 @@ impl Desk {
                     (job.generation(), job.stage(self.now), kept, evidence, past)
                 })
                 .collect::<Vec<_>>();
-            let entries = reader
-                .open_external_entries(connector, self.now, 100)?
+            let listed = reader.external_list(connector, self.now, 100)?;
+            let entries = listed
+                .work
                 .into_iter()
-                .chain(reader.compensating_external_entries(connector, self.now, 100)?)
+                .chain(listed.compensating)
                 .map(|entry| {
                     let kept = entry.report.map(|report| (report.outcome, report.at));
                     let evidence = entry.evidence.map(|told| told.outcome);
@@ -750,10 +753,7 @@ impl Desk {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(entries, expected, "{connector}");
-            assert_eq!(
-                reader.earlier_external_entries(connector)?.len(),
-                self.listed(connector, true).count()
-            );
+            assert_eq!(listed.earlier.len(), self.listed(connector, true).count());
         }
         Ok(())
     }
@@ -849,4 +849,35 @@ fn outside_work_follows_its_model_through_restarts_and_restores() {
     assert_hegel(64, |tc| {
         history(&tc).unwrap_or_else(|error| panic!("{error}"));
     });
+}
+
+#[test]
+fn a_claim_that_lost_one_of_its_columns_is_refused() -> Outcome<()> {
+    let columns = [
+        "service",
+        "request",
+        "token",
+        "expires_at",
+        "responsible",
+        "nonce",
+    ];
+    norn_testkit::finite::check_oracle(columns, |column| -> Outcome<()> {
+        let mut desk = Desk::new()?;
+        desk.enqueue("ledger", false)?;
+        desk.claim("ledger", PEOPLE[0], 0, 30)?;
+        desk.store = HostStore::open_in_memory(model()?)?;
+        let engine = NativeEngine::open(&desk.path, StoreOptions::default())?;
+        engine.execute(
+            &format!("UPDATE \"_norn_external_work\" SET \"{column}\"=NULL"),
+            &[],
+        )?;
+        drop(engine);
+        desk.store = open(&desk.path)?;
+        let listed = desk.store.read().external_list("ledger", desk.now, 10);
+        assert!(
+            matches!(listed, Err(CellError::CorruptValue { .. })),
+            "{column}"
+        );
+        Ok(())
+    })
 }

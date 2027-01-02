@@ -3899,6 +3899,14 @@
       "after": "| (Step::Leave, _) => true,"
     },
     {
+      "name": "leave-ended-claim-open",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "next",
+      "before": "Step::Close => (Phase::Closed, evidence, left),",
+      "after": "Step::Close => (phase, evidence, left),"
+    },
+    {
       "name": "read-half-a-claim",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/external_work_core.rs",
@@ -3911,8 +3919,8 @@
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/external_work_core.rs",
       "function": "running",
-      "before": "=> at < expires_at,",
-      "after": "=> at <= expires_at,"
+      "before": "!now.left && at < expires_at,",
+      "after": "!now.left && at <= expires_at,"
     },
     {
       "name": "run-reported-claim",
@@ -3921,6 +3929,14 @@
       "function": "running",
       "before": "(Phase::Claimed, Some(expires_at))",
       "after": "(Phase::Claimed | Phase::Reported, Some(expires_at))"
+    },
+    {
+      "name": "run-claim-of-work-that-left",
+      "law": "execution-refinement",
+      "module": "crates/norn-cell/src/external_work_core.rs",
+      "function": "running",
+      "before": "!now.left && at < expires_at,",
+      "after": "at < expires_at,"
     },
     {
       "name": "grant-endless-lease",

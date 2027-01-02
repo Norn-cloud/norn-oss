@@ -56,6 +56,11 @@ desk_types! {
         pub evidence: Option<KeptReport>,
         pub attempts: Vec<ExternalAttempt>,
     }
+    pub struct ExternalList {
+        pub work: Vec<ExternalEntry>,
+        pub compensating: Vec<ExternalEntry>,
+        pub earlier: Vec<ExternalEntry>,
+    }
     pub struct ExternalAttempt {
         pub generation: u64,
         pub service: Option<String>,
@@ -231,6 +236,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let fenced = ledger
             .as_ref()
             .and_then(|ledger| ledger.active().fenced_commit_seq());
+        let issued = ledger
+            .as_ref()
+            .map(|ledger| ledger.active().enqueue_commit_seq);
         let compensation = ledger.as_ref().and_then(OperationLedger::compensation);
         let mut seen = vec![canonical_json(&(fenced, compensation))?];
         for row in self.external_rows(
@@ -242,11 +250,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .and_then(|ledger| ledger.generation(row.generation))
                 .and_then(GenerationRecord::outcome)
                 .map(|outcome| (outcome.ok, outcome.outcome_digest));
+            let late = row.evidence_commit.zip(issued).map(|(kept, at)| kept > at);
             seen.push(canonical_json(&(
                 row.generation,
                 row.token,
                 row.report,
-                row.evidence,
+                (row.evidence, late),
                 known,
             ))?);
         }
@@ -254,22 +263,19 @@ impl<E: SqlEngine> HostReader<'_, E> {
         digest(REVISION_DOMAIN, &seen)
     }
 
-    pub fn open_external_entries(
+    pub fn external_list(
         &self,
         connector: &str,
         now: u64,
         limit: u64,
-    ) -> Result<Vec<ExternalEntry>, CellError> {
-        self.external_entries("IS NULL", (connector, now, limit))
-    }
-
-    pub fn compensating_external_entries(
-        &self,
-        connector: &str,
-        now: u64,
-        limit: u64,
-    ) -> Result<Vec<ExternalEntry>, CellError> {
-        self.external_entries("IS NOT NULL", (connector, now, limit))
+    ) -> Result<ExternalList, CellError> {
+        self.conn.read_snapshot(|| {
+            Ok(ExternalList {
+                work: self.external_entries("IS NULL", (connector, now, limit))?,
+                compensating: self.external_entries("IS NOT NULL", (connector, now, limit))?,
+                earlier: self.earlier_external_entries(connector)?,
+            })
+        })
     }
 
     fn external_entries(
@@ -277,39 +283,37 @@ impl<E: SqlEngine> HostReader<'_, E> {
         left: &str,
         (connector, now, limit): (&str, u64, u64),
     ) -> Result<Vec<ExternalEntry>, CellError> {
-        self.conn.read_snapshot(|| {
-            let rows = self.external_rows(
+        let rows = self.external_rows(
                 &format!("\"connector\"=?1 AND \"left_commit\" {left} AND (\"command_id\",\"generation\") IN (SELECT \"command_id\",\"generation\" FROM \"{OUTBOX}\" WHERE \"queue\"='parked' AND \"consumed_commit_seq\" IS NULL) ORDER BY \"position\" LIMIT ?2"),
                 params![connector, to_i64(limit, "external work limit")?],
             )?;
-            let mut entries = Vec::with_capacity(rows.len());
-            for row in rows {
-                let attempts = self
-                    .earlier_attempts(&row)?
-                    .into_iter()
-                    .map(|earlier| ExternalAttempt {
-                        generation: earlier.generation,
-                        service: earlier.service,
-                        report: earlier.report,
-                        evidence: earlier.evidence,
-                    })
-                    .collect();
-                entries.push(ExternalEntry {
-                    stage: self.external_stage(&row, now)?,
-                    revision: self.external_revision(&row.command_id)?,
-                    operation_key: row.operation,
-                    generation: row.generation,
-                    connector: row.connector,
-                    target: row.target,
-                    service: row.service,
-                    expires_at: row.expires_at,
-                    report: row.report,
-                    evidence: row.evidence,
-                    attempts,
-                });
-            }
-            Ok(entries)
-        })
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in rows {
+            let attempts = self
+                .earlier_attempts(&row)?
+                .into_iter()
+                .map(|earlier| ExternalAttempt {
+                    generation: earlier.generation,
+                    service: earlier.service,
+                    report: earlier.report,
+                    evidence: earlier.evidence,
+                })
+                .collect();
+            entries.push(ExternalEntry {
+                stage: self.external_stage(&row, now)?,
+                revision: self.external_revision(&row.command_id)?,
+                operation_key: row.operation,
+                generation: row.generation,
+                connector: row.connector,
+                target: row.target,
+                service: row.service,
+                expires_at: row.expires_at,
+                report: row.report,
+                evidence: row.evidence,
+                attempts,
+            });
+        }
+        Ok(entries)
     }
 
     fn earlier_connector_commands(
@@ -333,10 +337,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .collect()
     }
 
-    pub fn earlier_external_entries(
-        &self,
-        connector: &str,
-    ) -> Result<Vec<ExternalEntry>, CellError> {
+    fn earlier_external_entries(&self, connector: &str) -> Result<Vec<ExternalEntry>, CellError> {
         self.earlier_connector_commands(connector)?
             .into_iter()
             .map(|(operation_key, row)| {

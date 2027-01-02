@@ -4,8 +4,8 @@ use http::StatusCode;
 use norn_cell::CellError;
 use norn_cell::engine::SqlEngine;
 use norn_cell::external_work::{
-    ClaimAnswer, ClaimRequest, ExternalClaim, ExternalEntry, ReportAnswer, ReportedOutcome,
-    SettleAnswer, Settlement, Settling,
+    ClaimAnswer, ClaimRequest, ExternalClaim, ExternalEntry, ExternalList, ReportAnswer,
+    ReportedOutcome, SettleAnswer, Settlement, Settling,
 };
 use norn_ir::RuntimeValue;
 use norn_ir::access::ConnectorDuty;
@@ -279,14 +279,12 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
         let most = usize::try_from(limit).map_err(Refusal::host)?;
         let reader = cell.owner().read();
         let (now, one_more) = (cell.now().as_millis(), limit.saturating_add(1));
-        let mut work = reader
-            .open_external_entries(self.connector, now, one_more)
-            .map_err(refused)?;
-        let mut compensating = reader
-            .compensating_external_entries(self.connector, now, one_more)
-            .map_err(refused)?;
-        let mut earlier = reader
-            .earlier_external_entries(self.connector)
+        let ExternalList {
+            mut work,
+            mut compensating,
+            mut earlier,
+        } = reader
+            .external_list(self.connector, now, one_more)
             .map_err(refused)?;
         let partial = [&work, &compensating, &earlier]
             .iter()

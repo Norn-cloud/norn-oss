@@ -68,7 +68,7 @@ verus! {
     }
 
     pub(crate) closed spec fn running_spec(now: Attempt, expires_at: Option<u64>, at: u64) -> bool {
-        now.phase is Claimed && expires_at is Some && at < expires_at->0
+        now.phase is Claimed && !now.left && expires_at is Some && at < expires_at->0
     }
 
     pub(crate) closed spec fn lease_spec(at: u64, expires_at: u64, most: u64) -> bool {
@@ -80,8 +80,8 @@ verus! {
     {
         if steps.len() == 0 { Some(start) } else {
             match history(start, steps.drop_last()) {
-                Some(now) if allowed_spec(now, steps.last()) => Some(after(now, steps.last())),
-                _ => None,
+                Some(now) => if allowed_spec(now, steps.last()) { Some(after(now, steps.last())) } else { None },
+                None => None,
             }
         }
     }
@@ -163,6 +163,29 @@ pub(crate) const fn allowed(now: Attempt, step: Step) -> bool {
 }
 
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == after(now, step)))]
+pub(crate) const fn next(now: Attempt, step: Step) -> Attempt {
+    let Attempt {
+        phase,
+        evidence,
+        left,
+    } = now;
+    let (phase, evidence, left) = match step {
+        Step::Claim => (Phase::Claimed, evidence, left),
+        Step::Report => (Phase::Reported, evidence, left),
+        Step::Close => (Phase::Closed, evidence, left),
+        Step::LearnSuccess => (phase, Evidence::Success, left),
+        Step::LearnOther => (phase, Evidence::Other, left),
+        Step::Withdraw | Step::Leave => (phase, evidence, true),
+    };
+    Attempt {
+        phase,
+        evidence,
+        left,
+    }
+}
+
+#[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == whole_spec(now, held)))]
 pub(crate) const fn whole(now: Attempt, held: bool) -> bool {
     match now.phase {
@@ -175,7 +198,7 @@ pub(crate) const fn whole(now: Attempt, held: bool) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == running_spec(now, expires_at, at)))]
 pub(crate) const fn running(now: Attempt, expires_at: Option<u64>, at: u64) -> bool {
     match (now.phase, expires_at) {
-        (Phase::Claimed, Some(expires_at)) => at < expires_at,
+        (Phase::Claimed, Some(expires_at)) => !now.left && at < expires_at,
         (Phase::Waiting | Phase::Claimed | Phase::Reported | Phase::Closed, _) => false,
     }
 }
