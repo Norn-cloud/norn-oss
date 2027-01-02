@@ -466,7 +466,9 @@ impl World {
                     );
                     let body = if order == Order::List { "" } else { "{}" };
                     let (status, told) = self.send(by, &path, body)?;
-                    let wanted = if (who, lane, order) == (UNKEPT, 0, Order::Claim) {
+                    let wanted = if (who, lane) == (UNKEPT, 0)
+                        && matches!(order, Order::Claim | Order::Report)
+                    {
                         (false, 403, json!("external.no_responsible_person"))
                     } else if permitted(who, lane, order) {
                         (body.is_empty(), 400, json!("request.invalid"))

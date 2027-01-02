@@ -274,8 +274,17 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    fn waiting_external(&self) -> Result<Vec<WorkRow>, CellError> {
-        self.external_rows("\"left_commit\" IS NULL ORDER BY \"position\"", params![])
+    fn fenceable_commands(&self) -> Result<Vec<(String, u64)>, CellError> {
+        let mut commands = Vec::new();
+        for pending in self.pending_commands()? {
+            if let Some(ledger) = self.outbox_ledger(&pending.command.command_id)?
+                && !ledger.is_terminal()
+                && ledger.compensation().is_none()
+            {
+                commands.push((pending.command.command_id, pending.command.generation));
+            }
+        }
+        Ok(commands)
     }
 
     fn earlier_attempts(&self, row: &WorkRow) -> Result<Vec<WorkRow>, CellError> {

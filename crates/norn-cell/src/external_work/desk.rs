@@ -231,7 +231,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }))
     }
 
-    fn external_revision(&self, command_id: &str) -> Result<String, CellError> {
+    fn external_revision(&self, command_id: &str, now: u64) -> Result<String, CellError> {
         let ledger = self.outbox_ledger(command_id)?;
         let fenced = ledger
             .as_ref()
@@ -241,23 +241,37 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .map(|ledger| ledger.active().enqueue_commit_seq);
         let compensation = ledger.as_ref().and_then(OperationLedger::compensation);
         let mut seen = vec![canonical_json(&(fenced, compensation))?];
-        for row in self.external_rows(
+        let rows = self.external_rows(
             "\"command_id\"=?1 ORDER BY \"generation\"",
             params![command_id],
-        )? {
-            let known = ledger
-                .as_ref()
-                .and_then(|ledger| ledger.generation(row.generation))
-                .and_then(GenerationRecord::outcome)
-                .map(|outcome| (outcome.ok, outcome.outcome_digest));
-            let late = row.evidence_commit.zip(issued).map(|(kept, at)| kept > at);
-            seen.push(canonical_json(&(
-                row.generation,
-                row.token,
-                row.report,
-                (row.evidence, late),
-                known,
-            ))?);
+        )?;
+        if rows.is_empty() {
+            if let Some(ledger) = ledger.as_ref() {
+                for generation in ledger.prior_generations().values().chain([ledger.active()]) {
+                    seen.push(canonical_json(&(
+                        generation.generation,
+                        generation.lifecycle,
+                    ))?);
+                }
+            }
+        } else {
+            for row in rows {
+                let known = ledger
+                    .as_ref()
+                    .and_then(|ledger| ledger.generation(row.generation))
+                    .and_then(GenerationRecord::outcome)
+                    .map(|outcome| (outcome.ok, outcome.outcome_digest));
+                let late = row.evidence_commit.zip(issued).map(|(kept, at)| kept > at);
+                let closed = row.closed || (row.unanswered() && !row.running_at(now));
+                seen.push(canonical_json(&(
+                    row.generation,
+                    row.token,
+                    closed,
+                    row.report,
+                    (row.evidence, late),
+                    known,
+                ))?);
+            }
         }
         let seen = seen.iter().map(String::as_str).collect::<Vec<_>>();
         digest(REVISION_DOMAIN, &seen)
@@ -273,7 +287,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             Ok(ExternalList {
                 work: self.external_entries("IS NULL", (connector, now, limit))?,
                 compensating: self.external_entries("IS NOT NULL", (connector, now, limit))?,
-                earlier: self.earlier_external_entries(connector)?,
+                earlier: self.earlier_external_entries(connector, now)?,
             })
         })
     }
@@ -301,7 +315,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .collect();
             entries.push(ExternalEntry {
                 stage: self.external_stage(&row, now)?,
-                revision: self.external_revision(&row.command_id)?,
+                revision: self.external_revision(&row.command_id, now)?,
                 operation_key: row.operation,
                 generation: row.generation,
                 connector: row.connector,
@@ -337,14 +351,18 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .collect()
     }
 
-    fn earlier_external_entries(&self, connector: &str) -> Result<Vec<ExternalEntry>, CellError> {
+    fn earlier_external_entries(
+        &self,
+        connector: &str,
+        now: u64,
+    ) -> Result<Vec<ExternalEntry>, CellError> {
         self.earlier_connector_commands(connector)?
             .into_iter()
             .map(|(operation_key, row)| {
                 Ok(ExternalEntry {
                     operation_key,
                     generation: row.command.generation,
-                    revision: self.external_revision(&row.command.command_id)?,
+                    revision: self.external_revision(&row.command.command_id, now)?,
                     connector: connector.to_owned(),
                     target: None,
                     stage: ExternalStage::NotServed,
@@ -630,7 +648,7 @@ impl<E: SqlEngine> HostStore<E> {
                 fenced_at,
             }]),
             |reader| {
-                if reader.external_revision(&command_id)? == settling.revision {
+                if reader.external_revision(&command_id, now)? == settling.revision {
                     Ok(())
                 } else {
                     Err(CellError::ComputeRefused("external.work_changed"))
@@ -643,7 +661,7 @@ impl<E: SqlEngine> HostStore<E> {
 
     pub fn fence_external(&mut self, scope: &str, now: u64, actor: &str) -> Result<u64, CellError> {
         self.refuse_perform_in_fork()?;
-        let waiting = self.read().waiting_external()?.len();
+        let waiting = self.read().fenceable_commands()?.len();
         if waiting == 0 {
             return Ok(0);
         }

@@ -11,7 +11,7 @@ use norn_cell::external_work::{
 use norn_cell::test_door::{TestCommit as _, with_earlier_queues};
 use norn_cell::{CellError, CommitBatch, EffectRow, HostStore, Model, OutboxCommand, StoreOptions};
 use norn_ir::RuntimeValue;
-use norn_kernel::world::outbox_ledger::ReconciliationDecision;
+use norn_kernel::world::outbox_ledger::{OutboxLedgerRefusal, ReconciliationDecision};
 use serde_json::json;
 
 use super::common::{export_all, restore_with_source_identity};
@@ -99,6 +99,7 @@ impl Round {
 type Told = (ReportedOutcome, u64, u64);
 type Attempt = (
     Option<String>,
+    bool,
     Option<Told>,
     (Option<ReportedOutcome>, bool),
     Option<bool>,
@@ -124,11 +125,15 @@ struct Job {
 }
 
 impl Job {
-    fn view(&self) -> View {
-        let rounds = self.rounds().map(|round| {
+    fn view(&self, now: u64) -> View {
+        let rounds = self.rounds().enumerate().map(|(index, round)| {
+            let active = index == self.past.len() && self.place == Place::Open;
+            let closed = round.work == Work::Ended
+                || (round.work == Work::Running
+                    && (!active || round.claim.as_ref().is_some_and(|claim| now >= claim.until)));
             let token = round.claim.as_ref().map(|claim| claim.token.clone());
             let evidence = (round.evidence, round.after_reissue);
-            (token, round.report, evidence, round.known)
+            (token, closed, round.report, evidence, round.known)
         });
         View {
             rounds: rounds.collect(),
@@ -588,13 +593,17 @@ impl Desk {
             None,
         );
         assert!(withdrawn.is_err(), "{} left by another way", job.id);
-        let now_seen = (job.view(), listed.clone());
+        let now_seen = (job.view(self.now), listed.clone());
         let (view, revision) = job
             .seen
             .clone()
             .filter(|_| as_seen_before)
             .unwrap_or_else(|| now_seen.clone());
-        assert!(view == job.view() || revision != listed, "{}", job.id);
+        assert!(
+            view == job.view(self.now) || revision != listed,
+            "{}",
+            job.id
+        );
         let taken = settled(self.store.settle_external(
             SCOPE,
             self.now,
@@ -629,7 +638,7 @@ impl Desk {
         let fenced = self.store.fence_external(SCOPE, self.now, "person")?;
         let mut expected = 0_u64;
         for job in &mut self.jobs {
-            if job.place == Place::Open && !job.earlier {
+            if job.place == Place::Open {
                 job.round.fenced = true;
                 expected = expected.saturating_add(1);
             }
@@ -879,6 +888,405 @@ fn a_claim_that_lost_one_of_its_columns_is_refused() -> Outcome<()> {
             matches!(listed, Err(CellError::CorruptValue { .. })),
             "{column}"
         );
+        Ok(())
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FenceMix {
+    ExternalOnly,
+    EarlierOnly,
+    MixedWithFifoAndCompensating,
+}
+
+fn enqueue_plain_fifo(desk: &mut Desk, id: &str) -> Outcome<()> {
+    let command = RuntimeValue::from_json(json!({
+        "id": id,
+        "generation": 0,
+        "payload": {
+            "kind": "perform",
+            "function": "pay.charge",
+            "functionVersion": "1"
+        }
+    }))?;
+    let batch = CommitBatch {
+        world: "main".to_owned(),
+        scope: SCOPE.to_owned(),
+        logical_time: desk.now,
+        effects: vec![EffectRow::Enqueue {
+            command: OutboxCommand {
+                enqueue_position: None,
+                command_id: id.to_owned(),
+                generation: 0,
+                idempotency_key: id.to_owned(),
+                deadline: None,
+                command,
+            },
+        }],
+        ..CommitBatch::default()
+    };
+    desk.store.commit(&batch)?;
+    Ok(())
+}
+
+fn claim_fifo_perform(desk: &mut Desk, command_id: &str) -> Result<(), CellError> {
+    let batch = CommitBatch {
+        world: "main".to_owned(),
+        scope: SCOPE.to_owned(),
+        logical_time: desk.now,
+        effects: vec![EffectRow::ClaimPerform {
+            command_id: command_id.to_owned(),
+            generation: 0,
+        }],
+        ..CommitBatch::default()
+    };
+    desk.store.commit(&batch).map(|_| ())
+}
+
+#[test]
+fn fence_external_fences_external_and_fifo_idempotently_and_enables_confirm() -> Outcome<()> {
+    let cases = [
+        FenceMix::ExternalOnly,
+        FenceMix::EarlierOnly,
+        FenceMix::MixedWithFifoAndCompensating,
+    ];
+    norn_testkit::finite::check_oracle(cases, |mix| -> Outcome<()> {
+        let mut desk = Desk::new()?;
+        let mut expected_fenced = 0_u64;
+        if matches!(
+            mix,
+            FenceMix::ExternalOnly | FenceMix::MixedWithFifoAndCompensating
+        ) {
+            desk.enqueue("ledger", false)?;
+            expected_fenced = expected_fenced.saturating_add(1);
+        }
+        if matches!(mix, FenceMix::MixedWithFifoAndCompensating) {
+            enqueue_plain_fifo(&mut desk, "plain-fifo")?;
+            expected_fenced = expected_fenced.saturating_add(1);
+        }
+        if matches!(
+            mix,
+            FenceMix::EarlierOnly | FenceMix::MixedWithFifoAndCompensating
+        ) {
+            desk.enqueue("ledger", true)?;
+            expected_fenced = expected_fenced.saturating_add(1);
+        }
+        if matches!(mix, FenceMix::MixedWithFifoAndCompensating) {
+            desk.enqueue("mail", false)?;
+            desk.claim("mail", PEOPLE[0], 0, 20)?;
+            desk.now = desk.now.saturating_add(30);
+            let mail_entry = desk
+                .store
+                .read()
+                .external_list("mail", desk.now, 10)?
+                .work
+                .into_iter()
+                .next()
+                .ok_or("missing mail entry")?;
+            assert!(matches!(
+                desk.store.settle_external(
+                    SCOPE,
+                    desk.now,
+                    &Settling {
+                        connector: "mail",
+                        operation_key: &mail_entry.operation_key,
+                        generation: 0,
+                        revision: &mail_entry.revision,
+                        actor: "person",
+                        decision: &Settlement::RequireCompensation,
+                        note: "needs compensation",
+                    },
+                )?,
+                SettleAnswer::Settled { .. }
+            ));
+        }
+        let before_list = desk.store.read().external_list("ledger", desk.now, 10)?;
+        if let Some(earlier) = before_list.earlier.first() {
+            let confirm_before = desk.store.settle_external(
+                SCOPE,
+                desk.now,
+                &Settling {
+                    connector: "ledger",
+                    operation_key: &earlier.operation_key,
+                    generation: 0,
+                    revision: &earlier.revision,
+                    actor: "person",
+                    decision: &Settlement::Confirm {
+                        ok: true,
+                        value: said(1)?,
+                    },
+                    note: "before fence",
+                },
+            );
+            assert!(matches!(
+                confirm_before,
+                Err(CellError::OutboxLedgerRefused { .. })
+            ));
+        }
+        let first = desk.store.fence_external(SCOPE, desk.now, "person")?;
+        let second = desk.store.fence_external(SCOPE, desk.now, "person")?;
+        assert_eq!(first, expected_fenced, "{mix:?}");
+        assert_eq!(second, expected_fenced, "{mix:?}");
+        if matches!(mix, FenceMix::MixedWithFifoAndCompensating) {
+            let fifo_ledger = desk
+                .store
+                .read()
+                .outbox_ledger("plain-fifo")?
+                .ok_or("missing plain-fifo ledger")?;
+            assert_eq!(fifo_ledger.fence(), Some(0));
+            assert!(matches!(
+                claim_fifo_perform(&mut desk, "plain-fifo"),
+                Err(CellError::OutboxLedgerRefused {
+                    refusal: OutboxLedgerRefusal::Fenced { fenced_at: 0 },
+                    ..
+                })
+            ));
+        }
+        let after_list = desk.store.read().external_list("ledger", desk.now, 10)?;
+        if let Some(work) = after_list.work.first() {
+            assert_eq!(work.stage, ExternalStage::NeedsSettlement);
+            assert!(matches!(
+                desk.store.settle_external(
+                    SCOPE,
+                    desk.now,
+                    &Settling {
+                        connector: "ledger",
+                        operation_key: &work.operation_key,
+                        generation: 0,
+                        revision: &work.revision,
+                        actor: "person",
+                        decision: &Settlement::Confirm {
+                            ok: true,
+                            value: said(2)?,
+                        },
+                        note: "confirmed external after fence",
+                    },
+                )?,
+                SettleAnswer::Settled { .. }
+            ));
+        }
+        if let Some(earlier) = after_list.earlier.first() {
+            let not_dispatched = desk.store.settle_external(
+                SCOPE,
+                desk.now,
+                &Settling {
+                    connector: "ledger",
+                    operation_key: &earlier.operation_key,
+                    generation: 0,
+                    revision: &earlier.revision,
+                    actor: "person",
+                    decision: &Settlement::NotDispatched,
+                    note: "cannot withdraw once fenced",
+                },
+            );
+            assert!(matches!(
+                not_dispatched,
+                Err(CellError::OutboxLedgerRefused { .. })
+            ));
+            let confirmed = desk.store.settle_external(
+                SCOPE,
+                desk.now,
+                &Settling {
+                    connector: "ledger",
+                    operation_key: &earlier.operation_key,
+                    generation: 0,
+                    revision: &earlier.revision,
+                    actor: "person",
+                    decision: &Settlement::Confirm {
+                        ok: true,
+                        value: said(3)?,
+                    },
+                    note: "confirmed earlier after fence",
+                },
+            )?;
+            assert!(matches!(confirmed, SettleAnswer::Settled { .. }));
+        }
+        let kept = desk.keep()?;
+        let target = desk.dir.path().join("replayed-fence.sqlite");
+        let scoped = model()?;
+        Desk::running(async {
+            let mut exporter = Exporter::local(&kept.export)?;
+            restore_with_source_identity(&mut exporter, &target, scoped, SCOPE).await?;
+            Ok(())
+        })?;
+        Ok(())
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RevisionCase {
+    SettleAfterExpiryDirect(bool),
+    SettleAfterExpiryViaClaim(bool),
+    FifoDispatchAndOutcome,
+}
+
+#[test]
+fn external_revision_tracks_lease_expiry_and_fifo_ledger_changes() -> Outcome<()> {
+    let cases = [
+        RevisionCase::SettleAfterExpiryDirect(true),
+        RevisionCase::SettleAfterExpiryDirect(false),
+        RevisionCase::SettleAfterExpiryViaClaim(true),
+        RevisionCase::SettleAfterExpiryViaClaim(false),
+        RevisionCase::FifoDispatchAndOutcome,
+    ];
+    norn_testkit::finite::check_oracle(cases, |case| -> Outcome<()> {
+        let mut desk = Desk::new()?;
+        match case {
+            RevisionCase::SettleAfterExpiryDirect(confirm)
+            | RevisionCase::SettleAfterExpiryViaClaim(confirm) => {
+                desk.enqueue("ledger", false)?;
+                desk.claim("ledger", PEOPLE[0], 0, 30)?;
+                let claimed = desk
+                    .store
+                    .read()
+                    .external_list("ledger", desk.now, 10)?
+                    .work
+                    .into_iter()
+                    .next()
+                    .ok_or("missing claimed entry")?;
+                assert_eq!(claimed.stage, ExternalStage::Claimed);
+                desk.now = desk.now.saturating_add(15);
+                let still_live = desk
+                    .store
+                    .read()
+                    .external_list("ledger", desk.now, 10)?
+                    .work
+                    .into_iter()
+                    .next()
+                    .ok_or("missing live entry")?;
+                assert_eq!(still_live.stage, ExternalStage::Claimed);
+                assert_eq!(still_live.revision, claimed.revision);
+                desk.now = desk.now.saturating_add(25);
+                if matches!(case, RevisionCase::SettleAfterExpiryViaClaim(_)) {
+                    let answer = desk.store.claim_external(
+                        SCOPE,
+                        desk.now,
+                        &KEY,
+                        &ClaimRequest {
+                            connector: "ledger",
+                            service: PEOPLE[1],
+                            responsible: responsible(PEOPLE[1]),
+                            nonce: [1; 16],
+                            request_key: "probe-after-expiry",
+                            lease_millis: 20,
+                        },
+                    )?;
+                    assert_eq!(answer, ClaimAnswer::NeedsSettlement);
+                }
+                let decision = if confirm {
+                    Settlement::Confirm {
+                        ok: true,
+                        value: said(9)?,
+                    }
+                } else {
+                    Settlement::Reissue
+                };
+                let stale = desk.store.settle_external(
+                    SCOPE,
+                    desk.now,
+                    &Settling {
+                        connector: "ledger",
+                        operation_key: &claimed.operation_key,
+                        generation: 0,
+                        revision: &claimed.revision,
+                        actor: "person",
+                        decision: &decision,
+                        note: "stale claim revision",
+                    },
+                );
+                assert!(
+                    matches!(
+                        stale,
+                        Err(CellError::ComputeRefused("external.work_changed"))
+                    ),
+                    "{stale:?}"
+                );
+                let fresh = desk
+                    .store
+                    .read()
+                    .external_list("ledger", desk.now, 10)?
+                    .work
+                    .into_iter()
+                    .next()
+                    .ok_or("missing expired entry")?;
+                assert_eq!(fresh.stage, ExternalStage::NeedsSettlement);
+                assert_ne!(fresh.revision, claimed.revision);
+                let settled = desk.store.settle_external(
+                    SCOPE,
+                    desk.now,
+                    &Settling {
+                        connector: "ledger",
+                        operation_key: &fresh.operation_key,
+                        generation: 0,
+                        revision: &fresh.revision,
+                        actor: "person",
+                        decision: &decision,
+                        note: "fresh post-expiry revision",
+                    },
+                )?;
+                assert!(matches!(settled, SettleAnswer::Settled { .. }));
+            }
+            RevisionCase::FifoDispatchAndOutcome => {
+                desk.enqueue("ledger", true)?;
+                let requested = desk
+                    .store
+                    .read()
+                    .external_list("ledger", desk.now, 10)?
+                    .earlier
+                    .into_iter()
+                    .next()
+                    .ok_or("missing earlier entry")?;
+                desk.now = desk.now.saturating_add(10);
+                let requested_again = desk
+                    .store
+                    .read()
+                    .external_list("ledger", desk.now, 10)?
+                    .earlier
+                    .into_iter()
+                    .next()
+                    .ok_or("missing repeated earlier entry")?;
+                assert_eq!(requested_again.revision, requested.revision);
+                claim_fifo_perform(&mut desk, "job-0")?;
+                let dispatched = desk
+                    .store
+                    .read()
+                    .external_list("ledger", desk.now, 10)?
+                    .earlier
+                    .into_iter()
+                    .next()
+                    .ok_or("missing dispatched earlier entry")?;
+                assert_ne!(dispatched.revision, requested.revision);
+                let stale_before_dispatch = desk.store.settle_external(
+                    SCOPE,
+                    desk.now,
+                    &Settling {
+                        connector: "ledger",
+                        operation_key: &requested.operation_key,
+                        generation: 0,
+                        revision: &requested.revision,
+                        actor: "person",
+                        decision: &Settlement::NotDispatched,
+                        note: "stale fifo revision",
+                    },
+                );
+                assert!(matches!(
+                    stale_before_dispatch,
+                    Err(CellError::ComputeRefused("external.work_changed"))
+                ));
+                let recorded = desk.store.record_performed("job-0", 0, &said(4)?)?;
+                assert!(recorded);
+                let resolved = desk
+                    .store
+                    .read()
+                    .external_list("ledger", desk.now, 10)?
+                    .earlier
+                    .into_iter()
+                    .next()
+                    .ok_or("missing resolved earlier entry")?;
+                assert_ne!(resolved.revision, dispatched.revision);
+                assert_ne!(resolved.revision, requested.revision);
+            }
+        }
         Ok(())
     })
 }

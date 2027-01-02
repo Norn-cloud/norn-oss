@@ -155,15 +155,12 @@ impl<E: SqlEngine> Writer<'_, E> {
                 )
             }
             ExternalChange::FenceAll { .. } => {
-                for row in self.reader().waiting_external()? {
-                    self.external_record(
-                        &row.command_id,
-                        row.generation,
-                        RestoreFence::Unfenced,
-                        |_| OutboxRecordKind::RestoreFenced {
+                for (command_id, generation) in self.reader().fenceable_commands()? {
+                    self.external_record(&command_id, generation, RestoreFence::Unfenced, |_| {
+                        OutboxRecordKind::RestoreFenced {
                             commit_seq: self.commit_seq,
-                        },
-                    )?;
+                        }
+                    })?;
                 }
                 Ok(())
             }
@@ -410,6 +407,9 @@ impl<E: SqlEngine> Writer<'_, E> {
                     || RestoreFence::load(self.conn, command_id)?
                         .or(fence)
                         .generation()
+                        .is_some_and(|fenced_at| generation <= fenced_at)
+                    || outbox_ledger::load_active_ledger(self.conn, command_id)?
+                        .and_then(|ledger| ledger.fence())
                         .is_some_and(|fenced_at| generation <= fenced_at)
             }
             Settlement::Reissue
