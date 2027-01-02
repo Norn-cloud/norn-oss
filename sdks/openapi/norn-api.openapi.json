@@ -335,7 +335,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DefinitionsChangeRequest"
+                "$ref": "#/components/schemas/DefinitionsApplyRequest"
               }
             }
           },
@@ -347,7 +347,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DefinitionsApplied"
+                  "$ref": "#/components/schemas/DefinitionsApplyAnswer"
                 }
               }
             }
@@ -2718,6 +2718,31 @@
           "unchanged"
         ]
       },
+      "ApprovalRuleKind": {
+        "type": "string",
+        "description": "`pub enum ApprovalRuleKind`",
+        "enum": [
+          "approvals"
+        ]
+      },
+      "ApprovalRulePlan": {
+        "type": "object",
+        "description": "`pub struct ApprovalRulePlan`",
+        "required": [
+          "kind",
+          "onePersonIsEnough"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ApprovalRuleKind",
+            "description": "`pub kind: ApprovalRuleKind`"
+          },
+          "onePersonIsEnough": {
+            "type": "boolean",
+            "description": "`pub one_person_is_enough: bool`"
+          }
+        }
+      },
       "Attribution": {
         "type": "string",
         "enum": [
@@ -2845,6 +2870,30 @@
           }
         }
       },
+      "DefinitionsApplyAnswer": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DefinitionsApplied",
+            "description": "`Applied(DefinitionsApplied)`"
+          },
+          {
+            "$ref": "#/components/schemas/DefinitionsChangeState",
+            "description": "`Change(DefinitionsChangeState)`"
+          }
+        ],
+        "description": "`pub enum DefinitionsApplyAnswer`"
+      },
+      "DefinitionsApplyRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DefinitionsChangeRequest"
+          },
+          {
+            "$ref": "#/components/schemas/DefinitionsOperation"
+          }
+        ],
+        "description": "The definitions to install, or the operation of a proposed change to install."
+      },
       "DefinitionsApproval": {
         "type": "object",
         "description": "`pub struct DefinitionsApproval`",
@@ -2863,6 +2912,19 @@
           }
         },
         "additionalProperties": false
+      },
+      "DefinitionsChangePlan": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DefinitionsPlan",
+            "description": "`Definitions(DefinitionsPlan)`"
+          },
+          {
+            "$ref": "#/components/schemas/ApprovalRulePlan",
+            "description": "`ApprovalRule(ApprovalRulePlan)`"
+          }
+        ],
+        "description": "`pub enum DefinitionsChangePlan`"
       },
       "DefinitionsChangeRequest": {
         "type": "object",
@@ -2959,11 +3021,15 @@
             "description": "`pub operation: String`"
           },
           "plan": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "description": "`pub plan: Option<Value>`"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionsChangePlan",
+                "description": "`pub plan: Option<Value>`"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "proposedAtMs": {
             "type": "integer",
@@ -3142,14 +3208,11 @@
             "description": "`pub approved_law_changes: BTreeSet<String>`"
           },
           "artifacts": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/NornArtifactEnvelope"
             },
-            "description": "`pub artifacts: Option<Vec<Value>>`"
+            "description": "The pack's artifact envelopes; none in a reserved namespace (core., std.). Each one is added, or replaces the active artifact of its id."
           },
           "onePersonIsEnough": {
             "type": [

@@ -17,7 +17,7 @@ use utoipa::ToSchema;
 use crate::{
     HttpRequest, HttpResponse,
     authz::{AccessRequest, Operation, read_denied},
-    cell_definitions::{Mode, busy, review_definitions},
+    cell_definitions::{DefinitionsApplied, DefinitionsPlan, Mode, busy, review_definitions},
     fork_plan::Mentions,
     kernel_set,
     policy::{LocalActor, with_actor},
@@ -47,7 +47,7 @@ pub struct DefinitionsProposal {
     pub operation: String,
     #[doc = "`pub world: Option<String>`"]
     pub world: Option<String>,
-    #[schema(value_type = Option<Vec<Object>>)]
+    #[schema(required = false, schema_with = crate::cell_definitions::submitted_artifacts_schema)]
     #[doc = "`pub artifacts: Option<Vec<Value>>`"]
     pub artifacts: Option<Vec<Value>>,
     #[doc = "`pub one_person_is_enough: Option<bool>`"]
@@ -141,12 +141,72 @@ pub struct DefinitionsChangeState {
     #[schema(value_type = Vec<String>)]
     #[doc = "`pub changed_by: BTreeSet<String>`"]
     pub changed_by: BTreeSet<String>,
-    #[schema(value_type = Option<Object>)]
+    #[schema(value_type = Option<DefinitionsChangePlan>)]
     #[doc = "`pub plan: Option<Value>`"]
     pub plan: Option<Value>,
     #[doc = "`pub installed: Option<DefinitionsInstalled>`"]
     pub installed: Option<DefinitionsInstalled>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[doc = "`pub enum ApprovalRuleKind`"]
+pub enum ApprovalRuleKind {
+    #[doc = "`Approvals`"]
+    Approvals,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[doc = "`pub struct ApprovalRulePlan`"]
+pub struct ApprovalRulePlan {
+    #[doc = "`pub kind: ApprovalRuleKind`"]
+    pub kind: ApprovalRuleKind,
+    #[doc = "`pub one_person_is_enough: bool`"]
+    pub one_person_is_enough: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(untagged)]
+#[doc = "`pub enum DefinitionsChangePlan`"]
+pub enum DefinitionsChangePlan {
+    #[doc = "`Definitions(DefinitionsPlan)`"]
+    Definitions(DefinitionsPlan),
+    #[doc = "`ApprovalRule(ApprovalRulePlan)`"]
+    ApprovalRule(ApprovalRulePlan),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(untagged)]
+#[doc = "`pub enum DefinitionsApplyAnswer`"]
+pub enum DefinitionsApplyAnswer {
+    #[doc = "`Applied(DefinitionsApplied)`"]
+    Applied(DefinitionsApplied),
+    #[doc = "`Change(DefinitionsChangeState)`"]
+    Change(DefinitionsChangeState),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc = "`pub struct DefinitionsApplyRequest`"]
+pub struct DefinitionsApplyRequest;
+
+impl utoipa::PartialSchema for DefinitionsApplyRequest {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::schema::OneOfBuilder::new()
+            .item(utoipa::openapi::Ref::from_schema_name(
+                "DefinitionsChangeRequest",
+            ))
+            .item(utoipa::openapi::Ref::from_schema_name(
+                "DefinitionsOperation",
+            ))
+            .description(Some(
+                "The definitions to install, or the operation of a proposed change to install.",
+            ))
+            .into()
+    }
+}
+
+impl ToSchema for DefinitionsApplyRequest {}
 
 impl From<&LedgerHead> for CellHead {
     fn from(head: &LedgerHead) -> Self {
