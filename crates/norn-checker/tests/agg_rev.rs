@@ -360,7 +360,7 @@ fn base_reversible_latest_first(rev_prop_markings: &[&str]) -> Vec<ArtifactEnvel
     ]
 }
 
-fn v2_action(action_id: &str, name: &str, bindings: Value, extra: Value) -> ArtifactEnvelope {
+fn v2_action(action_id: &str, name: &str, bindings: &Value, extra: &Value) -> ArtifactEnvelope {
     let mut action_ext = json!({
         "access": "acme.ops",
         "contract": {
@@ -480,8 +480,8 @@ fn derived_aggregate_checker_enforces_soundness_markings_currency_and_boundaries
             let action = v2_action(
                 "acme.tamper_alias",
                 "tamper_alias",
-                json!([{ "name": "b", "mode": "pin", "objectType": "acme.Bucket" }]),
-                json!({
+                &json!([{ "name": "b", "mode": "pin", "objectType": "acme.Bucket" }]),
+                &json!({
                     "writes": [{
                         "binding": "b",
                         "property": "total",
@@ -520,11 +520,11 @@ fn derived_aggregate_checker_enforces_soundness_markings_currency_and_boundaries
             let action = v2_action(
                 "acme.secret_outcome",
                 "secret_outcome",
-                json!([
+                &json!([
                     { "name": "b", "mode": "pin", "objectType": "acme.Bucket" },
                     { "name": "l", "mode": "produce", "objectType": "acme.Line" }
                 ]),
-                json!({ "confidentialOutcome": ["acme.secret"] }),
+                &json!({ "confidentialOutcome": ["acme.secret"] }),
             );
             let errors = check_set(&[action], &base);
             assert!(
@@ -539,8 +539,8 @@ fn derived_aggregate_checker_enforces_soundness_markings_currency_and_boundaries
             let action = v2_action(
                 "acme.count_basis",
                 "count_basis",
-                json!([{ "name": "b", "mode": "pin", "objectType": "acme.Bucket" }]),
-                json!({ "decisionBasis": "count" }),
+                &json!([{ "name": "b", "mode": "pin", "objectType": "acme.Bucket" }]),
+                &json!({ "decisionBasis": "count" }),
             );
             let errors = check_set(&[action], &base);
             assert!(
@@ -589,11 +589,11 @@ fn reversal_checker_enforces_catalog_markings_sealed_links_and_reverses() {
             let bad_action = v2_action(
                 "acme.undo_plain",
                 "undo_plain",
-                json!([
+                &json!([
                     { "name": "orig", "mode": "pin", "objectType": "acme.Plain" },
                     { "name": "rev", "mode": "produce", "objectType": "acme.Plain" }
                 ]),
-                json!({ "reverses": { "target": "orig", "produced": "rev" } }),
+                &json!({ "reverses": { "target": "orig", "produced": "rev" } }),
             );
             let errors = check_set(
                 &[
@@ -616,11 +616,11 @@ fn reversal_checker_enforces_catalog_markings_sealed_links_and_reverses() {
             let bad_link = v2_action(
                 "acme.write_latest",
                 "write_latest",
-                json!([
+                &json!([
                     { "name": "acct", "mode": "pin", "objectType": "acme.Account" },
                     { "name": "entry", "mode": "pin", "objectType": "acme.Entry" }
                 ]),
-                json!({
+                &json!({
                     "linkWrites": [{
                         "alias": "acct",
                         "link": "latest_entry",
@@ -641,11 +641,11 @@ fn reversal_checker_enforces_catalog_markings_sealed_links_and_reverses() {
             let bad_undo = v2_action(
                 "acme.undo_without_parent",
                 "undo_without_parent",
-                json!([
+                &json!([
                     { "name": "orig", "mode": "pin", "objectType": "acme.Entry" },
                     { "name": "rev", "mode": "produce", "objectType": "acme.Entry" }
                 ]),
-                json!({ "reverses": { "target": "orig", "produced": "rev" } }),
+                &json!({ "reverses": { "target": "orig", "produced": "rev" } }),
             );
             let errors = check_set(&[bad_undo], &base);
             assert!(

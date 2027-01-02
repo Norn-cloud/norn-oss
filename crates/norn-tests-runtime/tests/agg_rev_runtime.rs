@@ -8,7 +8,7 @@ use norn_cell::{
     kernel_record_types_recording_claim_deltas,
 };
 use norn_checker::{DiagnosticSeverity, EntityArtifactSetContext, check_artifact_set};
-use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
+use norn_ir::{ActionRoot, ArtifactEnvelope, Decimal, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionOutcome, ActionReadAuthzRequest,
@@ -66,6 +66,10 @@ fn installable(mut docs: Vec<Value>) -> ResultOf<Installable> {
 
 fn map_err<T, E: Debug>(res: Result<T, E>) -> Result<T, String> {
     res.map_err(|err| format!("{err:?}"))
+}
+
+fn dec(text: &str) -> Result<RuntimeValue, String> {
+    Ok(RuntimeValue::Number(map_err(Decimal::parse(text))?))
 }
 
 fn some<T>(opt: Option<T>, label: &str) -> Result<T, String> {
@@ -393,10 +397,7 @@ fn run_runtime_case(case: u8) -> Result<(), String> {
         let bucket_state = map_err(h.cell.load(&FactKey::new("vault.Bucket", "b1")))?;
         let bvals = some(bucket_state.values.as_ref(), "bucket vals")?;
         assert_eq!(bvals.get("active_count"), Some(&RuntimeValue::from(2_i64)));
-        assert_eq!(
-            bvals.get("balance"),
-            Some(&RuntimeValue::String("20.00".to_owned()))
-        );
+        assert_eq!(bvals.get("balance"), Some(&dec("20.00")?));
 
         let out_of_order = h.run_action(
             "vault.undo.action",
@@ -422,10 +423,7 @@ fn run_runtime_case(case: u8) -> Result<(), String> {
             "bucket vals 2",
         )?;
         assert_eq!(bvals2.get("active_count"), Some(&RuntimeValue::from(1_i64)));
-        assert_eq!(
-            bvals2.get("balance"),
-            Some(&RuntimeValue::String("12.50".to_owned()))
-        );
+        assert_eq!(bvals2.get("balance"), Some(&dec("12.50")?));
 
         let undo1 = map_err(h.run_action(
             "vault.undo.action",
@@ -440,10 +438,7 @@ fn run_runtime_case(case: u8) -> Result<(), String> {
             "bucket vals 3",
         )?;
         assert_eq!(bvals3.get("active_count"), Some(&RuntimeValue::from(0_i64)));
-        assert_eq!(
-            bvals3.get("balance"),
-            Some(&RuntimeValue::String("0.00".to_owned()))
-        );
+        assert_eq!(bvals3.get("balance"), Some(&dec("0.00")?));
 
         let double_undo = h.run_action(
             "vault.undo.action",
@@ -548,10 +543,7 @@ fn run_runtime_case(case: u8) -> Result<(), String> {
             "any bucket vals",
         )?;
         assert_eq!(bvals.get("active_count"), Some(&RuntimeValue::from(1_i64)));
-        assert_eq!(
-            bvals.get("balance"),
-            Some(&RuntimeValue::String("7.50".to_owned()))
-        );
+        assert_eq!(bvals.get("balance"), Some(&dec("7.50")?));
         let dup = ah.run_action(
             "vault.undo.action",
             "any-undo-dup",
