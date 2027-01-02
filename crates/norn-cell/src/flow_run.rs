@@ -45,7 +45,7 @@ pub enum GridKey {
 }
 
 impl GridKey {
-    fn bind(&self, args: &mut Vec<SqlValue>) -> String {
+    pub(crate) fn bind(&self, args: &mut Vec<SqlValue>) -> String {
         match self {
             Self::Text(v) => {
                 args.push(SqlValue::from(v.as_str()));

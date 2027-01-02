@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 
 pub mod activity;
 mod best_page;
 mod indexed_grid;
 pub mod lineage;
+mod plain_page;
 mod snapshot;
 
 use best_page::BestPage;
@@ -367,6 +369,28 @@ pub fn get_object<E: SqlEngine>(
 pub const MAX_QUERY_SCAN: usize = 10_000;
 pub const MAX_SORTED_ROWS: usize = 100_000;
 const FIRST_TOTAL: usize = 256;
+const PLAIN_WINDOW: NonZeroUsize = NonZeroUsize::MIN.saturating_add(4_095);
+
+#[derive(Debug, Clone, Copy)]
+pub struct QueryBounds {
+    pub scanned: usize,
+    pub sorted: usize,
+    pub first_total: usize,
+    pub plain_rows: usize,
+    pub window: NonZeroUsize,
+}
+
+impl Default for QueryBounds {
+    fn default() -> Self {
+        Self {
+            scanned: MAX_QUERY_SCAN,
+            sorted: MAX_SORTED_ROWS,
+            first_total: FIRST_TOTAL,
+            plain_rows: MAX_SORTED_ROWS,
+            window: PLAIN_WINDOW,
+        }
+    }
+}
 
 pub(crate) struct Scan {
     pub(crate) listed: Vec<DisclosedListed>,
@@ -874,7 +898,7 @@ pub fn get_object_query<E: SqlEngine>(
         object_type,
         params,
         access,
-        (MAX_QUERY_SCAN, MAX_SORTED_ROWS, FIRST_TOTAL),
+        &QueryBounds::default(),
     )
 }
 
@@ -885,7 +909,7 @@ pub fn get_object_query_within<E: SqlEngine>(
     object_type: &str,
     params: &ObjectQueryParams,
     access: &dyn ObjectAccess,
-    (max_scan, max_sorted, first_total): (usize, usize, usize),
+    bounds: &QueryBounds,
 ) -> Result<DisclosedObjectQueryPage, Refusal> {
     let actor = collection(host, scope, actor, object_type, access)?;
     let properties = effective_properties(host, object_type)?.ok_or_else(not_found)?;
@@ -907,7 +931,7 @@ pub fn get_object_query_within<E: SqlEngine>(
             host,
             access,
             (&actor, object_type),
-            (&query, bound, cursor.as_ref()),
+            (&query, bound, cursor.as_ref(), bounds),
             (&mut start, &mut visibility_cache),
         )?
     {
@@ -934,23 +958,23 @@ pub fn get_object_query_within<E: SqlEngine>(
     let (from, want) = match (&cursor, full) {
         (Some(cursor), false) => (Some(cursor.position.as_str()), page),
         (None, false) if pending || kept.is_some() => (None, page),
-        (None, false) if counting => (None, page.max(first_total)),
+        (None, false) if counting => (None, page.max(bounds.first_total)),
         (cursor, _) => (
             cursor.as_ref().map(|cursor| cursor.position.as_str()),
             usize::MAX,
         ),
     };
-    let bounds = (
+    let limits = (
         from,
         want,
-        if full { max_sorted } else { max_scan },
+        if full { bounds.sorted } else { bounds.scanned },
         !pending,
     );
     let scan = scan_listed_where(
         host,
         access,
         (&actor, object_type),
-        bounds,
+        limits,
         &query,
         (&mut start, &mut visibility_cache),
     )?;

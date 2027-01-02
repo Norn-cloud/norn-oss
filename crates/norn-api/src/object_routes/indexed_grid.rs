@@ -5,9 +5,10 @@ use norn_ir::RuntimeValue;
 
 use super::{
     Bound, Cursor, DevHost, DisclosedListed, DisclosedObjectQueryPage, NornAppliedQuery,
-    NornQueryTotal, ObjectAccess, Refusal, RowVisibilityCache, ScanContext, grid_visibility_cached,
-    held_marked_disclosed, listed_when, locked, not_found, note_marked_record, object_query,
-    project_listed_row, project_object_query_page, quarantine_count_within, rows_with_sources,
+    NornQueryTotal, ObjectAccess, QueryBounds, Refusal, RowVisibilityCache, ScanContext,
+    grid_visibility_cached, held_marked_disclosed, listed_when, locked, not_found,
+    note_marked_record, object_query, project_listed_row, project_object_query_page,
+    quarantine_count_within, rows_with_sources,
 };
 use object_query::{Kind, ObjectQuery, Op, Operand, Scalar};
 
@@ -23,7 +24,7 @@ impl Plan {
     }
 }
 
-fn key(kind: &Kind, value: &Scalar) -> Option<GridKey> {
+pub(super) fn key(kind: &Kind, value: &Scalar) -> Option<GridKey> {
     match (kind, value) {
         (Kind::Text | Kind::Enum(_), Scalar::Text(text)) => Some(GridKey::Text(text.clone())),
         (Kind::Integer, Scalar::Number(number)) => number.to_i64().map(GridKey::Integer),
@@ -50,7 +51,7 @@ fn equality<E: SqlEngine>(
     })
 }
 
-fn compared_raw<E: SqlEngine, T>(
+pub(super) fn compared_raw<E: SqlEngine, T>(
     host: &DevHost<E>,
     reader: &HostReader<'_, E>,
     indexed: Option<T>,
@@ -185,7 +186,7 @@ impl Position {
     }
 }
 
-fn position_key(query: &ObjectQuery, row: &DisclosedListed) -> Option<GridKey> {
+pub(super) fn position_key(query: &ObjectQuery, row: &DisclosedListed) -> Option<GridKey> {
     let sort = query.sort.first()?;
     key(
         &sort.kind,
@@ -193,7 +194,7 @@ fn position_key(query: &ObjectQuery, row: &DisclosedListed) -> Option<GridKey> {
     )
 }
 
-fn disclose<E: SqlEngine>(
+pub(super) fn disclose<E: SqlEngine>(
     host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     actor: &str,
@@ -281,7 +282,7 @@ pub(super) fn page<E: SqlEngine>(
     host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     context @ (_, object_type): (&str, &str),
-    (query, bound, cursor): (&ObjectQuery, Bound, Option<&Cursor>),
+    (query, bound, cursor, bounds): (&ObjectQuery, Bound, Option<&Cursor>, &QueryBounds),
     (start, visibility_cache): ScanContext<'_, '_, E>,
 ) -> Result<Option<DisclosedObjectQueryPage>, Refusal> {
     let plan = locked(host, access, start, |reader| {
@@ -294,6 +295,17 @@ pub(super) fn page<E: SqlEngine>(
         }
         Ok(query.sort.is_empty().then_some(Plan::ById))
     })?;
+    if !plan.as_ref().is_some_and(Plan::compares_raw)
+        && let Some(page) = super::plain_page::page(
+            host,
+            access,
+            context,
+            (query, bound, cursor, bounds),
+            (&mut *start, &mut *visibility_cache),
+        )?
+    {
+        return Ok(Some(page));
+    }
     let Some(plan) = plan else {
         return Ok(None);
     };
@@ -328,8 +340,8 @@ pub(super) fn page<E: SqlEngine>(
     let version = start.unwrap_or_default();
     Ok(Some(finish_page(
         object_type,
-        (query, bound, cursor),
-        version,
+        (query, bound),
+        (version, shown_total(query, cursor, page.len())),
         page,
         quarantine.count,
     )))
@@ -390,19 +402,26 @@ fn fill_page<E: SqlEngine>(
     Ok(())
 }
 
-fn finish_page(
+pub(super) fn shown_total(
+    query: &ObjectQuery,
+    cursor: Option<&Cursor>,
+    rows: usize,
+) -> NornQueryTotal {
+    let counted = rows.saturating_add(usize::from(cursor.is_some()));
+    NornQueryTotal {
+        count: u64::try_from(counted).unwrap_or(u64::MAX),
+        approximate: rows > query.limit || cursor.is_some(),
+    }
+}
+
+pub(super) fn finish_page(
     object_type: &str,
-    (query, bound, cursor): (&ObjectQuery, Bound, Option<&Cursor>),
-    version: super::Version,
+    (query, bound): (&ObjectQuery, Bound),
+    (version, total): (super::Version, NornQueryTotal),
     mut page: Vec<DisclosedListed>,
     quarantine: u64,
 ) -> DisclosedObjectQueryPage {
     let more = page.len() > query.limit;
-    let counted = page.len().saturating_add(usize::from(cursor.is_some()));
-    let total = Some(NornQueryTotal {
-        count: u64::try_from(counted).unwrap_or(u64::MAX),
-        approximate: more || cursor.is_some(),
-    });
     page.truncate(query.limit);
     let next = page.last().filter(|_| more).map(|row| {
         Cursor {
@@ -421,6 +440,6 @@ fn finish_page(
             filter: query.filter_document(),
         },
         next,
-        total,
+        Some(total),
     )
 }
