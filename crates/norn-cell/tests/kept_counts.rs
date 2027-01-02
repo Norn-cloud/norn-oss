@@ -6,6 +6,7 @@
 
 use crate::codec::canonical_json_and_hash;
 use crate::hegel_support::{TestCase, assert_hegel, draw};
+use crate::kept_count::KeptGroups;
 use crate::read::{CurrentRecord, HEADER_COLUMNS, HostReader};
 use crate::record_proof::{Checked, Place, Receipted, take_turn};
 use crate::saved_versions::{
@@ -26,10 +27,11 @@ use norn_cell::disclosure::{
 };
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
+use norn_cell::store::snapshots::SnapshotSource;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, FactWriteRow, HostStore,
-    MAIN_WORLD, MarkingDeclassification, Model, Portion, ProofStep, StoreOptions,
+    MAIN_WORLD, MarkingDeclassification, Model, ObjectRecord, Portion, ProofStep, StoreOptions,
 };
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::ingress::V2_EXTENSION_SLOT;
@@ -267,6 +269,8 @@ fn reader(store: &HostStore, shown: [bool; 2]) -> Outcome<(CallerAuthority, Vec<
 struct Desk {
     path: PathBuf,
     store: Option<HostStore>,
+    beside: Option<(SnapshotSource, [HostStore; 2])>,
+    both: bool,
     edition: Edition,
     clock: u64,
     last: Option<CommitBatch>,
@@ -283,19 +287,23 @@ impl Desk {
     }
 
     fn unbound(path: &Path, accents: bool) -> Outcome<Self> {
-        Ok(Self {
+        let mut desk = Self {
             path: path.to_owned(),
             store: Some(HostStore::open(
                 path,
                 model(Edition::default())?,
                 Self::options(),
             )?),
+            beside: None,
+            both: true,
             edition: Edition::default(),
             clock: 1,
             last: None,
             accents,
             scope: SCOPE,
-        })
+        };
+        desk.read_beside()?;
+        Ok(desk)
     }
 
     fn open(path: &Path, accents: bool) -> Outcome<Self> {
@@ -317,6 +325,21 @@ impl Desk {
         self.store
             .as_mut()
             .ok_or_else(|| "the store is closed".into())
+    }
+
+    fn read_beside(&mut self) -> Outcome<()> {
+        let source = self
+            .store()?
+            .snapshots()
+            .ok_or("no reads beside the saves")?;
+        let readers = [source.connect()?, source.connect()?];
+        self.beside = Some((source, readers));
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        drop(self.beside.take());
+        drop(self.store.take());
     }
 
     fn kind(record: usize) -> &'static str {
@@ -369,13 +392,13 @@ impl Desk {
     }
 
     fn reopen(&mut self) -> Outcome<()> {
-        drop(self.store.take());
+        self.close();
         self.store = Some(HostStore::open(
             &self.path,
             model(self.edition)?,
             Self::options(),
         )?);
-        Ok(())
+        self.read_beside()
     }
 
     fn was_deleted(&mut self, record: usize) -> Outcome<bool> {
@@ -480,7 +503,7 @@ impl Desk {
             1 => "UPDATE _norn_meta SET value = replace(value, '1', '2') WHERE key LIKE 'count:%'",
             _ => "DELETE FROM _norn_meta WHERE key = 'count:head'",
         };
-        drop(self.store.take());
+        self.close();
         NativeEngine::open(&self.path, Self::options())?.execute_batch(change)?;
         self.reopen()
     }
@@ -692,12 +715,162 @@ impl Desk {
         self.save_record(record, "seed", &[])
     }
 
+    fn write_beside_an_older_snapshot(&mut self, tc: &TestCase) -> Outcome<()> {
+        self.finish_counting()?;
+        let (source, mut readers) = self.beside.take().ok_or("no reads beside the saves")?;
+        let [older, newer] = &mut readers;
+        let _definitions = source.begin(older, Duration::from_secs(600))?;
+        let before = Self::saved_by(older)?;
+        let asked_early = draw(tc, 0..2_u8) == 0;
+        if asked_early {
+            Self::tallied_as(older, &before, true)?;
+        }
+        self.write(tc)?;
+        Self::tallied_as(older, &before, false)?;
+        let _definitions = source.begin(newer, Duration::from_secs(600))?;
+        let after = Self::saved_by(newer)?;
+        Self::tallied_as(newer, &after, true)?;
+        Self::tallied_as(older, &before, false)?;
+        assert!(older.end_snapshot() && newer.end_snapshot());
+        self.beside = Some((source, readers));
+        Ok(())
+    }
+
+    fn saved_by(store: &HostStore) -> Outcome<Vec<(&'static str, Vec<ObjectRecord>)>> {
+        TYPES
+            .iter()
+            .map(|object_type| {
+                let rows = store
+                    .read()
+                    .list_after(MAIN_WORLD, object_type, None, 1_000)?;
+                Ok((*object_type, rows))
+            })
+            .collect()
+    }
+
+    fn tallied_as(
+        store: &HostStore,
+        saved: &[(&'static str, Vec<ObjectRecord>)],
+        kept: bool,
+    ) -> Outcome<()> {
+        let authority = store.issue_caller_authority(AuthorityGrants {
+            principal: "reader".to_owned(),
+            clearance: ClassificationLabel::default(),
+            roles: BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([SCOPE.to_owned()]))]),
+            declassifications: BTreeSet::new(),
+        });
+        let nothing: &[String] = &[];
+        let asked = (&authority, nothing);
+        let shown = super::kept_tallies::kept_plans(store, asked)?;
+        assert_eq!(shown.iter().any(|shown| *shown), kept);
+        let _rows = super::kept_tallies::same_as_full_scan(store, asked, &[], saved)?;
+        Ok(())
+    }
+
+    fn edit_from_outside(&mut self, tc: &TestCase) -> Outcome<()> {
+        self.finish_counting()?;
+        let (while_the_writer_reads, writer_first) = draw(tc, (0..2_u8, 0..2_u8));
+        let while_the_writer_reads = while_the_writer_reads == 0;
+        let store = self.store.as_ref().ok_or("the store is closed")?;
+        let (source, [reader, _]) = self.beside.as_mut().ok_or("no reads beside the saves")?;
+        let _definitions = source.begin(reader, Duration::from_secs(600))?;
+        let before = Self::saved_by(reader)?;
+        assert!(matches!(reader.kept_groups(PAPER)?, KeptGroups::Ready(_)));
+        Self::tallied_as(reader, &before, true)?;
+        assert!(reader.end_snapshot());
+        let edit = || edited(&self.path);
+        if while_the_writer_reads {
+            store.conn.read_snapshot(|| {
+                if writer_first == 0 {
+                    let _started = store.read().head_commit_seq()?;
+                }
+                edit()?;
+                let _definitions = source.begin(reader, Duration::from_secs(600))?;
+                let named = store.conn.read_cache_revision()?;
+                assert_eq!(
+                    store.conn.read_cache_revision()?,
+                    named,
+                    "one read, two names"
+                );
+                let _wanted = store.wants_tally_plans()?;
+                store.kept_groups(PAPER).map(drop)
+            })?;
+        } else {
+            edit()?;
+            if writer_first == 0 {
+                Self::tallied_as(store, &before, false)?;
+                assert!(matches!(store.kept_groups(PAPER)?, KeptGroups::Counting));
+            }
+            let _definitions = source.begin(reader, Duration::from_secs(600))?;
+        }
+        assert!(
+            matches!(reader.kept_groups(PAPER)?, KeptGroups::Counting),
+            "a total from before the edit is told after it"
+        );
+        Self::tallied_as(reader, &before, false)?;
+        assert!(reader.end_snapshot());
+        Ok(())
+    }
+
+    fn edit_unnoticed_by_the_reader(&mut self, tc: &TestCase) -> Outcome<()> {
+        self.finish_counting()?;
+        let (source, [mut open, other]) = self.beside.take().ok_or("no reads beside the saves")?;
+        let _definitions = source.begin(&mut open, Duration::from_secs(600))?;
+        assert!(matches!(open.kept_groups(PAPER)?, KeptGroups::Ready(_)));
+        assert!(open.end_snapshot());
+        edited(&self.path)?;
+        let saved_too = draw(tc, 0..2_u8) == 0;
+        if saved_too {
+            self.write(tc)?;
+        }
+        assert!(matches!(
+            self.store()?.kept_groups(PAPER)?,
+            KeptGroups::Counting
+        ));
+        let mut fresh = source.connect()?;
+        for reader in [&mut fresh, &mut open] {
+            let _definitions = source.begin(reader, Duration::from_secs(600))?;
+            assert!(
+                matches!(reader.kept_groups(PAPER)?, KeptGroups::Counting),
+                "a total from before the edit is told after the writer noticed it, saved too: {saved_too}"
+            );
+            let saved = Self::saved_by(reader)?;
+            Self::tallied_as(reader, &saved, false)?;
+            assert!(reader.end_snapshot());
+        }
+        self.beside = Some((source, [open, other]));
+        Ok(())
+    }
+
     fn same_as_full_count(&mut self) -> Outcome<usize> {
         let markings = MARKS
             .map(|id| serde_json::from_value::<MarkingIr>(marking(id)))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        let store = self.store()?;
+        let store = self.store.as_ref().ok_or("the store is closed")?;
+        let (source, readers) = self.beside.as_mut().ok_or("no reads beside the saves")?;
+        let asked = if self.both { readers.len() } else { 1 };
+        let beside = readers.get_mut(..asked).ok_or("reader")?;
+        let number = |store: &HostStore| -> Outcome<u64> {
+            let (_, opened) = store.conn.read_cache_revision()?.ok_or("no number")?;
+            Ok(opened)
+        };
+        let mut current = Vec::new();
+        for _ in 0..2 {
+            for reader in &mut *beside {
+                let _definitions = source.begin(reader, Duration::from_secs(600))?;
+            }
+            let now = number(store)?;
+            current = beside
+                .iter()
+                .map(|reader| Ok(number(reader)? == now))
+                .collect::<Outcome<Vec<_>>>()?;
+            if current.last() == Some(&true) {
+                break;
+            }
+            assert!(beside.iter().all(HostStore::end_snapshot));
+        }
+        assert_eq!(current.last(), Some(&true), "no read has the newest number");
         let mut saved = Vec::new();
         for object_type in TYPES {
             let rows = store
@@ -725,14 +898,27 @@ impl Desk {
             for scope in READER_SCOPES {
                 let roles =
                     BTreeMap::from([(DisclosureRole::Read, BTreeSet::from([scope.to_owned()]))]);
-                let authority = store.issue_caller_authority(AuthorityGrants {
-                    principal: "reader".to_owned(),
-                    clearance: clearance.clone(),
-                    roles,
-                    declassifications: BTreeSet::new(),
-                });
+                let allowed = |store: &HostStore| {
+                    store.issue_caller_authority(AuthorityGrants {
+                        principal: "reader".to_owned(),
+                        clearance: clearance.clone(),
+                        roles: roles.clone(),
+                        declassifications: BTreeSet::new(),
+                    })
+                };
+                let authority = allowed(store);
+                let asking = beside
+                    .iter()
+                    .zip(&current)
+                    .map(|(reader, current)| (reader, allowed(reader), *current))
+                    .collect::<Vec<_>>();
                 let mut read = if scope == SCOPE {
-                    super::kept_tallies::same_as_full_scan(store, (&authority, &reveals), &saved)?
+                    super::kept_tallies::same_as_full_scan(
+                        store,
+                        (&authority, &reveals),
+                        &asking,
+                        &saved,
+                    )?
                 } else {
                     BTreeMap::new()
                 };
@@ -742,11 +928,22 @@ impl Desk {
                     for hidden in [None, Some(MEMO), Some(PAPER)] {
                         let reads = |name: &str, _: &str| (hidden != Some(name), true);
                         let kept = store.kept_total(&authority, &reveals, object_type, reads)?;
-                        let TotalState::Counted(kept) = kept else {
-                            assert_eq!(kept, TotalState::Counting);
+                        let mut told = vec![kept];
+                        for (reader, authority, current) in &asking {
+                            let total =
+                                reader.kept_total(authority, &reveals, object_type, reads)?;
+                            assert!(
+                                total != TotalState::Counting
+                                    || kept == TotalState::Counting
+                                    || !current,
+                                "beside the saves: {object_type} {scope}"
+                            );
+                            told.push(total);
+                        }
+                        if told.iter().all(|total| *total == TotalState::Counting) {
                             continue;
-                        };
-                        counted = counted.saturating_add(1);
+                        }
+                        counted = counted.saturating_add(usize::from(kept != TotalState::Counting));
                         if classified.is_none() {
                             classified =
                                 Some(store.classified_for_read(&authority, &reveals, &rows)?);
@@ -771,13 +968,27 @@ impl Desk {
                             }
                             full.marked |= !markings.deciding().is_empty();
                         }
-                        assert_eq!(kept, full, "{object_type} {scope} {reveals:?} {hidden:?}");
+                        let full = TotalState::Counted(full);
+                        for total in told.iter().filter(|told| **told != TotalState::Counting) {
+                            assert_eq!(
+                                *total, full,
+                                "{object_type} {scope} {reveals:?} {hidden:?}"
+                            );
+                        }
                     }
                 }
             }
         }
+        assert!(beside.iter().all(HostStore::end_snapshot));
         Ok(counted)
     }
+}
+
+fn edited(path: &Path) -> Result<(), CellError> {
+    NativeEngine::open(path, Desk::options())?.execute_batch(
+        "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
+        DELETE FROM _norn_meta WHERE key = 'outside'",
+    )
 }
 
 fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
@@ -787,7 +998,7 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.finish_counting()?;
     }
     for _ in 0..draw(tc, 4..16_usize) {
-        match draw(tc, 0..15_u8) {
+        match draw(tc, 0..16_u8) {
             0 => desk.repeat()?,
             1 => desk.stop_inside_a_write(tc)?,
             2 => desk.reopen()?,
@@ -800,8 +1011,12 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
             6 => desk.finish_counting()?,
             7 | 8 => desk.release_code(tc)?,
             9 => desk.write_too_fine(tc)?,
+            10 => desk.write_beside_an_older_snapshot(tc)?,
+            11 => desk.edit_unnoticed_by_the_reader(tc)?,
+            14 | 15 => desk.edit_from_outside(tc)?,
             _ => desk.write(tc)?,
         }
+        desk.both = draw(tc, 0..2_u8) == 0;
         let _counted = desk.same_as_full_count()?;
     }
     desk.finish_counting()?;
@@ -813,13 +1028,11 @@ fn kept_totals_equal_a_full_count(tc: &TestCase) -> Outcome<()> {
         desk.finish_counting()?;
     }
     assert_eq!(desk.store()?.next_turn(), None);
-    NativeEngine::open(&desk.path, Desk::options())?.execute_batch(
-        "INSERT INTO _norn_meta (key, value) VALUES ('outside', 'x');
-                DELETE FROM _norn_meta WHERE key = 'outside'",
-    )?;
+    edited(&desk.path)?;
     assert!(desk.store()?.wants_tally_plans()?);
     assert!(desk.store()?.next_turn().is_some());
     desk.finish_counting()?;
+    desk.both = true;
     let questions = SHOWN
         .len()
         .saturating_mul(READER_SCOPES.len())
@@ -1033,11 +1246,8 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
     }
     let unreadable = draw(tc, 0..SEEDED);
     let key = desk.id(unreadable);
-    let mut before = Vec::new();
     for object_type in TYPES {
-        let total = desk.total(object_type)?;
-        assert!(matches!(total, TotalState::Counted(_)));
-        before.push(total);
+        assert!(matches!(desk.total(object_type)?, TotalState::Counted(_)));
     }
     let source = desk.total(SOURCE)?;
     let mut extra = Vec::new();
@@ -1052,10 +1262,8 @@ fn an_unreadable_marking_ends_the_count_of_its_own_type(tc: &TestCase) -> Outcom
     }
     NativeEngine::open(&desk.path, Desk::options())?
         .execute(UNREADABLE, &[SqlValue::from(key.clone())])?;
-    if saved.is_some() {
-        for (object_type, total) in TYPES.into_iter().zip(before) {
-            assert_eq!(desk.total(object_type)?, total);
-        }
+    for object_type in TYPES {
+        assert_eq!(desk.total(object_type)?, TotalState::Counting);
     }
     if draw(tc, 0..2_u8) == 0 {
         desk.clock = desk.clock.saturating_add(OVER_A_DAY_MS);

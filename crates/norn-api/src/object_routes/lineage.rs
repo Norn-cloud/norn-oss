@@ -1,8 +1,9 @@
 use super::{
-    DevHost, HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
+    HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
     RowVisibilityCache, ScopeQuery, SqlEngine, collection, locked, not_found, permitted,
     unless_failed, unread,
 };
+use crate::host::{DevHost, Reads};
 use crate::privacy::MarkingCatalog;
 use norn_ir::RuntimeValue;
 use norn_kernel::action_commit::v2_exec::SavedInputPolicy;
@@ -519,7 +520,7 @@ pub(super) struct Trail {
 
 impl Trail {
     pub(super) fn new<E: SqlEngine>(
-        history: &History<'_, '_, E>,
+        history: &History<'_, '_, '_, E>,
         protected: &BTreeSet<String>,
         newest: u64,
         depth: u64,
@@ -546,7 +547,7 @@ impl Trail {
 
     pub(super) fn next<E: SqlEngine>(
         &mut self,
-        history: &History<'_, '_, E>,
+        history: &History<'_, '_, '_, E>,
         start: &mut Pin,
         until: u64,
     ) -> Result<Option<FieldChanges>, Refusal> {
@@ -567,8 +568,8 @@ impl Trail {
 
 pub(super) type Pin = Option<super::Version>;
 
-pub(super) struct History<'a, 's, E: SqlEngine> {
-    pub(super) host: &'a DevHost<E>,
+pub(super) struct History<'a, 's, 'r, E: SqlEngine> {
+    pub(super) host: &'a Reads<'r, E>,
     pub(super) access: &'a dyn ObjectAccess,
     pub(super) settled: &'a Settled<'s, E>,
     pub(super) current: &'a ObjectRecord,
@@ -577,7 +578,7 @@ pub(super) struct History<'a, 's, E: SqlEngine> {
     pub(super) closed: &'a ClosedOutcomes,
 }
 
-impl<E: SqlEngine> History<'_, '_, E> {
+impl<E: SqlEngine> History<'_, '_, '_, E> {
     pub(super) fn readable(&self, row: &ObjectRecord) -> bool {
         self.settled.readable(row)
     }
@@ -700,18 +701,19 @@ impl<E: SqlEngine> History<'_, '_, E> {
         (status = 400, description = "Invalid request", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "Object or its evidence unavailable", body = Refusal),
-        (status = 409, description = "Snapshot moved", body = Refusal)
+        (status = 409, description = "Snapshot moved", body = Refusal),
+        (status = 503, description = "The request was refused; repeat it. `object.reads_busy`: too many reads are waiting. `object.read_expired`: the read took too long, and nothing is returned in part.", body = Refusal)
     )
 )]
 pub fn get_object_lineage<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     object_type: &str,
     id: &str,
     access: &dyn ObjectAccess,
 ) -> Result<ObjectLineage, Refusal> {
-    let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+    let actor = collection(host, scope, actor, object_type, access)?;
     let mut start = None;
     let (current, revealed, protected) = locked(host, access, &mut start, |reader| {
         if !reader.model().has_type(object_type) {

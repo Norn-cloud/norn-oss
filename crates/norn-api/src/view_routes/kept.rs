@@ -102,7 +102,7 @@ pub(super) fn tally_plan(view: &ViewIrV2, object: &ViewObjectDescriptor) -> Opti
 }
 
 fn permitted<E: SqlEngine>(
-    reading: &Reading<'_, E>,
+    reading: &Reading<'_, '_, E>,
     plan: &TallyPlan,
 ) -> Result<Option<(PermittedTally, u64)>, Refusal> {
     let &Reading {
@@ -135,7 +135,7 @@ fn permitted<E: SqlEngine>(
 }
 
 pub(super) fn report_unanswered<E: SqlEngine>(
-    reading: &Reading<'_, E>,
+    reading: &Reading<'_, '_, E>,
     refusal: &Refusal,
 ) -> Result<(), Refusal> {
     if refusal.status == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
@@ -144,19 +144,22 @@ pub(super) fn report_unanswered<E: SqlEngine>(
             .extra
             .as_ref()
             .and_then(|extra| extra.cause.as_ref());
-        let _reported = reading.host.cell()?.owner().enforce_invariant_failed_fmt(
-            "CELL-KEPT-TALLY-2",
-            format_args!(
-                "{view} was read from its records: {}",
-                cause.unwrap_or(&refusal.code)
-            ),
-        );
+        return reading.host.with_store(|store| {
+            let _reported = store.enforce_invariant_failed_fmt(
+                "CELL-KEPT-TALLY-2",
+                format_args!(
+                    "{view} was read from its records: {}",
+                    cause.unwrap_or(&refusal.code)
+                ),
+            );
+            Ok(())
+        });
     }
     Ok(())
 }
 
 pub(super) fn read_kept<E: SqlEngine>(
-    reading: &Reading<'_, E>,
+    reading: &Reading<'_, '_, E>,
     labels: &pages::Labels,
     snapshot: Snapshot,
 ) -> Result<Option<Read>, Refusal> {
@@ -226,9 +229,6 @@ pub(super) fn read_kept<E: SqlEngine>(
     )
     .and_then(|answered| answered.json_rows())
     .map_err(|error| view_refusal(&view.view_id, error))?;
-    if let Some(read) = reading.opening {
-        read.set(read.get().saturating_add(examined));
-    }
     reading
         .answer(labels, closed, answered, version, None)
         .map(Some)

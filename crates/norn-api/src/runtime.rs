@@ -645,6 +645,10 @@ impl<E: SqlEngine> CellRuntime<E> {
             .prove_next_records(waited, self.clock_ms().max(now_ms))
     }
 
+    pub fn close_idle_reads(&self) {
+        self.host.close_idle_reads();
+    }
+
     pub fn shrink_memory(&self) {
         self.host.shrink_memory();
     }
@@ -867,7 +871,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
         with_actor(actor, || {
-            get_queried_object(&self.host, scope, actor_id, object_type, id, &access)
+            get_queried_object(
+                &self.host.reads(),
+                scope,
+                actor_id,
+                object_type,
+                id,
+                &access,
+            )
         })
     }
 
@@ -882,7 +893,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
         with_actor(actor, || {
-            get_object_query(&self.host, scope, actor_id, object_type, query, &access)
+            get_object_query(
+                &self.host.reads(),
+                scope,
+                actor_id,
+                object_type,
+                query,
+                &access,
+            )
         })
     }
 
@@ -971,7 +989,13 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
         with_actor(actor, || {
-            query_view(&self.host, (scope, actor_id), view_id, limit, &access)
+            query_view(
+                &self.host.reads(),
+                (scope, actor_id),
+                view_id,
+                limit,
+                &access,
+            )
         })
     }
 
@@ -1404,7 +1428,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                         .and_then(|_epoch| {
                             with_actor(actor, || {
                                 crate::object_routes::lineage::get_object_lineage(
-                                    &self.host,
+                                    &self.host.reads(),
                                     scope,
                                     actor.map(|a| a.user_id.as_str()),
                                     &object_type,

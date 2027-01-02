@@ -46,7 +46,7 @@ pub use objects::ObjectRecord;
 pub(crate) use objects::{HEADER_COLUMNS, IdPage, marking_header};
 pub use queue::{PendingCommand, PendingObservation, PendingTimer, RunRecord, classify};
 pub use saved_input::ReportedMarkings;
-pub(crate) use shared::SharedReads;
+pub(crate) use shared::{SharedReads, SharedRows, forget};
 
 #[derive(Debug, Clone)]
 pub struct ClassifiedRecord<'r, M = BTreeMap<String, Vec<String>>> {
@@ -434,7 +434,7 @@ pub struct HostReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) quantity_boundary: Option<crate::quantity::FormatBoundary>,
     pub(crate) liveness: ReaderLiveness<'a>,
     joined_markings: Option<&'a std::cell::Cell<bool>>,
-    shared_reads: Option<&'a std::cell::RefCell<SharedReads>>,
+    shared_reads: Option<&'a std::sync::Mutex<SharedReads>>,
 }
 
 impl<'a, E: SqlEngine> HostReader<'a, E> {
@@ -488,7 +488,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
     }
     pub(crate) const fn with_shared_reads(
         mut self,
-        shared: &'a std::cell::RefCell<SharedReads>,
+        shared: &'a std::sync::Mutex<SharedReads>,
     ) -> Self {
         self.shared_reads = Some(shared);
         self

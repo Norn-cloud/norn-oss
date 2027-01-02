@@ -208,6 +208,17 @@
           "tests": "active_person::",
           "source": "crates/norn-api/tests/active_person.rs"
         },
+        "admission": {
+          "cargo": [
+            "-p",
+            "norn-api",
+            "--features",
+            "native",
+            "--lib"
+          ],
+          "tests": "host::admission_law::",
+          "source": "crates/norn-api/src/host/admission_law.rs"
+        },
         "live_room": {
           "cargo": [
             "-p",
@@ -1872,8 +1883,20 @@
           "edits": [
             {
               "path": "crates/norn-api/src/host/door.rs",
-              "before": "self.sign_ins.admit(cell)?;",
-              "after": "let _told = self.sign_ins.admit(cell);"
+              "before": "self.sign_ins.admit(store)?;",
+              "after": "let _told = self.sign_ins.admit(store);"
+            }
+          ]
+        },
+        "bring-an-ended-sign-in-back": {
+          "suite": "admission",
+          "test": "an_open_read_never_brings_an_ended_sign_in_back",
+          "failure": "a new read:",
+          "edits": [
+            {
+              "path": "crates/norn-api/src/host/sign_ins.rs",
+              "before": "None => Known::default().follow(&store.read())?.epoch_of(person),",
+              "after": "None => self.kept().insert(Known::default().follow(&store.read())?).epoch_of(person),"
             }
           ]
         },

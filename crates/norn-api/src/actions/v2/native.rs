@@ -286,7 +286,7 @@ fn execute<E: SqlEngine>(
         return Err(crate::object_routes::snapshot_moved());
     }
     let retained = installed(&mut mount, &cell, version)?;
-    let key = mount.receipt_handle_key().map_err(Refusal::host)?;
+    let key = crate::actions::v2::receipt_key(host)?;
     drop(mount);
     retained.check_authority(host)?;
     let artifact = retained.actions.get(action_id).ok_or_else(|| {
@@ -322,7 +322,7 @@ fn execute<E: SqlEngine>(
                 Ok(shown) => {
                     let (seen, versions) = match given {
                         Some(given) => {
-                            match crate::seen::SeenMarks::new(host, &key, retained.version)
+                            match crate::seen::SeenMarks::new(host, key, retained.version)
                                 .and_then(|marks| crate::seen::compared(shown, &marks, given))
                             {
                                 Ok(compared) => compared,
