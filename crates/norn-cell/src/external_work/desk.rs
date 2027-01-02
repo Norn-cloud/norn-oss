@@ -277,46 +277,48 @@ impl<E: SqlEngine> HostReader<'_, E> {
         left: &str,
         (connector, now, limit): (&str, u64, u64),
     ) -> Result<Vec<ExternalEntry>, CellError> {
-        let limit = to_i64(limit, "external work limit")?;
-        let ids = self.conn.query(
-            &format!("SELECT w.\"command_id\",w.\"generation\" FROM \"{OUTBOX}\" o JOIN \"{WORK}\" w ON w.\"command_id\"=o.\"command_id\" AND w.\"generation\"=o.\"generation\" WHERE o.\"queue\"='parked' AND o.\"consumed_commit_seq\" IS NULL AND w.\"connector\"=?1 AND w.\"left_commit\" {left} ORDER BY o.\"position\" LIMIT ?2"),
-            params![connector, limit],
-        )?;
-        let mut entries = Vec::with_capacity(ids.len());
-        for values in ids {
-            let id = SqlRow(values);
-            let (command_id, generation) = (
-                id.get::<String>(0)?,
-                to_u64(id.get::<i64>(1)?, "generation")?,
-            );
-            let Some(row) = self.external_work(&command_id, generation)? else {
-                continue;
-            };
-            let attempts = self
-                .earlier_attempts(&row)?
-                .into_iter()
-                .map(|earlier| ExternalAttempt {
-                    generation: earlier.generation,
-                    service: earlier.service,
-                    report: earlier.report,
-                    evidence: earlier.evidence,
-                })
-                .collect();
-            entries.push(ExternalEntry {
-                stage: self.external_stage(&row, now)?,
-                revision: self.external_revision(&row.command_id)?,
-                operation_key: row.operation,
-                generation: row.generation,
-                connector: row.connector,
-                target: row.target,
-                service: row.service,
-                expires_at: row.expires_at,
-                report: row.report,
-                evidence: row.evidence,
-                attempts,
-            });
-        }
-        Ok(entries)
+        self.conn.read_snapshot(|| {
+            let limit = to_i64(limit, "external work limit")?;
+            let ids = self.conn.query(
+                &format!("SELECT w.\"command_id\",w.\"generation\" FROM \"{OUTBOX}\" o JOIN \"{WORK}\" w ON w.\"command_id\"=o.\"command_id\" AND w.\"generation\"=o.\"generation\" WHERE o.\"queue\"='parked' AND o.\"consumed_commit_seq\" IS NULL AND w.\"connector\"=?1 AND w.\"left_commit\" {left} ORDER BY o.\"position\" LIMIT ?2"),
+                params![connector, limit],
+            )?;
+            let mut entries = Vec::with_capacity(ids.len());
+            for values in ids {
+                let id = SqlRow(values);
+                let (command_id, generation) = (
+                    id.get::<String>(0)?,
+                    to_u64(id.get::<i64>(1)?, "generation")?,
+                );
+                let Some(row) = self.external_work(&command_id, generation)? else {
+                    continue;
+                };
+                let attempts = self
+                    .earlier_attempts(&row)?
+                    .into_iter()
+                    .map(|earlier| ExternalAttempt {
+                        generation: earlier.generation,
+                        service: earlier.service,
+                        report: earlier.report,
+                        evidence: earlier.evidence,
+                    })
+                    .collect();
+                entries.push(ExternalEntry {
+                    stage: self.external_stage(&row, now)?,
+                    revision: self.external_revision(&row.command_id)?,
+                    operation_key: row.operation,
+                    generation: row.generation,
+                    connector: row.connector,
+                    target: row.target,
+                    service: row.service,
+                    expires_at: row.expires_at,
+                    report: row.report,
+                    evidence: row.evidence,
+                    attempts,
+                });
+            }
+            Ok(entries)
+        })
     }
 
     fn earlier_connector_commands(
@@ -472,10 +474,13 @@ impl<E: SqlEngine> HostStore<E> {
             .ok_or(CellError::OutOfRange("claim expiry"))?;
         let nonce = hex::encode(asked.nonce);
         let token = token(key, &head, (asked.service, &request, &nonce))?;
-        self.commit_external(
-            scope,
-            now,
-            vec![ExternalChange::Claim {
+        self.apply_system_guarded(
+            &At {
+                world: MAIN_WORLD,
+                scope,
+                logical_time: now,
+            },
+            SystemWrite::External(vec![ExternalChange::Claim {
                 command_id: head.command_id.clone(),
                 generation: head.generation,
                 connector: head.connector.clone(),
@@ -485,7 +490,18 @@ impl<E: SqlEngine> HostStore<E> {
                 nonce,
                 token: token_digest(&token)?,
                 expires_at,
-            }],
+            }]),
+            |reader| {
+                if reader.external_stage(&head, now)? == ExternalStage::Waiting {
+                    Ok(())
+                } else {
+                    Err(CellError::PerformClaimNotPending {
+                        command_id: head.command_id.clone(),
+                        generation: head.generation,
+                    })
+                }
+            },
+            &mut |_| Ok(()),
         )?;
         Ok(ClaimAnswer::Claimed(Box::new(describe(
             token,

@@ -588,7 +588,9 @@ function changesName(d: Desk, keyed: Child, old: EnvMap, next: string, { source,
     const first = yield* d.told("fence-work", "operator-1")
     yield* d.ok("fencing work first only lists", first.includes(`would fence: ${MAIN}`), first)
     const fenced = yield* d.told("fence-work", "operator-1", "--apply")
-    yield* d.ok("an operator fences the open work of a running cell", fenced.includes(`fenced: ${MAIN}: ${open.asked}`), fenced)
+    const twice = yield* d.handedWork(source)
+    const stored = fenced.includes(`fenced: ${MAIN}: ${open.asked}`) && twice.fenced === shut.fenced + open.asked
+    yield* d.ok("an operator fences the open work of a running cell", stored, { fenced, twice })
     const last = yield* restarts(d, renamed, env)
     yield* until("main after rehome and a crash", d.standsAs(source, "main"), 60)
     yield* until("the fork after rehome and a crash", d.standsAs(fork, "preview"), 60)

@@ -134,7 +134,12 @@ mod laws {
                 deployment: named(Flaw::Deployment, "prod"),
                 namespace: named(Flaw::Namespace, "default"),
                 actor_id: named(Flaw::Actor, "cell-1"),
-                operator: if flaw == Flaw::Operator { "" } else { "ada" }.to_owned(),
+                operator: if flaw == Flaw::Operator {
+                    ""
+                } else {
+                    "operator-1"
+                }
+                .to_owned(),
                 asked_ms: match flaw {
                     Flaw::Old => NOW.saturating_sub(late),
                     Flaw::Early => NOW.saturating_add(late),

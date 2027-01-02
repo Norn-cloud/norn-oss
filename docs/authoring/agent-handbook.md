@@ -270,6 +270,7 @@ Only a service account with a responsible person can serve, and only a person ca
 - After `timed_out`, `unknown` or an expired claim the command is never tried again by itself, and the ones behind it wait. `decision` is `"reissue"`, `{"confirm": {"ok": true, "value": …}}`, `"require_compensation"`, later `{"compensated": {"ok": true}}`, or `"not_dispatched"` for a command that was never claimed. If an earlier generation is reported as done after the command was issued again, it waits for a person again: confirm that earlier `generation`, then mark the new one `not_dispatched`, or confirm it with `"ok": false` to let the new one go ahead. Everyone with the settle permission sees record names and reports of that connector.
 - Take `generation` and `revision` from the list. If a report or evidence arrived after you listed the work, settling answers `external.work_changed`. List it again before you decide.
 - Commands that were queued before this release stay in the old queue. The list shows them under `earlier`, and they can only be marked `not_dispatched`, or confirmed after a restore.
+- Settle every open command before you remove the last action that uses its connector. Without that action the settle permission is refused too.
 - Once a cell has queued such a command, older releases refuse the cell.
 
 ### Installed report pages

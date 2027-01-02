@@ -12,6 +12,8 @@ use norn_ir::access::ConnectorDuty;
 use serde::{Deserialize, Serialize};
 
 use super::{CellRuntime, HttpRequest, HttpResponse, encode_json_result, percent_decode_path};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::actions::v2::entropy;
 use crate::authz::read_denied;
 use crate::clock::{Clock as _, ManualClock};
 use crate::host::{CellGuard, DevHost};
@@ -81,6 +83,11 @@ struct Desk<'a, E: SqlEngine> {
     connector: &'a str,
     caller: &'a LocalActor,
     clock: &'a ManualClock,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn entropy(_bytes: &mut [u8]) -> Result<(), CellError> {
+    Err(CellError::ComputeRefused("external.no_randomness"))
 }
 
 fn conflict(code: &str, message: &str, explanation: &str) -> Refusal {
@@ -170,12 +177,10 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
         }
         let key = cell
             .owner()
-            .receipt_handle_key(|bytes| {
-                getrandom::fill(bytes).map_err(|error| CellError::Engine(error.to_string()))
-            })
+            .receipt_handle_key(|bytes| entropy(bytes))
             .map_err(Refusal::host)?;
         let mut nonce = [0_u8; 16];
-        getrandom::fill(&mut nonce).map_err(Refusal::host)?;
+        entropy(&mut nonce).map_err(Refusal::host)?;
         let answer = cell
             .claim_external(
                 &key,

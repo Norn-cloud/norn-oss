@@ -1,9 +1,3 @@
-#![allow(
-    clippy::indexing_slicing,
-    clippy::panic,
-    reason = "the drawn history stops at the first answer its model does not expect"
-)]
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

@@ -1,8 +1,3 @@
-#![allow(
-    clippy::indexing_slicing,
-    reason = "answers are compared with a model of the two queues"
-)]
-
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -134,6 +129,18 @@ fn actors() -> [LocalActor; 10] {
     ]
 }
 
+fn nth<T>(all: &[T], place: usize) -> Result<&T, Failure> {
+    Ok(all.get(place).ok_or("no such entry")?)
+}
+
+fn actor(who: usize) -> Result<LocalActor, Failure> {
+    Ok(actors().into_iter().nth(who).ok_or("no such actor")?)
+}
+
+fn at<'a>(told: &'a Value, name: &str) -> &'a Value {
+    told.get(name).unwrap_or(&Value::Null)
+}
+
 const fn permitted(who: usize, lane: usize, order: Order) -> bool {
     match order {
         Order::Claim | Order::Report => who == lane || (matches!(who, KEPT | UNKEPT) && lane == 0),
@@ -211,7 +218,7 @@ impl World {
         let label = format!("label-{}", self.asked);
         let body =
             json!({"ids": {"card": "c1"}, "input": {"label": label}, "idempotencyKey": label});
-        let owner = &actors()[3];
+        let owner = &actor(3)?;
         let (status, told) = self.send(owner, "/v2/actions/sample.relabel", &body.to_string())?;
         assert_eq!(status, 200, "{told}");
         for lane in &mut self.lanes {
@@ -225,9 +232,13 @@ impl World {
         Ok(())
     }
 
-    fn close_expired(&mut self, lane: usize) {
+    fn lane(&mut self, lane: usize) -> Result<&mut VecDeque<Work>, Failure> {
+        Ok(self.lanes.get_mut(lane).ok_or("no such lane")?)
+    }
+
+    fn close_expired(&mut self, lane: usize) -> Result<(), Failure> {
         let now = self.now;
-        if let Some(work) = self.lanes[lane].front_mut()
+        if let Some(work) = self.lane(lane)?.front_mut()
             && let Stage::Claimed { token, until, by } = &work.stage
             && now >= *until
         {
@@ -237,17 +248,22 @@ impl World {
                 said: None,
             };
         }
+        Ok(())
     }
 
     fn listed(&self) -> Result<Vec<Value>, Failure> {
         let path = format!("/v1/connectors/{}/work", CONNECTORS[0]);
-        let (status, told) = self.send(&actors()[KEEPER], &path, "")?;
+        let (status, told) = self.send(&actor(KEEPER)?, &path, "")?;
         assert_eq!(status, 200, "{told}");
         assert_eq!(
-            (&told["compensating"], &told["earlier"], &told["partial"]),
+            (
+                at(&told, "compensating"),
+                at(&told, "earlier"),
+                at(&told, "partial")
+            ),
             (&json!([]), &json!([]), &json!(false))
         );
-        Ok(told["work"].as_array().ok_or("no list")?.clone())
+        Ok(at(&told, "work").as_array().ok_or("no list")?.clone())
     }
 
     fn check_list(&self) -> Result<(), Failure> {
@@ -267,14 +283,14 @@ impl World {
     }
 
     fn claim(&mut self, who: usize, lane: usize, lease: u64) -> Result<(), Failure> {
-        let by = &actors()[who];
-        let path = format!("/v1/connectors/{}/work:claim", CONNECTORS[lane]);
+        let by = &actor(who)?;
+        let path = format!("/v1/connectors/{}/work:claim", nth(&CONNECTORS, lane)?);
         let body = json!({"requestKey": format!("ask-{}", self.asked), "leaseMillis": lease});
         let (status, told) = self.send(by, &path, &body.to_string())?;
         assert_eq!(status, 200, "{told}");
-        self.close_expired(lane);
+        self.close_expired(lane)?;
         let now = self.now;
-        let Some(work) = self.lanes[lane].front().cloned() else {
+        let Some(work) = self.lane(lane)?.front().cloned() else {
             assert_eq!(told, json!({"state": "empty"}));
             return Ok(());
         };
@@ -285,17 +301,17 @@ impl World {
             Stage::Closed { .. } => assert_eq!(told, json!({"state": "needs_settlement"})),
             Stage::Waiting => {
                 let until = now.saturating_add(lease);
-                let given = &told["work"];
-                let token = given["token"].as_str().ok_or("no token")?.to_owned();
+                let given = at(&told, "work");
+                let token = at(given, "token").as_str().ok_or("no token")?.to_owned();
                 let expected = json!({"state": "claimed", "work": {
-                    "token": token, "operationKey": given["operationKey"],
-                    "connector": CONNECTORS[lane], "operation": "update", "doctype": "Note",
+                    "token": token, "operationKey": at(given, "operationKey"),
+                    "connector": nth(&CONNECTORS, lane)?, "operation": "update", "doctype": "Note",
                     "name": "c1", "fields": {"text": work.label}, "expiresAt": until
                 }});
                 assert_eq!(told, expected);
                 let (again, same) = self.send(by, &path, &body.to_string())?;
                 assert_eq!((again, same), (200, expected));
-                if let Some(work) = self.lanes[lane].front_mut() {
+                if let Some(work) = self.lane(lane)?.front_mut() {
                     work.stage = Stage::Claimed {
                         token,
                         until,
@@ -309,11 +325,11 @@ impl World {
     }
 
     fn report(&mut self, who: usize, lane: usize, choice: usize) -> Result<(), Failure> {
-        let by = &actors()[who];
-        let path = format!("/v1/connectors/{}/work:report", CONNECTORS[lane]);
-        let outcome = OUTCOMES[choice];
-        self.close_expired(lane);
-        let held = self.lanes[lane].front().map(|work| work.stage.clone());
+        let by = &actor(who)?;
+        let path = format!("/v1/connectors/{}/work:report", nth(&CONNECTORS, lane)?);
+        let outcome = *nth(&OUTCOMES, choice)?;
+        self.close_expired(lane)?;
+        let held = self.lane(lane)?.front().map(|work| work.stage.clone());
         let token = match &held {
             Some(Stage::Claimed { token, .. } | Stage::Closed { token, .. }) => token.as_str(),
             Some(Stage::Waiting) | None => "none",
@@ -336,14 +352,18 @@ impl World {
             }
         };
         assert_eq!(
-            (status, told["repeated"].clone(), told["code"].clone()),
+            (
+                status,
+                at(&told, "repeated").clone(),
+                at(&told, "code").clone()
+            ),
             wanted,
             "{told}"
         );
         if status == 200 && wanted.1 == json!(false) {
             if choice < 2 {
-                let _done = self.lanes[lane].pop_front();
-            } else if let Some(work) = self.lanes[lane].front_mut()
+                let _done = self.lane(lane)?.pop_front();
+            } else if let Some(work) = self.lane(lane)?.front_mut()
                 && let Stage::Claimed { token, by, .. } = &work.stage
             {
                 work.stage = Stage::Closed {
@@ -357,40 +377,42 @@ impl World {
     }
 
     fn settle(&mut self, who: usize, choice: usize) -> Result<(), Failure> {
-        let by = &actors()[who];
+        let by = &actor(who)?;
         let path = format!("/v1/connectors/{}/work:settle", CONNECTORS[0]);
-        let decision = [
+        let decisions = [
             json!("reissue"),
             json!("not_dispatched"),
             json!({"confirm": {"ok": true, "value": null}}),
             json!({"confirm": {"ok": false, "value": null}}),
-        ][choice]
-            .clone();
+        ];
+        let decision = nth(&decisions, choice)?;
         let listed = self.listed()?;
         let first = listed.first();
         let mut body = json!({
-            "operationKey": first.map_or_else(|| json!("none"), |work| work["operationKey"].clone()),
-            "generation": first.map_or_else(|| json!(0), |work| work["generation"].clone()),
+            "operationKey": first.map_or_else(|| json!("none"), |work| at(work, "operationKey").clone()),
+            "generation": first.map_or_else(|| json!(0), |work| at(work, "generation").clone()),
             "revision": "earlier", "decision": decision, "note": "checked with the provider"
         });
         if let Some(work) = first {
             let (status, told) = self.send(by, &path, &body.to_string())?;
             let code = json!("external.work_changed");
-            assert_eq!((status, &told["code"]), (409, &code), "{told}");
-            body["revision"] = work["revision"].clone();
+            assert_eq!((status, at(&told, "code")), (409, &code), "{told}");
+            if let Some(revision) = body.get_mut("revision") {
+                *revision = at(work, "revision").clone();
+            }
         }
         let (status, told) = self.send(by, &path, &body.to_string())?;
-        self.close_expired(0);
+        self.close_expired(0)?;
         let Some(work) = self.lanes[0].front_mut() else {
             assert_eq!(
-                (status, &told["code"]),
+                (status, at(&told, "code")),
                 (404, &json!("external.unknown_work"))
             );
             return Ok(());
         };
         if who == KEEPER && work.keepers_own {
             let code = json!("external.settled_by_its_service");
-            assert_eq!((status, &told["code"]), (403, &code), "{told}");
+            assert_eq!((status, at(&told, "code")), (403, &code), "{told}");
             return Ok(());
         }
         let fits = match (&work.stage, choice) {
@@ -400,7 +422,7 @@ impl World {
         };
         if !fits {
             let code = json!("external.decision_does_not_fit");
-            assert_eq!((status, &told["code"]), (409, &code), "{told}");
+            assert_eq!((status, at(&told, "code")), (409, &code), "{told}");
             return Ok(());
         }
         assert_eq!(status, 200, "{told}");
@@ -434,10 +456,14 @@ impl World {
                 choice,
                 broken,
             } => {
-                let by = &actors()[who];
+                let by = &actor(who)?;
                 if broken || !permitted(who, lane, order) {
                     let before = self.runtime.head_commit_seq();
-                    let path = format!("/v1/connectors/{}/work{}", CONNECTORS[lane], order.path());
+                    let path = format!(
+                        "/v1/connectors/{}/work{}",
+                        nth(&CONNECTORS, lane)?,
+                        order.path()
+                    );
                     let body = if order == Order::List { "" } else { "{}" };
                     let (status, told) = self.send(by, &path, body)?;
                     let wanted = if (who, lane, order) == (UNKEPT, 0, Order::Claim) {
@@ -448,13 +474,15 @@ impl World {
                         (false, 403, json!("authz.denied"))
                     };
                     if !wanted.0 {
-                        assert_eq!((status, &told["code"]), (wanted.1, &wanted.2), "{told}");
+                        assert_eq!((status, at(&told, "code")), (wanted.1, &wanted.2), "{told}");
                     }
                     assert_eq!(self.runtime.head_commit_seq(), before);
                 } else {
                     match order {
                         Order::List => self.check_list()?,
-                        Order::Claim => self.claim(who, lane, [1, 40, 400, 900_000][choice])?,
+                        Order::Claim => {
+                            self.claim(who, lane, *nth(&[1, 40, 400, 900_000], choice)?)?;
+                        }
                         Order::Report => self.report(who, lane, choice)?,
                         Order::Settle => self.settle(who, choice)?,
                     }
