@@ -107,6 +107,15 @@ impl Rule {
             .any(|(id, row)| self.alike(held, *id, row).len() > 1)
     }
 
+    fn told(self, held: &BTreeMap<usize, Row>) -> Vec<String> {
+        let owner = if self.inherited { FIRM } else { PARTY };
+        let fields: Vec<_> = self.fields().into_iter().map(|at| FIELDS[at]).collect();
+        let told = self.is_shared(held);
+        told.then(|| format!("{owner} ({})", fields.join(", ")))
+            .into_iter()
+            .collect()
+    }
+
     fn accepts(self, held: &BTreeMap<usize, Row>, rows: &BTreeMap<usize, Row>) -> bool {
         let mut after = held.clone();
         if !self.is_shared(held) {
@@ -143,10 +152,18 @@ impl Rule {
                 )
                 .expect("look up");
             let alike = self.alike(held, *id, row).into_iter();
-            let wanted = Some(alike.map(|id| format!("p{id}")).collect::<Vec<_>>());
+            let wanted = Some(alike.map(named).collect::<Vec<_>>());
             let found = found.map(|rows| rows.into_iter().map(|row| row.id).collect::<Vec<_>>());
             assert_eq!(found, wanted, "{self:?} {row:?} {held:?}");
         }
+    }
+}
+
+fn named(id: usize) -> String {
+    if id == 0 {
+        String::new()
+    } else {
+        format!("p{id}")
     }
 }
 
@@ -155,7 +172,7 @@ fn firm(id: usize, row: &Row, as_fact: bool) -> (Option<FactWriteRow>, Option<Fa
         .iter()
         .zip(row)
         .map(|(field, text)| ((*field).to_owned(), RuntimeValue::from(text.as_str())));
-    let (key, values) = (format!("p{id}"), values.collect::<BTreeMap<_, _>>());
+    let (key, values) = (named(id), values.collect::<BTreeMap<_, _>>());
     if as_fact {
         let object_type = norn_ir::ObjectTypeName(FIRM.to_owned());
         return (
@@ -281,7 +298,7 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
         let told = store
             .keys_still_shared(&model(&rule.types()))
             .expect("keys");
-        assert_eq!(!told.is_empty(), rule.is_shared(&held), "{rule:?} {told:?}");
+        assert_eq!(told, rule.told(&held), "{rule:?}");
         drop(store);
         store = rule.open(&path);
         rule.finds(&store, &held);
@@ -291,7 +308,7 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
         return;
     }
     let (mut copy, told) = restored(&rule.types(), &path, dir.path());
-    assert_eq!(!told.is_empty(), rule.is_shared(&held), "{rule:?} {told:?}");
+    assert_eq!(told, rule.told(&held), "{rule:?}");
     rule.finds(&copy, &held);
     for (id, row) in &held {
         let saved = put(
@@ -306,6 +323,53 @@ fn a_store_keeps_exactly_the_keys_its_definitions_state(tc: TestCase) {
             "{rule:?} {held:?} {saved:?}"
         );
     }
+}
+
+#[hegel::test(cases(32))]
+fn a_lookup_pages_through_the_records_of_its_own_type(tc: TestCase) {
+    let (firms, size) = draw(&tc, (0usize..64, 1usize..4));
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let [first, next] = [1, 2].map(|fields| Rule::of(fields, false));
+    let mut store = first.open(&path);
+    first.install(&mut store, 1).expect("install");
+    let is_firm = |id: &usize| firms >> id & 1 == 1;
+    let rows = (0..6).map(|id| {
+        let values = FIELDS.iter().map(|field| {
+            let text = if *field == "one" {
+                named(id)
+            } else {
+                "a".to_owned()
+            };
+            ((*field).to_owned(), RuntimeValue::from(text.as_str()))
+        });
+        let kind = if is_firm(&id) { FIRM } else { PARTY };
+        put_row(kind, named(id), values.collect())
+    });
+    store
+        .commit(&writes_batch(SCOPE, 2, rows.collect()))
+        .expect("save");
+    with_earlier_keys(|| next.install(&mut store, 3)).expect("install");
+    drop(store);
+    let store = next.open(&path);
+    let asked = BTreeMap::from([("two".to_owned(), "a".to_owned())]);
+    let mut found: Vec<String> = Vec::new();
+    loop {
+        let after = found.last().map(String::as_str);
+        let page = store
+            .read()
+            .governed_objects_by_text_key("main", SCOPE, FIRM, &asked, (after, size))
+            .expect("look up")
+            .expect("key");
+        assert!(page.len() <= size);
+        let ended = page.len() < size;
+        found.extend(page.into_iter().map(|row| row.id));
+        if ended {
+            break;
+        }
+    }
+    let wanted: Vec<_> = (0..6).filter(is_firm).map(named).collect();
+    assert_eq!(found, wanted);
 }
 
 const BOX: &str = "yard.Box";

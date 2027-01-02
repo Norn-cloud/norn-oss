@@ -110,6 +110,10 @@ impl Unique {
         Ok(!engine.query(&self.shared, params![])?.is_empty())
     }
 
+    fn told(&self) -> String {
+        format!("{} ({})", self.owner, self.fields.join(", "))
+    }
+
     fn same_rule(&self, other: &Self) -> bool {
         self.index == other.index && self.fields == other.fields
     }
@@ -449,7 +453,7 @@ impl<E: SqlEngine> HostStore<E> {
                 && stated.iter().any(|next| next.same_rule(&unique))
                 && unique.is_shared(&self.conn)?
             {
-                found.push(format!("{} ({})", unique.owner, unique.fields.join(", ")));
+                found.push(unique.told());
             }
         }
         Ok(found)
@@ -457,9 +461,11 @@ impl<E: SqlEngine> HostStore<E> {
 }
 
 #[cfg(feature = "native")]
-pub(crate) fn held_keys<E: SqlEngine>(engine: &E) -> Result<Vec<String>, CellError> {
+pub(crate) fn held_keys<E: SqlEngine>(engine: &E, model: &Model) -> Result<Vec<String>, CellError> {
     let state = settled(engine)?.unwrap_or_default();
-    Ok(state.held.into_iter().collect())
+    let stated = uniques(model, model, None)?.into_iter();
+    let held = stated.filter(|unique| state.held.contains(&unique.index));
+    Ok(held.map(|unique| unique.told()).collect())
 }
 
 fn in_step<E: SqlEngine>(engine: &E, version: Option<u64>) -> Result<bool, CellError> {

@@ -222,7 +222,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 continue;
             };
             let table = self.model().table(owner)?;
-            let (_, columns, _) = table.identity_storage(&key.name);
+            let (name, columns, _) = table.identity_storage(&key.name);
             let (listed, from) =
                 crate::stored_keys::rows_of_key(self.conn, self.model(), table, &key.name)?;
             let mut args = vec![SqlValue::from(scope), SqlValue::from(world)];
@@ -247,29 +247,37 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 args.push(SqlValue::from(value.as_str()));
                 let _written = write!(sql, " AND {}=?{}", quote_identifier(physical), args.len());
             }
-            let place = args.len().saturating_add(1);
             let id = quote_identifier(ID_COLUMN);
-            let _paged = write!(sql, " AND {id}>?{place} ORDER BY {id} LIMIT {limit}");
-            args.push(SqlValue::from(after.unwrap_or_default()));
-            let mut rows = Vec::new();
-            loop {
-                let found = self.conn.query(&sql, &args)?;
-                let ids: Vec<&str> = found
-                    .iter()
-                    .filter_map(|row| match row.as_slice() {
-                        [SqlValue::Text(id)] => Some(id.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                rows.extend(self.governed_objects(world, object_type, &ids)?);
-                let (Some(last), Some(place)) = (ids.last(), args.last_mut()) else {
-                    break;
-                };
-                if ids.len() < limit || rows.len() >= limit {
-                    break;
-                }
-                *place = SqlValue::from(*last);
+            if owner != object_type {
+                args.push(SqlValue::from(self.kinds_of(object_type)?));
+                let root = self.model().tables(owner)?;
+                let root = root
+                    .first()
+                    .ok_or(CellError::OutOfRange("governed key root"))?;
+                let _own = write!(
+                    sql,
+                    " AND EXISTS (SELECT 1 FROM {} AS kind WHERE kind.{}=?2 AND kind.{id}={}.{id} AND kind.{} IN (SELECT value FROM json_each(?{})))",
+                    quote_identifier(&root.table),
+                    quote_identifier(WORLD_COLUMN),
+                    quote_identifier(name),
+                    quote_identifier(TYPE_COLUMN),
+                    args.len(),
+                );
             }
+            if let Some(after) = after {
+                args.push(SqlValue::from(after));
+                let _paged = write!(sql, " AND {id}>?{}", args.len());
+            }
+            let _paged = write!(sql, " ORDER BY {id} LIMIT {limit}");
+            let found = self.conn.query(&sql, &args)?;
+            let ids: Vec<&str> = found
+                .iter()
+                .filter_map(|row| match row.as_slice() {
+                    [SqlValue::Text(id)] => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let rows = self.governed_objects(world, object_type, &ids)?;
             if !rows.iter().all(|row| {
                 row.scope == scope
                     && fields.iter().all(|(field, value)| {

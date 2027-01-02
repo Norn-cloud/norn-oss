@@ -563,6 +563,17 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         Ok(out)
     }
 
+    pub(crate) fn kinds_of(&self, object_type: &str) -> Result<String, CellError> {
+        Ok(serde_json::to_string(
+            &self
+                .model
+                .object_types()
+                .filter(|d| self.model.is_a(d.name.as_str(), object_type))
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+        )?)
+    }
+
     pub(crate) fn type_ids_after(
         &self,
         world: &str,
@@ -579,14 +590,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         if matches!(page, IdPage::After(_, 0)) {
             return Ok(BTreeSet::new());
         }
-        let types_json = serde_json::to_string(
-            &self
-                .model
-                .object_types()
-                .filter(|d| self.model.is_a(d.name.as_str(), object_type))
-                .map(|d| d.name.as_str())
-                .collect::<Vec<_>>(),
-        )?;
+        let types_json = self.kinds_of(object_type)?;
         let id_col = quote_identifier(ID_COLUMN);
         let most = |limit: usize| {
             i64::try_from(limit)

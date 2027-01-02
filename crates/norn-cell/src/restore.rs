@@ -644,7 +644,7 @@ impl HostStore<NativeEngine> {
         if let Some(key) = kept.receipt_key {
             store.insert_receipt_key(&key)?;
         }
-        let shared_keys = crate::stored_keys::held_keys(&store.conn)?;
+        let shared_keys = crate::stored_keys::held_keys(&store.conn, &store.model)?;
         store.conn.close()?;
         file.as_file().sync_all()?;
         refuse_existing(path)?;
