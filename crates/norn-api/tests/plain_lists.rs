@@ -84,6 +84,7 @@ struct Paging {
     set_aside: usize,
     turns: Vec<bool>,
     picks: Vec<usize>,
+    most_bytes: usize,
 }
 
 fn scan() -> QueryBounds {
@@ -215,7 +216,10 @@ impl Shelf {
         Ok(())
     }
 
-    fn named_records_tell_what_single_reads_tell(&self, picks: &[usize]) -> Result<(), Failure> {
+    fn named_records_tell_what_single_reads_tell(
+        &self,
+        (picks, most_bytes): (&[usize], usize),
+    ) -> Result<(), Failure> {
         let scope: ScopeQuery =
             serde_json::from_value(json!({"orgId": "org_demo", "environmentId": "dev"}))?;
         let ids = (2..12).map(id_at).chain([String::from("base")]);
@@ -252,8 +256,25 @@ impl Shelf {
                 };
                 keys.iter().map(read).collect::<Result<Vec<_>, _>>()
             });
-            assert_eq!(told.pointer("/1"), Some(&Value::Array(single?)), "{role}");
+            let single = single?;
+            assert_eq!(told.pointer("/1"), Some(&json!(single)), "{role}");
             assert_eq!(noted, each_noted, "{role}");
+            let first = self
+                .runtime
+                .project_batch_within(&request, Some(&actor), most_bytes)
+                .map_err(|refusal| refusal.explanation)?;
+            let first: Value = serde_json::from_str(&first.body)?;
+            let mut bytes = 0_usize;
+            let fits = single.iter().take_while(|row| {
+                bytes = bytes.saturating_add(row.to_string().len());
+                bytes <= most_bytes
+            });
+            let fits = fits.count().max(1);
+            assert_eq!(
+                first.pointer("/1"),
+                Some(&json!(single.get(..fits))),
+                "{role}"
+            );
         }
         Ok(())
     }
@@ -521,7 +542,7 @@ fn check(items: &[Item], tools: Tools, paging: &Paging) -> Result<(), Failure> {
     store(&path, &items, tools)?;
     let shelf = Shelf::open(&path)?;
     shelf.same_as_the_scan(tools, paging)?;
-    shelf.named_records_tell_what_single_reads_tell(&paging.picks)?;
+    shelf.named_records_tell_what_single_reads_tell((&paging.picks, paging.most_bytes))?;
     fill(&shelf.runtime)?;
     shelf.same_as_the_scan(tools, paging)?;
     shelf.same_as_the_scan(tools, &narrow(paging))?;
@@ -602,6 +623,7 @@ fn a_list_from_plain_columns_tells_what_the_scan_tells(tc: hegel::TestCase) {
         set_aside: tc.draw(crate::ints(0_usize, 9)),
         turns: tc.draw(gs::vecs(gs::booleans()).min_size(1).max_size(4)),
         picks: tc.draw(gs::vecs(crate::ints(0_usize, 32)).max_size(24)),
+        most_bytes: tc.draw(crate::ints(0_usize, 60_000)),
     };
     let checked = check(&items, tools, &paging).map_err(|error| error.to_string());
     assert_eq!(checked, Ok(()), "{tools:?} {paging:?} {items:?}");
@@ -640,6 +662,7 @@ fn a_value_no_longer_declared_is_listed_last(tc: hegel::TestCase) {
         set_aside: 0,
         turns: vec![true, false],
         picks: Vec::new(),
+        most_bytes: 0,
     };
     let checked = || -> Result<(), Failure> {
         let directory = tempfile::tempdir()?;

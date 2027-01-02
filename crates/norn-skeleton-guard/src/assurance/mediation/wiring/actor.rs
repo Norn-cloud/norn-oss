@@ -23,8 +23,20 @@ fn ends_with(block: &syn::Block, template: &str) -> bool {
 }
 
 fn binds_projection_batch(file: &syn::File) -> bool {
-    syn::parse_str::<syn::Item>("pub const MAX_PROJECTION_KEYS: usize = 8_192;")
-        .is_ok_and(|limit| file.items.contains(&limit))
+    [
+        "pub const MAX_PROJECTION_KEYS: usize = 8_192;",
+        "pub const MAX_PROJECTION_BODY_BYTES: usize = 1_048_576;",
+        "const MAX_PROJECTION_ANSWER_BYTES: usize = 8_388_608;",
+    ]
+    .iter()
+    .all(|limit| syn::parse_str::<syn::Item>(limit).is_ok_and(|limit| file.items.contains(&limit)))
+        && exact(
+            file,
+            "project_batch",
+            "{
+        self.project_batch_within(request, actor, MAX_PROJECTION_ANSWER_BYTES)
+    }",
+        )
         && exact(
             file,
             "valid_projection_key",
@@ -34,7 +46,7 @@ fn binds_projection_batch(file: &syn::File) -> bool {
         )
         && exact(
             file,
-            "project_batch",
+            "project_batch_within",
             r#"{
         use crate::authz::{AccessRequest, Authorizer, Operation, read_denied};
         use crate::live::LiveCell as _;
@@ -93,7 +105,7 @@ fn binds_projection_batch(file: &syn::File) -> bool {
                     (&query, &actor.user_id),
                     &keys,
                     &PolicyObjectAccess,
-                    MAX_PROJECTION_ANSWER_BYTES,
+                    most_bytes,
                 )
             })?
         };
@@ -498,6 +510,16 @@ fn binds_reuse(file: &syn::File) -> bool {
 
 fn binds_projection_request(file: &syn::File) -> bool {
     exact(
+        file,
+        "most_body_bytes",
+        r#"{
+    if (method, path) == ("POST", PROJECTIONS) {
+        MAX_PROJECTION_BODY_BYTES
+    } else {
+        norn_api::route_table::max_body_bytes(method, path)
+    }
+}"#,
+    ) && exact(
         file,
         "projection_request",
         r"{
@@ -1125,8 +1147,14 @@ mod tests {
                 ("(&query, &actor.user_id)", "(&query, &other.user_id)"),
                 ("&keys,\n", "&keys[1..],\n"),
                 (
-                    "                    &PolicyObjectAccess,\n                    MAX_PROJECTION_ANSWER_BYTES",
-                    "                    &other,\n                    MAX_PROJECTION_ANSWER_BYTES",
+                    "BODY_BYTES: usize = 1_048_576",
+                    "BODY_BYTES: usize = 65_536",
+                ),
+                ("ANSWER_BYTES: usize = 8_388_608", "ANSWER_BYTES: usize = 1"),
+                ("actor, MAX_PROJECTION_ANSWER_BYTES", "actor, usize::MAX"),
+                (
+                    "                    &PolicyObjectAccess,\n                    most_bytes",
+                    "                    &other,\n                    most_bytes",
                 ),
                 ("pin != revision()?", "false"),
                 ("Ok((pin, rows))", "Ok((pin, raw))"),
@@ -1334,6 +1362,8 @@ mod tests {
                     "meter_json_verbatim(&mut body, other)",
                 ),
                 ("body.len() >= MAX_PROJECTION_BODY_BYTES", "false"),
+                ("== (\"POST\", PROJECTIONS)", "!= (\"POST\", PROJECTIONS)"),
+                ("max_body_bytes(method, path)", "max_body_bytes(path, path)"),
                 ("body.truncate(start)", "body.clear()"),
                 ("get(offset..)", "get(0..)"),
                 ("take(MAX_PROJECTION_KEYS)", "take(usize::MAX)"),
