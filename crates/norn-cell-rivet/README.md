@@ -105,7 +105,9 @@ deleted records are dropped the next time the file is written. Vectors are
 kept in memory up to `most_megabytes` per workspace. 256 MB holds about 170,000
 records with 768 numbers each. A workspace that outgrows it gets no new
 vectors, so people with a new or changed record only get `catching_up` until
-the limit is raised. The log says so. Queries can't bring their
+the limit is raised. The log says so. If you set the limit below the size of the
+stored file, that file is no longer used: the vectors are made again if the
+workspace fits, and otherwise everyone gets `catching_up`. Queries can't bring their
 own `vector`.
 
 The search index follows its workspace. Each `POST /v2/search/query` first
