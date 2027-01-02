@@ -2720,4 +2720,561 @@ permissions desk
           }),
       ),
     ))
+
+  test("visual bridge preserves v1.1 object, property, lifecycle, and action fields across edits and refuses lossy JSON numbers on TS reverse import", () =>
+    Effect.runPromise(
+      checkContract(
+        "visual edits preserve immutable, createOnly, lifecycle.immutable, reversible, reverses, through, snapshot, derived_count, and derived_sum, and TS reverse import blocks lossy JSON numbers",
+        ["v1_1_bridge"] as const,
+        () =>
+          Effect.tryPromise(async () => {
+            const session = VisualBuilderSession.fromNorn(FULL_COVERAGE_NORN, { file: "full_v11.norn" })
+            const snap0 = session.getSnapshot()
+            const tagObj = snap0.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Tag",
+            )!
+            const customerObj = snap0.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Customer",
+            )!
+            const codeProp = customerObj.properties.find((p) => p.name === "code")!
+            const orderObj = snap0.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Order",
+            )!
+            const postingObj = snap0.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Posting",
+            )!
+            const revAction = snap0.draft.declarations.find(
+              (d): d is VisualActionDecl => d.kind === "action" && d.name === "reverse_posting",
+            )!
+
+            const editLabelRes = await session.applyCommand({
+              commandId: "v11-edit-label",
+              expectedRevision: snap0.revision,
+              op: {
+                kind: "updateNodeField",
+                nodeId: tagObj.properties[0]!.nodeId,
+                fieldPath: "name",
+                value: "title",
+              },
+            })
+            const afterEdit = session.getSnapshot()
+            const afterNorn = afterEdit.draftSource.norn ?? ""
+            const afterTs = afterEdit.draftSource.ts ?? ""
+
+            const reloadRes = await session.applyCommand({
+              commandId: "v11-reload-norn",
+              expectedRevision: afterEdit.revision,
+              op: {
+                kind: "replaceFromSource",
+                dsl: "norn",
+                source: afterNorn,
+              },
+            })
+            const afterReload = session.getSnapshot()
+            const reloadedOrder = afterReload.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Order",
+            )!
+            const reloadedWallet = afterReload.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Wallet",
+            )!
+            const reloadedPosting = afterReload.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Posting",
+            )!
+            const reloadedTag = afterReload.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Tag",
+            )!
+            const reloadedCustomer = afterReload.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Customer",
+            )!
+            const reloadedRevAction = afterReload.draft.declarations.find(
+              (d): d is VisualActionDecl => d.kind === "action" && d.name === "reverse_posting",
+            )!
+            const throughProp = reloadedOrder.properties.find((p) => p.name === "owner_code")!
+            const badCreateOnlyOnThrough = await session.applyCommand({
+              commandId: "v11-bad-through-create-only",
+              expectedRevision: afterReload.revision,
+              op: {
+                kind: "updateNodeField",
+                nodeId: throughProp.nodeId,
+                fieldPath: "createOnly",
+                value: true,
+              },
+            })
+
+            const dir = mkdtempSync(join(tmpdir(), "norn-lossy-shim-"))
+            let lossyRes
+            try {
+              const shimPath = join(dir, "norn-lossy.sh")
+              const lossyJson = JSON.stringify([
+                {
+                  artifactId: "lossy.desk.policy",
+                  irVersion: "2.0.0",
+                  kind: "policy",
+                  namespace: "lossy",
+                  version: "1.0.0",
+                  scope: { orgId: "org1", environmentId: "dev" },
+                  payload: {
+                    policyId: "lossy.desk",
+                    rules: [],
+                    extensions: {
+                      "norn.v2/1.0.0": {
+                        declared: true,
+                        domain: { namespace: "lossy", version: "1.0.0", scope: ["org"], access: "lossy.desk" },
+                        access: { policyId: "lossy.desk", roles: ["clerk"], version: "1.0.0" },
+                      },
+                    },
+                  },
+                },
+                {
+                  artifactId: "lossy.Item.entity",
+                  irVersion: "2.0.0",
+                  kind: "entity",
+                  namespace: "lossy",
+                  version: "1.0.0",
+                  scope: { orgId: "org1", environmentId: "dev" },
+                  payload: {
+                    extensions: {
+                      "norn.v2/1.0.0": {
+                        object: {
+                          name: "lossy.Item",
+                          properties: { big: { type: { kind: "int", lo: 0, hi: "__LOSSY_NUM__" } } },
+                        },
+                      },
+                    },
+                  },
+                },
+              ]).replace('"__LOSSY_NUM__"', "9007199254740993")
+              const payloadPath = join(dir, "lossy.json")
+              writeFileSync(payloadPath, lossyJson, "utf8")
+              writeFileSync(
+                shimPath,
+                `#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = "--out" ]; then\n    shift\n    out="$1"\n  fi\n  shift\ndone\ncp "${payloadPath}" "$out"\n`,
+                { mode: 0o755 },
+              )
+              const lossySession = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "lossy.norn",
+                nornBin: shimPath,
+              })
+              lossyRes = await lossySession.applyCommand({
+                commandId: "lossy-ts-import",
+                expectedRevision: lossySession.getSnapshot().revision,
+                op: {
+                  kind: "replaceFromSource",
+                  dsl: "ts",
+                  source: `import { Norn, T } from "@norn/authoring/v2"\nexport const d = Norn.domain({ namespace: "lossy", version: "1.0.0", scope: ["org"], access: "lossy.desk" })\n`,
+                },
+              })
+            } finally {
+              rmSync(dir, { recursive: true, force: true })
+            }
+
+            return {
+              editOk: editLabelRes.ok,
+              reloadOk: reloadRes.ok,
+              initialTagImmutable: tagObj.immutable,
+              initialCodeCreateOnly: codeProp.createOnly,
+              initialLifecycleImmutable: orderObj.lifecycle?.immutable,
+              initialPostingReversible: postingObj.reversible,
+              initialRevActionReverses: revAction.reverses,
+              reloadedTagImmutable: reloadedTag.immutable,
+              reloadedCodeCreateOnly: reloadedCustomer.properties.find((p) => p.name === "code")?.createOnly,
+              reloadedLifecycleImmutable: reloadedOrder.lifecycle?.immutable,
+              reloadedOrderThrough: reloadedOrder.properties.find((p) => p.name === "owner_code")?.ty.kind,
+              reloadedOrderSnapshot: reloadedOrder.properties.find((p) => p.name === "owner_tier")?.ty.kind,
+              reloadedWalletDerivedCount: reloadedWallet.properties.find((p) => p.name === "entry_count")?.ty.kind,
+              reloadedWalletDerivedSum: reloadedWallet.properties.find((p) => p.name === "net_posted")?.ty.kind,
+              reloadedPostingReversible: reloadedPosting.reversible?.order,
+              reloadedRevActionReverses: reloadedRevAction.reverses,
+              afterNorn,
+              afterTs,
+              badThroughCreateOnlyOk: badCreateOnlyOnThrough.ok,
+              lossyDiags: lossyRes.ok ? lossyRes.diagnostics : [],
+            }
+          }),
+        (_tag, out) =>
+          Effect.sync(() => {
+            expect(out.editOk).toBe(true)
+            expect(out.reloadOk).toBe(true)
+            expect(out.badThroughCreateOnlyOk).toBe(false)
+            expect(out.initialTagImmutable).toBe(true)
+            expect(out.initialCodeCreateOnly).toBe(true)
+            expect(out.initialLifecycleImmutable).toEqual(["confirmed"])
+            expect(out.initialPostingReversible?.order).toBe("latest_first")
+            expect(out.initialRevActionReverses?.target).toBe("orig")
+            expect(out.initialRevActionReverses?.produced).toBe("rev")
+            expect(out.reloadedTagImmutable).toBe(true)
+            expect(out.reloadedCodeCreateOnly).toBe(true)
+            expect(out.reloadedLifecycleImmutable).toEqual(["confirmed"])
+            expect(out.reloadedOrderThrough).toBe("through")
+            expect(out.reloadedOrderSnapshot).toBe("snapshot")
+            expect(out.reloadedWalletDerivedCount).toBe("derivedCount")
+            expect(out.reloadedWalletDerivedSum).toBe("derivedSum")
+            expect(out.reloadedPostingReversible).toBe("latest_first")
+            expect(out.reloadedRevActionReverses?.target).toBe("orig")
+            expect(out.reloadedRevActionReverses?.produced).toBe("rev")
+            expect(out.afterNorn).toContain("  immutable")
+            expect(out.afterNorn).toContain("create_only")
+            expect(out.afterNorn).toContain("| immutable confirmed")
+            expect(out.afterNorn).toContain("reversible latest_first by wallet")
+            expect(out.afterNorn).toContain("reverses orig as rev")
+            expect(out.afterTs).toContain("immutable: true,")
+            expect(out.afterTs).toContain('createOnly: ["code"],')
+            expect(out.afterTs).toContain('immutable: ["confirmed"]')
+            expect(out.afterTs).toContain('partitionBy: ["resource"]')
+            expect(out.lossyDiags.some((d) => d.code === "NORN-BRIDGE-TS-PRINT-ERROR" && /IEEE-754/.test(d.message))).toBe(true)
+          }),
+      ),
+    ))
+
+  test("v1.1 bridge hardening verifies TS reverse-import hashes, protects derived rails, normalizes false booleans, and validates derivedSum sumType", () =>
+    Effect.runPromise(
+      checkContract(
+        "visual bridge fails closed on TS reverse-import drift, single-line derived rail drops, false boolean drift, and non-numeric derivedSum sumType",
+        ["hardening"] as const,
+        () =>
+          Effect.tryPromise(async () => {
+            const session = VisualBuilderSession.fromNorn(FULL_COVERAGE_NORN, { file: "full_coverage.norn" })
+            const snap0 = session.getSnapshot()
+            const walletObj = snap0.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Wallet",
+            )!
+            const tagObj = snap0.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Tag",
+            )!
+            const customerObj = snap0.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Customer",
+            )!
+            const derivedCountProp = walletObj.properties.find((p) => p.name === "entry_count")!
+            const derivedSumProp = walletObj.properties.find((p) => p.name === "net_posted")!
+            const codeProp = customerObj.properties.find((p) => p.name === "code")!
+
+            const snippetDerivedCount = await session.applyCommand({
+              commandId: "snippet-derived-count-rails",
+              expectedRevision: snap0.revision,
+              op: {
+                kind: "updateNodeField",
+                nodeId: derivedCountProp.nodeId,
+                fieldPath: "ty",
+                value: "derived_count Posting via wallet",
+              },
+            })
+            const snippetDerivedSum = await session.applyCommand({
+              commandId: "snippet-derived-sum-rails",
+              expectedRevision: snap0.revision,
+              op: {
+                kind: "updateNodeField",
+                nodeId: derivedSumProp.nodeId,
+                fieldPath: "ty",
+                value: "derived_sum Posting.amount via wallet as -1000.00 to 1000.00",
+              },
+            })
+
+            const badSumUpdateBool = await session.applyCommand({
+              commandId: "bad-derived-sum-bool",
+              expectedRevision: snap0.revision,
+              op: {
+                kind: "updateNodeField",
+                nodeId: derivedSumProp.nodeId,
+                fieldPath: "ty",
+                value: {
+                  kind: "derivedSum",
+                  from: "Posting",
+                  via: "wallet",
+                  field: "amount",
+                  sumType: { kind: "bool" },
+                },
+              },
+            })
+            const badSumUpdateText = await session.applyCommand({
+              commandId: "bad-derived-sum-text",
+              expectedRevision: snap0.revision,
+              op: {
+                kind: "updateNodeField",
+                nodeId: derivedSumProp.nodeId,
+                fieldPath: "ty",
+                value: {
+                  kind: "derivedSum",
+                  from: "Posting",
+                  via: "wallet",
+                  field: "amount",
+                  sumType: { kind: "text", maxBytes: 16 },
+                },
+              },
+            })
+            const badSumUpdateOption = await session.applyCommand({
+              commandId: "bad-derived-sum-option",
+              expectedRevision: snap0.revision,
+              op: {
+                kind: "updateNodeField",
+                nodeId: derivedSumProp.nodeId,
+                fieldPath: "ty",
+                value: {
+                  kind: "derivedSum",
+                  from: "Posting",
+                  via: "wallet",
+                  field: "amount",
+                  sumType: { kind: "option", inner: { kind: "int", lo: "0", hi: "10" } },
+                },
+              },
+            })
+            const badSumInsert = await session.applyCommand({
+              commandId: "bad-derived-sum-insert",
+              expectedRevision: snap0.revision,
+              op: {
+                kind: "insertNode",
+                parentNodeId: walletObj.nodeId,
+                collection: "properties",
+                node: {
+                  name: "bad_sum",
+                  ty: {
+                    kind: "derivedSum",
+                    from: "Posting",
+                    via: "wallet",
+                    field: "amount",
+                    sumType: { kind: "bool" },
+                  },
+                  markings: [],
+                },
+              },
+            })
+            const revAfterRefusals = session.getSnapshot().revision
+
+            const clearCreateOnly = await session.applyCommand({
+              commandId: "clear-create-only-false",
+              expectedRevision: revAfterRefusals,
+              op: {
+                kind: "updateNodeField",
+                nodeId: codeProp.nodeId,
+                fieldPath: "createOnly",
+                value: false,
+              },
+            })
+            const clearImmutable = await session.applyCommand({
+              commandId: "clear-immutable-false",
+              expectedRevision: clearCreateOnly.ok ? clearCreateOnly.revision : revAfterRefusals,
+              op: {
+                kind: "updateNodeField",
+                nodeId: tagObj.nodeId,
+                fieldPath: "immutable",
+                value: false,
+              },
+            })
+            const clearNonBlank = await session.applyCommand({
+              commandId: "clear-nonblank-false",
+              expectedRevision: clearImmutable.ok ? clearImmutable.revision : revAfterRefusals,
+              op: {
+                kind: "updateNodeField",
+                nodeId: codeProp.nodeId,
+                fieldPath: "ty",
+                value: { kind: "text", maxBytes: 32, nonBlank: false },
+              },
+            })
+            const insertFalseBooleans = await session.applyCommand({
+              commandId: "insert-false-booleans",
+              expectedRevision: clearNonBlank.ok ? clearNonBlank.revision : revAfterRefusals,
+              op: {
+                kind: "insertNode",
+                parentNodeId: snap0.draft.rootNodeId,
+                collection: "declarations",
+                node: {
+                  kind: "object",
+                  name: "PlainNote",
+                  consumption: "unrestricted",
+                  implements: [],
+                  markings: [],
+                  immutable: false,
+                  properties: [
+                    {
+                      name: "title",
+                      ty: { kind: "text", maxBytes: 32, nonBlank: false },
+                      markings: [],
+                      createOnly: false,
+                    },
+                  ],
+                  links: [],
+                  ownedRows: [],
+                  unique: [],
+                  noOverlaps: [],
+                  ledgers: [],
+                  laws: [],
+                },
+              },
+            })
+
+            const dir = mkdtempSync(join(tmpdir(), "norn-drift-shim-"))
+            let driftRes
+            let driftRevisionBefore = 0
+            let driftRevisionAfter = 0
+            let driftNsBefore = ""
+            let driftNsAfter = ""
+            let driftNornAfter: string | null = "unset"
+            try {
+              const shimPath = join(dir, "norn-drift.sh")
+              const counterPath = join(dir, "calls.txt")
+              const firstIrPath = join(dir, "first.json")
+              const secondIrPath = join(dir, "second.json")
+              const makeIr = (hi: number) =>
+                JSON.stringify([
+                  {
+                    artifactId: "drift.desk.policy",
+                    irVersion: "2.0.0",
+                    kind: "policy",
+                    namespace: "drift",
+                    version: "1.0.0",
+                    scope: { orgId: "org1", environmentId: "dev" },
+                    payload: {
+                      accessVersion: "0.1",
+                      policyId: "drift.desk",
+                      rules: [
+                        {
+                          ruleId: "read_Item",
+                          actions: ["norn.read"],
+                          resourceType: "drift.Item",
+                          scope: { dimensions: ["org", "environment"] },
+                          allOf: [{ role: { anyOf: ["clerk"] } }],
+                        },
+                      ],
+                      extensions: {
+                        "norn.v2/1.0.0": {
+                          declared: true,
+                          domain: { namespace: "drift", version: "1.0.0", scope: ["org"], access: "drift.desk" },
+                          access: { policyId: "drift.desk", roles: ["clerk"], version: "1.0.0" },
+                        },
+                      },
+                    },
+                  },
+                  {
+                    artifactId: "drift.Item.entity",
+                    irVersion: "2.0.0",
+                    kind: "entity",
+                    namespace: "drift",
+                    version: "1.0.0",
+                    scope: { orgId: "org1", environmentId: "dev" },
+                    payload: {
+                      extensions: {
+                        "norn.v2/1.0.0": {
+                          object: {
+                            name: "drift.Item",
+                            properties: { qty: { type: { kind: "int", lo: 0, hi } } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ])
+              writeFileSync(firstIrPath, makeIr(10), "utf8")
+              writeFileSync(secondIrPath, makeIr(99), "utf8")
+              writeFileSync(
+                shimPath,
+                `#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = "--out" ]; then\n    shift\n    out="$1"\n  fi\n  shift\ndone\nif [ ! -f "${counterPath}" ]; then\n  echo 1 > "${counterPath}"\n  cp "${firstIrPath}" "$out"\nelse\n  cp "${secondIrPath}" "$out"\nfi\n`,
+                { mode: 0o755 },
+              )
+              const driftSession = VisualBuilderSession.fromNorn(LIVE_WORKFLOW_NORN, {
+                file: "drift.norn",
+                nornBin: shimPath,
+              })
+              const beforeSnap = driftSession.getSnapshot()
+              driftRevisionBefore = beforeSnap.revision
+              driftNsBefore = beforeSnap.draft.domain.namespace
+              driftRes = await driftSession.applyCommand({
+                commandId: "drift-ts-import",
+                expectedRevision: beforeSnap.revision,
+                op: {
+                  kind: "replaceFromSource",
+                  dsl: "ts",
+                  source: `import { Norn, T } from "@norn/authoring/v2"\nexport const d = Norn.domain({ namespace: "drift", version: "1.0.0", scope: ["org"], access: "drift.desk" })\n`,
+                },
+              })
+              const afterSnap = driftSession.getSnapshot()
+              driftRevisionAfter = afterSnap.revision
+              driftNsAfter = afterSnap.draft.domain.namespace
+              driftNornAfter = afterSnap.draftSource.norn
+            } finally {
+              rmSync(dir, { recursive: true, force: true })
+            }
+
+            const finalSnap = session.getSnapshot()
+            const plainObj = finalSnap.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "PlainNote",
+            )
+            const finalCustomer = finalSnap.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Customer",
+            )
+            const finalTag = finalSnap.draft.declarations.find(
+              (d): d is VisualObjectDecl => d.kind === "object" && d.name === "Tag",
+            )
+            const finalCode = finalCustomer?.properties.find((p) => p.name === "code")
+
+            return {
+              snap0Rev: snap0.revision,
+              revAfterRefusals,
+              snippetDerivedCount,
+              snippetDerivedSum,
+              badSumUpdateBool,
+              badSumUpdateText,
+              badSumUpdateOption,
+              badSumInsert,
+              clearCreateOnly,
+              clearImmutable,
+              clearNonBlank,
+              insertFalseBooleans,
+              finalCodeCreateOnly: finalCode?.createOnly,
+              finalCodeNonBlank: finalCode?.ty.kind === "text" ? finalCode.ty.nonBlank : undefined,
+              finalTagImmutable: finalTag?.immutable,
+              plainImmutable: plainObj?.immutable,
+              plainTitleCreateOnly: plainObj?.properties[0]?.createOnly,
+              plainTitleNonBlank: plainObj?.properties[0]?.ty.kind === "text" ? plainObj.properties[0].ty.nonBlank : undefined,
+              driftDiags: driftRes.ok ? driftRes.diagnostics : [],
+              driftRevisionBefore,
+              driftRevisionAfter,
+              driftDraftUnchanged: driftNsBefore === driftNsAfter && driftNsAfter !== "drift",
+              driftNornAfter,
+            }
+          }),
+        (_tag, out) =>
+          Effect.sync(() => {
+            expect(out.revAfterRefusals).toBe(out.snap0Rev)
+            expect(out.snippetDerivedCount.ok).toBe(false)
+            if (!out.snippetDerivedCount.ok) {
+              expect(out.snippetDerivedCount.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+              expect(out.snippetDerivedCount.message).toMatch(/cannot edit derived property with rails via single-line snippet/)
+            }
+            expect(out.snippetDerivedSum.ok).toBe(false)
+            if (!out.snippetDerivedSum.ok) {
+              expect(out.snippetDerivedSum.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+              expect(out.snippetDerivedSum.message).toMatch(/cannot edit derived property with rails via single-line snippet/)
+            }
+            for (const bad of [out.badSumUpdateBool, out.badSumUpdateText, out.badSumUpdateOption]) {
+              expect(bad.ok).toBe(false)
+              if (!bad.ok) {
+                expect(bad.code).toBe("NORN-BRIDGE-UPDATE-INVALID")
+                expect(bad.message).toMatch(/derivedSum sumType must be a non-optional numeric type/)
+              }
+            }
+            expect(out.badSumInsert.ok).toBe(false)
+            if (!out.badSumInsert.ok) {
+              expect(out.badSumInsert.code).toBe("NORN-BRIDGE-INSERT-INVALID")
+              expect(out.badSumInsert.message).toMatch(/derivedSum sumType must be a non-optional numeric type/)
+            }
+
+            for (const okCmd of [out.clearCreateOnly, out.clearImmutable, out.clearNonBlank, out.insertFalseBooleans]) {
+              expect(okCmd.ok).toBe(true)
+              if (okCmd.ok) expect(okCmd.diagnostics).toEqual([])
+            }
+            expect(out.finalCodeCreateOnly).toBeUndefined()
+            expect(out.finalCodeNonBlank).toBeUndefined()
+            expect(out.finalTagImmutable).toBeUndefined()
+            expect(out.plainImmutable).toBeUndefined()
+            expect(out.plainTitleCreateOnly).toBeUndefined()
+            expect(out.plainTitleNonBlank).toBeUndefined()
+
+            expect(
+              out.driftDiags.some((d) => d.code === "NORN-BRIDGE-TS-PRINT-ERROR" && /semantic hash mismatch/.test(d.message)),
+            ).toBe(true)
+            expect(out.driftRevisionAfter).toBe(out.driftRevisionBefore + 1)
+            expect(out.driftDraftUnchanged).toBe(true)
+            expect(out.driftNornAfter).toBeNull()
+          }),
+      ),
+    ))
 })

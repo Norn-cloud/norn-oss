@@ -11,7 +11,7 @@ refusals
   | over_limit as limit
 
 object Customer [core.Process]
-  code as Text up to 64 bytes, unique
+  code as Text up to 64 bytes, non_blank, create_only, unique
   active as Bool
   joined as Date
   created_at as Instant
@@ -20,6 +20,7 @@ object Customer [core.Process]
   note as Text up to 128 bytes?
 
 object Tag [core.Process]
+  immutable
   label as Text up to 32 bytes
 
 object Wallet [finance.CashContainer]
@@ -36,12 +37,27 @@ object Wallet [finance.CashContainer]
   weight as 0 to 500 unit kg
   secret_score as 0 to 100, restricted to full_coverage.secret
   masked_pin as Text up to 16 bytes, protected by full_coverage.pii
+  entry_count as derived_count Posting via wallet
+    | hi 100000
+    | where not reversed
+  net_posted as derived_sum Posting.amount via wallet as -1000000.00 to 1000000.00 in currency, additive
+    | where not reversed
+    | negate_when is_reversal
   ledger cash on balance, unit minor_unit
   ledger overdraft on credit_line, unit minor_unit, allow_negative
   law positive_count for w
     require w.pos_count > 0
   law active_balance for w
     when w.non_neg_count >= 0 require w.balance >= 0.00
+
+object Posting [core.Process]
+  reversible latest_first by wallet
+  amount as 0.01 to 100000.00 in wallet.currency, additive
+  link wallet to Wallet (one)
+
+object Adjustment [core.Process]
+  reversible any
+  reason as Text up to 64 bytes
 
 object Slot [core.Process]
   resource as Text up to 32 bytes
@@ -60,6 +76,8 @@ object Order [commerce.SalesOrder] affine
   total as 0.00 to 1000000.00
   confirmed as Bool
   receipt_digest as Text up to 128 bytes
+  owner_code as through owner.code
+  owner_tier as snapshot owner.tier
   link owner to Customer
   link reviewer to Customer (optional)
   link watchers to Customer (many)
@@ -69,12 +87,27 @@ object Order [commerce.SalesOrder] affine
   states starts at open
     | open -> settled by settle
     | settled -> confirmed by confirm
+    | immutable confirmed
 
 action expire
-  pins order as Order
+  pins order as Order, slot as Slot
+  takes
+    | win_start as Instant
+    | win_end as Instant
+  requires
+    | not intervals_overlap(slot.starts_at, slot.ends_at, input.win_start, input.win_end) else already_booked
   set
     | order.confirmed = false
     | order.receipt_digest = "expired"
+    | order.reviewer = none
+
+action reverse_posting
+  pins wallet as Wallet, orig as Posting
+  creates rev as Posting
+  reverses orig as rev
+  set
+    | rev.amount = orig.amount
+    | rev.wallet = wallet
 
 action settle confidential full_coverage.secret
   access full_coverage.desk

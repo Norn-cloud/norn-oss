@@ -66,6 +66,7 @@ export const RESERVED_VARIANTS: ReadonlySet<string> = new Set([
   "absent",
   "true",
   "false",
+  "none",
 ])
 
 function isIdentStart(ch: string): boolean {
