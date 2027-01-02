@@ -768,6 +768,9 @@ pub(crate) fn with_view<E: SqlEngine, T>(
 const VIEW_ATTEMPTS: usize = 4;
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+const MOST_ALIKE: u32 = 10_000;
+
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 type Read = (NornViewRows, ReadOf);
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -864,8 +867,11 @@ fn run_datafusion_view<E: SqlEngine>(
     }
     let open = open_columns(view, &closed);
     let grouped = norn_olap_datafusion::v2_view::grouped(view);
-    let (mut paged, mut budget, mut kept) =
-        (None, pages::Budget::within(host.scanned_records), 0_usize);
+    let most = match lookup {
+        Some(_) => host.scanned_records.min(MOST_ALIKE),
+        None => host.scanned_records,
+    };
+    let (mut paged, mut budget, mut kept) = (None, pages::Budget::within(most), 0_usize);
     let mut found = None;
     let mut reduce = |rows: &[pages::SourceRow], ids: &[RowKey], examined, version| {
         budget.charge_records(examined)?;
