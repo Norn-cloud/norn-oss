@@ -80,6 +80,7 @@ impl EffectRow {
             Self::Schedule { timer } => Some(&timer.timer_id),
             Self::CancelTimer { timer_id } => Some(timer_id),
             Self::Enqueue { .. }
+            | Self::External { .. }
             | Self::ClaimPerform { .. }
             | Self::ReconcileOutbox { .. }
             | Self::RecordCompensation { .. }
@@ -107,7 +108,7 @@ fn check_outcome_matches(
     Ok(())
 }
 
-fn write_result_and_run<E: SqlEngine>(
+pub(crate) fn write_result_and_run<E: SqlEngine>(
     conn: &E,
     command_id: &str,
     generation: u64,
@@ -399,6 +400,13 @@ impl<E: SqlEngine> Writer<'_, E> {
         confirmed: Option<&Value>,
         fenced_at: Option<u64>,
     ) -> Result<(), CellError> {
+        if decision == ReconciliationDecision::NotDispatched {
+            return Err(CellError::OutboxLedgerRefused {
+                command_id: command_id.to_owned(),
+                generation,
+                refusal: OutboxLedgerRefusal::QueueChanged,
+            });
+        }
         let mut payload = None;
         if let ReconciliationDecision::ConfirmedOutcome { ok, outcome_digest } = decision {
             if let Some(o) = confirmed {
@@ -443,6 +451,23 @@ impl<E: SqlEngine> Writer<'_, E> {
     ) -> Result<(), CellError> {
         if outbox_ledger::record_outcome_with_proof(self.conn, command_id, proof, ok, outcome)? {
             self.project_active_outcome(command_id, proof.generation, outcome)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn refuse_external(
+        &self,
+        command_id: &str,
+        generation: u64,
+    ) -> Result<(), CellError> {
+        if outbox_ledger::load_active_ledger(self.conn, command_id)?
+            .is_some_and(|ledger| ledger.queue() == Queue::External)
+        {
+            return Err(CellError::OutboxLedgerRefused {
+                command_id: command_id.to_owned(),
+                generation,
+                refusal: OutboxLedgerRefusal::QueueChanged,
+            });
         }
         Ok(())
     }
@@ -577,7 +602,7 @@ mod tests {
     fn make_command(command_id: &str, generation: u64, queue: Queue) -> OutboxCommand {
         let function = match queue {
             Queue::Fifo => "pay.charge",
-            Queue::Parked => "norn.decision",
+            Queue::Parked | Queue::External => "norn.decision",
         };
         OutboxCommand {
             enqueue_position: None,

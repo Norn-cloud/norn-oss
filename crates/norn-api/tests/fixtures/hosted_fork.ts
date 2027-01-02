@@ -25,6 +25,7 @@ export const open = Norn.action(bench, {
   id: "open",
   produces: { order: Order },
   input: { note: T.text({ maxBytes: 64 }) },
+  commands: [{ connector: "bench.mail", operation: "create", doctype: "Note", fields: { order: "ids.order" } }],
   decide: ({ input }) => ({ refuse: [], write: { order: { note: input.note } } }),
 })
 

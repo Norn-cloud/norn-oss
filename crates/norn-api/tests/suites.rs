@@ -83,6 +83,8 @@ mod carried_markings;
 mod carried_places;
 mod catalog_counts;
 #[cfg(not(target_arch = "wasm32"))]
+mod connector_work;
+#[cfg(not(target_arch = "wasm32"))]
 mod earlier_reads;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod fork_access;

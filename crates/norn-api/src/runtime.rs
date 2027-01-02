@@ -2,6 +2,7 @@ mod activity;
 #[cfg(all(test, feature = "native"))]
 mod changes;
 mod disclosure;
+mod external_work;
 #[cfg(all(test, feature = "native"))]
 mod one_time;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
@@ -1374,6 +1375,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == sign_ins::END_SIGN_INS_PATH {
             return self.dispatch_end_sign_ins(req, scope, params, actor);
+        }
+        if let Some(rest) = path.strip_prefix(external_work::CONNECTORS_PREFIX) {
+            return self.dispatch_external_work(req, rest, scope, params, actor);
         }
         if path == timers::TIMERS_PATH {
             return self.dispatch_timers(req, scope, params, actor);

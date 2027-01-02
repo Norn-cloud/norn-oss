@@ -398,6 +398,9 @@ pub(crate) fn record_enqueue<E: SqlEngine>(
         return Ok(EnqueueAction::Noop);
     }
     if ledger.active().consumed_commit_seq().is_some() && ledger.compensation().is_none() {
+        if ledger.queue() == Queue::External {
+            return Err(refused(OutboxLedgerRefusal::Terminal.to_string()));
+        }
         if queue != ledger.queue() {
             return Err(refused(OutboxLedgerRefusal::QueueChanged.to_string()));
         }
@@ -581,6 +584,33 @@ pub(crate) fn record_reconciliation<E: SqlEngine>(
             }
         })?;
     Ok(is_latest && generation == ledger.active_generation())
+}
+
+pub(crate) fn record_external<E: SqlEngine>(
+    conn: &E,
+    command_id: &str,
+    generation: u64,
+    recorded_fence: RestoreFence,
+    make_kind: impl FnOnce(&OperationLedger) -> OutboxRecordKind,
+) -> Result<OperationLedger, CellError> {
+    let fence = RestoreFence::load(conn, command_id)?.or(recorded_fence);
+    let (status, ledger) = apply_latest(
+        conn,
+        command_id,
+        generation,
+        fence,
+        true,
+        OutboxLedgerRefusal::UnknownGeneration,
+        |ledger| Ok(make_kind(ledger)),
+    )?;
+    match status {
+        ApplyStatus::Applied => Ok(ledger),
+        ApplyStatus::IdempotentDuplicate => Err(refused_err(
+            command_id,
+            generation,
+            OutboxLedgerRefusal::NotPending,
+        )),
+    }
 }
 
 pub(crate) fn record_compensation<E: SqlEngine>(

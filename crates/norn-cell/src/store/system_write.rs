@@ -30,6 +30,7 @@ pub(crate) enum SystemWrite {
         timer: Option<(String, u64)>,
     },
     Effect(EffectRow),
+    External(Vec<crate::external_work::ExternalChange>),
 }
 
 impl SystemWrite {
@@ -71,6 +72,12 @@ impl SystemWrite {
                 });
             }
             Self::Effect(effect) => batch.effects.push(effect),
+            Self::External(changes) => {
+                batch.effects = changes
+                    .into_iter()
+                    .map(|change| EffectRow::External { change })
+                    .collect();
+            }
         }
         batch
     }

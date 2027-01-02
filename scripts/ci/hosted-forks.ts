@@ -80,6 +80,7 @@ const Change = Schema.Struct({
 })
 const Clock = Schema.Struct({ nowMs: Schema.Finite, done: Schema.Boolean, ran: Schema.Finite, notRun: Schema.Finite })
 const Stored = Schema.Struct({ rows: Schema.Array(Schema.Struct({ action: Schema.String })) })
+const Ledger = Schema.Struct({ rows: Schema.Array(Schema.Struct({ record: Schema.String })) })
 
 interface Answer {
   readonly status: number
@@ -316,14 +317,24 @@ function desk(lab: Lab) {
       if (answered.status !== 200) return yield* Effect.fail(refused(JSON.stringify(answered)))
       return yield* shaped(Schema.decodeUnknownEffect(Home)(answered.body))
     })
-  const wakes = (actor: string) =>
+  const stored = (actor: string, table: string) =>
     Effect.gen(function* () {
-      const answered = yield* inside(actor, "/inspector/database/rows?table=_rivet_schedule_events", {
+      const answered = yield* inside(actor, `/inspector/database/rows?table=${table}`, {
         headers: { authorization: `Bearer ${token}` },
       })
       if (answered.status !== 200) return yield* Effect.fail(refused(JSON.stringify(answered)))
-      const { rows } = yield* shaped(Schema.decodeUnknownEffect(Stored)(answered.body))
+      return answered.body
+    })
+  const wakes = (actor: string) =>
+    Effect.gen(function* () {
+      const { rows } = yield* shaped(Schema.decodeUnknownEffect(Stored)(yield* stored(actor, "_rivet_schedule_events")))
       return rows.filter(row => row.action === "norn.wake").length
+    })
+  const handedWork = (actor: string) =>
+    Effect.gen(function* () {
+      const { rows } = yield* shaped(Schema.decodeUnknownEffect(Ledger)(yield* stored(actor, "_norn_outbox_record")))
+      const counted = (kind: string) => rows.filter(row => row.record.includes(`"${kind}"`)).length
+      return { asked: counted("requested"), fenced: counted("restoreFenced") }
     })
   const standsAs = (actor: string, standing: string) =>
     Effect.map(probe(actor), seen => seen.standing === standing && seen)
@@ -350,7 +361,7 @@ function desk(lab: Lab) {
   const runnerBin = join(lab.bin, "norn-cell-rivet")
   return {
     web, person, settings, watching, homesBin, seed, signsAs, prepare, engineEnv, runnerEnv, ok, homes, told, toldFork, list,
-    rivet, actors, copy, main, as, within, act, order, inside, probe, wakes, standsAs, requested,
+    rivet, actors, copy, main, as, within, act, order, inside, probe, wakes, handedWork, standsAs, requested,
     runner: (env: EnvMap) => start(lab, "runner", runnerBin, env),
     refusedRunner: (env: EnvMap) => bounded(runAsyncCapture([runnerBin], { env }), 10),
     passed: () => checks,
@@ -381,6 +392,8 @@ function opensMain(d: Desk): Effect.Effect<number, AppError> {
     yield* d.ok("a cell without a certificate serves nobody", early.status === 503, early)
     const hidden = [yield* d.main("/_norn/home"), yield* d.main("/_norn/forks")]
     yield* d.ok("an outsider cannot reach the host's paths", hidden.every(seen => seen.status === 404), hidden)
+    const waits = yield* d.told("fence-work", "operator-1", "--apply")
+    yield* d.ok("a cell without a certificate takes a fence", waits.includes(`fenced: ${MAIN}: 0`), waits)
     yield* d.ok("the sweep certifies the cell", (yield* d.told("sweep")).includes("certified: org_demo"))
     yield* d.ok("a second sweep finds nothing to do", (yield* d.told("sweep")) === "")
     const artifacts = decodeJson(yield* readFileText(FIXTURE))
@@ -832,7 +845,11 @@ function changesName(d: Desk, keyed: Child, old: EnvMap, next: string, { source,
     const plan = yield* d.told("rehome", "conformance")
     const listed = plan.includes(`would rehome: ${MAIN}`) && plan.includes(keyOf(name))
     yield* d.ok("rehome first only lists", listed && !(yield* d.probe(source)).certified, plan)
+    const open = yield* d.handedWork(source)
+    yield* d.ok("work is open before rehome", open.asked > 0 && open.fenced === 0, open)
     const moved = yield* d.told("rehome", "conformance", "--apply")
+    const shut = yield* d.handedWork(source)
+    yield* d.ok("rehome fences all of it", shut.fenced === open.asked, shut)
     const copies = (yield* d.actors).filter(one => one.forked_from && !one.key.startsWith(`${MAIN}/fork/`))
     const held = yield* Effect.forEach(copies, one => d.probe(one.actor_id))
     const aside = held.length > 0 && held.every(one => !one.certified && one.standing === "refused")
@@ -846,6 +863,12 @@ function changesName(d: Desk, keyed: Child, old: EnvMap, next: string, { source,
     yield* d.ok("it fires once", after.commits === before.commits, { before, after })
     const again = yield* d.told("rehome", "conformance", "--apply")
     yield* d.ok("rehome again changes nothing", !again.includes("rehomed: ") && again.includes("already certified: "), again)
+    const first = yield* d.told("fence-work", "operator-1")
+    yield* d.ok("fencing work first only lists", first.includes(`would fence: ${MAIN}`), first)
+    const fenced = yield* d.told("fence-work", "operator-1", "--apply")
+    const twice = yield* d.handedWork(source)
+    const stored = fenced.includes(`fenced: ${MAIN}: ${open.asked}`) && twice.fenced === shut.fenced + open.asked
+    yield* d.ok("an operator fences the open work of a running cell", stored, { fenced, twice })
     const last = yield* restarts(d, renamed, env)
     yield* until("main after rehome and a crash", d.standsAs(source, "main"), 60)
     yield* until("the fork after rehome and a crash", d.standsAs(fork, "preview"), 60)
