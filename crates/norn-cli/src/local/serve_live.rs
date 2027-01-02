@@ -219,8 +219,10 @@ pub(super) fn open_live_socket(
         .lease(sign_in.request(), cell.scope(), at)
         .map_err(refuse)?;
     let (accept, protocol) = prepare_upgrade(cell, request)?;
-    let reader = lease.actor().map(|actor| (**actor).clone());
-    let session = LiveSession::admitted(protocol, reader, cell).map_err(refuse)?;
+    let session = lease
+        .who()
+        .ask(|actor| LiveSession::admitted(protocol, actor.cloned(), cell))
+        .map_err(refuse)?;
     let lease = Arc::new(lease);
     let (inbox, outbox) = (
         Arc::new(Inbox::default()),

@@ -1,22 +1,23 @@
 use std::cell::{Cell as Held, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flate2::read::DeflateDecoder;
 use hegel::generators as gs;
+use http::StatusCode;
 use norn_api::LocalActor;
 use norn_api::auth_lease::{AuthLease, LeaseEnd};
 use norn_api::http_server::{PrincipalResolver, StaticToken};
 use norn_api::live::{
     CHANGES_PROTOCOL, Frame, Inbox, LiveCell, LiveRoom, LiveSession, Moment, Next, OUTBOX_BYTES,
-    Opened, Outbox, Outlet as _, Pause, Purpose, Question, Reply, Rules, Seats, SignIn, Slice,
-    Written,
+    Opened, Outbox, Outlet, Pause, Purpose, Question, Reply, Rules, Seats, SignIn, Slice, Written,
 };
-use norn_api::refusal::Refusal;
+use norn_api::refusal::{Refusal, codes};
 use norn_api::scope::CellScope;
+use norn_testkit::finite::check_property;
 use serde_json::json;
 
 use crate::carried_markings::Failure;
@@ -123,12 +124,14 @@ fn secret(version: u32) -> String {
 }
 
 fn save(directory: &Path, version: u32) -> Result<(), Failure> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(directory.join("token"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(directory.join("token"))?;
     Ok(file.write_all(secret(version).as_bytes())?)
 }
 
@@ -163,12 +166,16 @@ impl Door {
     }
 
     pub(crate) fn sign_in(&self, who: usize) -> SignIn {
+        self.sign_in_with_role(who, "reader")
+    }
+
+    fn sign_in_with_role(&self, who: usize, role: &str) -> SignIn {
         let header = |name: &str, value: String| (name.to_owned(), vec![value]);
         SignIn::new(
             [
                 header("authorization", format!("Bearer {}", secret(self.version))),
                 header("x-norn-actor", name_of(who).to_owned()),
-                header("x-norn-roles", "reader".to_owned()),
+                header("x-norn-roles", role.to_owned()),
             ]
             .into(),
         )
@@ -861,4 +868,728 @@ fn a_reader_whose_receipt_cannot_arrive_is_told_so(tc: hegel::TestCase) {
         hall.room.wake(hall.readers[0].seat);
     }
     panic!("a connection that can no longer move stays open");
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OutletEvent {
+    Send(Purpose),
+    HandedOver,
+    Renew,
+    Restart,
+    Close(u16),
+}
+
+struct SpyOutlet {
+    outbox: Arc<Outbox>,
+    resolver: Arc<PrincipalResolver>,
+    flush_on_hand_over: AtomicBool,
+    events: Mutex<Vec<OutletEvent>>,
+    flushed: Mutex<Vec<String>>,
+}
+
+impl SpyOutlet {
+    fn new(outbox: Arc<Outbox>, resolver: Arc<PrincipalResolver>) -> Self {
+        Self {
+            outbox,
+            resolver,
+            flush_on_hand_over: AtomicBool::new(false),
+            events: Mutex::new(Vec::new()),
+            flushed: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn set_flush_on_hand_over(&self, enabled: bool) {
+        self.flush_on_hand_over.store(enabled, Ordering::Release);
+    }
+
+    fn lock_events(&self) -> MutexGuard<'_, Vec<OutletEvent>> {
+        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_flushed(&self) -> MutexGuard<'_, Vec<String>> {
+        self.flushed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn clear(&self) {
+        self.lock_events().clear();
+        self.lock_flushed().clear();
+    }
+
+    fn events(&self) -> Vec<OutletEvent> {
+        self.lock_events().clone()
+    }
+
+    fn flushed(&self) -> Vec<String> {
+        self.lock_flushed().clone()
+    }
+}
+
+impl Outlet for SpyOutlet {
+    fn send(&self, lease: &Arc<AuthLease>, purpose: Purpose, frame: Frame) -> bool {
+        self.lock_events().push(OutletEvent::Send(purpose.clone()));
+        self.outbox.send(lease, purpose, frame)
+    }
+
+    fn close(&self, code: u16, reason: &'static str) {
+        self.lock_events().push(OutletEvent::Close(code));
+        self.outbox.close(code, reason);
+    }
+
+    fn handed_over(&self) {
+        self.lock_events().push(OutletEvent::HandedOver);
+        self.outbox.handed_over();
+        if self.flush_on_hand_over.load(Ordering::Acquire) {
+            let resolver = &self.resolver;
+            while let Some(next) = self.outbox.next(|lease| resolver.stands(lease, 0)) {
+                match next {
+                    Next::Frame(frame) => {
+                        let (text, _) = opened(frame);
+                        self.lock_flushed().push(text);
+                    }
+                    Next::Close(_, _) | Next::Pong(_) => break,
+                }
+            }
+        }
+    }
+
+    fn renew(&self, lease: &Arc<AuthLease>) {
+        self.lock_events().push(OutletEvent::Renew);
+        self.outbox.renew(lease);
+    }
+
+    fn restart(&self, lease: &Arc<AuthLease>) -> Vec<String> {
+        self.lock_events().push(OutletEvent::Restart);
+        self.outbox.restart(lease)
+    }
+
+    fn has_room(&self) -> bool {
+        self.outbox.has_room()
+    }
+}
+
+struct ControlledCell {
+    cell: Cell,
+    admits_error: RefCell<Option<&'static str>>,
+    epoch_unknown_after: Held<Option<usize>>,
+    revoke_on_admits: Held<bool>,
+    revoke_on_ask: Held<bool>,
+    deny_after_first_ask: Held<bool>,
+    panic_on_ask: Held<bool>,
+}
+
+impl ControlledCell {
+    fn new() -> Self {
+        Self {
+            cell: Cell(RefCell::new(rows(2)), RefCell::default()),
+            admits_error: RefCell::new(None),
+            epoch_unknown_after: Held::new(None),
+            revoke_on_admits: Held::new(false),
+            revoke_on_ask: Held::new(false),
+            deny_after_first_ask: Held::new(false),
+            panic_on_ask: Held::new(false),
+        }
+    }
+
+    fn revoke_ana(&self) {
+        let mut world = self.cell.0.borrow_mut();
+        world.saved();
+        world.ends = world.seq;
+        world.epochs.insert(name_of(0).to_owned(), PAUSE_SECS);
+    }
+}
+
+impl LiveCell for ControlledCell {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        if let Some(left) = self.epoch_unknown_after.get() {
+            let next = left.checked_sub(1)?;
+            self.epoch_unknown_after.set(Some(next));
+        }
+        self.cell.revocation_epoch(person)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        self.cell.newest_end_of_sign_ins()
+    }
+
+    fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
+        if self.revoke_on_admits.replace(false) {
+            self.revoke_ana();
+        }
+        self.admits_error.borrow().map_or(Ok(()), |code| {
+            Err(Refusal::new(StatusCode::FORBIDDEN, code, "", ""))
+        })
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.cell.now_ms()
+    }
+
+    fn head(&self) -> u64 {
+        self.cell.head()
+    }
+
+    fn rules(&self) -> Rules {
+        self.cell.rules()
+    }
+
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+        let written = (after..through).map(|at| {
+            (
+                at.saturating_add(1),
+                Written {
+                    kinds: ["demo.Row".to_owned()].into(),
+                    key: "r0".to_owned(),
+                },
+            )
+        });
+        Some(written.collect())
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        assert!(!self.panic_on_ask.get(), "simulated handler panic");
+        if self.revoke_on_ask.replace(false) {
+            self.revoke_ana();
+        }
+        if self.deny_after_first_ask.replace(false) {
+            *self.admits_error.borrow_mut() = Some(codes::NO_ACTIVE_ACCESS);
+        }
+        self.cell.ask(question)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ClosingCause {
+    NoActiveAccess,
+    AccessUnknown,
+    RevocationEpochUnknown,
+    RevokedDuringRenewal,
+}
+
+#[test]
+fn closing_renewal_never_rearms_outbox_or_flushes_queued_data() {
+    let causes = [
+        ClosingCause::NoActiveAccess,
+        ClosingCause::AccessUnknown,
+        ClosingCause::RevocationEpochUnknown,
+        ClosingCause::RevokedDuringRenewal,
+    ];
+    let domain = causes
+        .into_iter()
+        .flat_map(|cause| [(cause, true), (cause, false)]);
+    check_property(domain, |(cause, same_actor)| {
+        let door = Door::new().unwrap();
+        let room = Arc::new(LiveRoom::new(
+            Arc::clone(&door.resolver),
+            SEATS,
+            Box::new(|| {}),
+        ));
+        let cell = ControlledCell::new();
+        let sign_in = door.sign_in_with_role(0, "admin");
+        let lease = Arc::new(door.lease(&sign_in, 0).unwrap());
+        let outbox = Arc::new(Outbox::new(Arc::clone(&lease)));
+        let spy = Arc::new(SpyOutlet::new(
+            Arc::clone(&outbox),
+            Arc::clone(&door.resolver),
+        ));
+        let inbox = Arc::new(Inbox::default());
+        let session = LiveSession::opening(
+            Some(CHANGES_PROTOCOL),
+            lease.actor().map(|actor| (**actor).clone()),
+        );
+        let opened_seat = Opened {
+            session,
+            lease,
+            asserted: sign_in.asserted(),
+        };
+        let clock = || Moment { ms: 0, wall_ms: 0 };
+        let seat = room
+            .sit(opened_seat, &inbox, Arc::clone(&spy), clock())
+            .unwrap();
+        let subscribe =
+            json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
+        inbox.push(subscribe.to_string()).unwrap();
+        while room.turn(&cell, &clock, SLICE) == Pause::More {}
+        while outbox.next(|held| door.resolver.stands(held, 0)).is_some() {}
+
+        spy.clear();
+        cell.cell.0.borrow_mut().edit(0);
+        cell.cell.0.borrow_mut().saved();
+        room.committed(&cell, Some(name_of(1)));
+        while room.turn(&cell, &clock, SLICE) == Pause::More {}
+        assert!(spy.events().contains(&OutletEvent::Send(Purpose::Data)));
+
+        let renew = json!({ "type": "renew", "id": "r", "token": secret(0) });
+        inbox.push(renew.to_string()).unwrap();
+        while room.turn(&cell, &clock, SLICE) == Pause::More {}
+        let renewals = room.renewals();
+        assert_eq!(renewals.len(), 1);
+        assert_eq!(renewals[0].seat, seat);
+
+        let role = if same_actor { "admin" } else { "viewer" };
+        let next_lease = door.lease(&door.sign_in_with_role(0, role), 0).unwrap();
+        let expected_code = match cause {
+            ClosingCause::NoActiveAccess => {
+                *cell.admits_error.borrow_mut() = Some(codes::NO_ACTIVE_ACCESS);
+                SIGNED_OUT
+            }
+            ClosingCause::AccessUnknown => {
+                *cell.admits_error.borrow_mut() = Some("cell.unavailable");
+                1013
+            }
+            ClosingCause::RevocationEpochUnknown => {
+                cell.epoch_unknown_after.set(Some(2));
+                1013
+            }
+            ClosingCause::RevokedDuringRenewal => {
+                cell.revoke_on_admits.set(true);
+                SIGNED_OUT
+            }
+        };
+
+        spy.clear();
+        spy.set_flush_on_hand_over(true);
+        room.renewed(seat, Some(next_lease));
+        let _pause = room.turn(&cell, &clock, SLICE);
+
+        let events = spy.events();
+        assert!(!events.contains(&OutletEvent::Renew), "{events:?}");
+        assert!(!events.contains(&OutletEvent::HandedOver), "{events:?}");
+        assert!(
+            events.contains(&OutletEvent::Close(expected_code)),
+            "{events:?}"
+        );
+        assert!(spy.flushed().is_empty(), "{:?}", spy.flushed());
+        let closed = outbox.next(|held| door.resolver.stands(held, 0));
+        assert!(matches!(closed, Some(Next::Close(code, _)) if code == expected_code));
+        assert!(outbox.next(|held| door.resolver.stands(held, 0)).is_none());
+    });
+}
+
+#[derive(Clone, Copy)]
+enum EndingKind {
+    RevokedBeforeServe,
+    RevokedMidTurn,
+    AdmitsDeniedMidTurn,
+    SecondTurnInARowEnded,
+    PanicWithQueuedData,
+}
+
+struct SpySeat {
+    room: Arc<LiveRoom<SpyOutlet>>,
+    seat: u64,
+    inbox: Arc<Inbox>,
+    outbox: Arc<Outbox>,
+    spy: Arc<SpyOutlet>,
+}
+
+fn seat_with_spy(door: &Door, role: &str, cell: &dyn LiveCell) -> Result<SpySeat, Failure> {
+    let room = Arc::new(LiveRoom::new(
+        Arc::clone(&door.resolver),
+        SEATS,
+        Box::new(|| {}),
+    ));
+    let sign_in = door.sign_in_with_role(0, role);
+    let lease = Arc::new(door.lease(&sign_in, 0).ok_or("no lease")?);
+    let outbox = Arc::new(Outbox::new(Arc::clone(&lease)));
+    let spy = Arc::new(SpyOutlet::new(
+        Arc::clone(&outbox),
+        Arc::clone(&door.resolver),
+    ));
+    let inbox = Arc::new(Inbox::default());
+    let session = LiveSession::opening(
+        Some(CHANGES_PROTOCOL),
+        lease.actor().map(|actor| (**actor).clone()),
+    );
+    let opened_seat = Opened {
+        session,
+        lease,
+        asserted: sign_in.asserted(),
+    };
+    let clock = || Moment { ms: 0, wall_ms: 0 };
+    let seat = room
+        .sit(opened_seat, &inbox, Arc::clone(&spy), clock())
+        .ok_or("no seat")?;
+    let subscribe =
+        json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
+    inbox
+        .push(subscribe.to_string())
+        .map_err(|_full| "inbox full")?;
+    while room.turn(cell, &clock, SLICE) == Pause::More {}
+    Ok(SpySeat {
+        room,
+        seat,
+        inbox,
+        outbox,
+        spy,
+    })
+}
+
+#[test]
+fn ending_or_panicking_turn_never_flushes_queued_data_before_close() {
+    let domain = [
+        EndingKind::RevokedBeforeServe,
+        EndingKind::RevokedMidTurn,
+        EndingKind::AdmitsDeniedMidTurn,
+        EndingKind::SecondTurnInARowEnded,
+        EndingKind::PanicWithQueuedData,
+    ];
+    check_property(domain, |kind| {
+        let door = Door::new().unwrap();
+        let cell = ControlledCell::new();
+        let SpySeat {
+            room,
+            inbox,
+            outbox,
+            spy,
+            ..
+        } = seat_with_spy(&door, "reader", &cell).unwrap();
+        let clock = || Moment { ms: 0, wall_ms: 0 };
+        while outbox.next(|held| door.resolver.stands(held, 0)).is_some() {}
+
+        if !matches!(kind, EndingKind::SecondTurnInARowEnded) {
+            spy.clear();
+            cell.cell.0.borrow_mut().edit(0);
+            cell.cell.0.borrow_mut().saved();
+            room.committed(&cell, Some(name_of(1)));
+            while room.turn(&cell, &clock, SLICE) == Pause::More {}
+            assert!(spy.events().contains(&OutletEvent::Send(Purpose::Data)));
+        }
+
+        spy.clear();
+        spy.set_flush_on_hand_over(true);
+        let sub2 =
+            json!({ "type": "subscribe", "id": "s2", "path": "/v1/objects/demo.Row?limit=40" });
+        let catch_up = json!({ "type": "catchUp", "id": "c1" });
+        let expected_code = match kind {
+            EndingKind::RevokedBeforeServe => {
+                cell.revoke_ana();
+                inbox.push(catch_up.to_string()).unwrap();
+                SIGNED_OUT
+            }
+            EndingKind::RevokedMidTurn => {
+                cell.revoke_on_ask.set(true);
+                inbox.push(sub2.to_string()).unwrap();
+                SIGNED_OUT
+            }
+            EndingKind::AdmitsDeniedMidTurn => {
+                *cell.admits_error.borrow_mut() = Some(codes::NO_ACTIVE_ACCESS);
+                inbox.push(catch_up.to_string()).unwrap();
+                SIGNED_OUT
+            }
+            EndingKind::SecondTurnInARowEnded => {
+                cell.deny_after_first_ask.set(true);
+                inbox.push(sub2.to_string()).unwrap();
+                inbox.push(catch_up.to_string()).unwrap();
+                SIGNED_OUT
+            }
+            EndingKind::PanicWithQueuedData => {
+                cell.panic_on_ask.set(true);
+                inbox.push(sub2.to_string()).unwrap();
+                BROKEN
+            }
+        };
+
+        let pause = room.turn(&cell, &clock, Slice { seats: 1, ms: 10 });
+        if matches!(kind, EndingKind::PanicWithQueuedData) {
+            assert_eq!(pause, Pause::Broken);
+        }
+        let events = spy.events();
+        if matches!(kind, EndingKind::SecondTurnInARowEnded) {
+            assert!(
+                events.contains(&OutletEvent::Send(Purpose::Data)),
+                "{events:?}"
+            );
+        }
+        assert!(!events.contains(&OutletEvent::HandedOver), "{events:?}");
+        assert!(
+            events.contains(&OutletEvent::Close(expected_code)),
+            "{events:?}"
+        );
+        assert!(spy.flushed().is_empty(), "{:?}", spy.flushed());
+        let closed = outbox.next(|held| door.resolver.stands(held, 0));
+        assert!(matches!(closed, Some(Next::Close(code, _)) if code == expected_code));
+        assert!(outbox.next(|held| door.resolver.stands(held, 0)).is_none());
+    });
+}
+
+struct RoleDowngradeCell {
+    seq: Held<u64>,
+    viewer_admitted: Held<bool>,
+    probe_during_renewal: Held<bool>,
+    outbox: Arc<Outbox>,
+    resolver: Arc<PrincipalResolver>,
+    probed: RefCell<Vec<String>>,
+}
+
+impl RoleDowngradeCell {
+    fn probe(&self) {
+        if !self.probe_during_renewal.get() {
+            return;
+        }
+        while let Some(next) = self.outbox.next(|held| self.resolver.stands(held, 0)) {
+            match next {
+                Next::Frame(frame) => {
+                    let (text, _) = opened(frame);
+                    self.probed.borrow_mut().push(text);
+                }
+                Next::Close(_, _) | Next::Pong(_) => break,
+            }
+        }
+    }
+}
+
+impl LiveCell for RoleDowngradeCell {
+    fn revocation_epoch(&self, _: &str) -> Option<u64> {
+        Some(0)
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        Some(0)
+    }
+
+    fn admits(&self, actor: Option<&LocalActor>) -> Result<(), Refusal> {
+        self.probe();
+        let is_admin = actor.is_some_and(|actor| actor.has_any(&["admin"]));
+        if is_admin || self.viewer_admitted.get() {
+            Ok(())
+        } else {
+            Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                codes::NO_ACTIVE_ACCESS,
+                "",
+                "",
+            ))
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.seq.get()
+    }
+
+    fn head(&self) -> u64 {
+        self.seq.get()
+    }
+
+    fn rules(&self) -> Rules {
+        self.probe();
+        Rules {
+            cell: "demo".to_owned(),
+            policy: None,
+            model: Some(1),
+        }
+    }
+
+    fn written_between(&self, after: u64, through: u64) -> Option<Vec<(u64, Written)>> {
+        let written = (after..through).map(|at| {
+            (
+                at.saturating_add(1),
+                Written {
+                    kinds: ["demo.Row".to_owned()].into(),
+                    key: "r0".to_owned(),
+                },
+            )
+        });
+        Some(written.collect())
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        let is_admin = question
+            .actor()
+            .is_some_and(|actor| actor.has_any(&["admin"]));
+        let version = self.seq.get();
+        let body = if is_admin {
+            json!({ "total": 1, "records": [{ "version": version, "secret": "admin-only-secret" }] })
+        } else {
+            json!({ "total": 1, "records": [{ "version": version, "public": "viewer-public" }] })
+        };
+        Reply {
+            status: 200,
+            body: body.to_string(),
+            marked: false,
+        }
+    }
+}
+
+fn drain_outbox(
+    room: &LiveRoom<SpyOutlet>,
+    cell: &dyn LiveCell,
+    outbox: &Outbox,
+    resolver: &PrincipalResolver,
+    delivered: &mut Vec<String>,
+) -> Option<u16> {
+    let clock = || Moment { ms: 0, wall_ms: 0 };
+    let mut closed_code = None;
+    for _ in 0..32 {
+        while let Some(next) = outbox.next(|held| resolver.stands(held, 0)) {
+            match next {
+                Next::Frame(frame) => delivered.push(opened(frame).0),
+                Next::Close(code, _) => closed_code = Some(code),
+                Next::Pong(_) => unreachable!("nobody asked"),
+            }
+        }
+        if closed_code.is_some() || room.turn(cell, &clock, SLICE) != Pause::More {
+            break;
+        }
+    }
+    while let Some(next) = outbox.next(|held| resolver.stands(held, 0)) {
+        match next {
+            Next::Frame(frame) => delivered.push(opened(frame).0),
+            Next::Close(code, _) => closed_code = Some(code),
+            Next::Pong(_) => unreachable!("nobody asked"),
+        }
+    }
+    closed_code
+}
+
+fn seat_role_downgrade(door: &Door) -> Result<(SpySeat, RoleDowngradeCell), Failure> {
+    let room = Arc::new(LiveRoom::new(
+        Arc::clone(&door.resolver),
+        SEATS,
+        Box::new(|| {}),
+    ));
+    let admin_sign_in = door.sign_in_with_role(0, "admin");
+    let admin_lease = Arc::new(door.lease(&admin_sign_in, 0).ok_or("no admin lease")?);
+    let outbox = Arc::new(Outbox::new(Arc::clone(&admin_lease)));
+    let spy = Arc::new(SpyOutlet::new(
+        Arc::clone(&outbox),
+        Arc::clone(&door.resolver),
+    ));
+    let inbox = Arc::new(Inbox::default());
+    let cell = RoleDowngradeCell {
+        seq: Held::new(1),
+        viewer_admitted: Held::new(true),
+        probe_during_renewal: Held::new(false),
+        outbox: Arc::clone(&outbox),
+        resolver: Arc::clone(&door.resolver),
+        probed: RefCell::new(Vec::new()),
+    };
+    let session = LiveSession::opening(
+        Some(CHANGES_PROTOCOL),
+        admin_lease.actor().map(|actor| (**actor).clone()),
+    );
+    let opened_seat = Opened {
+        session,
+        lease: admin_lease,
+        asserted: admin_sign_in.asserted(),
+    };
+    let clock = || Moment { ms: 0, wall_ms: 0 };
+    let seat = room
+        .sit(opened_seat, &inbox, Arc::clone(&spy), clock())
+        .ok_or("no seat")?;
+    let subscribe =
+        json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
+    inbox
+        .push(subscribe.to_string())
+        .map_err(|_full| "inbox full")?;
+    while room.turn(&cell, &clock, SLICE) == Pause::More {}
+    Ok((
+        SpySeat {
+            room,
+            seat,
+            inbox,
+            outbox,
+            spy,
+        },
+        cell,
+    ))
+}
+
+#[test]
+fn role_downgrade_renewal_drops_prior_role_data_before_db_work() {
+    let domain = [
+        (false, false, true),
+        (false, false, false),
+        (false, true, true),
+        (false, true, false),
+        (true, false, true),
+        (true, false, false),
+        (true, true, true),
+        (true, true, false),
+    ];
+    check_property(domain, |(has_caught_up, has_notice, viewer_admitted)| {
+        let door = Door::new().unwrap();
+        let (
+            SpySeat {
+                room,
+                seat,
+                inbox,
+                outbox,
+                spy,
+            },
+            cell,
+        ) = seat_role_downgrade(&door).unwrap();
+        let clock = || Moment { ms: 0, wall_ms: 0 };
+        let mut initial = Vec::new();
+        while let Some(Next::Frame(frame)) = outbox.next(|held| door.resolver.stands(held, 0)) {
+            initial.push(opened(frame).0);
+        }
+        assert!(
+            initial
+                .iter()
+                .any(|text| text.contains("admin-only-secret"))
+        );
+
+        cell.seq.set(2);
+        room.committed(&cell, Some(name_of(1)));
+        while room.turn(&cell, &clock, SLICE) == Pause::More {}
+        if has_caught_up {
+            inbox
+                .push(json!({ "type": "catchUp", "id": "c1" }).to_string())
+                .unwrap();
+            while room.turn(&cell, &clock, SLICE) == Pause::More {}
+        }
+        if has_notice {
+            inbox
+                .push(json!({ "type": "other", "id": "bad" }).to_string())
+                .unwrap();
+            while room.turn(&cell, &clock, SLICE) == Pause::More {}
+        }
+
+        let renew = json!({ "type": "renew", "id": "r", "token": secret(0) });
+        inbox.push(renew.to_string()).unwrap();
+        while room.turn(&cell, &clock, SLICE) == Pause::More {}
+        assert_eq!(room.renewals().len(), 1);
+
+        let viewer_lease = door.lease(&door.sign_in_with_role(0, "viewer"), 0).unwrap();
+        spy.clear();
+        cell.viewer_admitted.set(viewer_admitted);
+        cell.probe_during_renewal.set(true);
+        room.renewed(seat, Some(viewer_lease));
+        let _pause = room.turn(&cell, &clock, SLICE);
+        cell.probe_during_renewal.set(false);
+
+        let mut delivered = cell.probed.borrow().clone();
+        assert!(
+            delivered
+                .iter()
+                .all(|text| !text.contains("admin-only-secret")),
+            "admin data leaked during renewal DB work: {delivered:?}"
+        );
+        let closed_code = drain_outbox(&room, &cell, &outbox, &door.resolver, &mut delivered);
+        assert!(
+            delivered
+                .iter()
+                .all(|text| !text.contains("admin-only-secret")),
+            "admin data delivered after downgrade: {delivered:?}"
+        );
+        if viewer_admitted {
+            assert_eq!(closed_code, None);
+            assert!(
+                delivered
+                    .iter()
+                    .any(|text| text.contains(r#""type":"access""#))
+            );
+            assert!(delivered.iter().any(|text| text.contains("viewer-public")));
+            if has_caught_up {
+                assert!(
+                    delivered
+                        .iter()
+                        .any(|text| text.contains(r#""type":"caughtUp""#))
+                );
+            }
+        } else {
+            assert_eq!(closed_code, Some(SIGNED_OUT));
+            assert!(!spy.events().contains(&OutletEvent::Renew));
+        }
+    });
 }

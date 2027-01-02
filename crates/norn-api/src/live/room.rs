@@ -499,11 +499,13 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             let served = catch_unwind(AssertUnwindSafe(|| {
                 self.serve_in_a_row((id, &seat), cell, (clock, pulses), until)
             }));
-            seat.outlet.handed_over();
             let Ok(step) = served else {
                 self.settle(id, &seat, Step::Ended(BROKEN.0, BROKEN.1));
                 return Pause::Broken;
             };
+            if matches!(step, Step::Again | Step::At(_)) {
+                seat.outlet.handed_over();
+            }
             self.settle(id, &seat, step);
         }
         self.table().pause()
@@ -592,14 +594,26 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             }
             state.awaits_renewal = false;
             let lease = Arc::new(lease);
-            *seat.lease_slot() = Arc::clone(&lease);
             let before = state.session.authority();
             let actor = lease.actor().map(|actor| (**actor).clone());
+            if state.session.actor() != actor.as_ref() {
+                Self::restart_with(seat, &held);
+            }
             let mut out = state.session.become_actor(&self.reads, cell, actor);
             if !super::closes(&out) {
                 out.extend(state.session.begin_pulse(&self.reads, cell));
                 state.pulse = pulses;
             }
+            if let Some((code, reason)) = closing_step(&out) {
+                return Step::Ended(code, reason);
+            }
+            if !self.resolver.stands(&lease, clock().secs()) {
+                return signed_out;
+            }
+            if let Err((code, reason)) = standing(cell, &lease) {
+                return Step::Ended(code, reason);
+            }
+            *seat.lease_slot() = Arc::clone(&lease);
             if state.session.authority() == before {
                 seat.outlet.renew(&lease);
             } else {
@@ -628,11 +642,14 @@ impl<O: Outlet + 'static> LiveRoom<O> {
 
     fn restart(seat: &Seat<O>, state: &State, before: u64) {
         if state.session.authority() != before {
-            let again = seat.outlet.restart(&seat.lease()).into_iter();
-            seat.inbox.again(
-                again.map(|id| serde_json::json!({ "type": "catchUp", "id": id }).to_string()),
-            );
+            Self::restart_with(seat, &seat.lease());
         }
+    }
+
+    fn restart_with(seat: &Seat<O>, lease: &Arc<AuthLease>) {
+        let again = seat.outlet.restart(lease).into_iter();
+        seat.inbox
+            .again(again.map(|id| serde_json::json!({ "type": "catchUp", "id": id }).to_string()));
     }
 
     fn next_work(
@@ -727,6 +744,9 @@ impl<O: Outlet + 'static> LiveRoom<O> {
         out: Vec<Outgoing>,
         clock: &dyn Fn() -> Moment,
     ) -> Result<(), (u16, &'static str)> {
+        if let Some(closing) = closing_step(&out) {
+            return Err(closing);
+        }
         for outgoing in out {
             let (purpose, text) = match outgoing {
                 Outgoing::Close { code, reason } => return Err((code, reason)),
@@ -779,6 +799,13 @@ impl<O: Outlet + 'static> LiveRoom<O> {
             Err(SIGNED_OUT)
         }
     }
+}
+
+fn closing_step(out: &[Outgoing]) -> Option<(u16, &'static str)> {
+    out.iter().find_map(|outgoing| match *outgoing {
+        Outgoing::Close { code, reason } => Some((code, reason)),
+        Outgoing::Message(_) | Outgoing::Renew { .. } => None,
+    })
 }
 
 fn standing(cell: &dyn LiveCell, lease: &AuthLease) -> Result<(), (u16, &'static str)> {

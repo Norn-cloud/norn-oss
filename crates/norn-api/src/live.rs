@@ -90,7 +90,7 @@ pub struct Question {
 pub struct Access {
     actor: Option<LocalActor>,
     rules: Option<Rules>,
-    revocation_epoch: u64,
+    revocation_epochs: (u64, u64),
     scope: String,
 }
 
@@ -99,17 +99,22 @@ impl Access {
         Arc::new(Self {
             actor,
             rules: None,
-            revocation_epoch: 0,
+            revocation_epochs: (0, 0),
             scope: String::new(),
         })
     }
 
-    fn checked(actor: Option<LocalActor>, rules: Rules, revocation_epoch: u64) -> Arc<Self> {
-        let scope = short_digest(&format!("{actor:?}\n{rules:?}\n{revocation_epoch}"));
+    fn checked(
+        actor: Option<LocalActor>,
+        rules: Rules,
+        revocation_epochs: (u64, u64),
+    ) -> Arc<Self> {
+        let (user, responsible) = revocation_epochs;
+        let scope = short_digest(&format!("{actor:?}\n{rules:?}\n{user}\n{responsible}"));
         Arc::new(Self {
             actor,
             rules: Some(rules),
-            revocation_epoch,
+            revocation_epochs,
             scope,
         })
     }
@@ -221,6 +226,18 @@ fn turned_away(cell: &dyn LiveCell, actor: Option<&LocalActor>) -> Option<Vec<Ou
 
 fn closes(out: &[Outgoing]) -> bool {
     matches!(out.last(), Some(Outgoing::Close { .. }))
+}
+
+fn revocation_epochs(cell: &dyn LiveCell, actor: Option<&LocalActor>) -> Option<(u64, u64)> {
+    let Some(actor) = actor else {
+        return Some((0, 0));
+    };
+    let user = cell.revocation_epoch(&actor.user_id)?;
+    let responsible = match actor.responsible.as_deref() {
+        Some(person) => cell.revocation_epoch(person)?,
+        None => 0,
+    };
+    Some((user, responsible))
 }
 
 struct Answer {
@@ -901,6 +918,11 @@ impl LiveSession {
             .map(|actor| actor.user_id.as_str())
     }
 
+    #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
+    fn actor(&self) -> Option<&LocalActor> {
+        self.access.actor.as_ref()
+    }
+
     #[must_use]
     pub const fn keeps_up(&self) -> bool {
         !self.asked || self.unconfirmed < UNCONFIRMED_BYTES
@@ -957,10 +979,7 @@ impl LiveSession {
             self.access = Access::unchecked(actor);
             return closing;
         }
-        let ended = actor
-            .as_ref()
-            .map_or(Some(0), |actor| cell.revocation_epoch(&actor.user_id));
-        let Some(ended) = ended else {
+        let Some(ended) = revocation_epochs(cell, actor.as_ref()) else {
             self.access = Access::unchecked(actor);
             let (code, reason) = ACCESS_UNKNOWN;
             return vec![Outgoing::Close { code, reason }];
@@ -1396,7 +1415,10 @@ impl LiveSession {
         cell: &dyn LiveCell,
         actor: Option<LocalActor>,
     ) -> Vec<Outgoing> {
-        if self.access.actor == actor && self.access.rules.is_some() {
+        if self.access.actor == actor
+            && self.access.rules.is_some()
+            && revocation_epochs(cell, actor.as_ref()) == Some(self.access.revocation_epochs)
+        {
             return Vec::new();
         }
         self.rebind(reads, cell, actor, cell.rules())

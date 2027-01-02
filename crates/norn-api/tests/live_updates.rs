@@ -17,6 +17,8 @@ use norn_api::live::{
     Reply, Rules, SNAPSHOTS_PROTOCOL, Written, closing,
 };
 use norn_api::refusal::{Refusal, codes};
+use norn_kernel::authz::ActorKind;
+use norn_testkit::finite::check_property;
 use serde_json::{Value, json};
 
 pub(crate) const PEOPLE: [&str; 3] = ["ana", "ben", "cara"];
@@ -1419,4 +1421,186 @@ fn a_newcomer_waits_at_the_door_however_many_never_sign_in(tc: hegel::TestCase) 
         assert_ne!(doorway.enter(visitor).1, Some(newcomer));
     }
     doorway.leave(turn);
+}
+
+struct ResponsibleCell {
+    epochs: RefCell<BTreeMap<String, u64>>,
+    unknown: RefCell<Option<String>>,
+    asks: RefCell<usize>,
+}
+
+impl ResponsibleCell {
+    fn new(user_id: &str, user_epoch: u64, responsible: &str, resp_epoch: u64) -> Self {
+        let mut epochs = BTreeMap::new();
+        epochs.insert(user_id.to_owned(), user_epoch);
+        epochs.insert(responsible.to_owned(), resp_epoch);
+        Self {
+            epochs: RefCell::new(epochs),
+            unknown: RefCell::new(None),
+            asks: RefCell::new(0),
+        }
+    }
+}
+
+impl LiveCell for ResponsibleCell {
+    fn revocation_epoch(&self, person: &str) -> Option<u64> {
+        if self.unknown.borrow().as_deref() == Some(person) {
+            return None;
+        }
+        Some(self.epochs.borrow().get(person).copied().unwrap_or(0))
+    }
+
+    fn newest_end_of_sign_ins(&self) -> Option<u64> {
+        Some(0)
+    }
+
+    fn admits(&self, _: Option<&LocalActor>) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn now_ms(&self) -> u64 {
+        1
+    }
+
+    fn head(&self) -> u64 {
+        1
+    }
+
+    fn rules(&self) -> Rules {
+        Rules {
+            cell: "demo".to_owned(),
+            policy: None,
+            model: Some(1),
+        }
+    }
+
+    fn written_between(&self, _: u64, _: u64) -> Option<Vec<(u64, Written)>> {
+        Some(Vec::new())
+    }
+
+    fn ask(&self, _: &Question) -> Reply {
+        *self.asks.borrow_mut() += 1;
+        Reply {
+            status: 200,
+            body: json!({ "total": 1, "records": [{ "id": "r0", "version": 1 }] }).to_string(),
+            marked: false,
+        }
+    }
+}
+
+fn parsed_messages(out: &[Outgoing]) -> Vec<Value> {
+    out.iter()
+        .map(|sent| match sent {
+            Outgoing::Message(text) => serde_json::from_str::<Value>(&text.to_string()).unwrap(),
+            other @ (Outgoing::Renew { .. } | Outgoing::Close { .. }) => {
+                panic!("unexpected {other:?}")
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn revoking_responsible_person_invalidates_session_scope_and_cache_lines() {
+    let mut domain = Vec::new();
+    for kind in [ActorKind::Agent, ActorKind::Service] {
+        for user_epoch in [0_u64, 50_u64] {
+            for resp_epoch in [1_u64, 20_u64] {
+                for unknown in [None, Some(true), Some(false)] {
+                    domain.push((kind, user_epoch, resp_epoch, unknown));
+                }
+            }
+        }
+    }
+    check_property(domain, |(kind, user_epoch, resp_epoch, unknown)| {
+        let prefix = match kind {
+            ActorKind::Agent => "agent",
+            ActorKind::Service => "service",
+            ActorKind::User | ActorKind::System => unreachable!("only delegated actors"),
+        };
+        let user_id = format!("{prefix}:bot");
+        let responsible = "user:ana";
+        let actor = LocalActor {
+            actor_kind: kind,
+            responsible: Some(responsible.to_owned()),
+            ..LocalActor::new(user_id.clone(), vec!["viewer".to_owned()])
+        };
+        let cell = ResponsibleCell::new(&user_id, user_epoch, responsible, 0);
+        let reads = LiveReads::default();
+        let subscribe =
+            json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
+
+        if let Some(is_user) = unknown {
+            let missing = if is_user { &user_id } else { responsible };
+            *cell.unknown.borrow_mut() = Some(missing.to_owned());
+            let mut fresh =
+                LiveSession::admitted(Some(CHANGES_PROTOCOL), Some(actor.clone()), &cell).unwrap();
+            let closed = fresh.receive(&reads, &cell, &subscribe.to_string());
+            assert_eq!(
+                closed,
+                vec![Outgoing::Close {
+                    code: 1013,
+                    reason: "access could not be checked"
+                }]
+            );
+            assert_eq!(fresh.authority(), 0);
+
+            *cell.unknown.borrow_mut() = None;
+            let mut bound =
+                LiveSession::admitted(Some(CHANGES_PROTOCOL), Some(actor.clone()), &cell).unwrap();
+            let opened = parsed_messages(&bound.receive(&reads, &cell, &subscribe.to_string()));
+            assert_eq!(opened[0]["type"], "access");
+            let authority_before = bound.authority();
+            *cell.unknown.borrow_mut() = Some(missing.to_owned());
+            let closed_renew = bound.become_actor(&reads, &cell, Some(actor));
+            assert_eq!(
+                closed_renew,
+                vec![Outgoing::Close {
+                    code: 1013,
+                    reason: "access could not be checked"
+                }]
+            );
+            assert_eq!(bound.authority(), authority_before);
+            return;
+        }
+
+        let mut session1 =
+            LiveSession::admitted(Some(CHANGES_PROTOCOL), Some(actor.clone()), &cell).unwrap();
+        let first = parsed_messages(&session1.receive(&reads, &cell, &subscribe.to_string()));
+        assert_eq!(first[0]["type"], "access");
+        assert_eq!(first[1]["type"], "snapshot");
+        let scope1 = first[0]["scope"].as_str().unwrap().to_owned();
+        let digest1 = first[1]["digest"].as_str().unwrap().to_owned();
+        let auth1 = session1.authority();
+        let asks1 = *cell.asks.borrow();
+
+        cell.epochs
+            .borrow_mut()
+            .insert(responsible.to_owned(), resp_epoch);
+
+        let mut session2 =
+            LiveSession::admitted(Some(CHANGES_PROTOCOL), Some(actor.clone()), &cell).unwrap();
+        let resume = json!({
+            "type": "subscribe",
+            "id": "s",
+            "path": "/v1/objects/demo.Row?limit=50",
+            "since": digest1,
+        });
+        let reconnected = parsed_messages(&session2.receive(&reads, &cell, &resume.to_string()));
+        assert_eq!(reconnected[0]["type"], "access");
+        assert_eq!(reconnected[1]["type"], "snapshot");
+        let scope2 = reconnected[0]["scope"].as_str().unwrap().to_owned();
+        let digest2 = reconnected[1]["digest"].as_str().unwrap().to_owned();
+        assert_ne!(scope2, scope1);
+        assert_ne!(digest2, digest1);
+        assert!(*cell.asks.borrow() > asks1);
+
+        let renewed = parsed_messages(&session1.become_actor(&reads, &cell, Some(actor)));
+        assert!(session1.authority() > auth1);
+        assert_eq!(renewed.len(), 1);
+        assert_eq!(renewed[0]["type"], "access");
+        assert_eq!(renewed[0]["scope"], json!(scope2));
+        let refreshed = parsed_messages(&session1.refresh(&reads, &cell));
+        assert_eq!(refreshed[0]["type"], "snapshot");
+        assert_eq!(refreshed[0]["digest"], json!(digest2));
+    });
 }

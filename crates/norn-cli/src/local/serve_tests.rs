@@ -1550,6 +1550,19 @@ fn answer_status(
     Ok(status.split(' ').nth(1).unwrap_or_default().to_owned())
 }
 
+fn ws_upgrade_status(bound: SocketAddr, auth_header: &str) -> std::io::Result<String> {
+    let mut client = TcpStream::connect(bound)?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let ws_key = rfc6455_sample_ws_key();
+    let asked = format!(
+        "GET /v1/subscribe?{Q_DEV} HTTP/1.1\r\nhost: {bound}\r\nauthorization: {auth_header}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: {ws_key}\r\nsec-websocket-version: 13\r\nsec-websocket-protocol: norn.live.v2\r\n\r\n"
+    );
+    client.write_all(asked.as_bytes())?;
+    let mut status = String::new();
+    BufReader::new(client).read_line(&mut status)?;
+    Ok(status.split(' ').nth(1).unwrap_or_default().to_owned())
+}
+
 #[test]
 fn serve_refuses_an_ended_sign_in_and_closes_its_live_connection() {
     const END: &str = "POST /v1/cell/sign-ins:end";
@@ -1635,12 +1648,107 @@ fn serve_refuses_an_ended_sign_in_and_closes_its_live_connection() {
                         wanted,
                         "{who} after {operator} ends {person}"
                     );
+                    if live[who].is_none() {
+                        assert_eq!(
+                            ws_upgrade_status(bound, bearer).unwrap(),
+                            "401",
+                            "ended sign-in {who} upgraded after {operator} ended {person}"
+                        );
+                    }
                 }
             }
             state.begin_shutdown();
             for (mut reader, _writer) in live.into_iter().flatten() {
                 assert_eq!(read_server_ws_close(&mut reader).unwrap().0, 1001);
             }
+        });
+        assert_eq!(finish(&cell)?.exit_code, 0);
+        Ok(())
+    });
+}
+
+#[test]
+fn serve_refuses_live_upgrade_before_101_for_revoked_user_and_responsible() {
+    const END: &str = "POST /v1/cell/sign-ins:end";
+    let issuer = TestHostIssuer::from_seed([8_u8; 32], "k-ended-resp");
+    let jwks = spawn_jwks_server(issuer.jwks_json()).unwrap();
+    assert_hegel(2, |tc| {
+        let host_tokens = HostTokens::new(
+            jwks.url.clone(),
+            ISSUER.to_owned(),
+            HOST_AUDIENCE.to_owned(),
+        )
+        .map(HostTokens::with_environment_scope)
+        .unwrap();
+        let scratch = TempWorkspace::new("serve-ended-live-upgrade")?;
+        let db_path = prepare_data_dir(&scratch.path().join("data"))?;
+        let cell = boot_durable_cell(("org_demo", "dev"), None, &db_path, &[], None, None)
+            .map_err(boot_err)?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let bound = listener.local_addr()?;
+        let state = Arc::new(ServeState::new(
+            ServeAuth {
+                token: None,
+                host: Some(host_tokens),
+            },
+            bound,
+        ));
+        let mut op_claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
+        op_claims["sub"] = json!("u0");
+        let operator = format!("Bearer {}", issuer.sign_jwt(&op_claims));
+
+        let mut user_claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
+        user_claims["sub"] = json!("u1");
+        let user_bearer = format!("Bearer {}", issuer.sign_jwt(&user_claims));
+
+        let mut svc_claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
+        svc_claims["sub"] = json!("bot");
+        svc_claims["norn"]["kind"] = json!("service");
+        svc_claims["norn"]["role"] = json!("member");
+        svc_claims["norn"]["amr"] = json!("api_key");
+        svc_claims["norn"]["domainRoles"] = json!([]);
+        svc_claims["norn"]["responsiblePerson"] = json!("u1");
+        let svc_bearer = format!("Bearer {}", issuer.sign_jwt(&svc_claims));
+
+        let open_first = range(&tc, 0, 1) == 1;
+        let wal = WalCheckpointer::new(WalCheckpointPolicy::default_serve());
+        std::thread::scope(|scope| {
+            let _shutdown = ShutdownGuard::new(&state);
+            let state_srv = Arc::clone(&state);
+            let (cell_ref, wal_ref, listener_ref) = (&cell, &wal, &listener);
+            let _server = scope.spawn(move || {
+                let dispatch =
+                    |req: &HttpRequest| dispatch_serve_outcome(cell_ref, &state_srv, req);
+                let hooks = ServeHooks {
+                    dispatch: &dispatch,
+                    resolver: &state_srv.resolver,
+                    wal: Some(wal_ref),
+                };
+                serve_listener(
+                    listener_ref,
+                    cell_ref,
+                    &HostClock::Live,
+                    &hooks,
+                    state_srv.stop_flag(),
+                )
+                .unwrap();
+            });
+            let opened = open_first.then(|| {
+                (
+                    open_live_ws(bound, &user_bearer),
+                    open_live_ws(bound, &svc_bearer),
+                )
+            });
+            let body = json!({"person": "user:u1", "reason": "revoked"});
+            let ended = answer_status(bound, &operator, END, &body.to_string()).unwrap();
+            assert_eq!(ended, "200");
+            if let Some(((mut user_reader, _), (mut svc_reader, _))) = opened {
+                assert_eq!(read_server_ws_close(&mut user_reader).unwrap().0, 4401);
+                assert_eq!(read_server_ws_close(&mut svc_reader).unwrap().0, 4401);
+            }
+            assert_eq!(ws_upgrade_status(bound, &user_bearer).unwrap(), "401");
+            assert_eq!(ws_upgrade_status(bound, &svc_bearer).unwrap(), "401");
+            state.begin_shutdown();
         });
         assert_eq!(finish(&cell)?.exit_code, 0);
         Ok(())
