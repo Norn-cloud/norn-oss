@@ -353,6 +353,13 @@ test("a misspelled search applies the strict local match to the corrected words"
   expect(found.matches.map(row => row.id)).toEqual(["r0"])
   expect(found).toMatchObject({prompt:"Showing results for pumps",corrected:true})
   expect((await ask("الخضمه",[{word:"خضمه",read_as:"مضخه"}])).matches.map(row => row.id)).toEqual(["r2"])
+  const swapped = await ask("pumsp",[{word:"pumsp",read_as:"pumps"}])
+  expect(swapped).toMatchObject({matches:[{id:"r0"}],prompt:"Showing results for pumps",corrected:true})
+  for (const typed of ["valv","valve"]) {
+    const unfinished = await ask(typed,[{word:typed,read_as:"pumps"}])
+    expect(unfinished.matches.map(row => row.id)).toEqual(["r1"])
+    expect(unfinished.corrected).toBeUndefined()
+  }
   for (const nothing of [
     ask("PO-1044",undefined), ask("PO-1043 pqmxs",pumps), ask("pqmxs",undefined),
     ask("pqmxs",pumps,["other.Item"]), ask("pqmxs",pumps,[]), ask("pqmxs",[{word:"a"}]),

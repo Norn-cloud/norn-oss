@@ -187,7 +187,7 @@ export function directoryLookup(rows: readonly DirectoryRow[], query: string) {
 
 type DirectoryMatches = { matches: DirectoryRow[]; prompt?: string; corrected?: boolean }
 
-function respelled(rows: readonly DirectoryRow[], text: string, corrections: unknown): DirectoryMatches | undefined {
+function respelled(rows: readonly DirectoryRow[], local: readonly DirectoryRow[], text: string, corrections: unknown): DirectoryMatches | undefined {
   if (!Array.isArray(corrections) || !corrections.length) return
   const spelling = new Map<string, string>()
   for (const fix of corrections) {
@@ -195,11 +195,19 @@ function respelled(rows: readonly DirectoryRow[], text: string, corrections: unk
     spelling.set(fix.word, fix.read_as)
   }
   const used: string[] = []
+  const typed: string[] = []
   const query = words(text).split(" ").map((word) => {
     const read = spelling.get(word.replace(/^ال(?=.{3})/u, ""))
-    if (read) used.push(read)
+    if (read) {
+      used.push(read)
+      typed.push(arabicSubject(word).replace(/(?<=.{3})s$/, ""))
+    }
     return read ?? word
   })
+  if (local.some((row) => {
+    const held = words([row.title, row.subtitle, ...row.terms].join(" "))
+    return typed.every((word) => held.includes(word))
+  })) return
   const matches = used.length ? directoryLookup(rows, query.join(" ")) : []
   return matches.length ? { matches, prompt: "Showing results for " + used.join(", "), corrected: true } : undefined
 }
@@ -225,6 +233,5 @@ export async function rankedDirectory(rows: readonly DirectoryRow[], query: stri
       return hits
     rank.set(directoryKey(hit), i)
   }
-  if (!local.length) return respelled(rows, text, index.corrections) ?? hits
-  return { matches: local.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24)) }
+  return respelled(rows, local, text, index.corrections) ?? { matches: local.sort((a,b) => (rank.get(directoryKey(a)) ?? 24) - (rank.get(directoryKey(b)) ?? 24)) }
 }

@@ -111,7 +111,7 @@ export async function searchDirectory(bytes: Uint8Array, send: (body: string) =>
     return [{type, id, version}]
   })
   const inScope = await Promise.all(fixes.map(async fix => {
-    if (fix.read_as.startsWith("ال")) return false
+    if (/^ال.{3}/u.test(fix.read_as)) return false
     const reply = await send(JSON.stringify({embedding:embeddingPin,query:{
       mode:"bm25_wand", text:fix.read_as, filters:[], top_k:24, include_snippets:false,
     }})).catch(() => null)

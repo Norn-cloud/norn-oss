@@ -56,6 +56,15 @@ test("typing projects local mentions, dates and amounts, disabled search stays l
   expect(events.slice(-2)).toEqual(["read",""])
 })
 
+test("a suggested action still says which word the search was read as", async () => {
+  const binding:IntentBinding = {page:page.id,searchEnabled:true,classifierEnabled:true,request:async path =>
+    Response.json(path === "/v1/intent/suggest" ? {suggestion:"notes.send"} :
+      {hits:[],corrections:[{word:"rivxr",read_as:"river"}]})}
+  const result = await routeIntent(binding,parseIntent("rivxr",actions),actions,rows,signal())
+  expect(result).toMatchObject({matches:rows,corrected:true,suggestion:"notes.send",
+    prompt:"Showing results for river · Suggested action · send"})
+})
+
 test("pinned signed search sends only query data and orders disclosed current versions", async () => {
   const wire:unknown[] = []
   const requests:unknown[] = []
