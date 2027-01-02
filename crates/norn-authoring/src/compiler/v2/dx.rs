@@ -25,7 +25,7 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 21] = [
+const OBJECT_MEMBERS: [&str; 23] = [
     "conceptId",
     "title",
     "description",
@@ -40,6 +40,8 @@ const OBJECT_MEMBERS: [&str; 21] = [
     "unique",
     "implements",
     "consumption",
+    "immutable",
+    "createOnly",
     "properties",
     "lifecycle",
     "links",
@@ -429,6 +431,10 @@ fn object(
         None => ConsumptionMode::Unrestricted,
         Some(node) => consumption(scope, node)?,
     };
+    let immutable_flag = match record.get("immutable") {
+        None => None,
+        Some(node) => Some((scope.boolean(node)?, node)),
+    };
     let markings = match record.get("markings") {
         Some(node) => marking_ids(scope, node)?,
         None => Vec::new(),
@@ -460,6 +466,7 @@ fn object(
         },
         implements,
         consumption,
+        immutable: immutable_flag.is_some_and(|(flag, _)| flag),
         properties: BTreeMap::new(),
         through: BTreeMap::new(),
         links: BTreeMap::new(),
@@ -493,7 +500,13 @@ fn object(
     let ancestor_has_reversal = parent
         .as_ref()
         .is_some_and(|p| super::dx_agg_rev::has_reversal_in_lineage(registry, &p.name));
-    super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
+    super::dx_object::inherit(
+        &mut decl,
+        parent,
+        record.get("consumption"),
+        immutable_flag,
+        spec,
+    )?;
     let parent_chain = match record.get("reversible") {
         Some(node) => {
             if ancestor_has_reversal {
@@ -508,6 +521,39 @@ fn object(
         None => None,
     };
     resolve_link_fields(registry, &mut decl, pending_link_fields)?;
+    if let Some(node) = record.get("createOnly") {
+        for field in names(scope, node)? {
+            if field == STATUS {
+                return Err(CompileError::new(
+                    "NORN-V2-LIFECYCLE",
+                    "createOnly cannot name the lifecycle status property",
+                    node,
+                ));
+            }
+            let Some(prop) = decl.properties.get_mut(&field) else {
+                return Err(CompileError::new(
+                    "NORN-V2-NAME",
+                    format!(
+                        "createOnly names {field:?}, which is not a stored property on {}",
+                        decl.name.0
+                    ),
+                    node,
+                ));
+            };
+            if prop.sealed_kernel {
+                return Err(CompileError::new(
+                    "NORN-V2-NAME",
+                    format!(
+                        "createOnly cannot name kernel-maintained property {field:?} on {}",
+                        decl.name.0
+                    ),
+                    node,
+                ));
+            }
+            prop.create_only = true;
+            decl.inherited.properties.remove(&field);
+        }
+    }
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
     if let Some(node) = record.get("catalog") {
