@@ -19,6 +19,7 @@ use crate::search_follow::whole;
 const MAGIC: &[u8; 4] = b"NMV1";
 const HASH: usize = 32;
 const PIN: usize = 64;
+const AROUND: usize = MAGIC.len() + PIN + 8 + HASH;
 const MOST_RELATED: usize = 5;
 const ASKED_TOGETHER: usize = 4;
 const READ_TOGETHER: usize = 1_024;
@@ -31,6 +32,7 @@ const LONGEST_REST: Duration = Duration::from_secs(300);
 
 type Key = [u8; HASH];
 type Vectors = BTreeMap<Key, Option<Arc<[i16]>>>;
+type Texts = BTreeMap<(u64, Key), String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,7 +81,7 @@ pub(crate) struct Meanings {
     table: Mutex<Option<Arc<Table>>>,
     filled: Mutex<Option<String>>,
     rest: Mutex<Rest>,
-    failed: Mutex<BTreeMap<Key, u32>>,
+    failed: Mutex<BTreeMap<Key, u64>>,
 }
 
 fn text_of(fields: &StoredDocFields) -> Option<String> {
@@ -191,15 +193,15 @@ impl Meanings {
         rest.until = Instant::now().checked_add(pause.min(LONGEST_REST));
     }
 
-    fn failures(&self, key: &Key) -> u32 {
+    fn failed_at(&self, key: &Key) -> Option<u64> {
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        failed.get(key).copied().unwrap_or_default()
+        failed.get(key).copied()
     }
 
     fn fails(&self, key: Key) {
         let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        let failures = failed.entry(key).or_default();
-        *failures = failures.saturating_add(1);
+        let last = failed.values().max().copied().unwrap_or_default();
+        failed.insert(key, last.saturating_add(1));
     }
 
     fn forget(&self, still: &BTreeSet<Key>, made: &Vectors) {
@@ -220,7 +222,16 @@ impl Meanings {
 
 struct Wanted {
     live: BTreeSet<Key>,
-    missing: BTreeMap<(u32, Key), String>,
+    fresh: Texts,
+    again: Texts,
+}
+
+fn stored_bytes(records: usize, dims: u32) -> usize {
+    let width = usize::try_from(dims)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(2);
+    let each = width.saturating_add(HASH).saturating_add(1);
+    records.saturating_mul(each).saturating_add(AROUND)
 }
 
 async fn settled(endpoint: &MeaningEndpoint, text: &str) -> Result<Option<Arc<[i16]>>, NoVector> {
@@ -228,7 +239,8 @@ async fn settled(endpoint: &MeaningEndpoint, text: &str) -> Result<Option<Arc<[i
         Err(NoVector::Refused) => {}
         answer => return answer.map(|vector| Some(vector.into())),
     }
-    endpoint.record("ready", RECORD_WAITS).await?;
+    let other = if text == "ready" { "works" } else { "ready" };
+    endpoint.record(other, RECORD_WAITS).await?;
     match endpoint.record(text, RECORD_WAITS).await {
         Err(NoVector::Refused) => Ok(None),
         answer => answer.map(|vector| Some(vector.into())),
@@ -251,7 +263,10 @@ impl SearchActorService {
         let table = match self.store().get(&self.meaning_path()).await {
             Ok((bytes, stored)) => Table {
                 stored: Some(stored),
-                vectors: decode(&bytes, endpoint.pin(), endpoint.dims()).unwrap_or_default(),
+                vectors: Some(bytes)
+                    .filter(|bytes| bytes.len() <= endpoint.most_bytes())
+                    .and_then(|bytes| decode(&bytes, endpoint.pin(), endpoint.dims()))
+                    .unwrap_or_default(),
             },
             Err(BlobError::NotFound(_)) => Table::default(),
             Err(error) => return Err(SearchError::Storage(error.to_string())),
@@ -341,7 +356,8 @@ impl SearchActorService {
         let live: Vec<_> = snapshot.live_records().into_iter().collect();
         let mut wanted = Wanted {
             live: BTreeSet::new(),
-            missing: BTreeMap::new(),
+            fresh: Texts::new(),
+            again: Texts::new(),
         };
         for some in live.chunks(READ_TOGETHER) {
             let places = some.iter().map(|(_, live)| (live.segment_idx, live.doc_id));
@@ -353,10 +369,13 @@ impl SearchActorService {
                 };
                 let key = key_of(endpoint.pin(), name, &text);
                 if !table.vectors.contains_key(&key) {
-                    let failures = self.meanings.failures(&key);
-                    wanted.missing.insert((failures, key), text);
-                    if wanted.missing.len() > most {
-                        wanted.missing.pop_last();
+                    let (texts, place) = match self.meanings.failed_at(&key) {
+                        None => (&mut wanted.fresh, 0),
+                        Some(turn) => (&mut wanted.again, turn),
+                    };
+                    texts.insert((place, key), text);
+                    if texts.len() > most {
+                        texts.pop_last();
                     }
                 }
                 wanted.live.insert(key);
@@ -386,9 +405,7 @@ impl SearchActorService {
             let Some((manifest, wanted)) = self.wanted(endpoint, &table, most).await? else {
                 return Ok(());
             };
-            let width = usize::try_from(endpoint.dims()).unwrap_or(usize::MAX);
-            let bytes = wanted.live.len().saturating_mul(width).saturating_mul(2);
-            if bytes > endpoint.most_bytes() {
+            if stored_bytes(wanted.live.len(), endpoint.dims()) > endpoint.most_bytes() {
                 return Err(SearchError::Storage(format!(
                     "{} records are too many to search by meaning",
                     wanted.live.len()
@@ -400,8 +417,11 @@ impl SearchActorService {
                 .map(|(key, vector)| (*key, vector.clone()))
                 .collect();
             let kept = vectors.len();
-            let complete = wanted.missing.is_empty();
-            let asked = self.ask_for(endpoint, wanted.missing, &mut vectors).await;
+            let complete = wanted.fresh.is_empty() && wanted.again.is_empty();
+            let fresh = self
+                .ask_for(endpoint, wanted.fresh, ASKED_TOGETHER, &mut vectors)
+                .await;
+            let again = self.ask_for(endpoint, wanted.again, 1, &mut vectors).await;
             self.meanings.forget(&wanted.live, &vectors);
             let progress = vectors.len() > kept;
             if vectors.len() != kept || kept != table.vectors.len() {
@@ -410,7 +430,7 @@ impl SearchActorService {
             if progress {
                 self.meanings.worked(true);
             }
-            asked?;
+            fresh.and(again)?;
             if complete {
                 let filled = self.meanings.filled.lock();
                 *filled.unwrap_or_else(PoisonError::into_inner) = Some(manifest);
@@ -422,14 +442,12 @@ impl SearchActorService {
     async fn ask_for(
         &self,
         endpoint: &MeaningEndpoint,
-        missing: BTreeMap<(u32, Key), String>,
+        texts: Texts,
+        together: usize,
         vectors: &mut Vectors,
     ) -> Result<(), SearchError> {
-        let again = missing.keys().all(|(failures, _)| *failures > 0);
-        let together = if again { 1 } else { ASKED_TOGETHER };
         let stopped = AtomicBool::new(false);
-        let mut asked = futures_util::stream::iter(missing)
-            .filter(|((failures, _), _)| std::future::ready(again || *failures == 0))
+        let mut asked = futures_util::stream::iter(texts)
             .take_while(|_| std::future::ready(!stopped.load(Ordering::Relaxed)))
             .map(|((_, key), text)| async move { (key, settled(endpoint, &text).await) })
             .buffer_unordered(together);

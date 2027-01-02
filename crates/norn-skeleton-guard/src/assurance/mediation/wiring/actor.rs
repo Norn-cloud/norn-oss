@@ -1005,7 +1005,8 @@ fn binds_own_text(file: &syn::File) -> bool {
         let live: Vec<_> = snapshot.live_records().into_iter().collect();
         let mut wanted = Wanted {
             live: BTreeSet::new(),
-            missing: BTreeMap::new(),
+            fresh: Texts::new(),
+            again: Texts::new(),
         };
         for some in live.chunks(READ_TOGETHER) {
             let places = some.iter().map(|(_, live)| (live.segment_idx, live.doc_id));
@@ -1017,10 +1018,13 @@ fn binds_own_text(file: &syn::File) -> bool {
                 };
                 let key = key_of(endpoint.pin(), name, &text);
                 if !table.vectors.contains_key(&key) {
-                    let failures = self.meanings.failures(&key);
-                    wanted.missing.insert((failures, key), text);
-                    if wanted.missing.len() > most {
-                        wanted.missing.pop_last();
+                    let (texts, place) = match self.meanings.failed_at(&key) {
+                        None => (&mut wanted.fresh, 0),
+                        Some(turn) => (&mut wanted.again, turn),
+                    };
+                    texts.insert((place, key), text);
+                    if texts.len() > most {
+                        texts.pop_last();
                     }
                 }
                 wanted.live.insert(key);
@@ -1060,7 +1064,8 @@ fn binds_kept_refusals(file: &syn::File) -> bool {
         Err(NoVector::Refused) => {}
         answer => return answer.map(|vector| Some(vector.into())),
     }
-    endpoint.record("ready", RECORD_WAITS).await?;
+    let other = if text == "ready" { "works" } else { "ready" };
+    endpoint.record(other, RECORD_WAITS).await?;
     match endpoint.record(text, RECORD_WAITS).await {
         Err(NoVector::Refused) => Ok(None),
         answer => answer.map(|vector| Some(vector.into())),
@@ -1072,14 +1077,12 @@ fn binds_kept_refusals(file: &syn::File) -> bool {
     async fn ask_for(
         &self,
         endpoint: &MeaningEndpoint,
-        missing: BTreeMap<(u32, Key), String>,
+        texts: Texts,
+        together: usize,
         vectors: &mut Vectors,
     ) -> Result<(), SearchError> {
-        let again = missing.keys().all(|(failures, _)| *failures > 0);
-        let together = if again { 1 } else { ASKED_TOGETHER };
         let stopped = AtomicBool::new(false);
-        let mut asked = futures_util::stream::iter(missing)
-            .filter(|((failures, _), _)| std::future::ready(again || *failures == 0))
+        let mut asked = futures_util::stream::iter(texts)
             .take_while(|_| std::future::ready(!stopped.load(Ordering::Relaxed)))
             .map(|((_, key), text)| async move { (key, settled(endpoint, &text).await) })
             .buffer_unordered(together);
@@ -1566,11 +1569,11 @@ mod tests {
                 ("it.contains(&text.place)", "true"),
                 ("endpoint.floor()", "0"),
                 (
-                    "wanted.missing.insert((failures, key), text)",
-                    "wanted.missing.insert((failures, key), other)",
+                    "texts.insert((place, key), text)",
+                    "texts.insert((place, key), other)",
                 ),
                 ("self.meanings.fails(key);", "vectors.insert(key, None);"),
-                ("endpoint.record(\"ready\", RECORD_WAITS).await?;", ""),
+                ("endpoint.record(other, RECORD_WAITS).await?;", ""),
             ],
         );
     }
