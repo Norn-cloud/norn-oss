@@ -2446,10 +2446,9 @@ fn a_moved_declaration_is_reviewed_again_after_a_new_member() -> Result<(), Fail
         ];
         let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(10);
         filled(&stored, &documents, &writes(demo_scope().key(), time, rows))?;
-        let runtime = opened(&stored, &[])?;
         let asks = |who: &str, step: &str, body: Value| {
             let path = format!("/v1/cell/definitions:{step}");
-            posted(&runtime, &person(who), &path, &body)
+            posted(&opened(&stored, &[])?, &person(who), &path, &body)
         };
         let named = json!({"operation": "moves"});
         let mut next = declaration("1.0.1", &["active"], &["keeper"], &[]);
