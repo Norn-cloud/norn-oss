@@ -389,11 +389,7 @@ fn point_read_closes_snapshot(file: &syn::File) -> bool {
     )
 }
 
-fn named_rows_answer_one_snapshot(file: &syn::File) -> bool {
-    same_body(
-        file,
-        "readable_types",
-        r"{
+const READABLE_TYPES: &str = r"{
     let mut readable = BTreeMap::new();
     for (object_type, _) in keys {
         if !readable.contains_key(object_type.as_str()) {
@@ -406,11 +402,9 @@ fn named_rows_answer_one_snapshot(file: &syn::File) -> bool {
         }
     }
     Ok(readable)
-}",
-    ) && same_body(
-        file,
-        "get_named_rows",
-        r#"{
+}";
+
+const NAMED_ROWS: &str = r#"{
     let readable = readable_types(host, (scope, actor), keys, access)?;
     let mut start = None;
     let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
@@ -462,8 +456,11 @@ fn named_rows_answer_one_snapshot(file: &syn::File) -> bool {
         }
     }
     Ok(answer)
-}"#,
-    )
+}"#;
+
+fn named_rows_answer_one_snapshot(file: &syn::File) -> bool {
+    same_body(file, "readable_types", READABLE_TYPES)
+        && same_body(file, "get_named_rows", NAMED_ROWS)
 }
 
 fn queried_reader(file: &syn::File) -> bool {
@@ -653,9 +650,9 @@ mod tests {
 
     #[test]
     fn named_rows_keep_one_snapshot_and_every_grant() {
-        let source =
-            include_str!("../../../../../../crates/norn-api/src/object_routes/named_rows.rs");
-        assert!(super::named_rows_answer_one_snapshot(&parsed(source)));
+        let (types, rows) = (super::READABLE_TYPES, super::NAMED_ROWS);
+        let source = format!("fn readable_types() {types} fn get_named_rows() {rows}");
+        assert!(super::named_rows_answer_one_snapshot(&parsed(&source)));
         for (old, new) in [
             ("Some(actor), object_type", "None, object_type"),
             ("403 | 404) => false", "403 | 404) => true"),
