@@ -244,8 +244,8 @@ impl World {
         let (status, told) = self.send(&actors()[KEEPER], &path, "")?;
         assert_eq!(status, 200, "{told}");
         assert_eq!(
-            (&told["earlier"], &told["partial"]),
-            (&json!([]), &json!(false))
+            (&told["compensating"], &told["earlier"], &told["partial"]),
+            (&json!([]), &json!([]), &json!(false))
         );
         Ok(told["work"].as_array().ok_or("no list")?.clone())
     }

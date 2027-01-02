@@ -259,7 +259,7 @@ Only a service account with a responsible person can serve, and only a person ca
 | --- | --- | --- |
 | `POST /v1/connectors/NAME/work:claim` | `requestKey`, `leaseMillis` | `state` is `claimed` with `work`, `empty`, `busy` with `until`, or `needs_settlement` |
 | `POST /v1/connectors/NAME/work:report` | `token`, `outcome` (`succeeded`, `failed`, `timed_out`, `unknown`), `value` | `recordedAt`, `repeated` |
-| `GET /v1/connectors/NAME/work` | | The open commands with their claims and reports; `attempts` holds those of earlier generations |
+| `GET /v1/connectors/NAME/work` | | `work` holds the open commands with their claims and reports, `compensating` those that wait for compensation; `attempts` holds earlier generations |
 | `POST /v1/connectors/NAME/work:settle` | `operationKey`, `generation`, `revision`, `decision`, `note` | `settledAt` |
 
 - A claim lasts `leaseMillis`, at most 15 minutes. Sending the same `requestKey` again while it lasts returns the same claim. Use a new key for the next command.

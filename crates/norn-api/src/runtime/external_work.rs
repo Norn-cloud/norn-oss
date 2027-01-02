@@ -71,6 +71,7 @@ struct Settled {
 #[serde(rename_all = "camelCase")]
 struct Listed {
     work: Vec<ExternalEntry>,
+    compensating: Vec<ExternalEntry>,
     earlier: Vec<ExternalEntry>,
     partial: bool,
 }
@@ -272,21 +273,25 @@ impl<'a, E: SqlEngine> Desk<'a, E> {
         })?;
         let most = usize::try_from(limit).map_err(Refusal::host)?;
         let reader = cell.owner().read();
+        let (now, one_more) = (cell.now().as_millis(), limit.saturating_add(1));
         let mut work = reader
-            .external_entries(
-                self.connector,
-                cell.now().as_millis(),
-                limit.saturating_add(1),
-            )
+            .open_external_entries(self.connector, now, one_more)
+            .map_err(refused)?;
+        let mut compensating = reader
+            .compensating_external_entries(self.connector, now, one_more)
             .map_err(refused)?;
         let mut earlier = reader
             .earlier_external_entries(self.connector)
             .map_err(refused)?;
-        let partial = work.len() > most || earlier.len() > most;
+        let partial = [&work, &compensating, &earlier]
+            .iter()
+            .any(|listed| listed.len() > most);
         work.truncate(most);
+        compensating.truncate(most);
         earlier.truncate(most);
         Ok(Listed {
             work,
+            compensating,
             earlier,
             partial,
         })

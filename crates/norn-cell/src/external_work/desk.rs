@@ -229,7 +229,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let fenced = ledger
             .as_ref()
             .and_then(|ledger| ledger.active().fenced_commit_seq());
-        let mut seen = vec![canonical_json(&fenced)?];
+        let compensation = ledger.as_ref().and_then(OperationLedger::compensation);
+        let mut seen = vec![canonical_json(&(fenced, compensation))?];
         for row in self.external_rows(
             "\"command_id\"=?1 ORDER BY \"generation\"",
             params![command_id],
@@ -250,15 +251,32 @@ impl<E: SqlEngine> HostReader<'_, E> {
         digest(REVISION_DOMAIN, &seen)
     }
 
-    pub fn external_entries(
+    pub fn open_external_entries(
         &self,
         connector: &str,
         now: u64,
         limit: u64,
     ) -> Result<Vec<ExternalEntry>, CellError> {
+        self.external_entries("IS NULL", (connector, now, limit))
+    }
+
+    pub fn compensating_external_entries(
+        &self,
+        connector: &str,
+        now: u64,
+        limit: u64,
+    ) -> Result<Vec<ExternalEntry>, CellError> {
+        self.external_entries("IS NOT NULL", (connector, now, limit))
+    }
+
+    fn external_entries(
+        &self,
+        left: &str,
+        (connector, now, limit): (&str, u64, u64),
+    ) -> Result<Vec<ExternalEntry>, CellError> {
         let limit = to_i64(limit, "external work limit")?;
         let ids = self.conn.query(
-            &format!("SELECT w.\"command_id\",w.\"generation\" FROM \"{OUTBOX}\" o JOIN \"{WORK}\" w ON w.\"command_id\"=o.\"command_id\" AND w.\"generation\"=o.\"generation\" WHERE o.\"queue\"='parked' AND o.\"consumed_commit_seq\" IS NULL AND w.\"connector\"=?1 ORDER BY w.\"left_commit\" IS NOT NULL, o.\"position\" LIMIT ?2"),
+            &format!("SELECT w.\"command_id\",w.\"generation\" FROM \"{OUTBOX}\" o JOIN \"{WORK}\" w ON w.\"command_id\"=o.\"command_id\" AND w.\"generation\"=o.\"generation\" WHERE o.\"queue\"='parked' AND o.\"consumed_commit_seq\" IS NULL AND w.\"connector\"=?1 AND w.\"left_commit\" {left} ORDER BY o.\"position\" LIMIT ?2"),
             params![connector, limit],
         )?;
         let mut entries = Vec::with_capacity(ids.len());

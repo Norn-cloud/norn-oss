@@ -107,6 +107,7 @@ type Attempt = (Option<String>, Option<Told>, Option<ReportedOutcome>, bool);
 struct View {
     rounds: Vec<Attempt>,
     fenced: bool,
+    compensating: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +118,7 @@ struct Job {
     place: Place,
     past: Vec<Round>,
     round: Round,
+    tries: u32,
     seen: Option<(View, String)>,
 }
 
@@ -129,6 +131,7 @@ impl Job {
         View {
             rounds: rounds.collect(),
             fenced: self.round.fenced,
+            compensating: (self.place == Place::Compensating).then_some(self.tries),
         }
     }
 
@@ -230,6 +233,7 @@ impl Job {
                 if *ok {
                     self.place = Place::Gone;
                 }
+                self.tries = self.tries.saturating_add(1);
                 true
             }
             Settlement::NotDispatched
@@ -376,6 +380,7 @@ impl Desk {
             place: Place::Open,
             past: Vec::new(),
             round: Round::new(),
+            tries: 0,
             seen: None,
         });
         Ok(())
@@ -557,7 +562,8 @@ impl Desk {
         };
         let (connector, generation) = (job.connector, job.generation().saturating_sub(back));
         let reader = self.store.read();
-        let mut entries = reader.external_entries(connector, self.now, 100)?;
+        let mut entries = reader.open_external_entries(connector, self.now, 100)?;
+        entries.extend(reader.compensating_external_entries(connector, self.now, 100)?);
         entries.extend(reader.earlier_external_entries(connector)?);
         let place = self
             .listed(connector, job.earlier)
@@ -732,8 +738,9 @@ impl Desk {
                 })
                 .collect::<Vec<_>>();
             let entries = reader
-                .external_entries(connector, self.now, 100)?
+                .open_external_entries(connector, self.now, 100)?
                 .into_iter()
+                .chain(reader.compensating_external_entries(connector, self.now, 100)?)
                 .map(|entry| {
                     let kept = entry.report.map(|report| (report.outcome, report.at));
                     let evidence = entry.evidence.map(|told| told.outcome);
