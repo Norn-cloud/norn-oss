@@ -38,6 +38,9 @@ mod link_limits;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]
+#[path = "required_links.rs"]
+mod required_links;
+#[cfg(feature = "native")]
 #[path = "sod_typed_paths.rs"]
 mod sod_typed_paths;
 #[cfg(not(target_arch = "wasm32"))]
