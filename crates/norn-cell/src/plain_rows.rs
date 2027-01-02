@@ -102,8 +102,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .filter(|name| self.model().is_a(name, rows.object_type))
             .collect::<Vec<_>>();
         let within = format!(
-            "{} IN (SELECT value FROM json_each(?2)) AND {} = ?3",
+            "{} {} (SELECT value FROM json_each(?2)) AND {} = ?3",
             quote_identifier(TYPE_COLUMN),
+            if names.len() == 1 { "=" } else { "IN" },
             quote_identifier(SCOPE_COLUMN),
         );
         let args = vec![
@@ -194,12 +195,18 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let column = quote_identifier(&rows.column.column);
         let declared = order.declared.map(serde_json::to_string).transpose()?;
         args.push(declared.map_or(SqlValue::Null, SqlValue::from));
-        let absent = format!(
-            "({column} IS NULL OR {column} NOT IN (SELECT value FROM json_each(?5)) AND ?5 IS NOT NULL OR {id} IN ({}))",
-            marked()
-        );
+        let (undeclared, stated) = if order.declared.is_some() {
+            let values = "(SELECT value FROM json_each(?5))";
+            (
+                format!(" OR {column} NOT IN {values}"),
+                format!(" AND {column} IN {values}"),
+            )
+        } else {
+            (String::new(), String::new())
+        };
+        let absent = format!("({column} IS NULL{undeclared} OR {id} IN ({}))", marked());
         let present = format!(
-            "{column} IS NOT NULL AND (?5 IS NULL OR {column} IN (SELECT value FROM json_each(?5))) AND {id} NOT IN ({})",
+            "{column} IS NOT NULL{stated} AND {id} NOT IN ({})",
             marked()
         );
         let from = format!(
