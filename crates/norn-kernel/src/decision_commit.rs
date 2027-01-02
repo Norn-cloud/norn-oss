@@ -62,6 +62,7 @@ pub struct TypeCatalog<'a> {
 #[derive(Debug, Default)]
 pub struct DefinitionWork {
     effective_model: OnceLock<Result<EffectiveModel, norn_checker::EffectiveViewRefused>>,
+    interface_holders: OnceLock<Result<BTreeMap<String, Vec<ObjectTypeName>>, InterfaceName>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -256,11 +257,12 @@ impl<'a> TypeCatalog<'a> {
     }
 
     #[must_use]
-    pub const fn with_stated_interfaces(
+    pub fn with_stated_interfaces(
         mut self,
         stated: &'a BTreeMap<String, BTreeSet<InterfaceName>>,
     ) -> Self {
         self.stated_interfaces = Some(stated);
+        self.work = Arc::default();
         self
     }
 

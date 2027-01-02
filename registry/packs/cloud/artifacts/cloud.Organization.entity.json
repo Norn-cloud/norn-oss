@@ -181,6 +181,302 @@
             "kind": "integer"
           }
         }
+      ],
+      "invariants": [
+        {
+          "id": "active_cells_within_quota",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "active_cells_within_quota",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "cloud.Organization",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "active_cells"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": 0,
+                      "kind": "int",
+                      "lo": 0
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ge",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 7,
+                    "op": {
+                      "cond": 2,
+                      "kind": "if",
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 6,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": false
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 6
+                      },
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "active_cells"
+                              }
+                            },
+                            "ty": {
+                              "hi": "9223372036854775807",
+                              "kind": "int",
+                              "lo": "-9223372036854775808"
+                            }
+                          },
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "max_cells"
+                              }
+                            },
+                            "ty": {
+                              "hi": "9223372036854775807",
+                              "kind": "int",
+                              "lo": "-9223372036854775808"
+                            }
+                          },
+                          {
+                            "id": 5,
+                            "op": {
+                              "fun": "le",
+                              "kind": "bin",
+                              "lhs": 3,
+                              "rhs": 4
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 5
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 7
+              }
+            }
+          },
+          "message": "No organization ever holds more active cells than its quota."
+        },
+        {
+          "id": "closed_org_has_no_active_cells",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "closed_org_has_no_active_cells",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "cloud.Organization",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "status"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "active",
+                        "closed",
+                        "suspended"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "enum",
+                        "value": "closed"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "closed"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "eq",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 7,
+                    "op": {
+                      "kind": "if",
+                      "cond": 2,
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "property": "active_cells"
+                              }
+                            },
+                            "ty": {
+                              "hi": "9223372036854775807",
+                              "kind": "int",
+                              "lo": "-9223372036854775808"
+                            }
+                          },
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "int",
+                                "value": 0
+                              }
+                            },
+                            "ty": {
+                              "hi": 0,
+                              "kind": "int",
+                              "lo": 0
+                            }
+                          },
+                          {
+                            "id": 5,
+                            "op": {
+                              "fun": "eq",
+                              "kind": "bin",
+                              "lhs": 3,
+                              "rhs": 4
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 5
+                      },
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 6,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": true
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 6
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 7
+              }
+            }
+          },
+          "message": "An organization's cells are drained and deleted before it closes."
+        }
       ]
     }
   },

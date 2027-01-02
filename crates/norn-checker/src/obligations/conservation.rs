@@ -8,11 +8,12 @@ use norn_ir::v2::core::{
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::row::RowComparison;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ArtifactEnvelope, ArtifactKind};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, ObjectTypeName};
 use serde_json::Value as Json;
 
 use super::conservation_core::{BalanceVerdict, EffectLeg, VerifiedBalance, verify_action_balance};
 use super::prove::Violation;
+use crate::inherited_rules::RuleContracts;
 use crate::v2_ext::{EXT, array, at, decode, law_flow, payload_json};
 use crate::{Diagnostic, DiagnosticCode, RemediationHint, Span};
 
@@ -686,7 +687,6 @@ fn collect_entity_metadata(
     all_parents: &mut BTreeMap<String, Vec<String>>,
     object_extends: &mut BTreeMap<String, String>,
     object_names: &mut BTreeSet<String>,
-    links_by_type: &mut BTreeMap<String, LinkList>,
 ) {
     let iface = at(payload, "/interface");
     if let Some(name) = at(iface, "/name").as_str() {
@@ -718,13 +718,6 @@ fn collect_entity_metadata(
         .filter_map(Json::as_str)
     {
         entry.push(imp.to_owned());
-    }
-    let type_links = links_by_type.entry(name.to_owned()).or_default();
-    for link in array(at(obj, "/links")) {
-        if let (Some(id), Some(target)) = (at(link, "/id").as_str(), at(link, "/target").as_str()) {
-            let inv = at(link, "/inverse").as_str().map(str::to_owned);
-            type_links.push((id.to_owned(), target.to_owned(), inv));
-        }
     }
 }
 
@@ -829,9 +822,16 @@ fn build_assembly<'a>(
                 &mut all_parents,
                 &mut object_extends,
                 &mut object_names,
-                &mut links_by_type,
             );
         }
+    }
+    let contracts = RuleContracts::readable(items.iter().map(|(artifact, _)| *artifact));
+    for name in &object_names {
+        let roles = contracts
+            .roles_of(&ObjectTypeName(name.clone()))
+            .into_iter();
+        let links = roles.map(|(_, role)| (role.id, role.target, role.inverse));
+        links_by_type.insert(name.clone(), links.collect());
     }
 
     let mut event_types = BTreeSet::new();

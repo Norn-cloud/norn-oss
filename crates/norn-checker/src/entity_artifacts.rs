@@ -447,12 +447,14 @@ pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Di
                 || diagnostic.code.as_str() == "consistency.normative.conflict"
                 || diagnostic.code.as_str() == "labels.lint.missing_label"
                 || diagnostic.code.as_str() == crate::v2_ext::codes::DEFINITION_UNREADABLE
+                || diagnostic.code.as_str() == crate::v2_ext::codes::LINK_NOT_SET
                 || matches!(
                     diagnostic.code.as_str(),
                     crate::object_types::codes::MISSING_INTERFACE_PROPERTY
                         | crate::object_types::codes::INTERFACE_PROPERTY_TYPE_MISMATCH
                         | crate::object_types::codes::INTERFACE_PROPERTY_WIDENS_NULLABILITY
                 )
+                || crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.code.as_str())
                 || STATE_FINDINGS.contains(&diagnostic.code.as_str())
                 || diagnostic.witness.is_some())
             .then(|| diagnostic.message.clone()),

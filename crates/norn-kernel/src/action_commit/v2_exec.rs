@@ -6,11 +6,13 @@ use norn_core::{CoreEnv, Date, Value};
 use norn_ir::Keyed as _;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::ReadSource;
-use norn_ir::v2::label::LabelSet;
+use norn_ir::v2::idx::{Idx, ValueId};
+use norn_ir::v2::label::{ImplicitRead, LabelSet};
 use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
 
 use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactWrite, JsonObject,
+    LinkReadExpectation,
 };
 use crate::commit::{CanonicalKey, CommitModel, KeyScope};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
@@ -718,12 +720,15 @@ where
     );
     let links = shape(raw, &bound, catalog, policy)?;
     let flow = (&action_writes, &links);
+    let row_owners = owned::parents(raw);
     let governed: Vec<_> = bound
         .iter()
         .filter(|row| {
+            let name = row.name.as_str();
             writes_fact(row)
-                || BTreeSet::contains(&link_sources, row.name.as_str())
-                || kernel_effects.governed_bindings.contains(row.name.as_str())
+                || BTreeSet::contains(&link_sources, name)
+                || BTreeSet::contains(&row_owners, name)
+                || kernel_effects.governed_bindings.contains(name)
         })
         .collect();
     let (governing, framed, mut compared) = produced.governing_paths(catalog, &governed, flow)?;
@@ -735,22 +740,20 @@ where
         writes.iter().chain(guards).chain(admitted_clauses.rules())
     };
     let extra_paths = admitted_clauses.snapshot_paths(&decl.slice, &bound);
-    view.snapshot(
-        catalog,
+    let asked = || {
         rules()
             .flat_map(|rule| rule.reads.keys())
             .chain(extra_paths.iter())
-            .chain(allocations.iter().flat_map(|a| a.scope_paths.iter())),
-        &mut snapshot,
-    )?;
-    produced.snapshot(
-        catalog,
-        governing
-            .iter()
-            .filter(|p| p.hops.is_empty() || link_sources.is_empty())
-            .chain(&compared),
-        &mut snapshot,
-    )?;
+            .chain(allocations.iter().flat_map(|a| a.scope_paths.iter()))
+    };
+    view.snapshot(catalog, asked(), &mut snapshot)?;
+    let judged = || {
+        let paths = governing.iter();
+        paths.filter(|path| path.hops.is_empty() || link_sources.is_empty())
+    };
+    produced.snapshot(catalog, judged().chain(&compared), &mut snapshot)?;
+    let kept = asked().flat_map(rules::write_laws::passed).collect();
+    produced.name_reached(judged(), &kept, &mut snapshot)?;
     for row in bound.iter().filter(|row| row.state.exists()) {
         snapshot.0.insert(
             liveness_path(&row.name),
@@ -866,6 +869,75 @@ where
         &constrained,
     )?;
     owned.summarize((catalog, policy), &mut summaries.main, &mut sinks, labels)?;
+    let rows = owned.others().into_iter().map(|row| &row.key.object_type);
+    let whole: BTreeSet<_> = rows.collect();
+    let touched = governed.iter().map(|row| &row.key.object_type);
+    let touched = touched.chain(owned.replaced());
+    let listed = policy.lists_touched(labels, touched.chain(whole.iter().copied()))?;
+    let stored = |name: &str| {
+        let mut rows = bound.iter().filter(|row| row.state.exists());
+        rows.find(|row| row.name == name)
+            .map(|row| &row.key.object_type)
+    };
+    let implied = link_writes
+        .iter()
+        .map(|link| (&link.key.source.object_type, link.key.link.as_str()));
+    let by_kernel = bound
+        .iter()
+        .filter(|row| kernel_effects.governed_bindings.contains(row.name.as_str()))
+        .flat_map(|row| {
+            let held = &row.key.object_type;
+            agg_rev::kernel_links(catalog, held).map(move |link| (held, link))
+        });
+    let touched = rules::far_laws::Touched {
+        whole,
+        fields: action_writes
+            .keys()
+            .filter_map(|(binding, field)| Some((stored(binding)?, field.as_str())))
+            .collect(),
+        links: admitted_clauses
+            .linked()
+            .filter_map(|(binding, link)| Some((stored(binding)?, link)))
+            .chain(implied)
+            .chain(by_kernel)
+            .chain(owned.lists.iter().map(|(held, list)| (held, list.as_str())))
+            .collect(),
+    };
+    let started = bound.iter().chain(&owned.rows);
+    let started: BTreeMap<_, _> = started
+        .map(|row| (row.name.as_str(), &row.key.object_type))
+        .collect();
+    for path in &governing {
+        let from = started.get(path.alias.as_str());
+        let reached = from.and_then(|from| policy.stages(from, &path.hops));
+        gate.consults(reached.iter().flatten().flatten())?;
+    }
+    let of_owners = governing
+        .iter()
+        .filter(|path| BTreeSet::contains(&row_owners, path.alias.as_str()));
+    for path in of_owners.chain(&owned.through) {
+        let from = started.get(path.alias.as_str());
+        let Some((label, types)) = from.and_then(|from| policy.reachable(labels, from, path))
+        else {
+            continue;
+        };
+        gate.consults(&types)?;
+        let guard = ValueId::from_raw(0);
+        let read = ImplicitRead { guard, label };
+        summaries.main.implicit_reads.push(read);
+    }
+    let far = policy.far_laws_touched(labels, &touched);
+    for (label, types) in listed.into_iter().chain(far) {
+        if outcome_label.is_some() {
+            return Err(unwired(
+                "a confidential outcome can't be decided by a law over linked records",
+            ));
+        }
+        gate.consults(types)?;
+        let guard = ValueId::from_raw(0);
+        let read = ImplicitRead { guard, label };
+        summaries.main.implicit_reads.push(read);
+    }
     let kernel_targets = agg_rev::summarize_kernel_writes(
         &kernel_effects,
         policy,
@@ -1184,7 +1256,29 @@ where
             after.post_link_reads(catalog, read, &mut snapshot, &mut summaries.main)?;
             plan(&[], &snapshot, &summaries.main)?;
         }
-        let mut laws = after.laws(&bound, &framed, now_ms)?;
+        if !owned.through.is_empty() {
+            let read = (owned.rows.as_slice(), owned.through.as_slice());
+            after.post_link_reads(catalog, read, &mut snapshot, &mut summaries.main)?;
+            plan(&[], &snapshot, &summaries.main)?;
+        }
+        let sink = (&mut snapshot, &mut summaries.main);
+        let lists = after.read_lists(catalog, &deleted, sink)?;
+        if !lists.is_empty() {
+            if outcome_label.is_some() {
+                return Err(unwired(
+                    "a confidential outcome can't be decided by a law over linked records",
+                ));
+            }
+            plan(&[], &snapshot, &summaries.main)?;
+        }
+        let (listed, edges) = after.list_laws(lists, now_ms)?;
+        let others = owned.others();
+        let judged = bound.iter().filter(|row| {
+            governed.iter().any(|held| held.name == row.name)
+                || !others.iter().any(|other| other.key == row.key)
+        });
+        let mut laws = after.laws(judged, &framed, now_ms)?;
+        laws.extend(listed);
         laws.extend(after.laws(&owned.rows, &rules::Framed::new(), now_ms)?);
         let admitted = plan(&laws, &snapshot, &summaries.main)?;
         for (key, values) in &after.pending {
@@ -1210,11 +1304,11 @@ where
             fact_writes,
             events,
             staged,
-            predicate_reads,
+            (predicate_reads, edges),
             admitted,
         ))
     })();
-    let (accepted, mut fact_writes, mut events, staged, predicate_reads, mut admitted) =
+    let (accepted, mut fact_writes, mut events, staged, (predicate_reads, edges), mut admitted) =
         match staged_turn {
             Ok(ready) => ready,
             Err(error) => {
@@ -1257,15 +1351,25 @@ where
     commit.events = events.into_iter().map(H::Event::from).collect();
     commit.writes = fact_writes;
     commit.links = link_writes;
-    lineage::fence(&mut commit, &snapshot, &bound, &log);
-    let mut held: BTreeSet<FactKey> = commit
-        .writes
-        .iter()
-        .map(|write| write.key.clone())
+    lineage::fence(&mut commit, commit_model, &snapshot, &bound, &log);
+    let id = |read: &LinkReadExpectation| {
+        let source = commit_model.canonical_key(&read.source);
+        (source, read.link.clone(), read.held_by.clone())
+    };
+    let mut known: BTreeSet<_> = commit.link_reads.iter().map(id).collect();
+    for edge in edges {
+        if known.insert(id(&edge)) {
+            commit.link_reads.push(edge);
+        }
+    }
+    let written_now = commit.writes.iter().map(|write| &write.key);
+    let reads = commit.reads.iter().map(|read| &read.key);
+    let mut held: BTreeSet<CanonicalKey> = written_now
+        .chain(reads)
+        .map(|key| commit_model.canonical_key(key))
         .collect();
-    held.extend(commit.reads.iter().map(|read| read.key.clone()));
     for read in staged.reads.into_iter().chain(skipped_reads) {
-        if held.insert(read.key.clone()) {
+        if held.insert(commit_model.canonical_key(&read.key)) {
             commit.reads.push(read);
         }
     }

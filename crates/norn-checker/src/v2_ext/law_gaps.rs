@@ -4,7 +4,9 @@ use norn_core::Abs;
 use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ObjectTypeName, SliceDeclaration};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, EntityRoot, LinkId, ObjectTypeName, SliceDeclaration,
+};
 use serde_json::{Value, json};
 
 use crate::obligations::prove::{
@@ -630,7 +632,9 @@ fn collect_linked_laws(
         }
     }
 
-    let target_fn = |owner: &str, hop: &str| resolve_link_hop(&links, ancestors, owner, hop);
+    let target = |owner: &ObjectTypeName, hop: &LinkId| {
+        resolve_link_hop(&links, ancestors, owner.as_str(), hop.as_str()).map(ObjectTypeName)
+    };
     let mut linked_targets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut has_unresolved = false;
 
@@ -640,15 +644,18 @@ fn collect_linked_laws(
                 has_unresolved = true;
                 continue;
             };
-            for (path, resolved) in law_flow::linked_reads(&payload.program, owner, &target_fn) {
-                match resolved {
-                    Some(target_ty) => {
-                        linked_targets
-                            .entry(target_ty)
-                            .or_default()
-                            .insert(path.property.0);
-                    }
-                    None => has_unresolved = true,
+            let owner = ObjectTypeName(owner.clone());
+            let reads = law_flow::linked_reads(&payload.program, &owner, &world.types, &target);
+            for (path, reached) in reads {
+                let Some(stages) = reached else {
+                    has_unresolved = true;
+                    continue;
+                };
+                for kind in stages.into_iter().last().into_iter().flatten() {
+                    linked_targets
+                        .entry(kind.0)
+                        .or_default()
+                        .insert(path.property.0.clone());
                 }
             }
         }
@@ -2392,18 +2399,8 @@ mod tests {
                 );
                 artifacts.push(standalone);
                 let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
-                assert_eq!(report["status"], "complete", "{report}");
-                let drop_row = report["mutants"]
-                    .as_array()
-                    .and_then(|rows| rows.iter().find(|r| r["kind"] == "drop_precondition"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                assert_ne!(
-                    drop_row["reason"], "no_law_reads_written_field",
-                    "{drop_row}"
-                );
-                assert_eq!(drop_row["outcome"], "unknown", "{drop_row}");
-                assert_eq!(drop_row["reason"], "standalone_law_not_enforced");
+                assert_eq!(report["status"], "baseline_unadmitted", "{report}");
+                assert_eq!(report["mutants"], json!([]), "{report}");
             }
         });
     }
@@ -2793,6 +2790,18 @@ mod tests {
                 },
             );
             let report = law_gaps(&artifacts, &[], DEFAULT_LAW_GAPS_LIMIT);
+            if !test_subtype {
+                let errors = base_diags.iter().filter(|finding| finding.is_error());
+                let errors: Vec<_> = errors.map(|finding| finding.code.as_str()).collect();
+                assert_eq!(
+                    errors,
+                    [super::super::codes::LAW_NOT_APPLIED],
+                    "{base_diags:?}"
+                );
+                assert_eq!(report["status"], "baseline_unadmitted", "{report}");
+                assert_eq!(report["mutants"], json!([]), "{report}");
+                return;
+            }
             assert_eq!(
                 report["status"], "complete",
                 "subtype={test_subtype} report={report} diags={base_diags:?}"

@@ -260,6 +260,73 @@
           ],
           "tests": "suites::change_rules::",
           "source": "crates/norn-cell/tests/change_rules.rs"
+        },
+        "link_limits": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--test",
+            "suites"
+          ],
+          "tests": "link_limits::",
+          "source": "crates/norn-cell/tests/link_limits.rs"
+        },
+        "linked_laws": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::linked_laws::",
+          "source": "crates/norn-cell/tests/linked_laws.rs"
+        },
+        "interface_links": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "interface_links::",
+          "source": "crates/norn-checker/tests/interface_links.rs"
+        },
+        "required_links": {
+          "cargo": [
+            "-p",
+            "norn-kernel",
+            "--lib"
+          ],
+          "tests": "commit::required_link_tests::",
+          "source": "crates/norn-kernel/src/commit/required_link_tests.rs"
+        },
+        "created_links": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "created_links::",
+          "source": "crates/norn-checker/tests/created_links.rs"
+        },
+        "list_laws": {
+          "cargo": [
+            "-p",
+            "norn-cell",
+            "--lib"
+          ],
+          "tests": "suites::list_laws::",
+          "source": "crates/norn-cell/tests/list_laws.rs"
+        },
+        "standing_laws": {
+          "cargo": [
+            "-p",
+            "norn-checker",
+            "--test",
+            "suites"
+          ],
+          "tests": "standing_laws::",
+          "source": "crates/norn-checker/tests/standing_laws.rs"
         }
       },
       "faults": {
@@ -2041,6 +2108,342 @@
               "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
               "before": "                change::check_relinked(catalog, row)?;",
               "after": "                change::check_relinked(catalog, row).or_else(|error| if row.name.is_empty() { Err(error) } else { Ok(()) })?;"
+            }
+          ]
+        },
+        "interface-limit-covers-one-type": {
+          "suite": "link_limits",
+          "test": "a_limit_of_an_interface_covers_every_type_that_has_it",
+          "failure": "memo: Some(\"stock.Written\"), letter: None, draft: Some(\"stock.Written\")",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/mod.rs",
+              "before": "self.limit_sources(&mut limits, holders);",
+              "after": "self.limit_sources(&mut limits, holders.get(..1).unwrap_or_default());"
+            }
+          ]
+        },
+        "interface-limit-misses-a-subtype": {
+          "suite": "link_limits",
+          "test": "a_limit_of_an_interface_covers_every_type_that_has_it",
+          "failure": "invariant model is missing interface stock.Listed",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/decision_commit/object_index.rs",
+              "before": "if !above.iter().any(",
+              "after": "if def.extends.is_none() && !above.iter().any("
+            }
+          ]
+        },
+        "only-one-interface-limit-is-kept": {
+          "suite": "link_limits",
+          "test": "a_limit_of_an_interface_covers_every_type_that_has_it",
+          "failure": "memo: Some(\"stock.Written\"), letter: Some(\"stock.Signed\"), draft: Some(\"stock.Written\")",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/mod.rs",
+              "before": "for limited in &limits.one_source_of {",
+              "after": "for limited in limits.one_source_of.iter().take(1) {"
+            }
+          ]
+        },
+        "law-judges-a-removed-row": {
+          "suite": "linked_laws",
+          "test": "a_named_row_that_is_removed_or_replaced_does_not_tell_what_its_law_reads",
+          "failure": "false false None",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_exec.rs",
+              "before": "others.iter().any(|other| other.key == row.key)",
+              "after": "others.iter().any(|other| other.key == row.key && row.name.is_empty())"
+            }
+          ]
+        },
+        "parent-link-of-a-reversal-is-called-missing": {
+          "suite": "created_links",
+          "test": "a_reversal_gets_the_parent_link_that_the_engine_sets",
+          "failure": "Some(\"latest_first\") true false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/created_links.rs",
+              "before": "if !(given || ",
+              "after": "if !(given && link.is_empty() || "
+            }
+          ]
+        },
+        "interface-role-of-another-kind-is-accepted": {
+          "suite": "interface_links",
+          "test": "a_role_named_from_the_other_side_fits_the_link_it_stands_for",
+          "failure": "0 0 sample.Holder Some(Stated) false false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "leads_to(rules, role.source, asked.target)",
+              "after": "!role.source.is_empty()"
+            }
+          ]
+        },
+        "missing-interface-link-is-accepted": {
+          "suite": "interface_links",
+          "test": "a_link_stays_within_the_link_its_interface_asks_for",
+          "failure": "the type is judged: Direct None",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "if asked.ends.required && holder.form == \"objectType\" {",
+              "after": "if asked.ends.required && holder.form == \"interface\" {"
+            }
+          ]
+        },
+        "interface-link-to-many-is-accepted": {
+          "suite": "interface_links",
+          "test": "a_link_stays_within_the_link_its_interface_asks_for",
+          "failure": "the type is judged: Direct Some(Own) sample.Item sample.Item 1 0",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "asked.to_one && !self.to_one,",
+              "after": "asked.to_one && !self.to_one && asked.required,"
+            }
+          ]
+        },
+        "interface-target-needs-the-same-name": {
+          "suite": "interface_links",
+          "test": "a_link_stays_within_the_link_its_interface_asks_for",
+          "failure": "the type is judged: Direct Some(Own) sample.SubTag sample.Tag",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": ".any(|contract| contract.name.as_str() == asked)",
+              "after": ".any(|contract| contract.name.as_str() == target && target == asked)"
+            }
+          ]
+        },
+        "disjoint-interfaces-count-one-way": {
+          "suite": "interface_links",
+          "test": "nothing_has_two_disjoint_interfaces",
+          "failure": "both at once: 1 ",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "if contracts.contains_key(other) && told.insert((first, second)) {",
+              "after": "if *one > other && contracts.contains_key(other) && told.insert((first, second)) {"
+            }
+          ]
+        },
+        "a-known-flaw-blames-the-next-change": {
+          "suite": "interface_links",
+          "test": "a_change_answers_only_for_what_it_breaks",
+          "failure": "only what is new: 1 0",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "by_these(finding) || !before.contains(finding)",
+              "after": "by_these(finding) || before.is_empty() || !before.is_empty()"
+            }
+          ]
+        },
+        "interface-findings-are-merged": {
+          "suite": "interface_links",
+          "test": "a_change_answers_only_for_what_it_breaks",
+          "failure": "only what is new: 5 0",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/entity_artifacts.rs",
+              "before": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.code.as_str())",
+              "after": "|| crate::v2_ext::codes::INTERFACE_NOT_MET.contains(&diagnostic.message.as_str())"
+            }
+          ]
+        },
+        "required-link-unknown-counts-as-kept": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "TheType Changed None [\"x\"] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "let kept = view.has_link_target(source, link, removed);",
+              "after": "let kept = view.has_link_target(source, link, removed).map(|kept| kept.or(Some(true)));"
+            }
+          ]
+        },
+        "required-link-of-an-interface-is-missed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "AnInterface Created Some([]) [] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "let stated = own.chain(shared);",
+              "after": "let stated = own.chain(shared.take(0));"
+            }
+          ]
+        },
+        "required-link-counts-what-is-removed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "TheType Changed Some([\"x\"]) [\"x\"] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "Some(change) => &change.removed,",
+              "after": "Some(_) => &none,"
+            }
+          ]
+        },
+        "required-link-of-a-new-record-is-missed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "TheType Created Some([]) [] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "for held in created {",
+              "after": "for held in created.into_iter().take(0) {"
+            }
+          ]
+        },
+        "created-link-of-the-only-record-is-told": {
+          "suite": "created_links",
+          "test": "an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have",
+          "failure": "TheType Created ByTheOnlyShelf",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/created_links.rs",
+              "before": "&& (set || implied)",
+              "after": "&& (set || implied && name.is_empty())"
+            }
+          ]
+        },
+        "created-link-of-an-interface-is-missed": {
+          "suite": "created_links",
+          "test": "an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have",
+          "failure": "AnInterface Created Not",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/inherited_rules.rs",
+              "before": "asked.filter(|link| link.cardinality.required)",
+              "after": "asked.filter(|link| link.cardinality.required && link.id.as_str().is_empty())"
+            }
+          ]
+        },
+        "required-link-of-a-parent-is-missed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "ItsParent Created Some([]) [] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "let own = types.flat_map(|def| &def.links);",
+              "after": "let own = types.filter(|def| def.name == *object_type).flat_map(|def| &def.links);"
+            }
+          ]
+        },
+        "required-link-of-a-kept-record-is-missed": {
+          "suite": "required_links",
+          "test": "a_record_is_never_left_without_a_link_it_must_have",
+          "failure": "TheType Changed None [\"x\"] false",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/commit/required_links.rs",
+              "before": "|| gone.contains(&source)",
+              "after": "|| !gone.contains(&source)"
+            }
+          ]
+        },
+        "created-link-of-an-extension-is-missed": {
+          "suite": "created_links",
+          "test": "an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have",
+          "failure": "AnExtension Created Not",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/inherited_rules.rs",
+              "before": "[self.shapes.get(owner), self.added.get(owner)]",
+              "after": "[self.shapes.get(owner), self.added.get(owner).filter(|_| false)]"
+            }
+          ]
+        },
+        "created-link-in-owned-rows-is-told": {
+          "suite": "created_links",
+          "test": "an_action_is_told_when_it_creates_a_record_without_a_link_it_must_have",
+          "failure": "TheType Created AsOwnedRows",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/created_links.rs",
+              "before": ".chain(owned.iter()",
+              "after": ".chain(owned.iter().take(0)"
+            }
+          ]
+        },
+        "interface-role-from-an-interface-is-missed": {
+          "suite": "interface_links",
+          "test": "a_role_named_from_the_other_side_fits_the_link_it_stands_for",
+          "failure": "0 0 sample.Holder Some(ByInterface) false false",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/interface_links.rs",
+              "before": "for (_, role) in rules.roles_of(&name) {",
+              "after": "for (_, role) in rules.roles_of(&name).into_iter().take(0) {"
+            }
+          ]
+        },
+        "shared-list-law-skips-a-type": {
+          "suite": "standing_laws",
+          "test": "a_shared_law_applies_to_every_type_that_has_its_interface",
+          "failure": "at once: 1 Apart Nothing",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/list_laws.rs",
+              "before": "if law.unless_empty {\n                continue;",
+              "after": "if law.unless_empty || law.relations.is_empty() {\n                continue;"
+            }
+          ]
+        },
+        "shared-rule-skips-a-type": {
+          "suite": "standing_laws",
+          "test": "a_shared_law_applies_to_every_type_that_has_its_interface",
+          "failure": "at once: 0 Apart Nothing",
+          "edits": [
+            {
+              "path": "crates/norn-checker/src/v2_ext/standing_laws.rs",
+              "before": "own.chain(of_interface(payload))",
+              "after": "own.chain(of_interface(payload).take(0))"
+            }
+          ]
+        },
+        "changed-list-does-not-stop-the-save": {
+          "suite": "list_laws",
+          "test": "a_crate_that_arrives_before_the_save_ends_stops_it",
+          "failure": "true true Ok(())",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_list_laws.rs",
+              "before": "Ok((laws, reads.collect()))",
+              "after": "Ok((laws, reads.take(0).collect()))"
+            }
+          ]
+        },
+        "changed-list-member-is-not-judged": {
+          "suite": "list_laws",
+          "test": "a_save_keeps_the_law_over_every_list_it_changes",
+          "failure": "Note(2) Ok(())",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_list_laws.rs",
+              "before": "!differs(change, &law.member_fields)",
+              "after": "!differs(change, &BTreeSet::new())"
+            }
+          ]
+        },
+        "change-further-along-is-not-judged": {
+          "suite": "linked_laws",
+          "test": "a_change_far_along_a_law_is_checked_for_every_record_it_reaches",
+          "failure": "Write(2) [1] 1 Ok(())",
+          "edits": [
+            {
+              "path": "crates/norn-kernel/src/action_commit/v2_far_laws.rs",
+              "before": "in self.far_starts(turn, changes, read)? {",
+              "after": "in self.far_starts(turn, changes, read)?.into_iter().take(0) {"
             }
           ]
         }

@@ -581,8 +581,8 @@ where
     record.attribution.effect_kind = Some(CONFIDENTIAL_REFUSED_EFFECT.to_owned());
     record.transition = format!("refused:{refusal_code}");
     let mut commit = build_refusal_commit::<H>(ctx, &record);
-    lineage::fence(&mut commit, ctx.snapshot, ctx.bound, ctx.log);
     let commit_model = CommitModel::new(catalog);
+    lineage::fence(&mut commit, commit_model, ctx.snapshot, ctx.bound, ctx.log);
     let written_keys: BTreeSet<&FactKey> = commit.writes.iter().map(|w| &w.key).collect();
     let written_canonical: BTreeSet<CanonicalKey> = commit
         .writes

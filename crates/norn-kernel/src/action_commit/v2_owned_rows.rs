@@ -30,7 +30,7 @@ use super::super::v2_commit::V2Admitted;
 use super::super::v2_labels::occurrences;
 use super::bind::{Clearance, Gate, link_cleared};
 use super::change;
-use super::rules::{Snapshot, V2Policy, View, footprint, liveness_path};
+use super::rules::{Snapshot, V2Policy, View, liveness_path};
 use super::values::{decode, runtime};
 use super::{Bound, Refused, authorized, invalid, transitions, typed, unwired};
 
@@ -72,14 +72,29 @@ struct Decl {
     input: String,
 }
 
+pub(super) fn parents(raw: &JsonValue) -> BTreeSet<&str> {
+    fn part<'v>(held: &'v JsonValue, name: &str) -> Option<&'v JsonValue> {
+        held.as_object()?.get(name)
+    }
+    let declared = part(raw, "action").and_then(|action| part(action, "ownedRows"));
+    let declared = declared.and_then(JsonValue::as_array);
+    let declared = declared.into_iter().flatten();
+    declared
+        .filter_map(|rows| part(rows, "binding")?.as_str())
+        .collect()
+}
+
 pub(super) struct Owned {
     pub(super) rows: Vec<Bound>,
+    replaced: Vec<ObjectTypeName>,
     backlinks: Vec<LinkWrite>,
     posts: Vec<(JsonObject, Option<LinkWrite>)>,
     removed: Vec<(Bound, LinkWrite, bool)>,
     ordered: Vec<(String, PropertyId)>,
     implicit: Vec<LabelExpr>,
+    pub(super) through: Vec<ReadPath>,
     parents: BTreeSet<String>,
+    pub(super) lists: BTreeSet<(ObjectTypeName, String)>,
     staged: (Vec<FactWrite>, Vec<LinkWrite>),
 }
 
@@ -94,12 +109,15 @@ impl Owned {
         let ext: Ext = decode(raw.clone()).map_err(|e| unwired(&e))?;
         let mut owned = Self {
             rows: Vec::new(),
+            replaced: Vec::new(),
             backlinks: Vec::new(),
             posts: Vec::new(),
             removed: Vec::new(),
             ordered: Vec::new(),
             implicit: Vec::new(),
+            through: Vec::new(),
             parents: BTreeSet::new(),
+            lists: BTreeSet::new(),
             staged: (Vec::new(), Vec::new()),
         };
         let mut total_inputs = 0_usize;
@@ -119,6 +137,10 @@ impl Owned {
             if !sources.insert((parent.key.clone(), decl.collection.clone())) {
                 return Err(unwired(&format!("{} is replaced twice", decl.collection)));
             }
+            let list = (parent.key.object_type.clone(), decl.collection.clone());
+            owned.lists.insert(list);
+            let ends = [&parent.key.object_type, &decl.child_type];
+            owned.replaced.extend(ends.into_iter().cloned());
             let written = owned.collection(
                 (decl, row, parent),
                 (catalog, call),
@@ -176,7 +198,7 @@ impl Owned {
             };
             decoded.push(values);
         }
-        unguarded(view.policy, catalog, &decl.child_type)?;
+        protected(catalog, &decl.child_type)?;
         let live = self.linked(
             (decl, parent),
             (view, gate, clearance),
@@ -244,14 +266,20 @@ impl Owned {
             .read_link_targets(&child.key, id, MAX_ROWS, MAX_KEY_BYTES)
             .map_err(super::super::host_failure)?
             .ok_or_else(|| unwired("the host cannot read the row owner"))?;
-        let expected = match targets.as_slice() {
+        let leads_to_parent = |held: &LinkKey| {
+            let policy = view.policy;
+            policy.may_be_one(&held.source, &key.source)
+                && policy.may_be_one(&held.target, &key.target)
+        };
+        let (key, expected) = match targets.as_slice() {
             [] if !child.state.exists() => {
-                view.host
-                    .load_link(&key)
-                    .map_err(super::super::host_failure)?
-                    .version
+                let stored = view.host.load_link(&key);
+                let version = stored.map_err(super::super::host_failure)?.version;
+                (key, version)
             }
-            [target] if child.state.exists() && target.key == key => target.version,
+            [target] if child.state.exists() && leads_to_parent(&target.key) => {
+                (target.key.clone(), target.version)
+            }
             _ => return Err(detached(&child.key, decl)),
         };
         let path = ReadPath {
@@ -370,6 +398,11 @@ impl Owned {
                 ..path.clone()
             }));
         }
+        self.through = paths
+            .iter()
+            .filter(|path: &&ReadPath| !path.hops.is_empty())
+            .cloned()
+            .collect();
         for row in every.iter().filter(|row| row.state.exists()) {
             let rules = change::rules_of(catalog, &row.key.object_type)?;
             paths.extend(rules.lifecycles().map(|lifecycle| ReadPath {
@@ -379,11 +412,11 @@ impl Owned {
             }));
         }
         for row in self.rows.iter().filter(|row| row.state.exists()) {
-            let compared = child.linked_fields(&row.key.object_type)?.into_keys();
+            let compared = view.policy.linked_fields(&row.key.object_type).into_iter();
             paths.extend(compared.map(|property| ReadPath {
                 alias: row.name.clone(),
                 hops: Vec::new(),
-                property: PropertyId(property),
+                property: PropertyId(property.to_owned()),
             }));
         }
         let deleted = self.removed.iter().filter(|(.., cascade)| *cascade);
@@ -412,6 +445,7 @@ impl Owned {
             property: property.clone(),
         }));
         child.snapshot(catalog, paths.iter(), snapshot)?;
+        child.name_reached(self.through.iter(), &BTreeSet::new(), snapshot)?;
         let all = || labels.reading_label(view.policy.markings.iter().map(|marking| &marking.id));
         let mut implicit = Vec::new();
         for path in &paths {
@@ -548,6 +582,10 @@ impl Owned {
         Ok(())
     }
 
+    pub(super) fn replaced(&self) -> impl Iterator<Item = &ObjectTypeName> {
+        self.replaced.iter()
+    }
+
     pub(super) fn owns_rows(&self, binding: &str) -> bool {
         self.parents.contains(binding)
     }
@@ -613,40 +651,6 @@ fn declared<'c, X>(
             "owned row requires a unique cascading link to its parent",
         )),
     }
-}
-
-fn unguarded<X>(
-    policy: &V2Policy,
-    catalog: &TypeCatalog<'_>,
-    child: &ObjectTypeName,
-) -> Result<(), Refused<X>> {
-    protected(catalog, child)?;
-    let lineage = catalog.lineage(child);
-    let reads = |owner: &ObjectTypeName, path: &ReadPath| {
-        let start = (Some(owner), lineage.contains(owner));
-        let (_, reached) = path.hops.iter().fold(start, |(at, reached), hop| {
-            let next = at.and_then(|from| policy.links.get(&(from.clone(), hop.0.clone())));
-            (next, reached || next.is_none_or(|ty| lineage.contains(ty)))
-        });
-        reached
-    };
-    for (owner, payloads) in policy.laws.iter() {
-        for payload in payloads {
-            let program = &payload.program;
-            let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
-            footprint(&program.body, program, &mut paths, &mut ignored);
-            for path in paths.keys().filter(|path| !path.hops.is_empty()) {
-                if reads(owner, path) {
-                    return Err(unwired(&format!(
-                        "law {} reads a {} row through a link",
-                        payload.rule_id,
-                        child.as_str()
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn parent<'b, X>(bound: &'b [Bound], decl: &Decl) -> Result<&'b Bound, Refused<X>> {

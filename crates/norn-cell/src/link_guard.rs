@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::Keyed as _;
 use norn_ir::ObjectTypeName;
 use norn_kernel::{
-    CellCommit, CommitError, FactExpectation, FactKey, FactVersion, LinkKey, LinkState,
-    PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadExpectation,
+    CellCommit, CommitError, FactExpectation, FactKey, FactVersion, LinkKey, LinkReadTarget,
+    LinkState, PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadExpectation,
 };
 use norn_projections::ValueEncoding;
 use norn_projections::sqlite_ddl::{
@@ -17,9 +17,9 @@ use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::reactive::{DecodeBudget, ReactiveLimits};
-use crate::read::{HostReader, LinkRecord, decode_row, query_projected};
+use crate::read::{HostReader, LinkRecord, decode_row, query_projected, to_u64};
 use crate::store::LinkChange;
-use crate::system::LINK_CREATION;
+use crate::system::{LINK_CREATION, LINK_VERSIONS};
 
 pub(crate) fn link_state<S: SqlEngine>(
     reader: &HostReader<'_, S>,
@@ -257,12 +257,15 @@ pub(crate) fn has_link_target<S: SqlEngine>(
 fn sources_within<S: SqlEngine>(
     reader: &HostReader<'_, S>,
     held: &str,
-    limited: &str,
+    limited: &[&ObjectTypeName],
 ) -> Result<String, CellError> {
     let model = reader.model();
     let kinds: Vec<_> = model
         .object_types()
-        .filter(|def| model.is_a(def.name.as_str(), limited))
+        .filter(|def| {
+            let mut above = limited.iter();
+            above.any(|above| model.is_a(def.name.as_str(), above.as_str()))
+        })
         .map(|def| format!("'{}'", def.name.as_str().replace('\'', "''")))
         .collect();
     let records = model.table(reader.root_type(held)?)?;
@@ -280,7 +283,7 @@ fn sources_within<S: SqlEngine>(
 
 pub(crate) fn has_link_source<S: SqlEngine>(
     reader: &HostReader<'_, S>,
-    source_type: &ObjectTypeName,
+    source_types: &[ObjectTypeName],
     target: &FactKey,
     link: &str,
     excluded: &BTreeSet<FactKey>,
@@ -302,9 +305,14 @@ pub(crate) fn has_link_source<S: SqlEngine>(
     );
     let (fetch_sql, mut key_bytes) = (i64::try_from(fetch).unwrap_or(i64::MAX), 0_u64);
     for table in &reader.model().schema().link_tables {
-        let (held, limited) = (table.source.as_str(), source_type.as_str());
-        let whole = reader.model().is_a(held, limited);
-        if table.link.as_str() != link || !whole && !reader.model().is_a(limited, held) {
+        let (held, model) = (table.source.as_str(), reader.model());
+        let mut types = source_types.iter();
+        let whole = types.any(|limited| model.is_a(held, limited.as_str()));
+        let below = source_types.iter();
+        let below: Vec<_> = below
+            .filter(|limited| model.is_a(limited.as_str(), held))
+            .collect();
+        if table.link.as_str() != link || !whole && below.is_empty() {
             continue;
         }
         let (decl, _) = reader.model().link(table.source.as_str(), link)?;
@@ -314,7 +322,7 @@ pub(crate) fn has_link_source<S: SqlEngine>(
         let only = if whole {
             String::new()
         } else {
-            sources_within(reader, held, limited)?
+            sources_within(reader, held, &below)?
         };
         let rows = reader.conn.query(
             &format!(
@@ -354,6 +362,76 @@ pub(crate) fn has_link_source<S: SqlEngine>(
         }
     }
     Ok(Some(false))
+}
+
+pub(crate) fn link_sources<S: SqlEngine>(
+    reader: &HostReader<'_, S>,
+    target: &FactKey,
+    (holder, link): (&ObjectTypeName, &str),
+    (max_sources, max_key_bytes): (usize, u64),
+) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+    reader.check_live()?;
+    let named = target.object_type.as_str();
+    let Some((concrete, _, _)) = reader.root_row(MAIN_WORLD, named, &target.key)? else {
+        return Ok(Some(Vec::new()));
+    };
+    let root = reader.canonical_type(named);
+    let fetch = i64::try_from(max_sources.saturating_add(1)).unwrap_or(i64::MAX);
+    let (mut found, mut key_bytes) = (Vec::new(), 0_u64);
+    let mut tables = reader.model().schema().link_tables.iter();
+    let stored = tables.find(|table| table.link.as_str() == link && table.source == *holder);
+    let Some(table) = stored else {
+        return Ok(None);
+    };
+    let (decl, _) = reader.model().link(holder.as_str(), link)?;
+    let can_be_linked = crate::review_subjects::model_is_a(
+        reader.model().chain(&concrete)?,
+        &reader.model().interface_aliases(&concrete),
+        decl.target.as_str(),
+    );
+    if !can_be_linked {
+        return Ok(Some(found));
+    }
+    let source = quote_identifier(SOURCE_COLUMN);
+    let (world, end) = (
+        quote_identifier(WORLD_COLUMN),
+        quote_identifier(TARGET_COLUMN),
+    );
+    let rows = reader.conn.query(
+        &format!(
+            "SELECT l.{source}, v.\"version\", v.\"target_type\" FROM {held} AS l INDEXED BY {index} LEFT JOIN \"{LINK_VERSIONS}\" AS v ON v.\"world\"=l.{world} AND v.\"link_table\"=?4 AND v.\"source\"=l.{source} AND v.\"target\"=l.{end} WHERE l.{world}=?1 AND l.{end}=?2 LIMIT ?3",
+            held = quote_identifier(&table.table),
+            index = quote_identifier(&format!("{}/target", table.table)),
+        ),
+        params![MAIN_WORLD, target.key, fetch, table.table],
+    )?;
+    if rows.len() > max_sources {
+        return Ok(None);
+    }
+    for values in rows {
+        let row = SqlRow(values);
+        let key: String = row.get(0)?;
+        let (version, kind): (Option<i64>, Option<String>) = (row.get(1)?, row.get(2)?);
+        key_bytes = key_bytes.saturating_add(u64::try_from(key.len()).unwrap_or(u64::MAX));
+        let (Some(version), Some(kind)) = (version, kind) else {
+            return Ok(None);
+        };
+        if key_bytes > max_key_bytes {
+            return Ok(None);
+        }
+        if reader.canonical_type(&kind) == root {
+            found.push(LinkReadTarget {
+                key: LinkKey::new(
+                    FactKey::new(holder.as_str(), key),
+                    link,
+                    FactKey::new(kind, target.key.clone()),
+                ),
+                version: FactVersion(to_u64(version, "link version")?),
+            });
+        }
+    }
+    found.sort_by(|left, right| left.key.source.cmp(&right.key.source));
+    Ok(Some(found))
 }
 
 pub(crate) fn extend_predicate_marking_reads(

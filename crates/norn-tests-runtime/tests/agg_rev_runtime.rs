@@ -562,3 +562,97 @@ fn derived_aggregates_and_latest_first_reversals_execute_and_guard_migrations() 
         assert!(res.is_ok(), "{res:?}");
     });
 }
+
+fn posts_stay_within_the_law_of_their_bucket(small: bool) -> Result<(), String> {
+    let source = LEDGER_V1
+        .replacen(
+            "export const Posting",
+            r#"export const Small = Norn.object(app, {
+  name: "Small",
+  extends: Bucket,
+  implements: ["core.Document"],
+  properties: {},
+})
+export const Posting"#,
+            1,
+        )
+        .replacen(
+            "  implements: [\"core.Document\"],\n",
+            "  implements: [\"core.Document\"],\n  invariants: { one_posting: (row) => row.active_count <= 1 },\n",
+            1,
+        )
+        .replacen(
+            "export const post =",
+            r#"export const open_small = Norn.action(app, {
+  id: "open_small",
+  produces: { bucket: Small },
+  input: { currency: T.enum(["USD", "EUR"]) },
+  decide: (ctx) => ({
+    write: { bucket: { currency: ctx.input.currency } },
+  }),
+})
+export const post ="#,
+            1,
+        )
+        .replacen("[open_bucket,", "[open_bucket, open_small,", 1);
+    let (docs, _) = map_err(compile_and_check(&source))?;
+    let (model, artifacts, install) = map_err(installable(docs))?;
+    let policy = map_err(V2Policy::from_artifacts(&artifacts))?;
+    let dir = map_err(tempfile::tempdir())?;
+    let mut cell = map_err(Cell::open(
+        &dir.path().join("cell.db"),
+        model.clone(),
+        StoreOptions::default(),
+        "example/dev",
+        |_| RuntimeObject::new(),
+    ))?;
+    map_err(cell.install_definitions(model.clone(), install, Some(0)))?;
+    cell.advance_to(LogicalTime::from_millis(100));
+    let auth = OpenPolicy {
+        policy,
+        reveal: BTreeSet::new(),
+    };
+    let mut h = Harness {
+        cell,
+        model,
+        auth,
+        artifacts,
+    };
+    let (open, kind) = if small {
+        ("vault.open_small.action", "vault.Small")
+    } else {
+        ("vault.open_bucket.action", "vault.Bucket")
+    };
+    let opened = h.run_action(
+        open,
+        "open",
+        &ids(&[("bucket", "b1")]),
+        &json!({ "currency": "USD" }),
+    )?;
+    assert!(opened.is_ok(), "{small} {opened:?}");
+    for (event, fits) in [("e1", !small), ("e2", false)] {
+        let posted = h.run_action(
+            "vault.post.action",
+            event,
+            &ids(&[("bucket", "b1"), ("posting", event)]),
+            &json!({ "amount": "1.00" }),
+        )?;
+        assert_eq!(posted.is_ok(), fits, "small {small} {event} {posted:?}");
+        let held = map_err(h.cell.load(&FactKey::new(kind, "b1")))?;
+        let held = some(held.values, "bucket")?;
+        assert_eq!(
+            held.get("active_count"),
+            Some(&RuntimeValue::from(i64::from(!small))),
+            "small {small} {event}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_total_the_kernel_keeps_is_held_to_the_law_of_its_record() {
+    check_property([false, true], |small| {
+        let found = posts_stay_within_the_law_of_their_bucket(small);
+        assert!(found.is_ok(), "{small} {found:?}");
+    });
+}

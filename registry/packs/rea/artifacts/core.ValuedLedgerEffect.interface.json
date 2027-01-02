@@ -35,11 +35,85 @@
           },
           "description": "The valued economic event this ledger effect belongs to.",
           "id": "event",
+          "inverse": "effects",
           "target": "core.ValuedEvent"
         }
       ],
       "name": "core.ValuedLedgerEffect",
-      "role": "happening"
+      "role": "happening",
+      "invariants": [
+        {
+          "id": "currency_matches_event",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "currency_matches_event",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "core.ValuedLedgerEffect",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "currency"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "event"
+                        ],
+                        "property": "valuation_currency"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "eq",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              }
+            }
+          },
+          "message": "Every ledger leg of a valued economic event must use the event's declared valuation_currency so mixed currencies are never netted (core.law.value_conservation)."
+        }
+      ]
     }
   },
   "provenance": {

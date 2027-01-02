@@ -38,6 +38,12 @@ mod ledger_export;
 #[cfg(feature = "native")]
 #[path = "../tests/link_fields.rs"]
 mod link_fields;
+#[cfg(feature = "native")]
+#[path = "../tests/linked_laws.rs"]
+mod linked_laws;
+#[cfg(feature = "native")]
+#[path = "../tests/list_laws.rs"]
+mod list_laws;
 #[path = "../tests/marked_links.rs"]
 mod marked_links;
 #[path = "../tests/markings.rs"]

@@ -481,6 +481,34 @@ fn a_scoped_action_is_refused_locally_by_name() -> Res {
 }
 
 #[test]
+fn an_action_that_leaves_out_a_link_is_left_to_the_server() -> Res {
+    let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let plain = Definitions::from_json(&definitions)?;
+    let reconcile = "treasury.reconcile_count";
+    let runs = plain.actions.get(reconcile);
+    let runs = runs.map(|action| plain.unsupported_wasm_clause(action));
+    assert_eq!(runs, Some(None));
+    let named = [reconcile, "treasury.begin_count", "treasury.another"];
+    norn_testkit::finite::check_oracle(named, |named| {
+        let mut bundle: Value = from_str(&definitions)?;
+        bundle["authoring"]["definitions"]
+            .as_array_mut()
+            .ok_or("definitions")?
+            .push(json!({"kind": wasm::CHANGE_RULES,
+                "payload": {"objectTypes": [], "needsLink": [named]}}));
+        let defs = Definitions::from_json(&bundle.to_string())?;
+        for (id, action) in &plain.actions {
+            let before = plain.unsupported_wasm_clause(action);
+            let held = defs.actions.get(id).ok_or("action")?;
+            let after = defs.unsupported_wasm_clause(held);
+            let expected = before.or_else(|| (id == named).then_some(wasm::CHANGE_RULES));
+            assert_eq!(after, expected, "{named} {id}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn saved_counts_defer_only_the_bound_action_to_the_server() -> Res {
     let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
     let mut bundle: Value = from_str(&definitions)?;

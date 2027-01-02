@@ -49,7 +49,170 @@
         }
       ],
       "name": "core.BalancedConversion",
-      "role": "happening"
+      "role": "happening",
+      "invariants": [
+        {
+          "id": "inputs_and_outputs",
+          "classification": "integrity",
+          "rule": {
+            "ruleId": "inputs_and_outputs",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {
+              "kind": "bool"
+            },
+            "slice": [
+              {
+                "name": "self",
+                "objectType": "core.BalancedConversion",
+                "key": "triggerObject"
+              }
+            ],
+            "program": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "hops": [
+                          "input_event"
+                        ],
+                        "property": "action"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "consume",
+                        "produce",
+                        "transfer_custody",
+                        "transfer_ownership"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "enum",
+                        "value": "consume"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "consume"
+                      ]
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "eq",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 7,
+                    "op": {
+                      "cond": 2,
+                      "kind": "if",
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 6,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "bool",
+                                "value": false
+                              }
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 6
+                      },
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "self",
+                                "hops": [
+                                  "output_event"
+                                ],
+                                "property": "action"
+                              }
+                            },
+                            "ty": {
+                              "kind": "enum",
+                              "values": [
+                                "consume",
+                                "produce",
+                                "transfer_custody",
+                                "transfer_ownership"
+                              ]
+                            }
+                          },
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "enum",
+                                "value": "produce"
+                              }
+                            },
+                            "ty": {
+                              "kind": "enum",
+                              "values": [
+                                "produce"
+                              ]
+                            }
+                          },
+                          {
+                            "id": 5,
+                            "op": {
+                              "fun": "eq",
+                              "kind": "bin",
+                              "lhs": 3,
+                              "rhs": 4
+                            },
+                            "ty": {
+                              "kind": "bool"
+                            }
+                          }
+                        ],
+                        "result": 5
+                      }
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 7
+              }
+            }
+          },
+          "message": "REA conversion coupling (#1237, #90): a conversion must pair at least one consume event with at least one produce event."
+        }
+      ]
     }
   },
   "provenance": {
