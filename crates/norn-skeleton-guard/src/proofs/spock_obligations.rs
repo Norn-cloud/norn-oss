@@ -842,6 +842,7 @@ mod tests {
                 "spock:prove:quantity-ledger",
                 "spock:prove:reconciliation",
                 "spock:prove:reversal-chain",
+                "spock:prove:reversal-race",
                 "spock:prove:search-deletions",
                 "spock:prove:tallies",
                 "spock:prove:timers",
@@ -922,6 +923,11 @@ mod tests {
                 "spock:prove:reversal-chain",
                 "verification/kernel-v2/models/reversal-chain.spock",
                 "reversal_chain",
+            ),
+            (
+                "spock:prove:reversal-race",
+                "verification/kernel-v2/models/reversal-race.spock",
+                "reversal_race",
             ),
             (
                 "spock:prove:tallies",

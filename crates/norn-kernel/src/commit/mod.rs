@@ -4,6 +4,8 @@ pub(crate) mod aggregate_guard;
 mod canonical_key;
 mod change_core;
 mod change_rules;
+#[cfg(test)]
+mod closed_record_tests;
 pub(crate) mod immutable;
 #[cfg(test)]
 mod link_limit_tests;
@@ -17,6 +19,7 @@ mod required_link_tests;
 mod required_links;
 pub(crate) mod reversal_core;
 pub(crate) mod reversal_guard;
+mod row_owners;
 
 pub use canonical_key::{CanonicalKey, KeyScope};
 pub use change_rules::{ChangeRules, ChangeRulesUnavailable};

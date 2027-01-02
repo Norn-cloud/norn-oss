@@ -7,6 +7,7 @@ use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
 use crate::cell_host::{
     CellCommit, CommitError, FactKey, FactMutation, FactVersion, FactWrite, LinkMutation,
 };
+use crate::commit::row_owners::owners_of_changed_rows;
 use crate::commit::{CanonicalKey, CommitModel, CommitView, reversal_core};
 
 #[derive(Debug)]
@@ -268,6 +269,19 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
         }
     }
 
+    let changed_owners = owners_of_changed_rows(commit, model, view)?;
+    for (owner, key) in &changed_owners {
+        let held = view
+            .concrete(owner.as_fact_key())
+            .map_err(CommitError::Host)?
+            .unwrap_or_else(|| key.object_type.clone());
+        if !model.catalog.reversals_for_event(&held).is_empty() {
+            touched_events
+                .entry(owner.clone())
+                .or_insert_with(|| key.clone());
+        }
+    }
+
     let mut event_ops = Vec::new();
     for (event_canon, event_key) in touched_events {
         let event_fk = event_canon.as_fact_key();
@@ -291,15 +305,20 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
             None => (existed_before, pre_type.clone()),
         };
 
-        let pre_row = if existed_before {
-            Some(
-                view.object_values(event_fk)
-                    .map_err(CommitError::Host)?
-                    .ok_or_else(|| CommitError::ReversalViolation {
-                        key: event_key.clone(),
-                        reason: "cannot read pre-state event values".to_owned(),
-                    })?,
-            )
+        let pre_row = if let Some(held) = &pre_type {
+            let stored = view
+                .object_values(event_fk)
+                .map_err(CommitError::Host)?
+                .ok_or_else(|| CommitError::ReversalViolation {
+                    key: event_key.clone(),
+                    reason: "cannot read pre-state event values".to_owned(),
+                })?;
+            let normal = model.catalog.normalized_object_values(held, &stored);
+            let (normal, _) = normal.map_err(|error| CommitError::EffectiveValues {
+                key: event_key.clone(),
+                reason: error.to_string(),
+            })?;
+            Some(normal)
         } else {
             None
         };
@@ -510,8 +529,10 @@ pub(crate) fn check<'tx, E, C, T, V: CommitView + ?Sized>(
                                 }))
                             && (!adds.is_empty() || !removes.is_empty())
                     });
-            let payload_changed =
-                property_changed || outgoing_link_changed || reversal_link_rewritten;
+            let payload_changed = property_changed
+                || outgoing_link_changed
+                || reversal_link_rewritten
+                || changed_owners.contains_key(&event_canon);
 
             event_ops.push(reversal_core::EventReversalOp {
                 event_id,

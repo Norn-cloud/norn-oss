@@ -110,6 +110,15 @@
     },
     "specification_sha256": "95c0023a4cd020abbdfee4bf52ef7c10e3dc425a458644e256de5b4a8f6a4fc4"
   },
+  "spock:prove:reversal-race": {
+    "model": "reversal_race",
+    "obligation_statements": {
+      "State::drafts_match": "aadea92c684798a54de467270f8ce64e4926afdc8c3df11d5d24b670d8b80c45",
+      "State::reversed_once": "14d3c1d4e9cf9721c4cf7b27431cc5809afd8dc30a5fa5d885586d41fb64f874",
+      "State::undoes_what_is_saved": "649f8b6c6731e22e9904fcffad20a0474f074c81fec120022525d70d37ae2799"
+    },
+    "specification_sha256": "08ba61a1dde0de28c91358fef6114f52dce42eb417666cb662c3dfbf9cabb1ba"
+  },
   "spock:prove:search-deletions": {
     "model": "search_deletions",
     "obligation_statements": {

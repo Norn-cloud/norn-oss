@@ -17,6 +17,7 @@ use norn_ir::{
 };
 use serde_json::Value;
 
+use super::reversal_states::States;
 use super::{EXT, SLOT, array, at, codes, payload_json};
 use crate::Diagnostic;
 
@@ -1245,6 +1246,42 @@ impl<'a> CheckIndex<'a> {
         }
     }
 
+    fn check_reversal_states(
+        &self,
+        declared: &[(&'a ArtifactEnvelope, Value)],
+        candidate_start: usize,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if self.all_revs.is_empty() {
+            return;
+        }
+        let states = States::of(declared);
+        let changes_shared = |(_, payload): &&(&'a ArtifactEnvelope, Value)| {
+            ["/interface", "/objectTypeExtension"]
+                .iter()
+                .any(|part| payload.pointer(part).is_some())
+        };
+        let shared = declared.get(candidate_start..).unwrap_or_default().iter();
+        let shared = shared.filter(changes_shared).map(|(held, _)| *held).next();
+        for (artifact, spec) in &self.all_revs {
+            let is_new = self.candidate_objects.contains(&spec.event);
+            let chain = spec.chain.iter().map(|chain| &chain.parent);
+            let tops = [&spec.event].into_iter().chain(chain);
+            let types: BTreeSet<ObjectTypeName> = tops
+                .flat_map(|top| descendants(top, &self.objects))
+                .collect();
+            for name in &types {
+                let own = self.object_artifacts.get(name).copied();
+                let own = own.filter(|_| self.candidate_objects.contains(name));
+                let Some(at) = own.or_else(|| is_new.then_some(*artifact)).or(shared) else {
+                    continue;
+                };
+                let lineage = ancestry(name, &self.objects);
+                out.extend(states.refusal(at, spec, (name, &lineage), &self.objects));
+            }
+        }
+    }
+
     fn check_one_reversal(
         &self,
         artifact: &'a ArtifactEnvelope,
@@ -1856,6 +1893,7 @@ pub(super) fn check_declared(
     let index = CheckIndex::build(declared, candidate_start, &mut out);
     index.check_aggregates(&mut out);
     index.check_reversals(&mut out);
+    index.check_reversal_states(declared, candidate_start, &mut out);
     index.check_owned_rows(declared, candidate_start, &mut out);
     index.check_actions(declared, candidate_start, &mut out);
     out

@@ -671,13 +671,29 @@ impl<'a> TypeCatalog<'a> {
     }
 
     pub(crate) fn is_owned_child_type(&self, object_type: &ObjectTypeName) -> bool {
-        self.types.values().any(|parent| {
-            parent.owned_collections.iter().any(|collection| {
-                self.ancestry(object_type)
-                    .iter()
-                    .any(|ancestor| ancestor.name == collection.child_type)
-            })
-        })
+        self.row_holders(object_type).next().is_some()
+    }
+
+    pub(crate) fn row_holders(
+        &self,
+        object_type: &ObjectTypeName,
+    ) -> impl Iterator<Item = (&'a ObjectTypeName, &'a norn_ir::OwnedChildCollection)> {
+        let lineage: BTreeSet<&ObjectTypeName> = self
+            .ancestry(object_type)
+            .into_iter()
+            .map(|definition| &definition.name)
+            .collect();
+        let held = self.types.values().flat_map(|holder| {
+            let collections = holder.owned_collections.iter();
+            collections.map(|collection| (&holder.name, collection))
+        });
+        held.filter(move |(_, collection)| lineage.contains(&collection.child_type))
+    }
+
+    pub(crate) fn is_reversal_mark(&self, object_type: &ObjectTypeName, property: &str) -> bool {
+        self.reversals_for_event(object_type)
+            .iter()
+            .any(|spec| spec.reversed_property.as_str() == property)
     }
 }
 

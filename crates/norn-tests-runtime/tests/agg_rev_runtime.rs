@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+use std::path::Path;
 
 use norn_authoring::{EnvelopeOptions, v2};
 use norn_cell::model::{ModelDefinitionSnapshot, StatedMarkings};
@@ -152,6 +153,31 @@ struct Harness {
 }
 
 impl Harness {
+    fn open(source: &str, db: &Path) -> Result<Self, String> {
+        let (docs, _) = map_err(compile_and_check(source))?;
+        let (model, artifacts, install) = map_err(installable(docs))?;
+        let policy = map_err(V2Policy::from_artifacts(&artifacts))?;
+        let mut cell = map_err(Cell::open(
+            db,
+            model.clone(),
+            StoreOptions::default(),
+            "example/dev",
+            |_| RuntimeObject::new(),
+        ))?;
+        map_err(cell.install_definitions(model.clone(), install, Some(0)))?;
+        cell.advance_to(LogicalTime::from_millis(100));
+        let auth = OpenPolicy {
+            policy,
+            reveal: BTreeSet::new(),
+        };
+        Ok(Self {
+            cell,
+            model,
+            auth,
+            artifacts,
+        })
+    }
+
     fn run_action(
         &mut self,
         artifact_id: &str,
@@ -333,6 +359,57 @@ export const undo = Norn.action(app, {
 })
 export const ops = Norn.access(app, { id: "ops", grants: { clerk: [open_bucket, post, undo] } })"#;
 
+const BOOKS: &str = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "books",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "books.ops",
+})
+const Amount = T.int({ lo: -1000, hi: 1000 })
+export const Line = Norn.object(app, {
+  name: "Line",
+  implements: ["core.Document"],
+  properties: { row_id: T.text({ maxBytes: 64 }), position: T.int({ lo: 1, hi: 5 }), amount: Amount },
+  links: { entry: T.link("books.Entry", "one") },
+})
+export const Entry = Norn.object(app, {
+  name: "Entry",
+  implements: ["core.Document"],
+  immutable: true,
+  reversible: { order: "any" },
+  ownedRows: { lines: { of: Line, max: 5 } },
+  properties: { amount: Amount, currency: T.enum(["USD", "EUR"]) },
+  invariants: {
+    opposite_amount: (row) => !row.is_reversal || row.amount === 0 - E.orElse(row.reverses.amount, 0),
+    same_currency: (row) => !row.is_reversal || row.currency === E.orElse(row.reverses.currency, "USD"),
+  },
+})
+export const post = Norn.action(app, {
+  id: "post",
+  produces: { entry: Entry },
+  ownedRows: { entry: { lines: "lines" } },
+  input: { amount: Amount, currency: T.enum(["USD", "EUR"]) },
+  decide: (ctx) => ({ write: { entry: { amount: ctx.input.amount, currency: ctx.input.currency } } }),
+})
+export const undo = Norn.action(app, {
+  id: "undo",
+  pins: { original: Entry },
+  produces: { reversal: Entry },
+  ownedRows: { reversal: { lines: "lines" } },
+  reverses: { target: "original", produced: "reversal" },
+  input: { amount: Amount, currency: T.enum(["USD", "EUR"]) },
+  decide: (ctx) => ({ write: { reversal: { amount: ctx.input.amount, currency: ctx.input.currency } } }),
+})
+export const correct = Norn.action(app, {
+  id: "correct",
+  pins: { entry: Entry },
+  ownedRows: { entry: { lines: "lines" } },
+  input: {},
+  decide: (ctx) => ({ write: {} }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [post, undo, correct] } })"#;
+
 fn ids(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -341,31 +418,9 @@ fn ids(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 fn run_runtime_case(case: u8) -> Result<(), String> {
-    let (docs, _) = map_err(compile_and_check(LEDGER_V1))?;
-    let (model, artifacts, install) = map_err(installable(docs))?;
-    let policy = map_err(V2Policy::from_artifacts(&artifacts))?;
     let dir = map_err(tempfile::tempdir())?;
     let db = dir.path().join("cell.db");
-    let mut cell = map_err(Cell::open(
-        &db,
-        model.clone(),
-        StoreOptions::default(),
-        "example/dev",
-        |_| RuntimeObject::new(),
-    ))?;
-    map_err(cell.install_definitions(model.clone(), install, Some(0)))?;
-    cell.advance_to(LogicalTime::from_millis(100));
-    let auth = OpenPolicy {
-        policy,
-        reveal: BTreeSet::new(),
-    };
-
-    let mut h = Harness {
-        cell,
-        model,
-        auth,
-        artifacts,
-    };
+    let mut h = Harness::open(LEDGER_V1, &db)?;
 
     if case != 2 {
         let open_res = map_err(h.run_action(
@@ -490,29 +545,8 @@ fn run_runtime_case(case: u8) -> Result<(), String> {
             r#"reversible: { order: "latest_first", parent: "bucket" },"#,
             r#"reversible: { order: "any" },"#,
         );
-        let (any_docs, _) = map_err(compile_and_check(&any_src))?;
-        let (any_model, any_artifacts, any_install) = map_err(installable(any_docs))?;
-        let any_policy = map_err(V2Policy::from_artifacts(&any_artifacts))?;
         let any_dir = map_err(tempfile::tempdir())?;
-        let any_db = any_dir.path().join("any.db");
-        let mut any_cell = map_err(Cell::open(
-            &any_db,
-            any_model.clone(),
-            StoreOptions::default(),
-            "example/dev",
-            |_| RuntimeObject::new(),
-        ))?;
-        map_err(any_cell.install_definitions(any_model.clone(), any_install, Some(0)))?;
-        any_cell.advance_to(LogicalTime::from_millis(100));
-        let mut ah = Harness {
-            cell: any_cell,
-            model: any_model,
-            auth: OpenPolicy {
-                policy: any_policy,
-                reveal: BTreeSet::new(),
-            },
-            artifacts: any_artifacts,
-        };
+        let mut ah = Harness::open(&any_src, &any_dir.path().join("any.db"))?;
         let _ = map_err(ah.run_action(
             "vault.open_bucket.action",
             "any-open",
@@ -595,29 +629,8 @@ export const post ="#,
             1,
         )
         .replacen("[open_bucket,", "[open_bucket, open_small,", 1);
-    let (docs, _) = map_err(compile_and_check(&source))?;
-    let (model, artifacts, install) = map_err(installable(docs))?;
-    let policy = map_err(V2Policy::from_artifacts(&artifacts))?;
     let dir = map_err(tempfile::tempdir())?;
-    let mut cell = map_err(Cell::open(
-        &dir.path().join("cell.db"),
-        model.clone(),
-        StoreOptions::default(),
-        "example/dev",
-        |_| RuntimeObject::new(),
-    ))?;
-    map_err(cell.install_definitions(model.clone(), install, Some(0)))?;
-    cell.advance_to(LogicalTime::from_millis(100));
-    let auth = OpenPolicy {
-        policy,
-        reveal: BTreeSet::new(),
-    };
-    let mut h = Harness {
-        cell,
-        model,
-        auth,
-        artifacts,
-    };
+    let mut h = Harness::open(&source, &dir.path().join("cell.db"))?;
     let (open, kind) = if small {
         ("vault.open_small.action", "vault.Small")
     } else {
@@ -654,5 +667,71 @@ fn a_total_the_kernel_keeps_is_held_to_the_law_of_its_record() {
     check_property([false, true], |small| {
         let found = posts_stay_within_the_law_of_their_bucket(small);
         assert!(found.is_ok(), "{small} {found:?}");
+    });
+}
+
+fn an_entry_is_undone_exactly(
+    never_changes: bool,
+    amount: i64,
+    currency: &str,
+) -> Result<(), String> {
+    let source = if never_changes {
+        BOOKS.to_owned()
+    } else {
+        BOOKS.replacen("  immutable: true,\n", "", 1)
+    };
+    let dir = map_err(tempfile::tempdir())?;
+    let mut h = Harness::open(&source, &dir.path().join("cell.db"))?;
+    let case = format!("{never_changes} {amount} {currency}");
+    let posted = h.run_action(
+        "books.post.action",
+        "post",
+        &ids(&[("entry", "e1")]),
+        &json!({ "amount": 10, "currency": "USD", "lines": [{ "amount": 10 }] }),
+    )?;
+    assert!(posted.is_ok(), "{case} {posted:?}");
+    let correct = |h: &mut Harness, entry: &str, attempt: &str| {
+        h.run_action(
+            "books.correct.action",
+            attempt,
+            &ids(&[("entry", entry)]),
+            &json!({ "lines": [{ "amount": 9 }] }),
+        )
+    };
+    let corrected = correct(&mut h, "e1", "correct-before")?;
+    assert_eq!(corrected.is_ok(), !never_changes, "{case} {corrected:?}");
+    let input = json!({ "amount": amount, "currency": currency, "lines": [{ "amount": amount }] });
+    let is_exact = amount == -10 && currency == "USD";
+    for (reversal, fits) in [("r1", is_exact), ("r2", false)] {
+        let undone = h.run_action(
+            "books.undo.action",
+            reversal,
+            &ids(&[("original", "e1"), ("reversal", reversal)]),
+            &input,
+        )?;
+        assert_eq!(undone.is_ok(), fits, "{case} {reversal} {undone:?}");
+    }
+    let held = map_err(h.cell.load(&FactKey::new("books.Entry", "e1")))?;
+    let held = some(held.values, "entry")?;
+    assert_eq!(held.get("reversed"), Some(&is_exact.into()), "{case}");
+    if is_exact {
+        for entry in ["e1", "r1"] {
+            let corrected = correct(&mut h, entry, entry)?;
+            assert!(corrected.is_err(), "{case} {entry} {corrected:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_entry_is_undone_once_and_exactly_and_then_stays_as_it_is() {
+    let domain = [false, true].into_iter().flat_map(|never_changes| {
+        [-10, -9, 10].into_iter().flat_map(move |amount| {
+            ["USD", "EUR"].map(|currency| (never_changes, amount, currency))
+        })
+    });
+    check_property(domain, |(never_changes, amount, currency)| {
+        let found = an_entry_is_undone_exactly(never_changes, amount, currency);
+        assert!(found.is_ok(), "{found:?}");
     });
 }

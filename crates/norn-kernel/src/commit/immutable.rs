@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use norn_ir::{Lifecycle, RuntimeObject, RuntimeValue};
 
 use super::change_core::{ChangeVerdict, Edge, FieldChange, Machine, decide_change};
+use super::row_owners::owners_of_changed_rows;
 use super::{CanonicalKey, ChangeRules, CommitModel, CommitView};
 use crate::cell_host::{CellCommit, CommitError, FactKey, FactMutation, FactVersion};
 use crate::decision_commit::TypeCatalog;
@@ -152,8 +153,12 @@ pub(crate) fn check_stored_change(
     };
     let before = normal(before)?;
     let after = after.map(normal).transpose()?;
-    Ok(RecordChange::new(&before, after.as_ref(), relinked)
-        .decide(rules, |property| catalog.is_computed(object_type, property)))
+    Ok(
+        RecordChange::new(&before, after.as_ref(), relinked).decide(rules, |property| {
+            catalog.is_computed(object_type, property)
+                || catalog.is_reversal_mark(object_type, property)
+        }),
+    )
 }
 
 pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
@@ -161,11 +166,11 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
     model: CommitModel<'_, '_>,
     view: &V,
 ) -> Result<(), CommitError<V::Error>> {
-    let mut relinked: BTreeMap<CanonicalKey, &FactKey> = commit
-        .links
-        .iter()
-        .map(|link| (model.canonical_key(&link.key.source), &link.key.source))
-        .collect();
+    let mut relinked = owners_of_changed_rows(commit, model, view)?;
+    relinked.extend(commit.links.iter().map(|link| {
+        let source = &link.key.source;
+        (model.canonical_key(source), source.clone())
+    }));
     for write in &commit.writes {
         let stored_as = model.canonical_key(&write.key);
         let relinked = relinked.remove(&stored_as).is_some();
@@ -186,7 +191,7 @@ pub(super) fn check_changes<E, C, T, V: CommitView + ?Sized>(
         check_record((model, view), (&stored_as, &write.key), after, relinked)?;
     }
     for (stored_as, key) in relinked {
-        check_record((model, view), (&stored_as, key), After::Same, true)?;
+        check_record((model, view), (&stored_as, &key), After::Same, true)?;
     }
     Ok(())
 }

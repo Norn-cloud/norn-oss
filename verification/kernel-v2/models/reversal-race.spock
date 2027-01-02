@@ -1,0 +1,177 @@
+const SKIP_VERSION: Bool;
+const TRUST_OLD_READ: Bool;
+const SKIP_LINK_LIMIT: Bool;
+const EDIT_AFTER_REVERSAL: Bool;
+
+struct Draft {
+    ready: Bool,
+    version: Int,
+    reversed: Bool,
+    amount: Int,
+}
+
+struct State {
+    version: Int,
+    reversed: Bool,
+    amount: Int,
+    reversals: Int,
+    undone: Int,
+    a: Draft,
+    b: Draft,
+}
+
+fn draft_of(r: State, first: Bool) -> Draft {
+    if first { r.a } else { r.b }
+}
+
+impl State {
+    action init() -> State {
+        let d = Draft { ready: false, version: 0, reversed: false, amount: 0 };
+        State { version: 1, reversed: false, amount: 1, reversals: 0, undone: 0, a: d, b: d }
+    }
+
+    action read(self, first: Bool) -> State {
+        let d = Draft {
+            ready: true,
+            version: self.version,
+            reversed: self.reversed,
+            amount: self.amount,
+        };
+        State {
+            ..self,
+            a: if first { d } else { self.a },
+            b: if first { self.b } else { d },
+        }
+    }
+
+    action save_reversal(self, first: Bool) -> State {
+        let d = draft_of(self, first);
+        let same_version = SKIP_VERSION || d.version == self.version;
+        let was_open = if TRUST_OLD_READ { !d.reversed } else { !self.reversed };
+        let has_room = SKIP_LINK_LIMIT || self.reversals == 0;
+        require d.ready && same_version && was_open && has_room;
+        let used = Draft { ready: false, version: 0, reversed: false, amount: 0 };
+        State {
+            version: self.version + 1,
+            reversed: true,
+            amount: self.amount,
+            reversals: self.reversals + 1,
+            undone: d.amount,
+            a: if first { used } else { self.a },
+            b: if first { self.b } else { used },
+        }
+    }
+
+    action edit(self) -> State {
+        require self.amount < 3 && (EDIT_AFTER_REVERSAL || !self.reversed);
+        State {
+            ..self,
+            version: self.version + 1,
+            amount: self.amount + 1,
+        }
+    }
+
+    action stay(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.read(true),
+            self.read(false),
+            self.save_reversal(true),
+            self.save_reversal(false),
+            self.edit(),
+            self.stay(),
+        }
+    }
+
+    fn reversed_once(self) -> Bool {
+        self.reversals >= 0 && self.reversals <= 1 && (self.reversed == (self.reversals == 1))
+    }
+
+    fn undoes_what_is_saved(self) -> Bool {
+        self.reversed ==> self.undone == self.amount
+    }
+
+    fn draft_matches(self, d: Draft) -> Bool {
+        d.ready
+        ==> (
+            d.version <= self.version
+            && (
+                d.version == self.version
+                ==> (d.amount == self.amount && d.reversed == self.reversed)
+            )
+        )
+    }
+
+    fn drafts_match(self) -> Bool {
+        self.draft_matches(self.a) && self.draft_matches(self.b)
+    }
+
+    fn both_wanted_it() -> Temporal {
+        possibly(fn(r: State) { r.reversed && r.a.ready && !r.a.reversed })
+    }
+}
+
+model reversal_race {
+    const SKIP_VERSION = false;
+    const TRUST_OLD_READ = false;
+    const SKIP_LINK_LIMIT = false;
+    const EDIT_AFTER_REVERSAL = false;
+    init = State::init;
+    next = State::next;
+    inductive = [
+        State::reversed_once,
+        State::undoes_what_is_saved,
+        State::drafts_match,
+    ];
+    invariants = [
+        State::reversed_once,
+        State::undoes_what_is_saved,
+    ];
+    deadlock = false;
+}
+
+model reversal_race_paths {
+    ..reversal_race;
+    properties = [State::both_wanted_it];
+}
+
+model race_without_version {
+    ..reversal_race;
+    const SKIP_VERSION = true;
+    expect = invariant(State::undoes_what_is_saved);
+}
+
+model race_with_edits_after_reversal {
+    ..reversal_race;
+    const EDIT_AFTER_REVERSAL = true;
+    expect = invariant(State::undoes_what_is_saved);
+}
+
+model race_on_the_current_read_alone {
+    ..reversal_race;
+    const SKIP_VERSION = true;
+    const SKIP_LINK_LIMIT = true;
+    inductive = [State::reversed_once];
+    invariants = [State::reversed_once];
+}
+
+model race_on_the_link_limit_alone {
+    ..reversal_race;
+    const SKIP_VERSION = true;
+    const TRUST_OLD_READ = true;
+    inductive = [State::reversed_once];
+    invariants = [State::reversed_once];
+}
+
+model race_with_no_check {
+    ..reversal_race;
+    const SKIP_VERSION = true;
+    const TRUST_OLD_READ = true;
+    const SKIP_LINK_LIMIT = true;
+    inductive = [State::reversed_once];
+    invariants = [State::reversed_once];
+    expect = invariant(State::reversed_once);
+}
