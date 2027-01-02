@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,7 +10,7 @@ const spock = process.argv[2] ?? "spock";
 const selected = process.argv.slice(3);
 
 function run(bin, args, input, cwd = root, env = process.env) {
-  const result = spawnSync(bin, args, { cwd, input, env, encoding: "utf8", maxBuffer: 64 << 20 });
+  const result = spawnSync(bin, args, { cwd, input, env, encoding: "utf8", maxBuffer: 256 << 20 });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, [bin, ...args, result.stderr, result.stdout.slice(-3000)].join(" "));
   return result.stdout.trim();
@@ -83,11 +85,18 @@ const LIVE_DRIVERS = {
       [step("request", 1, 2, true), apply("Dispatch", 1), step("request", 2, 2, true), apply("Outcome", 1)],
     ],
   },
+  "external-work": {
+    pkg: "norn-kernel",
+    target: "suites",
+    test: "outbox_ledger::external_work_trace::trace_external_work",
+    replay: replayEveryShape,
+  },
   tallies: {
     pkg: "norn-cell",
     target: "lib",
     test: "suites::kept_counts::tallies_trace::trace_tallies",
     model: "tallies_driven",
+    replay: replayHistories,
   },
 };
 
@@ -163,10 +172,84 @@ function replayHistories(name) {
   console.log(name, histories.length, "histories", seen.size, "actions", Math.round(performance.now() - start), "ms");
 }
 
+async function replayEveryShape(name) {
+  const { pkg, target, test } = LIVE_DRIVERS[name];
+  const spec = "verification/kernel-v2/models/" + name + ".spock";
+  const model = name.replaceAll("-", "_");
+  const start = performance.now();
+  const shapes = JSON.parse(run(spock, ["trace", "gen", spec, "--model", model, "--json", "--project", "shape",
+    "--inputs-only", "--limit", "10000", "--max-states", "1000000"]));
+  assert.equal(shapes.status, "exhausted");
+  const commands = [0, 1, 2].flatMap(g => [
+    ...[1, 2].flatMap(payload => [true, false].map(dedup => step("request", g, payload, dedup))),
+    ...[1, 2].flatMap(token => [step("claim", g, token), ...[1, 2].map(result => step("report", g, token, result))]),
+    ...["Close", "Crash", "Assume"].map(cmd => step("end", cmd, g)),
+    ...[true, false].flatMap(old => [
+      ...[1, 2].map(result => step("confirm", g, result, old)),
+      ...[1, 2, 3].map(next => step("authorize", g, next, old)),
+      step("demand", g, old),
+      step("compensate", g, old),
+    ]),
+    step("restore", g), step("close_out", "NotSent", g), step("close_out", "Consume", g),
+  ]);
+  const histories = shapes.witnesses.map(({ inputs }) => [
+    step("init"), ...inputs.map(({ action, args }) => step(action.split("::").at(-1), ...args)),
+    ...commands.map(({ action, args }) => step("try:" + action, ...args)),
+  ]);
+  const states = driver(pkg, target, test, histories.flat().map(s => JSON.stringify(s)).join("\n") + "\n")();
+  assert.equal(states.length, histories.flat().length);
+  const folder = mkdtempSync(join(tmpdir(), "norn-shapes-"));
+  const files = [];
+  const keep = lines => {
+    files.push(join(folder, files.length + ".ndjson"));
+    writeFileSync(files.at(-1), lines.map(line => JSON.stringify(line)).join("\n") + "\n");
+  };
+  const answers = { Applied: 0, Repeated: 0, Refused: 0 };
+  let line = 0;
+  for (const steps of histories) {
+    const path = [];
+    const unmoved = [];
+    for (const { action, args } of steps) {
+      const state = states[line++];
+      const tried = action.startsWith("try:");
+      const seen = { action: action.replace("try:", ""), ...action === "init" ? {} : { args }, state };
+      if (tried) answers[state.answer] += 1;
+      if (!tried) path.push(seen);
+      else if (state.answer === "Applied") keep([...path, seen]);
+      else unmoved.push(seen);
+    }
+    keep([...path, ...unmoved]);
+  }
+  const replayed = paths => new Promise(done => {
+    execFile(spock, ["trace", spec, ...paths, "--model", model, "--json"], { cwd: root, maxBuffer: 256 << 20 },
+      (error, stdout, stderr) => done({ status: error ? error.code : 0, said: stderr + stdout.slice(0, 4000) }));
+  });
+  try {
+    let next = 0;
+    const replayRest = async () => {
+      while (next < files.length) {
+        const paths = files.slice(next, next += 200);
+        const { status, said } = await replayed(paths);
+        assert.equal(status, 0, said);
+      }
+    };
+    await Promise.all(Array.from({ length: availableParallelism() }, replayRest));
+    const wrong = states.slice(0, histories[0].length - commands.length)
+      .map((state, i) => ({ ...histories[0][i], state }));
+    wrong.at(-1).state.answer = "Repeated";
+    keep(wrong);
+    assert.equal((await replayed(files.slice(-1))).status, 14);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+  assert.ok(Object.values(answers).every(count => count > 0), JSON.stringify(answers));
+  console.log(name, shapes.count, "shapes", files.length, "traces", JSON.stringify(answers), Math.round(performance.now() - start), "ms");
+}
+
 let executed = 0;
 for (const model of targets) {
-  if (LIVE_DRIVERS[model].model) {
-    replayHistories(model);
+  if (LIVE_DRIVERS[model].replay) {
+    await LIVE_DRIVERS[model].replay(model);
     executed += 1;
     continue;
   }

@@ -16,6 +16,9 @@ const fn digest(byte: u8) -> OutboxDigest {
     OutboxDigest::from_bytes([byte; 32])
 }
 #[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/external_work.rs"]
+mod external_work_trace;
+#[cfg(kernel_trace)]
 #[path = "../../../verification/kernel-v2/drivers/outbox.rs"]
 mod outbox_trace;
 const APPLIED: Applied = Ok(ApplyStatus::Applied);

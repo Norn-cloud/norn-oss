@@ -19,6 +19,21 @@
     },
     "specification_sha256": "e950bb8366e7c474d9ce7d5d16b4873ba2fa693723efa69f07c9a8d8a9e8acee"
   },
+  "spock:prove:external-work": {
+    "model": "external_work",
+    "obligation_statements": {
+      "State::claim_once": "1b7811fc53d45e012144f02efa0c2f9142c157eaf342d7de66ff54916119bfc9",
+      "State::earlier_ended": "51ec48f535a137f764ce9cfb43c3795e6f315d342df7ea995f5f3dfc59451d7d",
+      "State::ending": "639999ecac779ccdda6cac105531a01279fef9109445fa41f3743008848b57a0",
+      "State::evidence": "b65317ae2411182dbe31e0c8123470cccc57bcade8f99c5d8e85a762ec122fdc",
+      "State::reissue": "280ca5caaa1cdd7d66e0eac2f3f5e6077ed8f55453e3398819311411e8089381",
+      "State::restoring": "9b059ef926a647ad0eafd3cfe8cc90d63610fdc72b4210c35a64e9649ab6e325",
+      "State::stable": "04326bc516ff7a33d3e7e9bb73497a2cba1f857e5ccfa3e6166dfd11f35bf459",
+      "State::well_formed": "654f7907678d3c4931cf33df85529769d70f1ad40fd91ccd31b2aca3d58c24c6",
+      "State::withdrawal": "ed09d52d54206f6068147a0bae5f54f46387b85fd3bc635e7e3ee402ae49f9bc"
+    },
+    "specification_sha256": "e36b6b5e5f90ed62768104fba02b1485d828d54e6dc00aaa1d712c480c55b00f"
+  },
   "spock:prove:handoff": {
     "model": "handoff",
     "obligation_statements": {

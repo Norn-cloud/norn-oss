@@ -34,6 +34,17 @@ export function checkProtocols() {
     ["overlay", "abort_leak", "step_property", 0],
     ["outbox", "outbox_paths", "ok", 4],
     ["outbox", "fence_bypass", "step_property", 0],
+    ["external-work", "external_work_paths", "ok", 6],
+    ["external-work", "late_report", "step_property", 0],
+    ["external-work", "unasked_retry", "step_property", 0],
+    ["external-work", "skipped_round", "invariant", 0],
+    ["external-work", "repeated_success", "step_property", 0],
+    ["external-work", "fenced_claim", "step_property", 0],
+    ["external-work", "second_claim", "step_property", 0],
+    ["external-work", "forgotten_attempt", "step_property", 0],
+    ["external-work", "kept_authorization", "step_property", 0],
+    ["external-work", "unchecked_result", "step_property", 0],
+    ["external-work", "early_compensation", "step_property", 0],
     ["search-deletions", "deletion_paths", "ok", 3],
     ["search-deletions", "cleared_marker", "invariant", 0],
     ["search-deletions", "lowered_marker", "invariant", 0],
@@ -58,7 +69,7 @@ export function checkProtocols() {
   for (const [file, model, outcome, witnesses] of checks) {
     const spec = fileURLToPath(new URL("models/" + file + ".spock", import.meta.url));
     const result = spawnSync(process.argv[2] ?? "spock", ["check", spec, "--model", model, "--json"],
-      { encoding: "utf8", timeout: 30000 });
+      { encoding: "utf8", timeout: 60000 });
     if (result.error) throw result.error;
     assert.equal(result.status, 0, result.stderr + result.stdout.slice(0, 1000));
     const report = JSON.parse(result.stdout);

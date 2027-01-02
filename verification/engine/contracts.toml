@@ -454,6 +454,7 @@ units = [
     "crates/norn-cell-rivet/src/blob_upload_core.rs",
     "crates/norn-cell/src/timer_hold_core.rs",
     "crates/norn-kernel/src/timer_schedule.rs",
+    "spock:prove:external-work",
     "spock:prove:handoff",
     "spock:prove:outbox",
     "spock:prove:reconciliation",
