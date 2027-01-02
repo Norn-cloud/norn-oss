@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::time::Duration;
 
 use norn_cell::CellError;
@@ -7,6 +8,8 @@ use norn_cell::engine::{
 };
 use rivetkit::{BindParam, ColumnValue, SqliteDb, SqliteTransaction};
 use tokio::runtime::Handle;
+
+use crate::cover::WriteGate;
 
 const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 const SQLITE_CONSTRAINT_UNIQUE_CODE: i32 = 2067;
@@ -25,6 +28,7 @@ pub struct RivetEngine {
     broken: Cell<bool>,
     revision: WriteRevision,
     history: RefCell<Option<norn_cell::CheckedHistory>>,
+    gate: Arc<WriteGate>,
 }
 
 impl std::fmt::Debug for RivetEngine {
@@ -46,7 +50,13 @@ impl RivetEngine {
             broken: Cell::new(false),
             revision: WriteRevision::new(),
             history: RefCell::new(None),
+            gate: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_write_gate(mut self, gate: Arc<WriteGate>) -> Self {
+        self.gate = gate;
+        self
     }
 
     pub(crate) fn resuming(self, history: Option<norn_cell::CheckedHistory>) -> Self {
@@ -82,9 +92,17 @@ impl RivetEngine {
     fn run(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         validate_bindings(sql, params)?;
         refuse_transaction_control(sql)?;
-        self.revision.note(sql)?;
-        let bindings = params.iter().map(encode).collect::<Vec<_>>();
         let active = self.active.borrow().clone();
+        if active.is_none() {
+            let before = self.revision.current(false);
+            self.revision.note(sql)?;
+            if self.revision.current(false) != before {
+                self.gate.before_write()?;
+            }
+        } else {
+            self.revision.note(sql)?;
+        }
+        let bindings = params.iter().map(encode).collect::<Vec<_>>();
         let result = match active {
             Some(tx) => self.within(tx.execute(sql, Some(bindings)))?,
             None => self.block(self.db.execute(sql, Some(bindings)))?,
@@ -183,6 +201,9 @@ impl SqlEngine for RivetEngine {
         refuse_transaction_control(sql)?;
         self.revision.writing()?;
         let active = self.active.borrow().clone();
+        if active.is_none() {
+            self.gate.before_write()?;
+        }
         match active {
             Some(tx) => {
                 let _res = self.within(tx.exec(sql))?;
@@ -198,6 +219,7 @@ impl SqlEngine for RivetEngine {
         if self.active.borrow().is_some() {
             return Err(CellError::Engine("nested transaction refused".to_owned()).into());
         }
+        self.gate.before_write()?;
         let tx = self.block(self.db.begin_transaction(Some(TRANSACTION_TIMEOUT)))?;
         *self.active.borrow_mut() = Some(tx);
         let guard = Active(self);

@@ -15,6 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::actor::CellActor;
 use crate::alarm::HandedOver;
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
+use crate::cover::WriteGate;
 use crate::engine::RivetEngine;
 use crate::live::Live;
 
@@ -33,6 +34,7 @@ pub struct Slot {
     db: SqliteDb,
     pub(crate) handle: Handle,
     live: Weak<Live>,
+    gate: Arc<WriteGate>,
     pub(crate) unasked: bool,
     pub(crate) refusing: bool,
 }
@@ -42,6 +44,10 @@ const _: () = assert!(std::mem::size_of::<Slot>() < 4096);
 impl Slot {
     pub(crate) fn tell_when_counted(&mut self, live: &Arc<Live>) {
         self.live = Arc::downgrade(live);
+    }
+
+    pub(crate) fn write_gate(&self) -> Arc<WriteGate> {
+        Arc::clone(&self.gate)
     }
 
     #[must_use]
@@ -198,6 +204,7 @@ impl CellThread {
             db,
             handle,
             live: Weak::new(),
+            gate: Arc::default(),
             unasked: false,
             refusing: false,
         };

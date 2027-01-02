@@ -25,7 +25,7 @@ use crate::alarm::{
     Alarm, Arming, Covered, WAKE_ACTION, forget_copied_alarm, next_known, wait_for_certificate,
 };
 use crate::config::parse_scope_pair;
-use crate::cover::{Ready, ready};
+use crate::cover::{Outcome, may_save, plan};
 use crate::fork_registry::{FORKS_PATH, ForkRegistry};
 use crate::home::{Home, MainExecution, Standing};
 use crate::live::{Live, follow};
@@ -524,9 +524,6 @@ impl CellActor {
             return into_rivet_response(HttpResponse::refusal(&norn_api::authz::read_denied()))
                 .into();
         }
-        let is_mutating = method != "GET"
-            && method != "HEAD"
-            && !(method == "POST" && raw_path == crate::access::PROJECTIONS);
         let http_req = HttpRequest {
             method,
             path: raw_path,
@@ -544,9 +541,7 @@ impl CellActor {
             return overloaded_response("too many requests are waiting").into();
         };
         let scope_for_alarm = scope.clone();
-        let may_commit = is_mutating
-            || norn_api::route_table::effect(&http_req.method, &http_req.path)
-                == Some(norn_api::route_table::RouteEffect::Commits);
+        let may_commit = may_save(&http_req.method, &http_req.path);
         let live = self.live.clone().filter(|_| may_commit);
         let failed_wakes = self.failed_wakes.load(Ordering::Acquire);
         let installing =
@@ -562,7 +557,6 @@ impl CellActor {
                     &http_req,
                     asked_by.as_ref(),
                     now,
-                    is_mutating,
                     (live.as_deref(), guard),
                 )
             }),
@@ -615,8 +609,14 @@ pub(crate) fn runtime_on_slot(
             ..LocalCellPacks::default()
         };
         slot.runtime = Some(Box::new(
-            CellRuntime::open_engine(slot.open_engine(), scope, now, &packs, None)?
-                .with_pseudonym_secret(PSEUDONYMS.get()),
+            CellRuntime::open_engine(
+                slot.open_engine().with_write_gate(slot.write_gate()),
+                scope,
+                now,
+                &packs,
+                None,
+            )?
+            .with_pseudonym_secret(PSEUDONYMS.get()),
         ));
         slot.unasked = true;
     }
@@ -655,10 +655,9 @@ fn next_timer_on(runtime: &CellRuntime<crate::engine::RivetEngine>, now: u64) ->
 
 fn answer(
     runtime: &CellRuntime<crate::engine::RivetEngine>,
-    ready: &Ready<'_>,
+    http_req: &HttpRequest,
     actor: Option<&norn_api::LocalActor>,
 ) -> HttpResponse {
-    let http_req = ready.request();
     if http_req.method == "POST" && http_req.path == crate::access::PROJECTIONS {
         runtime
             .project_batch(http_req, actor)
@@ -678,14 +677,17 @@ fn dispatch_on_slot(
     http_req: &HttpRequest,
     asked_by: Option<&SignedIn>,
     now: u64,
-    is_mutating: bool,
-    (live, guard): (Option<&Live>, impl FnOnce(&Handle) -> Result<Covered>),
+    (live, guard): (
+        Option<&Live>,
+        impl FnOnce(&Handle) -> Result<Covered> + Send + 'static,
+    ),
 ) -> (HttpResponse, Option<u64>) {
     let handle = slot.handle.clone();
     if let Err(refusal) = runtime_on_slot(slot, scope, now) {
         return (HttpResponse::refusal(&refusal), None);
     }
     let opening = std::mem::take(&mut slot.unasked);
+    let gate = slot.write_gate();
     let Some(runtime) = slot.runtime.as_ref() else {
         return (unavailable_response("cell unavailable"), None);
     };
@@ -693,11 +695,17 @@ fn dispatch_on_slot(
         runtime.timers().resume(failed_wakes);
         let _looked = runtime.next_timer_wake();
     }
-    let ready = ready(http_req, || runtime.needs_timers().ok(), || guard(&handle));
-    let was_refusing = std::mem::replace(&mut slot.refusing, ready.is_err());
-    let ready = match ready {
-        Ok(ready) => ready,
-        Err(error) => {
+    let planned = plan(http_req, || runtime.needs_timers().ok());
+    let writing = gate.enter(planned, move || guard(&handle));
+    let writer = asked_by.and_then(SignedIn::actor);
+    let writer = writer.map(|actor| actor.user_id.as_str());
+    let resp = waking(live, runtime, writer, |runtime| match asked_by {
+        Some(who) => who.ask(|actor| answer(runtime, http_req, actor)),
+        None => answer(runtime, http_req, None),
+    });
+    let wrote = match writing.finish() {
+        Outcome::Unarmed(error) => {
+            let was_refusing = std::mem::replace(&mut slot.refusing, true);
             let reason = format!(
                 "did not start a request: the wake that covers its timers isn't stored: {error:#}"
             );
@@ -706,14 +714,14 @@ fn dispatch_on_slot(
             }
             return (unarmed_response(), None);
         }
+        Outcome::WroteCovered => {
+            slot.refusing = false;
+            true
+        }
+        Outcome::WroteUncovered => true,
+        Outcome::Untouched => false,
     };
-    let writer = asked_by.and_then(SignedIn::actor);
-    let writer = writer.map(|actor| actor.user_id.as_str());
-    let resp = waking(live, runtime, writer, |runtime| match asked_by {
-        Some(who) => who.ask(|actor| answer(runtime, &ready, actor)),
-        None => answer(runtime, &ready, None),
-    });
-    let next_due = if is_mutating || opening || runtime.timers().needs_alarm() {
+    let next_due = if wrote || opening || runtime.timers().needs_alarm() {
         next_timer_on(runtime, now)
     } else {
         None
