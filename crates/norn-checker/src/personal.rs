@@ -299,16 +299,29 @@ fn without_write(rest: &mut Value, one: &Personal<'_>) {
         .and_then(|action| action.get_mut("inputSchema"))
         .and_then(Value::as_object_mut)
     {
-        inputs.remove(&one.property);
+        without_input(inputs, &one.property);
     }
     let Some(input) = at_mut(rest, &["inputSchema", "properties", "input"]) else {
         return;
     };
     if let Some(all) = input.get_mut("properties").and_then(Value::as_object_mut) {
-        all.remove(&one.property);
+        without_input(all, &one.property);
     }
-    if let Some(required) = input.get_mut("required").and_then(Value::as_array_mut) {
-        required.retain(|name| name.as_str() != Some(&one.property));
+    if let Some(required) = input.get_mut("required").and_then(Value::as_array_mut)
+        && let Some(index) = required
+            .iter()
+            .position(|name| name.as_str() == Some(&one.property))
+    {
+        required.remove(index);
+    }
+}
+
+fn without_input(inputs: &mut Map<String, Value>, property: &str) {
+    if inputs
+        .get(property)
+        .is_some_and(|held| !mentions(held, property))
+    {
+        inputs.remove(property);
     }
 }
 
@@ -320,6 +333,10 @@ fn copies_input(write: &Value, one: &Personal<'_>) -> bool {
     let Some(ty) = rule.get("output").filter(|ty| sealed_text(ty)) else {
         return false;
     };
+    let Some(binding) = write.get("binding").and_then(Value::as_str) else {
+        return false;
+    };
+    let own_rule = format!(".write.{binding}.{property}");
     let copied = json!({
         "body": { "lets": [{ "id": 0, "op": { "kind": "param", "param": 0 }, "ty": ty }], "result": 0 },
         "params": [{ "name": property, "ty": ty }],
@@ -333,6 +350,15 @@ fn copies_input(write: &Value, one: &Personal<'_>) -> bool {
             rule.as_object(),
             &["output", "params", "program", "ruleId", "ruleVersion"],
         )
+        && !named_in(binding, property)
+        && rule
+            .get("ruleId")
+            .and_then(Value::as_str)
+            .and_then(|id| id.strip_suffix(&own_rule))
+            .is_some_and(|action| !named_in(action, property))
+        && !rule
+            .get("ruleVersion")
+            .is_some_and(|version| mentions(version, property))
         && rule.get("params") == Some(&json!({ property: ty }))
         && rule.get("program") == Some(&copied)
 }
