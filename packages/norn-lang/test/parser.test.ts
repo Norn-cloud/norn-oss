@@ -1202,7 +1202,11 @@ object Measure
                 payload: {
                   extensions: {
                     "norn.v2/1.0.0": {
-                      object: { name: "d.Item", properties: { a: { type: { kind: "bool" } } } },
+                      object: {
+                        name: "d.Item",
+                        properties: { a: { type: { kind: "bool" } } },
+                        links: { item: { target: "d.Other", cardinality: { from: "many", to: "one", required: true } } },
+                      },
                       views: [
                         {
                           viewId: "d.joined",
@@ -2525,7 +2529,7 @@ view ok_lim
       () => {
         const pol = validFullPolicy()
         const rules = [...(pol.payload.rules as Record<string, unknown>[])]
-        rules[0] = { ...rules[0], allOf: [{ role: { anyOf: ["clerk"] } }, { actor: { eq: "alice" } }] }
+        rules[0] = { ...rules[0], allOf: [{ role: { anyOf: ["clerk"] } }, { actor: { eq: "actor-1" } }] }
         expect(() => printIrToNorn([validFullPolicy({ rules }), itemEntity, actSave])).toThrow(
           /extra conditions/,
         )
@@ -2819,6 +2823,118 @@ view ok_lim
             },
           ]),
         ).toThrow(/cannot be represented without altering state order/)
+      },
+      () => {
+        const lawDefault = emitTs(
+          parseNorn(`domain d version 1.0.0
+  scoped_by org, environment
+  access d.desk
+
+object Other [core.Process]
+  note as Text up to 16 bytes?
+
+object Item [core.Process]
+  link item to Other (optional)
+  law has_note for default
+    require default.item.note is present
+
+permissions desk
+  role clerk
+`),
+        )
+        expect(lawDefault.code).toContain('(p_default) => E.exists("p_default", "item", "note")')
+      },
+      () => {
+        expect(() =>
+          emitTs(
+            parseNorn(`domain d version 1.0.0
+  scoped_by org, environment
+  access d.desk
+
+object Item [core.Process]
+  note as Text up to 16 bytes?
+
+action set_note
+  pins x as Item
+  takes
+    | none as Text up to 16 bytes?
+  set
+    | x.note = none
+
+permissions desk
+  role clerk
+`),
+          ),
+        ).toThrow(/NORN-LANG-AMBIGUOUS-NONE/)
+        const explicitInputNone = emitTs(
+          parseNorn(`domain d version 1.0.0
+  scoped_by org, environment
+  access d.desk
+
+object Item [core.Process]
+  note as Text up to 16 bytes?
+
+action set_note
+  pins x as Item
+  takes
+    | none as Text up to 16 bytes?
+  set
+    | x.note = input.none
+
+permissions desk
+  role clerk
+`),
+        )
+        expect(explicitInputNone.code).toContain("ctx.input.none")
+        expect(() =>
+          emitTs(
+            parseNorn(`domain d version 1.0.0
+  scoped_by org, environment
+  access d.desk
+
+object Item [core.Process]
+  none as Bool
+
+view bad
+  from Item
+  |> only none == true
+  |> show none
+
+permissions desk
+  role clerk
+`),
+          ),
+        ).toThrow(/NORN-LANG-AMBIGUOUS-NONE/)
+      },
+      () => {
+        expect(() =>
+          printIrToNorn([
+            makeBasePolicy(["d.Item"]),
+            {
+              artifactId: "d.Item.entity",
+              kind: "entity",
+              payload: {
+                extensions: {
+                  "norn.v2/1.0.0": {
+                    object: {
+                      name: "d.Item",
+                      properties: { a: { type: { kind: "bool" } } },
+                      links: { item: { target: "d.Other", cardinality: { from: "many", to: "one", required: true } } },
+                    },
+                    views: [
+                      {
+                        viewId: "d.bad_join_target",
+                        from: "d.Item",
+                        joins: [{ hops: ["item"], target: "d.Wrong" }],
+                        select: [{ name: "price", value: { kind: "field", path: { hops: ["item"], property: "price" } } }],
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ]),
+        ).toThrow(/does not match declared link target/)
       },
     ]
 

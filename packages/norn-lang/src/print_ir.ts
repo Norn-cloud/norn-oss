@@ -1640,12 +1640,9 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
     const objType = asObj(payload?.["objectType"])
     const objExt = asObj(ext?.["object"])
     const objName = asStr(objType?.["name"]) ?? asStr(objExt?.["name"])
-    if (objName !== undefined && objType !== undefined) {
-      if (asArr(objType["invariants"]).length > 0) {
-        throw new Error(`cannot print IR object '${objName}': inline objectType.invariants is unsupported without semantic loss`)
-      }
+    if (objName !== undefined) {
       const linkMap = new Map<string, string>()
-      for (const lRaw of asArr(objType["links"])) {
+      for (const lRaw of asArr(objType?.["links"])) {
         const l = asObj(lRaw)
         const lId = asStr(l?.["id"])
         const lTarget = asStr(l?.["target"])
@@ -1653,7 +1650,21 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           linkMap.set(lId, lTarget)
         }
       }
+      const extLinksObj = asObj(objExt?.["links"])
+      if (extLinksObj !== undefined) {
+        for (const [lId, lRaw] of Object.entries(extLinksObj)) {
+          const lTarget = asStr(asObj(lRaw)?.["target"])
+          if (lTarget !== undefined && !linkMap.has(lId)) {
+            linkMap.set(lId, lTarget)
+          }
+        }
+      }
       linksByObjectFqn.set(objName, linkMap)
+    }
+    if (objName !== undefined && objType !== undefined) {
+      if (asArr(objType["invariants"]).length > 0) {
+        throw new Error(`cannot print IR object '${objName}': inline objectType.invariants is unsupported without semantic loss`)
+      }
       const lcs = asArr(objType["lifecycles"])
       if (lcs.length > 1) {
         throw new Error(`cannot print IR object '${objName}': multiple lifecycles (${lcs.length}) are not supported`)
@@ -2318,6 +2329,7 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           show.push({ alias, expr, span: ZERO_SPAN })
         }
         const onlyExpr = filterObj !== undefined ? decodeRuleExpr(filterObj, "view", referencedViewHops) : undefined
+        const viewFromFqn = asStr(v["from"]) ?? fqn
         for (const jRaw of asArr(v["joins"])) {
           const j = asObj(jRaw)
           if (j === undefined) {
@@ -2327,6 +2339,19 @@ export function printIrToNorn(envelopes: readonly Record<string, unknown>[]): st
           const jHops = asArr(j["hops"]).map((h) => validateIdent(String(h), "view join hop"))
           if (jHops.length === 0 || !referencedViewHops.has(jHops.join("."))) {
             throw new Error(`cannot print IR view '${String(v["viewId"] ?? "")}': join '${jHops.join(".")}' is not derived from filter/select`)
+          }
+          const jTarget = asStr(j["target"])
+          if (jTarget === undefined) {
+            throw new Error(`cannot print IR view '${String(v["viewId"] ?? "")}': join '${jHops.join(".")}' is missing target`)
+          }
+          let curFqn: string | undefined = viewFromFqn
+          for (const hop of jHops) {
+            curFqn = curFqn !== undefined ? linksByObjectFqn.get(curFqn)?.get(hop) : undefined
+          }
+          if (curFqn === undefined || curFqn !== jTarget) {
+            throw new Error(
+              `cannot print IR view '${String(v["viewId"] ?? "")}': join '${jHops.join(".")}' target '${jTarget}' does not match declared link target '${curFqn ?? "<unknown>"}'`,
+            )
           }
         }
         const sortBy: ViewOrderItem[] = asArr(v["orderBy"]).map((oRaw) => {

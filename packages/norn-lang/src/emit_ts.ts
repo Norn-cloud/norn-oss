@@ -283,6 +283,7 @@ interface ExprContext {
   readonly mode: "action" | "view" | "law"
   readonly lawAlias?: string
   readonly lawParam?: string
+  readonly objectProps?: ReadonlySet<string>
   readonly bindings: ReadonlySet<string>
   readonly inputs: ReadonlySet<string>
   readonly enumsByBindingProp: ReadonlyMap<string, ReadonlySet<string>>
@@ -316,6 +317,26 @@ function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
     case "bool":
       return expr.value ? "true" : "false"
     case "none":
+      if (ctx.mode === "action" && (ctx.inputs.has("none") || ctx.bindings.has("none"))) {
+        ctx.diagnostics.push({
+          code: "NORN-LANG-AMBIGUOUS-NONE",
+          severity: "error",
+          message:
+            "bare 'none' conflicts with declared action input or binding 'none'; use 'input.none' or rename the parameter",
+          span: expr.span,
+        })
+        return "undefined"
+      }
+      if ((ctx.mode === "law" || ctx.mode === "view") && ctx.objectProps?.has("none")) {
+        ctx.diagnostics.push({
+          code: "NORN-LANG-AMBIGUOUS-NONE",
+          severity: "error",
+          message:
+            "bare 'none' conflicts with object property 'none'; qualify the property or rename it",
+          span: expr.span,
+        })
+        return "undefined"
+      }
       return "null"
     case "int":
       return `E.int(${assertSafeIntegerLiteral(expr.value, "int expression", expr.span)})`
@@ -464,7 +485,8 @@ function emitActionExpr(expr: ExprNode, ctx: ExprContext, expectedEnum?: Readonl
       if (ctx.mode === "law" && chain !== null) {
         const alias = ctx.lawAlias ?? "self"
         if ((chain.root === alias || chain.root === "self") && chain.path.length >= 2) {
-          const args = [alias, ...chain.path].map((s) => JSON.stringify(s)).join(", ")
+          const param = ctx.lawParam ?? alias
+          const args = [param, ...chain.path].map((s) => JSON.stringify(s)).join(", ")
           const ex = `E.exists(${args})`
           return expr.present ? ex : `E.not(${ex})`
         }
@@ -879,7 +901,7 @@ export function emitTs(ast: NornFile): EmittedTs {
     } else if (decl.kind === "action") {
       emitAction(decl, ns, domVar, nameScope, objectByName, push, pointerSpans, diagnostics)
     } else if (decl.kind === "view") {
-      emitView(decl, ns, domVar, nameScope, push, pointerSpans, diagnostics)
+      emitView(decl, ns, domVar, nameScope, objectByName, push, pointerSpans, diagnostics)
     } else if (decl.kind === "goal") {
       emitGoal(decl, ns, domVar, nameScope, push, pointerSpans)
     } else if (decl.kind === "permissions") {
@@ -1070,12 +1092,14 @@ function emitObject(
     push(`export const ${nameScope.ref("noOverlap", no.id, no.span)} = Norn.noOverlap(${domVar}, { ${fields.join(", ")} })`, no.span)
   }
 
+  const objectProps = new Set(decl.properties.map((p) => p.name))
   for (const law of decl.laws) {
     const lawParam = safeParamIdent(law.alias, "law alias", law.span)
     const ctx: ExprContext = {
       mode: "law",
       lawAlias: law.alias,
       lawParam,
+      objectProps,
       bindings: new Set(),
       inputs: new Set(),
       enumsByBindingProp: new Map(),
@@ -1281,14 +1305,17 @@ function emitView(
   ns: string,
   domVar: string,
   nameScope: TsNameScope,
+  objectByName: ReadonlyMap<string, ObjectNode>,
   push: (line: string, span: Span) => void,
   pointerSpans: Map<string, Span>,
   diagnostics: Diagnostic[],
 ): void {
   const artifactId = `${ns}.${decl.from}.entity`
   pointerSpans.set(`${artifactId}#/payload/extensions/norn.v2~11.0.0/views/${decl.name}`, decl.span)
+  const objectProps = new Set(objectByName.get(decl.from)?.properties.map((p) => p.name) ?? [])
   const ctx: ExprContext = {
     mode: "view",
+    objectProps,
     bindings: new Set(),
     inputs: new Set(),
     enumsByBindingProp: new Map(),
