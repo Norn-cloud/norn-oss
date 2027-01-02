@@ -12,6 +12,7 @@ import {
   jsonOrText,
   readFileText,
   request,
+  runAsyncCapture,
   runMain,
   verifySha256,
   withTempDir,
@@ -39,7 +40,30 @@ import {
 
 const BAO_SHA = "5c89a3f9548bcde54f33f2c55b7eb378814d100c63a7ce8f332ba9330f9ec04a"
 const FIXTURE = join(import.meta.dir, "../../crates/norn-api/tests/fixtures/hosted_person.json")
-const FAKETIME = "/usr/lib/x86_64-linux-gnu/faketime/libfaketimeMT.so.1"
+const LATER = `
+#define _GNU_SOURCE
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+int clock_gettime(clockid_t id, struct timespec *at) {
+  int failed = syscall(SYS_clock_gettime, id, at);
+  if (!failed && (id == CLOCK_REALTIME || id == CLOCK_REALTIME_COARSE)) at->tv_sec += AHEAD;
+  return failed;
+}
+int gettimeofday(struct timeval *at, void *zone) {
+  struct timespec now;
+  int failed = clock_gettime(CLOCK_REALTIME, &now);
+  if (!failed) { at->tv_sec = now.tv_sec; at->tv_usec = now.tv_nsec / 1000; }
+  return failed;
+}
+time_t time(time_t *at) {
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  if (at) *at = now.tv_sec;
+  return now.tv_sec;
+}
+`
 const PEOPLE = "/v1/objects/care.Person"
 const DAY = 86_400_000
 const CROWD = Array.from({ length: 70 }, (_one, at) => `p${at}`)
@@ -327,6 +351,15 @@ const ends = (d: Desk, { bao, before, told }: Ended, word: "destroyed" | "erased
     return date
   })
 
+const laterBy = (lab: Lab, days: number) => Effect.gen(function* () {
+  const source = join(lab.dir, "later.c")
+  const library = join(lab.dir, `later-${days}.so`)
+  writeFileSync(source, LATER)
+  const built = yield* runAsyncCapture(["cc", "-shared", "-fPIC", "-O2", `-DAHEAD=${days * DAY / 1000}`, "-o", library, source])
+  if (built.exitCode !== 0) return yield* Effect.fail(refused(built.stderr))
+  return library
+})
+
 function scenario(lab: Lab, file: string, clock: { ahead: number }): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const d = desk(lab)
@@ -364,8 +397,7 @@ function scenario(lab: Lab, file: string, clock: { ahead: number }): Effect.Effe
 
     const wakes = (days: number) => Effect.gen(function* () {
       clock.ahead = days * DAY
-      const later = { LD_PRELOAD: FAKETIME, FAKETIME: `+${days}d`, FAKETIME_DONT_FAKE_MONOTONIC: "1" }
-      running = yield* restarts(d, running, { ...keyed, ...later })
+      running = yield* restarts(d, running, { ...keyed, LD_PRELOAD: yield* laterBy(lab, days) })
       yield* until(`main ${days} days later`, Effect.map(d.main(`${PEOPLE}/z`), seen => seen.status === 200), 60)
     })
     const ended: Ended = { bao, before, told }
