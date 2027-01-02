@@ -66,6 +66,10 @@ export function canonicalJson(value: unknown): string {
         return /^[-0-9]/.test(token) ? decimal(token) : encode(JSON.parse(token), depth)
       }
       if (Array.isArray(item)) return `[${Array.from(item, member => encode(member, depth + 1)).join(",")}]`
+      const proto = Object.getPrototypeOf(item)
+      if (proto !== Object.prototype && proto !== null) {
+        return yield* Result.fail(new TypeError("non-plain object in canonical JSON"))
+      }
       const entries = new Map<string, unknown>()
       for (const [key, member] of Object.entries(item)) {
         if (member === undefined) continue

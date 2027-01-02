@@ -81,7 +81,9 @@ function applyOne(tree: Tree, change: Change, value: Tree, added: readonly Tree[
       })
     case "splice":
       return edit(tree, change.at, list =>
-        isList(list) && change.start + change.remove <= list.length ? list.toSpliced(change.start, change.remove, ...added) : undefined)
+        isList(list) && change.start <= list.length && change.remove <= list.length - change.start
+          ? list.slice(0, change.start).concat(added, list.slice(change.start + change.remove))
+          : undefined)
   }
 }
 

@@ -12,6 +12,13 @@ export function liveSubscriptionIterable(
 ): AsyncIterable<LiveStreamItem> {
   return {
     [Symbol.asyncIterator](): AsyncIterator<LiveStreamItem> {
+      if (options?.signal?.aborted) {
+        return {
+          next: () => Promise.resolve({ value: undefined, done: true }),
+          return: () => Promise.resolve({ value: undefined, done: true }),
+        }
+      }
+      const MAX_QUEUE = 256
       const queue: LiveStreamItem[] = []
       const waiters: Array<(result: IteratorResult<LiveStreamItem>) => void> = []
       let closed = false
@@ -19,8 +26,15 @@ export function liveSubscriptionIterable(
       const push = (item: LiveStreamItem) => {
         if (closed) return
         const waiter = waiters.shift()
-        if (waiter) waiter({ value: item, done: false })
-        else queue.push(item)
+        if (waiter) {
+          waiter({ value: item, done: false })
+          return
+        }
+        if (queue.length >= MAX_QUEUE) {
+          const superseded = queue.findIndex(entry => entry.kind === "snapshot")
+          queue.splice(superseded >= 0 ? superseded : 0, 1)
+        }
+        queue.push(item)
       }
 
       const close = () => {

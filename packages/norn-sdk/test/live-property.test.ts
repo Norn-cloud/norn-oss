@@ -1,9 +1,11 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { Arbitrary, between, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
+import { Arbitrary, between, checkContract, checkProperty, constantFrom, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
 import { LIVE_CHANGES_PROTOCOL, LiveClient, type LiveRefusal, type LiveSnapshot } from "@norn/sdk"
+import { liveSubscriptionIterable } from "@norn/sdk/legacy/live"
 import { parseExactJson } from "../src/exact-json.ts"
+import { applyLiveChanges } from "../src/live-changes.ts"
 import { FakeSocket, harness } from "./live-fixtures.ts"
 
 test("the encoded frame limit isolates oversize subscriptions from healthy ones", () => Effect.runPromise(checkProperty(
@@ -347,5 +349,341 @@ test("a client drops an attempt that is never answered, and a closed client stay
     if (ending === "open" || ending === "lost" || ending === "signedOut") client.close()
     yield* quiet()
     stop()
+  }),
+)))
+
+test("snapshot retention applies without at, drops keep none immediately, and clears held payloads on 4401 or unavailable", () => Effect.runPromise(checkProperty(
+  "retention never upgrades or leaks held state across keep changes, resume none, 4401, or unavailable",
+  Arbitrary.all({
+    withAt: literals([true, false]),
+    nextKeep: constantFrom(["memory", "none", "unknown-mode", null, 0, false, undefined] as const),
+    dropKind: literals(["auth", "unavailable"] as const),
+  }),
+  ({ withAt, nextKeep, dropKind }) => Effect.gen(function* () {
+    const sockets: FakeSocket[] = []
+    const timers: (() => void)[] = []
+    const client = new LiveClient({
+      url: () => "wss://studio/api/host/v1/subscribe",
+      connect: (target) => {
+        const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+        sockets.push(socket)
+        return socket
+      },
+      schedule: (callback) => timers.push(callback),
+      maxFailures: 1,
+    })
+    const settle = () => Effect.promise(() => new Promise(done => { setTimeout(done, 2) }))
+    const observed: Array<{ readonly keep: LiveSnapshot["keep"]; readonly cachedDuringCallback: boolean }> = []
+    const resumeNone: LiveSnapshot = { status: 200, digest: "d-never", body: { secret: 1 }, exact: { secret: "1" }, keep: "none" }
+    const stop = client.subscribe("/page", snapshot => {
+      observed.push({ keep: snapshot.keep, cachedDuringCallback: client.snapshot("/page") !== undefined })
+    }, { resume: resumeNone })
+    yield* settle()
+    const first = sockets[0]!
+    first.emit("open")
+    const firstSub = first.sent.find(m => (m as { readonly type: string }).type === "subscribe") as { readonly id: string; readonly since?: string }
+    assert.equal(firstSub.since, undefined)
+
+    first.emit("message", { data: JSON.stringify({ type: "snapshot", id: firstSub.id, status: 200, digest: "d1", at: 1, keep: "device", body: { a: 1 } }) })
+    assert.equal(client.snapshot("/page")?.keep, "device")
+
+    const changeMsg: Record<string, unknown> = { type: "change", id: firstSub.id, from: "d1", digest: "d2", ops: [] }
+    if (withAt) changeMsg["at"] = 2
+    if (nextKeep !== undefined) changeMsg["keep"] = nextKeep
+    first.emit("message", { data: JSON.stringify(changeMsg) })
+
+    const expectedKeep = nextKeep === undefined || nextKeep === "memory" ? "memory" : "none"
+    const latest = observed.at(-1)!
+    assert.equal(latest.keep, expectedKeep)
+    if (expectedKeep === "none") {
+      assert.equal(latest.cachedDuringCallback, false)
+      assert.equal(client.snapshot("/page"), undefined)
+    } else {
+      assert.equal(latest.cachedDuringCallback, true)
+      assert.equal(client.snapshot("/page")?.keep, "memory")
+    }
+
+    first.emit("message", { data: JSON.stringify({ type: "snapshot", id: firstSub.id, status: 200, digest: "d3", at: 3, keep: "device", body: { a: 3 } }) })
+    assert.equal(client.snapshot("/page")?.digest, "d3")
+
+    if (dropKind === "auth") {
+      first.emit("close", { code: 4401 })
+      yield* settle()
+      const retried = sockets[1]!
+      retried.emit("open")
+      const subAfter4401 = retried.sent.find(m => (m as { readonly type: string }).type === "subscribe") as { readonly since?: string }
+      assert.equal(subAfter4401.since, undefined)
+    } else {
+      first.emit("close", { code: 1006 })
+      assert.equal(client.state, "unavailable")
+      client.retry()
+      yield* settle()
+      const retried = sockets[1]!
+      retried.emit("open")
+      const subAfterUnavailable = retried.sent.find(m => (m as { readonly type: string }).type === "subscribe") as { readonly since?: string }
+      assert.equal(subAfterUnavailable.since, undefined)
+    }
+    stop()
+  }),
+  { runs: 28 },
+)))
+
+test("live client bounds decompressed payloads, pending frames, reconnect since overflow, and iterable queues", () => Effect.runPromise(checkContract(
+  "oversize deflate frames, pending frame bursts, subscriber errors, scope moves, and slow iterable consumers stay bounded",
+  ["bomb", "pending", "readerThrow", "keepNoneScopeMove", "iterable", "sinceOverflow"] as const,
+  scenario => Effect.gen(function* () {
+    const settle = (ms = 2) => Effect.promise(() => new Promise(done => { setTimeout(done, ms) }))
+    if (scenario === "bomb") {
+      const sockets: FakeSocket[] = []
+      const timers: Array<{ readonly run: () => void; readonly ms: number }> = []
+      const client = new LiveClient({
+        url: () => "wss://studio/api/host/v1/subscribe",
+        connect: (target) => {
+          const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+          sockets.push(socket)
+          return socket
+        },
+        schedule: (run, ms) => timers.push({ run, ms }),
+        maxFailures: 3,
+      })
+      const received: LiveSnapshot[] = []
+      const stop = client.subscribe("/bomb", s => received.push(s))
+      const bomb = Bun.deflateSync(Buffer.alloc(16 * 1024 * 1024 + 64, 0x20))
+      const backoffMs: number[] = []
+      const closed: Array<number | null> = []
+      for (let attempt = 0; attempt < 3; attempt++) {
+        yield* settle()
+        const socket = sockets.at(-1)!
+        socket.emit("open")
+        timers.length = 0
+        socket.emit("message", { data: bomb })
+        yield* settle(150)
+        closed.push(socket.closed)
+        if (attempt < 2) {
+          const retry = timers.pop()!
+          backoffMs.push(retry.ms)
+          retry.run()
+        }
+      }
+      const out = { closed, backoffMs, sockets: sockets.length, received: received.length, state: client.state }
+      stop()
+      return out
+    }
+    if (scenario === "pending") {
+      const sockets: FakeSocket[] = []
+      const timers: Array<{ readonly run: () => void; readonly ms: number }> = []
+      const client = new LiveClient({
+        url: () => "wss://studio/api/host/v1/subscribe",
+        connect: (target) => {
+          const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+          sockets.push(socket)
+          return socket
+        },
+        schedule: (run, ms) => timers.push({ run, ms }),
+        maxFailures: 3,
+      })
+      const stop = client.subscribe("/burst", () => {})
+      const tiny = Bun.deflateSync(Buffer.from('{"type":"confirm"}'))
+      const backoffMs: number[] = []
+      const closed: Array<number | null> = []
+      for (let attempt = 0; attempt < 3; attempt++) {
+        yield* settle()
+        const socket = sockets.at(-1)!
+        socket.emit("open")
+        timers.length = 0
+        for (let i = 0; i < 260; i++) socket.emit("message", { data: tiny })
+        closed.push(socket.closed)
+        if (attempt < 2) {
+          const retry = timers.pop()!
+          backoffMs.push(retry.ms)
+          retry.run()
+        }
+      }
+      const out = { closed, backoffMs, sockets: sockets.length, state: client.state }
+      stop()
+      return out
+    }
+    if (scenario === "readerThrow") {
+      const sockets: FakeSocket[] = []
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+      process.on("unhandledRejection", onUnhandled)
+      const client = new LiveClient({
+        url: () => "wss://studio/api/host/v1/subscribe",
+        connect: (target) => {
+          const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+          sockets.push(socket)
+          return socket
+        },
+        schedule: () => 0,
+      })
+      const received: string[] = []
+      let shouldThrowOnPacked = false
+      const stop = client.subscribe("/throw", snapshot => {
+        received.push(snapshot.digest)
+        if (snapshot.digest === "d1" || shouldThrowOnPacked) throw new Error("subscriber failed")
+      })
+      yield* settle()
+      const socket = sockets[0]!
+      socket.emit("open")
+      const pack = (digest: string) => Bun.deflateSync(Buffer.from(JSON.stringify({
+        type: "snapshot", id: "s1", status: 200, digest, at: 1, keep: "memory", body: { digest },
+      })))
+      socket.emit("message", { data: pack("d1") })
+      socket.emit("message", { data: pack("d2") })
+      yield* settle(30)
+      socket.emit("message", { data: JSON.stringify({ type: "snapshot", id: "s1", status: 200, digest: "d3", at: 2, keep: "memory", body: { digest: "d3" } }) })
+      shouldThrowOnPacked = true
+      for (let i = 0; i < 260; i++) {
+        socket.emit("message", { data: pack(`err-${i}`) })
+        yield* settle(1)
+      }
+      shouldThrowOnPacked = false
+      socket.emit("message", { data: pack("d-final") })
+      yield* settle(30)
+      const out = {
+        head: received.slice(0, 3),
+        tail: received.at(-1),
+        closed: socket.closed,
+        unhandled: unhandled.length,
+      }
+      stop()
+      process.off("unhandledRejection", onUnhandled)
+      return out
+    }
+    if (scenario === "keepNoneScopeMove") {
+      const sockets: FakeSocket[] = []
+      const client = new LiveClient({
+        url: () => "wss://studio/api/host/v1/subscribe",
+        connect: (target) => {
+          const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+          sockets.push(socket)
+          return socket
+        },
+        schedule: () => 0,
+      })
+      const firstSeen: string[] = []
+      const secondSeen: string[] = []
+      let socket!: FakeSocket
+      const stop1 = client.subscribe("/secret", snapshot => {
+        firstSeen.push(snapshot.digest)
+        socket.emit("message", { data: JSON.stringify({ type: "access", scope: "scope-2", model: 2 }) })
+      })
+      const stop2 = client.subscribe("/secret", snapshot => {
+        secondSeen.push(snapshot.digest)
+      })
+      yield* settle()
+      socket = sockets[0]!
+      socket.emit("open")
+      socket.emit("message", { data: JSON.stringify({ type: "access", scope: "scope-1", model: 1 }) })
+      socket.emit("message", { data: JSON.stringify({ type: "snapshot", id: "s1", status: 200, digest: "d-secret", at: 1, keep: "none", body: { s: 1 } }) })
+      const out = { firstSeen, secondSeen, cached: client.snapshot("/secret") }
+      stop2()
+      stop1()
+      return out
+    }
+    if (scenario === "iterable") {
+      const sockets: FakeSocket[] = []
+      const timers: (() => void)[] = []
+      let urlCalls = 0
+      const client = new LiveClient({
+        url: () => { urlCalls += 1; return "wss://studio/api/host/v1/subscribe" },
+        connect: (target) => {
+          const socket = new FakeSocket(target)
+          sockets.push(socket)
+          return socket
+        },
+        schedule: (cb) => timers.push(cb),
+      })
+      const aborted = new AbortController()
+      aborted.abort()
+      const deadIter = liveSubscriptionIterable(client, "/aborted", { signal: aborted.signal })[Symbol.asyncIterator]()
+      const deadFirst = yield* Effect.promise(() => deadIter.next())
+      const preAbortedOpened = sockets.length + timers.length + urlCalls
+
+      const iter = liveSubscriptionIterable(client, "/flood")[Symbol.asyncIterator]()
+      yield* settle()
+      const socket = sockets[0]!
+      socket.emit("open")
+      for (let i = 0; i < 320; i++) socket.snapshot("s1", `d${i}`, { n: i })
+      const drained: string[] = []
+      for (let i = 0; i < 256; i++) {
+        const item = yield* Effect.promise(() => iter.next())
+        assert(!item.done && item.value.kind === "snapshot")
+        drained.push(item.value.snapshot.digest)
+      }
+      yield* Effect.promise(() => iter.return!())
+      return {
+        deadDone: deadFirst.done === true,
+        preAbortedOpened,
+        drainedCount: drained.length,
+        firstDigest: drained[0],
+        lastDigest: drained.at(-1),
+      }
+    }
+    const sockets: FakeSocket[] = []
+    const timers: (() => void)[] = []
+    const refused: LiveRefusal[] = []
+    const client = new LiveClient({
+      url: () => "wss://studio/api/host/v1/subscribe",
+      connect: (target) => {
+        const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+        sockets.push(socket)
+        return socket
+      },
+      schedule: (cb) => timers.push(cb),
+    })
+    const baseFrame = JSON.stringify({ type: "subscribe", id: "s1", path: "/" })
+    const path = "/" + "a".repeat(4096 - Buffer.byteLength(baseFrame))
+    const stop = client.subscribe(path, () => {}, { onRefused: r => refused.push(r) })
+    yield* settle()
+    sockets[0]!.emit("open")
+    sockets[0]!.emit("message", { data: JSON.stringify({ type: "snapshot", id: "s1", status: 200, digest: "0123456789abcdef01234567", at: 1, keep: "memory", body: {} }) })
+    sockets[0]!.emit("close", { code: 1006 })
+    timers.splice(0).forEach(run => run())
+    yield* settle()
+    sockets[1]!.emit("open")
+    const reSub = sockets[1]!.sent.find(m => (m as { readonly type: string }).type === "subscribe") as { readonly path?: string; readonly since?: string } | undefined
+    stop()
+    return { refusedCount: refused.length, resubPath: reSub?.path === path, resubSince: reSub?.since }
+  }),
+  (scenario, result) => Effect.sync(() => {
+    if (scenario === "bomb") assert.deepEqual(result, { closed: [4000, 4000, 4000], backoffMs: [1000, 2000], sockets: 3, received: 0, state: "unavailable" })
+    else if (scenario === "pending") assert.deepEqual(result, { closed: [4008, 4008, 4008], backoffMs: [1000, 2000], sockets: 3, state: "unavailable" })
+    else if (scenario === "readerThrow") assert.deepEqual(result, { head: ["d1", "d2", "d3"], tail: "d-final", closed: null, unhandled: 0 })
+    else if (scenario === "keepNoneScopeMove") assert.deepEqual(result, { firstSeen: ["d-secret"], secondSeen: [], cached: undefined })
+    else if (scenario === "iterable") assert.deepEqual(result, { deadDone: true, preAbortedOpened: 0, drainedCount: 256, firstDigest: "d64", lastDigest: "d319" })
+    else assert.deepEqual(result, { refusedCount: 0, resubPath: true, resubSince: undefined })
+  }),
+)))
+
+test("applyLiveChanges handles large splices without call-stack overflow", () => Effect.runPromise(checkContract(
+  "splicing large arrays preserves all elements in both body and exact trees",
+  [150_000] as const,
+  count => Effect.sync(() => {
+    const added = Array.from({ length: count }, (_, i) => i)
+    const exactAdded = Array.from({ length: count }, (_, i) => String(i))
+    const result = applyLiveChanges(
+      { body: { items: [-1, 999, -2] }, exact: { items: ["-1", "999", "-2"] } },
+      [{ op: "splice", at: ["items"], start: 1, remove: 1, insert: added }],
+      [{ op: "splice", at: ["items"], start: "1", remove: "1", insert: exactAdded }],
+    )
+    assert(result !== undefined)
+    const bodyItems = (result.body as { readonly items: readonly number[] }).items
+    const exactItems = (result.exact as { readonly items: readonly string[] }).items
+    return {
+      bodyLen: bodyItems.length,
+      exactLen: exactItems.length,
+      ends: [bodyItems[0], bodyItems[1], bodyItems[count], bodyItems[count + 1]],
+      exactEnds: [exactItems[0], exactItems[1], exactItems[count], exactItems[count + 1]],
+    }
+  }),
+  (count, out) => Effect.sync(() => {
+    assert.deepEqual(out, {
+      bodyLen: count + 2,
+      exactLen: count + 2,
+      ends: [-1, 0, count - 1, -2],
+      exactEnds: ["-1", "0", String(count - 1), "-2"],
+    })
   }),
 )))

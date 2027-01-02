@@ -1,6 +1,7 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { Arbitrary, Effect, Schema, between, checkOracle, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
+import { Result } from "effect"
+import { Arbitrary, Effect, Schema, between, checkContract, checkOracle, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
 import vectors from "../../../fixtures/canonical/norn1-vectors.json"
 import {
   canonicalJson,
@@ -91,4 +92,33 @@ test("Rust canonical vectors determine the exact bytes hashed for every output m
     }),
   },
   { runs: 10 },
+)))
+
+class CustomBox {
+  readonly value = 1
+}
+
+test("canonicalJson rejects non-plain objects and accepts plain and null-prototype objects", () => Effect.runPromise(checkContract(
+  "non-plain objects throw TypeError instead of canonicalizing as empty objects",
+  [
+    { name: "Date", value: new Date(0), allowed: false },
+    { name: "Map", value: new Map([["a", 1]]), allowed: false },
+    { name: "Set", value: new Set([1]), allowed: false },
+    { name: "RegExp", value: /abc/, allowed: false },
+    { name: "Uint8Array", value: new Uint8Array([1, 2]), allowed: false },
+    { name: "Error", value: new Error("boom"), allowed: false },
+    { name: "class", value: new CustomBox(), allowed: false },
+    { name: "nested", value: { ok: [new Date(0)] }, allowed: false },
+    { name: "plain", value: { b: 1, a: 2 }, allowed: true },
+    { name: "nullProto", value: Object.assign(Object.create(null) as Record<string, number>, { b: 1, a: 2 }), allowed: true },
+  ] as const,
+  ({ value }) => Effect.sync(() => Result.try(() => canonicalJson(value))),
+  ({ name, allowed }, outcome) => Effect.sync(() => {
+    if (allowed) {
+      assert(Result.isSuccess(outcome), name)
+      assert.equal(outcome.success, '{"a":2,"b":1}')
+    } else {
+      assert(Result.isFailure(outcome) && outcome.failure instanceof TypeError, name)
+    }
+  }),
 )))

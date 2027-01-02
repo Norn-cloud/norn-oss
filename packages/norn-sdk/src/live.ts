@@ -1,6 +1,6 @@
 import type { components } from "./legacy/generated/norn-api.ts"
 import type { Refusal } from "./client.ts"
-import { parseExactJson, type ExactJson } from "./exact-json.ts"
+import { parseDualJson, type ExactJson } from "./exact-json-scanner.ts"
 import { applyLiveChanges } from "./live-changes.ts"
 import { routeRefusalOf } from "./refusals.ts"
 
@@ -99,7 +99,7 @@ interface Entry {
   held: LiveSnapshot | undefined
   last: LiveSnapshot | undefined
   refused: LiveRefusal | undefined
-  behind: number | null
+  behind: number | null; published: number
 }
 
 export const LIVE_UNAVAILABLE: LiveRefusal = { code: "live.unavailable", message: "the live connection was lost; answers are no longer followed" }
@@ -136,11 +136,11 @@ const isFrame = (frame: ExactJson | undefined): frame is { readonly [key: string
 const sortedFields = (fields: readonly string[] | undefined) => fields === undefined ? undefined : [...new Set(fields)].sort()
 const entryKey = (path: string, fields: readonly string[] | undefined) => fields === undefined ? path : `${path}\n${JSON.stringify(fields)}`
 
-function unpacked(data: unknown): Promise<string | undefined> {
-  const bytes = data instanceof ArrayBuffer || data instanceof Blob || ArrayBuffer.isView(data) ? new Response(data as BodyInit).body : null
-  if (bytes === null) return Promise.resolve(undefined)
-  return new Response(bytes.pipeThrough(new DecompressionStream("deflate-raw"))).text().catch(() => undefined)
-}
+const MAX_UNPACKED_BYTES = 16 * 1024 * 1024
+const MAX_PENDING_FRAMES = 256
+const isPlainFrame = (frame: unknown): frame is Readonly<Record<string, unknown>> =>
+  typeof frame === "object" && frame !== null && !Array.isArray(frame)
+
 
 export class LiveClient {
   readonly #options: LiveOptions
@@ -161,6 +161,7 @@ export class LiveClient {
   #point: LivePoint | undefined
   #access: LiveAccess | undefined
   #reading: Promise<void> | null = null
+  #pendingReads = 0
   #checking: SocketLike | null = null
   #unhook: (() => void) | null = null
   readonly #waiting = new Map<string, (caughtUp: boolean) => void>()
@@ -264,7 +265,8 @@ export class LiveClient {
     let entry = this.#entries.get(key)
     const isNew = entry === undefined
     if (!entry) {
-      entry = { id: `s${++this.#next}`, key, path, fields, subscribers: new Set(), held: options?.resume, last: undefined, refused: undefined, behind: null }
+      const held = options?.resume?.keep === "none" ? undefined : options?.resume
+      entry = { id: `s${++this.#next}`, key, path, fields, subscribers: new Set(), held, last: undefined, refused: undefined, behind: null, published: 0 }
       this.#entries.set(key, entry)
     }
     const subscriber: Subscriber = { ...options, listener }
@@ -276,6 +278,7 @@ export class LiveClient {
     else if (this.#state === "open" && this.#socket?.readyState === OPEN) {
       const previous = entry.id
       const cached = entry.last !== undefined
+      entry.published += 1
       entry.last = undefined
       this.#rotateSubscription(entry)
       this.#send({ type: "unsubscribe", id: previous })
@@ -310,6 +313,8 @@ export class LiveClient {
     this.#stopTimer()
     const socket = this.#socket
     this.#socket = null
+    this.#reading = null
+    this.#pendingReads = 0
     this.#byId.clear()
     socket?.close(1000, "done")
     this.#forgetSnapshots()
@@ -374,6 +379,7 @@ export class LiveClient {
     for (const entry of this.#entries.values()) this.#setBehind(entry, null)
     const stale: Array<{ readonly entry: Entry; readonly subscriber: Subscriber }> = []
     for (const entry of this.#entries.values()) {
+      entry.published += 1
       if (!entry.last) continue
       entry.last = undefined
       for (const subscriber of entry.subscribers) stale.push({ entry, subscriber })
@@ -407,13 +413,17 @@ export class LiveClient {
   #sendSubscribe(entry: Entry) {
     if (entry.refused?.code === "live.not_subscribable") return
     const changes = this.#speaksChanges()
-    const wire = JSON.stringify({
+    const encodeSubscribe = (includeSince: boolean) => JSON.stringify({
       type: "subscribe",
       id: entry.id,
       path: entry.path,
       ...changes && entry.fields !== undefined ? { fields: entry.fields } : {},
-      ...changes && entry.held !== undefined ? { since: entry.held.digest } : {},
+      ...includeSince && changes && entry.held !== undefined ? { since: entry.held.digest } : {},
     } satisfies LiveChangesClientMessage)
+    let wire = encodeSubscribe(true)
+    if (utf8.encode(wire).byteLength > MAX_MESSAGE && changes && entry.held !== undefined) {
+      wire = encodeSubscribe(false)
+    }
     if (utf8.encode(wire).byteLength > MAX_MESSAGE) {
       const refusal: LiveRefusal = { code: "live.not_subscribable", message: "subscription exceeds the live protocol frame limit" }
       entry.refused = refusal
@@ -459,6 +469,7 @@ export class LiveClient {
   #open(socket: SocketLike) {
     this.#socket = socket
     this.#reading = null
+    this.#pendingReads = 0
     socket.binaryType = "arraybuffer"
     socket.addEventListener("open", () => {
       if (this.#socket !== socket) return
@@ -470,27 +481,39 @@ export class LiveClient {
       if (!this.#speaksChanges()) return this.#stopWaiting()
       for (const id of this.#waiting.keys()) this.#send({ type: "catchUp", id })
     })
-    socket.addEventListener("message", () => {
-      if (this.#socket === socket) {
-        this.#failures = 0
-        this.#authRetries = 0
-        this.#heard = Date.now()
-        this.#sequence += 1
-      }
-    })
     socket.addEventListener("message", (event) => {
       if (this.#socket !== socket) return
       const { data } = event
       if (typeof data === "string" && this.#reading === null) return this.#read(socket, data)
-      const text = typeof data === "string" ? Promise.resolve(data) : unpacked(data)
-      const reading = Promise.all([text, this.#reading]).then(([message]) => {
-        if (this.#reading === reading) this.#reading = null
-        if (this.#socket !== socket) return
-        if (message !== undefined) return this.#read(socket, message)
+      if (this.#pendingReads >= MAX_PENDING_FRAMES) {
         this.#socket = null
-        socket.close(4000, "unreadable")
+        this.#reading = null
+        this.#pendingReads = 0
+        socket.close(4008, "too many pending frames")
         this.#lost(1006)
-      })
+        return
+      }
+      const previous = this.#reading
+      const text = typeof data === "string" ? Promise.resolve(data) : unpacked(data)
+      this.#pendingReads += 1
+      const reading = Promise.all([text, previous?.catch(() => undefined)])
+        .then(([message]) => {
+          if (this.#socket !== socket) return
+          this.#pendingReads = Math.max(0, this.#pendingReads - 1)
+          if (this.#reading === reading) this.#reading = null
+          if (message !== undefined) {
+            this.#read(socket, message)
+            return
+          }
+          this.#socket = null
+          this.#reading = null
+          this.#pendingReads = 0
+          socket.close(4000, "unreadable")
+          this.#lost(1006)
+        })
+        .catch(() => {
+          if (this.#socket === socket && this.#reading === reading) this.#reading = null
+        })
       this.#reading = reading
     })
     socket.addEventListener("close", (event) => {
@@ -501,13 +524,22 @@ export class LiveClient {
   }
 
   #read(socket: SocketLike, text: string) {
-    const frame = parseExactJson(text)
-    if (!isFrame(frame)) return
-    const message = JSON.parse(text) as Readonly<Record<string, unknown>>
+    const parsed = parseDualJson(text)
+    if (parsed === undefined || !isFrame(parsed.exact) || !isPlainFrame(parsed.value)) return
+    this.#failures = 0
+    this.#authRetries = 0
+    this.#heard = Date.now()
+    this.#sequence += 1
+    const frame = parsed.exact
+    const message = parsed.value
     const at = typeof message.at === "number" ? message.at : undefined
     const point = at === undefined ? undefined : { at }
-    const keep: NonNullable<LiveSnapshot["keep"]> = message.keep === "device" || message.keep === "none" ? message.keep : "memory"
-    const version = point === undefined ? undefined : { ...point, keep }
+    const explicitKeep: LiveSnapshot["keep"] =
+      message.keep === "device" || message.keep === "memory" || message.keep === "none"
+        ? message.keep
+        : message.keep !== undefined
+          ? "none"
+          : undefined
     if (message.type === "confirm") return this.#send({ type: "confirmed" })
     if (message.type === "access" && typeof message.scope === "string") {
       const access = { scope: message.scope, model: typeof message.model === "number" ? message.model : null }
@@ -538,6 +570,7 @@ export class LiveClient {
       if (entry) {
         this.#setBehind(entry, null)
         const stale = entry.last !== undefined
+        entry.published += 1
         entry.last = undefined
         entry.held = undefined
         entry.refused = refusal
@@ -557,6 +590,8 @@ export class LiveClient {
       const held = entry.held
       const changed = held === undefined || message.from !== held.digest ? undefined : applyLiveChanges(held, message.ops, frame["ops"])
       if (held === undefined || changed === undefined) return this.#startAgain(entry)
+      const nextKeep = explicitKeep ?? (held.keep === "device" ? "memory" : held.keep ?? (point !== undefined ? "memory" : undefined))
+      const version = { ...point, ...nextKeep === undefined ? {} : { keep: nextKeep } }
       this.#publish(socket, entry, { ...held, ...version, digest: message.digest, body: changed.body, exact: changed.exact })
       return
     }
@@ -564,17 +599,25 @@ export class LiveClient {
     const exact = frame["body"] ?? null
     const { status, digest, body } = message
     const refusal = status >= 200 && status < 300 ? null : routeRefusalOf(status, body, () => exact)
+    const nextKeep = explicitKeep ?? (point !== undefined ? "memory" : undefined)
+    const version = { ...point, ...nextKeep === undefined ? {} : { keep: nextKeep } }
     this.#publish(socket, entry, { status, digest, body, exact, ...version, ...refusal === null ? {} : { refusal } })
   }
 
   #publish(socket: SocketLike, entry: Entry, snapshot: LiveSnapshot) {
     const { id } = entry
+    const publication = ++entry.published
     entry.refused = undefined
-    entry.held = snapshot
-    entry.last = snapshot
+    if (snapshot.keep === "none") {
+      entry.held = undefined
+      entry.last = undefined
+    } else {
+      entry.held = snapshot
+      entry.last = snapshot
+    }
     this.#setBehind(entry, null)
     for (const subscriber of [...entry.subscribers]) {
-      if (entry.last !== snapshot || entry.id !== id || this.#socket !== socket) break
+      if (entry.published !== publication || entry.id !== id || this.#socket !== socket) break
       if (entry.subscribers.has(subscriber)) subscriber.listener(snapshot)
     }
   }
@@ -589,9 +632,14 @@ export class LiveClient {
 
   #lost(code: number) {
     const generation = this.#generation
+    this.#reading = null
+    this.#pendingReads = 0
     this.#byId.clear()
     this.#stopTimer()
     this.#point = undefined
+    if (code === 4401) {
+      for (const entry of this.#entries.values()) entry.held = undefined
+    }
     this.#forgetSnapshots()
     if (generation !== this.#generation) return
     if (this.#entries.size === 0) return this.#setState("idle")
@@ -604,7 +652,10 @@ export class LiveClient {
       }
     }
     this.#failures += 1
-    if (this.#failures >= (this.#options.maxFailures ?? 5)) return this.#setState("unavailable")
+    if (this.#failures >= (this.#options.maxFailures ?? 5)) {
+      for (const entry of this.#entries.values()) entry.held = undefined
+      return this.#setState("unavailable")
+    }
     this.#setState("connecting")
     if (generation !== this.#generation) return
     const wait = (this.#options.delay ?? ((attempt: number) => Math.min(30_000, 1000 * 2 ** (attempt - 1))))(this.#failures)
@@ -614,4 +665,27 @@ export class LiveClient {
       this.#ensure()
     }, wait)
   }
+}
+
+function unpacked(data: unknown): Promise<string | undefined> {
+  if (!(data instanceof ArrayBuffer || data instanceof Blob || ArrayBuffer.isView(data))) return Promise.resolve(undefined)
+  return Promise.resolve().then(() => {
+    const bytes = new Response(data as BodyInit).body
+    if (bytes === null) return undefined
+    const reader = bytes.pipeThrough(new DecompressionStream("deflate-raw")).getReader()
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    let total = 0
+    let text = ""
+    const read = (): Promise<string | undefined> =>
+      reader.read().then(({ done, value }) => {
+        if (done) return text + decoder.decode()
+        total += value.byteLength
+        if (total > MAX_UNPACKED_BYTES) {
+          return reader.cancel().catch(() => undefined).then(() => undefined)
+        }
+        text += decoder.decode(value, { stream: true })
+        return read()
+      })
+    return read().catch(() => reader.cancel().catch(() => undefined).then(() => undefined))
+  }).catch(() => undefined)
 }

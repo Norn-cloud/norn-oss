@@ -214,7 +214,7 @@ function fillRoute(route: string, path: Readonly<Record<string, unknown>> | unde
       const value = path?.[name]
       if (value === undefined || value === null) return yield* Result.fail(new TypeError(`${route} needs the path parameter ${name}`))
       if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return yield* Result.fail(new TypeError(`${route} path parameter ${name} must be a string, number or boolean`))
-      filled += `${route.slice(at, open)}${encodeURIComponent(value)}`
+      filled += `${route.slice(at, open)}${encodePathSegment(value, `${route} path parameter ${name}`)}`
       at = close + 1
     }
     return filled + route.slice(at)
@@ -313,7 +313,7 @@ export function createNornClient<M extends ActionMapShape<M>, O extends ObjectMa
 
 function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(options: NornClientOptions): NornClient<M, O> {
   const fetcher: Fetch = options.fetch ?? ((input, init) => fetch(input, init))
-  const base = options.baseUrl ?? ""
+  const base = normalizeBaseUrl(options.baseUrl)
   const pin = options.definitionsVersion
   const scoped = (path: string, query: Query): string =>
     `${path}?${new URLSearchParams([["orgId", options.scope.orgId], ["environmentId", options.scope.environmentId], ...query.map(([key, value]): [string, string] => [key, value])])}`
@@ -327,7 +327,7 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
           ? Effect.fail(new NornUnavailable(0, undefined, { cause }))
           : Effect.die(cause))
       const response = yield* transport(() => fetcher(`${base}${scoped(path, query)}`, {
-        ...init, headers: { ...extra, ...init.headers as Record<string, string> },
+        ...init, redirect: "error", headers: { ...extra, ...init.headers as Record<string, string> },
       }))
       return {
         response,
@@ -393,14 +393,19 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
     }))
   }
 
-  function send(actionId: string, input: string, call: CallOptions): Promise<CallResult> {
+  function send(actionId: string, input: string, call: CallOptions, validateInput = false): Promise<CallResult> {
     return Effect.runPromise(Effect.gen(function* () {
+      const encodedAction = encodePathSegment(actionId, "actionId")
+      if (validateInput && (typeof input !== "string" || parseExactJson(input) === undefined)) {
+        return yield* Effect.fail(new TypeError("encoded action input must be a single valid JSON value"))
+      }
       const version = call.definitionsVersion ?? pin
-      const trace = call.trace === undefined ? "" : `,"trace":${JSON.stringify(call.trace)}`
-      const { status, ok, text } = yield* request(`/v1/actions/${encodeURIComponent(actionId)}`, version === undefined ? [] : [["version", String(version)]], {
+      const idempotencyKey = json(call.idempotencyKey, "idempotencyKey")
+      const trace = call.trace === undefined ? "" : `,"trace":${json(call.trace, "trace")}`
+      const { status, ok, text } = yield* request(`/v1/actions/${encodedAction}`, version === undefined ? [] : [["version", String(version)]], {
         method: "POST",
         headers: { accept: "application/json", "content-type": "application/json" },
-        body: `{"input":${input},"idempotencyKey":${JSON.stringify(call.idempotencyKey)}${trace}}`,
+        body: `{"input":${input},"idempotencyKey":${idempotencyKey}${trace}}`,
         ...call.signal === undefined ? {} : { signal: call.signal },
       }, true)
       if (status === 202) {
@@ -461,9 +466,10 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
       return send(actionId, json(input), call)
     },
     callEncoded(actionId, input, call) {
-      return send(actionId, input, call)
+      return send(actionId, input, call, true)
     },
     intent(actionId, input, keyOrOptions) {
+      encodePathSegment(actionId, "actionId")
       const { idempotencyKey = createIntentKey(), trace, definitionsVersion } =
         typeof keyOrOptions === "string" ? { idempotencyKey: keyOrOptions } : keyOrOptions ?? {}
       const body = json(input)
@@ -487,4 +493,44 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
   }
   const scenarioClient = scenarios(client)
   return client
+}
+
+function encodePathSegment(value: unknown, label = "path segment"): string {
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (value === undefined || value === null) return yield* Result.fail(new TypeError(`${label} is required`))
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      return yield* Result.fail(new TypeError(`${label} must be a string, number or boolean`))
+    }
+    const text = String(value)
+    if (text === "" || text === "." || text === "..") {
+      return yield* Result.fail(new TypeError(`${label} must not be empty or a dot segment`))
+    }
+    return encodeURIComponent(text)
+  }), error => error)
+}
+
+function normalizeBaseUrl(baseUrl: string | undefined): string {
+  if (baseUrl === undefined || baseUrl === "") return ""
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (typeof baseUrl !== "string") {
+      return yield* Result.fail(new TypeError("Use an HTTPS base URL without credentials, query or fragment. HTTP is allowed only on loopback."))
+    }
+    const endpoint = yield* Result.try({
+      try: () => new URL(baseUrl),
+      catch: () => new TypeError("Use an HTTPS base URL without credentials, query or fragment. HTTP is allowed only on loopback."),
+    })
+    const loopback = endpoint.hostname === "localhost" || endpoint.hostname === "127.0.0.1" || endpoint.hostname === "[::1]"
+    if (
+      endpoint.username !== "" ||
+      endpoint.password !== "" ||
+      endpoint.search !== "" ||
+      endpoint.hash !== "" ||
+      endpoint.href.includes("?") ||
+      endpoint.href.includes("#") ||
+      (endpoint.protocol !== "https:" && !(loopback && endpoint.protocol === "http:"))
+    ) {
+      return yield* Result.fail(new TypeError("Use an HTTPS base URL without credentials, query or fragment. HTTP is allowed only on loopback."))
+    }
+    return endpoint.href.replace(/\/+$/u, "")
+  }), error => error)
 }
