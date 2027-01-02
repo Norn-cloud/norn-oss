@@ -86,9 +86,8 @@ crate::members::ir_types! {
     #[doc = " One required link of an interface: every implementing type has a link"]
     #[doc = " with this id whose target and cardinality narrow the requirement's."]
     #[doc = ""]
-    #[doc = " A requirement names no inverse and no link properties: an interface is a"]
-    #[doc = " read contract on the implementing type, and cannot add members to the"]
-    #[doc = " target."]
+    #[doc = " A requirement names no link properties: an interface is a read contract"]
+    #[doc = " on the implementing type, and cannot add members to the target."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct InterfaceLink {
@@ -100,5 +99,9 @@ crate::members::ir_types! {
         pub target: ObjectTypeName,
         #[doc = " The widest cardinality an implementing link may have."]
         pub cardinality: LinkCardinality,
+        #[doc = " The role of the target that lists the sources of this link. An"]
+        #[doc = " implementing link that names no inverse has this one. It adds no"]
+        #[doc = " member to the target."]
+        opt pub inverse: LinkId,
     }
 }

@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::v2_ext::law_flow::{
-    Binding, Bindings, Writes, Written, linked_reads, only_presence,
+    Binding, Bindings, Stages, TypesByKind, Writes, Written, linked_reads, only_presence,
 };
 use norn_core::{CoreEnv, ErrorCode, admit_core};
 use norn_ir::v2::core::{CoreProgram, ReadPath, ReadSource};
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
+use norn_ir::{LinkId, ObjectTypeName};
 use serde_json::json;
 
 type Failure = Box<dyn std::error::Error>;
@@ -207,18 +208,27 @@ fn presence_is_settled_only_when_every_possible_write_leaves_a_value() -> Result
 }
 
 #[test]
-fn a_read_through_links_ends_at_the_type_its_last_link_names() -> Result<(), Failure> {
-    let target = |from: &str, link: &str| {
-        let end = match (from, link) {
+fn a_read_through_links_reaches_every_type_its_last_link_can_name() -> Result<(), Failure> {
+    let named = |name: &str| ObjectTypeName(name.to_owned());
+    let target = |from: &ObjectTypeName, link: &LinkId| {
+        let end = match (from.as_str(), link.as_str()) {
             ("sample.Item", "place") => "sample.Place",
-            ("sample.Place", "area") => "sample.Area",
+            ("sample.Place" | "sample.Shop", "area") => "sample.Area",
             ("sample.Area", "place") => "sample.Item",
             _ => return None,
         };
-        Some(end.to_owned())
+        Some(named(end))
     };
+    let types = TypesByKind::from([(
+        named("sample.Place"),
+        BTreeSet::from([named("sample.Place"), named("sample.Shop")]),
+    )]);
     let known = ["place", "area", "place"];
-    let ends = ["sample.Place", "sample.Area", "sample.Item"];
+    let ends = [
+        vec!["sample.Place", "sample.Shop"],
+        vec!["sample.Area"],
+        vec!["sample.Item"],
+    ];
     let domain = (0..=known.len()).flat_map(|hops| (0..=hops).map(move |lost| (hops, lost)));
     norn_testkit::finite::check_oracle(domain, |(hops, lost)| {
         let mut links: Vec<&str> = known.into_iter().take(hops).collect();
@@ -231,14 +241,15 @@ fn a_read_through_links_ends_at_the_type_its_last_link_names() -> Result<(), Fai
                 "kind": "exists", "path": {"alias": "self", "hops": links, "property": "count"}
             }}]
         }}))?;
-        let found = linked_reads(&program, "sample.Item", &target);
+        let found = linked_reads(&program, &named("sample.Item"), &types, &target);
         let found: Vec<_> = found
             .into_iter()
             .map(|(path, end)| (path.property.as_str().to_owned(), end))
             .collect();
-        let end = ends.into_iter().take(hops).next_back();
-        let end = end.filter(|_| lost == hops).map(str::to_owned);
-        let expected = (hops > 0).then(|| ("count".to_owned(), end));
+        let reached = ends.iter().take(hops);
+        let reached = reached.map(|stage| stage.iter().map(|name| named(name)).collect());
+        let reached = (lost == hops).then(|| reached.collect::<Stages>());
+        let expected = (hops > 0).then(|| ("count".to_owned(), reached));
         assert_eq!(found, Vec::from_iter(expected), "{hops} {lost}");
         Ok::<(), Failure>(())
     })

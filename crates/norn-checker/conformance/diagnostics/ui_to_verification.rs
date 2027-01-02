@@ -12,6 +12,7 @@ decls! {
     "ui.ifc.unmasked_secret", T2, Error, "a marked property is rendered by a catalog component that does not declare it handles masked values: {detail}", "0.2.0";
     "ui.lint.hardcoded_locale_map", T2, Error, "a widget payload hardcodes per-locale text instead of resolving it from the label catalog: {detail}", "0.2.0";
     "ui.tier.custom_contract", T2, Error, "a custom catalog entry renders data without a declared contract: {detail}", "0.2.0";
+    "v2.action.link_not_set", T3, Warning, "{action}: creates {binding} without its required link {link}, so every save is refused; set the link, or make it optional", "0.2.0";
     "v2.bound.refuted", T3, Error, "{rule}: returns {result}, outside {lo}..={hi}, on {inputs}", "0.2.0";
     "v2.bound.unknown", T3, Error, "{rule}: bound {lo}..={hi} is not proved ({reason}); declare a narrower output or simplify the body", "0.2.0";
     "v2.core.admit", T3, Error, "{rule}: core admission refused the v2 program: {reason}", "0.2.0";

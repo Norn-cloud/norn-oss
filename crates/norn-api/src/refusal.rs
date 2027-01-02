@@ -424,7 +424,11 @@ impl Refusal {
 
     #[must_use]
     pub fn from_compute(error: norn_cell::CellError) -> Self {
-        if matches!(error, norn_cell::CellError::SettingDatesUnreadable { .. }) {
+        if matches!(
+            error,
+            norn_cell::CellError::SettingDatesUnreadable { .. }
+                | norn_cell::CellError::LawsNotApplied { .. }
+        ) {
             return crate::cell_definitions::unservable(error.to_string());
         }
         let code = if let norn_cell::CellError::ComputeRefused(code) = error {

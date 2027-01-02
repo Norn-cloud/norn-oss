@@ -52,11 +52,15 @@ pub mod codes {
     pub const OVERRIDE_COMPUTED: &str = "object_type.validation.override_computed";
     pub const UNKNOWN_INTERFACE: &str = "object_type.validation.unknown_interface";
     pub const DUPLICATE_INTERFACE: &str = "object_type.validation.duplicate_interface";
-    pub const MISSING_INTERFACE_LINK: &str = "object_type.validation.missing_interface_link";
     pub const MISSING_INTERFACE_PROPERTY: &str =
         "object_type.validation.missing_interface_property";
     pub const INTERFACE_PROPERTY_TYPE_MISMATCH: &str =
         "object_type.validation.interface_property_type_mismatch";
+    pub const MISSING_INTERFACE_LINK: &str = "object_type.validation.missing_interface_link";
+    pub const INTERFACE_LINK_TARGET_MISMATCH: &str =
+        "object_type.validation.interface_link_target_mismatch";
+    pub const INTERFACE_LINK_WIDENS_CARDINALITY: &str =
+        "object_type.validation.interface_link_widens_cardinality";
     pub const ADDITIVITY_NOT_REFINED: &str = "object_type.validation.additivity_not_refined";
     pub const INTERFACE_PROPERTY_WIDENS_NULLABILITY: &str =
         "object_type.validation.interface_property_widens_nullability";

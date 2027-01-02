@@ -81,6 +81,18 @@ pub fn readable_dates(artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
     }
 }
 
+fn applied_laws(
+    artifacts: &[ArtifactEnvelope],
+    installed: &[ArtifactEnvelope],
+) -> Result<(), CellError> {
+    let laws = norn_checker::v2_ext::standing_laws::never_applied(artifacts, installed);
+    if laws.is_empty() {
+        Ok(())
+    } else {
+        Err(CellError::LawsNotApplied { laws })
+    }
+}
+
 fn active_install<E: SqlEngine>(
     engine: &E,
     version: u64,
@@ -152,14 +164,18 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         previous.as_ref().map(|i| i.canonical_set.as_str()),
     );
     let artifacts = crate::definition_scope::scoped_artifacts(cand_set, "candidate", &scope_ref)?;
-    if !install.deferred_law_check && install.input.readmission.is_none() {
-        readable_dates(&artifacts)?;
-    }
-    crate::definition_scope::bind_model(candidate, &artifacts)?;
-    candidate.check_governing_laws(&artifacts)?;
     let previous_artifacts = prev_set
         .map(serde_json::from_str::<Vec<ArtifactEnvelope>>)
         .transpose()?;
+    if !install.deferred_law_check && install.input.readmission.is_none() {
+        readable_dates(&artifacts)?;
+        applied_laws(
+            &artifacts,
+            previous_artifacts.as_deref().unwrap_or_default(),
+        )?;
+    }
+    crate::definition_scope::bind_model(candidate, &artifacts)?;
+    candidate.check_governing_laws(&artifacts)?;
     let quantity = crate::quantity::install::additions(prev_set, cand_set)?;
     if let Some(requests) = &quantity {
         let batch = CommitBatch {

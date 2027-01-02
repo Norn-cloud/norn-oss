@@ -1265,6 +1265,10 @@
       "message": "مستند القانون غير صالح: {$detail}",
       "review": "needs_review"
     },
+    "law.validation.not_applied": {
+      "message": "لن يطبّق أي حفظ هذا القانون: {$detail}",
+      "review": "needs_review"
+    },
     "law.validation.unsupported_temporal": {
       "message": "الشكل الزمني للقانون غير مدعوم: {$detail}",
       "review": "needs_review"
@@ -3027,6 +3031,10 @@
     },
     "ui.tier.custom_contract": {
       "message": "مدخل فهرس مخصص يعرض البيانات دون عقد معلن: {$detail}",
+      "review": "needs_review"
+    },
+    "v2.action.link_not_set": {
+      "message": "ينشئ {$action} السجل {$binding} دون رابطه الإلزامي {$link}، ولذلك يُرفض كل حفظ؛ اضبط الرابط أو اجعله اختياريًا",
       "review": "needs_review"
     },
     "v2.bound.refuted": {

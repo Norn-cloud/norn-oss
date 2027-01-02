@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ExtensionNamespace, InterfaceDef, InterfaceLink, InterfaceName, InterfaceProperty,
-    LinkCardinality, MarkingId, Multiplicity, ObjectTypeDef, ObjectTypeExtension, ObjectTypeName,
-    Property, PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef, PropertyTypeName,
+    ExtensionNamespace, InterfaceDef, InterfaceName, InterfaceProperty, MarkingId, ObjectTypeDef,
+    ObjectTypeExtension, ObjectTypeName, Property, PropertyConstraints, PropertyId, PropertyType,
+    PropertyTypeDef, PropertyTypeName,
 };
 
 use crate::Diagnostic;
@@ -326,12 +326,11 @@ impl<'a, 'r> State<'a, 'r> {
         Ok(())
     }
 
-    fn check_interface_contracts(
+    fn check_interface_properties(
         &mut self,
         idx: usize,
         object: &EffectiveObjectType,
         properties: &Properties<'a>,
-        links: &[EffectiveLink],
     ) {
         let index = idx.to_string();
         let root = pointer(self.roots.object_types, &index);
@@ -384,141 +383,7 @@ impl<'a, 'r> State<'a, 'r> {
                     span,
                 ));
             }
-            for req_link in &entry.def.links {
-                if !self.satisfies_interface_link(object, links, req_link) {
-                    self.out.push(error(
-                        codes::MISSING_INTERFACE_LINK,
-                        format!(
-                            "interface '{}' requires link '{}' on '{}'",
-                            name.as_str(),
-                            req_link.id.as_str(),
-                            object.name.as_str(),
-                        ),
-                        span_at(&root, &["implements"]),
-                    ));
-                }
-            }
         }
-        let mut reported_disjoint = BTreeSet::new();
-        for &iface_name in &visited {
-            let Some(entry) = self.interfaces.get(iface_name) else {
-                continue;
-            };
-            for other in &entry.def.disjoint_with {
-                if visited.contains(other) {
-                    let pair = if iface_name <= other {
-                        (iface_name, other)
-                    } else {
-                        (other, iface_name)
-                    };
-                    if reported_disjoint.insert(pair) {
-                        self.out.push(error(
-                            crate::interfaces::codes::DISJOINT_VIOLATION,
-                            format!(
-                                "object type '{}' implements disjoint interfaces '{}' and '{}'",
-                                object.name.as_str(),
-                                pair.0.as_str(),
-                                pair.1.as_str(),
-                            ),
-                            span_at(&root, &["implements"]),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    fn satisfies_interface_link(
-        &self,
-        object: &EffectiveObjectType,
-        links: &[EffectiveLink],
-        req: &InterfaceLink,
-    ) -> bool {
-        if let Some(actual) = links.iter().find(|link| link.id == req.id) {
-            return self.link_target_narrows(&actual.target, &req.target)
-                && cardinality_narrows(actual.cardinality, req.cardinality);
-        }
-        if req.cardinality.required {
-            return false;
-        }
-        let mut saw_inverse = false;
-        for (&source_name, entry) in &self.types {
-            let ext_links = self
-                .extensions
-                .get(source_name)
-                .into_iter()
-                .flatten()
-                .flat_map(|ext| ext.links.iter());
-            for link in entry.def.links.iter().chain(ext_links) {
-                if link.inverse.as_ref() != Some(&req.id)
-                    || !self.link_target_narrows(&object.name, &link.target)
-                {
-                    continue;
-                }
-                saw_inverse = true;
-                let reversed = LinkCardinality {
-                    to: link.cardinality.from,
-                    from: link.cardinality.to,
-                    required: false,
-                };
-                if self.link_target_narrows(source_name, &req.target)
-                    && cardinality_narrows(reversed, req.cardinality)
-                {
-                    return true;
-                }
-            }
-        }
-        !saw_inverse
-    }
-
-    fn link_target_narrows(&self, actual: &ObjectTypeName, expected: &ObjectTypeName) -> bool {
-        if actual == expected {
-            return true;
-        }
-        if let Some(entry) = self.types.get(actual) {
-            let ancestors = self.ancestors(actual);
-            if ancestors.contains(&expected) {
-                return true;
-            }
-            let expected_iface = InterfaceName(expected.0.clone());
-            let mut pending: Vec<&InterfaceName> = entry.def.implements.iter().collect();
-            for ancestor in ancestors {
-                if let Some(parent) = self.types.get(ancestor) {
-                    pending.extend(parent.def.implements.iter());
-                }
-            }
-            let mut visited = BTreeSet::new();
-            while let Some(iface) = pending.pop() {
-                if !visited.insert(iface) {
-                    continue;
-                }
-                if iface == &expected_iface {
-                    return true;
-                }
-                if let Some(iface_entry) = self.interfaces.get(iface) {
-                    pending.extend(iface_entry.def.extends.iter());
-                }
-            }
-            return false;
-        }
-        let actual_iface = InterfaceName(actual.0.clone());
-        let expected_iface = InterfaceName(expected.0.clone());
-        if let Some(entry) = self.interfaces.get(&actual_iface) {
-            let mut pending: Vec<&InterfaceName> = entry.def.extends.iter().collect();
-            let mut visited = BTreeSet::from([&entry.def.name]);
-            while let Some(iface) = pending.pop() {
-                if !visited.insert(iface) {
-                    continue;
-                }
-                if iface == &expected_iface {
-                    return true;
-                }
-                if let Some(iface_entry) = self.interfaces.get(iface) {
-                    pending.extend(iface_entry.def.extends.iter());
-                }
-            }
-        }
-        false
     }
 
     fn requirement_error(
@@ -774,14 +639,13 @@ impl<'a, 'r> State<'a, 'r> {
                 .is_some_and(|e| e.local == Some(idx))
             {
                 let (object, properties) = self.effective(def, contracts);
-                let links = self.effective_links(def);
                 if check_interfaces && !object.interfaces.is_empty() {
-                    self.check_interface_contracts(idx, &object, &properties, &links);
+                    self.check_interface_properties(idx, &object, &properties);
                 }
                 if check_interfaces {
                     self.check_lifecycle_states(idx, &object);
                 }
-                out.insert(idx, (object, links));
+                out.insert(idx, (object, self.effective_links(def)));
             }
         }
         out
@@ -1074,12 +938,6 @@ impl<'a, 'r> State<'a, 'r> {
             })
             .collect()
     }
-}
-
-const fn cardinality_narrows(actual: LinkCardinality, req: LinkCardinality) -> bool {
-    (matches!(actual.to, Multiplicity::One) || matches!(req.to, Multiplicity::Many))
-        && (matches!(actual.from, Multiplicity::One) || matches!(req.from, Multiplicity::Many))
-        && (!req.required || actual.required)
 }
 
 struct EffectiveBounds<'a> {
@@ -1427,390 +1285,172 @@ fn pointer<'a>(root: &'a [&'a str], index: &'a str) -> Vec<&'a str> {
 
 #[cfg(test)]
 #[test]
-fn interface_disjoint_links_and_bounds_are_enforced() {
+fn disjoint_names_and_bounds_are_enforced() {
     use serde_json::json;
-    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], |case| {
-        match case {
-            0 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-                    {"name":"demo.Promise"},
-                    {"name":"demo.Right","disjointWith":["demo.Promise"]}
-                ]))
-                .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-                    {"name":"demo.Both","implements":["demo.Promise","demo.Right"]}
-                ]))
-                .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(
-                    findings
-                        .iter()
-                        .any(|d| d.code.as_str() == crate::interfaces::codes::DISJOINT_VIOLATION)
-                );
-            }
-            1 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-                    {"name":"demo.A","disjointWith":["demo.Ghost"]}
-                ]))
-                .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(findings.iter().any(|d| {
-                    d.code.as_str() == crate::interfaces::codes::DISJOINT_VIOLATION
-                        && d.message.contains("names no interface")
-                }));
-            }
-            2 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-                {"name":"demo.Party"},
-                {"name":"demo.Event","links":[
-                    {"id":"actor","target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}
-                ]}
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5], |case| match case {
+        0 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+                {"name":"demo.A","disjointWith":["demo.Ghost"]}
             ]))
             .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-                    {"name":"demo.Person","implements":["demo.Party"]},
-                    {"name":"demo.BadEvent","implements":["demo.Event"]}
-                ]))
-                .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(
-                    findings
-                        .iter()
-                        .any(|d| d.code.as_str() == codes::MISSING_INTERFACE_LINK)
-                );
-            }
-            3 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-                    {"name":"demo.Line"},
-                    {"name":"demo.Doc","links":[
-                        {"id":"lines","target":"demo.Line","cardinality":{"to":"many","from":"one"}}
-                    ]}
-                ]))
-                .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-                {"name":"demo.Sheet","implements":["demo.Doc"]},
-                {"name":"demo.SheetRow","implements":["demo.Line"],"links":[
-                    {"id":"doc","target":"demo.Sheet","inverse":"lines","cardinality":{"to":"one","from":"many","required":true}}
-                ]}
-            ]))
-            .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(findings.is_empty(), "{findings:?}");
-            }
-            4 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+            let findings = check_entity_model(
+                &EntityModel {
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(findings.iter().any(|d| {
+                d.code.as_str() == crate::interfaces::codes::DISJOINT_VIOLATION
+                    && d.message.contains("names no interface")
+            }));
+        }
+        1 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
                 "name":"demo.Bounded",
                 "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"0","max":"100"}}]
             }]))
             .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
                 "name":"demo.Tight","implements":["demo.Bounded"],
                 "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"10","max":"90"}}]
             }]))
             .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(findings.is_empty(), "{findings:?}");
-            }
-            5 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(findings.is_empty(), "{findings:?}");
+        }
+        2 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
                 "name":"demo.Bounded",
                 "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"0","max":"100"}}]
             }]))
             .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
                 "name":"demo.Loose","implements":["demo.Bounded"],
                 "properties":[{"id":"score","type":{"kind":"integer"},"constraints":{"min":"-5","max":"100"}}]
             }]))
             .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(
-                    findings
-                        .iter()
-                        .any(|d| d.code.as_str() == codes::INTERFACE_PROPERTY_TYPE_MISMATCH)
-                );
-            }
-            6 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-                {"name":"demo.Target"},
-                {"name":"demo.WithOptional","links":[
-                    {"id":"source","target":"demo.Target","cardinality":{"to":"one","from":"many","required":false}}
-                ]}
-            ]))
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.code.as_str() == codes::INTERFACE_PROPERTY_TYPE_MISMATCH)
+            );
+        }
+        3 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+                "name":"demo.Measure",
+                "properties":[{"id":"qty","type":{"kind":"decimal","scale":6}}]
+            }]))
             .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-                    {"name":"demo.Bare","implements":["demo.WithOptional"]}
-                ]))
-                .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(findings.is_empty(), "{findings:?}");
-            }
-            7 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
-                    "name":"demo.Measure",
-                    "properties":[{"id":"qty","type":{"kind":"decimal","scale":6}}]
-                }]))
-                .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
                 "name":"demo.BoundedScale","implements":["demo.Measure"],
                 "properties":[{"id":"qty","type":{"kind":"decimal","scale":2},"constraints":{"min":"0.00","max":"100000.00"}}]
             }]))
             .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(findings.is_empty(), "{findings:?}");
-            }
-            8 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
-                    "name":"demo.Measure",
-                    "properties":[{"id":"qty","type":{"kind":"decimal","scale":6}}]
-                }]))
-                .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(findings.is_empty(), "{findings:?}");
+        }
+        4 => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+                "name":"demo.Measure",
+                "properties":[{"id":"qty","type":{"kind":"decimal","scale":6}}]
+            }]))
+            .unwrap();
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
                 "name":"demo.OverflowScale","implements":["demo.Measure"],
                 "properties":[{"id":"qty","type":{"kind":"decimal","scale":2},"constraints":{"min":"0.00","max":"70000000000000000000000000.00"}}]
             }]))
             .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(
-                    findings
-                        .iter()
-                        .any(|d| d.code.as_str() == codes::INTERFACE_PROPERTY_TYPE_MISMATCH)
-                );
-            }
-            9 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.code.as_str() == codes::INTERFACE_PROPERTY_TYPE_MISMATCH)
+            );
+        }
+        _ => {
+            let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([{
                 "name":"demo.RoundedMeasure",
                 "properties":[{"id":"qty","type":{"kind":"decimal","scale":6,"rounding":"half_even"}}]
             }]))
             .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
+            let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([{
                 "name":"demo.NarrowRounded","implements":["demo.RoundedMeasure"],
                 "properties":[{"id":"qty","type":{"kind":"decimal","scale":2,"rounding":"half_even"},"constraints":{"min":"0.00","max":"100.00"}}]
             }]))
             .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(
-                    findings
-                        .iter()
-                        .any(|d| d.code.as_str() == codes::INTERFACE_PROPERTY_TYPE_MISMATCH)
-                );
-            }
-            10 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-                {"name":"demo.Party"},
-                {"name":"demo.Event","links":[
-                    {"id":"actor","target":"demo.Party","cardinality":{"to":"one","from":"many","required":true}}
-                ]}
-            ]))
-            .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-                {"name":"demo.Person","implements":["demo.Party"]},
-                {"name":"demo.GoodEvent","implements":["demo.Event"],"links":[
-                    {"id":"actor","target":"demo.Person","cardinality":{"to":"one","from":"many","required":true}}
-                ]}
-            ]))
-            .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(findings.is_empty(), "{findings:?}");
-            }
-            11 => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-                {"name":"demo.Line"},
-                {"name":"demo.StrictDoc","links":[
-                    {"id":"lines","target":"demo.Line","cardinality":{"to":"many","from":"one","required":true}}
-                ]}
-            ]))
-            .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-                {"name":"demo.Sheet","implements":["demo.StrictDoc"]},
-                {"name":"demo.SheetRow","implements":["demo.Line"],"links":[
-                    {"id":"doc","target":"demo.Sheet","inverse":"lines","cardinality":{"to":"one","from":"many","required":true}}
-                ]}
-            ]))
-            .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(
-                    findings
-                        .iter()
-                        .any(|d| d.code.as_str() == codes::MISSING_INTERFACE_LINK)
-                );
-            }
-            _ => {
-                let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
-                    {"name":"demo.Line"},
-                    {"name":"demo.Doc","links":[
-                        {"id":"lines","target":"demo.Line","cardinality":{"to":"many","from":"one"}}
-                    ]}
-                ]))
-                .unwrap();
-                let objects: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-                {"name":"demo.Sheet","implements":["demo.Doc"]},
-                {"name":"demo.Unrelated","links":[
-                    {"id":"doc","target":"demo.Sheet","inverse":"lines","cardinality":{"to":"one","from":"many","required":true}}
-                ]}
-            ]))
-            .unwrap();
-                let findings = check_entity_model(
-                    &EntityModel {
-                        object_types: &objects,
-                        interfaces: &interfaces,
-                        ..EntityModel::EMPTY
-                    },
-                    &EntityContext {
-                        catalog: &[],
-                        registry: &BTreeSet::new(),
-                        base: EntityModel::EMPTY,
-                        tenant: None,
-                    },
-                );
-                assert!(
-                    findings
-                        .iter()
-                        .any(|d| d.code.as_str() == codes::MISSING_INTERFACE_LINK)
-                );
-            }
+            let findings = check_entity_model(
+                &EntityModel {
+                    object_types: &objects,
+                    interfaces: &interfaces,
+                    ..EntityModel::EMPTY
+                },
+                &EntityContext {
+                    catalog: &[],
+                    registry: &BTreeSet::new(),
+                    base: EntityModel::EMPTY,
+                    tenant: None,
+                },
+            );
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.code.as_str() == codes::INTERFACE_PROPERTY_TYPE_MISMATCH)
+            );
         }
     });
 }

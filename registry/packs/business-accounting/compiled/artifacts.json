@@ -839,6 +839,349 @@
               "kind": "text"
             }
           }
+        ],
+        "invariants": [
+          {
+            "id": "posting_authority",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "posting_authority",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "accounting.JournalEntry",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "status"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "draft",
+                          "posted",
+                          "reversed"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "enum",
+                          "value": "draft"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "draft"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "fun": "ne",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 1
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 20,
+                      "op": {
+                        "kind": "if",
+                        "cond": 2,
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 3,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "posted_by"
+                                }
+                              },
+                              "ty": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              }
+                            },
+                            {
+                              "id": 4,
+                              "op": {
+                                "arg": 3,
+                                "fun": "is-some",
+                                "kind": "un"
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 13,
+                              "op": {
+                                "cond": 4,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 12,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 12
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 5,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "posted_by"
+                                        }
+                                      },
+                                      "ty": {
+                                        "inner": {
+                                          "kind": "text",
+                                          "maxBytes": 65536
+                                        },
+                                        "kind": "option"
+                                      }
+                                    },
+                                    {
+                                      "id": 6,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "prepared_by"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      }
+                                    },
+                                    {
+                                      "id": 7,
+                                      "op": {
+                                        "arg": 5,
+                                        "fun": "is-some",
+                                        "kind": "un"
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    },
+                                    {
+                                      "id": 11,
+                                      "op": {
+                                        "cond": 7,
+                                        "kind": "if",
+                                        "otherwise": {
+                                          "lets": [
+                                            {
+                                              "id": 10,
+                                              "op": {
+                                                "kind": "const",
+                                                "value": {
+                                                  "kind": "bool",
+                                                  "value": true
+                                                }
+                                              },
+                                              "ty": {
+                                                "kind": "bool"
+                                              }
+                                            }
+                                          ],
+                                          "result": 10
+                                        },
+                                        "then": {
+                                          "lets": [
+                                            {
+                                              "id": 8,
+                                              "op": {
+                                                "kind": "unwrap",
+                                                "value": 5
+                                              },
+                                              "ty": {
+                                                "kind": "text",
+                                                "maxBytes": 65536
+                                              }
+                                            },
+                                            {
+                                              "id": 9,
+                                              "op": {
+                                                "fun": "ne",
+                                                "kind": "bin",
+                                                "lhs": 8,
+                                                "rhs": 6
+                                              },
+                                              "ty": {
+                                                "kind": "bool"
+                                              }
+                                            }
+                                          ],
+                                          "result": 9
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 11
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 18,
+                              "op": {
+                                "cond": 13,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 17,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 17
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 14,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "line_count"
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": "9223372036854775807",
+                                        "kind": "int",
+                                        "lo": "-9223372036854775808"
+                                      }
+                                    },
+                                    {
+                                      "id": 15,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "int",
+                                          "value": 2
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": 2,
+                                        "kind": "int",
+                                        "lo": 2
+                                      }
+                                    },
+                                    {
+                                      "id": 16,
+                                      "op": {
+                                        "fun": "ge",
+                                        "kind": "bin",
+                                        "lhs": 14,
+                                        "rhs": 15
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 16
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 18
+                        },
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 19,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": true
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 19
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 20
+                }
+              }
+            },
+            "message": "A posted entry has ledger effects and a poster independent of its preparer."
+          }
         ]
       }
     },
@@ -1257,6 +1600,422 @@
               "kind": "decimal",
               "scale": 6
             }
+          }
+        ],
+        "invariants": [
+          {
+            "id": "claim_allocation_bounds",
+            "classification": "integrity",
+            "rule": {
+              "ruleId": "claim_allocation_bounds",
+              "ruleVersion": "3",
+              "params": {},
+              "output": {
+                "kind": "bool"
+              },
+              "slice": [
+                {
+                  "name": "self",
+                  "objectType": "accounting.Invoice",
+                  "key": "triggerObject"
+                }
+              ],
+              "program": {
+                "params": [],
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "allocated_amount"
+                        }
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 1,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 0
+                        }
+                      },
+                      "ty": {
+                        "hi": 0,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 2,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 1
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "cond": 2,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 6,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 6
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 3,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "allocated_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 4,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 5,
+                              "op": {
+                                "fun": "le",
+                                "kind": "bin",
+                                "lhs": 3,
+                                "rhs": 4
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 5
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "cond": 7,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 13,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 13
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 8,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "remaining_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 9,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 10,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "allocated_amount"
+                                }
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 11,
+                              "op": {
+                                "fun": "sub",
+                                "kind": "bin",
+                                "lhs": 9,
+                                "rhs": 10
+                              },
+                              "ty": {
+                                "hi": "79228162514264337593543.950335",
+                                "kind": "decimal",
+                                "lo": "-79228162514264337593543.950335",
+                                "scale": 6
+                              }
+                            },
+                            {
+                              "id": 12,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 8,
+                                "rhs": 11
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 12
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 24,
+                      "op": {
+                        "cond": 14,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 23,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 23
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 15,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "status"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "draft",
+                                  "issued",
+                                  "partially_settled",
+                                  "settled",
+                                  "voided"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 16,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "settled"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "settled"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 17,
+                              "op": {
+                                "fun": "ne",
+                                "kind": "bin",
+                                "lhs": 15,
+                                "rhs": 16
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 22,
+                              "op": {
+                                "cond": 17,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 19,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "allocated_amount"
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": "79228162514264337593543.950335",
+                                        "kind": "decimal",
+                                        "lo": "-79228162514264337593543.950335",
+                                        "scale": 6
+                                      }
+                                    },
+                                    {
+                                      "id": 20,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "amount"
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": "79228162514264337593543.950335",
+                                        "kind": "decimal",
+                                        "lo": "-79228162514264337593543.950335",
+                                        "scale": 6
+                                      }
+                                    },
+                                    {
+                                      "id": 21,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 19,
+                                        "rhs": 20
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 21
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 18,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": true
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 18
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 22
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 24
+                }
+              }
+            },
+            "message": "A claim can be settled only for its full amount and cannot be over-allocated."
           }
         ]
       }
@@ -1945,60 +2704,6 @@
     "name": "A posted entry has ledger effects and a poster independent of its preparer.",
     "namespace": "accounting",
     "payload": {
-      "condition": {
-        "body": {
-          "lets": [
-            {
-              "id": 0,
-              "op": {
-                "kind": "read",
-                "path": {
-                  "alias": "self",
-                  "property": "status"
-                }
-              },
-              "ty": {
-                "kind": "enum",
-                "values": [
-                  "draft",
-                  "posted",
-                  "reversed"
-                ]
-              }
-            },
-            {
-              "id": 1,
-              "op": {
-                "kind": "const",
-                "value": {
-                  "kind": "enum",
-                  "value": "draft"
-                }
-              },
-              "ty": {
-                "kind": "enum",
-                "values": [
-                  "draft"
-                ]
-              }
-            },
-            {
-              "id": 2,
-              "op": {
-                "fun": "ne",
-                "kind": "bin",
-                "lhs": 0,
-                "rhs": 1
-              },
-              "ty": {
-                "kind": "bool"
-              }
-            }
-          ],
-          "result": 2
-        },
-        "params": []
-      },
       "id": "accounting.JournalEntry.posting_authority",
       "lawVersion": "0.1",
       "modality": {
@@ -2011,249 +2716,9 @@
       },
       "rationale": "A posted entry has ledger effects and a poster independent of its preparer.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "posted_by"
-                  }
-                },
-                "ty": {
-                  "inner": {
-                    "kind": "text",
-                    "maxBytes": 65536
-                  },
-                  "kind": "option"
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "arg": 0,
-                  "fun": "is-some",
-                  "kind": "un"
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 10,
-                "op": {
-                  "cond": 1,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 9,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 9
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 2,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "posted_by"
-                          }
-                        },
-                        "ty": {
-                          "inner": {
-                            "kind": "text",
-                            "maxBytes": 65536
-                          },
-                          "kind": "option"
-                        }
-                      },
-                      {
-                        "id": 3,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "prepared_by"
-                          }
-                        },
-                        "ty": {
-                          "kind": "text",
-                          "maxBytes": 65536
-                        }
-                      },
-                      {
-                        "id": 4,
-                        "op": {
-                          "arg": 2,
-                          "fun": "is-some",
-                          "kind": "un"
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 8,
-                        "op": {
-                          "cond": 4,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 7,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": true
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 7
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 5,
-                                "op": {
-                                  "kind": "unwrap",
-                                  "value": 2
-                                },
-                                "ty": {
-                                  "kind": "text",
-                                  "maxBytes": 65536
-                                }
-                              },
-                              {
-                                "id": 6,
-                                "op": {
-                                  "fun": "ne",
-                                  "kind": "bin",
-                                  "lhs": 5,
-                                  "rhs": 3
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 6
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 8
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 15,
-                "op": {
-                  "cond": 10,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 14,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 14
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 11,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "line_count"
-                          }
-                        },
-                        "ty": {
-                          "hi": "9223372036854775807",
-                          "kind": "int",
-                          "lo": "-9223372036854775808"
-                        }
-                      },
-                      {
-                        "id": 12,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "int",
-                            "value": 2
-                          }
-                        },
-                        "ty": {
-                          "hi": 2,
-                          "kind": "int",
-                          "lo": 2
-                        }
-                      },
-                      {
-                        "id": 13,
-                        "op": {
-                          "fun": "ge",
-                          "kind": "bin",
-                          "lhs": 11,
-                          "rhs": 12
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 13
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 15
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "accounting.JournalEntry",
+        "invariantId": "posting_authority"
       },
       "scope": {
         "objectTypes": [
@@ -2305,401 +2770,9 @@
       },
       "rationale": "A claim can be settled only for its full amount and cannot be over-allocated.",
       "response": {
-        "expression": {
-          "body": {
-            "lets": [
-              {
-                "id": 0,
-                "op": {
-                  "kind": "read",
-                  "path": {
-                    "alias": "self",
-                    "property": "allocated_amount"
-                  }
-                },
-                "ty": {
-                  "hi": "79228162514264337593543.950335",
-                  "kind": "decimal",
-                  "lo": "-79228162514264337593543.950335",
-                  "scale": 6
-                }
-              },
-              {
-                "id": 1,
-                "op": {
-                  "kind": "const",
-                  "value": {
-                    "kind": "int",
-                    "value": 0
-                  }
-                },
-                "ty": {
-                  "hi": 0,
-                  "kind": "int",
-                  "lo": 0
-                }
-              },
-              {
-                "id": 2,
-                "op": {
-                  "fun": "ge",
-                  "kind": "bin",
-                  "lhs": 0,
-                  "rhs": 1
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 7,
-                "op": {
-                  "cond": 2,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 6,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 6
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 3,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "allocated_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 4,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 5,
-                        "op": {
-                          "fun": "le",
-                          "kind": "bin",
-                          "lhs": 3,
-                          "rhs": 4
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 5
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 14,
-                "op": {
-                  "cond": 7,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 13,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 13
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 8,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "remaining_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 9,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 10,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "allocated_amount"
-                          }
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 11,
-                        "op": {
-                          "fun": "sub",
-                          "kind": "bin",
-                          "lhs": 9,
-                          "rhs": 10
-                        },
-                        "ty": {
-                          "hi": "79228162514264337593543.950335",
-                          "kind": "decimal",
-                          "lo": "-79228162514264337593543.950335",
-                          "scale": 6
-                        }
-                      },
-                      {
-                        "id": 12,
-                        "op": {
-                          "fun": "eq",
-                          "kind": "bin",
-                          "lhs": 8,
-                          "rhs": 11
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 12
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              },
-              {
-                "id": 24,
-                "op": {
-                  "cond": 14,
-                  "kind": "if",
-                  "otherwise": {
-                    "lets": [
-                      {
-                        "id": 23,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "bool",
-                            "value": false
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 23
-                  },
-                  "then": {
-                    "lets": [
-                      {
-                        "id": 15,
-                        "op": {
-                          "kind": "read",
-                          "path": {
-                            "alias": "self",
-                            "property": "status"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "draft",
-                            "issued",
-                            "partially_settled",
-                            "settled",
-                            "voided"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 16,
-                        "op": {
-                          "kind": "const",
-                          "value": {
-                            "kind": "enum",
-                            "value": "settled"
-                          }
-                        },
-                        "ty": {
-                          "kind": "enum",
-                          "values": [
-                            "settled"
-                          ]
-                        }
-                      },
-                      {
-                        "id": 17,
-                        "op": {
-                          "fun": "ne",
-                          "kind": "bin",
-                          "lhs": 15,
-                          "rhs": 16
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      },
-                      {
-                        "id": 22,
-                        "op": {
-                          "cond": 17,
-                          "kind": "if",
-                          "otherwise": {
-                            "lets": [
-                              {
-                                "id": 19,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "allocated_amount"
-                                  }
-                                },
-                                "ty": {
-                                  "hi": "79228162514264337593543.950335",
-                                  "kind": "decimal",
-                                  "lo": "-79228162514264337593543.950335",
-                                  "scale": 6
-                                }
-                              },
-                              {
-                                "id": 20,
-                                "op": {
-                                  "kind": "read",
-                                  "path": {
-                                    "alias": "self",
-                                    "property": "amount"
-                                  }
-                                },
-                                "ty": {
-                                  "hi": "79228162514264337593543.950335",
-                                  "kind": "decimal",
-                                  "lo": "-79228162514264337593543.950335",
-                                  "scale": 6
-                                }
-                              },
-                              {
-                                "id": 21,
-                                "op": {
-                                  "fun": "eq",
-                                  "kind": "bin",
-                                  "lhs": 19,
-                                  "rhs": 20
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 21
-                          },
-                          "then": {
-                            "lets": [
-                              {
-                                "id": 18,
-                                "op": {
-                                  "kind": "const",
-                                  "value": {
-                                    "kind": "bool",
-                                    "value": true
-                                  }
-                                },
-                                "ty": {
-                                  "kind": "bool"
-                                }
-                              }
-                            ],
-                            "result": 18
-                          }
-                        },
-                        "ty": {
-                          "kind": "bool"
-                        }
-                      }
-                    ],
-                    "result": 22
-                  }
-                },
-                "ty": {
-                  "kind": "bool"
-                }
-              }
-            ],
-            "result": 24
-          },
-          "params": []
-        },
-        "kind": "predicate"
+        "kind": "invariant",
+        "objectType": "accounting.Invoice",
+        "invariantId": "claim_allocation_bounds"
       },
       "scope": {
         "objectTypes": [

@@ -224,6 +224,8 @@ impl<'a> SetPasses<'a> {
                     artifacts, base,
                 ));
             }
+            findings.extend(crate::v2_ext::standing_laws::check(artifacts, base));
+            findings.extend(crate::v2_ext::interface_links::check(artifacts, base));
             findings
         }));
         early.extend(observe.when(

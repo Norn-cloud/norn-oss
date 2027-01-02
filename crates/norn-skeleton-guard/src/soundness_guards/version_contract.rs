@@ -35,7 +35,7 @@ pub(super) const PINS: [Pin; 3] = [
     Pin {
         key: "publicCaller",
         path: "crates/norn-kernel/src/cell_host.rs",
-        sha256: "236a79f2f4187012912fc83dc3b968cfd2d84b3610e6ae4145e8af6a52b98799",
+        sha256: "aff252fe6dd6b3481f3fb5fd334497b40df03c27442acbf76af172e9eafb9dfe",
         required: &[
             "pub const fn checked_next(self) -> Option<Self>",
             "match crate::version_check::checked_next_version(self.0)",

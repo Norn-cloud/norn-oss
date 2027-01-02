@@ -50,10 +50,14 @@ use super::values::{decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
 use norn_core::persisted::core;
 
+#[path = "v2_far_laws.rs"]
+pub(super) mod far_laws;
 #[path = "v2_fits.rs"]
 mod fits;
+#[path = "v2_list_laws.rs"]
+mod list_laws;
 #[path = "v2_write_laws.rs"]
-mod write_laws;
+pub(super) mod write_laws;
 
 pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
 
@@ -68,10 +72,13 @@ pub struct V2Policy {
     pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub declassifies: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
+    pub(super) types: law_flow::TypesByKind,
     pub optional_links: BTreeSet<(ObjectTypeName, String)>,
     pub restated_links: BTreeMap<(ObjectTypeName, String), BTreeSet<ObjectTypeName>>,
     pub sources: Sources,
     pub laws: LawTable,
+    pub(super) list_laws: norn_checker::v2_ext::list_laws::ListLaws,
+    far_laws: Vec<far_laws::FarLaw>,
     pub settings: BTreeMap<String, Vec<V2Setting>>,
     pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
     pub timezones: BTreeMap<ObjectTypeName, String>,
@@ -538,6 +545,24 @@ impl V2Policy {
         Some(found)
     }
 
+    pub(super) fn link_target(
+        &self,
+        from: &ObjectTypeName,
+        link: &LinkId,
+    ) -> Option<ObjectTypeName> {
+        self.links.get(&(from.clone(), link.0.clone())).cloned()
+    }
+
+    pub(super) fn stages(
+        &self,
+        start: &ObjectTypeName,
+        hops: &[LinkId],
+    ) -> Option<law_flow::Stages> {
+        law_flow::stages(start, hops, &self.types, &|from, link| {
+            self.link_target(from, link)
+        })
+    }
+
     fn every_marking(&self) -> BTreeSet<String> {
         self.markings
             .iter()
@@ -966,29 +991,9 @@ impl<H: CellHost + ?Sized> View<'_, H> {
     fn walk(&self, start: &FactKey, path: &ReadPath) -> Result<Walked, Refused<H::Error>> {
         let mut at = start.clone();
         let (mut links, mut visits) = (Vec::new(), Vec::new());
-        let pending_add: BTreeMap<(&FactKey, &String), &FactKey> = self
-            .links
-            .iter()
-            .filter_map(|write| match write.mutation {
-                crate::cell_host::LinkMutation::Add { .. } => {
-                    Some(((&write.key.source, &write.key.link), &write.key.target))
-                }
-                crate::cell_host::LinkMutation::Remove => None,
-            })
-            .collect();
-        let pending_remove: BTreeSet<(&FactKey, &String)> = self
-            .links
-            .iter()
-            .filter_map(|write| match write.mutation {
-                crate::cell_host::LinkMutation::Remove => {
-                    Some((&write.key.source, &write.key.link))
-                }
-                crate::cell_host::LinkMutation::Add { .. } => None,
-            })
-            .collect();
         for hop in &path.hops {
             visits.push(at.clone());
-            if let Some(&next) = pending_add.get(&(&at, &hop.0)) {
+            if let Some(next) = self.adds(&at, &hop.0) {
                 at = next.clone();
                 continue;
             }
@@ -996,34 +1001,25 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let mut empty = None;
             let mut unknown = false;
             if let Some(holder) = holder {
-                if let Some(&next) = pending_add.get(&(&holder, &hop.0)) {
-                    at = next.clone();
-                    continue;
-                }
-                if pending_remove.contains(&(&at, &hop.0))
-                    || pending_remove.contains(&(&holder, &hop.0))
+                let mut linked = read_target(self.host, &holder, &hop.0, self.log)?;
+                if let Linked::To(next) = &linked
+                    && self.removes(&holder, (&hop.0, next))
                 {
-                    let named = (holder.object_type, hop.0.clone());
-                    if self.policy.optional_links.contains(&named) {
-                        empty = Some(named.0);
+                    linked = Linked::Empty;
+                }
+                match linked {
+                    Linked::To(next) => {
+                        links.push(LinkKey::new(holder, hop.0.clone(), next.clone()));
+                        at = next;
+                        continue;
                     }
-                } else {
-                    match read_target(self.host, &holder, &hop.0, self.log)? {
-                        Linked::To(next) => {
-                            links.push(LinkKey::new(holder, hop.0.clone(), next.clone()));
-                            at = next;
-                            continue;
-                        }
-                        Linked::Empty => {
-                            let named = (holder.object_type, hop.0.clone());
-                            if self.policy.optional_links.contains(&named) {
-                                empty = Some(named.0);
-                            }
-                        }
-                        Linked::Unknown => {
-                            unknown = true;
+                    Linked::Empty => {
+                        let named = (holder.object_type, hop.0.clone());
+                        if self.policy.optional_links.contains(&named) {
+                            empty = Some(named.0);
                         }
                     }
+                    Linked::Unknown => unknown = true,
                 }
             }
             return Ok(Walked {
@@ -1040,6 +1036,25 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             visits,
             empty: None,
             unknown: false,
+        })
+    }
+
+    fn adds(&self, source: &FactKey, link: &str) -> Option<&FactKey> {
+        let mut writes = self.links.iter();
+        let write = writes.rfind(|write| {
+            matches!(write.mutation, crate::cell_host::LinkMutation::Add { .. })
+                && write.key.link == link
+                && self.policy.may_be_one(&write.key.source, source)
+        });
+        write.map(|write| &write.key.target)
+    }
+
+    fn removes(&self, source: &FactKey, (link, target): (&str, &FactKey)) -> bool {
+        self.links.iter().any(|write| {
+            matches!(write.mutation, crate::cell_host::LinkMutation::Remove)
+                && write.key.link == link
+                && self.policy.may_be_one(&write.key.source, source)
+                && self.policy.may_be_one(&write.key.target, target)
         })
     }
 
@@ -1260,10 +1275,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
                 row,
                 changed.iter().copied(),
             )?);
-            let linked = self.linked_fields(&row.key.object_type)?;
+            let linked = self.policy.linked_fields(&row.key.object_type);
             for property in changed
                 .into_iter()
-                .filter(|property| linked.contains_key(*property))
+                .filter(|property| linked.contains(property.as_str()))
             {
                 compared.push(ReadPath {
                     alias: row.name.clone(),
@@ -1280,7 +1295,12 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         key: &FactKey,
         property: &str,
     ) -> Result<Option<RuntimeValue>, Refused<H::Error>> {
-        let value = match self.pending.get(key) {
+        let related = || {
+            let mut pending = self.pending.iter();
+            let held = pending.find(|(held, _)| self.policy.may_be_one(held, key));
+            held.map(|(_, values)| values)
+        };
+        let value = match self.pending.get(key).or_else(related) {
             Some(values) => values.get(property).cloned(),
             None => self
                 .host
@@ -1361,6 +1381,17 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             };
             reads.push((path, value));
         }
+        self.run(rule, params, reads, today).map(Some)
+    }
+
+    fn run(
+        &self,
+        rule: &Rule,
+        params: Vec<Value>,
+        reads: Vec<(&ReadPath, Value)>,
+        today: Date,
+    ) -> Result<Value, Refused<H::Error>> {
+        let admitted = rule.facts.admitted();
         let settings = super::effects::settings(self.policy, admitted, today)
             .ok_or_else(|| rule_refusal(rule, "core.setting"))?;
         let validated = ValidatedInputs::from_ordered_reads(admitted, params, reads)
@@ -1370,12 +1401,25 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             eval(admitted, &validated).map_err(|_contract| rule_refusal(rule, "core.contract"))?;
         match report.exit {
             EvalExit::Value(value) => Abs::rule_output(&rule.output, value)
-                .map(Some)
                 .ok_or_else(|| rule_refusal(rule, "core.out_of_range")),
             EvalExit::Trap(_) => Err(rule_refusal(rule, "core.trap")),
             EvalExit::OutOfFuel => Err(rule_refusal(rule, "core.fuel")),
         }
     }
+}
+
+fn admitted_law<X>(payload: &RulePayloadV3) -> Result<(String, Rule), Refused<X>> {
+    let alias = trigger_alias(payload).ok_or_else(|| {
+        unwired(&format!(
+            "law {} declares no trigger object",
+            payload.rule_id
+        ))
+    })?;
+    let env = CoreEnv {
+        aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
+        budget: FUEL_BUDGET,
+    };
+    Ok((alias.to_owned(), admit(payload, &env)?))
 }
 
 fn trigger_alias(payload: &RulePayloadV3) -> Option<&str> {
@@ -1543,14 +1587,16 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     let model = CommitModel::new(types);
     let liveness = claim_commit_pc(public(), delta, |claim: &ClaimRef| {
         let canonical_claim = model.canonical_claim(claim);
-        bound
+        let named = bound
             .iter()
-            .find_map(|row| {
-                (model.canonical_key(&row.key) == canonical_claim)
-                    .then(|| liveness_path(&row.name))
-                    .filter(|path| rows.contains_key(path))
-            })
-            .map_or_else(public, |path| LabelExpr::RowMarkings { path })
+            .filter(|row| model.canonical_key(&row.key) == canonical_claim);
+        let parts = named
+            .map(|row| liveness_path(&row.name))
+            .filter(|path| rows.contains_key(path))
+            .map(|path| LabelExpr::RowMarkings { path });
+        LabelExpr::Join {
+            parts: parts.collect(),
+        }
     });
     implicit.push(ImplicitRead {
         guard,

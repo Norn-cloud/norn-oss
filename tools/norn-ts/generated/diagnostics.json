@@ -2529,6 +2529,14 @@
       "tier": "T2"
     },
     {
+      "code": "law.validation.not_applied",
+      "fix": "State the rule in the invariants of the type it is about and let the law refer to it, or let the law add up one list of linked records.",
+      "message": "no save would apply the law: {detail}",
+      "no_fix": null,
+      "severity": "error",
+      "tier": "T2"
+    },
+    {
       "code": "law.validation.unsupported_temporal",
       "fix": "Replace the unsupported construct with a declaration admitted by the selected profile and run admission again.",
       "message": "law temporal shape is unsupported: {detail}",
@@ -6055,6 +6063,14 @@
       "no_fix": null,
       "severity": "error",
       "tier": "T2"
+    },
+    {
+      "code": "v2.action.link_not_set",
+      "fix": "Give the link in the action's write, bind the one existing record it points to, or declare the link optional.",
+      "message": "{action}: creates {binding} without its required link {link}, so every save is refused; set the link, or make it optional",
+      "no_fix": null,
+      "severity": "warning",
+      "tier": "T3"
     },
     {
       "code": "v2.bound.refuted",
