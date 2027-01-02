@@ -124,12 +124,16 @@ fn joined_keys<'a>(words: impl Iterator<Item = &'a str>) -> String {
     keys.join(" ")
 }
 
+pub(crate) fn blocking_key_normalized(name: &str) -> String {
+    let named = joined_keys(name.split(' ').filter(|word| !UNNAMED_WORDS.contains(word)));
+    if named.is_empty() {
+        return joined_keys(name.split(' '));
+    }
+    named
+}
+
 #[must_use]
 pub fn blocking_key(raw: &str) -> Option<String> {
     let name = normalize_name(raw)?;
-    let named = joined_keys(name.split(' ').filter(|word| !UNNAMED_WORDS.contains(word)));
-    if named.is_empty() {
-        return Some(joined_keys(name.split(' ')));
-    }
-    Some(named)
+    Some(blocking_key_normalized(&name))
 }

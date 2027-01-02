@@ -226,18 +226,150 @@ fn fold_name_letter(letter: char) -> char {
     }
 }
 
+fn normalize_name_ascii(raw: &str) -> Option<String> {
+    let mut name = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for &byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() {
+            if pending_space {
+                name.push(' ');
+                pending_space = false;
+            }
+            name.push(char::from(byte.to_ascii_lowercase()));
+        } else if !matches!(byte, b'\'' | b'`') && !name.is_empty() {
+            pending_space = true;
+        }
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+fn push_normalized_char(
+    name: &mut String,
+    pending_space: &mut bool,
+    needs_nfkd_check: &mut bool,
+    letter: char,
+) {
+    if letter.is_ascii() {
+        let byte = u8::try_from(u32::from(letter)).unwrap_or(0);
+        if byte.is_ascii_alphanumeric() {
+            if *pending_space {
+                name.push(' ');
+                *pending_space = false;
+            }
+            name.push(char::from(byte.to_ascii_lowercase()));
+        } else if !matches!(byte, b'\'' | b'`') && !name.is_empty() {
+            *pending_space = true;
+        }
+        return;
+    }
+    if matches!(letter, '\u{0600}'..='\u{06FF}') {
+        if matches!(
+            letter,
+            '\u{0610}'..='\u{061A}'
+                | '\u{061C}'
+                | '\u{0640}'
+                | '\u{064B}'..='\u{065F}'
+                | '\u{0670}'
+                | '\u{06D6}'..='\u{06DC}'
+                | '\u{06DF}'..='\u{06E8}'
+                | '\u{06EA}'..='\u{06ED}'
+        ) {
+            return;
+        }
+        if matches!(
+            letter,
+            '\u{060C}' | '\u{061B}' | '\u{061F}' | '\u{066A}' | '\u{06D4}'
+        ) {
+            if !name.is_empty() {
+                *pending_space = true;
+            }
+            return;
+        }
+        if *pending_space {
+            name.push(' ');
+            *pending_space = false;
+        }
+        let folded = match letter {
+            'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+            'ى' | 'ی' => 'ي',
+            'ة' => 'ه',
+            'ک' => 'ك',
+            other => fold_digit(other),
+        };
+        if !matches!(
+            folded,
+            '0'..='9' | '\u{0621}' | '\u{0627}'..='\u{063A}' | '\u{0641}'..='\u{064A}'
+        ) {
+            *needs_nfkd_check = true;
+        }
+        name.push(folded);
+        return;
+    }
+    for lowered in letter.to_lowercase() {
+        if within(&NAME_MARKS, lowered) || is_invisible(lowered) || APOSTROPHES.contains(lowered) {
+            continue;
+        }
+        let folded = fold_name_letter(lowered);
+        if folded.is_whitespace() {
+            if !name.is_empty() {
+                *pending_space = true;
+            }
+        } else {
+            if *pending_space {
+                name.push(' ');
+                *pending_space = false;
+            }
+            if !folded.is_ascii() {
+                *needs_nfkd_check = true;
+            }
+            name.push(folded);
+        }
+    }
+}
+
+fn collapse_nfkd_whitespace(text: &str) -> String {
+    let mut name = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for letter in text.nfkd() {
+        if letter.is_whitespace() {
+            if !name.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                name.push(' ');
+                pending_space = false;
+            }
+            name.push(letter);
+        }
+    }
+    name
+}
+
 #[must_use]
 pub fn normalize_name(raw: &str) -> Option<String> {
-    let folded: String = bounded(raw)?
-        .nfkd()
-        .flat_map(char::to_lowercase)
-        .filter(|&letter| {
-            !(within(&NAME_MARKS, letter) || is_invisible(letter) || APOSTROPHES.contains(letter))
-        })
-        .map(fold_name_letter)
-        .collect();
-    let ordered: String = folded.as_str().nfkd().collect();
-    let words: Vec<&str> = ordered.split_whitespace().collect();
-    let name = words.join(" ");
+    let raw = bounded(raw)?;
+    if raw.is_ascii() {
+        return normalize_name_ascii(raw);
+    }
+    let mut name = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    let mut needs_nfkd_check = false;
+    if unicode_normalization::is_nfkd_quick(raw.chars()) == unicode_normalization::IsNormalized::Yes
+    {
+        for letter in raw.chars() {
+            push_normalized_char(&mut name, &mut pending_space, &mut needs_nfkd_check, letter);
+        }
+    } else {
+        for letter in raw.nfkd() {
+            push_normalized_char(&mut name, &mut pending_space, &mut needs_nfkd_check, letter);
+        }
+    }
+    if needs_nfkd_check
+        && unicode_normalization::is_nfkd_quick(name.chars())
+            != unicode_normalization::IsNormalized::Yes
+    {
+        name = collapse_nfkd_whitespace(&name);
+    }
     (!name.is_empty() && name.len() <= MAX_INPUT_BYTES).then_some(name)
 }

@@ -1,9 +1,12 @@
+use norn_ir::canonical::nfc;
 use norn_linkage::{
     Comparison, FieldOutcome, FieldRule, KeyNormalizer, MAX_EDIT_CHARS, MAX_INPUT_BYTES,
-    MAX_WEIGHT, MatchProfile, Record, blocking_key, normalize_e164_phone, normalize_email,
-    normalize_email_mailbox, normalize_iban, normalize_name, normalize_tax_id, score_pair,
+    MAX_WEIGHT, MatchProfile, ProfileError, Record, blocking_key, normalize_e164_phone,
+    normalize_email, normalize_email_mailbox, normalize_iban, normalize_name, normalize_tax_id,
+    score_pair,
 };
 use norn_testkit::assert_hegel;
+use norn_testkit::finite::check_property;
 use norn_testkit::hegel::{TestCase, generators as gs};
 
 const FIELDS: [&str; 5] = ["tax", "mail", "phone", "name", "alias"];
@@ -477,5 +480,397 @@ fn iban_checksum_rejects_single_digit_tamper() {
                 assert_eq!(normalize_iban(&tampered), None, "{tampered}");
             }
         }
+    });
+}
+
+fn reference_matrix_distance(left: &[char], right: &[char]) -> usize {
+    let mut prev: Vec<usize> = (0..=right.len()).collect();
+    for (depth, &lc) in left.iter().enumerate() {
+        let mut next = Vec::with_capacity(right.len().saturating_add(1));
+        let mut beside = depth.saturating_add(1);
+        next.push(beside);
+        for (pair, &rc) in prev.windows(2).zip(right) {
+            if let [diag, above] = *pair {
+                let sub = diag.saturating_add(usize::from(lc != rc));
+                let shift = above.min(beside).saturating_add(1);
+                beside = sub.min(shift);
+                next.push(beside);
+            }
+        }
+        prev = next;
+    }
+    prev.last().copied().unwrap_or(0)
+}
+
+fn reference_similar(left: &str, right: &str, min_similarity_permille: u16) -> bool {
+    if left == right {
+        return true;
+    }
+    let left_chars: Vec<char> = left.chars().collect();
+    let right_chars: Vec<char> = right.chars().collect();
+    if left_chars.len() > MAX_EDIT_CHARS || right_chars.len() > MAX_EDIT_CHARS {
+        return false;
+    }
+    let longest = left_chars.len().max(right_chars.len());
+    let tolerated = 1_000_usize.saturating_sub(usize::from(min_similarity_permille));
+    reference_matrix_distance(&left_chars, &right_chars).saturating_mul(1_000)
+        <= longest.saturating_mul(tolerated)
+}
+
+fn reference_ascii_normalize(raw: &str) -> Option<String> {
+    if raw.len() > MAX_INPUT_BYTES {
+        return None;
+    }
+    let folded: String = raw
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|&letter| !matches!(letter, '\'' | '`'))
+        .map(|letter| {
+            if letter.is_control() || letter.is_ascii_punctuation() {
+                ' '
+            } else {
+                letter
+            }
+        })
+        .collect();
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    let name = words.join(" ");
+    (!name.is_empty() && name.len() <= MAX_INPUT_BYTES).then_some(name)
+}
+
+fn field_profile(field: &str) -> MatchProfile {
+    MatchProfile {
+        fields: vec![FieldRule {
+            field: field.to_owned(),
+            comparison: Comparison::NormalizedText,
+            agree_weight: 10,
+            disagree_weight: -5,
+        }],
+        auto_review_threshold: 1,
+        hard_key_conflict_blocks: false,
+    }
+}
+
+#[test]
+fn nfc_maybe_field_names_match_canonical_nfc() {
+    let fixed = [
+        ("x\u{0301}", true),
+        ("\u{1EB9}\u{0301}", true),
+        ("\u{1EA1}\u{0301}", true),
+        ("a\u{0323}\u{0301}", false),
+        ("z\u{0300}\u{0301}", true),
+        ("e\u{0301}", false),
+        ("\u{00E9}", true),
+        ("a\u{0301}\u{0323}", false),
+        ("\u{0627}\u{0653}", false),
+        ("\u{0622}", true),
+    ];
+    check_property(fixed, |(field, expected)| {
+        assert_eq!(field == nfc(field), expected, "{field:?}");
+        let result = field_profile(field).admit();
+        if expected {
+            assert!(result.is_ok(), "expected NFC field {field:?} to admit");
+        } else {
+            assert_eq!(
+                result,
+                Err(ProfileError::InvalidField {
+                    field: field.to_owned(),
+                })
+            );
+        }
+    });
+
+    let nfc_alphabet = "aeoxz\u{00E9}\u{1EB9}\u{0300}\u{0301}\u{0308}\u{0323}\u{0627}\u{0653}\u{0654}\u{0591}\u{05B0}";
+    assert_hegel(256, |tc| {
+        let field = tc.draw(gs::text().alphabet(nfc_alphabet).min_size(1).max_size(12));
+        let composed = nfc(&field);
+        assert_eq!(field_profile(&field).admit().is_ok(), field == composed);
+        assert!(field_profile(&composed).admit().is_ok());
+    });
+}
+
+#[test]
+fn banded_levenshtein_boundaries_match_matrix_oracle() {
+    let edge_thresholds: [u16; 6] = [1, 2, 500, 850, 999, 1_000];
+    let p60 = "a".repeat(60);
+    let s60 = "z".repeat(60);
+    let boundary_pairs = vec![
+        ("a".to_owned(), "a".to_owned()),
+        ("a".to_owned(), "b".to_owned()),
+        ("aaa".to_owned(), "aa".to_owned()),
+        ("ababab".to_owned(), "ab".to_owned()),
+        ("xby".to_owned(), "zbyw".to_owned()),
+        ("xby".to_owned(), "zxbw".to_owned()),
+        ("abcd".to_owned(), "bcde".to_owned()),
+        ("ab".to_owned(), "bc".to_owned()),
+        ("ac".to_owned(), "abc".to_owned()),
+        ("xb".to_owned(), "yc".to_owned()),
+        ("a".repeat(127), format!("{}b", "a".repeat(126))),
+        ("a".repeat(128), format!("{}b", "a".repeat(127))),
+        ("a".repeat(128), "a".repeat(109)),
+        ("a".repeat(128), "a".repeat(108)),
+        ("a".repeat(128), "b".repeat(128)),
+        ("a".repeat(129), "a".repeat(129)),
+        ("a".repeat(129), format!("{}b", "a".repeat(128))),
+        ("م".repeat(128), format!("{}ن", "م".repeat(127))),
+        ("م".repeat(129), format!("{}ن", "م".repeat(128))),
+        ("🙂".repeat(128), format!("{}🙁", "🙂".repeat(127))),
+        ("🙂".repeat(129), format!("{}🙁", "🙂".repeat(128))),
+        ("abc".to_owned(), "محد".to_owned()),
+        (format!("{p60}bcdefgh{s60}"), format!("{p60}bcxefgh{s60}")),
+        (format!("{p60}bcdefgh{s60}"), format!("{p60}xxxxxxx{s60}")),
+    ];
+
+    check_property(edge_thresholds, |permille| {
+        let profile = MatchProfile {
+            fields: vec![FieldRule {
+                field: "alias".to_owned(),
+                comparison: levenshtein(permille),
+                agree_weight: 10,
+                disagree_weight: -5,
+            }],
+            auto_review_threshold: 1,
+            hard_key_conflict_blocks: false,
+        }
+        .admit()
+        .unwrap();
+        let score = |left: &str, right: &str| {
+            let make = |value: &str| Record::from([("alias".to_owned(), Some(value.to_owned()))]);
+            score_pair(&profile, &make(left), &make(right)).fields[0].outcome
+        };
+        assert_eq!(score("", "a"), FieldOutcome::Invalid);
+        assert_eq!(score("a", ""), FieldOutcome::Invalid);
+        for (left, right) in &boundary_pairs {
+            let left_norm = normalize_name(left).unwrap();
+            let right_norm = normalize_name(right).unwrap();
+            let expected = if reference_similar(&left_norm, &right_norm, permille) {
+                FieldOutcome::Agree
+            } else {
+                FieldOutcome::Disagree
+            };
+            assert_eq!(
+                score(left, right),
+                expected,
+                "permille={permille} left={left_norm:?} right={right_norm:?}"
+            );
+            assert_eq!(
+                score(right, left),
+                expected,
+                "symmetric permille={permille} left={right_norm:?} right={left_norm:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn banded_levenshtein_hegel_matches_matrix_oracle() {
+    let edge_thresholds: [u16; 6] = [1, 2, 500, 850, 999, 1_000];
+    assert_hegel(512, |tc| {
+        let permille = if tc.draw(gs::booleans()) {
+            tc.draw(gs::sampled_from(edge_thresholds.to_vec()))
+        } else {
+            tc.draw(gs::integers::<u16>().min_value(1).max_value(1_000))
+        };
+        let profile = MatchProfile {
+            fields: vec![drawn_rule(&tc, "alias", levenshtein(permille))],
+            auto_review_threshold: 1,
+            hard_key_conflict_blocks: false,
+        }
+        .admit()
+        .unwrap();
+        let (left_raw, right_raw) = match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => (
+                tc.draw(gs::text().alphabet("abcdef0123 ").min_size(1).max_size(132)),
+                tc.draw(gs::text().alphabet("abcdef0123 ").min_size(1).max_size(132)),
+            ),
+            1 => (
+                tc.draw(gs::text().alphabet("ابجدهوab🙂 ").min_size(1).max_size(132)),
+                tc.draw(gs::text().alphabet("ابجدهوab🙂 ").min_size(1).max_size(132)),
+            ),
+            2 => {
+                let prefix = tc.draw(gs::text().alphabet("abc").max_size(40));
+                let suffix = tc.draw(gs::text().alphabet("xyz").max_size(40));
+                let mid_l = tc.draw(gs::text().alphabet("defg").min_size(1).max_size(30));
+                let mid_r = tc.draw(gs::text().alphabet("defg").min_size(1).max_size(30));
+                (
+                    format!("{prefix}{mid_l}{suffix}"),
+                    format!("{prefix}{mid_r}{suffix}"),
+                )
+            }
+            _ => {
+                let base = tc.draw(gs::text().alphabet("abcde").min_size(10).max_size(130));
+                let mut mutated: Vec<char> = base.chars().collect();
+                let edits = tc.draw(gs::integers::<usize>().max_value(20));
+                for _ in 0..edits {
+                    if mutated.is_empty() {
+                        mutated.push('z');
+                        continue;
+                    }
+                    let pos =
+                        tc.draw(gs::integers::<usize>().max_value(mutated.len().saturating_sub(1)));
+                    match tc.draw(gs::integers::<u8>().max_value(2)) {
+                        0 => mutated[pos] = 'z',
+                        1 => {
+                            mutated.remove(pos);
+                        }
+                        _ => mutated.insert(pos, 'q'),
+                    }
+                }
+                (base, mutated.into_iter().collect())
+            }
+        };
+        let make = |value: &str| Record::from([("alias".to_owned(), Some(value.to_owned()))]);
+        let actual = score_pair(&profile, &make(&left_raw), &make(&right_raw)).fields[0].outcome;
+        let expected = match (normalize_name(&left_raw), normalize_name(&right_raw)) {
+            (Some(left_norm), Some(right_norm)) => {
+                if reference_similar(&left_norm, &right_norm, permille) {
+                    FieldOutcome::Agree
+                } else {
+                    FieldOutcome::Disagree
+                }
+            }
+            _ => FieldOutcome::Invalid,
+        };
+        assert_eq!(actual, expected, "permille={permille}");
+    });
+}
+
+#[test]
+fn ascii_and_unicode_normalize_name_match_reference() {
+    check_property(0_u8..=127_u8, |byte| {
+        let ch = char::from(byte);
+        for sample in [
+            ch.to_string(),
+            format!("a{ch}b"),
+            format!("{ch}A{ch}"),
+            format!("{ch}{ch}1{ch}Z"),
+        ] {
+            let expected = reference_ascii_normalize(&sample);
+            assert_eq!(normalize_name(&sample), expected, "byte={byte:#04x}");
+            assert_eq!(
+                normalize_name(&format!("{sample}\u{200B}")),
+                expected,
+                "unicode parity byte={byte:#04x}"
+            );
+        }
+    });
+
+    check_property(0x0600_u32..=0x06FF_u32, |code| {
+        let Some(ch) = char::from_u32(code) else {
+            return;
+        };
+        assert!(ch.to_lowercase().eq([ch]), "arabic case {code:#06x}");
+        assert!(!ch.is_whitespace(), "arabic whitespace {code:#06x}");
+        assert!(!ch.is_control(), "arabic control {code:#06x}");
+        let sample = format!("a{ch}b");
+        if let Some(norm) = normalize_name(&sample) {
+            assert_eq!(normalize_name(&norm), Some(norm));
+        }
+    });
+
+    assert_eq!(
+        normalize_name("a\u{0591}'\u{05B0}"),
+        Some("a\u{05B0}\u{0591}".to_owned())
+    );
+    assert_eq!(
+        normalize_name("a\u{05B0}\u{0591}"),
+        Some("a\u{05B0}\u{0591}".to_owned())
+    );
+    let exact_max = "A".repeat(MAX_INPUT_BYTES);
+    assert_eq!(
+        normalize_name(&exact_max),
+        Some("a".repeat(MAX_INPUT_BYTES))
+    );
+    assert_eq!(normalize_name(&format!("{exact_max}a")), None);
+    let expanding_ascii = "\u{2177}".repeat(MAX_INPUT_BYTES.div_euclid(3));
+    assert_eq!(normalize_name(&expanding_ascii), None);
+
+    let all_ascii: String = (0_u8..=127_u8).map(char::from).collect();
+    assert_hegel(256, |tc| {
+        let ascii = tc.draw(gs::text().alphabet(&all_ascii).max_size(128));
+        let expected = reference_ascii_normalize(&ascii);
+        assert_eq!(normalize_name(&ascii), expected);
+        assert_eq!(normalize_name(&format!("{ascii}\u{200B}")), expected);
+
+        let marks_sample = tc.draw(
+            gs::text()
+                .alphabet("aA'\u{2019}\u{0591}\u{05B0}\u{0640}\u{064E}أإآٱىیةک٠٥ -\u{200B}\t")
+                .max_size(48),
+        );
+        let first = normalize_name(&marks_sample);
+        if let Some(ref once) = first {
+            assert_eq!(normalize_name(once), first);
+        }
+        assert_eq!(
+            normalize_name(&format!("  {marks_sample}\u{200B}  ")),
+            first
+        );
+    });
+}
+
+#[test]
+fn multi_rule_score_pair_cache_matches_unshared_profiles() {
+    assert_hegel(256, |tc| {
+        let p1 = tc.draw(gs::integers::<u16>().min_value(1).max_value(1_000));
+        let p2 = tc.draw(gs::integers::<u16>().min_value(1).max_value(1_000));
+        let mut rules = vec![
+            drawn_rule(&tc, "name", hard(KeyNormalizer::Email)),
+            drawn_rule(&tc, "name", Comparison::NormalizedText),
+            drawn_rule(&tc, "name", Comparison::PhoneticKey),
+            drawn_rule(&tc, "name", levenshtein(p1)),
+            drawn_rule(&tc, "alias", Comparison::NormalizedText),
+            drawn_rule(&tc, "alias", Comparison::PhoneticKey),
+            drawn_rule(&tc, "alias", levenshtein(p1)),
+            drawn_rule(&tc, "tax", hard(KeyNormalizer::TaxId)),
+        ];
+        if p2 != p1 {
+            rules.push(drawn_rule(&tc, "name", levenshtein(p2)));
+        }
+        let multi = MatchProfile {
+            fields: rules,
+            auto_review_threshold: tc.draw(gs::integers::<i64>().min_value(1).max_value(5_000)),
+            hard_key_conflict_blocks: tc.draw(gs::booleans()),
+        }
+        .admit()
+        .unwrap();
+
+        let (left, right) = (drawn_record(&tc), drawn_record(&tc));
+        let combined = score_pair(&multi, &left, &right);
+        assert_eq!(combined.fields.len(), multi.profile().fields.len());
+
+        let mut expected_total = 0_i64;
+        let mut expected_hard_agreed = false;
+        let mut expected_hard_disagreed = false;
+        for (rule, scored) in multi.profile().fields.iter().zip(&combined.fields) {
+            let single = MatchProfile {
+                fields: vec![rule.clone()],
+                auto_review_threshold: 1,
+                hard_key_conflict_blocks: false,
+            }
+            .admit()
+            .unwrap();
+            let solo = score_pair(&single, &left, &right);
+            assert_eq!(scored, &solo.fields[0]);
+            expected_total = expected_total.saturating_add(i64::from(solo.fields[0].weight));
+            expected_hard_agreed |= solo.hard_key_agreed;
+            expected_hard_disagreed |= solo.hard_key_disagreed;
+
+            if rule.comparison == Comparison::PhoneticKey {
+                let raw_left = left.get(&rule.field).and_then(Option::as_deref);
+                let raw_right = right.get(&rule.field).and_then(Option::as_deref);
+                let expected_outcome = match (raw_left, raw_right) {
+                    (Some(l), Some(r)) => match blocking_key(l).zip(blocking_key(r)) {
+                        Some((kl, kr)) if kl == kr => FieldOutcome::Agree,
+                        Some(_) => FieldOutcome::Disagree,
+                        None => FieldOutcome::Invalid,
+                    },
+                    _ => FieldOutcome::Missing,
+                };
+                assert_eq!(scored.outcome, expected_outcome);
+            }
+        }
+        assert_eq!(combined.total_score, expected_total);
+        assert_eq!(combined.hard_key_agreed, expected_hard_agreed);
+        assert_eq!(combined.hard_key_disagreed, expected_hard_disagreed);
     });
 }

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use norn_canonical::{CanonicalJsonError, domain_hash_hex, is_nfc_str};
+use norn_canonical::{CanonicalJsonError, domain_hash_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::normalize::{
@@ -133,10 +133,14 @@ impl fmt::Display for ProfileError {
 
 impl std::error::Error for ProfileError {}
 
+fn is_nfc_field(value: &str) -> bool {
+    value.is_ascii() || unicode_normalization::is_nfc(value)
+}
+
 impl FieldRule {
     fn check(&self) -> Result<(), ProfileError> {
         let field = || self.field.clone();
-        if self.field.is_empty() || !is_nfc_str(&self.field) {
+        if self.field.is_empty() || !is_nfc_field(&self.field) {
             return Err(ProfileError::InvalidField { field: field() });
         }
         let lowest = MAX_WEIGHT.saturating_neg();
