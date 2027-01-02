@@ -223,8 +223,8 @@ sources = [
     "crates/norn-kernel/src/action_commit/v2_sources.rs",
 ]
 units = [
-    "crates/norn-api/src/fork_access_core.rs",
     "crates/norn-api/src/auth_lease_core.rs",
+    "crates/norn-api/src/fork_access_core.rs",
     "crates/norn-api/src/privacy/projection_core.rs",
     "crates/norn-api/src/privacy/read_binding.rs",
     "crates/norn-api/src/privacy/row_visibility.rs",
