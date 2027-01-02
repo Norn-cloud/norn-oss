@@ -240,14 +240,7 @@ impl World {
             return;
         }
         validate_view_shape(site, &pointer, &view);
-        let laws: Vec<&RulePayloadV3> = self
-            .governed
-            .get(view.from.as_str())
-            .into_iter()
-            .flatten()
-            .filter_map(|law| law.decoded.as_ref().map(|decoded| &decoded.payload))
-            .collect();
-        money::check(site, &pointer, &view, catalog, &laws);
+        money::check(site, &pointer, &view, catalog);
         let none = Grants::new();
         let access = view.access.as_deref();
         let grants = access.and_then(|id| self.policies.get(id)).unwrap_or(&none);

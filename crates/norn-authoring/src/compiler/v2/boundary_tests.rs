@@ -2007,3 +2007,307 @@ export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
         }
     });
 }
+
+fn verify_non_blank_authoring_case(case: u8, base_opts: &Options, pat: &str) {
+    match case {
+        0 => {
+            let tighter = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "ext", version: "1.0.0", scope: ["org", "environment"], access: "ext.ops" })
+export const StrictCard = Norn.object(app, {
+  name: "StrictCard",
+  extends: "desk.BaseCard",
+  properties: {
+    code: T.text({ maxBytes: 16, nonBlank: true }),
+    plain: T.text({ maxBytes: 16, nonBlank: true }),
+  },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let out = expect_ok(&[("/ext.ts", tighter)], base_opts);
+            let docs = envelopes(&out, &EnvelopeOptions::default()).unwrap();
+            let sub = find_artifact(&docs, "ext.StrictCard.entity");
+            let sub_props = sub["payload"]["objectType"]["properties"]
+                .as_array()
+                .unwrap();
+            assert_eq!(
+                sub_props.iter().find(|p| p["id"] == "plain").unwrap()["constraints"]["pattern"],
+                pat
+            );
+        }
+        1 => {
+            let weaker = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "ext", version: "1.0.0", scope: ["org", "environment"], access: "ext.ops" })
+export const WeakCard = Norn.object(app, {
+  name: "WeakCard",
+  extends: "desk.BaseCard",
+  properties: { code: T.text({ maxBytes: 32 }) },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let Outcome::Err { diagnostics } = compile_files(&[("/weak.ts", weaker)], base_opts)
+            else {
+                panic!("expected subtype weakening nonBlank to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-EXTENDS"));
+        }
+        2 => {
+            let false_flag = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
+export const Bad = Norn.object(app, { name: "Bad", implements: ["core.Entity"], properties: { code: T.text({ maxBytes: 16, nonBlank: false }) } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/bad.ts", false_flag)], &Options::default())
+            else {
+                panic!("expected nonBlank: false to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-LITERAL"));
+        }
+        3 => {
+            let nested_list = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
+export const Bad = Norn.object(app, { name: "Bad", implements: ["core.Entity"], properties: { tags: T.list(T.text({ maxBytes: 16, nonBlank: true }), { maxLen: 4 }) } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/list.ts", nested_list)], &Options::default())
+            else {
+                panic!("expected nested list nonBlank to fail");
+            };
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == "NORN-V2-LITERAL" && d.message.contains("object properties"))
+            );
+        }
+        4 => {
+            let action_input = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
+export const Card = Norn.object(app, { name: "Card", implements: ["core.Entity"], properties: { code: T.text({ maxBytes: 16 }) } })
+export const make = Norn.action(app, {
+  id: "make",
+  produces: { card: Card },
+  input: { code: T.text({ maxBytes: 16, nonBlank: true }) },
+  decide: (ctx) => ({ write: { card: { code: ctx.input.code } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [make] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/input.ts", action_input)], &Options::default())
+            else {
+                panic!("expected action input nonBlank to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-LITERAL"));
+        }
+        _ => {
+            let nested_rec = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
+export const Bad = Norn.object(app, { name: "Bad", implements: ["core.Entity"], properties: { meta: T.record({ label: T.text({ maxBytes: 16, nonBlank: true }) }) } })
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/rec.ts", nested_rec)], &Options::default())
+            else {
+                panic!("expected nested record nonBlank to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-LITERAL"));
+        }
+    }
+}
+
+#[test]
+fn non_blank_text_emits_pattern_composes_reloads_and_refuses_weakening_or_nesting() {
+    let base_src = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "desk", version: "1.0.0", scope: ["org", "environment"], access: "desk.ops" })
+export const BaseCard = Norn.object(app, {
+  name: "BaseCard",
+  implements: ["core.Entity"],
+  properties: {
+    code: T.text({ maxBytes: 32, nonBlank: true }),
+    plain: T.text({ maxBytes: 32 }),
+    note: T.option(T.text({ maxBytes: 64, nonBlank: true })),
+    secret: T.protected("desk.hidden", T.text({ maxBytes: 32, nonBlank: true })),
+  },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+
+    let base_out = expect_ok(&[("/base.ts", base_src)], &Options::default());
+    let base_docs = envelopes(&base_out, &EnvelopeOptions::default()).unwrap();
+    let entity = find_artifact(&base_docs, "desk.BaseCard.entity");
+    let props = entity["payload"]["objectType"]["properties"]
+        .as_array()
+        .unwrap();
+    let prop = |id: &str| props.iter().find(|p| p["id"] == id).unwrap();
+    let pat = super::types::NON_BLANK_TEXT_PATTERN;
+    assert_eq!(prop("code")["constraints"]["pattern"], pat);
+    assert!(prop("plain").get("constraints").is_none());
+    assert_eq!(prop("note")["constraints"]["pattern"], pat);
+    assert_eq!(prop("note")["constraints"]["nullable"], true);
+    assert_eq!(prop("secret")["constraints"]["pattern"], pat);
+
+    let reloaded = base_objects_from_envelopes(&base_docs);
+    let base_opts = Options {
+        base_objects: reloaded,
+        ..Options::default()
+    };
+
+    norn_testkit::finite::check_property([0_u8, 1, 2, 3, 4, 5], |case| {
+        verify_non_blank_authoring_case(case, &base_opts, pat);
+    });
+}
+
+#[test]
+fn intervals_overlap_lowers_four_instants_and_refuses_non_instants() {
+    norn_testkit::finite::check_property([0_u8, 1, 2], |case| match case {
+        0 => {
+            let src = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "sched", version: "1.0.0", scope: ["org", "environment"], access: "sched.ops" })
+export const Slot = Norn.object(app, {
+  name: "Slot",
+  implements: ["core.Entity"],
+  properties: { start_at: T.instant(), end_at: T.instant(), conflicted: T.bool() },
+})
+export const check = Norn.action(app, {
+  id: "check",
+  pins: { a: Slot, b: Slot },
+  decide: (ctx) => ({
+    write: {
+      a: {
+        conflicted: E.intervalsOverlap(ctx.a.start_at, ctx.a.end_at, ctx.b.start_at, ctx.b.end_at),
+      },
+    },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [check] } })"#;
+            let out = expect_ok(&[("/sched.ts", src)], &Options::default());
+            let has_overlap = out
+                .core_programs
+                .values()
+                .flat_map(|program| &program.body.lets)
+                .any(|entry| matches!(entry.op, Op::IntervalsOverlap { .. }));
+            assert!(has_overlap);
+        }
+        1 => {
+            let src = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "sched", version: "1.0.0", scope: ["org", "environment"], access: "sched.ops" })
+export const Slot = Norn.object(app, {
+  name: "Slot",
+  implements: ["core.Entity"],
+  properties: { start_at: T.option(T.instant()), end_at: T.instant(), conflicted: T.bool() },
+})
+export const check = Norn.action(app, {
+  id: "check",
+  pins: { a: Slot, b: Slot },
+  decide: (ctx) => ({
+    write: {
+      a: {
+        conflicted: E.intervalsOverlap(ctx.a.start_at, ctx.a.end_at, ctx.b.start_at, ctx.b.end_at),
+      },
+    },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [check] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/opt.ts", src)], &Options::default())
+            else {
+                panic!("expected optional instant in E.intervalsOverlap to fail");
+            };
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == "NORN-V2-TYPE" && d.message.contains("E.orElse"))
+            );
+        }
+        _ => {
+            let src = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "sched", version: "1.0.0", scope: ["org", "environment"], access: "sched.ops" })
+export const Slot = Norn.object(app, {
+  name: "Slot",
+  implements: ["core.Entity"],
+  properties: { start_day: T.date(), end_day: T.date(), conflicted: T.bool() },
+})
+export const check = Norn.action(app, {
+  id: "check",
+  pins: { a: Slot, b: Slot },
+  decide: (ctx) => ({
+    write: {
+      a: {
+        conflicted: E.intervalsOverlap(ctx.a.start_day, ctx.a.end_day, ctx.b.start_day, ctx.b.end_day),
+      },
+    },
+  }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [check] } })"#;
+            let Outcome::Err { diagnostics } =
+                compile_files(&[("/date.ts", src)], &Options::default())
+            else {
+                panic!("expected date in E.intervalsOverlap to fail");
+            };
+            assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-TYPE"));
+        }
+    });
+}
+
+fn builder_members(source: &str, marker: &str) -> Vec<String> {
+    let Some(rest) = source.split_once(marker).map(|(_, tail)| tail) else {
+        return Vec::new();
+    };
+    let Some(body) = rest.split_once("} as const").map(|(head, _)| head) else {
+        return Vec::new();
+    };
+    body.lines()
+        .filter_map(|line| {
+            let trimmed = line.strip_prefix("  ")?;
+            if trimmed.starts_with(' ') || trimmed.starts_with('|') {
+                return None;
+            }
+            let ident = trimmed
+                .split([':', ','])
+                .next()
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })?;
+            Some(ident.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn every_v2_type_and_expr_builder_has_compiler_support() {
+    let builders_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/norn-ts/src/v2/builders.ts");
+    let builders = std::fs::read_to_string(&builders_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", builders_path.display()));
+    let types_src = include_str!("types.rs");
+    let dx_src = include_str!("dx.rs");
+    let syntax_src = include_str!("syntax.rs");
+    let anf_src = include_str!("anf.rs");
+    let expr_src = include_str!("expr.rs");
+    let core_ty_src = include_str!("core_ty.rs");
+
+    let t_members = builder_members(&builders, "export const T = {\n");
+    let e_members = builder_members(&builders, "export const E = {\n");
+    assert!(!t_members.is_empty() && !e_members.is_empty());
+
+    let mut pairs: Vec<(&'static str, String)> = Vec::new();
+    for m in t_members {
+        pairs.push(("T", m));
+    }
+    for m in e_members {
+        pairs.push(("E", m));
+    }
+
+    norn_testkit::finite::check_property(pairs, |(ns, member)| {
+        let needle = format!("\"{member}\"");
+        if ns == "T" {
+            assert!(
+                types_src.contains(&needle)
+                    || dx_src.contains(&needle)
+                    || syntax_src.contains(&needle),
+                "T.{member} has no compiler arm in types.rs, dx.rs or syntax.rs"
+            );
+        } else {
+            assert!(
+                anf_src.contains(&needle)
+                    || expr_src.contains(&needle)
+                    || core_ty_src.contains(&needle),
+                "E.{member} has no compiler arm in anf.rs, expr.rs or core_ty.rs"
+            );
+        }
+    });
+}

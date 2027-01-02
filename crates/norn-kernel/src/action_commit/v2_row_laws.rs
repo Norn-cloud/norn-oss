@@ -141,7 +141,7 @@ pub(crate) fn evaluate_invariant_row(
     };
     let mut read = |path: &ReadPath| -> Result<Option<RuntimeValue>, String> {
         if !path.hops.is_empty() {
-            return Ok(None);
+            return Err("link not read".to_owned());
         }
         Ok(values.get(path.property.as_str()).cloned())
     };
@@ -260,5 +260,79 @@ fn footprint(
             | Op::ListQuery { .. }
             | Op::Field { .. } => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RowSettings, V2Policy, evaluate_invariant_row, evaluate_row_law, today};
+    use norn_ir::v2::core::RulePayloadV3;
+    use norn_ir::{RuntimeObject, RuntimeValue};
+    use serde_json::json;
+
+    #[test]
+    fn invariant_row_refuses_unread_optional_link_while_row_law_distinguishes_set_and_unset() {
+        let law: RulePayloadV3 = serde_json::from_value(json!({
+            "ruleId": "demo.row.limit_bound",
+            "ruleVersion": "3",
+            "params": {},
+            "output": {"kind": "bool"},
+            "slice": [{"name": "self", "objectType": "demo.Row", "key": "triggerObject"}],
+            "program": {
+                "params": [],
+                "body": {
+                    "lets": [
+                        {"id": 0, "ty": {"kind": "int", "lo": 0, "hi": 10000}, "op": {"kind": "read", "path": {"alias": "self", "property": "amount"}}},
+                        {"id": 1, "ty": {"kind": "option", "inner": {"kind": "int", "lo": 0, "hi": 10000}}, "op": {"kind": "read", "path": {"alias": "self", "hops": ["parent"], "property": "limit"}}},
+                        {"id": 2, "ty": {"kind": "int", "lo": 0, "hi": 10000}, "op": {"kind": "const", "value": {"kind": "int", "value": 1000}}},
+                        {"id": 3, "ty": {"kind": "int", "lo": 0, "hi": 10000}, "op": {"kind": "unwrap", "value": 1, "fallback": 2}},
+                        {"id": 4, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "le", "lhs": 0, "rhs": 3}}
+                    ],
+                    "result": 4
+                }
+            }
+        }))
+        .unwrap();
+
+        let mut row = RuntimeObject::new();
+        row.insert("amount".to_owned(), RuntimeValue::from(500_i64));
+        let policy = V2Policy::default();
+        let settings = RowSettings {
+            policy: &policy,
+            today: today::<()>(0).unwrap(),
+        };
+
+        norn_testkit::finite::check_property([0_u8, 1, 2], |case| match case {
+            0 => {
+                let mut read = |path: &norn_ir::v2::core::ReadPath| {
+                    if path.hops.is_empty() {
+                        Ok(row.get(path.property.as_str()).cloned())
+                    } else {
+                        Ok(Some(RuntimeValue::from(100_i64)))
+                    }
+                };
+                assert_eq!(
+                    evaluate_row_law(&law, &mut read, &settings),
+                    Some(Ok(false))
+                );
+            }
+            1 => {
+                let mut read = |path: &norn_ir::v2::core::ReadPath| {
+                    if path.hops.is_empty() {
+                        Ok(row.get(path.property.as_str()).cloned())
+                    } else {
+                        Ok(None)
+                    }
+                };
+                assert_eq!(evaluate_row_law(&law, &mut read, &settings), Some(Ok(true)));
+            }
+            _ => {
+                let result = evaluate_invariant_row(&law, &row);
+                assert!(
+                    result.is_err(),
+                    "unread link on direct save must return Err, got {result:?}"
+                );
+            }
+        });
     }
 }

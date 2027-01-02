@@ -1485,9 +1485,15 @@ permissions desk
               `//\u2028import type { X } from "../secret"\nexport const a = 1`,
               `//\u2029export type { X } from "../secret"\nexport const a = 1`,
               `const r = /[/*]/;\nimport type { X } from "../secret"\n/* */\nexport const a = 1`,
+              `import type { A } from\u00A0"../secret"\nexport const a = 1`,
+              `export type * from\u3000"../secret"`,
+              `import\uFEFF"../secret"`,
+              `import { Norn } from "@norn/authoring/v2"\nexport const a = 1\u0007`,
+              `import { Norn } from "@norn/authoring/v2"\nexport\u000Bconst a = 1`,
+              `import { Norn } from "@norn/authoring/v2"\nexport\u000Cconst a = 1`,
             ]
 
-            const vaultWithBlockDoc = `/* doc note: /// <reference path="example" /> */\n${readFileSync(
+            const vaultWithBlockDoc = `/* doc note: /// <reference path="example" /> — café */\n${readFileSync(
               resolve(ROOT, "crates/norn-cli/tests/fixtures/v2/vault.ts"),
               "utf8",
             )}`

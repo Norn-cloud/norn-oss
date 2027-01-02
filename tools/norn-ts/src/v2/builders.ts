@@ -86,7 +86,7 @@ export const T = {
     | { readonly currencySource: { readonly links?: readonly string[]; readonly property: string }; readonly unit?: never }
   )): TypeSpec<Decimal, Unit> => type("decimal", spec),
   currency: <C extends string = string>(): TypeSpec<Currency<C>> => type("currency"),
-  text: (spec: { readonly maxBytes: number }): TypeSpec<string> => type("text", spec),
+  text: (spec: { readonly maxBytes: number; readonly nonBlank?: true }): TypeSpec<string> => type("text", spec),
   prose: (spec: { readonly maxBytes: number }): ProseSpec => type("prose", spec),
   enum: <const V extends readonly [string, ...string[]]>(values: V): TypeSpec<V[number]> => type("enum", values),
   instant: (): TypeSpec<string> => type("instant"),

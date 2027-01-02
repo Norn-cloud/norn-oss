@@ -307,23 +307,11 @@ permissions desk
         "compiled decimal metadata properties preserve additivity, currencySource, and optionals across IR round-trip",
         [{ file: "dec_meta.norn", source: decimalMetaSrc }],
         (item) =>
-          Effect.tryPromise(async () => {
-            try {
-              return { skipped: false as const, compiled: await compileNorn(item.source, { file: item.file }) }
-            } catch (err) {
-              const isLegacyCli =
-                err instanceof NornLangError &&
-                err.diagnostics.some((d) => d.code === "NORN-V2-LITERAL" && d.message.includes("unknown member"))
-              if (isLegacyCli) {
-                console.warn("skipping decimal metadata round-trip: installed norn binary predates additivity/currencySource")
-                return { skipped: true as const }
-              }
-              throw err
-            }
-          }),
+          Effect.tryPromise(async () => ({
+            compiled: await compileNorn(item.source, { file: item.file }),
+          })),
         (_item, out) =>
           Effect.tryPromise(async () => {
-            if (out.skipped) return
             const printed = printIrToNorn(out.compiled.artifacts)
             expect(printed).toContain("add_amt as 0.00 to 5.00, additive")
             expect(printed).toContain("semi_amt as 0.00 to 5.00, semi_additive")

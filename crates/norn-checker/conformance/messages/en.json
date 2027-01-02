@@ -908,6 +908,9 @@
     "law.conservation.key_alias": {
       "message": "conservation writer does not balance when its keys name one cell: {$detail}"
     },
+    "law.conservation.unbalanced": {
+      "message": "conservation writer does not balance signed effects to zero: {$detail}"
+    },
     "law.example.mismatch": {
       "message": "a law example's verdict differs from its expectation: {$detail}"
     },

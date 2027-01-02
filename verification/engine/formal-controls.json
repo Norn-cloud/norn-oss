@@ -227,6 +227,54 @@
       "after": "\n    false"
     },
     {
+      "name": "accept-empty-conservation-legs",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "if legs.is_empty() {\n        return BalanceVerdict::Empty;\n    }",
+      "after": "if legs.is_empty() {\n        return BalanceVerdict::Balanced(VerifiedBalance { leg_count: 0_usize, var_count: n_vars });\n    }"
+    },
+    {
+      "name": "accept-aliased-conservation-legs",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "if let Some((left_index, right_index)) = find_alias_pair(legs) {\n        return BalanceVerdict::Aliased {\n            left_index,\n            right_index,\n        };\n    }",
+      "after": "if let Some((left_index, right_index)) = find_alias_pair(legs) {\n        let _ = (left_index, right_index);\n        return BalanceVerdict::Balanced(VerifiedBalance { leg_count: legs.len(), var_count: n_vars });\n    }"
+    },
+    {
+      "name": "accept-nonzero-conservation-constant",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "if const_sum != 0_i128 {\n            #[cfg(verus_keep_ghost)]\n            proof! {\n                lemma_nonzero_const_witnesses_imbalance(legs@, partition, n_vars as nat);\n                assert(!partition_is_balanced(legs@, partition, n_vars as nat));\n                let x = choose|x: Seq<int>| #![trigger eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat)] x.len() == n_vars as nat && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0;\n                assert(x.len() == n_vars && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0);\n            }\n            return BalanceVerdict::Unbalanced { partition };\n        }",
+      "after": "if const_sum != 0_i128 {\n            return BalanceVerdict::Balanced(VerifiedBalance {\n                leg_count: legs.len(),\n                var_count: n_vars,\n            });\n        }"
+    },
+    {
+      "name": "accept-nonzero-conservation-coefficient",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "if col_sum != 0_i128 {\n                #[cfg(verus_keep_ghost)]\n                proof! {\n                    lemma_nonzero_col_witnesses_imbalance(legs@, partition, col as int, n_vars as nat);\n                    assert(!partition_is_balanced(legs@, partition, n_vars as nat));\n                    let x = choose|x: Seq<int>| #![trigger eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat)] x.len() == n_vars as nat && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0;\n                    assert(x.len() == n_vars && eval_partition_net(legs@, partition, x, legs@.len(), n_vars as nat) != 0);\n                }\n                return BalanceVerdict::Unbalanced { partition };\n            }",
+      "after": "if col_sum != 0_i128 {\n                return BalanceVerdict::Balanced(VerifiedBalance {\n                    leg_count: legs.len(),\n                    var_count: n_vars,\n                });\n            }"
+    },
+    {
+      "name": "accept-conservation-const-overflow",
+      "law": "admission-soundness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "sum_partition_const",
+      "before": "let Some(next) = acc.checked_add(leg.constant) else {\n                    #[cfg(verus_keep_ghost)]\n                    proof! {\n                        assert(!in_i128(partition_const_sum(legs@, partition, (i + 1) as nat)));\n                    }\n                    return None;\n                };",
+      "after": "let Some(next) = acc.checked_add(leg.constant) else {\n                    return Some(0_i128);\n                };"
+    },
+    {
+      "name": "reject-valid-balanced-action",
+      "law": "feature-completeness",
+      "module": "crates/norn-checker/src/obligations/conservation_core.rs",
+      "function": "verify_action_balance",
+      "before": "BalanceVerdict::Balanced(VerifiedBalance {\n        leg_count: legs.len(),\n        var_count: n_vars,\n    })",
+      "after": "BalanceVerdict::Malformed"
+    },
+    {
       "name": "advance-closed-receipt-past-end",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/history_selection.rs",
@@ -2371,6 +2419,78 @@
       "after": "\n    true"
     },
     {
+      "name": "read-the-wrong-search-bit",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "has_bit",
+      "before": "    word & (1_u64 << bit) != 0",
+      "after": "    word & (1_u64 << 0) != 0"
+    },
+    {
+      "name": "mark-every-search-record",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "with_bit",
+      "before": "    word | (1_u64 << bit)",
+      "after": "    word | u64::MAX"
+    },
+    {
+      "name": "filter-adds-hidden-records",
+      "law": "information-flow",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "in_both",
+      "before": "    left & right",
+      "after": "    left | right"
+    },
+    {
+      "name": "merge-drops-matching-records",
+      "law": "feature-completeness",
+      "module": "crates/norn-cell/src/search/bits_core.rs",
+      "function": "in_either",
+      "before": "    left | right",
+      "after": "    left & right"
+    },
+    {
+      "name": "reuse-unknown-authority",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "_ => false",
+      "after": "_ => true"
+    },
+    {
+      "name": "reuse-after-authority-change",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(before, current)",
+      "after": "same(before, before)"
+    },
+    {
+      "name": "reuse-across-cells",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(held.scope, now.scope)",
+      "after": "same(held.scope, held.scope)"
+    },
+    {
+      "name": "reuse-across-manifests",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "reusable",
+      "before": "same(held.manifest, now.manifest)",
+      "after": "same(held.manifest, held.manifest)"
+    },
+    {
+      "name": "compare-half-a-digest",
+      "law": "information-flow",
+      "module": "crates/norn-cell-rivet/src/disclosure_reuse.rs",
+      "function": "same",
+      "before": "held.high == now.high && held.low == now.low",
+      "after": "held.high == now.high"
+    },
+    {
       "name": "accept-lost-deletion",
       "law": "execution-refinement",
       "module": "crates/norn-cell/src/search/revision_core.rs",
@@ -4112,6 +4232,20 @@
           }
         },
         "early_stop_is_exact": {
+          "mode": "proof",
+          "faults": {}
+        },
+        "sweep_is_exact": {
+          "mode": "proof",
+          "faults": {
+            "search-model-skip-below-the-bound": {
+              "target": "sweep",
+              "before": "bound(row)",
+              "after": "bound(row) - 1"
+            }
+          }
+        },
+        "skipping_is_exact": {
           "mode": "proof",
           "faults": {}
         },

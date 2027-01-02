@@ -15,7 +15,9 @@ use norn_cell::{FactWriteRow, MAIN_WORLD, OpenedReports};
 use norn_kernel::{FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
 
-use crate::carried_markings::{EXTENSION, Failure, VAULT, kept, opened, view};
+use crate::carried_markings::{
+    EXTENSION, Failure, VAULT, declared_markings, held_markings, kept, opened, view,
+};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::kept_reports::fill;
 use crate::query_support::governed::commit_owned;
@@ -703,33 +705,13 @@ fn a_marking_on_one_field_closes_what_it_decides_and_tells_no_value(tc: hegel::T
     assert_eq!(checked, Ok(()), "{sources} {items:?}");
 }
 
-const FIELD_MARKINGS: [(&str, &str, &str); 3] = [
-    ("treasury.first", "untrusted", "low"),
-    ("treasury.second", "untrusted", "high"),
-    ("treasury.third", "treasury", "critical"),
-];
-
-pub(crate) fn held_markings(chosen: usize) -> Vec<&'static str> {
-    FIELD_MARKINGS
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| chosen & (1_usize << index) != 0)
-        .map(|(_, (id, _, _))| *id)
-        .collect()
-}
-
 pub(crate) fn marked_columns(field: usize) -> Result<Vec<Value>, Failure> {
     let mut documents: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json"))?;
     let declared = documents[0]["payload"]["markings"]
         .as_array_mut()
         .ok_or("no markings")?;
-    declared.extend(FIELD_MARKINGS.map(|(id, category, severity)| {
-        json!({
-            "id": id, "label": id, "severity": severity, "category": category,
-            "mask": {"kind": "null"}
-        })
-    }));
+    declared.extend(declared_markings());
     documents[3]["payload"]["extensions"][EXTENSION]["action"]
         .as_object_mut()
         .ok_or("no action")?

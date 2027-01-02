@@ -532,7 +532,7 @@ function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens
     if (ch === "\r" && src[i + 1] !== "\n") {
       return { ok: false, error: "bare carriage return is not permitted in confined TypeScript source" }
     }
-    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
       i += 1
       continue
     }
@@ -593,6 +593,10 @@ function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens
     if (ch === "\\") {
       return { ok: false, error: "backslash escapes outside string literals are not permitted in confined TypeScript source" }
     }
+    const code = ch.charCodeAt(0)
+    if (code < 0x20 || code >= 0x7f) {
+      return { ok: false, error: "non-ASCII or control characters outside strings and comments are not permitted in confined TypeScript source" }
+    }
     if (/[A-Za-z_$]/.test(ch)) {
       let end = i + 1
       while (end < src.length && /[A-Za-z0-9_$]/.test(src[end]!)) end += 1
@@ -606,7 +610,7 @@ function scanConfinedTsTokens(src: string): { readonly ok: true; readonly tokens
   return { ok: true, tokens }
 }
 
-function validateConfinedTsSource(source: string): string | null {
+export function validateConfinedTsSource(source: string): string | null {
   if (Buffer.byteLength(source, "utf8") > MAX_CONFINED_TS_BYTES) {
     return `TypeScript source exceeds ${MAX_CONFINED_TS_BYTES} bytes`
   }

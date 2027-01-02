@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use crate::carried_markings::{declared_markings, held_markings};
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::query_support::governed::{Governed, commit_owned};
 use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::refusal::codes;
 use norn_api::runtime::{
-    CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, HttpResponse, LocalCellPacks,
+    CellRuntime, DEFAULT_LOCAL_CLOCK_MS, DISCLOSURE_AUTHORITY_HEADER, HttpRequest, HttpResponse,
+    LocalCellPacks,
 };
 use norn_api::scope::CellScope;
 use norn_cell::engine::{
@@ -312,7 +314,35 @@ fn search_batch_matches_governed_reads_and_rejects_invalid_requests() -> Test {
             .unwrap_or_else(|error| HttpResponse::refusal(&error))
     };
     let keys = r#"[["treasury.Vault","v1"],["treasury.Vault","missing"]]"#;
-    let batch = expect_json(&project(&verified, DEMO_QUERY, keys), 200)?;
+    let sent = project(&verified, DEMO_QUERY, keys);
+    let batch = expect_json(&sent, 200)?;
+    let authority = |answer: HttpResponse| {
+        answer
+            .header(DISCLOSURE_AUTHORITY_HEADER)
+            .map(str::to_owned)
+    };
+    let admitted = |runtime: &CellRuntime<NativeEngine>, actor: &LocalActor| {
+        authority(
+            runtime
+                .admission(Some(actor))
+                .unwrap_or_else(|error| HttpResponse::refusal(&error)),
+        )
+    };
+    let named = admitted(&runtime, &verified);
+    assert!(named.is_some());
+    assert_eq!(authority(sent), named);
+    assert_eq!(admitted(&runtime, &verified), named);
+    assert_eq!(admitted(&runtime, &reader), None);
+    let mut promoted = verified.clone();
+    promoted.roles.push("member".to_owned());
+    for other in [&denied, &promoted] {
+        let other = admitted(&runtime, other);
+        assert!(other.is_some());
+        assert_ne!(other, named);
+    }
+    let reopened = admitted(&cell.runtime(&[])?, &verified);
+    assert!(reopened.is_some());
+    assert_ne!(reopened, named);
     let rules = runtime.rules();
     assert_eq!(
         batch.pointer("/0"),
@@ -765,6 +795,8 @@ fn a_repeated_reveal_gives_the_first_answer_after_any_later_change(tc: hegel::Te
 
 const REVIEWER: &str = "rita@demo";
 const LARGEST_AMOUNT: i64 = 1_000;
+const REVIEW_OPENED: &str = include_str!("fixtures/review_opened.json");
+const TRUSTED: usize = 4;
 
 fn scanned(object_type: &str, amount: Option<i64>) -> RuntimeValue {
     let claim = |id: &str, predicate: &str, value: Value| {
@@ -789,7 +821,11 @@ struct ReviewDesk {
 
 impl ReviewDesk {
     fn new() -> Test<Self> {
-        let cell = VaultCell::provisioned(include_str!("fixtures/review_opened.json"))?;
+        Self::with(REVIEW_OPENED)
+    }
+
+    fn with(documents: &str) -> Test<Self> {
+        let cell = VaultCell::provisioned(documents)?;
         for object_type in ["sample.Held", "sample.Payment"] {
             cell.put_record((object_type, "p"), [("allocated", 0_i64.into())], 10)?;
         }
@@ -1055,6 +1091,121 @@ fn review_evidence_is_shown_only_with_a_recorded_opening(tc: hegel::TestCase) {
         Ok(()),
         "{steps:?} {changed:?}"
     );
+}
+
+fn at<'a>(value: &'a mut Value, path: &str) -> Test<&'a mut Value> {
+    Ok(value
+        .pointer_mut(path)
+        .ok_or_else(|| format!("no {path}"))?)
+}
+
+fn extend(value: &mut Value, path: &str, more: impl IntoIterator<Item = Value>) -> Test {
+    at(value, path)?
+        .as_array_mut()
+        .ok_or_else(|| format!("no list {path}"))?
+        .extend(more);
+    Ok(())
+}
+
+fn evidence_marked(evidence: usize) -> Test<String> {
+    const FORM: &str = "payload/extensions/norn.v2~11.0.0";
+    let mut documents: Value = serde_json::from_str(REVIEW_OPENED)?;
+    extend(&mut documents, "/0/payload/markings", declared_markings())?;
+    for (document, field, marks) in [
+        (1, "graph", held_markings(evidence)),
+        (3, "allocated", held_markings(evidence & TRUSTED)),
+    ] {
+        for path in [
+            format!("/{document}/payload/objectType/properties/0/markings"),
+            format!("/{document}/{FORM}/object/properties/{field}/markings"),
+        ] {
+            *at(&mut documents, &path)? = json!(marks);
+        }
+    }
+    let role = |held: usize| json!(format!("holder_{held}"));
+    extend(
+        &mut documents,
+        &format!("/7/{FORM}/access/roles"),
+        (0..8).map(role),
+    )?;
+    for rule in 0..6 {
+        let path = format!("/7/payload/rules/{rule}/allOf/0/role/anyOf");
+        extend(&mut documents, &path, (0..8).map(role))?;
+    }
+    for held in 1..8 {
+        let marks = held_markings(held);
+        let _absent = at(&mut documents, &format!("/7/{FORM}/access/reveal"))?
+            .as_object_mut()
+            .ok_or("no reveal")?
+            .insert(format!("holder_{held}"), json!(marks));
+        let rule = json!({
+            "ruleId": format!("reveal_holder_{held}"), "actions": ["norn.reveal"],
+            "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]},
+            "allOf": [{"role": {"anyOf": [role(held)]}}, {"marking": {"anyOf": marks}}]
+        });
+        extend(&mut documents, "/7/payload/rules", [rule])?;
+    }
+    Ok(documents.to_string())
+}
+
+fn accepted_by_holders_only(desk: &ReviewDesk, evidence: usize) -> Test {
+    let runtime = desk.cell.runtime(&[])?;
+    let holder = format!("holder_{evidence}");
+    let other = format!("holder_{}", 7 ^ evidence);
+    let shown = desk.send(&runtime, (true, holder.as_str()), ("review", None))?;
+    let shown = expect_json(&shown, 200)?;
+    let code = shown.get("acceptance").and_then(Value::as_str);
+    let accept = ("accept-review", Some(code.ok_or("no acceptance")?));
+    let refused = desk.send(&runtime, (true, other.as_str()), accept)?;
+    assert_eq!(refused.status, 404, "{}", refused.body);
+    let accepted = expect_json(&desk.send(&runtime, (true, holder.as_str()), accept)?, 200)?;
+    let proposed = evidence == TRUSTED;
+    assert_eq!(accepted.get("ok"), Some(&json!(proposed)), "{accepted}");
+    Ok(())
+}
+
+#[test]
+fn a_review_needs_every_marking_of_its_evidence() -> Test {
+    norn_testkit::finite::check_oracle(1_usize..8, |evidence| -> Test {
+        let desk = ReviewDesk::with(&evidence_marked(evidence)?)?;
+        let amount = desk.amount.ok_or("no amount")?.to_string();
+        let mut opened = Vec::new();
+        for held in 0..8 {
+            let covers = held & evidence == evidence;
+            let role = format!("holder_{held}");
+            let runtime = desk.cell.runtime(&[])?;
+            let send = |verb| desk.send(&runtime, (true, role.as_str()), (verb, None));
+            let case = format!("evidence {evidence} held {held}");
+            let shown = send("review")?;
+            let wanted = if covers { 200 } else { 404 };
+            assert_eq!(shown.status, wanted, "{case}: {}", shown.body);
+            let answer = send("open-review")?;
+            let proposed = covers && evidence == TRUSTED;
+            let wanted = if proposed { 200 } else { 404 };
+            assert_eq!(answer.status, wanted, "{case}: {}", answer.body);
+            assert_eq!(answer.body.contains(&amount), proposed, "{case}");
+            if covers {
+                opened.push(MarkingReveal {
+                    markings: held_markings(evidence)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                    ..desk.entry(None)
+                });
+            }
+            let recorded: Vec<_> = desk
+                .cell
+                .reveals()?
+                .into_iter()
+                .map(|entry| MarkingReveal {
+                    revealed_at: None,
+                    ..entry
+                })
+                .collect();
+            assert_eq!(recorded, opened, "{case}");
+        }
+        accepted_by_holders_only(&desk, evidence)
+    })
 }
 
 const SHOWN_FIELDS: &str = include_str!("fixtures/shown_fields.json");

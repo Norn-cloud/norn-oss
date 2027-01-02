@@ -556,6 +556,18 @@ fn check_fields(
             !writes_field(action, binding, id)
                 && stored.is_some_and(|stored| stored.get(id) == values.get(id))
         };
+        for (id, value) in values {
+            if !kept(id)
+                && defs.is_non_blank(name, id)
+                && value.as_str().is_some_and(|text| text.trim().is_empty())
+            {
+                return Err(Box::new(fail(
+                    "core.out_of_range",
+                    RefusalCategory::Precondition,
+                    "a field is outside its stated limits",
+                )));
+            }
+        }
         let declared = defs.core_references.get(name);
         let Some(catalog) = catalog else {
             if declared.is_none_or(|references| !references.is_empty()) {
