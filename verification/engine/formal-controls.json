@@ -5263,9 +5263,9 @@
           "mode": "proof",
           "faults": {
             "search-model-relate-by-the-number-of-records": {
-              "target": "offered",
-              "before": "Some(view) => match close(key, view)",
-              "after": "Some(view) => match close(world.docs.len(), view)"
+              "target": "related",
+              "before": "listed(world, caller, close, floor, most, found)",
+              "after": "listed(world, caller, close, floor + world.docs.len(), most, found)"
             }
           }
         },
@@ -5291,7 +5291,8 @@
         "one place in the index holds one document and the key sequence covers every indexed key",
         "scores are exact integers and depend only on the disclosed corpus and the row",
         "the word list of an index holds every word of every document the caller may read",
-        "one record with one text has one vector, and how close it is depends only on that vector and the query"
+        "one record with one text has one vector or one refusal, whatever else the endpoint is asked, and how close it is depends only on that vector and the query",
+          "a query for related records carries no filters"
       ],
       "open_steps": [
         "prove bound dominance for floating-point term scores and block summaries",

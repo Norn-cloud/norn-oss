@@ -1206,8 +1206,7 @@ verus! {
 
     spec fn offered(
         world: World, caller: Caller, close: Closeness, floor: int, found: Seq<nat>, key: nat,
-    ) -> Option<int>
-    {
+    ) -> Option<int> {
         match whole_view(world, caller, key) {
             Some(view) => match close(key, view) {
                 Some(score) => if nearer_meaning(score, floor, None, true) && !found.contains(key) {
@@ -1242,19 +1241,26 @@ verus! {
                     ==> goes_ahead(world, caller, close, floor, found, #[trigger] ahead[i], key)
     }
 
+    spec fn listed(
+        world: World, caller: Caller, close: Closeness, floor: int, most: nat, found: Seq<nat>,
+    ) -> spec_fn(nat) -> Option<(int, u64)> {
+        |key: nat| if is_related(world, caller, close, floor, most, found, key) {
+            Some((
+                offered(world, caller, close, floor, found, key).unwrap(),
+                whole_view(world, caller, key).unwrap().version,
+            ))
+        } else {
+            None
+        }
+    }
+
     spec fn related(
         world: World, caller: Caller, close: Closeness, made: spec_fn(nat) -> bool,
         floor: int, most: nat, found: Seq<nat>,
-    ) -> Option<spec_fn(nat) -> Option<(int, u64)>> {
+    ) -> Option<spec_fn(nat) -> Option<(int, u64)>>
+    {
         if ready(world, caller, made) {
-            Some(|key: nat| if is_related(world, caller, close, floor, most, found, key) {
-                Some((
-                    offered(world, caller, close, floor, found, key).unwrap(),
-                    whole_view(world, caller, key).unwrap().version,
-                ))
-            } else {
-                None
-            })
+            Some(listed(world, caller, close, floor, most, found))
         } else {
             None
         }
@@ -1317,8 +1323,8 @@ verus! {
                 assert(ahead.no_duplicates());
             }
         }
-        let one = related(left, caller, close, left_made, floor, most, found).unwrap();
-        let other = related(right, caller, close, right_made, floor, most, found).unwrap();
+        let one = listed(left, caller, close, floor, most, found);
+        let other = listed(right, caller, close, floor, most, found);
         assert forall |key: nat| #[trigger] one(key) == other(key) by {
             assert(whole_view(left, caller, key) == whole_view(right, caller, key));
             assert(offered(left, caller, close, floor, found, key)
